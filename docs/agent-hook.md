@@ -10,8 +10,7 @@ reviews, and reminds the active agent to fix them before the session goes cold.
 Run `roborev agent setup [--mcp]` to connect Claude Code and Codex. If Codex
 asks for review, run `/hooks` in Codex, then `roborev agent setup --check`.
 
-The integration supports every profile in
-[`go.kenn.io/kit/agenthook`](https://pkg.go.dev/go.kenn.io/kit/agenthook):
+The integration supports these harnesses:
 
 - Claude Code
 - Codex
@@ -20,7 +19,16 @@ The integration supports every profile in
 - Factory Droid
 - Gemini CLI
 - Hermes Agent
+- omp (oh-my-pi)
 - Qwen Code
+- Grok Build
+- ZCode
+
+Nine of them use profiles from
+[`go.kenn.io/kit/agenthook`](https://pkg.go.dev/go.kenn.io/kit/agenthook); Grok
+Build and ZCode are implemented in roborev. Roborev does not install the other
+kit profiles: Antigravity (`agy`) has no post-tool event, OpenCode and Pi have
+no tool events, and Muse is unvalidated.
 
 Kit owns each harness's native config format, event names, command quoting,
 payload normalization, and response encoding. Roborev owns only installed-agent
@@ -232,9 +240,10 @@ roborev agent hook install
 
 An agent is detected when its executable is on `PATH` or its config directory
 already exists. The executable candidates are `claude`, `codex`, `copilot`,
-`agent` (Cursor), `droid`, `gemini`, `hermes`, `qwen`, `grok`, and `zcode`.
+`agent` (Cursor), `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, and
+`zcode`.
 
-Select one profile or deliberately install all ten integrations (the eight kit
+Select one profile or deliberately install all eleven integrations (the nine kit
 profiles plus Grok Build and ZCode):
 
 ```bash
@@ -353,9 +362,11 @@ roborev agent hook dump --agent qwen
 roborev agent hook dump --agent hermes
 ```
 
-JSON-backed harnesses produce JSON. Hermes produces YAML. Use `--config` to
-merge an existing file into the plan. Binary-resolution diagnostics stay on
-stderr so stdout remains safe to pipe into declarative configuration tooling.
+`dump` accepts exactly the profiles `install` accepts and refuses the rest.
+JSON-backed harnesses produce JSON. Hermes produces YAML. omp produces a
+JavaScript module. Use `--config` to merge an existing file into the plan.
+Binary-resolution diagnostics stay on stderr so stdout remains safe to pipe into
+declarative configuration tooling.
 
 ## Runtime Model
 
@@ -419,6 +430,27 @@ without losing their original queue position. Failed-review reminders are
 rechecked before delivery and discarded if the reviews have been resolved.
 Commit reminders receive the same recheck, so no queued reminder is delivered
 after its failed reviews are resolved.
+
+### omp
+
+omp loads the hook as an extension at `<agent dir>/extensions/agenthook-omp.js`,
+where the agent directory is `~/.omp/agent` unless `OMP_PROFILE`, `PI_PROFILE`,
+`PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR` select another one. Skills and MCP
+configuration use the same directory.
+
+- The extension runs only in omp's interactive terminal UI, for the main agent.
+    Print-mode runs, RPC runs, and subagents never fire it, so reviews that
+    roborev launches with omp get no reminders.
+- omp starts the hook without a shell, so `--binary` must name an executable on
+    omp's own `PATH` or an absolute path. `--command` is rejected for omp.
+- omp reports the same session ID from several terminals that share a session,
+    so those terminals share reminder counters.
+- The hook needs omp 19.2.1 or later.
+- Hook auto-detection finds omp by the `omp` executable or an existing
+    `<agent dir>/extensions` directory. Skills and MCP installation need only
+    `<agent dir>` itself to exist. When only `PI_CODING_AGENT_DIR` selects the
+    directory, auto-detection ignores it and needs the `omp` executable on
+    `PATH`; `--agent omp` still uses that directory.
 
 ### Cursor
 

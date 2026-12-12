@@ -88,7 +88,7 @@ You can also choose the exact binary path with
 - **Auto-Fix** - `roborev fix` feeds review findings to an agent that
   applies fixes and commits. `roborev refine` iterates until reviews pass.
 - **Agent Hook** - Optional hooks for Claude Code, Codex, Copilot CLI, Cursor,
-  Factory Droid, Gemini CLI, Hermes, and Qwen bring open findings back into the
+  Factory Droid, Gemini CLI, Hermes, omp, and Qwen bring open findings back into the
   active agent session.
 - **Custom Reviews** - Write your own rubrics and run them as review panels,
   for code or for documents such as legal drafts. `/roborev-setup-review`
@@ -131,7 +131,7 @@ changes and commits. The new commit gets reviewed automatically,
 closing the loop.
 
 `roborev agent hook install` auto-detects installed Claude Code, Codex, Copilot
-CLI, Cursor, Factory Droid, Gemini CLI, Hermes, Qwen, Grok Build, and ZCode
+CLI, Cursor, Factory Droid, Gemini CLI, Hermes, omp, Qwen, Grok Build, and ZCode
 harnesses
 and adds optional hooks after configured turn, commit, or failed-review
 thresholds are met.

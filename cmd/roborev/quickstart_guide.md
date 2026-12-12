@@ -57,7 +57,7 @@ before the session goes cold. The write -> review -> fix loop closes without you
 asking. `roborev agent setup [--mcp]` connects Claude Code and Codex; if Codex
 asks for review, run `/hooks` in Codex, then `roborev agent setup --check`.
 For other profiles, `roborev agent hook install` auto-detects Claude Code, Codex,
-Copilot CLI, Cursor, Factory Droid, Gemini CLI, Hermes, Qwen, and Grok Build.
+Copilot CLI, Cursor, Factory Droid, Gemini CLI, Hermes, omp, Qwen, and Grok Build.
 Hook installation updates bundled skills for every supported profile.
 The hook never fires in a repo without its own review guidance
 (`review_guidelines` in `.roborev.toml`, or `REVIEW.md`). Without guidance,

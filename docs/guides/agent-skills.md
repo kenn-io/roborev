@@ -12,8 +12,9 @@ roborev agent skills install
 ```
 
 Bundled skills support Claude Code, Codex, Factory Droid, Grok Build, Copilot,
-Cursor, Gemini, Hermes, Qwen, and ZCode. Each agent uses its user configuration
-`skills/` directory, such as `~/.gemini/skills/`. Hermes honors `HERMES_HOME`.
+Cursor, Gemini, Hermes, omp, Qwen, and ZCode. Each agent uses its user
+configuration `skills/` directory, such as `~/.gemini/skills/`. Hermes honors
+`HERMES_HOME`.
 
 To use MCP for review data, comments, closing reviews, snoozing, and hook fix
 completion, install with `roborev agent skills install --mcp` and configure the
@@ -413,12 +414,18 @@ Skills are installed as agent-specific configuration:
 - **Cursor**: `~/.cursor/skills/`
 - **Gemini**: `$GEMINI_CLI_HOME/.gemini/skills/` or `~/.gemini/skills/`
 - **Hermes**: `$HERMES_HOME/skills/` or `~/.hermes/skills/`
+- **omp**: `~/.omp/agent/skills/`, or the directory chosen by `OMP_PROFILE`,
+    `PI_PROFILE`, `PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR`
 - **Qwen**: `$QWEN_HOME/skills/` or `~/.qwen/skills/`
 
 The same resolved directories are used when installing, updating, and checking
 skill status. Agent-hook config discovery is supplied by kit and honors each
 harness's home variable, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-`COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. Custom paths
+`COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. For omp, kit
+reads `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, and `PI_CODING_AGENT_DIR`;
+an invalid profile name is an error, not a fallback to `~/.omp/agent`. When only
+`PI_CODING_AGENT_DIR` selects the omp directory, `skills install` and
+`mcp install` detect omp only if the `omp` executable is on `PATH`. Custom paths
 supplied with `roborev agent skills install --path` are direct, user-managed
 destinations and are not included in skill status or update operations.
 

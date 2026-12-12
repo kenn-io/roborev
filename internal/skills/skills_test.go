@@ -787,13 +787,13 @@ func TestListSkillsReportsSupportedAgents(t *testing.T) {
 	}
 
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
 		skillsByDir["roborev-review"].SupportedAgents)
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
 		skillsByDir["roborev-lookahead-review"].SupportedAgents)
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
 		skillsByDir["roborev-lookahead-review-branch"].SupportedAgents)
 }
 
@@ -1461,4 +1461,23 @@ func TestStatusForAgentMode(t *testing.T) {
 	require.True(t, found)
 	assert.Contains(t, status.Skills, "roborev-review")
 	assert.Equal(t, SkillOutdated, status.Skills["roborev-review"])
+}
+
+func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
+	render := func(agent Agent) string {
+		spec, ok := lookupAgent(agent)
+		require.True(t, ok)
+		embedded, err := embeddedSkillsForAgent(spec)
+		require.NoError(t, err)
+		var out strings.Builder
+		for _, skill := range embedded {
+			out.Write(skill.Content)
+		}
+		return out.String()
+	}
+
+	omp := render(AgentOmp)
+	assert.Contains(t, omp, "/skill:roborev-fix")
+	assert.NotRegexp(t, `(^|[^:])/roborev-`, omp)
+	assert.Contains(t, render(AgentQwen), "/roborev-fix")
 }

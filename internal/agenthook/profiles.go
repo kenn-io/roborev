@@ -10,6 +10,7 @@ import (
 	kitagenthook "go.kenn.io/kit/agenthook"
 
 	reviewagent "go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/skills"
 )
 
 const (
@@ -25,6 +26,7 @@ var profileExecutables = map[kitagenthook.Agent][]string{
 	kitagenthook.AgentDroid:   {"droid"},
 	kitagenthook.AgentGemini:  {"gemini"},
 	kitagenthook.AgentHermes:  {"hermes"},
+	kitagenthook.AgentOmp:     {"omp"},
 	kitagenthook.AgentQwen:    {"qwen"},
 	AgentGrok:                 {"grok"},
 	AgentZcode:                {"zcode"},
@@ -119,6 +121,9 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 		if _, err := exec.LookPath(executable); err == nil {
 			return true
 		}
+	}
+	if !skills.Detected(skills.Agent(agent)) {
+		return false
 	}
 	path := ""
 	var err error

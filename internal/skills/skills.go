@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	kitagenthook "go.kenn.io/kit/agenthook"
 )
 
 //go:generate go run ./generate
@@ -42,6 +45,7 @@ const (
 	AgentCursor  Agent = "cursor"
 	AgentGemini  Agent = "gemini"
 	AgentHermes  Agent = "hermes"
+	AgentOmp     Agent = "omp"
 	AgentQwen    Agent = "qwen"
 	AgentZcode   Agent = "zcode"
 )
@@ -71,6 +75,7 @@ var supportedAgents = []agentSpec{
 	{agent: AgentCursor, configDirName: ".cursor", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentGemini, configDirName: ".gemini", configDirEnv: "GEMINI_CLI_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentHermes, configDirName: ".hermes", configDirEnv: "HERMES_HOME", embedFS: codexSkills, embedDir: "codex"},
+	{agent: AgentOmp, configDirName: filepath.Join(".omp", "agent"), embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentQwen, configDirName: ".qwen", configDirEnv: "QWEN_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentZcode, configDirName: ".zcode", embedFS: codexSkills, embedDir: "codex"},
 }
@@ -83,21 +88,38 @@ type InstallResult struct {
 	ConfigDir string // Resolved agent config directory
 	Installed []string
 	Updated   []string
-	Skipped   bool // True if agent config dir doesn't exist
+	Skipped   bool // True if the agent was not installed into
+	// SkipReason explains a skip when the directory exists but is not evidence
+	// of the agent; empty means the directory is missing.
+	SkipReason string
 }
 
 // Install installs skills for all supported agents whose config directories exist.
 // It is idempotent - running multiple times will update existing skills.
 func Install(mcp *bool) ([]InstallResult, error) {
 	results := make([]InstallResult, 0, len(supportedAgents))
+	var errs []error
 	for _, spec := range supportedAgents {
+		home, err := homeDirForAgent(spec)
+		if err != nil {
+			return nil, fmt.Errorf("get home dir: %w", err)
+		}
+		if !agentDetected(home, spec) {
+			dir, _ := agentConfigDir(home, spec)
+			results = append(results, InstallResult{
+				Agent: spec.agent, ConfigDir: dir, Skipped: true,
+				SkipReason: "the directory is set only by PI_CODING_AGENT_DIR and omp is not on PATH",
+			})
+			continue
+		}
 		result, err := installAgent(spec, mcp)
 		if err != nil {
-			return nil, fmt.Errorf("%s skills: %w", spec.agent, err)
+			errs = append(errs, fmt.Errorf("%s skills: %w", spec.agent, err))
+			continue
 		}
 		results = append(results, result)
 	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
 
 // IsInstalled checks if any roborev skills are installed for the given agent
@@ -141,20 +163,90 @@ func lookupAgent(agent Agent) (agentSpec, bool) {
 	return agentSpec{}, false
 }
 
-func agentConfigDir(home string, spec agentSpec) string {
+// agentConfigDir returns the agent's configuration directory. omp can fail:
+// an invalid OMP_PROFILE has no directory, and guessing ~/.omp/agent would
+// install into a directory omp never reads.
+func agentConfigDir(home string, spec agentSpec) (string, error) {
+	if spec.agent == AgentOmp {
+		// omp resolves its agent directory from PI_CONFIG_DIR, OMP_PROFILE,
+		// PI_PROFILE and PI_CODING_AGENT_DIR; kit owns that logic so hooks,
+		// skills and MCP agree.
+		path, err := kitagenthook.ConfigPath(kitagenthook.AgentOmp)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Dir(filepath.Dir(path)), nil
+	}
 	if spec.configDirEnv != "" {
 		if dir := os.Getenv(spec.configDirEnv); dir != "" {
 			if spec.agent == AgentGemini {
-				return filepath.Join(dir, ".gemini")
+				return filepath.Join(dir, ".gemini"), nil
 			}
-			return dir
+			return dir, nil
 		}
 	}
-	return filepath.Join(home, spec.configDirName)
+	return filepath.Join(home, spec.configDirName), nil
 }
 
-func agentSkillsDir(home string, spec agentSpec) string {
-	return filepath.Join(agentConfigDir(home, spec), "skills")
+// ConfigDirIsEvidence reports whether an existing configuration directory
+// shows the agent is in use. Auto-detection calls it; an explicitly selected
+// agent does not. For omp, a directory that is just PI_CODING_AGENT_DIR (kit's
+// resolved directory equals it) is also where other Pi-style harnesses keep
+// their data, so it is not evidence unless the omp executable is on PATH. A
+// directory chosen by a profile, or the default ~/.omp/agent, is evidence.
+// Roborev skills already installed in the directory count too; see
+// agentDetected.
+func ConfigDirIsEvidence(agent Agent) bool {
+	if agent != AgentOmp {
+		return true
+	}
+	piDir := os.Getenv("PI_CODING_AGENT_DIR")
+	if piDir == "" {
+		return true
+	}
+	path, err := kitagenthook.ConfigPath(kitagenthook.AgentOmp)
+	if err != nil {
+		return true
+	}
+	piDir, err = filepath.Abs(piDir)
+	if err != nil || filepath.Clean(piDir) != filepath.Clean(filepath.Dir(filepath.Dir(path))) {
+		return true
+	}
+	_, err = exec.LookPath("omp")
+	return err == nil
+}
+
+// agentDetected combines ConfigDirIsEvidence with an existing roborev skill
+// install, so skills this tool already wrote keep being refreshed and shown.
+func agentDetected(home string, spec agentSpec) bool {
+	if ConfigDirIsEvidence(spec.agent) {
+		return true
+	}
+	installed, err := installedSkillFilePaths(home, spec)
+	return err == nil && anyFileExists(installed)
+}
+
+// Detected reports whether auto-detection should treat the agent as in use
+// by its configuration directory: ConfigDirIsEvidence, or roborev skills
+// already installed there. Skills, MCP and hook auto-detection share it.
+func Detected(agent Agent) bool {
+	spec, ok := lookupAgent(agent)
+	if !ok {
+		return false
+	}
+	home, err := homeDirForAgent(spec)
+	if err != nil {
+		return false
+	}
+	return agentDetected(home, spec)
+}
+
+func agentSkillsDir(home string, spec agentSpec) (string, error) {
+	dir, err := agentConfigDir(home, spec)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "skills"), nil
 }
 
 func homeDirForAgent(spec agentSpec) (string, error) {
@@ -235,7 +327,10 @@ func currentInstalledSkillFilePaths(home string, spec agentSpec) ([]string, erro
 		return nil, err
 	}
 
-	skillsDir := agentSkillsDir(home, spec)
+	skillsDir, err := agentSkillsDir(home, spec)
+	if err != nil {
+		return nil, err
+	}
 	paths := make([]string, 0, len(dirNames))
 	for _, name := range dirNames {
 		paths = append(paths, skillInstallPath(skillsDir, name))
@@ -252,7 +347,10 @@ func legacyInstalledSkillFilePaths(skillsDir string) []string {
 }
 
 func installedSkillFilePaths(home string, spec agentSpec) ([]string, error) {
-	skillsDir := agentSkillsDir(home, spec)
+	skillsDir, err := agentSkillsDir(home, spec)
+	if err != nil {
+		return nil, err
+	}
 	current, err := currentInstalledSkillFilePaths(home, spec)
 	if err != nil {
 		return nil, err
@@ -264,6 +362,7 @@ func installedSkillFilePaths(home string, spec agentSpec) ([]string, error) {
 // and removes legacy skills that are no longer shipped.
 func Update(mcp *bool) ([]InstallResult, error) {
 	var results []InstallResult
+	var errs []error
 	for _, spec := range supportedAgents {
 		home, err := homeDirForAgent(spec)
 		if err != nil {
@@ -271,7 +370,8 @@ func Update(mcp *bool) ([]InstallResult, error) {
 		}
 		installed, err := installedSkillFilePaths(home, spec)
 		if err != nil {
-			return nil, fmt.Errorf("update %s skills: %w", spec.agent, err)
+			errs = append(errs, fmt.Errorf("update %s skills: %w", spec.agent, err))
+			continue
 		}
 		if !anyFileExists(installed) {
 			continue
@@ -279,12 +379,13 @@ func Update(mcp *bool) ([]InstallResult, error) {
 
 		result, err := installAgent(spec, mcp)
 		if err != nil {
-			return nil, fmt.Errorf("update %s skills: %w", spec.agent, err)
+			errs = append(errs, fmt.Errorf("update %s skills: %w", spec.agent, err))
+			continue
 		}
 		results = append(results, result)
 	}
 
-	return results, nil
+	return results, errors.Join(errs...)
 }
 
 // InstallToPath installs one agent's skill variant directly into skillsDir.
@@ -317,14 +418,17 @@ func installAgent(spec agentSpec, mcp *bool) (InstallResult, error) {
 		return result, fmt.Errorf("get home dir: %w", err)
 	}
 
-	configDir := agentConfigDir(home, spec)
+	configDir, err := agentConfigDir(home, spec)
+	if err != nil {
+		return result, err
+	}
 	result.ConfigDir = configDir
 	if _, err := os.Stat(configDir); os.IsNotExist(err) {
 		result.Skipped = true
 		return result, nil
 	}
 
-	result, err = installSkills(spec, agentSkillsDir(home, spec), mcp)
+	result, err = installSkills(spec, filepath.Join(configDir, "skills"), mcp)
 	result.ConfigDir = configDir
 	return result, err
 }
@@ -406,6 +510,7 @@ type AgentStatus struct {
 	MCP       bool // Whether the installed fix skill uses MCP.
 	Agent     Agent
 	Available bool                  // Whether the agent config dir exists
+	Err       error                 // Why the config dir could not be resolved
 	Skills    map[string]SkillState // keyed by dir name (e.g. "roborev-fix")
 }
 
@@ -477,8 +582,15 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 		Skills: make(map[string]SkillState),
 	}
 
-	configDir := agentConfigDir(home, spec)
+	configDir, err := agentConfigDir(home, spec)
+	if err != nil {
+		status.Err = err
+		return status
+	}
 	if _, err := os.Stat(configDir); err != nil {
+		return status
+	}
+	if !agentDetected(home, spec) {
 		return status
 	}
 	status.Available = true
@@ -488,7 +600,7 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 		return status
 	}
 
-	skillsDir := agentSkillsDir(home, spec)
+	skillsDir := filepath.Join(configDir, "skills")
 	status.MCP = installedMCPMode(skillsDir)
 	for _, skill := range embedded {
 		installedPath := skillInstallPath(skillsDir, skill.DirName)
@@ -569,7 +681,7 @@ func ConfigDir(agent Agent) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return agentConfigDir(home, spec), nil
+	return agentConfigDir(home, spec)
 }
 
 func renderAgentSkill(spec agentSpec, content []byte) []byte {
@@ -579,7 +691,12 @@ func renderAgentSkill(spec agentSpec, content []byte) []byte {
 	text := string(content)
 	name, _ := parseFrontmatter(content)
 	text = strings.ReplaceAll(text, ", plugin\n`$roborev:"+name+"`, or structured Codex skill selection", ", or explicit skill selection")
-	text = strings.ReplaceAll(text, "$roborev", "/roborev")
+	invocation := "/roborev"
+	if spec.agent == AgentOmp {
+		// omp invokes skills as /skill:<name>.
+		invocation = "/skill:roborev"
+	}
+	text = strings.ReplaceAll(text, "$roborev", invocation)
 	text = strings.ReplaceAll(text, "`sandbox_permissions: \"require_escalated\"`", "the agent's supported sandbox escalation mechanism")
 	return []byte(text)
 }

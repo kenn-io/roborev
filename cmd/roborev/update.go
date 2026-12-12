@@ -384,7 +384,12 @@ func repairHooksAfterUpdateResult(ctx context.Context, binDir string, run repair
 }
 
 func installedSkillsNeedUpdate() bool {
-	return slices.ContainsFunc(skills.Agents(), skills.IsInstalled)
+	// An agent whose directory cannot be resolved counts, so `skills update`
+	// runs and its error reaches the user instead of "not installed".
+	return slices.ContainsFunc(skills.Agents(), func(agent skills.Agent) bool {
+		_, err := skills.ConfigDir(agent)
+		return err != nil || skills.IsInstalled(agent)
+	})
 }
 
 func updateSkillsAfterUpdateResult(ctx context.Context, binDir string) error {

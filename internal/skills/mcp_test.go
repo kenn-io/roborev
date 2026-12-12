@@ -3,6 +3,7 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,12 +44,16 @@ func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
 		{AgentCopilot, "COPILOT_HOME", ""},
 		{AgentGemini, "GEMINI_CLI_HOME", ".gemini"},
 		{AgentHermes, "HERMES_HOME", ""},
+		{AgentOmp, "PI_CODING_AGENT_DIR", ""},
 		{AgentQwen, "QWEN_HOME", ""},
 	} {
 		t.Run(string(tc.agent), func(t *testing.T) {
 			setupTestEnv(t)
 			root := t.TempDir()
 			t.Setenv(tc.env, root)
+			if tc.agent == AgentOmp {
+				putOmpOnPath(t)
+			}
 			dir := filepath.Join(root, tc.subdir)
 			require.NoError(t, os.MkdirAll(dir, 0o755))
 			_, err := Install(new(true))
@@ -62,4 +67,182 @@ func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
 			assert.Equal(t, SkillCurrent, status.Skills["roborev-fix"])
 		})
 	}
+}
+
+func TestOmpProfileSelectsAgentDirectory(t *testing.T) {
+	home := setupTestEnv(t)
+	t.Setenv("OMP_PROFILE", "work")
+	agentDir := filepath.Join(home, ".omp", "profiles", "work", "agent")
+	require.NoError(t, os.MkdirAll(agentDir, 0o755))
+
+	dir, err := ConfigDir(AgentOmp)
+	require.NoError(t, err)
+	assert.Equal(t, agentDir, dir)
+
+	_, err = Install(nil)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(agentDir, "skills", "roborev-fix", "SKILL.md"))
+	assert.NoDirExists(t, filepath.Join(home, ".omp", "agent"))
+	status, ok := StatusForAgent(AgentOmp)
+	require.True(t, ok)
+	assert.Equal(t, SkillCurrent, status.Skills["roborev-fix"])
+}
+
+func TestOmpInvalidProfileDoesNotFallBackToDefaultDirectory(t *testing.T) {
+	home := setupTestEnv(t)
+	t.Setenv("OMP_PROFILE", "Work")
+	defaultDir := filepath.Join(home, ".omp", "agent")
+	require.NoError(t, os.MkdirAll(defaultDir, 0o755))
+
+	_, err := ConfigDir(AgentOmp)
+	require.ErrorContains(t, err, "Work")
+
+	_, err = Install(nil)
+	require.ErrorContains(t, err, "omp skills")
+	require.ErrorContains(t, err, "Work")
+	assert.NoDirExists(t, filepath.Join(defaultDir, "skills"))
+
+	status, ok := StatusForAgent(AgentOmp)
+	require.True(t, ok)
+	assert.False(t, status.Available)
+	require.ErrorContains(t, status.Err, "Work")
+	assert.False(t, IsInstalled(AgentOmp))
+}
+
+func TestInvalidOmpProfileDoesNotStopOtherAgents(t *testing.T) {
+	home := setupTestEnv(t)
+	t.Setenv("OMP_PROFILE", "Work")
+	qwen := filepath.Join(home, ".qwen")
+	zcode := filepath.Join(home, ".zcode")
+	require.NoError(t, os.MkdirAll(qwen, 0o755))
+	require.NoError(t, os.MkdirAll(zcode, 0o755))
+
+	results, err := Install(nil)
+	require.ErrorContains(t, err, "omp skills")
+	require.ErrorContains(t, err, "Work")
+	assert.FileExists(t, filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"))
+	assert.FileExists(t, filepath.Join(zcode, "skills", "roborev-fix", "SKILL.md"))
+	assert.NotEmpty(t, results)
+
+	require.NoError(t, os.WriteFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"), []byte("old"), 0o644))
+	results, err = Update(nil)
+	require.ErrorContains(t, err, "Work")
+	content, readErr := os.ReadFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"))
+	require.NoError(t, readErr)
+	assert.NotEqual(t, "old", string(content))
+	assert.NotEmpty(t, results)
+}
+
+// putOmpOnPath makes an omp executable the only thing on PATH.
+func putOmpOnPath(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	name := "omp"
+	if runtime.GOOS == "windows" {
+		name += ".bat"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("exit 0\n"), 0o755))
+	t.Setenv("PATH", bin)
+}
+
+func TestInstallIgnoresOmpDirectoryFromPiAgentDirAlone(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "extensions"), 0o755))
+
+	results, err := Install(nil)
+	require.NoError(t, err)
+	assert.NoDirExists(t, filepath.Join(root, "skills"))
+	for _, result := range results {
+		if result.Agent == AgentOmp {
+			assert.True(t, result.Skipped)
+		}
+	}
+
+	putOmpOnPath(t)
+	_, err = Install(nil)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(root, "skills", "roborev-fix", "SKILL.md"))
+}
+
+func TestOmpProfileVariablesStayEvidenceWithoutExecutable(t *testing.T) {
+	home := setupTestEnv(t)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	t.Setenv("OMP_PROFILE", "work")
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".omp", "profiles", "work", "agent"), 0o755))
+
+	assert.True(t, ConfigDirIsEvidence(AgentOmp))
+	assert.True(t, ConfigDirIsEvidence(AgentQwen))
+}
+
+func TestOmpDirectoryFromPiAgentDirAloneIsNotAvailableUntilInstalled(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+
+	status, ok := StatusForAgent(AgentOmp)
+	require.True(t, ok)
+	assert.False(t, status.Available)
+
+	results, err := Install(nil)
+	require.NoError(t, err)
+	for _, result := range results {
+		if result.Agent == AgentOmp {
+			assert.True(t, result.Skipped)
+			assert.Contains(t, result.SkipReason, "PI_CODING_AGENT_DIR")
+		}
+	}
+
+	_, err = InstallToPath(AgentOmp, filepath.Join(root, "skills"), nil)
+	require.NoError(t, err)
+	status, _ = StatusForAgent(AgentOmp)
+	assert.True(t, status.Available)
+	assert.Equal(t, SkillCurrent, status.Skills["roborev-fix"])
+}
+
+func TestConfigDirIsEvidenceFollowsWhereKitResolvesOmpDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want bool
+	}{
+		{"pi dir alone", nil, false},
+		{"default profile", map[string]string{"OMP_PROFILE": "default"}, false},
+		{"config dir naming the same directory", map[string]string{"PI_CONFIG_DIR": ".omp"}, false},
+		{"alternate config dir", map[string]string{"PI_CONFIG_DIR": ".omp-alt"}, false},
+		{"named profile", map[string]string{"OMP_PROFILE": "work"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setupTestEnv(t)
+			t.Setenv("PATH", t.TempDir())
+			t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".omp", "agent"))
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			assert.Equal(t, tc.want, ConfigDirIsEvidence(AgentOmp))
+		})
+	}
+}
+
+func TestInstallRefreshesExistingOmpSkillsInPiAgentDirAlone(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+	skillsDir := filepath.Join(root, "skills")
+	_, err := InstallToPath(AgentOmp, skillsDir, nil)
+	require.NoError(t, err)
+	stale := filepath.Join(skillsDir, "roborev-fix", "SKILL.md")
+	require.NoError(t, os.WriteFile(stale, []byte("stale"), 0o644))
+
+	_, err = Install(nil)
+	require.NoError(t, err)
+
+	content, err := os.ReadFile(stale)
+	require.NoError(t, err)
+	assert.NotEqual(t, "stale", string(content))
 }

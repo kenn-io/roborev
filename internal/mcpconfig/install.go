@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -98,46 +99,42 @@ func Server(opts Options) agentmcp.Server {
 
 // ConfigPath resolves the destination without reading or parsing configuration.
 func ConfigPath(opts Options) (string, error) {
-	dir, err := skills.ConfigDir(opts.Agent)
-	if err != nil {
-		return "", err
-	}
-	if opts.ConfigDir != "" {
-		dir = opts.ConfigDir
-	}
-	name := ""
-	switch opts.Agent {
-	case skills.AgentClaude:
-		name = ".claude.json"
-		if opts.ConfigDir != "" || os.Getenv("CLAUDE_CONFIG_DIR") != "" {
-			name = filepath.Join(dir, ".claude.json")
-		} else {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", err
-			}
-			name = filepath.Join(home, name)
-		}
-	case skills.AgentCodex, skills.AgentGrok:
-		name = "config.toml"
-	case skills.AgentDroid, skills.AgentCursor:
-		name = "mcp.json"
-	case skills.AgentCopilot:
-		name = "mcp-config.json"
-	case skills.AgentGemini, skills.AgentQwen:
-		name = "settings.json"
-	case skills.AgentHermes:
-		name = "config.yaml"
-	case skills.AgentZcode:
-		name = filepath.Join("cli", "config.json")
-	}
-	if !filepath.IsAbs(name) {
-		name = filepath.Join(dir, name)
+	if !slices.Contains(skills.Agents(), opts.Agent) {
+		return "", fmt.Errorf("unsupported agent %q", opts.Agent)
 	}
 	if opts.ConfigPath != "" {
-		name = opts.ConfigPath
+		return opts.ConfigPath, nil
 	}
-	return name, nil
+	dir := opts.ConfigDir
+	if dir == "" {
+		var err error
+		if dir, err = skills.ConfigDir(opts.Agent); err != nil {
+			return "", err
+		}
+	}
+	switch opts.Agent {
+	case skills.AgentClaude:
+		if opts.ConfigDir != "" || os.Getenv("CLAUDE_CONFIG_DIR") != "" {
+			return filepath.Join(dir, ".claude.json"), nil
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, ".claude.json"), nil
+	case skills.AgentCodex, skills.AgentGrok:
+		return filepath.Join(dir, "config.toml"), nil
+	case skills.AgentDroid, skills.AgentCursor, skills.AgentOmp:
+		return filepath.Join(dir, "mcp.json"), nil
+	case skills.AgentCopilot:
+		return filepath.Join(dir, "mcp-config.json"), nil
+	case skills.AgentGemini, skills.AgentQwen:
+		return filepath.Join(dir, "settings.json"), nil
+	case skills.AgentHermes:
+		return filepath.Join(dir, "config.yaml"), nil
+	default: // skills.AgentZcode, the only agent left
+		return filepath.Join(dir, "cli", "config.json"), nil
+	}
 }
 
 // Merge adds the MCP entry to configuration bytes without accessing the filesystem.
@@ -193,7 +190,7 @@ func Merge(data []byte, opts Options) ([]byte, error) {
 		entry[urlKey] = opts.URL
 	}
 	switch opts.Agent {
-	case skills.AgentClaude, skills.AgentDroid, skills.AgentZcode:
+	case skills.AgentClaude, skills.AgentDroid, skills.AgentZcode, skills.AgentOmp:
 		entry["type"] = opts.Transport
 	case skills.AgentCopilot:
 		entry["type"] = opts.Transport

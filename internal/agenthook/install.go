@@ -115,14 +115,11 @@ func RunDump(opts InstallOptions, stdout io.Writer) error {
 	if raw == "" || strings.EqualFold(raw, "all") {
 		return fmt.Errorf("dump requires one explicit agent")
 	}
-	agent := kitagenthook.Agent(strings.ToLower(raw))
-	if _, ok := localProfile(string(agent)); !ok {
-		var err error
-		agent, err = kitagenthook.ParseAgent(raw)
-		if err != nil {
-			return err
-		}
+	selected, err := SelectProfiles(raw)
+	if err != nil {
+		return err
 	}
+	agent := selected[0]
 
 	result, err := planNativeHooks(agent, opts)
 	if err != nil {
@@ -266,13 +263,16 @@ func agentHookSkillsDir(agent kitagenthook.Agent, configPath string) string {
 // localAgentConfigRoot maps a hook config directory to the agent's config
 // root that also holds its skills and MCP configuration. Grok Build and
 // Copilot keep hooks in a hooks subdirectory; ZCode keeps its config file in
-// a cli subdirectory.
+// a cli subdirectory; omp keeps its extension in an extensions subdirectory.
 func localAgentConfigRoot(agent kitagenthook.Agent, configDir string) string {
 	base := strings.EqualFold(filepath.Base(configDir), "hooks")
 	if (agent == AgentGrok || agent == kitagenthook.AgentCopilot) && base {
 		return filepath.Dir(configDir)
 	}
 	if agent == AgentZcode && strings.EqualFold(filepath.Base(configDir), "cli") {
+		return filepath.Dir(configDir)
+	}
+	if agent == kitagenthook.AgentOmp && strings.EqualFold(filepath.Base(configDir), "extensions") {
 		return filepath.Dir(configDir)
 	}
 	return configDir

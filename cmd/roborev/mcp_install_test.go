@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/skills"
 )
 
 func TestMCPInstallCommandHTTPAndDryRun(t *testing.T) {
@@ -65,4 +67,71 @@ func TestMCPInstallValidatesBeforeAgentDetection(t *testing.T) {
 		cmd.SetArgs(args)
 		require.Error(t, cmd.Execute())
 	}
+}
+
+func TestMCPInstallDetectionReportsInvalidOmpProfileAndContinues(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("OMP_PROFILE", "Work")
+	codexHome := filepath.Join(home, "codex")
+	require.NoError(t, os.MkdirAll(codexHome, 0o755))
+	t.Setenv("CODEX_HOME", codexHome)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".omp", "agent"), 0o755))
+
+	cmd := mcpCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	binary := filepath.Join(home, "roborev-bin")
+	require.NoError(t, os.WriteFile(binary, []byte("exit 0\n"), 0o755))
+	cmd.SetArgs([]string{"install", "--binary", binary})
+	err := cmd.Execute()
+
+	require.ErrorContains(t, err, "omp:")
+	require.ErrorContains(t, err, "Work")
+	assert.FileExists(t, filepath.Join(codexHome, "config.toml"))
+	assert.NoFileExists(t, filepath.Join(home, ".omp", "agent", "mcp.json"))
+}
+
+func TestMCPInstallDetectionIgnoresOmpDirectoryFromPiAgentDirAlone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	agentDir := filepath.Join(home, "pi-agent")
+	require.NoError(t, os.MkdirAll(agentDir, 0o755))
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	t.Setenv("PATH", t.TempDir())
+	binary := filepath.Join(home, "roborev-bin")
+	require.NoError(t, os.WriteFile(binary, []byte("exit 0\n"), 0o755))
+
+	run := func(args ...string) {
+		cmd := mcpCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetArgs(append([]string{"install", "--binary", binary}, args...))
+		require.NoError(t, cmd.Execute())
+	}
+	run()
+	assert.NoFileExists(t, filepath.Join(agentDir, "mcp.json"))
+	run("--agent", "omp")
+	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
+}
+
+func TestMCPInstallDetectionKeepsOmpWithInstalledSkillsInPiAgentDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	agentDir := filepath.Join(home, "pi-agent")
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	t.Setenv("PATH", t.TempDir())
+	_, err := skills.InstallToPath(skills.AgentOmp, filepath.Join(agentDir, "skills"), nil)
+	require.NoError(t, err)
+	binary := filepath.Join(home, "roborev-bin")
+	require.NoError(t, os.WriteFile(binary, []byte("exit 0\n"), 0o755))
+
+	cmd := mcpCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"install", "--binary", binary})
+	require.NoError(t, cmd.Execute())
+
+	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
 }

@@ -80,8 +80,8 @@ the Agent Hook's risks before offering to install it.
     with any supported agent. See
     [Post-Commit Reviews](automation/post-commit-reviews.md).
 - **Agent hook.** Open findings are delivered back into Claude Code, Codex,
-    Copilot, Cursor, Droid, Gemini, Hermes, Qwen, Grok Build, and ZCode sessions
-    with exact review IDs. See [Agent Hook](agent-hook.md).
+    Copilot, Cursor, Droid, Gemini, Hermes, omp, Qwen, Grok Build, and ZCode
+    sessions with exact review IDs. See [Agent Hook](agent-hook.md).
 - **Fix and refine.** `/roborev-fix` addresses open findings from inside the
     agent session; `/roborev-refine` re-reviews and fixes a whole branch until
     every review passes. See [Agent Skills](guides/agent-skills.md) and

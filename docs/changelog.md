@@ -58,6 +58,18 @@ server, and compare experiment arms with `roborev report experiment`.
     **Review latest commit** action for local users, and shows **No review
     agent** when no manual review agent can run. See
     [Browser UI](/docs/web-ui/#settings).
+- Install roborev's agent hook for [omp](https://github.com/can1357/oh-my-pi)
+    (oh-my-pi) with `roborev agent hook install --agent omp`. The hook runs in
+    omp's interactive terminal UI for the main agent; `--command` is not
+    supported for omp. `roborev agent hook dump` now refuses the same agents
+    `install` refuses. `roborev agent skills install` and `roborev mcp install`
+    also include omp when `~/.omp/agent` exists, or the directory chosen by
+    `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, or `PI_CODING_AGENT_DIR`. An
+    invalid omp profile name is reported instead of falling back to
+    `~/.omp/agent`. `roborev agent skills install` and `update` keep going past
+    a failing agent and exit non-zero at the end. Auto-detection does not take a
+    directory set only by `PI_CODING_AGENT_DIR` as proof of omp; it needs the
+    `omp` executable on `PATH`. See [omp](/docs/agent-hook/#omp).
 - Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
     Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
