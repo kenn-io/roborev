@@ -1345,5 +1345,7 @@ func TestBrowserRecheckFailureIsDocumented(t *testing.T) {
 	require.NoError(t, json.Unmarshal(spec, &document))
 	paths := document["paths"].(map[string]any)
 	post := paths["/api/ui/agents/recheck"].(map[string]any)["post"].(map[string]any)
-	require.Contains(t, post["responses"].(map[string]any), fmt.Sprint(w.Code))
+	for _, status := range []int{http.StatusForbidden, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		require.Contains(t, post["responses"].(map[string]any), fmt.Sprint(status))
+	}
 }

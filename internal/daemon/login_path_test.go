@@ -248,10 +248,17 @@ func TestRecheckAgentsStopCancelsProbe(t *testing.T) {
 	c := newAgentHealthCache()
 	started := make(chan struct{})
 	c.probePATH = func(ctx context.Context) (string, error) { close(started); <-ctx.Done(); return "", ctx.Err() }
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{}
+	}
 	_, ok := c.startRecheck(config.DefaultConfig)
 	require.True(t, ok)
 	<-started
 	c.stop()
+	c.mu.Lock()
+	checked := c.checked
+	c.mu.Unlock()
+	require.False(t, checked)
 	_, ok = c.startRecheck(config.DefaultConfig)
 	require.False(t, ok)
 }
@@ -353,6 +360,9 @@ func TestRecheckAgentsStopCancelsCheck(t *testing.T) {
 	<-started
 	c.stop()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	require.False(t, c.checked)
+	checked := c.checked
+	c.mu.Unlock()
+	require.False(t, checked)
+	_, ok = c.startRecheck(config.DefaultConfig)
+	require.False(t, ok)
 }

@@ -262,7 +262,7 @@ describe("DaemonStatus", () => {
       await waitFor(() => expect(button()).toBeNull());
     });
 
-    it("shows an error on failure, clears it on the next click, and drops it once healthy", async () => {
+    it("shows an error on failure and clears it on the next click", async () => {
       recheck.mockRejectedValueOnce(new Response(null, { status: 504 }));
       await realStore();
       render(DaemonStatus);
