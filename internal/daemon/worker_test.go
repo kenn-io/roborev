@@ -3660,7 +3660,7 @@ func TestNonRetryableAgentErrorsSkipRetries(t *testing.T) {
 			job.RepoPath = tc.TmpDir
 
 			tc.Pool.failOrRetryAgentExecutionContext(
-				t.Context(), testWorkerID, job, "codex", tt.executionErr,
+				t.Context(), testWorkerID, job, "codex", "", tt.executionErr,
 			)
 
 			updated := tc.assertJobStatus(t, job.ID, tt.wantStatus)
@@ -3686,7 +3686,7 @@ func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
 	stderr := "exit status 1 (parse error: no valid codex --json events parsed from output) stderr: Error: Not logged in"
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex",
+		t.Context(), testWorkerID, job, "codex", "codex",
 		agent.MarkUnavailable(errors.New(stderr)),
 	)
 
@@ -3707,12 +3707,12 @@ func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex",
+		t.Context(), testWorkerID, job, "codex", "codex-nightly",
 		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"),
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	assert.True(t, strings.HasPrefix(updated.Error, "codex isn't signed in."), updated.Error)
+	assert.True(t, strings.HasPrefix(updated.Error, "codex isn't signed in. Sign in to its CLI."), updated.Error)
 	assert.True(t, agent.SignInNeeded("codex"))
 }
 
@@ -3734,7 +3734,7 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	assert.Zero(t, classification.CooldownFor)
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "claude-code", executionErr,
+		t.Context(), testWorkerID, job, "claude-code", "", executionErr,
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
@@ -3761,7 +3761,7 @@ func TestUnavailableAgentErrorSkipsCoolingBackup(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex",
+		t.Context(), testWorkerID, job, "codex", "",
 		agent.MarkUnavailable(errors.New("native package missing")),
 	)
 
@@ -3861,7 +3861,7 @@ func TestUnavailableAgentErrorPreservesLimitClassification(t *testing.T) {
 			job.RepoPath = tc.TmpDir
 
 			tc.Pool.failOrRetryAgentExecutionContext(
-				t.Context(), testWorkerID, job, tt.agentName,
+				t.Context(), testWorkerID, job, tt.agentName, "",
 				agent.MarkUnavailable(errors.New(tt.errorText)),
 			)
 
@@ -3884,7 +3884,7 @@ func TestUnavailableAgentErrorUsesAttachedLimitClassification(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex",
+		t.Context(), testWorkerID, job, "codex", "",
 		agent.MarkUnavailable(agent.WithLimitClassification(
 			errors.New("bounded diagnostics"),
 			agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: "codex"},

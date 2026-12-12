@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -426,7 +427,7 @@ func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
 	problems, _, _ := reviewAgentProblems(t.Context(), cfg)
 	require.Empty(t, problems)
 
-	agent.MarkSignInNeeded("test")
+	agent.MarkSignInNeeded("test", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 	problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
 	want := "test isn't signed in. Sign in to its CLI. (sign-in needed)"
@@ -444,7 +445,7 @@ func TestReviewAgentHealthShowsDaemonPathOnlyWhenItExplainsTheProblem(t *testing
 	cfg.DefaultAgent = "test"
 	t.Setenv("PATH", "/daemon/only/bin")
 
-	agent.MarkSignInNeeded("test")
+	agent.MarkSignInNeeded("test", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 	health, _ := reviewAgentHealth(t.Context(), cfg)
 	assert.False(t, health.Healthy)
@@ -478,9 +479,49 @@ func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 	c.wait()
 	require.True(t, c.observe(cfg).Healthy)
 
-	agent.MarkSignInNeeded(name)
+	agent.MarkSignInNeeded(name, "")
 	assert.False(t, c.observe(cfg).Healthy, "status right after the failed review must report the sign-out")
 
 	agent.ClearSignInNeeded(name)
 	assert.True(t, c.observe(cfg).Healthy, "status right after a successful review must clear it")
+}
+
+// A sign-in change that lands while a check is running may have been missed by
+// that check, so the request waits for the follow-up check. Overlapping
+// requests must not panic or hang.
+func TestAgentHealthCacheSettlesSignInChangeDuringRunningCheck(t *testing.T) {
+	cfg := config.DefaultConfig()
+	const name = "signout-overlap-agent"
+	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+	c := newAgentHealthCache()
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var runs atomic.Int32
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		out := storage.ComponentHealth{Name: "agents", Healthy: !agent.SignInNeeded(name)}
+		if runs.Add(1) == 2 {
+			started <- struct{}{}
+			<-release // the check that began before the sign-out
+		}
+		return out, agentAvailability{}
+	}
+	t.Cleanup(c.stop)
+	c.start(cfg)
+	c.wait()
+	require.True(t, c.observe(cfg).Healthy)
+
+	c.refresh(cfg) // run 2 reads the signed-in state, then blocks
+	<-started
+	agent.MarkSignInNeeded(name, "")
+	var wg sync.WaitGroup
+	results := make(chan bool, 4)
+	for range 4 {
+		wg.Go(func() { results <- c.observe(cfg).Healthy })
+	}
+	close(release)
+	wg.Wait()
+	close(results)
+	for healthy := range results {
+		assert.False(t, healthy)
+	}
 }

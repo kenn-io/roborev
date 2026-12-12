@@ -17,8 +17,10 @@ var signInErrorPattern = regexp.MustCompile(
 		`missing bearer or basic authentication`,
 )
 
+// signedOut maps a canonical agent name to the executable that reported the
+// failure, which is "" when it is unknown.
 var (
-	signedOut   sync.Map // canonical agent name -> struct{}
+	signedOut   sync.Map
 	signInEpoch atomic.Uint64
 )
 
@@ -26,23 +28,26 @@ var (
 // health result can tell that it predates one.
 func SignInEpoch() uint64 { return signInEpoch.Load() }
 
+// Executable returns the base name of the command a runs, or "" when a isn't
+// a command agent.
+func Executable(a Agent) string {
+	if ca, ok := a.(CommandAgent); ok {
+		return commandBaseName(ca.CommandName())
+	}
+	return ""
+}
+
 // IsSignInError reports whether an agent failure message says the agent CLI
 // is not signed in.
 func IsSignInError(msg string) bool {
 	return signInErrorPattern.MatchString(msg)
 }
 
-// SignInMessage is the message a person sees when name needs to sign in. It
-// names the executable that will run, since Gemini resolves to agy when
-// that's installed.
-func SignInMessage(name string) string {
+// signInMessage is the message a person sees when name needs to sign in. It
+// names a login command only for an executable whose login is known; any
+// other executable gets generic guidance.
+func signInMessage(name, command string) string {
 	name = CanonicalName(name)
-	command := ""
-	if a, err := Get(name); err == nil {
-		if ca, ok := applyResolvedCommand(a).(CommandAgent); ok {
-			command = commandBaseName(ca.CommandName())
-		}
-	}
 	switch command {
 	case "claude":
 		return fmt.Sprintf("%s isn't signed in. Run `claude auth login`.", name)
@@ -52,26 +57,35 @@ func SignInMessage(name string) string {
 	return fmt.Sprintf("%s isn't signed in. Sign in to its CLI.", name)
 }
 
-// SignInErrorText returns the stored job error for a signed-out agent: the
-// sign-in instruction, then the agent's own output under Details.
-func SignInErrorText(name, details string) string {
-	return SignInMessage(name) + "\n\nDetails: " + strings.TrimSpace(details)
+// SignInMessage is the message for an agent whose failure MarkSignInNeeded
+// recorded, based on the executable that failed.
+func SignInMessage(name string) string {
+	command, _ := signedOut.Load(CanonicalName(name))
+	c, _ := command.(string)
+	return signInMessage(name, c)
 }
 
-// MarkSignInNeeded records that name failed with a sign-in error. It stays
-// recorded until a review by that agent succeeds.
-func MarkSignInNeeded(name string) {
-	signedOut.Store(CanonicalName(name), struct{}{})
+// SignInErrorText returns the stored job error for a signed-out agent whose
+// failed run used command: the sign-in instruction, then the agent's own
+// output under Details.
+func SignInErrorText(name, command, details string) string {
+	return signInMessage(name, command) + "\n\nDetails: " + strings.TrimSpace(details)
+}
+
+// MarkSignInNeeded records that name failed with a sign-in error from the
+// executable command. It stays recorded until a run by that agent succeeds.
+func MarkSignInNeeded(name, command string) {
+	signedOut.Store(CanonicalName(name), command)
 	signInEpoch.Add(1)
 }
 
-// ClearSignInNeeded forgets a sign-in failure after a successful review.
+// ClearSignInNeeded forgets a sign-in failure after a successful run.
 func ClearSignInNeeded(name string) {
 	signedOut.Delete(CanonicalName(name))
 	signInEpoch.Add(1)
 }
 
-// SignInNeeded reports whether name's last review failed for lack of sign-in.
+// SignInNeeded reports whether name's last run failed for lack of sign-in.
 func SignInNeeded(name string) bool {
 	_, ok := signedOut.Load(CanonicalName(name))
 	return ok

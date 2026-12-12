@@ -22,7 +22,7 @@ func TestIsSignInError(t *testing.T) {
 }
 
 func TestSignInNeededClearsAfterSuccess(t *testing.T) {
-	MarkSignInNeeded("claude")
+	MarkSignInNeeded("claude", "claude")
 	t.Cleanup(func() { ClearSignInNeeded("claude-code") })
 	assert.True(t, SignInNeeded("claude-code"))
 	assert.Equal(t, "claude-code isn't signed in. Run `claude auth login`.", SignInMessage("claude"))
@@ -30,7 +30,15 @@ func TestSignInNeededClearsAfterSuccess(t *testing.T) {
 	assert.False(t, SignInNeeded("claude"))
 }
 
-func TestSignInMessageOnlyNamesVerifiedLogins(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	assert.NotContains(t, SignInMessage("gemini"), "gemini login")
+func TestSignInMessageFollowsTheExecutable(t *testing.T) {
+	for _, tc := range []struct{ name, command, want string }{
+		{"codex", "codex", "codex isn't signed in. Run `codex login`."},
+		{"gemini", "agy", "gemini isn't signed in. Run `agy login`."},
+		{"codex", "codex-nightly", "codex isn't signed in. Sign in to its CLI."},
+		{"gemini", "gemini", "gemini isn't signed in. Sign in to its CLI."},
+		{"codex", "", "codex isn't signed in. Sign in to its CLI."},
+	} {
+		assert.Equal(t, tc.want, signInMessage(tc.name, tc.command), tc.name+" "+tc.command)
+		assert.Equal(t, tc.want+"\n\nDetails: raw", SignInErrorText(tc.name, tc.command, " raw "))
+	}
 }

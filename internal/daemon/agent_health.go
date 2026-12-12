@@ -89,7 +89,12 @@ type agentHealthCache struct {
 	refreshing   bool
 	dirty        bool
 	dirtyCfg     *config.Config
-	wg           sync.WaitGroup
+	// running closes when the running check finishes; next closes when the
+	// follow-up check queued behind it finishes.
+	running  chan struct{}
+	next     chan struct{}
+	runEpoch uint64 // sign-in epoch when the running check started
+	wg       sync.WaitGroup
 }
 
 func newAgentHealthCache() *agentHealthCache {
@@ -104,8 +109,16 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 		return
 	}
 	c.refreshing = true
+	done := c.next
+	if done == nil {
+		done = make(chan struct{})
+	}
+	c.next = nil
+	c.running = done
+	epoch := agent.SignInEpoch()
+	c.runEpoch = epoch
 	c.wg.Go(func() {
-		epoch := agent.SignInEpoch()
+		defer close(done)
 		health, availability := c.run(c.ctx, cfg)
 		if c.repos != nil {
 			if repos := c.repos(c.ctx); len(repos) > 0 {
@@ -118,6 +131,10 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 		if c.ctx.Err() != nil {
 			c.dirty = false
 			c.dirtyCfg = nil
+			if c.next != nil {
+				close(c.next)
+				c.next = nil
+			}
 			return
 		}
 		first := !c.checked
@@ -176,22 +193,37 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 // two seconds.
 const signInSettleTimeout = time.Second
 
-// settleSignIn runs a fresh check and waits for it, up to signInSettleTimeout,
-// when an agent signed out or in after the last result, so a request made
-// right after a sign-in failure reports it.
+// settleSignIn waits, up to signInSettleTimeout, for a check that starts after
+// an agent signed out or in since the last result, so a request made right
+// after a sign-in failure reports it. A check already running may have read
+// the old state, so it waits for the follow-up behind it.
 func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 	c.mu.Lock()
-	stale := c.checked && c.epoch != agent.SignInEpoch()
-	c.mu.Unlock()
-	if !stale {
+	if !c.checked || c.epoch == agent.SignInEpoch() || c.ctx.Err() != nil {
+		c.mu.Unlock()
 		return
 	}
-	c.refresh(cfg)
-	done := make(chan struct{})
-	go func() { c.wg.Wait(); close(done) }()
+	var wait chan struct{}
+	if c.refreshing && c.runEpoch == agent.SignInEpoch() {
+		wait = c.running
+	} else if c.refreshing {
+		if c.next == nil {
+			c.next = make(chan struct{})
+		}
+		c.dirty = true
+		c.dirtyCfg = cfg
+		wait = c.next
+	} else {
+		c.refreshLocked(cfg)
+		wait = c.running
+	}
+	c.mu.Unlock()
+	timer := time.NewTimer(signInSettleTimeout)
+	defer timer.Stop()
 	select {
-	case <-done:
-	case <-time.After(signInSettleTimeout):
+	case <-wait:
+	case <-timer.C:
+	case <-c.ctx.Done():
 	}
 }
 

@@ -219,7 +219,7 @@ synthesis_agent = "test"
 `), 0o600))
 	repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
 	require.NoError(t, err)
-	agent.MarkSignInNeeded("test")
+	agent.MarkSignInNeeded("test", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 
 	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, config.DefaultConfig())
