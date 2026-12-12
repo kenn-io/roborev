@@ -66,6 +66,50 @@ it("restores the draft after session recovery interrupts posting", async () => {
   );
 });
 
+it("keeps a restored draft when posting fails before the review loads", async () => {
+  const runtime = makeTestAppRuntime();
+  const load = Promise.withResolvers<{
+    responses: { id: number; responder: string; response: string }[];
+  }>();
+  const oldComment = { id: 1, responder: "web", response: "Same comment" };
+  const api = {
+    getReview: vi.fn(({ job_id }) =>
+      Promise.resolve({ job_id, closed: false }),
+    ),
+    getReviewProjection: vi
+      .fn()
+      .mockImplementationOnce(() => load.promise)
+      .mockResolvedValue({ responses: [oldComment] }),
+    addComment: vi.fn(() => Promise.reject(new TypeError("connection lost"))),
+  };
+  const review = createReviewStore({
+    api: api as never,
+    runtime,
+    owner: "delayed-draft",
+  });
+  try {
+    review.setSelectedJobId(42);
+    state.review = review;
+    const view = render(ResponseList);
+    await fireEvent.input(screen.getByPlaceholderText("Add a comment..."), {
+      target: { value: "Same comment" },
+    });
+    view.unmount();
+    review.loadReview(42);
+    await waitFor(() => expect(api.getReviewProjection).toHaveBeenCalledOnce());
+    render(ResponseList);
+    const input = screen.getByPlaceholderText("Add a comment...");
+    expect(input).toHaveValue("Same comment");
+    await fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(api.addComment).toHaveBeenCalledOnce());
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(input).toHaveValue("Same comment");
+  } finally {
+    load.resolve({ responses: [oldComment] });
+    await Effect.runPromise(runtime.disposeEffect);
+  }
+});
+
 it("keeps each review's draft when switching jobs while mounted", async () => {
   const runtime = makeTestAppRuntime();
   const review = createReviewStore({
