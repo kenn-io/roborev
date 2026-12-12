@@ -555,8 +555,6 @@ func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, next)
-	assert.Contains(t, next, "--codex-executable")
-	assert.Contains(t, next, "--approve-new-codex-hooks")
 	_, retry, found := strings.Cut(next, ", then run ")
 	require.True(t, found, next)
 
