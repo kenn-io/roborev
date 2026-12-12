@@ -129,9 +129,10 @@ the automatic width. The queue keeps at least 40 columns and the detail pane
 keeps at least 60. Dragging is unavailable while the detail pane has focus,
 because mouse capture is released there for text selection.
 
-Press `L` to lock the stacked or split preference for the TUI session. A split
-preference falls back to stacked when the terminal is too small and returns when
-it grows again. Prompt, comment, help, log, and task screens remain full-screen.
+Press `L` to lock the stacked or split preference for the TUI session. To start
+every session with one, set `[tui] layout` to `stacked` or `split` in
+`~/.roborev/config.toml`. A split preference falls back to stacked when the
+terminal is too small and returns when it grows again. Prompt, comment, help, log, and task screens remain full-screen.
 The queue also drops lower-priority columns as needed to preserve the most
 useful fields in its narrower pane.
 

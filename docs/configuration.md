@@ -1552,6 +1552,7 @@ default = "block"                 # Trusted candidate-gate policy: block, warn, 
 filter_repo = false               # Show all repos on startup (default: current repo)
 filter_branch = false             # Show all branches on startup (default: current branch)
 split_list_width = 72             # Split queue pane width in columns; 0 = automatic
+layout = "stacked"                # Start stacked or split; empty = choose by terminal size
 ```
 
 ### Global Options
@@ -1608,6 +1609,7 @@ split_list_width = 72             # Split queue pane width in columns; 0 = autom
 | `tui.filter_repo` | bool | true | Auto-filter TUI to the current repo on startup | N/A |
 | `tui.filter_branch` | bool | true | Auto-filter TUI to the current branch/worktree on startup | N/A |
 | `tui.split_list_width` | int | 0 | Border-box width of the split-screen queue pane. Drag the divider to set it; 0 restores the automatic width | N/A |
+| `tui.layout` | string | - | Queue layout on startup: `split` or `stacked`; empty chooses by terminal size. `L` still switches it for the session | N/A |
 | `mouse_enabled` | bool | true | Enable mouse interactions in the TUI (also togglable from the TUI options menu) | N/A |
 | `tab_width` | int | 2 | Tab expansion width for code blocks in TUI (1-16) | N/A |
 | `column_borders` | bool | false | Show `▕` separators between TUI columns | N/A |
