@@ -314,6 +314,27 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     });
   }
 
+  // Reads the submitted job's own comments when the request runs, so an older
+  // identical comment can't pass for the new one after a job switch.
+  const postComment = (
+    jobId: number,
+    text: string,
+    setBaseline: (ids: ReadonlySet<number>) => void,
+  ) =>
+    Effect.gen(function* () {
+      const existing =
+        selectedJobId === jobId
+          ? responses
+          : (yield* reconcileReview(jobId)).responses;
+      setBaseline(new Set(existing.map((r) => r.id)));
+      return yield* executeRoborevRequest("add Roborev comment", (signal) =>
+        api.addComment(
+          { job_id: jobId, commenter: "web", comment: text },
+          { signal },
+        ),
+      );
+    });
+
   const addCommentEffect = (
     jobId: number,
     text: string,
@@ -321,16 +342,12 @@ export function createReviewStore(opts: ReviewStoreOptions) {
   ) =>
     Effect.gen(function* () {
       const workflow = yield* RoborevWorkflow;
-      let baselineResponseIDs = new Set<number>();
+      let baselineResponseIDs: ReadonlySet<number> | undefined;
       const response = yield* workflow.mutate({
         key: `review:${jobId}`,
         operation: "add Roborev comment",
-        mutation: executeRoborevRequest("add Roborev comment", (signal) => {
-          baselineResponseIDs = new Set(responses.map((r) => r.id));
-          return api.addComment(
-            { job_id: jobId, commenter: "web", comment: text },
-            { signal },
-          );
+        mutation: postComment(jobId, text, (ids) => {
+          baselineResponseIDs = ids;
         }).pipe(
           Effect.tap(() => Effect.sync(() => callbacks?.onSuccess?.())),
           Effect.catchTag("RoborevHTTPError", (cause) =>
@@ -347,7 +364,7 @@ export function createReviewStore(opts: ReviewStoreOptions) {
             Effect.map((authority) => {
               const accepted = authority.responses.find(
                 (candidate) =>
-                  !baselineResponseIDs.has(candidate.id) &&
+                  baselineResponseIDs?.has(candidate.id) === false &&
                   candidate.responder === "web" &&
                   candidate.response === text,
               );
