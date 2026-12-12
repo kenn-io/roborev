@@ -68,8 +68,10 @@ func loginShellPATH(ctx context.Context, shell string, timeout time.Duration) (s
 	}
 	cmd := exec.CommandContext(ctx, shell, "-l", "-i", "-c", expression)
 	cmd.WaitDelay = 250 * time.Millisecond
-	out, err := outputIgnoringWaitDelay(cmd)
-	if err != nil {
+	// ErrWaitDelay means the shell exited cleanly but a background child kept
+	// stdout open; the output is complete.
+	out, err := cmd.Output()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", err
 	}
 	_, after, ok := strings.Cut(string(out), "__ROBOREV_PATH_BEGIN__")
@@ -81,14 +83,4 @@ func loginShellPATH(ctx context.Context, shell string, timeout time.Duration) (s
 		return "", fmt.Errorf("login shell returned incomplete PATH")
 	}
 	return path, nil
-}
-
-// outputIgnoringWaitDelay treats ErrWaitDelay as success: the shell exited
-// cleanly but a background child kept stdout open, and the output is complete.
-func outputIgnoringWaitDelay(cmd *exec.Cmd) ([]byte, error) {
-	out, err := cmd.Output()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil
-	}
-	return out, err
 }
