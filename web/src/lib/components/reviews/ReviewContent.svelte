@@ -169,18 +169,19 @@
   }
 
   .review-failure details {
-    display: inline-block;
-    max-width: 100%;
     margin-top: var(--space-2);
-    text-align: left;
   }
 
   .review-failure summary {
     cursor: pointer;
+    list-style-position: inside;
   }
 
   .review-failure pre {
-    margin: var(--space-2) 0 0;
+    max-width: 100%;
+    margin: var(--space-2) auto 0;
+    width: fit-content;
+    text-align: left;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font-size: var(--font-size-sm);
