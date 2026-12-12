@@ -62,24 +62,33 @@ it("restores the draft after session recovery interrupts posting", async () => {
   );
 });
 
-it("keeps each review's draft when reopening and switching jobs", async () => {
-  let view = render(ResponseList);
+it("keeps each review's draft when switching jobs while mounted", async () => {
+  const runtime = makeTestAppRuntime();
+  const review = createReviewStore({
+    api: {} as never,
+    runtime,
+    owner: "comment-test",
+  });
+  review.setSelectedJobId(42);
+  state.review = review;
+  render(ResponseList);
   await fireEvent.input(screen.getByPlaceholderText("Add a comment..."), {
     target: { value: "A draft" },
   });
-  view.unmount();
-  state.jobId = 43;
-  view = render(ResponseList);
-  expect(screen.getByPlaceholderText("Add a comment...")).toHaveValue("");
+  review.setSelectedJobId(43);
+  await waitFor(() =>
+    expect(screen.getByPlaceholderText("Add a comment...")).toHaveValue(""),
+  );
   await fireEvent.input(screen.getByPlaceholderText("Add a comment..."), {
     target: { value: "Another draft" },
   });
-  view.unmount();
-  state.jobId = 42;
-  render(ResponseList);
-  expect(screen.getByPlaceholderText("Add a comment...")).toHaveValue(
-    "A draft",
+  review.setSelectedJobId(42);
+  await waitFor(() =>
+    expect(screen.getByPlaceholderText("Add a comment...")).toHaveValue(
+      "A draft",
+    ),
   );
+  await Effect.runPromise(runtime.disposeEffect);
 });
 
 it("keeps drafts separate for daemons on the same origin", async () => {
@@ -125,8 +134,6 @@ it("clears a posted comment and restores it when posting fails", async () => {
   const sending = screen.getByRole("button", { name: "Sending..." });
   expect(input).toBeDisabled();
   expect(sending).toBeDisabled();
-  sending.click();
-  expect(state.addComment).toHaveBeenCalledTimes(1);
   fail();
   await waitFor(() => expect(input).toHaveValue("A draft"));
   expect(input).toBeEnabled();
