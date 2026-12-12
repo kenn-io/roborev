@@ -243,7 +243,7 @@ func newServerWithLogs(
 		goalGate:           newGoalGate(),
 		hookBinary:         daemonHookBinary,
 		agentHealth:        newAgentHealthCache(),
-		recheckBudget:      5 * time.Second,
+		recheckBudget:      15 * time.Second,
 		daemonTLS:          cfg.DaemonTLS,
 		db:                 db,
 		appOpened:          telemetry.AppOpenedLimiter{Database: db},
