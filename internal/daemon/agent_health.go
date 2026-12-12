@@ -175,6 +175,8 @@ func (c *agentHealthCache) stop() {
 	c.cancel()
 	// Wait for a start that already passed its context check to register its work.
 	c.mu.Lock()
+	c.dirty = false
+	c.dirtyCfg = nil
 	c.mu.Unlock()
 	c.wg.Wait()
 }

@@ -326,10 +326,10 @@ func TestAgentHealthCache(t *testing.T) {
 }
 
 type pausedHealthContext struct {
-	context.Context
-	entered chan struct{}
-	release chan struct{}
-	once    atomic.Bool
+	context.Context //nolint:containedctx // test wrapper pauses the cache's context check
+	entered         chan struct{}
+	release         chan struct{}
+	once            atomic.Bool
 }
 
 func (c *pausedHealthContext) Err() error {
