@@ -890,11 +890,18 @@
     font-size: var(--font-size-sm);
   }
 
+  /* The hint stays on one line beside the button while there's room; on a
+     narrow panel the button drops under it instead of squeezing the hint. */
   .agent-refresh {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-4);
+    gap: var(--space-3) var(--space-4);
     margin-bottom: var(--space-5);
+  }
+
+  .agent-refresh .hint {
+    font-size: var(--font-size-sm);
   }
 
   .agent-grid {

@@ -53,30 +53,32 @@
 
 {#if daemon}
   <div class="daemon-status">
-    <span
-      class="conn-indicator"
-      class:connected={connection === "Connected"}
-      class:no-agent={connection === "No review agent"}
-      title={connection}
-    >
-      <span class="conn-dot"></span>
-      {connection}
-    </span>
-
-    {#if showRecheck}
-      <button
-        class="retry-btn"
-        disabled={daemon.isRechecking()}
-        onclick={recheck}
+    <div class="conn-group">
+      <span
+        class="conn-indicator"
+        class:connected={connection === "Connected"}
+        class:no-agent={connection === "No review agent"}
+        title={connection}
       >
-        {daemon.isRechecking() ? "Checking..." : "Check again"}
-      </button>
-      {#if showRecheckError}
-        <span class="recheck-error" role="alert"
-          >Couldn't check for agents. Try again.</span
+        <span class="conn-dot"></span>
+        {connection}
+      </span>
+
+      {#if showRecheck}
+        <button
+          class="retry-btn"
+          disabled={daemon.isRechecking()}
+          onclick={recheck}
         >
+          {daemon.isRechecking() ? "Checking..." : "Check again"}
+        </button>
+        {#if showRecheckError}
+          <span class="recheck-error" role="alert"
+            >Couldn't check for agents. Try again.</span
+          >
+        {/if}
       {/if}
-    {/if}
+    </div>
 
     {#if daemon.isAvailable()}
       <span class="separator"></span>
@@ -126,6 +128,14 @@
     flex-shrink: 0;
     flex-wrap: wrap;
     max-width: 100%;
+  }
+
+  .conn-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    min-width: 0;
   }
 
   .conn-indicator {
@@ -193,6 +203,18 @@
     background: var(--review-failed);
   }
 
+  /* A wrapped row would leave separators at its ends, so a narrow strip
+     spaces its items by gap alone. */
+  @media (max-width: 640px) {
+    .separator {
+      display: none;
+    }
+
+    .status-counts {
+      flex-wrap: wrap;
+    }
+  }
+
   .retry-btn {
     padding: 2px 8px;
     border: 1px solid var(--border-default);
@@ -208,6 +230,7 @@
     opacity: 0.6;
   }
 
+  /* Drops under the label and button rather than widening the status strip. */
   .recheck-error {
     flex-basis: 100%;
     color: var(--review-failed);
