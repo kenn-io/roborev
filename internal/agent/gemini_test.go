@@ -49,7 +49,7 @@ func TestVersionGatesFeatures(t *testing.T) {
 		{name: "Gemini version probe fails", cli: "gemini", version: "unknown", sessionID: "old-session", wantStream: true, wantResult: `{"passed":true,"findings":[]}`, wantStdin: "prompt", wantApproval: "plan"},
 		{name: "Gemini 0.11 agentic stream without resume", cli: "gemini", version: "0.11.0", agentic: true, sessionID: "old-session", wantStdin: "prompt", wantStream: true, wantResult: `{"passed":true,"findings":[]}`, wantApproval: "yolo"},
 		{name: "Gemini 0.20 agentic resume uses stdin", cli: "gemini", version: "0.20.0", agentic: true, sessionID: "old-session", resumeFlag: "--resume", wantStdin: "prompt", wantStream: true, wantResult: `{"passed":true,"findings":[]}`, wantApproval: "yolo"},
-		{name: "Antigravity 1.0.8 without resume", cli: "agy", version: "1.0.8", sessionID: "old-session", wantPrint: true, wantStdin: "prompt\n", wantResult: "Plain review"},
+		{name: "Antigravity 1.0.8 without resume", cli: "agy", version: "1.0.8", sessionID: "old-session", wantPrint: true, wantStdin: "prompt\n\n" + readOnlyReviewNotice + "\n", wantResult: "Plain review"},
 		{name: "Antigravity 1.1.7 prompt without resume", cli: "agy", version: "1.1.7", sessionID: "old-session", wantPrompt: "prompt", wantResult: "Plain review"},
 		{name: "Antigravity 1.1.8 stream", cli: "agy", version: "1.1.8", sessionID: "old-session", resumeFlag: "--conversation", wantStream: true, wantResult: "RESUME_OK", wantPrompt: "prompt"},
 		{name: "Antigravity version probe fails", cli: "agy", version: "unknown", sessionID: "old-session", wantPrompt: "prompt", wantResult: "Plain review"},
@@ -778,7 +778,7 @@ echo "No issues found."
 
 	stdinBytes, readErr := os.ReadFile(stdinFile)
 	require.NoError(t, readErr)
-	assert.Equal(t, big+"\n", string(stdinBytes))
+	assert.Equal(t, big+"\n\n"+readOnlyReviewNotice+"\n", string(stdinBytes))
 
 	argsBytes, readErr := os.ReadFile(argsFile)
 	require.NoError(t, readErr)
