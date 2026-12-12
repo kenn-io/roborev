@@ -43,7 +43,7 @@ require (
 	github.com/yuin/goldmark/v2 v2.1.16
 	gitlab.com/gitlab-org/api/client-go/v3 v3.40.0
 	go.kenn.io/kata v0.26.0
-	go.kenn.io/kit v0.66.1-0.20261211221952-9ac669f485bb
+	go.kenn.io/kit v0.66.1-0.20261212010158-c011cde71888
 	golang.org/x/mod v0.43.0
 	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
