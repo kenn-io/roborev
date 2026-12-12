@@ -1,6 +1,7 @@
 <script module lang="ts">
   import { Drafts } from "@kenn-io/kit-ui";
-  const draftStores = new Map<string, Drafts>();
+  import { SvelteMap } from "svelte/reactivity";
+  const draftStores = new SvelteMap<string, Drafts>();
 </script>
 
 <script lang="ts">
@@ -9,7 +10,8 @@
   import { getReviewStores } from "../../stores/context";
   const basePath = getBasePath();
   const drafts =
-    draftStores.get(basePath) ?? new Drafts(`roborev-review-comments:${basePath}`);
+    draftStores.get(basePath) ??
+    new Drafts(`roborev-review-comments:${basePath}`);
   draftStores.set(basePath, drafts);
   const stores = getReviewStores();
   const jobId = $derived(stores.roborevReview?.getSelectedJobId());
