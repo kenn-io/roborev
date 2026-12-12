@@ -209,7 +209,8 @@ func (c *agentHealthCache) discoverPATH(ctx context.Context) error {
 	}
 	previous := os.Getenv("PATH")
 	previousDirs := filepath.SplitList(previous)
-	merged, _ := procutil.AppendPathDirs(path, previousDirs)
+	loginPath, _ := procutil.AppendPathDirs("", filepath.SplitList(path))
+	merged, _ := procutil.AppendPathDirs(loginPath, previousDirs)
 	if merged != previous {
 		var added []string
 		for _, dir := range filepath.SplitList(path) {

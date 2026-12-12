@@ -20,6 +20,33 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+func TestRecheckAgentsRepeatedLoginProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("PATH", "/usr/bin:/bin")
+	bin := filepath.Join(home, "bin")
+	require.NoError(t, os.Mkdir(bin, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".profile"), []byte("export PATH=\"$HOME/bin:$PATH\"\n"), 0600))
+	c := newAgentHealthCache()
+	t.Cleanup(c.stop)
+	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{}
+	}
+	for range 2 {
+		result, ok := c.startRecheck(config.DefaultConfig)
+		require.True(t, ok)
+		<-result
+	}
+	count := 0
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == bin {
+			count++
+		}
+	}
+	require.Equal(t, 1, count)
+}
+
 func TestRecheckAgentsUsesLoginRuntimeForReview(t *testing.T) {
 	oldBin, loginBin, home := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)

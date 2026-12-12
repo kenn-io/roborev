@@ -38,9 +38,11 @@ zsh, use `~/.zshrc` or `~/.zprofile`; for bash, use `~/.bash_profile`, or
 `~/.profile` when `~/.bash_profile` doesn't exist; for fish, use
 `~/.config/fish/config.fish`. The daemon runs your interactive login shell
 (`-l -i`), using `SHELL` or your account's shell when `SHELL` is unset or
-unusable. To remove directories or change their order, or when using only the
-CLI, run `roborev daemon restart` from a shell where the agent works. You can
-also set the agent's `*_cmd` config key to an absolute path.
+unusable. Check again also applies the login shell's directory order, but keeps
+directories already in the daemon's `PATH` if the shell no longer lists them. To
+remove those directories, or when using only the CLI, run
+`roborev daemon restart` from a shell where the agent works. You can also set
+the agent's `*_cmd` config key to an absolute path.
 
 See [Diagnosing Setup](/docs/commands/#diagnosing-setup) for the full list of
 checks.
