@@ -853,30 +853,15 @@
                     </div>
                     {#if hookError}
                       {@render actionNotice(hookError)}
-                      {@render initCommands(
-                        cmds,
-                        `Copy init command for ${repo.name}`,
-                      )}
-                    {:else if !local}
-                      {@render initCommands(
-                        cmds,
-                        `Copy init command for ${repo.name}`,
-                      )}
                     {/if}
+                    {@render initCommands(
+                      cmds,
+                      `Copy init command for ${repo.name}`,
+                    )}
                   </li>
                 {/each}
               </ul>
-              {#if local}
-                <p class="hint">Or run in the repository:</p>
-                {#if missingHook.length === 1}
-                  {@render initCommands(
-                    repoInitCommands(missingHook[0].root_path),
-                    "Copy command",
-                  )}
-                {:else}
-                  {@render genericInit()}
-                {/if}
-              {:else}
+              {#if !local}
                 <p class="hint">
                   Run the command above on the computer hosting this page.
                 </p>
