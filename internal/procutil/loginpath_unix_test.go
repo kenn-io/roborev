@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +63,26 @@ func TestLoginShellTimeout(t *testing.T) {
 	require.NoError(t, os.WriteFile(sleeper, []byte(fmt.Sprintf("#!%s\nIFS= read -r -t 2 < /dev/zero\nprintf '__ROBOREV_PATH_BEGIN__/bin__ROBOREV_PATH_END__'\n", bash)), 0o755))
 	_, err = loginShellPATH(t.Context(), sleeper, 100*time.Millisecond) //nolint:kennlint // deadlinetest: an external shell must be stopped by its real deadline
 	require.Error(t, err)
+}
+
+func TestLoginShellPATHWithBackgroundChild(t *testing.T) {
+	dir := t.TempDir()
+	shell := filepath.Join(dir, "shell")
+	pidFile := filepath.Join(dir, "child.pid")
+	script := fmt.Sprintf("#!/bin/sh\n/bin/sleep 30 &\nprintf '%%s\\n' \"$!\" > %q\nprintf '__ROBOREV_PATH_BEGIN__/example/bin__ROBOREV_PATH_END__'\n", pidFile)
+	require.NoError(t, os.WriteFile(shell, []byte(script), 0o755))
+	defer func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				if child, err := os.FindProcess(pid); err == nil {
+					_ = child.Kill()
+				}
+			}
+		}
+	}()
+	path, err := loginShellPATH(t.Context(), shell, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "/example/bin", path)
 }
 
 func TestLoginShellBashProfile(t *testing.T) {
