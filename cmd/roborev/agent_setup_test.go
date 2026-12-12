@@ -325,7 +325,9 @@ func TestAgentSetupKeepsForeignHook(t *testing.T) {
 			found = true
 			assert.Equal(t, agentsetup.StateForeign, row.State)
 			assert.Contains(t, row.Reason, "manager")
-			assert.Contains(t, row.NextStep, "--replace")
+			assert.Contains(t, row.NextStep, "Remove these hooks")
+			assert.Contains(t, row.NextStep, filepath.Base(hooksPath))
+			assert.Contains(t, row.NextStep, "then run roborev agent setup --agent claude")
 		}
 	}
 	assert.True(t, found, "hooks row missing")
@@ -556,9 +558,14 @@ func TestAgentSetupCodexForeignHookRetryPreservesConsent(t *testing.T) {
 	require.NotEmpty(t, next)
 	assert.Contains(t, next, "--codex-executable")
 	assert.Contains(t, next, "--approve-new-codex-hooks")
+	assert.Contains(t, next, "Remove these hooks")
+	assert.Contains(t, next, filepath.Base(path))
+	_, retry, found := strings.Cut(next, ", then run ")
+	require.True(t, found, next)
 
-	// Follow the suggested retry and check the installed hook.
-	fields := setupCommandArgs(t, next)
+	// Remove the foreign hook, then follow the suggested retry.
+	require.NoError(t, os.Remove(path))
+	fields := setupCommandArgs(t, retry)
 	out, stderr, err := runSetupWithStderr(fields...)
 	require.NoError(t, err, "stdout: %s\nstderr: %s", out, stderr)
 	assert.NotEqual(t, foreign, readFile(t, path))
