@@ -2,7 +2,10 @@
 // Only a path with a separator counts, so a short entry such as `a` matching
 // ordinary words still gets named.
 export function withPath(path: string, message: string): string {
-  return /[\\/]/.test(path) && message.includes(path)
-    ? message
-    : `${path}: ${message}`;
+  const windowsPath = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/)/.test(path);
+  const named =
+    message.includes(path) ||
+    (windowsPath &&
+      message.replaceAll("\\", "/").includes(path.replaceAll("\\", "/")));
+  return /[\\/]/.test(path) && named ? message : `${path}: ${message}`;
 }
