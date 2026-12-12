@@ -24,7 +24,9 @@
   // A sign-in error is the daemon's "<agent> isn't signed in. ..." instruction,
   // then the agent's own output after a Details delimiter.
   const signInFailure = $derived(
-    /^([^\n]* isn't signed in\.[^\n]*)\n\nDetails: ([\s\S]+)$/.exec(failureReason),
+    /^([^\n]* isn't signed in\.[^\n]*)\n\nDetails: ([\s\S]+)$/.exec(
+      failureReason,
+    ),
   );
   const failureSummary = $derived(signInFailure?.[1] ?? failureReason);
   const failureDetails = $derived(signInFailure?.[2] ?? "");
