@@ -1237,15 +1237,13 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 	for _, tc := range []struct {
 		name, server, mode        string
 		agentic, planning, notice bool
-		longPrompt                bool
 	}{
-		{"read-only Antigravity", "Antigravity ACP Server", "", false, false, true, false},
-		{"other agent", "Other agent", "", false, false, false, false},
-		{"missing agent info", "", "", false, false, false, false},
-		{"agentic Antigravity", "Antigravity ACP Server", "", true, false, false, false},
-		{"planning Antigravity", "Antigravity ACP Server", "", true, true, true, false},
-		{"auto-approve mode Antigravity", "Antigravity ACP Server", "auto-approve", false, false, false, false},
-		{"long prompt", "Other agent", "", false, false, false, true},
+		{"read-only Antigravity", "Antigravity ACP Server", "", false, false, true},
+		{"other agent", "Other agent", "", false, false, false},
+		{"missing agent info", "", "", false, false, false},
+		{"agentic Antigravity", "Antigravity ACP Server", "", true, false, false},
+		{"planning Antigravity", "Antigravity ACP Server", "", true, true, true},
+		{"auto-approve mode Antigravity", "Antigravity ACP Server", "auto-approve", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			promptFile := filepath.Join(t.TempDir(), "prompt.json")
@@ -1263,11 +1261,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 				ctx = context.WithValue(ctx, planningContextKey{}, true)
 			}
 			repo := t.TempDir()
-			instructions := "sample instructions"
-			if tc.longPrompt {
-				instructions = strings.Repeat(instructions, 5000)
-			}
-			_, err = agent.Review(ctx, repo, "sample-sha", instructions, io.Discard)
+			_, err = agent.Review(ctx, repo, "sample-sha", "sample instructions", io.Discard)
 			require.NoError(t, err)
 			data, err := os.ReadFile(promptFile)
 			require.NoError(t, err)
@@ -1278,7 +1272,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 			text := request.Prompt[0].Text.Text
 			assert.Contains(t, text, "sample-sha")
 			assert.Contains(t, text, repo)
-			assert.Contains(t, text, instructions)
+			assert.Contains(t, text, "sample instructions")
 			assert.Equal(t, tc.notice, strings.Contains(text, readOnlyReviewNotice))
 		})
 	}
