@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
@@ -229,6 +230,48 @@ func TestRecheckAgentsStopCancelsProbe(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestRecheckAgentsConcurrentCallersShareProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAgentHealthCache()
+		defer c.stop()
+		started, release := make(chan struct{}), make(chan struct{})
+		var probes atomic.Int32
+		c.probePATH = func(context.Context) (string, error) {
+			if probes.Add(1) == 1 {
+				close(started)
+			}
+			<-release
+			return "", nil
+		}
+		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
+		}
+		server := &Server{agentHealth: c, configWatcher: NewConfigWatcher("", config.DefaultConfig(), nil, nil), recheckBudget: 5 * time.Second}
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: true})
+		type response struct {
+			out *RecheckAgentsOutput
+			err error
+		}
+		results := make(chan response, 10)
+		call := func() { out, err := server.humaRecheckAgents(ctx, &struct{}{}); results <- response{out, err} }
+		go call()
+		<-started
+		for range 9 {
+			go call()
+		}
+		synctest.Wait()
+		close(release)
+		for range 10 {
+			r := <-results
+			if assert.NoError(t, r.err) {
+				assert.True(t, r.out.Body.ReviewAgentsAvailable)
+				assert.True(t, r.out.Body.AutomaticReviewAgentsAvailable)
+			}
+		}
+		require.EqualValues(t, 1, probes.Load())
+	})
+}
+
 func TestRecheckAgentsConcurrentClick(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
@@ -250,10 +293,11 @@ func TestRecheckAgentsConcurrentClick(t *testing.T) {
 	first, ok := c.startRecheck(func() *config.Config { return cfg })
 	require.True(t, ok)
 	<-started
-	_, ok = c.startRecheck(func() *config.Config { return cfg })
-	require.False(t, ok)
+	joined, ok := c.startRecheck(func() *config.Config { return cfg })
+	require.True(t, ok)
 	close(release)
 	require.True(t, (<-first).availability.manual)
+	require.True(t, (<-joined).availability.manual)
 	c.wait()
 	second, ok := c.startRecheck(func() *config.Config { return cfg })
 	require.True(t, ok)

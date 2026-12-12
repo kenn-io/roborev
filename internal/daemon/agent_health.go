@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -70,7 +69,7 @@ type agentHealthCache struct {
 	repos func(ctx context.Context) []watchedRepo
 
 	probePATH func(context.Context) (string, error)
-	clickBusy atomic.Bool
+	waiters   []chan agentRecheckResult // callers of the recheck in flight; guarded by mu
 
 	mu           sync.Mutex
 	started      uint64
@@ -232,37 +231,50 @@ type agentRecheckResult struct {
 	probeErr     error
 }
 
-// startRecheck runs a click's own check. It remains active after its caller times out.
+// startRecheck joins the check in flight or starts one, and returns a channel
+// that receives its result. The check remains active after a caller times out.
 func (c *agentHealthCache) startRecheck(getConfig func() *config.Config) (<-chan agentRecheckResult, bool) {
-	if !c.clickBusy.CompareAndSwap(false, true) {
-		return nil, false
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ctx.Err() != nil {
-		c.clickBusy.Store(false)
 		return nil, false
 	}
 	result := make(chan agentRecheckResult, 1)
-	c.wg.Go(func() {
-		defer c.clickBusy.Store(false)
-		probeErr := c.discoverPATH(c.ctx)
-		c.mu.Lock()
-		c.started++
-		seq := c.started
-		cfg := getConfig()
-		c.mu.Unlock()
-		health, availability := c.check(c.ctx, cfg)
-		c.mu.Lock()
-		if c.ctx.Err() != nil {
-			c.mu.Unlock()
-			return
-		}
-		c.storeLocked(seq, health, availability)
-		c.mu.Unlock()
-		result <- agentRecheckResult{availability: availability, probeErr: probeErr}
-	})
+	c.waiters = append(c.waiters, result)
+	if len(c.waiters) == 1 {
+		c.wg.Go(func() { c.finishRecheck(c.recheck(getConfig)) })
+	}
 	return result, true
+}
+
+func (c *agentHealthCache) recheck(getConfig func() *config.Config) (agentRecheckResult, bool) {
+	probeErr := c.discoverPATH(c.ctx)
+	c.mu.Lock()
+	c.started++
+	seq := c.started
+	cfg := getConfig()
+	c.mu.Unlock()
+	health, availability := c.check(c.ctx, cfg)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return agentRecheckResult{}, false
+	}
+	c.storeLocked(seq, health, availability)
+	return agentRecheckResult{availability: availability, probeErr: probeErr}, true
+}
+
+// finishRecheck hands the result to every caller that joined the check.
+func (c *agentHealthCache) finishRecheck(result agentRecheckResult, ok bool) {
+	c.mu.Lock()
+	waiters := c.waiters
+	c.waiters = nil
+	c.mu.Unlock()
+	for _, w := range waiters {
+		if ok {
+			w <- result
+		}
+	}
 }
 
 // repoReviewAvailability reports whether manual and automatic reviews can run

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -33,9 +34,23 @@ func loginShellFrom(passwd string) string {
 		}
 	}
 	if runtime.GOOS == "darwin" {
-		return "/bin/zsh"
+		return darwinLoginShell()
 	}
 	return "/bin/sh"
+}
+
+// darwinLoginShell asks the account service for the user's shell, which
+// /etc/passwd does not list on macOS.
+func darwinLoginShell() string {
+	if u, err := user.Current(); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "dscl", ".", "-read", "/Users/"+u.Username, "UserShell").Output()
+		if _, shell, ok := strings.Cut(string(out), "UserShell:"); err == nil && ok && filepath.IsAbs(strings.TrimSpace(shell)) {
+			return strings.TrimSpace(shell)
+		}
+	}
+	return "/bin/zsh"
 }
 
 // LoginShellPATH reads PATH from the user's interactive login shell.
