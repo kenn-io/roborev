@@ -1,11 +1,16 @@
 <script module lang="ts">
   import { Drafts } from "@kenn-io/kit-ui";
-  const drafts = new Drafts("roborev-review-comments");
+  const draftStores = new Map<string, Drafts>();
 </script>
 
 <script lang="ts">
   import ReadOnlyResponseList from "@kenn-io/roborev-ui/response-list";
+  import { getBasePath } from "../../base-path";
   import { getReviewStores } from "../../stores/context";
+  const basePath = getBasePath();
+  const drafts =
+    draftStores.get(basePath) ?? new Drafts(`roborev-review-comments:${basePath}`);
+  draftStores.set(basePath, drafts);
   const stores = getReviewStores();
   const jobId = $derived(stores.roborevReview?.getSelectedJobId());
   const key = $derived(jobId ? String(jobId) : "");

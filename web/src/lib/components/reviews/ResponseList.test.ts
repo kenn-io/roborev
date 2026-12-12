@@ -50,6 +50,34 @@ it("keeps each review's draft when reopening and switching jobs", async () => {
   );
 });
 
+it("keeps drafts separate for daemons on the same origin", async () => {
+  const meta = document.createElement("meta");
+  meta.name = "roborev-base-path";
+  document.head.append(meta);
+  try {
+    meta.content = "/a";
+    const view = render(ResponseList);
+    await fireEvent.input(screen.getByPlaceholderText("Add a comment..."), {
+      target: { value: "First daemon draft" },
+    });
+    view.unmount();
+    meta.content = "/b";
+    const second = render(ResponseList);
+    expect(screen.getByPlaceholderText("Add a comment...")).toHaveValue("");
+    await fireEvent.input(screen.getByPlaceholderText("Add a comment..."), {
+      target: { value: "Second daemon draft" },
+    });
+    second.unmount();
+    meta.content = "/a";
+    render(ResponseList);
+    expect(screen.getByPlaceholderText("Add a comment...")).toHaveValue(
+      "First daemon draft",
+    );
+  } finally {
+    meta.remove();
+  }
+});
+
 it("clears a posted comment and restores it when posting fails", async () => {
   state.addComment.mockImplementationOnce((_id, _text, callbacks) =>
     callbacks.onFailure(),
