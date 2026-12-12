@@ -212,6 +212,17 @@ func initialPIDsExited(initialPIDs map[int]struct{}, allowPID int) bool {
 	return true
 }
 
+// managedUpdateNoRestart applies --no-restart when a service manager owns the
+// daemon: update could otherwise stop a daemon outside that service and start
+// its replacement detached, in this shell's environment.
+func managedUpdateNoRestart(out io.Writer, noRestart bool) bool {
+	if _, managed := managedDaemon(); managed && !noRestart {
+		fmt.Fprintln(out, "Daemon is managed externally (daemon_managed or ROBOREV_NO_AUTOSTART); updating as with --no-restart. Restart it through its service manager.")
+		return true
+	}
+	return noRestart
+}
+
 func restartDaemonAfterUpdate(binDir string, noRestart bool) {
 	// Check for a responsive daemon first; fall back to runtime
 	// files so we don't silently skip when the daemon is running
@@ -906,6 +917,7 @@ unreadable.`,
 				return nil
 			}
 
+			noRestart = managedUpdateNoRestart(out, noRestart)
 			ctx, stopSignals := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stopSignals()
 			return runControlledUpdate(

@@ -274,6 +274,8 @@ type Config struct {
 	RemoteClient               RemoteClientConfig              `toml:"remote_client"`
 	DaemonTLS                  DaemonTLSConfig                 `toml:"daemon_tls"`
 	ServerAddr                 string                          `toml:"server_addr"`
+	DaemonManaged              bool                            `toml:"daemon_managed" comment:"A service manager (launchd, systemd) owns the daemon: commands never start a detached daemon. ROBOREV_NO_AUTOSTART=1 does the same."`
+	DaemonServiceUnit          string                          `toml:"daemon_service_unit" comment:"Service to start when a managed daemon is down: a launchd label (macOS) or systemd user unit (Linux)."`
 	MaxWorkers                 int                             `toml:"max_workers"`
 	AgentMemoryMaxMB           int                             `toml:"agent_memory_max_mb" comment:"Fail a job when its processes' resident memory (RSS), added together, exceeds this many MiB. Shared pages count once per process, so the sum can read well above the memory actually used. 0 or unset disables the limit. Linux and macOS only."`
 	ReviewContextCount         int                             `toml:"review_context_count"`

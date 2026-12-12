@@ -1565,6 +1565,8 @@ split_list_width = 72             # Split queue pane width in columns; 0 = autom
 | `analyze_agent` | string | default agent | Default agent for analysis jobs | Yes |
 | `analyze_model` | string | agent default | Default model for analysis jobs | Yes |
 | `analyze_reasoning` | string | agent default | Default reasoning level for analysis jobs | Yes |
+| `daemon_managed` | bool | false | A service manager (launchd, systemd) owns the daemon: commands never start a detached daemon, and `roborev update` skips the restart. `ROBOREV_NO_AUTOSTART=1` does the same | No |
+| `daemon_service_unit` | string | empty | Service started when a managed daemon is down: a launchd label (macOS) or systemd user unit (Linux) | No |
 | `server_addr` | string | 127.0.0.1:7373 | Daemon listen address. Use `unix://` for Unix domain socket (see [Unix Domain Socket](#unix-domain-socket)) | No |
 | `auth_key` | string | empty | Shared Bearer key for native daemon APIs; see [Daemon authentication](#daemon-authentication) | No |
 | `daemon_tls.*` | table | empty | Mutual TLS files for the daemon's TCP listener; see [Transport security](#transport-security) | No |
@@ -2379,6 +2381,7 @@ systemctl --user enable --now roborev
 | Variable | Description |
 |----------|-------------|
 | `ROBOREV_DATA_DIR` | Override default data directory (`~/.roborev`) |
+| `ROBOREV_NO_AUTOSTART` | Set to `1` when launchd or systemd runs the daemon; same as `daemon_managed = true` |
 | `ROBOREV_COLOR_MODE` | Color theme: `auto` (default), `dark`, `light`, `none`. See [Color Mode](#color-mode) |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry. See [Usage Reporting](#telemetry) |
 | `TELEMETRY_ENABLED` | Set to `1` to turn on usage telemetry, or `0` to turn it off |

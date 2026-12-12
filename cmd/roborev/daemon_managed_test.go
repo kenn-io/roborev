@@ -1,0 +1,153 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
+)
+
+// managedNoRuntime isolates ensureDaemon in managed mode with no runtime
+// record, counting detached starts and service starts.
+func managedNoRuntime(t *testing.T, label string) (starts *int, units *[]string) {
+	t.Helper()
+	isolateDaemonSelection(t)
+	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
+	if label != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(config.DataDir(), "config.toml"),
+			[]byte("daemon_service_unit = \""+label+"\"\n"), 0o644))
+	}
+	oldWait, oldService := managedDaemonWait, startDaemonService
+	t.Cleanup(func() { managedDaemonWait, startDaemonService = oldWait, oldService })
+	managedDaemonWait = 300 * time.Millisecond
+	starts, units = new(int), new([]string)
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	cleanupZombieDaemons = func(daemon.DaemonEndpoint) int { return 0 }
+	startDaemonForEnsure = func() error { *starts++; return nil }
+	startDaemonService = func(_ context.Context, unit string) error { *units = append(*units, unit); return nil }
+	return starts, units
+}
+
+func TestManagedDaemonFromConfig(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	t.Setenv("ROBOREV_NO_AUTOSTART", "")
+	_, managed := managedDaemon()
+	assert.False(t, managed)
+	require.NoError(t, os.WriteFile(filepath.Join(config.DataDir(), "config.toml"),
+		[]byte("daemon_managed = true\ndaemon_service_unit = \"co.example.roborev\"\n"), 0o644))
+	label, managed := managedDaemon()
+	assert.True(t, managed)
+	assert.Equal(t, "co.example.roborev", label)
+}
+
+func TestEnsureDaemonManagedStartsServiceInsteadOfDetachedDaemon(t *testing.T) {
+	starts, units := managedNoRuntime(t, "co.example.roborev")
+	startDaemonService = func(_ context.Context, unit string) error {
+		*units = append(*units, unit)
+		getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return &daemon.RuntimeInfo{PID: 7}, nil }
+		return nil
+	}
+	require.NoError(t, ensureDaemon())
+	assert.Zero(t, *starts)
+	require.Len(t, *units, 1)
+	assert.True(t, strings.HasSuffix((*units)[0], "co.example.roborev"), (*units)[0])
+}
+
+func TestEnsureDaemonManagedFailsWhenServiceStaysDown(t *testing.T) {
+	starts, units := managedNoRuntime(t, "co.example.roborev")
+	err := ensureDaemon()
+	require.ErrorIs(t, err, errManagedDaemonDown)
+	assert.Zero(t, *starts)
+	assert.Len(t, *units, 1)
+}
+
+func TestEnsureDaemonForHookManagedDoesNotWait(t *testing.T) {
+	starts, units := managedNoRuntime(t, "co.example.roborev")
+	managedDaemonWait = 5 * time.Second // the hook path must not use it
+	start := time.Now()
+	require.ErrorIs(t, ensureDaemonForHook(), errManagedDaemonDown)
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Zero(t, *starts)
+	assert.Empty(t, *units, "a commit hook must not run the service manager")
+}
+
+func TestPostCommitManagedDaemonDownWarnsAndSucceeds(t *testing.T) {
+	starts, _ := managedNoRuntime(t, "")
+	managedDaemonWait = 5 * time.Second
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial")
+	start := time.Now()
+	_, stderr, err := executePostCommitCmd("--repo", repo.Dir)
+	require.NoError(t, err, "post-commit must exit 0 so the commit is unaffected")
+	assert.Less(t, time.Since(start), 4*time.Second)
+	assert.Contains(t, stderr, "commit not queued for review")
+	assert.Contains(t, stderr, "managed externally")
+	assert.Zero(t, *starts)
+}
+
+func TestListManagedDaemonDownStillFails(t *testing.T) {
+	// The push and checkout gates read review state through `roborev list`.
+	starts, _ := managedNoRuntime(t, "")
+	cmd := listCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--json"})
+	require.ErrorIs(t, cmd.Execute(), errManagedDaemonDown)
+	assert.Zero(t, *starts)
+}
+
+func TestUpdateManagedDaemonSkipsRestart(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	var out bytes.Buffer
+	t.Setenv("ROBOREV_NO_AUTOSTART", "")
+	assert.False(t, managedUpdateNoRestart(&out, false))
+	assert.Empty(t, out.String())
+
+	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
+	assert.True(t, managedUpdateNoRestart(&out, false))
+	assert.Contains(t, out.String(), "--no-restart")
+}
+
+func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
+	stubServiceRecovery(t)
+	t.Setenv("ROBOREV_NO_AUTOSTART", "1")
+	lifecycleOut = &bytes.Buffer{}
+	oldList, oldDiscover, oldWait := listAllRuntimes, getAnyRunningDaemon, managedDaemonWait
+	t.Cleanup(func() { listAllRuntimes, getAnyRunningDaemon, managedDaemonWait = oldList, oldDiscover, oldWait })
+	managedDaemonWait = 200 * time.Millisecond
+
+	// A stale detached daemon from before the switch to a service manager.
+	stray := &daemon.RuntimeInfo{PID: 1234, Version: "v-old", Network: "tcp", Address: "127.0.0.1:1"}
+	runtimes := []*daemon.RuntimeInfo{stray}
+	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) { return runtimes, nil }
+	getAnyRunningDaemonForStart = func(context.Context) (*daemon.RuntimeInfo, error) {
+		if len(runtimes) == 0 {
+			return nil, os.ErrNotExist
+		}
+		return runtimes[0], nil
+	}
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, os.ErrNotExist }
+	findDaemonService = func(context.Context, int) (*daemonService, error) { return nil, nil }
+	var drained []int
+	drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
+		drained = append(drained, info.PID)
+		runtimes = nil
+		return nil
+	}
+	ensures := 0
+	startDaemonForEnsure = func() error { ensures++; return nil }
+
+	err := recoverDaemon(stray, os.ErrDeadlineExceeded, false)
+	require.ErrorIs(t, err, errManagedDaemonDown)
+	assert.Equal(t, []int{1234}, drained, "the unowned daemon is still stopped")
+	assert.Zero(t, ensures, "no detached replacement in managed mode")
+}

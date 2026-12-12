@@ -385,6 +385,14 @@ default.
 
 See [configuration guide](https://roborev.io/docs/configuration/) for all options.
 
+When launchd or systemd runs the daemon, set `daemon_managed = true` in
+`~/.roborev/config.toml` (or `ROBOREV_NO_AUTOSTART=1`). Commands then never
+start a detached daemon that would inherit the caller's environment. If no
+daemon is running they start `daemon_service_unit` (a launchd label on macOS,
+a systemd user unit on Linux) through the service manager, wait up to 10
+seconds, and fail. Git hooks don't wait: the commit goes through unqueued.
+`roborev update` behaves as with `--no-restart`.
+
 ### Kata task context
 
 If your repo is bound to a [kata](https://github.com/kenn-io/kata) project (a
@@ -430,6 +438,7 @@ for the API connection.
 | Variable | Description |
 |----------|-------------|
 | `ROBOREV_DATA_DIR` | Override default data directory (`~/.roborev`) |
+| `ROBOREV_NO_AUTOSTART` | Set to `1` when launchd or systemd runs the daemon; same as `daemon_managed = true` (see below) |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry |
 | `EDITOR` | Editor used by `roborev job comment` when no message is supplied |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands |
