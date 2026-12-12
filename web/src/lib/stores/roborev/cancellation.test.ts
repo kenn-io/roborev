@@ -464,6 +464,65 @@ describe("Roborev request cancellation", () => {
     await expect(result).resolves.toBe("cleared");
   });
 
+  it("does not lose a second identical comment when its post fails during the first refresh", async () => {
+    const firstRefresh = Promise.withResolvers<{
+      responses: Array<{
+        id: number;
+        responder: string;
+        response: string;
+        job_id: number;
+      }>;
+    }>();
+    const comment = {
+      id: 9,
+      responder: "web",
+      response: "same text",
+      job_id: 42,
+    };
+    const getReviewProjection = vi
+      .fn()
+      .mockResolvedValueOnce({ responses: [] })
+      .mockImplementationOnce(() => firstRefresh.promise)
+      .mockResolvedValue({ responses: [comment] });
+    const addComment = vi
+      .fn()
+      .mockResolvedValueOnce(comment)
+      .mockRejectedValueOnce(new TypeError("connection lost"));
+    const store = reviewStore({
+      getReview: vi.fn().mockResolvedValue({
+        id: 42,
+        job_id: 42,
+        output: "review",
+        closed: false,
+      }),
+      getReviewProjection,
+      listJobs: vi.fn().mockResolvedValue({ jobs: [] }),
+      addComment,
+    } as never);
+    const firstSuccess = vi.fn();
+    const secondSuccess = vi.fn();
+    const secondFailure = vi.fn();
+
+    store.setSelectedJobId(42);
+    store.loadReview(42);
+    await vi.waitFor(() => expect(store.getReview()?.job_id).toBe(42));
+    store.addComment(42, "same text", { onSuccess: firstSuccess });
+    await vi.waitFor(() =>
+      expect(getReviewProjection).toHaveBeenCalledTimes(2),
+    );
+    expect(firstSuccess).toHaveBeenCalledTimes(1);
+    store.addComment(42, "same text", {
+      onSuccess: secondSuccess,
+      onFailure: secondFailure,
+    });
+    expect(addComment).toHaveBeenCalledTimes(1);
+    firstRefresh.resolve({ responses: [comment] });
+
+    await vi.waitFor(() => expect(secondFailure).toHaveBeenCalledTimes(1));
+    expect(secondSuccess).not.toHaveBeenCalled();
+    expect(addComment).toHaveBeenCalledTimes(2);
+  });
+
   it("reconciles a lost comment response without replaying the comment", async () => {
     let commentCommitted = false;
     const acceptedComment = {

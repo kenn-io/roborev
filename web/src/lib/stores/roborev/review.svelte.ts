@@ -317,24 +317,21 @@ export function createReviewStore(opts: ReviewStoreOptions) {
   const addCommentEffect = (
     jobId: number,
     text: string,
-    baselineResponseIDs: ReadonlySet<number>,
     callbacks?: { readonly onSuccess?: () => void },
   ) =>
     Effect.gen(function* () {
       const workflow = yield* RoborevWorkflow;
+      let baselineResponseIDs = new Set<number>();
       const response = yield* workflow.mutate({
         key: `review:${jobId}`,
         operation: "add Roborev comment",
-        mutation: executeRoborevRequest("add Roborev comment", (signal) =>
-          api.addComment(
-            {
-              job_id: jobId,
-              commenter: "web",
-              comment: text,
-            },
+        mutation: executeRoborevRequest("add Roborev comment", (signal) => {
+          baselineResponseIDs = new Set(responses.map((r) => r.id));
+          return api.addComment(
+            { job_id: jobId, commenter: "web", comment: text },
             { signal },
-          ),
-        ).pipe(
+          );
+        }).pipe(
           Effect.tap(() => Effect.sync(() => callbacks?.onSuccess?.())),
           Effect.catchTag("RoborevHTTPError", (cause) =>
             Effect.fail(
@@ -387,11 +384,8 @@ export function createReviewStore(opts: ReviewStoreOptions) {
       readonly onFailure?: () => void;
     },
   ): void {
-    const baselineResponseIDs = new Set(
-      responses.map((response) => response.id),
-    );
     opts.runtime.runCommand(
-      addCommentEffect(jobId, text, baselineResponseIDs, callbacks).pipe(
+      addCommentEffect(jobId, text, callbacks).pipe(
         Effect.onInterrupt(() => Effect.sync(() => callbacks?.onFailure?.())),
       ),
       {
