@@ -274,6 +274,10 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		p.Synthesis.Error = err.Error()
 	} else {
 		p.Synthesis.Available = true
+		if agent.SignInNeeded(a.Name()) {
+			p.Synthesis.Available = false
+			p.Synthesis.Error = agent.SignInMessage(a.Name()) + " (sign-in needed)"
+		}
 		if ca, ok := a.(agent.CommandAgent); ok {
 			p.Synthesis.Command = ca.CommandName()
 		}

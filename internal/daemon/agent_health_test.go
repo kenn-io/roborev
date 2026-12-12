@@ -429,7 +429,7 @@ func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
 	agent.MarkSignInNeeded("test")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 	problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
-	want := "test isn't signed in. Run `test login`. (sign-in needed)"
+	want := "test isn't signed in. Sign in to its CLI. (sign-in needed)"
 	assert.Equal(t, []string{want}, problems)
 	assert.Equal(t, problems, manual)
 	assert.Equal(t, problems, automatic)

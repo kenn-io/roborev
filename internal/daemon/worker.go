@@ -2407,7 +2407,8 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	if !attached {
 		classification = wp.classify(agent.CanonicalName(agentName), errorMsg)
 	}
-	if classification.Kind == agent.LimitKindNone && agent.IsSignInError(errorMsg) {
+	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
+		agent.IsSignInError(errorMsg) {
 		// Retrying cannot help until the person signs in.
 		agent.MarkSignInNeeded(agentName)
 		wp.failoverOrFailNonRetryableAgentContext(

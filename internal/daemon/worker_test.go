@@ -3700,6 +3700,22 @@ func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
 	assert.True(t, agent.SignInNeeded("codex"))
 }
 
+func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJobWithAgent(t, "codex-401", testWorkerID, "codex")
+	job.RepoPath = tc.TmpDir
+
+	tc.Pool.failOrRetryAgentExecutionContext(
+		t.Context(), testWorkerID, job, "codex",
+		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"),
+	)
+
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.True(t, strings.HasPrefix(updated.Error, "codex isn't signed in."), updated.Error)
+	assert.True(t, agent.SignInNeeded("codex"))
+}
+
 func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()
