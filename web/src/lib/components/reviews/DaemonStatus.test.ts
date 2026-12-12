@@ -17,6 +17,7 @@ type DaemonStoreStub = {
   isAvailable: () => boolean;
   getReviewAgentsAvailable: () => boolean;
   getReviewAgentSignIn: () => string;
+  getAutomaticReviewAgentsAvailable: () => boolean;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -56,6 +57,7 @@ function createDaemonStore(version: string): DaemonStoreStub {
     isAvailable: () => true,
     getReviewAgentsAvailable: () => true,
     getReviewAgentSignIn: () => "",
+    getAutomaticReviewAgentsAvailable: () => true,
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -219,6 +221,25 @@ describe("DaemonStatus", () => {
       state.firstReview = true;
       render(DaemonStatus);
       expect(button()).toBeTruthy();
+    });
+
+    it("offers a recheck after earlier reviews when only the automatic agent is missing", async () => {
+      agents = true;
+      automaticAgents = false;
+      recheck.mockRejectedValueOnce(
+        RoborevHTTPError.make({
+          operation: "recheck",
+          status: 504,
+          cause: new Error("timeout"),
+        }),
+      );
+      await realStore();
+      render(DaemonStatus);
+      expect(screen.getByTitle("Connected")).toBeTruthy();
+
+      await fireEvent.click(button()!);
+      await screen.findByText("Couldn't check for agents. Try again.");
+      expect(button()).toHaveTextContent("Check again");
     });
 
     it("rechecks once, reads Checking..., and turns Connected", async () => {
