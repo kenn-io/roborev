@@ -1,0 +1,54 @@
+//go:build !windows
+
+package procutil
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestLoginShellPATH(t *testing.T) {
+	dir := t.TempDir()
+	shell := filepath.Join(dir, "shell")
+	require.NoError(t, os.WriteFile(shell, []byte("#!/bin/sh\nprintf 'profile noise\\n'\nprintf '__ROBOREV_PATH_BEGIN__/example/bin__ROBOREV_PATH_END__\\n'\n"), 0o755))
+	t.Setenv("SHELL", shell)
+	path, err := LoginShellPATH(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "/example/bin", path)
+}
+
+func TestLoginShellFingerprint(t *testing.T) {
+	home := t.TempDir()
+	before := LoginFilesFingerprint(home)
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".profile"), []byte("export PATH=/example:$PATH\n"), 0o600))
+	require.NotEqual(t, before, LoginFilesFingerprint(home))
+}
+
+func TestLoginShellAccountAndFallback(t *testing.T) {
+	t.Setenv("SHELL", "")
+	passwd := filepath.Join(t.TempDir(), "passwd")
+	require.NoError(t, os.WriteFile(passwd, []byte(fmt.Sprintf("fixture:x:%d:100::/home/fixture:/bin/bash\n", os.Getuid())), 0o600))
+	require.Equal(t, "/bin/bash", loginShellFrom(passwd))
+	if runtime.GOOS != "darwin" {
+		require.Equal(t, "/bin/sh", loginShellFrom(filepath.Join(t.TempDir(), "missing")))
+	}
+}
+
+func TestLoginShellTimeoutAndFish(t *testing.T) {
+	dir := t.TempDir()
+	sleeper := filepath.Join(dir, "sleeper")
+	require.NoError(t, os.WriteFile(sleeper, []byte("#!/bin/sh\nexec /bin/sleep 5\n"), 0o755))
+	_, err := loginShellPATH(t.Context(), sleeper, time.Second)
+	require.Error(t, err)
+	fish := filepath.Join(dir, "fish")
+	require.NoError(t, os.WriteFile(fish, []byte("#!/bin/sh\ncase \"$4\" in *'string join : -- $PATH'*) printf '__ROBOREV_PATH_BEGIN__/fish/bin__ROBOREV_PATH_END__';; *) exit 1;; esac\n"), 0o755))
+	path, err := loginShellPATH(t.Context(), fish, time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "/fish/bin", path)
+}
