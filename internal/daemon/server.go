@@ -81,6 +81,7 @@ type Server struct {
 	searchSubscriberID      int
 	searchWG                sync.WaitGroup
 	agentHealth             *agentHealthCache
+	recheckBudget           time.Duration
 	searchStopped           bool
 	httpServer              *http.Server
 	remoteServer            *http.Server
@@ -244,6 +245,7 @@ func newServerWithLogs(
 		goalGate:           newGoalGate(),
 		hookBinary:         daemonHookBinary,
 		agentHealth:        newAgentHealthCache(),
+		recheckBudget:      5 * time.Second,
 		daemonTLS:          cfg.DaemonTLS,
 		db:                 db,
 		appOpened:          telemetry.AppOpenedLimiter{Database: db},
@@ -3638,12 +3640,6 @@ func (s *Server) resolveSingleAgent(
 			)
 			return resolvedSingleAgent{}, out
 		}
-		if s.agentHealth != nil && s.agentHealth.adoptPATH != nil {
-			s.agentHealth.adoptPATH(s.agentHealth.ctx, time.Second)
-			resolved, err = agent.GetPreferredOrBackupWithConfigFromConfig(in.repoCfg, agentName, in.cfg, resolution.BackupAgent)
-		}
-	}
-	if err != nil {
 		out, _ := rawJSONOutput(
 			http.StatusServiceUnavailable,
 			ErrorResponse{Error: fmt.Sprintf("no review agent available: %v", err)},
