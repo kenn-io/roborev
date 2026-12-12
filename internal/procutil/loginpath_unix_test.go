@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,12 +47,22 @@ func TestLoginShellDarwinAccountService(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Darwin account service")
 	}
+	account, err := user.Current()
+	require.NoError(t, err)
+	out, err := exec.CommandContext(t.Context(), "/usr/bin/dscl", ".", "-read", "/Users/"+account.Username, "UserShell").Output()
+	require.NoError(t, err)
+	_, shell, ok := strings.Cut(string(out), "UserShell:")
+	require.True(t, ok)
+	want := strings.TrimSpace(shell)
+	require.True(t, filepath.IsAbs(want))
 	t.Setenv("SHELL", "")
 	dir := t.TempDir()
-	t.Setenv("PATH", dir)
+	t.Setenv("PATH", "")
+	assert.Equal(t, want, darwinLoginShell())
 	service := filepath.Join(dir, "dscl")
-	require.NoError(t, os.WriteFile(service, []byte("#!/bin/sh\nprintf 'UserShell: /bin/bash\\n'\n"), 0o755))
-	require.Equal(t, "/bin/bash", loginShellFrom(filepath.Join(dir, "missing-passwd")))
+	require.NoError(t, os.WriteFile(service, []byte("#!/bin/sh\nprintf 'UserShell: /not-the-account-shell\\n'\n"), 0o755))
+	t.Setenv("PATH", dir)
+	assert.Equal(t, want, darwinLoginShell())
 }
 
 func TestLoginShellTimeout(t *testing.T) {
