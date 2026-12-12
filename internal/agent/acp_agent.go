@@ -190,9 +190,17 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	if planningReadOnly(ctx) {
 		a = a.withPlanningMode()
 	}
-	reviewPrompt := fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s\n\nPrompt: %s",
-		commitSHA, repoPath, prompt)
-	return a.runPrompt(ctx, repoPath, reviewPrompt, output)
+	return a.runPrompt(ctx, repoPath, a.reviewPrompt(commitSHA, repoPath, prompt), output)
+}
+
+const readOnlyReviewNotice = "This review is read-only: read files directly. Shell commands such as git and edits may be refused."
+
+func (a *ACPAgent) reviewPrompt(commitSHA, repoPath, prompt string) string {
+	notice := ""
+	if !a.mutatingOperationsAllowed() {
+		notice = "\n\n" + readOnlyReviewNotice
+	}
+	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, prompt)
 }
 
 func (a *ACPAgent) withPlanningMode() *ACPAgent {

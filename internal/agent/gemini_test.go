@@ -1219,3 +1219,52 @@ func TestIsModelNotFoundError(t *testing.T) {
 		assert.Equal(t, tc.want, got, "isModelNotFoundError(%q)", tc.stderr)
 	}
 }
+
+func TestGeminiAntigravityReviewPrompt(t *testing.T) {
+	skipIfWindows(t)
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("ARGS_FILE", argsFile)
+	script := writeTempCommand(t, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "1.1.1"; exit 0; fi
+printf '%s\n' "$@" > "$ARGS_FILE"
+if [ "${0##*/}" = gemini ]; then
+  cat >> "$ARGS_FILE"
+  echo '{"type":"result","result":"Review"}'
+else
+  echo "Review"
+fi
+`)
+	agy := filepath.Join(filepath.Dir(script), "agy")
+	require.NoError(t, os.Rename(script, agy))
+	legacy := filepath.Join(t.TempDir(), "gemini")
+	data, err := os.ReadFile(agy)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(legacy, data, 0o755))
+	for _, tc := range []struct {
+		name                              string
+		command                           string
+		agentic, planning, unsafe, notice bool
+	}{
+		{"readonly", agy, false, false, false, true},
+		{"agentic", agy, true, false, false, false},
+		{"legacy", legacy, false, false, false, false},
+		{"planning agentic", agy, true, true, false, true},
+		{"planning unsafe", agy, false, true, true, true},
+		{"unsafe", agy, false, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := AllowUnsafeAgents()
+			SetAllowUnsafeAgents(tc.unsafe)
+			t.Cleanup(func() { SetAllowUnsafeAgents(prev) })
+			a := NewGeminiAgent(tc.command)
+			a.Agentic = tc.agentic
+			ctx := context.WithValue(t.Context(), planningContextKey{}, tc.planning)
+			_, err := a.Review(ctx, t.TempDir(), "sha", "original", &bytes.Buffer{})
+			require.NoError(t, err)
+			args, err := os.ReadFile(argsFile)
+			require.NoError(t, err)
+			assert.Contains(t, string(args), "original")
+			assert.Equal(t, tc.notice, strings.Contains(string(args), readOnlyReviewNotice))
+		})
+	}
+}

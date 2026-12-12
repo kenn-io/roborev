@@ -1226,3 +1226,22 @@ func TestACPAgentErrorIncludesAgentStderr(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "acp boot failed: missing credentials")
 }
+
+func TestACPAgentReviewPrompt(t *testing.T) {
+	a := NewACPAgent("test")
+	a.AutoApproveMode = "auto-approve"
+	a.ReadOnlyMode = "plan"
+	a.Mode = "plan"
+	check := func(a *ACPAgent, notice bool) {
+		p := a.reviewPrompt("sha", "/repo", "original")
+		assert.Contains(t, p, "sha")
+		assert.Contains(t, p, "/repo")
+		assert.Contains(t, p, "original")
+		assert.Equal(t, notice, strings.Contains(p, readOnlyReviewNotice))
+	}
+	check(a, true)
+	a.Agentic = true
+	a.Mode = "auto-approve"
+	check(a, false)
+	check(a.withPlanningMode(), true)
+}
