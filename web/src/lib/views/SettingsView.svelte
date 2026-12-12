@@ -332,7 +332,6 @@
   // Looks for agents again, then refreshes only the agent list, leaving the
   // draft and any unsaved edits as they are.
   async function recheckAgents(): Promise<void> {
-    if (checking || !editable) return;
     checking = true;
     recheckFailed = false;
     const generation = settingsGeneration;

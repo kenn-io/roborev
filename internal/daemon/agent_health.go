@@ -169,11 +169,10 @@ func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailabi
 // wait blocks until a running background check finishes.
 func (c *agentHealthCache) wait() { c.wg.Wait() }
 
-// stop cancels checks and waits for them before the daemon exits.
+// stop cancels the context, which ends the running check between routes, and
+// waits for it. A probe in progress ends at its own deadline.
 func (c *agentHealthCache) stop() {
-	c.mu.Lock()
 	c.cancel()
-	c.mu.Unlock()
 	c.wg.Wait()
 }
 
@@ -205,9 +204,6 @@ func (c *agentHealthCache) discoverPATH(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	previous := os.Getenv("PATH")
 	previousDirs := filepath.SplitList(previous)
 	merged, _ := procutil.AppendPathDirs(path, previousDirs)
@@ -235,9 +231,7 @@ func (c *agentHealthCache) startRecheck(getConfig func() *config.Config) (<-chan
 	if !c.clickBusy.CompareAndSwap(false, true) {
 		return nil, false
 	}
-	c.mu.Lock()
 	if c.ctx.Err() != nil {
-		c.mu.Unlock()
 		c.clickBusy.Store(false)
 		return nil, false
 	}
@@ -246,10 +240,6 @@ func (c *agentHealthCache) startRecheck(getConfig func() *config.Config) (<-chan
 		defer c.clickBusy.Store(false)
 		probeErr := c.discoverPATH(c.ctx)
 		c.mu.Lock()
-		if c.ctx.Err() != nil {
-			c.mu.Unlock()
-			return
-		}
 		c.started++
 		seq := c.started
 		cfg := getConfig()
@@ -264,7 +254,6 @@ func (c *agentHealthCache) startRecheck(getConfig func() *config.Config) (<-chan
 		c.mu.Unlock()
 		result <- agentRecheckResult{availability: availability, probeErr: probeErr}
 	})
-	c.mu.Unlock()
 	return result, true
 }
 

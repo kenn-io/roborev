@@ -250,7 +250,6 @@
       load({ silent: repositories !== null });
       return;
     }
-    if (clicking) return;
     frozenView = liveView;
     clicking = true;
     recheckFailed = false;

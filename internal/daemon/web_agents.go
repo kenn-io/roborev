@@ -18,17 +18,10 @@ func (s *Server) humaRecheckAgents(ctx context.Context, _ *struct{}) (*RecheckAg
 		}
 		return nil, huma.Error504GatewayTimeout("an agent check is already running")
 	}
-	budget := s.recheckBudget
-	if budget <= 0 {
-		budget = 5 * time.Second
-	}
-	timer := time.NewTimer(budget)
+	timer := time.NewTimer(s.recheckBudget)
 	defer timer.Stop()
 	select {
 	case checked := <-result:
-		if s.agentHealth.ctx.Err() != nil {
-			return nil, huma.Error503ServiceUnavailable("daemon is shutting down")
-		}
 		if checked.probeErr != nil && !checked.availability.manual {
 			return nil, huma.Error502BadGateway("could not check login shell PATH", checked.probeErr)
 		}
