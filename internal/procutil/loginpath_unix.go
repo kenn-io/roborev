@@ -4,6 +4,7 @@ package procutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -67,7 +68,7 @@ func loginShellPATH(ctx context.Context, shell string, timeout time.Duration) (s
 	}
 	cmd := exec.CommandContext(ctx, shell, "-l", "-i", "-c", expression)
 	cmd.WaitDelay = 250 * time.Millisecond
-	out, err := cmd.Output()
+	out, err := outputIgnoringWaitDelay(cmd)
 	if err != nil {
 		return "", err
 	}
@@ -80,4 +81,14 @@ func loginShellPATH(ctx context.Context, shell string, timeout time.Duration) (s
 		return "", fmt.Errorf("login shell returned incomplete PATH")
 	}
 	return path, nil
+}
+
+// outputIgnoringWaitDelay treats ErrWaitDelay as success: the shell exited
+// cleanly but a background child kept stdout open, and the output is complete.
+func outputIgnoringWaitDelay(cmd *exec.Cmd) ([]byte, error) {
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	return out, err
 }
