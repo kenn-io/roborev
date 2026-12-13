@@ -835,6 +835,9 @@ func (c *Config) Validate() (err error) {
 // RepoAgentHookConfig holds optional repository reminder settings.
 type RepoAgentHookConfig struct {
 	ReviewFlow string `toml:"review_flow,omitempty"`
+	// ActOnFirstFailedReview makes the hook act on the first failed review of
+	// the agent's own commits and hold Stop until their reviews finish.
+	ActOnFirstFailedReview bool `toml:"act_on_first_failed_review,omitempty" comment:"Act on the first failed review of the agent's own commits and hold the agent's Stop until Roborev finishes reviewing them. Every commit is reviewed at once."`
 }
 
 // RepoConfig holds per-repo overrides
@@ -1808,6 +1811,9 @@ func ResolvePostCommitBatchSize(repoPath string) int {
 // ResolvePostCommitBatchSizeWithError preserves config load errors so hooks do
 // not mistake a malformed batching config for an intentional disable.
 func ResolvePostCommitBatchSizeWithError(repoPath string) (int, error) {
+	if AgentHookActsOnFirstFailedReview(repoPath) {
+		return DefaultPostCommitBatchSize, nil
+	}
 	cfg, raw, err := LoadRepoConfigWithRaw(repoPath)
 	if err != nil {
 		return DefaultPostCommitBatchSize, err
@@ -1829,8 +1835,12 @@ func ResolvePostCommitBatchSizeWithError(repoPath string) (int, error) {
 }
 
 // ResolvePostCommitQuietPeriod returns the repo quiet period, falling back to
-// the global value. Explicit empty or zero repo values disable the timer.
+// the global value. Explicit empty or zero repo values disable the timer. A
+// repository that acts on its first failed review has no quiet period.
 func ResolvePostCommitQuietPeriod(repoPath string) (time.Duration, error) {
+	if AgentHookActsOnFirstFailedReview(repoPath) {
+		return 0, nil
+	}
 	cfg, raw, err := LoadRepoConfigWithRaw(repoPath)
 	if err != nil {
 		return 0, err

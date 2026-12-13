@@ -3058,6 +3058,7 @@ func TestRefMatchesBranchLineage(t *testing.T) {
 		assert.True(t, matcher.Matches("feature/lineage"))
 		assert.True(t, matcher.Matches(featureSHA[:12]))
 		assert.True(t, matcher.Matches(previousFeatureSHA[:12]+"..HEAD"))
+		assert.True(t, matcher.Matches(previousFeatureSHA[:12]+"...HEAD"))
 	})
 
 	t.Run("head ancestry resolves annotated tags in one batch", func(t *testing.T) {

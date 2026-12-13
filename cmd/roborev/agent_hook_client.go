@@ -16,7 +16,9 @@ import (
 	kitagenthook "go.kenn.io/kit/agenthook"
 
 	"go.kenn.io/roborev/internal/agenthook"
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -42,7 +44,8 @@ func postAgentHookRequest(
 		return agenthook.Response{}, err
 	}
 	body, err := doAgentHookRequest(
-		ctx, ep, func(ctx context.Context, api *roborevclient.Client, body []byte) (*http.Response, error) {
+		ctx, ep, agentHookRequestTimeout(ctx, req),
+		func(ctx context.Context, api *roborevclient.Client, body []byte) (*http.Response, error) {
 			return api.RecordAgentHookEventRaw(ctx, nil, roborevclient.WithBody(body))
 		}, req,
 	)
@@ -102,7 +105,7 @@ func postAgentHookFixDoneRequest(
 		return err
 	}
 	_, err = doAgentHookRequest(
-		ctx, ep, func(ctx context.Context, api *roborevclient.Client, body []byte) (*http.Response, error) {
+		ctx, ep, agentHookDefaultTimeout, func(ctx context.Context, api *roborevclient.Client, body []byte) (*http.Response, error) {
 			return api.CompleteAgentHookFixRaw(ctx, nil, roborevclient.WithBody(body))
 		},
 		daemon.AgentHookFixDoneRequest{FixSessionID: fixSessionID},
@@ -119,7 +122,7 @@ func runAgentHookStatus(stdout io.Writer) error {
 		return err
 	}
 	body, err := doAgentHookRequest(
-		context.Background(), ep, func(ctx context.Context, api *roborevclient.Client, _ []byte) (*http.Response, error) {
+		context.Background(), ep, agentHookDefaultTimeout, func(ctx context.Context, api *roborevclient.Client, _ []byte) (*http.Response, error) {
 			return api.ListAgentHookSessionsRaw(ctx)
 		}, nil,
 	)
@@ -142,7 +145,7 @@ func runAgentHookReset(opts agenthook.ResetOptions, sessionID string, stdout io.
 		return err
 	}
 	body, err := doAgentHookRequest(
-		context.Background(), ep, func(ctx context.Context, api *roborevclient.Client, body []byte) (*http.Response, error) {
+		context.Background(), ep, agentHookDefaultTimeout, func(ctx context.Context, api *roborevclient.Client, body []byte) (*http.Response, error) {
 			return api.ResetAgentHookSessionsRaw(ctx, nil, roborevclient.WithBody(body))
 		},
 		map[string]any{"all": opts.All, "session_id": sessionID},
@@ -154,9 +157,31 @@ func runAgentHookReset(opts agenthook.ResetOptions, sessionID string, stdout io.
 	return err
 }
 
+const agentHookDefaultTimeout = 5 * time.Second
+
+// agentHookRequestTimeout gives a Stop event room for the daemon to wait on
+// the agent's own reviews, but only in a repository that asks for the wait.
+// A settings load error keeps the default.
+func agentHookRequestTimeout(ctx context.Context, req agenthook.Request) time.Duration {
+	if (req.Event.HookEventName != "" && req.Event.HookEventName != "Stop") ||
+		req.FailedReviewThreshold <= 0 {
+		return agentHookDefaultTimeout
+	}
+	root, err := git.GetRepoRootCtx(ctx, req.Event.CWD)
+	if err != nil {
+		return agentHookDefaultTimeout
+	}
+	flow, err := config.LoadAgentHookReviewFlow(ctx, root)
+	if err != nil || !flow.ActOnFirstFailedReview {
+		return agentHookDefaultTimeout
+	}
+	return agenthook.ReviewWaitLimit + 15*time.Second
+}
+
 func doAgentHookRequest(
 	ctx context.Context,
 	ep daemon.DaemonEndpoint,
+	timeout time.Duration,
 	call func(context.Context, *roborevclient.Client, []byte) (*http.Response, error),
 	reqBody any,
 ) ([]byte, error) {
@@ -168,7 +193,7 @@ func doAgentHookRequest(
 		}
 		body = encoded
 	}
-	resp, err := call(ctx, ep.APIClient(5*time.Second), body)
+	resp, err := call(ctx, ep.APIClient(timeout), body)
 	if err != nil {
 		return nil, err
 	}

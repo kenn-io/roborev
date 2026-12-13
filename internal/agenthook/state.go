@@ -46,7 +46,9 @@ type hookScope struct {
 	// repo-specific review guidance, reviews flag generic concerns, and
 	// having the agent fix all of them tends to overengineer the code.
 	ReviewGuidelinesMissing bool
-	Tracked                 bool
+	// ActOnFirstFailedReview is the repository's agent_hook setting.
+	ActOnFirstFailedReview bool
+	Tracked                bool
 }
 
 // remindersMuted reports whether agent-facing reminders are suppressed for
@@ -64,6 +66,8 @@ type TrackedRepoResolution struct {
 	// ReviewGuidelinesMissing reports that the repo has no review guidance
 	// of its own (review_guidelines in .roborev.toml, or REVIEW.md).
 	ReviewGuidelinesMissing bool
+	// ActOnFirstFailedReview carries agent_hook.act_on_first_failed_review.
+	ActOnFirstFailedReview bool
 }
 
 func (r TrackedRepoResolution) remindersMuted(now time.Time) bool {
@@ -311,6 +315,7 @@ func (s *StateStore) dropCallHeads(session string) error {
 // the threshold again.
 func (s *StateStore) recordUserPrompt(ctx context.Context, req Request) (Response, error) {
 	scope, ok := s.resolveHookScope(ctx, req.Event.CWD)
+	req.FailedReviewThreshold = effectiveFailedReviewThreshold(req.FailedReviewThreshold, scope)
 	if ok {
 		s.mu.Lock()
 		fixSession, owned := s.activeOwnerFixSessionLocked(req, scope, s.currentTime())
@@ -440,6 +445,7 @@ func (s *StateStore) recordStop(ctx context.Context, req Request) (Response, err
 		}, nil
 	}
 	scope, ok := s.resolveHookScope(ctx, req.Event.CWD)
+	req.FailedReviewThreshold = effectiveFailedReviewThreshold(req.FailedReviewThreshold, scope)
 	if ok {
 		s.mu.Lock()
 		fixSession, owned := s.activeOwnerFixSessionLocked(req, scope, s.currentTime())
@@ -484,7 +490,11 @@ func (s *StateStore) recordStop(ctx context.Context, req Request) (Response, err
 		}, nil
 	}
 
-	openFailedReviewIDs, haveFailedReviewCount := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, s.ownedCommits(req.Event.SessionID))
+	owned := s.ownedCommits(req.Event.SessionID)
+	if scope.ActOnFirstFailedReview && req.FailedReviewThreshold > 0 && len(owned) > 0 {
+		s.waitForOwnedReviews(ctx, scope, owned, req.Event.SessionID)
+	}
+	openFailedReviewIDs, haveFailedReviewCount := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, owned)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -576,6 +586,119 @@ func (s *StateStore) recordStop(ctx context.Context, req Request) (Response, err
 	return resp, nil
 }
 
+const reviewPollInterval = time.Second
+
+// effectiveFailedReviewThreshold lowers the user's threshold to 1 when the
+// repository asks to act on its first failed review. A user's 0 stays off.
+func effectiveFailedReviewThreshold(userValue int, scope hookScope) int {
+	if scope.ActOnFirstFailedReview && userValue > 0 {
+		return 1
+	}
+	return userValue
+}
+
+// waitForOwnedReviews holds Stop while reviews of the session's own commits,
+// single commits or ranges, are queued or running. It returns on an
+// unacknowledged owned failed review, on the first of those reviews to end
+// without finishing (failed, canceled, or skipped, including one that ended
+// before Stop), once none is left, at the wait limit, when a read fails, or
+// when ctx ends.
+func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, owned map[string]bool, sessionID string) {
+	live := liveOwnedCommits(scope.TrackedRepoRoot, scope.Head, owned)
+	if len(live) == 0 {
+		return
+	}
+	shas := slices.Sorted(maps.Keys(live))
+	deadline := time.NewTimer(ReviewWaitLimit)
+	defer deadline.Stop()
+	ticker := time.NewTicker(reviewPollInterval)
+	defer ticker.Stop()
+	baseline := map[int64]bool{}
+	for {
+		failed, ok := findOpenFailedReviewIDs(ctx, s.reviews, scope.TrackedRepoRoot, scope.Branch, scope.Head, owned)
+		if !ok {
+			return
+		}
+		s.mu.Lock()
+		st := cloneSessionState(s.sessions[sessionID])
+		lineageKey := ensureLineageKey(&st, scope)
+		actionable := unacknowledgedReviewIDs(st, lineageKey, failed)
+		s.mu.Unlock()
+		if len(actionable) > 0 {
+			return
+		}
+		observed := slices.Sorted(maps.Keys(baseline))
+		jobs, ok := s.reviews.ListJobsForCommits(ctx, scope.TrackedRepoRoot, scope.Branch, shas, observed)
+		if !ok {
+			return
+		}
+		current := map[int64]storage.JobStatus{}
+		for _, job := range ownedLiveJobs(ctx, scope.TrackedRepoRoot, jobs, live) {
+			if countsAsFailedReview(job) {
+				current[job.ID] = job.Status
+			}
+		}
+		for id, status := range current {
+			switch status {
+			case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
+				return
+			case storage.JobStatusQueued, storage.JobStatusRunning:
+				baseline[id] = true
+			}
+		}
+		for id := range baseline {
+			// A job the listing no longer returns has no status and leaves.
+			if status := current[id]; status != storage.JobStatusQueued && status != storage.JobStatusRunning {
+				delete(baseline, id)
+			}
+		}
+		if len(baseline) == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// liveOwnedCommits keeps the owned commits that head still has.
+func liveOwnedCommits(repoRoot, head string, owned map[string]bool) map[string]bool {
+	live := map[string]bool{}
+	for sha, isOwned := range owned {
+		if isOwned && refReachableFromHead(repoRoot, sha, head) {
+			live[sha] = true
+		}
+	}
+	return live
+}
+
+// ownedLiveJobs keeps the jobs that review a commit in live, alone or inside a
+// range. live comes from liveOwnedCommits, so a review of a commit the
+// checkout has dropped holds nothing.
+func ownedLiveJobs(ctx context.Context, repoRoot string, jobs []storage.ReviewJob, live map[string]bool) []storage.ReviewJob {
+	if len(live) == 0 {
+		return nil
+	}
+	var rangeRefs []string
+	for _, job := range jobs {
+		if roborevgit.IsRange(job.GitRef) {
+			rangeRefs = append(rangeRefs, job.GitRef)
+		}
+	}
+	ranges := ownedRanges(ctx, repoRoot, rangeRefs, live)
+	kept := make([]storage.ReviewJob, 0, len(jobs))
+	for _, job := range jobs {
+		if live[job.GitRef] || ranges[job.GitRef] {
+			kept = append(kept, job)
+		}
+	}
+	return kept
+}
+
 func (s *StateStore) recordPreToolUse(ctx context.Context, req Request) (Response, error) {
 	if !isShellCommandTool(req.Event.ToolName) {
 		return Response{
@@ -659,6 +782,7 @@ func (s *StateStore) recordPostToolUse(ctx context.Context, req Request) (Respon
 	}
 
 	scope, ok := s.resolveHookScope(ctx, gitDir)
+	req.FailedReviewThreshold = effectiveFailedReviewThreshold(req.FailedReviewThreshold, scope)
 	if !ok {
 		return Response{
 			SessionID:             req.Event.SessionID,
@@ -1881,6 +2005,7 @@ func (s *StateStore) hookScopeFor(ctx context.Context, gitInfo gitScope) hookSco
 	tracked := true
 	var snoozedUntil time.Time
 	guidelinesMissing := false
+	actOnFirst := false
 	if s.reviews != nil {
 		resolved, known := s.reviews.ResolveTrackedRepo(
 			ctx, gitInfo.WorktreeRoot, gitInfo.Branch,
@@ -1894,6 +2019,7 @@ func (s *StateStore) hookScopeFor(ctx context.Context, gitInfo gitScope) hookSco
 			trackedIdentity = strings.TrimSpace(resolved.Identity)
 			snoozedUntil = resolved.SnoozedUntil
 			guidelinesMissing = resolved.ReviewGuidelinesMissing
+			actOnFirst = resolved.ActOnFirstFailedReview
 		}
 	}
 	return hookScope{
@@ -1908,6 +2034,7 @@ func (s *StateStore) hookScopeFor(ctx context.Context, gitInfo gitScope) hookSco
 		),
 		SnoozedUntil:            snoozedUntil,
 		ReviewGuidelinesMissing: guidelinesMissing,
+		ActOnFirstFailedReview:  actOnFirst,
 		Tracked:                 tracked,
 	}
 }
@@ -2274,11 +2401,13 @@ func filterFailedReviewJobs(ctx context.Context, repoRoot, branch, head string, 
 	}
 
 	failed := make([]storage.ReviewJob, 0, len(jobs))
+	refs := make([]string, 0, len(jobs))
 	for _, job := range jobs {
 		if !countsAsFailedReview(job) {
 			continue
 		}
 		failed = append(failed, job)
+		refs = append(refs, job.GitRef)
 	}
 	var lineageMatcher *roborevgit.BranchLineageMatcher
 	lineageMatcherLoaded := false
@@ -2289,18 +2418,15 @@ func filterFailedReviewJobs(ctx context.Context, repoRoot, branch, head string, 
 		}
 		return lineageMatcher != nil && lineageMatcher.Matches(ref)
 	}
-	refs := make([]string, 0, len(failed))
-	eligible := make([]storage.ReviewJob, 0, len(failed))
-	for _, job := range failed {
-		if failedReviewCountsForHead(branch, head, job, lineageMatches) {
-			refs = append(refs, job.GitRef)
-			eligible = append(eligible, job)
-		}
+	if branch == "" {
+		owned = maps.Clone(owned)
+		maps.DeleteFunc(owned, func(sha string, _ bool) bool { return !lineageMatches(sha) })
 	}
 	ranges := ownedRanges(ctx, repoRoot, refs, owned)
 	ids := make([]storage.ReviewJob, 0, len(failed))
-	for _, job := range eligible {
-		if owned[job.GitRef] || ranges[job.GitRef] {
+	for _, job := range failed {
+		if (owned[job.GitRef] || ranges[job.GitRef]) &&
+			((branch == "" && ranges[job.GitRef]) || failedReviewCountsForHead(branch, head, job, lineageMatches)) {
 			ids = append(ids, job)
 		}
 	}

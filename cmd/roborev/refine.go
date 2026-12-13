@@ -553,10 +553,14 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			branchName := gitrepo.CurrentBranch(ctx, repoPath)
 			// A quiet period batches hook reviews even at the default batch size.
 			// On a config error, still search; an unmatched lookup is harmless.
+			// A repo that acts on its first failed review reviews every commit
+			// at once, but the commit after the setting lands can drain an
+			// older checkpoint into a range job only this lookup finds.
 			quietPeriod, quietErr := config.ResolvePostCommitQuietPeriod(repoPath)
 			if config.ResolvePostCommitReview(repoPath) == "branch" ||
 				config.ResolvePostCommitBatchSize(repoPath) >= 2 ||
-				quietErr != nil || quietPeriod > 0 {
+				quietErr != nil || quietPeriod > 0 ||
+				config.AgentHookActsOnFirstFailedReview(repoPath) {
 				hookJob, err := client.FindPostCommitRangeReviewForHead(ctx, repoPath, branchName, headSHA)
 				if err != nil {
 					return fmt.Errorf("fetch pending post-commit range review: %w", err)

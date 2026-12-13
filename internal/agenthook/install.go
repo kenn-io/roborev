@@ -20,6 +20,12 @@ import (
 )
 
 const (
+	// ReviewWaitLimit bounds how long Stop waits for the session's own reviews.
+	ReviewWaitLimit = 3 * time.Minute
+	// StopHookTimeout is the Stop registration's timeout: the wait plus room
+	// for the hook process to start and return.
+	StopHookTimeout = ReviewWaitLimit + 30*time.Second
+
 	agentHookRunner    = "agent-hook run"
 	RegistrationSource = "roborev-agent-hook"
 	agentHookMarker    = "--source=" + RegistrationSource
@@ -332,7 +338,7 @@ func kitInstallOptions(agent kitagenthook.Agent, opts InstallOptions) kitagentho
 		Hooks: []kitagenthook.Hook{
 			{Event: kitagenthook.EventPreToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout},
 			{Event: kitagenthook.EventPostToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout},
-			{Event: kitagenthook.EventStop, Timeout: opts.Timeout},
+			{Event: kitagenthook.EventStop, Timeout: max(opts.Timeout, StopHookTimeout)},
 		},
 	}
 	if profile, ok := kitagenthook.LookupProfile(agent); ok && slices.Contains(profile.SupportedEvents, kitagenthook.EventPostToolUseFailure) {

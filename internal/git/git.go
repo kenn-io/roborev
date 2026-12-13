@@ -1254,7 +1254,8 @@ func (m *BranchLineageMatcher) Matches(ref string) bool {
 func lineageMatchRef(ref string) string {
 	ref = strings.TrimSpace(ref)
 	if _, end, ok := ParseRange(ref); ok {
-		ref = strings.TrimSpace(end)
+		// ParseRange splits a...b into a and ".b".
+		ref = strings.TrimSpace(strings.TrimPrefix(end, "."))
 	}
 	return ref
 }
