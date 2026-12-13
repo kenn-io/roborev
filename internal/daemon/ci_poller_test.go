@@ -1427,7 +1427,6 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 	}
 	t.Setenv("GH_TOKEN", "personal-token")
 	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700))
 	keyFile := filepath.Join(dir, "app.pem")
 	require.NoError(t, os.WriteFile(keyFile, []byte("placeholder"), 0o600))
 	require.NoError(t, os.Chmod(keyFile, 0o644))

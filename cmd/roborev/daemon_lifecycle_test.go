@@ -1131,7 +1131,6 @@ func TestDaemonRunChangesWorkingDirectoryAndResolvesRelativePaths(t *testing.T) 
 
 func TestDaemonRunValidatesRelativeConfigPathsFromDataDir(t *testing.T) {
 	base := t.TempDir()
-	require.NoError(t, os.Chmod(base, 0o700))
 	callerDir := filepath.Join(base, "worktree")
 	dataDir := filepath.Join(base, "data")
 	require.NoError(t, os.MkdirAll(callerDir, 0o755))

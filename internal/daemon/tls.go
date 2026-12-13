@@ -8,8 +8,6 @@ import (
 	"io/fs"
 	"os"
 
-	"go.kenn.io/kit/secretref"
-
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/secretfile"
 )
@@ -69,11 +67,7 @@ func loadKeyPair(certSetting, certFile, keySetting, keyFile string) (tls.Certifi
 	}
 	key, err := secretfile.Resolve(keyFile)
 	if err != nil {
-		reason := "file cannot be read"
-		if source, ok := errors.AsType[*secretref.SourceError](err); ok {
-			reason = source.Reason
-		}
-		return tls.Certificate{}, fmt.Errorf("%s: %s", keySetting, reason)
+		return tls.Certificate{}, fmt.Errorf("%s: %w", keySetting, err)
 	}
 	certificate, err := tls.X509KeyPair(certPEM, []byte(key.Value))
 	if err != nil {

@@ -33,7 +33,6 @@ import (
 func newTestPKI(t *testing.T) config.DaemonTLSConfig {
 	t.Helper()
 	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700))
 	writePEM := func(name, blockType string, der []byte) string {
 		path := filepath.Join(dir, name)
 		data := pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der})
@@ -195,7 +194,7 @@ func TestTLSKeyFilesAreRefused(t *testing.T) {
 	check := func(t *testing.T, setting, keyFile, reason string, load func() error) {
 		t.Helper()
 		err := load()
-		require.ErrorContains(t, err, setting+": "+reason)
+		require.ErrorContains(t, err, setting+": secretref: file: "+reason)
 		assert.NotContains(t, err.Error(), keyFile)
 	}
 	settings := map[string]func(pki config.DaemonTLSConfig, keyFile string) error{
