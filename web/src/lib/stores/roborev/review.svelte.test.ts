@@ -50,10 +50,6 @@ it("keeps a failed queued comment when another job is selected", async () => {
 
 describe("copyOutput with the Clipboard API blocked", () => {
   const output = "## Findings\n\n- one synthetic finding";
-  const originalExecCommand = Object.getOwnPropertyDescriptor(
-    document,
-    "execCommand",
-  );
   let copied: string | undefined;
   const execCommand = vi.fn<(command: string) => boolean>();
 
@@ -74,9 +70,7 @@ describe("copyOutput with the Clipboard API blocked", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    if (originalExecCommand)
-      Object.defineProperty(document, "execCommand", originalExecCommand);
-    else Reflect.deleteProperty(document, "execCommand");
+    Reflect.deleteProperty(document, "execCommand");
   });
 
   async function withStore(

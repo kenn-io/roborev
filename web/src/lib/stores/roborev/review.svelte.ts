@@ -415,8 +415,6 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     );
   }
 
-  // Calls the clipboard helper directly so the fallback runs as close to the
-  // keypress as possible, while the browser still counts it as a user action.
   function copyOutput(): void {
     const output = review?.output ?? "";
     const failed = () => opts.onError?.("Failed to copy review output");
