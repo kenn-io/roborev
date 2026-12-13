@@ -75,15 +75,20 @@ can resume one directly. Once both steps are done, local users can select
 agent is available.
 
 The Reviews workspace follows the daemon's queue in real time. Use the
-repository and branch picker, status filter, search box, and closed-review
-toggle to narrow the list. Hiding closed reviews also hides failed and canceled
+repository and branch picker, **Filter** menu (status), search box, and
+closed-review toggle to narrow the list. When filters hide every review, select
+**Clear filters** to show them again. A bar along the bottom shows the daemon
+connection and job counts. Inside a host app's tab, the roborev logo is left out
+and the repository picker takes its place. Hiding closed reviews also hides failed and canceled
 jobs, because they have no review to resolve; select **Failed** or **Canceled**
-in the status filter to list them anyway. The Closed column shows `yes` for a
+in the **Filter** menu to list them anyway. The Closed column shows `yes` for a
 closed review, `no` for an open review, and `--` when no closed state is
 available. Panel member rows show `--` because the synthesis row owns the
 panel's closed state.
 
-If loading branches or a review fails, use **Retry** in the affected view.
+If loading branches or a review fails, use **Retry** in the affected view. If
+the page cannot reach the daemon at all, it shows the error code with **Try
+again** and **Copy details**.
 
 Search matches jobs whose ref, or the end of a range ref, starts with the text
 you type, and jobs whose branch contains it. A number such as `123`, `#123`, or
@@ -165,7 +170,7 @@ The most common keyboard controls are:
 | `l` / `p` | Show its log or prompt |
 | `y` | Copy its review output |
 | `Esc` | Close the detail drawer |
-| `?` | Show all keyboard shortcuts |
+| `?` | Show all keyboard shortcuts, with a search box |
 
 Review deep links and Analytics filters are stored in the URL. They can be
 bookmarked on one daemon, but numeric job IDs and local data are not portable to
@@ -248,7 +253,7 @@ filter selection.
 
 ## Settings
 
-Open **Settings** in the application shell, or navigate directly to `/settings`
+Select the gear in the application header, or navigate directly to `/settings`
 (below `web.base_path` when configured). The page edits the global configuration
 file (`~/.roborev/config.toml`, or the file passed to
 `roborev daemon run --config`):
@@ -264,7 +269,8 @@ file (`~/.roborev/config.toml`, or the file passed to
 - **Limits** sets concurrent reviews, job timeout, daily spend routing, and how
     long prompts and job logs are kept. Retention runs hourly.
 
-**Save** writes the file and the daemon applies it before answering, so the next
+A **Discard** and **Save** bar appears once something changes. **Save** writes
+the file and the daemon applies it before answering, so the next
 review uses the new values. A repository's `.roborev.toml` still wins for the
 single-value settings it sets; its skip patterns are added to the global ones.
 Its review instructions are also added unless it sets

@@ -6,6 +6,7 @@
   import { getReviewStores } from "../../stores/context";
   import { Checkbox, FilterDropdown, SearchInput } from "@kenn-io/kit-ui";
   import RepoTreePicker from "./RepoTreePicker.svelte";
+  import { inHostTab } from "../../utils/hosted";
 
   interface Props {
     disabled?: boolean;
@@ -15,6 +16,8 @@
   const stores = getReviewStores();
   const jobsStore = stores.roborevJobs;
   const runtime = getAppRuntime();
+  // A host tab shows the picker in the top bar.
+  const hosted = inHostTab();
 
   const statusOptions = [
     { value: "", label: "All statuses" },
@@ -25,7 +28,8 @@
     { value: "canceled", label: "Canceled" },
   ];
 
-  let searchValue = $state(jobsStore?.getFilterSearch() ?? "");
+  // Follows the store, so a cleared search also empties the box.
+  let searchValue = $derived(jobsStore?.getFilterSearch() ?? "");
   let searchExecution: AppExecution<void, never> | undefined;
 
   function setStatusFilter(value: string): void {
@@ -93,12 +97,14 @@
 </script>
 
 <div class="filter-bar">
-  <div class:filter-disabled={disabled}>
-    <RepoTreePicker />
-  </div>
+  {#if !hosted}
+    <div class:filter-disabled={disabled}>
+      <RepoTreePicker />
+    </div>
+  {/if}
 
   <FilterDropdown
-    label="Status"
+    label="Filter"
     active={(jobsStore?.getFilterStatus() ?? "") !== ""}
     showBadge={false}
     sections={statusSections}

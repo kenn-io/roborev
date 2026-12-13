@@ -343,7 +343,7 @@ describe("JobTable infinite scroll", () => {
       }));
       await vi.waitFor(() => expect(renderedRows()).toBe(1));
       context.jobs?.setFilter("hideClosed", true);
-      await screen.findByText("No jobs found");
+      await screen.findByText("No reviews match");
       expect(screen.queryByText("No reviews yet")).toBeNull();
     },
   );
@@ -365,10 +365,42 @@ describe("JobTable infinite scroll", () => {
       }));
       await screen.findByText("No reviews yet");
       context.jobs?.setFilter(filter, value);
-      await screen.findByText("No jobs found");
+      await screen.findByText("No reviews match");
       expect(screen.queryByText("No reviews yet")).toBeNull();
     },
   );
+
+  it("clears every filter that emptied the list", async () => {
+    mountTable(async () => ({
+      jobs: [],
+      has_more: false,
+      next_cursor: null,
+      stats: { done: 0, closed: 1, open: 0 },
+    }));
+    await vi.waitFor(() => expect(context.jobs?.hasLoadedJobs()).toBe(true));
+    context.jobs?.setFilter("search", "chosen");
+    context.jobs?.setFilter("status", "done");
+    context.jobs?.setFilter("hideClosed", true);
+
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Clear filters" }),
+    );
+
+    expect(context.jobs?.getFilterSearch()).toBeUndefined();
+    expect(context.jobs?.getFilterStatus()).toBeUndefined();
+    expect(context.jobs?.getFilterHideClosed()).toBe(false);
+  });
+
+  it("does not report a mismatch when the list failed to load", async () => {
+    mountTable(async () => {
+      throw new Response(null, { status: 500 });
+    });
+    context.jobs?.setFilter("search", "chosen");
+
+    await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByText("No reviews match")).toBeNull();
+    expect(screen.queryByText("No jobs found")).toBeNull();
+  });
 
   it("sends one request while a page is loading", async () => {
     rowsThatFit = 5;
@@ -386,7 +418,9 @@ describe("JobTable infinite scroll", () => {
     scrollToEnd();
     await settle();
     expect(pageRequests(api)).toHaveLength(1);
-    expect(screen.getByRole("status")).toHaveTextContent("Loading...");
+    expect(
+      screen.getByRole("status", { name: "Loading reviews" }),
+    ).toBeInTheDocument();
 
     pending.resolve();
 

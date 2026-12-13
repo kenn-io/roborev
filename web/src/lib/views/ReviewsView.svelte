@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { EmptyState, IconButton } from "@kenn-io/kit-ui";
+  import {
+    EmptyState,
+    IconButton,
+    LoadError,
+    StatusBar,
+  } from "@kenn-io/kit-ui";
   import KeyboardIcon from "@lucide/svelte/icons/keyboard";
   import { getStackDepth } from "../keyboard/modal-stack.svelte";
   import { getAppRuntime } from "../runtime/context";
@@ -280,22 +285,19 @@
   {#if !stores.roborevDaemon}
     <EmptyState title="Roborev integration is not configured." />
   {:else if !stores.roborevDaemon.isAvailable() && !stores.roborevDaemon.getWasEverAvailable()}
-    <EmptyState
-      title="Roborev daemon not reachable"
-      description={stores.roborevDaemon.getEndpoint()}
-    >
-      <button
-        class="retry-btn"
-        onclick={() => stores.roborevDaemon?.checkHealth()}
-      >
-        Retry
-      </button>
-    </EmptyState>
+    {@const failure = stores.roborevDaemon.getLoadFailure()}
+    <LoadError
+      title="Can't reach Roborev"
+      code={failure?.code}
+      unreachable={failure?.unreachable ?? false}
+      message={failure?.message}
+      onretry={() => stores.roborevDaemon?.checkHealth()}
+    />
   {:else}
     <div class="reviews-header">
       <FilterBar disabled={!stores.roborevDaemon.isAvailable()} />
-      <DaemonStatus />
       <IconButton
+        class="shortcuts-button"
         ariaLabel="Keyboard shortcuts"
         title="Keyboard shortcuts (?)"
         onclick={() => (helpOpen = true)}
@@ -309,6 +311,9 @@
       </div>
       <ReviewDrawer bind:activeTab />
     </div>
+    <StatusBar overflow="visible">
+      {#snippet left()}<DaemonStatus />{/snippet}
+    </StatusBar>
   {/if}
 </div>
 
@@ -334,8 +339,32 @@
     flex-wrap: wrap;
   }
 
-  .reviews-header > :global(.daemon-status) {
+  .reviews-header > :global(.shortcuts-button) {
     margin-left: auto;
+  }
+
+  /* Once the filters wrap, the shortcuts button stays beside their first
+     line instead of taking a line of its own. */
+  @media (max-width: 640px) {
+    .reviews-header {
+      align-items: flex-start;
+    }
+
+    .reviews-header > :global(.filter-bar) {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  /* The bar grows when the daemon status wraps on a narrow screen. */
+  .reviews-view > :global(.kit-status-bar) {
+    height: auto;
+    min-height: var(--status-bar-height, 24px);
+    padding-block: var(--space-2);
+  }
+
+  .reviews-view :global(.kit-status-bar__section--left) {
+    flex: 1 1 auto;
   }
 
   .reviews-body {
@@ -352,19 +381,5 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-  }
-
-  .retry-btn {
-    padding: 6px 16px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-default);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: var(--font-size-md);
-    cursor: pointer;
-  }
-
-  .retry-btn:hover {
-    background: var(--bg-surface-hover);
   }
 </style>

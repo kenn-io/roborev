@@ -594,6 +594,18 @@ export function createJobsStore(opts: JobsStoreOptions) {
     if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
   }
 
+  function clearFilters(): void {
+    const previousScope = filterScope();
+    filterRepo = undefined;
+    filterBranch = undefined;
+    filterStatus = undefined;
+    filterSearch = undefined;
+    filterJobType = undefined;
+    setBooleanFilterPreference("hideClosed", false, filterOwner);
+    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    loadJobs();
+  }
+
   function setRepoBranchFilter(
     repo: string | undefined,
     branch: string | undefined,
@@ -1281,6 +1293,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     setFilter,
     submitSearch,
     setRepoBranchFilter,
+    clearFilters,
     setSortColumn,
     retrySort: reloadSortedJobs,
     cancelJob,

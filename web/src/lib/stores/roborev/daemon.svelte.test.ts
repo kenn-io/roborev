@@ -2,6 +2,7 @@ import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 
+import { NetworkRequestError } from "../../api/effect-errors";
 import type { OwnedAppRuntime } from "../../runtime/runtime";
 import { makeTestAppRuntime } from "../../testing/runtime";
 import { createDaemonStore } from "./daemon.svelte";
@@ -40,6 +41,32 @@ describe("native daemon store", () => {
 
     await vi.waitFor(() => expect(store.isAvailable()).toBe(false));
     expect(store.getWasEverAvailable()).toBe(false);
+  });
+
+  it.each([
+    [
+      "an HTTP error",
+      new Response(JSON.stringify({ detail: "database locked" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      }),
+      { code: 500, unreachable: false, message: "database locked" },
+    ],
+    [
+      "no answer",
+      new NetworkRequestError(new TypeError("fetch failed")),
+      { unreachable: true, message: "fetch failed" },
+    ],
+  ])("records why the status request failed: %s", async (_, error, want) => {
+    runtime = makeTestAppRuntime();
+    const store = createDaemonStore({
+      getStatus: vi.fn().mockRejectedValue(error),
+      runtime,
+    });
+
+    store.checkHealth();
+
+    await vi.waitFor(() => expect(store.getLoadFailure()).toEqual(want));
   });
 
   it("publishes direct daemon status as one authority", async () => {

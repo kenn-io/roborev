@@ -1,6 +1,7 @@
-import { Duration, Effect, Option, Schedule } from "effect";
+import { Duration, Effect, Result, Schedule } from "effect";
 
-import { TransientTransportError } from "../../api/effect-errors";
+import { executeRoborevRequest } from "../../api/client";
+import { NetworkRequestError } from "../../api/effect-errors";
 import { getStatus } from "../../api/generated/daemon/daemon";
 import type { DaemonStatus } from "../../api/generated/models";
 import type { AppRuntime } from "../../runtime/runtime";
@@ -15,6 +16,14 @@ export interface DaemonStoreOptions {
   initiallyAvailable?: boolean;
 }
 
+// Why the last status request failed, for the message shown in place of the
+// reviews when the daemon was never reached.
+export interface DaemonLoadFailure {
+  code?: number;
+  unreachable: boolean;
+  message?: string;
+}
+
 export function createDaemonStore(opts: DaemonStoreOptions) {
   let available = $state(opts.initiallyAvailable ?? false);
   let reviewAgentsAvailable = $state(true);
@@ -23,6 +32,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   let version = $state("");
   let endpoint = $state("");
   let loading = $state(false);
+  let loadFailure = $state.raw<DaemonLoadFailure | undefined>(undefined);
   let queuedJobs = $state(0);
   let runningJobs = $state(0);
   let completedJobs = $state(0);
@@ -56,28 +66,44 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     if (status.version) version = status.version;
   }
 
-  const readStatus = Effect.tryPromise({
-    try: (signal) => readGeneratedStatus({ signal }),
-    catch: (cause) =>
-      TransientTransportError.make({
-        operation: "GET Roborev daemon status",
-        cause,
-      }),
-  }).pipe(Effect.timeout(STATUS_TIMEOUT));
+  const readStatus = executeRoborevRequest(
+    "GET Roborev daemon status",
+    (signal) => readGeneratedStatus({ signal }),
+  ).pipe(Effect.timeout(STATUS_TIMEOUT));
+
+  function describeFailure(
+    failure: Effect.Error<typeof readStatus>,
+  ): DaemonLoadFailure {
+    if (failure._tag === "RoborevHTTPError") {
+      return {
+        code: failure.status,
+        unreachable: false,
+        ...(failure.detail !== undefined && { message: failure.detail }),
+      };
+    }
+    if (failure._tag === "TimeoutError") {
+      return { unreachable: true, message: failure.message };
+    }
+    return {
+      unreachable: failure.cause instanceof NetworkRequestError,
+      ...(failure.cause instanceof Error && { message: failure.cause.message }),
+    };
+  }
 
   const healthProgram = Effect.gen(function* () {
     const requestGeneration = yield* Effect.sync(() => ++statusGeneration);
     yield* Effect.sync(() => {
       loading = true;
     });
-    const result = yield* readStatus.pipe(Effect.option);
+    const result = yield* readStatus.pipe(Effect.result);
     if (requestGeneration !== statusGeneration) return false;
     yield* Effect.sync(() => {
       loading = false;
     });
-    if (Option.isNone(result)) {
+    if (Result.isFailure(result)) {
       yield* Effect.sync(() => {
         available = false;
+        loadFailure = describeFailure(result.failure);
         clearStatus();
       });
       return false;
@@ -88,7 +114,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
       available = true;
       wasEverAvailable = true;
       endpoint = globalThis.location.origin;
-      applyStatus(result.value);
+      applyStatus(result.success);
     });
     return recovered;
   });
@@ -132,6 +158,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     getAutomaticReviewAgentsAvailable: () => automaticReviewAgentsAvailable,
     getVersion: () => version,
     getEndpoint: () => endpoint,
+    getLoadFailure: () => loadFailure,
     isLoading: () => loading,
     getQueuedJobs: () => queuedJobs,
     getRunningJobs: () => runningJobs,

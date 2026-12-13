@@ -6,6 +6,7 @@
     type TopBarTab,
   } from "@kenn-io/kit-ui";
   import BookOpenIcon from "@lucide/svelte/icons/book-open";
+  import SettingsIcon from "@lucide/svelte/icons/settings";
   import { Effect } from "effect";
   import { onDestroy, onMount } from "svelte";
 
@@ -26,12 +27,14 @@
     reportScreenViewed,
     setupAppOpenedReporting,
   } from "../utils/app-opened";
+  import { inHostTab } from "../utils/hosted";
   import { tabTitle } from "../utils/tab-title";
   import AnalyticsView from "../views/AnalyticsView.svelte";
   import ReviewsView from "../views/ReviewsView.svelte";
   import SettingsView from "../views/SettingsView.svelte";
   import BrandMark from "./BrandMark.svelte";
   import ReleaseNotesModal from "./ReleaseNotesModal.svelte";
+  import RepoTreePicker from "./reviews/RepoTreePicker.svelte";
 
   interface Props {
     capabilities: SessionCapabilities;
@@ -45,8 +48,8 @@
   const navigationTabs: TopBarTab[] = [
     { id: "reviews", label: "Reviews" },
     { id: "analytics", label: "Analytics" },
-    { id: "settings", label: "Settings" },
   ];
+  const hosted = inHostTab();
   let actionError = $state<string | null>(null);
   let releaseNotesOpen = $state(false);
   let settingsVisited = $state(false);
@@ -105,10 +108,6 @@
       router.navigateToAnalytics();
       return;
     }
-    if (page === "settings") {
-      router.navigateToSettings();
-      return;
-    }
     router.navigateToReview();
   }
 
@@ -164,17 +163,33 @@
     active={route.page}
     onchange={navigatePage}
     ariaLabel="Application"
+    noCurrentLabel="Settings"
   >
     {#snippet left()}
-      <a class="brand" href={appPath("/reviews")} onclick={navigateReviews}>
-        <BrandMark />
-        Roborev
-      </a>
+      {#if !hosted}
+        <a class="brand" href={appPath("/reviews")} onclick={navigateReviews}>
+          <BrandMark />
+          Roborev
+        </a>
+      {:else if page === "reviews" && (stores.roborevDaemon.isAvailable() || stores.roborevDaemon.getWasEverAvailable())}
+        <div
+          class="header-picker"
+          class:header-picker--disabled={!stores.roborevDaemon.isAvailable()}
+        >
+          <RepoTreePicker />
+        </div>
+      {/if}
     {/snippet}
     {#snippet right()}
       <ThemeToggle />
       <IconButton ariaLabel="Release notes" onclick={openReleaseNotes}>
         <BookOpenIcon size="16" strokeWidth="2" aria-hidden="true" />
+      </IconButton>
+      <IconButton
+        ariaLabel="Settings"
+        onclick={() => router.navigateToSettings()}
+      >
+        <SettingsIcon size="16" strokeWidth="2" aria-hidden="true" />
       </IconButton>
     {/snippet}
   </TopBar>
@@ -236,6 +251,17 @@
     font-weight: 600;
     text-decoration: none;
     white-space: nowrap;
+  }
+
+  /* The top bar never shrinks this side, so a long repository name has to
+     be cut here or it pushes the tabs and buttons off a narrow window. */
+  .header-picker :global(.picker-button) {
+    max-width: min(20rem, 30vw);
+  }
+
+  .header-picker--disabled {
+    pointer-events: none;
+    opacity: 0.5;
   }
 
   .app-content {

@@ -384,7 +384,10 @@
   <SettingsLayout
     {categories}
     bind:active
-    footer={active === "repositories" ? undefined : settingsFooter}
+    footer={active === "repositories" ||
+    !(dirty || addedRows || saveError || saved)
+      ? undefined
+      : settingsFooter}
   >
     {#snippet panel(id)}
       {#if !editable}

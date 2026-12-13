@@ -1,6 +1,8 @@
 <script lang="ts">
   import {
+    Button,
     EmptyState,
+    Spinner,
     TableHeaderCell,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
@@ -54,27 +56,33 @@
       !jobsStore.areAllJobsLoaded(),
   );
 
-  // A list emptied by a chosen filter, or by hiding closed reviews that
-  // exist, keeps the filter message; only a scope with no reviews at all
-  // offers the first one. Once shown, keep it mounted across background job
+  // Whether something the user chose can be hiding reviews: a filter, or
+  // hiding closed reviews that exist.
+  const filtered = $derived(
+    jobsStore !== undefined &&
+      Boolean(
+        jobsStore.getFilterRepo() ||
+        jobsStore.getFilterBranch() ||
+        jobsStore.getFilterStatus() ||
+        jobsStore.getFilterSearch() ||
+        jobsStore.getFilterJobType() ||
+        (jobsStore.getFilterHideClosed() &&
+          jobsStore.getStats().closed +
+            jobsStore.getStats().failed +
+            jobsStore.getStats().canceled >
+            0),
+      ),
+  );
+
+  // A list emptied by a filter keeps the filter message; only a scope with no
+  // reviews at all offers the first one. Once shown, keep it mounted across background job
   // reloads so a stream reconnect does not wipe a typed repository path.
   const eligibleForFirstReview = $derived(
     jobsStore !== undefined &&
       jobsStore.hasLoadedJobs() &&
       jobsStore.getError() === null &&
       jobsStore.getJobs().length === 0 &&
-      !jobsStore.getFilterRepo() &&
-      !jobsStore.getFilterBranch() &&
-      !jobsStore.getFilterStatus() &&
-      !jobsStore.getFilterSearch() &&
-      !jobsStore.getFilterJobType() &&
-      !(
-        jobsStore.getFilterHideClosed() &&
-        jobsStore.getStats().closed +
-          jobsStore.getStats().failed +
-          jobsStore.getStats().canceled >
-          0
-      ),
+      !filtered,
   );
   let wasShowingFirstReview = false;
   const showFirstReview = $derived.by(() => {
@@ -249,8 +257,15 @@
       ></div>
     {/if}
 
+    <!-- Over an empty table the spinner sits in its middle; while more rows
+       load it follows them, clear of the rows already shown. -->
     {#if jobsStore?.isLoading() && !showFirstReview}
-      <div class="loading-bar" role="status">Loading...</div>
+      <div
+        class="loading-spinner"
+        class:loading-spinner--empty={jobsStore.getJobs().length === 0}
+      >
+        <Spinner label="Loading reviews" />
+      </div>
     {/if}
 
     <!-- Any list error stops scroll loading, so it always offers Retry. A
@@ -270,8 +285,22 @@
 
     {#if showFirstReview}
       <FirstReview />
-    {:else if jobsStore && !jobsStore.isLoading() && jobsStore.getJobs().length === 0}
-      <EmptyState title="No jobs found" />
+    {:else if jobsStore && !jobsStore.isLoading() && jobsStore.getError() === null && jobsStore.getJobs().length === 0}
+      {#if filtered}
+        <EmptyState
+          align="top"
+          role="status"
+          title="No reviews match"
+          description="Adjust the search or clear filters."
+        >
+          <Button
+            label="Clear filters"
+            onclick={() => jobsStore.clearFilters()}
+          />
+        </EmptyState>
+      {:else}
+        <EmptyState align="top" role="status" title="No jobs found" />
+      {/if}
     {/if}
 
     {#if jobsStore && jobsStore.getLoadMoreError() !== null}
@@ -373,6 +402,19 @@
     text-align: center;
     font-size: var(--font-size-sm);
     color: var(--text-muted);
+  }
+
+  .loading-spinner {
+    display: flex;
+    justify-content: center;
+    padding: 12px;
+  }
+
+  .loading-spinner--empty {
+    position: absolute;
+    inset: 0;
+    align-items: center;
+    pointer-events: none;
   }
 
   .error-bar {
