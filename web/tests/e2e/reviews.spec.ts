@@ -492,14 +492,14 @@ test.describe.serial("native review workspace", () => {
     );
 
     await selectStatus(page, "Failed");
-    await expect(page.locator(".error-bar")).toContainText(
-      "Failed to load jobs",
-    );
+    await expect(
+      page.getByText("Error code: 503", { exact: true }),
+    ).toBeVisible();
     await expect(jobRow(page, 52)).toBeVisible();
 
     await page.unroute("**/api/jobs?**");
     await selectStatus(page, "All statuses");
-    await expect(page.locator(".error-bar")).toHaveCount(0);
+    await expect(page.getByText("Error code: 503")).toHaveCount(0);
     await expect(jobRow(page, 52)).toBeVisible();
   });
 
@@ -693,12 +693,17 @@ test.describe.serial("native review workspace", () => {
       page.getByText("Keyboard shortcuts", { exact: true }),
     ).toHaveCount(0);
 
-    // ? opens and closes the sheet, although its search box takes focus.
+    // The sheet's search box takes focus and accepts ? as a key to look up.
     await page.keyboard.press("?");
-    await expect(
-      page.getByRole("searchbox", { name: "Search shortcuts" }),
-    ).toBeFocused();
+    const shortcutSearch = page.getByRole("searchbox", {
+      name: "Search shortcuts",
+    });
+    await expect(shortcutSearch).toBeFocused();
     await page.keyboard.press("?");
+    await expect(shortcutSearch).toHaveValue("?");
+    // Escape empties the box, then closes the sheet.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
     await expect(
       page.getByText("Keyboard shortcuts", { exact: true }),
     ).toHaveCount(0);

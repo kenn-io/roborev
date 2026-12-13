@@ -59,19 +59,7 @@
   function handleKeydown(e: KeyboardEvent): void {
     if (!(e.target instanceof HTMLElement)) return;
     const tag = e.target.tagName;
-    // The shortcut sheet opens in its search box, so ? still closes it while
-    // that box is empty.
-    const closesHelp =
-      helpOpen &&
-      e.key === "?" &&
-      e.target instanceof HTMLInputElement &&
-      e.target.value === "";
-    if (
-      !closesHelp &&
-      (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT")
-    ) {
-      return;
-    }
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 

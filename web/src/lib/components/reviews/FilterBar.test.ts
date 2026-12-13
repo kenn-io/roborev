@@ -162,31 +162,37 @@ describe("FilterBar", () => {
     );
   });
 
-  it("does not apply a pending search after the filters are cleared", async () => {
-    vi.useFakeTimers();
-    const jobs = createJobsStore({
-      api: {
-        listJobs: vi.fn(() => new Promise(() => {})),
-        cancelJob: vi.fn(),
-        rerunJob: vi.fn(),
-      } as never,
-      runtime,
-      owner: "filter-bar-test",
-      navigate: vi.fn(),
-    });
-    jobs.setFilter("search", "first");
-    state.jobs = jobs as unknown as JobsStoreStub;
-    render(FilterBarTestHarness, { props: { runtime } });
-    const input = screen.getByRole("searchbox", {
-      name: "Search by ref, branch, or pull request",
-    });
+  it.each([
+    ["a search", "search", "first"],
+    ["only a status", "status", "done"],
+  ] as const)(
+    "does not apply a pending search after clearing %s",
+    async (_, key, value) => {
+      vi.useFakeTimers();
+      const jobs = createJobsStore({
+        api: {
+          listJobs: vi.fn(() => new Promise(() => {})),
+          cancelJob: vi.fn(),
+          rerunJob: vi.fn(),
+        } as never,
+        runtime,
+        owner: "filter-bar-test",
+        navigate: vi.fn(),
+      });
+      jobs.setFilter(key, value);
+      state.jobs = jobs as unknown as JobsStoreStub;
+      render(FilterBarTestHarness, { props: { runtime } });
+      const input = screen.getByRole("searchbox", {
+        name: "Search by ref, branch, or pull request",
+      });
 
-    await fireEvent.input(input, { target: { value: "second" } });
-    jobs.clearFilters();
-    await vi.advanceTimersByTimeAsync(300);
+      await fireEvent.input(input, { target: { value: "second" } });
+      jobs.clearFilters();
+      await vi.advanceTimersByTimeAsync(300);
 
-    expect(jobs.getFilterSearch()).toBeUndefined();
-    expect(input).toHaveValue("");
-    jobs.dispose();
-  });
+      expect(jobs.getFilterSearch()).toBeUndefined();
+      expect(input).toHaveValue("");
+      jobs.dispose();
+    },
+  );
 });

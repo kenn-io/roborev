@@ -88,9 +88,9 @@ Panel member rows show `--` because the synthesis row owns the panel's closed
 state.
 
 If loading branches or a review fails, use **Retry** in the affected view. If
-the page cannot reach the daemon at all, or the list of reviews fails to load
-and the table has no rows, it shows the error code with **Try again** and **Copy
-details**.
+the page cannot reach the daemon at all, or the list of reviews fails to load,
+it shows the error code with **Try again** and **Copy details**. Rows already on
+screen stay.
 
 Search matches jobs whose ref, or the end of a range ref, starts with the text
 you type, and jobs whose branch contains it. A number such as `123`, `#123`, or
@@ -102,9 +102,8 @@ The table loads the most recent jobs first. Scroll to the end of the table to
 load the next page; loading continues until the table fills its scroll area or
 no more jobs remain. The table holds at most 10,000 jobs; a note at the end says
 when it stops at that limit, and filters reach the rest. If a page fails to
-load, or the list fails with rows already on screen, the table shows an error
-with a **Retry** button, and scrolling loads nothing more until a retry
-succeeds.
+load, the table shows an error with a **Retry** button. After that, or after a
+failed list load, scrolling loads nothing more until a retry succeeds.
 
 Select a column header to sort by that column; select it again to reverse the
 order. Numeric and time columns sort largest or newest first. The daemon sorts

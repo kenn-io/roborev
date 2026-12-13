@@ -278,29 +278,14 @@
        in place of the rows when there are none, else below them. -->
     {#if jobsStore && jobsStore.getError() !== null}
       {@const failure = jobsStore.getError()!}
-      {#if jobsStore.getJobs().length === 0}
-        <LoadError
-          align="top"
-          title="Can't load reviews"
-          code={failure.code}
-          unreachable={failure.unreachable}
-          message={failure.message}
-          onretry={() => jobsStore.loadJobs()}
-        />
-      {:else}
-        <div class="error-bar" role="alert">
-          {failure.code === undefined
-            ? "Could not load jobs."
-            : "Failed to load jobs"}
-          <button
-            type="button"
-            class="list-retry"
-            onclick={() => jobsStore.loadJobs()}
-          >
-            Retry
-          </button>
-        </div>
-      {/if}
+      <LoadError
+        align="top"
+        title="Can't load reviews"
+        code={failure.code}
+        unreachable={failure.unreachable}
+        message={failure.message}
+        onretry={() => jobsStore.loadJobs()}
+      />
     {/if}
 
     {#if showFirstReview}
@@ -464,7 +449,6 @@
   }
 
   .members-retry,
-  .list-retry,
   .load-more-retry,
   .sort-retry {
     margin-left: 8px;

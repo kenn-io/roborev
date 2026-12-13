@@ -516,16 +516,19 @@ describe("JobTable infinite scroll", () => {
 
     failList = true;
     context.jobs?.setFilter("status", "done");
-    const failure = await screen.findByRole("alert");
-    expect(failure).toHaveTextContent("Could not load jobs.");
+    expect(await screen.findByText("Can't load reviews")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Copy details/ })).toBeVisible();
+    expect(renderedRows()).toBeGreaterThan(0);
     scrollToEnd();
     await settle();
     expect(pageRequests(api)).toHaveLength(0);
 
     failList = false;
-    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
-    await vi.waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await vi.waitFor(() =>
+      expect(screen.queryByText("Can't load reviews")).toBeNull(),
+    );
     await vi.waitFor(() => expect(renderedRows()).toBe(20));
     expect(pageRequests(api)).toHaveLength(1);
   });

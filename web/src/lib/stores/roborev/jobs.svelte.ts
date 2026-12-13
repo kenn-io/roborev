@@ -199,7 +199,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
   let filterRepo = $state<string | undefined>(undefined);
   let filterBranch = $state<string | undefined>(undefined);
   let filterStatus = $state<string | undefined>(undefined);
-  let filterSearch = $state<string | undefined>(undefined);
+  // A new object on every write, so clearing an already empty search still
+  // reaches the search box and drops what was typed there.
+  let filterSearch = $state.raw<{ value?: string | undefined }>({});
   let filterJobType = $state<string | undefined>(undefined);
 
   // Sorting runs in the daemon. Every list request carries the sort, and
@@ -232,7 +234,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     if (filterBranch === "(none)") q.branch_empty = "true";
     else if (filterBranch) q.branch = filterBranch;
     if (filterStatus) q.status = filterStatus;
-    if (filterSearch) q.search = filterSearch;
+    if (filterSearch.value) q.search = filterSearch.value;
     if (booleanFilterPreferences.hideClosed) q.closed = "false";
     if (filterJobType) q.job_type = filterJobType;
     if (!booleanFilterPreferences.showAutoDesign) q.hide_classify_jobs = "true";
@@ -584,7 +586,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         break;
       case "search":
         if (typeof value === "boolean") return;
-        filterSearch = value;
+        filterSearch = { value };
         break;
       case "hideClosed":
         if (typeof value !== "boolean") return;
@@ -607,7 +609,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     filterRepo = undefined;
     filterBranch = undefined;
     filterStatus = undefined;
-    filterSearch = undefined;
+    filterSearch = {};
     filterJobType = undefined;
     if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
     loadJobs();
@@ -1210,7 +1212,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     return filterStatus;
   }
   function getFilterSearch(): string | undefined {
-    return filterSearch;
+    return filterSearch.value;
   }
   function getFilterHideClosed(): boolean {
     return booleanFilterPreferences.hideClosed;
