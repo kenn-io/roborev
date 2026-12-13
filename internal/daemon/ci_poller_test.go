@@ -1452,6 +1452,21 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 	assert.NotNil(t, p.tokenProvider)
 }
 
+func TestResolveGitHubTokenKeepsFallbackWhenAppAddedByReload(t *testing.T) {
+	t.Setenv("GH_TOKEN", "personal-token")
+	cfg := config.DefaultConfig()
+	p := NewCIPoller(testutil.OpenTestDB(t), NewStaticConfig(cfg), nil)
+
+	// A live reload adds the App to a daemon that started without one.
+	cfg.CI.GitHubAppID = 1
+	cfg.CI.GitHubAppInstallationID = 2
+	cfg.CI.GitHubAppPrivateKey = filepath.Join(t.TempDir(), "app.pem")
+
+	token, appErr := p.resolveGitHubToken(t.Context(), "acme/api")
+	assert.Equal(t, "personal-token", token)
+	assert.NoError(t, appErr)
+}
+
 func TestCIPollerStopDrainsQueuedEventsBeforeReturning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newCIPollerHarness(t, "https://github.com/acme/api.git")

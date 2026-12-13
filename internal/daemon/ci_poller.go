@@ -116,6 +116,7 @@ type CIPoller struct {
 	broadcaster   Broadcaster
 	tokenProvider *GitHubAppTokenProvider
 	githubAPIURL  string // Startup value; changing hosts requires a daemon restart.
+	appAtStartup  bool   // The daemon started with a GitHub App configured.
 	prListHTTP    *http.Client
 
 	// Test seams for mocking side effects (gh/git/LLM) in unit tests.
@@ -221,6 +222,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 		cfgGetter:          cfgGetter,
 		broadcaster:        broadcaster,
 		githubAPIURL:       githubAPIURL,
+		appAtStartup:       cfg.CI.GitHubAppConfigured(),
 		prListHTTP:         ghpkg.NewConditionalHTTPClient(),
 		discordQuotaDedupe: make(map[string]time.Time),
 		discordNowFn:       time.Now,
@@ -2421,12 +2423,14 @@ func (p *CIPoller) githubTokenForRepo(ghRepo string) string {
 // resolveGitHubToken returns the GitHub App token for ghRepo's owner, or the
 // fallback token. appErr is the GitHub App token failure that forced the
 // fallback, so a caller left without a token can tell a refresh that may
-// succeed later from a daemon that has no credentials. A configured App that
-// has not loaded yields no token rather than the user's own.
+// succeed later from a daemon that has no credentials. A daemon that started
+// with an App that has not loaded yields no token rather than the user's own.
+// An App added by a config reload is not loaded until restart, so the fallback
+// token stays in use.
 func (p *CIPoller) resolveGitHubToken(ctx context.Context, ghRepo string) (token string, appErr error) {
 	// Extract owner from "owner/repo"
 	owner, _, _ := strings.Cut(ghRepo, "/")
-	if p.tokenProvider == nil && p.cfgGetter.Config().CI.GitHubAppConfigured() {
+	if p.tokenProvider == nil && p.appAtStartup && p.cfgGetter.Config().CI.GitHubAppConfigured() {
 		return "", errors.New("GitHub App authentication is not loaded")
 	}
 	if p.tokenProvider != nil {

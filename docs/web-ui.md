@@ -321,9 +321,10 @@ Choose a fixed loopback port. Generate a 32-byte base64url token:
 openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
 ```
 
-Store the generated value in a host-local file readable by the Roborev daemon,
-with an optional single trailing newline, and configure that file in
-`~/.roborev/config.toml`:
+Store the generated value in a host-local file owned by the user running the
+Roborev daemon, with an optional single trailing newline. On macOS and Linux,
+run `chmod 600` on the file; see [Secret Files](configuration.md#secret-files)
+for all the rules. Then configure the file in `~/.roborev/config.toml`:
 
 ```toml
 [web]
