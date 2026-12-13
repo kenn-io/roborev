@@ -57,17 +57,15 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 	}
 }
 
-// signInInstruction returns the sign-in instruction when the first problem is a
-// signed-out agent, or "".
+// signInInstruction returns the sign-in instruction of the first problem that
+// is a signed-out agent, or "".
 func signInInstruction(problems []string) string {
-	if len(problems) == 0 {
-		return ""
+	for _, problem := range problems {
+		if instruction, ok := strings.CutSuffix(problem, signInNeededMarker); ok {
+			return instruction
+		}
 	}
-	instruction, ok := strings.CutSuffix(problems[0], signInNeededMarker)
-	if !ok {
-		return ""
-	}
-	return instruction
+	return ""
 }
 
 // agentHealthMessage joins the problems and appends the daemon's PATH when a

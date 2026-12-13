@@ -715,6 +715,20 @@ synthesis_agent = "codex"
 			name: "automatic needs sign-in, manual an install", config: mixedPanels("missing", "out"),
 			signedOut: []string{"test"}, manualDown: true, automaticDown: true, automaticSignIn: outInstruction,
 		},
+		{
+			name: "experiment arm needs sign-in, default arm an install",
+			config: `default_agent = "gemini"
+[experiments.try]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.try.config]
+agent = "test"
+`,
+			signedOut: []string{"test"}, manualDown: true, automaticDown: true,
+			manualSignIn: instruction, automaticSignIn: instruction,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
