@@ -487,6 +487,7 @@
   }
 
   .members-retry,
+  .list-retry,
   .load-more-retry,
   .sort-retry {
     margin-left: 8px;
