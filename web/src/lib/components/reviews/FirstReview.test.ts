@@ -983,6 +983,39 @@ describe("first review", () => {
     },
   );
 
+  it.each([
+    ["/project", "/project"],
+    ["/project/src/", "/project"],
+    ["C:\\work\\project\\src", "C:/work/project"],
+  ])(
+    "keeps the refusal to add %s until that checkout has its hook",
+    async (typed, rootPath) => {
+      const refusal = `${typed}: Run roborev init.`;
+      const [project] = defaultRepos();
+      const other = { ...project, name: "other", root_path: "/other" };
+      state.repos = [];
+      state.add.mockRejectedValueOnce(httpFailure(422, "Run roborev init."));
+      render(FirstReview);
+      await fireEvent.input(
+        await screen.findByRole("textbox", { name: "Repository path" }),
+        { target: { value: typed } },
+      );
+      await fireEvent.click(
+        screen.getByRole("button", { name: "Add repository" }),
+      );
+      expect(await screen.findByText("Run roborev init.")).toBeTruthy();
+
+      state.repos = [other];
+      window.dispatchEvent(new Event("focus"));
+      expect(await screen.findByText("No reviews yet")).toBeTruthy();
+      expect(screen.getByText(refusal)).toBeVisible();
+
+      state.repos = [other, { ...project, root_path: rootPath }];
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(screen.queryByText(refusal)).toBeNull());
+    },
+  );
+
   it("clears a refused hook install on the ready screen once set up elsewhere", async () => {
     const other = {
       name: "other",
@@ -1086,10 +1119,8 @@ describe("first review", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(state.add).toHaveBeenCalledTimes(2));
     expect(state.add.mock.calls[1]?.[0]).toEqual({ path: "/first" });
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
-    );
-    expect(screen.queryByText(/Checkout moved/)).toBeNull();
+    expect(await screen.findByText("/first: Checkout moved.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it.each([

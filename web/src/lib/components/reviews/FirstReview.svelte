@@ -24,7 +24,7 @@
   } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
-  import { withPath } from "../../utils/with-path";
+  import { isWithin, withPath } from "../../utils/with-path";
   import type { RepositoryReviewFailure } from "../../stores/roborev/jobs.svelte";
   import CodeText from "./CodeText.svelte";
 
@@ -193,11 +193,10 @@
   const addFormShown = $derived(
     local && !ready && !allPaused && repositories?.length === 0,
   );
-  // A listed repository removes the add form, so an add error with Retry moves
-  // above the heading and stays until Retry succeeds. One without Retry goes
-  // with the form.
+  // A listed repository removes the add form, so an add error moves above the
+  // heading and stays until Retry succeeds or its checkout has a hook.
   const strandedAddError = $derived(
-    addError?.retry && !addFormShown
+    addError && !addFormShown
       ? { ...addError, message: withPath(addErrorPath, addError.message) }
       : null,
   );
@@ -254,6 +253,22 @@
     );
   }
 
+  // A refusal with no Retry is fixed outside the page, such as by roborev
+  // init, so an active hook in the refused checkout clears it.
+  function clearFixedRefusals(loaded: WebRepository[]): void {
+    for (const repo of loaded.filter((repo) => repo.post_commit_hook)) {
+      const error = hookErrors.get(repo.root_path);
+      if (error && !error.retry) hookErrors.delete(repo.root_path);
+      if (
+        addError &&
+        !addError.retry &&
+        isWithin(addErrorPath, repo.root_path)
+      ) {
+        addError = null;
+      }
+    }
+  }
+
   function load(opts: { silent?: boolean } = {}): void {
     if (!opts.silent) loadError = false;
     request?.interrupt();
@@ -265,14 +280,7 @@
           Effect.sync(() => {
             repositories = result.repositories;
             loadError = false;
-            // A refusal with no Retry is fixed outside the page, such as by
-            // roborev init, so an active hook clears it.
-            for (const repo of result.repositories) {
-              const error = hookErrors.get(repo.root_path);
-              if (repo.post_commit_hook && error && !error.retry) {
-                hookErrors.delete(repo.root_path);
-              }
-            }
+            clearFixedRefusals(result.repositories);
           }),
         ),
         Effect.ensuring(
@@ -429,12 +437,12 @@
     rowRequests.add(req);
   }
 
-  // While setup is incomplete or paused, or a hook install was refused with no
-  // Retry, the fix happens outside the browser (terminal or coding agent). Poll
+  // While setup is incomplete or paused, or an add or hook install was refused
+  // with no Retry, the fix happens outside the browser (terminal or coding agent). Poll
   // periodically and refetch on focus so the page updates without a manual
   // reload.
   const refused = $derived(
-    [...hookErrors.values()].some((error) => !error.retry),
+    [addError, ...hookErrors.values()].some((error) => error && !error.retry),
   );
   $effect(() => {
     if ((ready && !refused) || repositories === null || !statusKnown) return;
