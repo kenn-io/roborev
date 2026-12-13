@@ -649,7 +649,7 @@ describe("SettingsView repositories", () => {
   });
 
   const missingHook =
-    "Reviews are off: the hook is missing. Run roborev init in this folder.";
+    "Reviews are off: the hook is missing. Run roborev init in this folder. A hook manager such as Husky can remove it during npm install.";
 
   it("warns only for an unpaused repository without a hook", async () => {
     api.getWebRepositories.mockResolvedValue({
@@ -684,8 +684,13 @@ describe("SettingsView repositories", () => {
     await fireEvent.click(
       screen.getByRole("switch", { name: "Pause reviews in app" }),
     );
-    expect(await screen.findByText("The daemon is busy.")).toBeInTheDocument();
-    expect(screen.getByText(missingHook)).toBeInTheDocument();
+    const error = await screen.findByText("The daemon is busy.");
+    const alert = screen.getByRole("alert");
+    expect(alert).toContainElement(error);
+    expect(alert).toContainElement(screen.getByText(missingHook));
+    expect(alert.closest("li")?.querySelectorAll(".kit-notice")).toHaveLength(
+      1,
+    );
   });
 
   it("pauses a repository", async () => {
