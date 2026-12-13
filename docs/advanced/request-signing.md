@@ -39,11 +39,10 @@ roborev signing init --secret-file /run/secrets/review-reader.key
 
 The destination must be a new file in an existing directory that group and
 others cannot write. On macOS and Linux, every parent directory up to `/` is
-checked. Initialization syncs the file and its parent directory
-before reporting success. A key that was written but not synced is left in
-place. The secret file contains 128 lowercase hex characters representing 64
-random bytes. It must stay a
-[private secret file](../configuration.md#secret-files). A named environment
+checked. Initialization syncs the file and its parent directory before reporting
+success. A key that was written but not synced is left in place. The secret file
+contains 128 lowercase hex characters representing 64 random bytes. It must stay
+a [private secret file](../configuration.md#secret-files). A named environment
 variable containing the same hex format can replace `secret_file` with
 `secret_env`; never put the secret in command arguments, URLs, source files, or
 browser storage.
