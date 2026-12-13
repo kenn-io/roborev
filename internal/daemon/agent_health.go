@@ -29,6 +29,7 @@ type agentAvailability struct {
 	manualSignIn    string
 	automaticSignIn string
 	automaticAgent  string
+	problems        []string
 }
 
 type watchedRepo struct {
@@ -66,6 +67,7 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 		manualSignIn:    signInInstruction(manual),
 		automaticSignIn: signInInstruction(automatic),
 		automaticAgent:  automaticAgent,
+		problems:        problems,
 	}
 }
 
@@ -179,7 +181,18 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 			var repos []watchedRepo
 			repos, repoErr = c.repos(c.ctx)
 			if repoErr == nil && len(repos) > 0 {
+				problems := slices.DeleteFunc(slices.Clone(availability.problems), func(p string) bool {
+					return strings.Contains(p, signInNeededMarker)
+				})
 				availability = repoReviewAvailability(ctx, cfg, repos, availability)
+				for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
+					problem := signInNeededMarker + instruction
+					if instruction != "" && !slices.Contains(problems, problem) {
+						problems = append(problems, problem)
+					}
+				}
+				health.Healthy = len(problems) == 0
+				health.Message = agentHealthMessage(problems)
 			}
 		}
 		c.mu.Lock()
@@ -259,7 +272,7 @@ const signInSettleTimeout = time.Second
 // the old state, so it waits for a follow-up behind it.
 func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 	c.mu.Lock()
-	if !c.checked || (c.epoch == agent.SignInEpoch() && c.availability.manualSignIn == "" && c.availability.automaticSignIn == "") || c.ctx.Err() != nil {
+	if !c.checked || (c.epoch == agent.SignInEpoch() && (!agent.CodexPreflightSignInNeeded() || (c.availability.manualSignIn == "" && c.availability.automaticSignIn == ""))) || c.ctx.Err() != nil {
 		c.mu.Unlock()
 		return
 	}
@@ -497,7 +510,8 @@ func reviewArmsProblemsWithAgent(
 			*list = append(*list, problem)
 		}
 	}
-	for i, arm := range arms {
+	var named, disagree bool
+	for _, arm := range arms {
 		if !arm.Assignable {
 			continue
 		}
@@ -506,8 +520,12 @@ func reviewArmsProblemsWithAgent(
 				return problems, manual, automatic, automaticAgent
 			}
 			name, problem := armProblem(ctx, cfg, repo, arm, src.source)
-			if i == 0 && src.source == storage.JobSourcePostCommit && (problem == "" || strings.Contains(problem, signInNeededMarker)) {
-				automaticAgent = name
+			if src.source == storage.JobSourcePostCommit {
+				if !named {
+					automaticAgent, named = name, true
+				} else if automaticAgent != name {
+					disagree = true
+				}
 			}
 			if problem == "" {
 				continue
@@ -521,6 +539,9 @@ func reviewArmsProblemsWithAgent(
 			}
 		}
 	}
+	if disagree {
+		automaticAgent = ""
+	}
 	return problems, manual, automatic, automaticAgent
 }
 
@@ -529,6 +550,7 @@ func reviewArmsProblemsWithAgent(
 // names the single review agent when that agent and its backup cannot run.
 // Both results are empty when the review can run.
 func automaticReviewProblem(ctx context.Context, cfg *config.Config, repo storage.Repo) (agentName, problem string) {
+	ctx = withCodexProbe(ctx)
 	scoped := cfg.ForRepoCtx(ctx, repo.RootPath)
 	arm, err := selectedReviewArm(ctx, scoped, repo)
 	if err != nil {

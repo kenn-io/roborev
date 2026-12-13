@@ -775,7 +775,7 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 		},
 		{
 			name: "checkout without a hook does not explain an eligible one", repos: []watchedRepo{signedOut, missing},
-			want: agentAvailability{manualSignIn: instruction},
+			want: agentAvailability{manualSignIn: instruction, automaticAgent: "codex"},
 		},
 		{
 			name: "no valid checkout", repos: []watchedRepo{{RootPath: t.TempDir()}},
@@ -787,6 +787,77 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 			assert.Equal(t, tt.want, repoReviewAvailability(t.Context(), cfg, tt.repos, global))
 		})
 	}
+}
+
+func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	cfg.CodexCmd = writeFakeBinary(t, "codex")
+	t.Cleanup(func() {
+		agent.ClearSignInNeeded("test")
+		agent.ClearSignInNeeded("codex")
+		agent.SetProbedCodexSignOut("", false)
+	})
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	cache.repos = func(context.Context) ([]watchedRepo, error) { return []watchedRepo{{RootPath: repo.Path()}}, nil }
+
+	repo.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	cfg.DefaultAgent = "codex"
+	agent.MarkSignInNeeded("codex", "codex")
+	cache.start(cfg)
+	cache.wait()
+	assert.True(t, cache.latest.Healthy, cache.latest.Message)
+	assert.Empty(t, cache.latest.Message)
+
+	cfg.DefaultAgent = "test"
+	repo.CommitFile(".roborev.toml", `agent = "codex"`, "configure")
+	cache.refresh(cfg)
+	cache.wait()
+	assert.False(t, cache.latest.Healthy)
+	assert.Contains(t, cache.latest.Message, "codex isn't signed in")
+}
+
+func TestReviewAgentHealthAutomaticAgentAcrossArms(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "codex"
+	_, availability := reviewAgentHealth(t.Context(), cfg)
+	assert.Equal(t, "codex", availability.automaticAgent)
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(`default_agent = "test"
+[experiments.try]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+[experiments.try.config]
+agent = "codex"
+`), 0o600))
+	cfg, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	_, availability = reviewAgentHealth(t.Context(), cfg)
+	assert.Empty(t, availability.automaticAgent)
+}
+
+func TestAgentHealthFailedRunSignInDoesNotSettleAgain(t *testing.T) {
+	agent.SetProbedCodexSignOut("", false)
+	const name = "failed-run-agent"
+	agent.MarkSignInNeeded(name, "")
+	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+	cfg := config.DefaultConfig()
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	var runs atomic.Int32
+	cache.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		runs.Add(1)
+		return storage.ComponentHealth{Name: "agents"}, agentAvailability{manualSignIn: "sign in"}
+	}
+	cache.start(cfg)
+	cache.wait()
+	cache.settleSignIn(cfg)
+	assert.EqualValues(t, 1, runs.Load())
 }
 
 func TestReviewAgentHealthCodexPreflight(t *testing.T) {

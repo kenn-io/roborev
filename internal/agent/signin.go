@@ -116,6 +116,12 @@ func SignInNeeded(name string) bool {
 	return ok
 }
 
+// CodexPreflightSignInNeeded reports a sign-out detected by the login probe.
+func CodexPreflightSignInNeeded() bool {
+	_, ok := probedSignOut.Load("codex")
+	return ok
+}
+
 // SetProbedCodexSignOut records a preflight result without changing a failed run.
 func SetProbedCodexSignOut(command string, missing bool) {
 	if missing {
