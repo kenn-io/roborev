@@ -55,8 +55,8 @@
   type InitCommand = { label?: string; command: string };
 
   // Windows folders get both shells, since Git Bash users run the POSIX form.
-  // A typed folder could be on either system, so it gets both too, even when
-  // it starts with `/`, which PowerShell reads as the current drive's root.
+  // A folder of unknown system gets both too, even when it starts with `/`,
+  // which PowerShell reads as the current drive's root.
   function repoInitCommands(rootPath: string, typed = false): InitCommand[] {
     const posix = `cd ${shellQuote(rootPath)} && roborev init`;
     const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(rootPath);
@@ -108,11 +108,6 @@
   let loadError = $state(false);
   let path = $state("");
   let genericFolder = $state("");
-  const genericInitCommands = $derived(
-    genericFolder.length === 0
-      ? placeholderInitCommands
-      : repoInitCommands(genericFolder, true),
-  );
   let adding = $state(false);
   let addError = $state<RepositoryReviewFailure | null>(null);
   let addErrorPath = "";
@@ -125,6 +120,15 @@
   const hookErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const local = $derived(stores.getCapabilities().rerunJob);
+  // On the daemon's own computer, the Add repository box also names the folder
+  // for the command below it. A single leading `/` typed there can't be a
+  // Windows folder, since RoboRev on Windows refuses to add one.
+  const initFolder = $derived(local ? path.trim() : genericFolder);
+  const genericInitCommands = $derived(
+    initFolder === ""
+      ? placeholderInitCommands
+      : repoInitCommands(initFolder, !(local && /^\/(?!\/)/.test(initFolder))),
+  );
   const manualNoAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
   );
@@ -483,12 +487,14 @@
 {/snippet}
 
 {#snippet genericInit()}
-  <TextInput
-    ariaLabel="Repository folder"
-    placeholder="Repository folder"
-    value={genericFolder}
-    oninput={(value) => (genericFolder = value)}
-  />
+  {#if !local}
+    <TextInput
+      ariaLabel="Repository folder"
+      placeholder="Repository folder"
+      value={genericFolder}
+      oninput={(value) => (genericFolder = value)}
+    />
+  {/if}
   {@render initCommands(genericInitCommands, "Copy command")}
 {/snippet}
 

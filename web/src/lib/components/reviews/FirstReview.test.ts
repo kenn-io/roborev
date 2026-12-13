@@ -624,6 +624,7 @@ describe("first review", () => {
   });
 
   it("builds generic commands from a typed folder", async () => {
+    state.local = false;
     state.repos = [];
     render(FirstReview);
     const copied = (shell: string) => copiedCommand(`Copy command (${shell})`);
@@ -778,9 +779,70 @@ describe("first review", () => {
     expect(
       step("Repository").getByRole("textbox", { name: "Repository folder" }),
     ).toBeTruthy();
+    await fireEvent.input(
+      screen.getByRole("textbox", { name: "Repository folder" }),
+      { target: { value: "/home/dev/demo" } },
+    );
     expect(
-      step("Repository").getByText("cd /path/to/repo && roborev init"),
+      step("Repository").getByRole("button", {
+        name: "Copy command (PowerShell)",
+      }),
     ).toBeTruthy();
+    expect(
+      step("Repository").getByText("cd /home/dev/demo && roborev init"),
+    ).toBeTruthy();
+  });
+
+  it("builds the local command from the Add repository box", async () => {
+    state.repos = [];
+    render(FirstReview);
+    const input = await screen.findByRole("textbox", {
+      name: "Repository path",
+    });
+    const type = (value: string) =>
+      fireEvent.input(input, { target: { value } });
+    const commands = () =>
+      Array.from(
+        screen
+          .getByRole("listitem", { name: "Repository" })
+          .querySelectorAll("code"),
+        (code) => code.textContent,
+      );
+    const posix = (folder: string) => `cd ${folder} && roborev init`;
+    const windows = (folder: string) =>
+      `Set-Location -LiteralPath '${folder}'; if ($?) { roborev init }`;
+    const placeholders = [
+      windows("C:\\path\\to\\repo"),
+      posix("/path/to/repo"),
+    ];
+
+    expect(
+      screen.queryByRole("textbox", { name: "Repository folder" }),
+    ).toBeNull();
+    expect(commands()).toEqual(placeholders);
+    expect(step("Repository").getByText("PowerShell")).toBeTruthy();
+    expect(step("Repository").getByText("macOS / Linux")).toBeTruthy();
+
+    await type(" /home/dev/demo ");
+    expect(commands()).toEqual([posix("/home/dev/demo")]);
+    expect(await copiedCommand("Copy command")).toBe(posix("/home/dev/demo"));
+    await type("//server/share");
+    expect(commands()).toEqual([
+      windows("//server/share"),
+      posix("//server/share"),
+    ]);
+    await type("~");
+    expect(commands()).toEqual([windows("~"), posix("~")]);
+    await type("~/repo");
+    expect(commands()).toEqual([windows("~/repo"), posix("~/repo")]);
+    await type("C:\\work\\app");
+    expect(commands()).toEqual([
+      windows("C:\\work\\app"),
+      posix("'C:\\work\\app'"),
+    ]);
+    expect(step("Repository").getByText("Git Bash")).toBeTruthy();
+    await type("  ");
+    expect(commands()).toEqual(placeholders);
   });
 
   it("starts a review of the latest commit", async () => {
