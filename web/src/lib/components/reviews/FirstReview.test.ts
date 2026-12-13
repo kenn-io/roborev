@@ -238,7 +238,6 @@ describe("first review", () => {
       state.manualAvailable = manualAvailable;
       state.automaticAvailable = false;
       state.automaticSignIn = "codex isn't signed in. Run `codex login`.";
-      state.automaticAgent = "codex";
       state.repos = [];
       render(FirstReview);
       await screen.findByText("Set up automatic reviews");

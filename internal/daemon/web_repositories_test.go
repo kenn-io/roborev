@@ -412,6 +412,8 @@ members = ["security"]
 	t.Run("registration reports a signed-out Codex", func(t *testing.T) {
 		server, _ := repositoriesTestServer(t)
 		server.agentHealth.wait()
+		// Only registration may probe Codex.
+		server.agentHealth.repos = nil
 		server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 			return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 		}

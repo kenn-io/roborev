@@ -439,7 +439,8 @@ func TestHealthReportsUnavailableReviewAgent(t *testing.T) {
 		return storage.ComponentHealth{}
 	}
 
-	// The first request waits for the first check.
+	server.agentHealth.start(cfg)
+	server.agentHealth.wait()
 	health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
 	assert.False(t, health.Healthy)
 	assert.False(t, health.Ready)
