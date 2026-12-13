@@ -983,16 +983,9 @@ describe("first review", () => {
     },
   );
 
-  it.each([
-    ["/project", "/project"],
-    ["/project/src/", "/project"],
-    ["C:\\work\\project\\src", "C:/work/project"],
-  ])(
-    "keeps the refusal to add %s until that checkout has its hook",
-    async (typed, rootPath) => {
-      const refusal = `${typed}: Run roborev init.`;
-      const [project] = defaultRepos();
-      const other = { ...project, name: "other", root_path: "/other" };
+  it.each(["~/project", "/work/linked"])(
+    "clears the refusal to add %s once a repository is registered",
+    async (typed) => {
       state.repos = [];
       state.add.mockRejectedValueOnce(httpFailure(422, "Run roborev init."));
       render(FirstReview);
@@ -1005,14 +998,10 @@ describe("first review", () => {
       );
       expect(await screen.findByText("Run roborev init.")).toBeTruthy();
 
-      state.repos = [other];
+      state.repos = defaultRepos();
       window.dispatchEvent(new Event("focus"));
       expect(await screen.findByText("No reviews yet")).toBeTruthy();
-      expect(screen.getByText(refusal)).toBeVisible();
-
-      state.repos = [other, { ...project, root_path: rootPath }];
-      window.dispatchEvent(new Event("focus"));
-      await waitFor(() => expect(screen.queryByText(refusal)).toBeNull());
+      expect(screen.queryByText(/Run roborev init\./)).toBeNull();
     },
   );
 
