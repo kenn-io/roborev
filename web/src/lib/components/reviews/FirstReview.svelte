@@ -194,7 +194,7 @@
     local && !ready && !allPaused && repositories?.length === 0,
   );
   // A listed repository removes the add form, so an add error moves above the
-  // heading and stays until Retry succeeds.
+  // heading until Retry succeeds. A refresh drops one with no Retry.
   const strandedAddError = $derived(
     addError && !addFormShown
       ? { ...addError, message: withPath(addErrorPath, addError.message) }
@@ -253,6 +253,17 @@
     );
   }
 
+  // A refusal with no Retry is fixed outside the page, such as by roborev
+  // init. A refused add clears once any repository is listed, since the typed
+  // folder can't be matched to one; a refused hook install needs its hook.
+  function clearFixedRefusals(loaded: WebRepository[]): void {
+    if (addError && !addError.retry && loaded.length > 0) addError = null;
+    for (const repo of loaded.filter((repo) => repo.post_commit_hook)) {
+      const error = hookErrors.get(repo.root_path);
+      if (error && !error.retry) hookErrors.delete(repo.root_path);
+    }
+  }
+
   function load(opts: { silent?: boolean } = {}): void {
     if (!opts.silent) loadError = false;
     request?.interrupt();
@@ -264,6 +275,7 @@
           Effect.sync(() => {
             repositories = result.repositories;
             loadError = false;
+            clearFixedRefusals(result.repositories);
           }),
         ),
         Effect.ensuring(
@@ -420,11 +432,15 @@
     rowRequests.add(req);
   }
 
-  // While setup is incomplete or paused, setup often happens outside the
-  // browser (terminal or coding agent). Poll periodically and refetch on focus
-  // so the page updates without a manual reload.
+  // While setup is incomplete or paused, or a hook install was refused with no
+  // Retry, the fix happens outside the browser (terminal or coding agent). Poll
+  // periodically and refetch on focus so the page updates without a manual
+  // reload.
+  const refused = $derived(
+    [...hookErrors.values()].some((error) => !error.retry),
+  );
   $effect(() => {
-    if (ready || repositories === null || !statusKnown) return;
+    if ((ready && !refused) || repositories === null || !statusKnown) return;
     const onFocus = () => refreshExternalState();
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") refreshExternalState();

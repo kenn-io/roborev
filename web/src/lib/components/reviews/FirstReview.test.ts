@@ -964,6 +964,70 @@ describe("first review", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
+  it.each(["add", "hook"] as const)(
+    "%s offers no Retry after a 422 and clears it once set up elsewhere",
+    async (name) => {
+      const action = actions[name];
+      action
+        .mock()
+        .mockRejectedValueOnce(httpFailure(422, "Run roborev init."));
+      await action.start();
+      expect(await screen.findByText("Run roborev init.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+      state.repos = defaultRepos();
+      window.dispatchEvent(new Event("focus"));
+      expect(await screen.findByText("No reviews yet")).toBeTruthy();
+      expect(screen.queryByText("Run roborev init.")).toBeNull();
+      expect(screen.queryByText("Hook missing")).toBeNull();
+    },
+  );
+
+  it.each(["~/project", "/work/linked"])(
+    "clears the refusal to add %s once a repository is registered",
+    async (typed) => {
+      state.repos = [];
+      state.add.mockRejectedValueOnce(httpFailure(422, "Run roborev init."));
+      render(FirstReview);
+      await fireEvent.input(
+        await screen.findByRole("textbox", { name: "Repository path" }),
+        { target: { value: typed } },
+      );
+      await fireEvent.click(
+        screen.getByRole("button", { name: "Add repository" }),
+      );
+      expect(await screen.findByText("Run roborev init.")).toBeTruthy();
+
+      state.repos = defaultRepos();
+      window.dispatchEvent(new Event("focus"));
+      expect(await screen.findByText("No reviews yet")).toBeTruthy();
+      expect(screen.queryByText(/Run roborev init\./)).toBeNull();
+    },
+  );
+
+  it("clears a refused hook install on the ready screen once set up elsewhere", async () => {
+    const other = {
+      name: "other",
+      root_path: "/other",
+      paused: false,
+      post_commit_hook: false,
+    };
+    state.repos = [...defaultRepos(), other];
+    state.add.mockRejectedValueOnce(httpFailure(422, "Run roborev init."));
+    render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Install hook" }),
+    );
+    expect(await screen.findByText("Run roborev init.")).toBeTruthy();
+
+    state.repos = [...defaultRepos(), { ...other, post_commit_hook: true }];
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() =>
+      expect(screen.queryByText("Run roborev init.")).toBeNull(),
+    );
+    expect(screen.queryByText("Hook missing")).toBeNull();
+  });
+
   it("reuses a lost review's request ID and starts a new one after a refusal or success", async () => {
     state.review
       .mockReset()
