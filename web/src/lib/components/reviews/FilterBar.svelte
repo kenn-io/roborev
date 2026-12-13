@@ -97,7 +97,7 @@
   }
 </script>
 
-<div class="filter-bar">
+<div class="filter-bar" class:filter-bar--hosted={hosted}>
   {#if !hosted}
     <div class:filter-disabled={disabled}>
       <RepoTreePicker />
@@ -161,6 +161,13 @@
     min-width: 160px;
     flex: 1;
     max-width: 280px;
+  }
+
+  /* Without the repository picker, the first line is shorter than the
+     shortcuts button beside it, which sits low once the filters wrap. This
+     makes the line as tall as the button. */
+  .filter-bar--hosted .search-wrap {
+    margin-block: var(--space-1);
   }
 
   :global(.filter-checkbox) {

@@ -127,6 +127,13 @@
     jobsStore?.setSortColumn(col);
   }
 
+  // With no rows, a failed load fills the space under the headings.
+  const failedEmpty = $derived(
+    jobsStore !== undefined &&
+      jobsStore.getError() !== null &&
+      jobsStore.getJobs().length === 0,
+  );
+
   function sortDirection(col: ColumnDef) {
     return jobsStore?.getSortColumn() === col.key
       ? jobsStore.getSortDirection()
@@ -139,6 +146,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     class="table-wrapper"
+    class:table-wrapper--failed={failedEmpty}
     role="region"
     aria-label="Review jobs"
     tabindex="0"
@@ -279,7 +287,7 @@
     {#if jobsStore && jobsStore.getError() !== null}
       {@const failure = jobsStore.getError()!}
       <LoadError
-        align="top"
+        align={failedEmpty ? "center" : "top"}
         title="Can't load reviews"
         code={failure.code}
         unreachable={failure.unreachable}
@@ -347,6 +355,11 @@
     min-width: 0;
     min-height: 0;
     overflow: auto;
+  }
+
+  .table-wrapper--failed {
+    display: flex;
+    flex-direction: column;
   }
 
   .job-table {
