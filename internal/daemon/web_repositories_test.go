@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -388,6 +389,11 @@ func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses shell script agent stubs")
 	}
+	// Keep the background health check away from the host's Codex login.
+	pathWithOnlyGit(t)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	agent.SetProbedCodexSignOut("", false)
+	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
 	register := func(t *testing.T, server *Server, path string) RegisterRepoResponse {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"repo_path": path})
