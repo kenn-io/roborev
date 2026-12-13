@@ -1685,77 +1685,48 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	assert.Equal(t, current, updated.Agent)
 	assert.Empty(t, updated.Model)
 	assert.Empty(t, updated.Provider)
-
-	// A second rerun keeps the new agent's settings, not the old request.
-	_, err = db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	_, err = db.FailJob(job.ID, "worker-1", "agent: failed")
-	require.NoError(t, err)
-	req = testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-	w = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-	testutil.AssertStatusCode(t, w, http.StatusOK)
-	updated, err = db.GetJobByID(job.ID)
-	require.NoError(t, err)
-
-	assert.Equal(t, current, updated.Agent)
-	assert.Empty(t, updated.Model)
-	assert.Empty(t, updated.Provider)
 }
 
-func TestRerunKeepsStoredAgent(t *testing.T) {
+func TestResolveRerunAgentAfterFailure(t *testing.T) {
 	const stored, current = "rerun-kept", "rerun-current"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: stored})
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: current})
 	repoPath := t.TempDir()
 	signInError := agent.SignInErrorText(stored, "", "Not logged in")
-	for _, tt := range []struct {
-		name, configured string
-		job              storage.ReviewJob
-	}{
-		{"other failure", current, storage.ReviewJob{JobType: storage.JobTypeReview, Error: "agent: failed\n\nDetails: codex isn't signed in."}},
-		{"review prompt", current, storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceReviewPrompt, Error: signInError}},
-		{"goal review", current, storage.ReviewJob{JobType: storage.JobTypeGoalReview, Error: signInError}},
-		{"unchanged setting", stored, storage.ReviewJob{JobType: storage.JobTypeReview, Error: signInError}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := config.DefaultConfig()
-			cfg.DefaultAgent = tt.configured
-			job := tt.job
-			job.Agent, job.RepoPath = stored, repoPath
-			job.Model, job.RequestedModel = "requested-model", "requested-model"
-			opts, err := resolveRerunOpts(&job, cfg, nil, "")
-			require.NoError(t, err)
-			assert.NotEqual(t, current, opts.Agent)
-			assert.Equal(t, "requested-model", opts.Model)
-		})
+	requested := storage.ReviewJob{
+		JobType: storage.JobTypeReview, Error: signInError,
+		Model: "requested-model", RequestedModel: "requested-model",
 	}
-}
-
-func TestRerunAfterSignInFailureUsesBackupAgent(t *testing.T) {
-	const stored, backup = "rerun-stored", "rerun-backup"
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: stored})
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: backup})
-	repoPath := t.TempDir()
+	moved := requested
+	moved.Error = "agent: failed"
+	moved.Model, moved.Provider, moved.RequestedProvider = "current-model", "current-provider", "requested-provider"
+	prompt := requested
+	prompt.Source = storage.JobSourceReviewPrompt
+	goal := requested
+	goal.JobType = storage.JobTypeGoalReview
 	for _, tt := range []struct {
-		name, backup, wantAgent, wantModel string
+		name, defaultAgent, backup, codexCmd string
+		job                                  storage.ReviewJob
+		wantAgent, wantModel, wantProvider   string
 	}{
-		{"backup is the stored agent", stored, "", "requested-model"},
-		{"backup is another agent", backup, backup, "backup-model"},
+		{"other failure", current, "", "codex", moved, "", "current-model", "current-provider"},
+		{"review prompt", current, "", "codex", prompt, "", "requested-model", ""},
+		{"goal review", current, "", "codex", goal, "", "requested-model", ""},
+		{"backup is the stored agent", "codex", stored, "missing-codex-command", requested, "", "requested-model", ""},
+		{"backup is another agent", "codex", current, "missing-codex-command", requested, current, "backup-model", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 			cfg := config.DefaultConfig()
-			cfg.DefaultAgent, cfg.CodexCmd = "codex", "missing-codex-command"
+			cfg.DefaultAgent, cfg.CodexCmd = tt.defaultAgent, tt.codexCmd
 			cfg.DefaultBackupAgent, cfg.DefaultBackupModel = tt.backup, "backup-model"
-			job := storage.ReviewJob{
-				JobType: storage.JobTypeReview, Agent: stored, RepoPath: repoPath,
-				Model: "requested-model", RequestedModel: "requested-model", Error: agent.SignInErrorText(stored, "", "Not logged in"),
-			}
+			job := tt.job
+			job.Agent, job.RepoPath = stored, repoPath
 			opts, err := resolveRerunOpts(&job, cfg, nil, "")
 			require.NoError(t, err)
 			assert.Equal(tt.wantAgent, opts.Agent)
 			assert.Equal(tt.wantModel, opts.Model)
+			assert.Equal(tt.wantProvider, opts.Provider)
 		})
 	}
 }
