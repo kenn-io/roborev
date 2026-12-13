@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/sandbox"
 )
 
@@ -1414,4 +1416,71 @@ func TestCodexSandboxLogDir(t *testing.T) {
 	require.NotEmpty(t, home)
 	assert.NoFileExists(t, filepath.Join(home, "roborev.json"))
 	cleanup()
+}
+
+func TestProbeCodexLogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("CODEX_ACCESS_TOKEN", "")
+	command := filepath.Join(t.TempDir(), "codex")
+	script := `#!/bin/sh
+if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
+while IFS= read -r line; do
+ case "$line" in
+ *'"id":2'*) printf '%s\n' "$ACCOUNT" ;;
+ *'"id":3'*) if [ "$3" = 'model_provider="openai"' ]; then printf '%s\n' "$RESET_CONFIG"; else printf '%s\n' "$CONFIG"; fi ;;
+ esac
+done
+`
+	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = command
+	t.Cleanup(func() { SetProbedCodexSignOut("", false); ClearSignInNeeded("codex") })
+	const missing = `{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}`
+	const loggedIn = `{"id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt"}}}`
+	const plain = `{"id":3,"result":{"config":{"openai_base_url":null},"origins":{}}}`
+	t.Setenv("ACCOUNT", missing)
+	t.Setenv("CONFIG", plain)
+	t.Setenv("RESET_CONFIG", plain)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	assert.Equal(t, "codex isn't signed in. Run `codex login`.", SignInMessage("codex"))
+	t.Setenv("ACCOUNT", loggedIn)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	MarkSignInNeeded("codex", "codex")
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	ClearSignInNeeded("codex")
+	t.Setenv("ACCOUNT", missing)
+	t.Setenv("CODEX_API_KEY", "key")
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("CODEX_ACCESS_TOKEN", "token")
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	t.Setenv("CODEX_ACCESS_TOKEN", "")
+	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":"http://proxy"},"origins":{"openai_base_url":{"name":{"type":"system"}}}}}`)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":"http://proxy"},"origins":{"openai_base_url":{"name":{"type":"user"}}}}}`)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	cfg.Agent.Codex.IgnoreReviewUserConfig = false
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	cfg.Agent.Codex.IgnoreReviewUserConfig = true
+	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":null},"origins":{"model_provider":{"name":{"type":"user"}}}}}`)
+	t.Setenv("ACCOUNT", `{"id":2,"result":{"requiresOpenaiAuth":false,"account":null}}`)
+	// A provider reset changes the account result in a real server; verify the
+	// second invocation through its config response here.
+	t.Setenv("RESET_CONFIG", `{"id":3,"error":{"code":-1,"message":"failed"}}`)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	t.Setenv("ACCOUNT", `{"id":2,"error":{"code":-1,"message":"failed"}}`)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
 }

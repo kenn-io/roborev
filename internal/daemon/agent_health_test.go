@@ -584,7 +584,7 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	server.agentHealth.wait()
 	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 		return storage.ComponentHealth{Name: "agents"}, agentAvailability{
-			manualSignIn: "sign in for manual", automaticSignIn: "sign in for automatic",
+			manualSignIn: "sign in for manual", automaticSignIn: "sign in for automatic", automaticAgent: "codex",
 		}
 	}
 	server.agentHealth.refresh(server.configWatcher.Config())
@@ -596,6 +596,7 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 
 	assert.Equal(t, "sign in for manual", status.Body.ReviewAgentSignIn)
 	assert.Equal(t, "sign in for automatic", status.Body.AutomaticReviewAgentSignIn)
+	assert.Equal(t, "codex", status.Body.AutomaticReviewAgent)
 }
 
 func TestReviewAgentHealthSignIn(t *testing.T) {
@@ -770,7 +771,7 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 	}{
 		{
 			name: "watched checkout", repos: []watchedRepo{signedOut},
-			want: agentAvailability{manualSignIn: instruction, automaticSignIn: instruction},
+			want: agentAvailability{manualSignIn: instruction, automaticSignIn: instruction, automaticAgent: "test"},
 		},
 		{
 			name: "checkout without a hook does not explain an eligible one", repos: []watchedRepo{signedOut, missing},
@@ -786,4 +787,48 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 			assert.Equal(t, tt.want, repoReviewAvailability(t.Context(), cfg, tt.repos, global))
 		})
 	}
+}
+
+func TestReviewAgentHealthCodexPreflight(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	command := filepath.Join(dir, "codex")
+	account := filepath.Join(dir, "account")
+	script := `#!/bin/sh
+if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
+while IFS= read -r line; do
+ case "$line" in
+ *'"id":2'*) cat "$ACCOUNT_FILE" ;;
+ *'"id":3'*) echo '{"id":3,"result":{"config":{"openai_base_url":null},"origins":{}}}' ;;
+ esac
+done
+`
+	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+	require.NoError(t, os.WriteFile(account, []byte(`{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}`+"\n"), 0o600))
+	t.Setenv("ACCOUNT_FILE", account)
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("CODEX_ACCESS_TOKEN", "")
+	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false); agent.ClearSignInNeeded("codex") })
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = command
+	health, availability := reviewAgentHealth(t.Context(), cfg)
+	const instruction = "codex isn't signed in. Run `codex login`."
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, instruction)
+	assert.False(t, availability.manual)
+	assert.False(t, availability.automatic)
+	assert.Equal(t, instruction, availability.automaticSignIn)
+	assert.Equal(t, "codex", availability.automaticAgent)
+	cfg.ReviewBackupAgent = "test"
+	health, availability = reviewAgentHealth(t.Context(), cfg)
+	assert.True(t, health.Healthy, health.Message)
+	assert.Equal(t, "test", availability.automaticAgent)
+	cfg.ReviewBackupAgent = ""
+	require.NoError(t, os.WriteFile(account, []byte(`{"id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt"}}}`+"\n"), 0o600))
+	health, availability = reviewAgentHealth(t.Context(), cfg)
+	assert.True(t, health.Healthy, health.Message)
+	assert.True(t, availability.automatic)
+	assert.Equal(t, "codex", availability.automaticAgent)
 }

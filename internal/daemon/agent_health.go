@@ -28,6 +28,7 @@ type agentAvailability struct {
 	// signed-out agent that keeps that kind of review from running, or "".
 	manualSignIn    string
 	automaticSignIn string
+	automaticAgent  string
 }
 
 type watchedRepo struct {
@@ -42,9 +43,19 @@ type watchedRepo struct {
 // configs can select other agents; `roborev doctor` checks those per repo.
 // It also reports separately whether manual and automatic reviews can run.
 func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
+	agent.ProbeCodexLogin(ctx, cfg)
 	problems, manual, automatic := reviewAgentProblems(ctx, cfg)
+	var automaticAgent string
+	arms, err := config.WorkflowExperimentArms(config.ExperimentWorkflowReview, cfg, nil, nil)
+	if err == nil && len(arms) > 0 {
+		var problem string
+		automaticAgent, problem = armProblem(ctx, cfg, "", arms[0], storage.JobSourcePostCommit)
+		if problem != "" && !strings.Contains(problem, signInNeededMarker) {
+			automaticAgent = ""
+		}
+	}
 	if len(problems) == 0 {
-		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
+		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true, automaticAgent: automaticAgent}
 	}
 	return storage.ComponentHealth{
 		Name:    "agents",
@@ -55,6 +66,7 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 		automatic:       len(automatic) == 0,
 		manualSignIn:    signInInstruction(manual),
 		automaticSignIn: signInInstruction(automatic),
+		automaticAgent:  automaticAgent,
 	}
 }
 
@@ -300,14 +312,15 @@ func repoReviewAvailability(
 	ctx context.Context, cfg *config.Config, repos []watchedRepo, global agentAvailability,
 ) agentAvailability {
 	var (
-		manualOK       bool
-		eligibleAutoOK bool
-		anyValidAutoOK bool
-		eligibleRepos  int
-		validRepos     int
-		manualSignIn   string
-		eligibleSignIn string
-		anyValidSignIn string
+		manualOK                                                               bool
+		eligibleAutoOK                                                         bool
+		anyValidAutoOK                                                         bool
+		eligibleRepos                                                          int
+		validRepos                                                             int
+		manualSignIn                                                           string
+		eligibleSignIn                                                         string
+		anyValidSignIn                                                         string
+		eligibleAgent, eligibleSignedOutAgent, validAgent, validSignedOutAgent string
 	)
 	for _, repo := range repos {
 		if ctx.Err() != nil {
@@ -326,7 +339,22 @@ func repoReviewAvailability(
 		if err != nil {
 			continue
 		}
+		agent.ProbeCodexLogin(ctx, scoped)
 		_, manual, automatic := reviewArmsProblems(ctx, scoped, repo.RootPath, []config.ExperimentArmConfig{arm})
+		name, problem := armProblem(ctx, scoped, repo.RootPath, arm, storage.JobSourcePostCommit)
+		if problem == "" {
+			if !anyValidAutoOK {
+				validAgent = name
+			}
+			if eligible && !eligibleAutoOK {
+				eligibleAgent = name
+			}
+		} else if strings.Contains(problem, signInNeededMarker) {
+			validSignedOutAgent = cmp.Or(validSignedOutAgent, name)
+			if eligible {
+				eligibleSignedOutAgent = cmp.Or(eligibleSignedOutAgent, name)
+			}
+		}
 		if len(manual) == 0 {
 			manualOK = true
 		}
@@ -345,11 +373,17 @@ func repoReviewAvailability(
 			break
 		}
 	}
-	automaticOK, automaticSignIn := global.automatic, global.automaticSignIn
+	automaticOK, automaticSignIn, automaticAgent := global.automatic, global.automaticSignIn, global.automaticAgent
 	if eligibleRepos > 0 {
-		automaticOK, automaticSignIn = eligibleAutoOK, eligibleSignIn
+		automaticOK, automaticSignIn, automaticAgent = eligibleAutoOK, eligibleSignIn, eligibleAgent
+		if !eligibleAutoOK {
+			automaticAgent = eligibleSignedOutAgent
+		}
 	} else if validRepos > 0 {
-		automaticOK, automaticSignIn = anyValidAutoOK, anyValidSignIn
+		automaticOK, automaticSignIn, automaticAgent = anyValidAutoOK, anyValidSignIn, validAgent
+		if !anyValidAutoOK {
+			automaticAgent = validSignedOutAgent
+		}
 	}
 	if validRepos == 0 {
 		manualSignIn = global.manualSignIn
@@ -365,6 +399,7 @@ func repoReviewAvailability(
 		automatic:       automaticOK,
 		manualSignIn:    manualSignIn,
 		automaticSignIn: automaticSignIn,
+		automaticAgent:  automaticAgent,
 	}
 }
 
@@ -472,7 +507,11 @@ func automaticReviewProblem(ctx context.Context, cfg *config.Config, repo storag
 	if err != nil {
 		return "", firstLine(err.Error())
 	}
-	return armProblem(ctx, scoped, repo.RootPath, arm, storage.JobSourcePostCommit)
+	name, problem := armProblem(ctx, scoped, repo.RootPath, arm, storage.JobSourcePostCommit)
+	if problem == "" {
+		return "", ""
+	}
+	return name, problem
 }
 
 // armProblem reports why the arm's review for the job source cannot run, from
@@ -496,7 +535,7 @@ func armProblem(
 	if err != nil {
 		return name, firstLine(err.Error())
 	}
-	return "", ""
+	return name, ""
 }
 
 // singleReviewAgentError reports why the single review agent cannot run, and
@@ -515,11 +554,17 @@ func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (str
 	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
-	if err == nil && agent.SignInNeeded(a.Name()) &&
-		!backupCanRun(repoCfg, resolution.BackupAgent, cfg) {
-		err = errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
+	if err != nil {
+		return resolution.PreferredAgent, err
 	}
-	return resolution.PreferredAgent, err
+	if agent.SignInNeeded(a.Name()) {
+		backup, backupErr := agent.GetAvailableExactWithConfigFromConfig(repoCfg, resolution.BackupAgent, cfg)
+		if backupErr == nil && !agent.SignInNeeded(backup.Name()) {
+			return backup.Name(), nil
+		}
+		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
+	}
+	return a.Name(), nil
 }
 
 // backupCanRun reports whether the configured backup is installed and signed

@@ -19,8 +19,9 @@ var signInErrorPattern = regexp.MustCompile(
 // signedOut maps a canonical agent name to the executable that reported the
 // failure, which is "" when it is unknown.
 var (
-	signedOut   sync.Map
-	signInEpoch atomic.Uint64
+	signedOut     sync.Map
+	probedSignOut sync.Map
+	signInEpoch   atomic.Uint64
 )
 
 // SignInEpoch counts changes to which agents are signed out, so a cached
@@ -56,10 +57,12 @@ func signInMessage(name, command string) string {
 	return fmt.Sprintf("%s isn't signed in. Sign in to its CLI.", name)
 }
 
-// SignInMessage is the message for an agent whose failure MarkSignInNeeded
-// recorded, based on the executable that failed.
+// SignInMessage reports the instruction for a failed run or preflight check.
 func SignInMessage(name string) string {
-	command, _ := signedOut.Load(CanonicalName(name))
+	command, ok := signedOut.Load(CanonicalName(name))
+	if !ok {
+		command, _ = probedSignOut.Load(CanonicalName(name))
+	}
 	c, _ := command.(string)
 	return signInMessage(name, c)
 }
@@ -103,8 +106,21 @@ func ClearSignInNeeded(name string) {
 	}
 }
 
-// SignInNeeded reports whether name's last run failed for lack of sign-in.
+// SignInNeeded reports a failed run or preflight check that needs sign-in.
 func SignInNeeded(name string) bool {
 	_, ok := signedOut.Load(CanonicalName(name))
+	if ok {
+		return true
+	}
+	_, ok = probedSignOut.Load(CanonicalName(name))
 	return ok
+}
+
+// SetProbedCodexSignOut records a preflight result without changing a failed run.
+func SetProbedCodexSignOut(command string, missing bool) {
+	if missing {
+		probedSignOut.Store("codex", command)
+	} else {
+		probedSignOut.Delete("codex")
+	}
 }
