@@ -670,7 +670,7 @@ describe("SettingsView repositories", () => {
     );
   });
 
-  it("shows a row error in place of the missing hook warning", async () => {
+  it("shows a row error alongside the missing hook warning", async () => {
     api.getWebRepositories.mockResolvedValue({
       repositories: [{ ...app, post_commit_hook: false }],
     });
@@ -685,7 +685,7 @@ describe("SettingsView repositories", () => {
       screen.getByRole("switch", { name: "Pause reviews in app" }),
     );
     expect(await screen.findByText("The daemon is busy.")).toBeInTheDocument();
-    expect(screen.queryByText(missingHook)).not.toBeInTheDocument();
+    expect(screen.getByText(missingHook)).toBeInTheDocument();
   });
 
   it("pauses a repository", async () => {

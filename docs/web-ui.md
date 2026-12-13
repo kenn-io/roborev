@@ -295,6 +295,9 @@ again.
     **Reviews**, and your files and commits don't change. Adding the repository
     again brings it back.
 
+An unpaused repository without a working post-commit hook shows a warning to run
+`roborev init` in that folder.
+
 Pause and Remove are available only in Settings.
 
 The window can't add a checkout whose Git hooks folder is outside its `.git`

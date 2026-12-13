@@ -268,7 +268,8 @@
               variant="inline"
               message={rowErrors[repo.root_path]}
             />
-          {:else if !repo.paused && !repo.post_commit_hook}
+          {/if}
+          {#if !repo.paused && !repo.post_commit_hook}
             <Notice
               tone="warning"
               variant="inline"
