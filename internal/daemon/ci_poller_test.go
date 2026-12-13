@@ -510,7 +510,7 @@ func TestGitHubTokenForRepo_PrefersAppTokenOverEnvironment(t *testing.T) {
 }
 
 func TestGitHubTokenForRepo_FallsBackToEnvironment(t *testing.T) {
-	p := &CIPoller{tokenProvider: nil}
+	p := &CIPoller{tokenProvider: nil, cfgGetter: NewStaticConfig(config.DefaultConfig())}
 	t.Setenv("GH_TOKEN", "personal_token")
 	assert.Equal(t, "personal_token", p.githubTokenForRepo("acme/api"))
 }
@@ -532,7 +532,7 @@ func TestGitHubTokenForRepo_FallsBackToGHAuthToken(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
 
-	p := &CIPoller{tokenProvider: nil}
+	p := &CIPoller{tokenProvider: nil, cfgGetter: NewStaticConfig(config.DefaultConfig())}
 
 	assert.Equal(t, "gh-auth-token", p.githubTokenForRepo("acme/api"))
 }
@@ -723,6 +723,7 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 	cfg.CI.GitHubAppPrivateKey = pemData
 	cfg.CI.GitHubAppInstallationID = 111111
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+	require.NoError(t, p.loadTokenProvider(cfg))
 	var reloadedRequests atomic.Int32
 	reloadedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reloadedRequests.Add(1)
@@ -1430,8 +1431,20 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 	keyFile := filepath.Join(dir, "app.pem")
 	require.NoError(t, os.WriteFile(keyFile, []byte("placeholder"), 0o600))
 	require.NoError(t, os.Chmod(keyFile, 0o644))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/app/installations/2/access_tokens" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			"token": "app-token", "expires_at": time.Now().Add(time.Hour),
+		}))
+	}))
+	defer srv.Close()
 	cfg := config.DefaultConfig()
 	cfg.CI.Enabled = true
+	cfg.CI.GitHubAPIURL = srv.URL + "/api/v3"
 	cfg.CI.GitHubAppID = 1
 	cfg.CI.GitHubAppInstallationID = 2
 	cfg.CI.GitHubAppPrivateKey = keyFile
@@ -1440,6 +1453,10 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 	require.ErrorContains(t, p.Start(), "GitHub App")
 	healthy, _ := p.HealthCheck()
 	assert.False(t, healthy)
+	// Queued work must not borrow the user's credentials while the App is down.
+	token, appErr := p.resolveGitHubToken(t.Context(), "acme/api")
+	assert.Empty(t, token)
+	require.Error(t, appErr)
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -1448,7 +1465,10 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 	}), 0o600))
 	require.NoError(t, os.Chmod(keyFile, 0o600))
 	require.NoError(t, p.Start())
-	p.Stop()
+	defer p.Stop()
+	token, appErr = p.resolveGitHubToken(t.Context(), "acme/api")
+	require.NoError(t, appErr)
+	assert.Equal(t, "app-token", token)
 }
 
 func TestCIPollerStopDrainsQueuedEventsBeforeReturning(t *testing.T) {

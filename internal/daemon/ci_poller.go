@@ -209,9 +209,7 @@ type ciPollFailure struct {
 
 type ciRepoConfigSource = config.RepoConfigSource
 
-// NewCIPoller creates a new CI poller.
-// If GitHub App is configured, it initializes a token provider so gh commands
-// authenticate as the app bot instead of the user's personal account.
+// NewCIPoller creates a new CI poller. Start loads GitHub App authentication.
 func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster) *CIPoller {
 	cfg := cfgGetter.Config()
 	githubAPIURL := strings.TrimSpace(cfg.CI.GitHubAPIURL)
@@ -245,14 +243,6 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.loadRepoConfigFn = loadCIRepoConfig
 	p.postPRCommentFn = p.postPRComment
 
-	if cfg.CI.GitHubAppConfigured() {
-		if err := p.loadTokenProvider(cfg); err != nil {
-			log.Printf("CI poller: %v", err)
-		}
-	}
-
-	// Create repo resolver after token provider setup so
-	// githubAPIBaseURL() returns the correct Enterprise URL.
 	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
 	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
 		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL)
@@ -296,7 +286,7 @@ func (p *CIPoller) Start() error {
 	}
 	// Polling without the App would post with the user's own credentials.
 	if cfg.CI.GitHubAppConfigured() && p.tokenProvider == nil {
-		// Retry, so a repaired key works without recreating the poller.
+		// A failed load is retried, so a repaired key works on the next Start.
 		if err := p.loadTokenProvider(cfg); err != nil {
 			return fmt.Errorf("CI poller: GitHub App is configured but its authentication failed to load: %w", err)
 		}
@@ -2431,10 +2421,14 @@ func (p *CIPoller) githubTokenForRepo(ghRepo string) string {
 // resolveGitHubToken returns the GitHub App token for ghRepo's owner, or the
 // fallback token. appErr is the GitHub App token failure that forced the
 // fallback, so a caller left without a token can tell a refresh that may
-// succeed later from a daemon that has no credentials.
+// succeed later from a daemon that has no credentials. A configured App that
+// has not loaded yields no token rather than the user's own.
 func (p *CIPoller) resolveGitHubToken(ctx context.Context, ghRepo string) (token string, appErr error) {
 	// Extract owner from "owner/repo"
 	owner, _, _ := strings.Cut(ghRepo, "/")
+	if p.tokenProvider == nil && p.cfgGetter.Config().CI.GitHubAppConfigured() {
+		return "", errors.New("GitHub App authentication is not loaded")
+	}
 	if p.tokenProvider != nil {
 		cfg := p.cfgGetter.Config()
 		installationID := cfg.CI.InstallationIDForOwner(owner)
