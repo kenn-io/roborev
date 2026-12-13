@@ -85,6 +85,25 @@ func (s *Server) humaGetWebRepositories(ctx context.Context, _ *struct{}) (*WebR
 }
 
 func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, error) {
+	repos, err := s.watchedRepos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &WebRepositoriesOutput{Body: WebRepositories{Repositories: []WebRepository{}}}
+	for _, repo := range repos {
+		out.Body.Repositories = append(out.Body.Repositories, WebRepository{
+			Name:           repo.Name,
+			RootPath:       repo.RootPath,
+			Paused:         repo.Paused,
+			PostCommitHook: isCheckoutRoot(ctx, repo.RootPath) && repo.postCommitHookActive(ctx),
+		})
+	}
+	return out, nil
+}
+
+// Keep Git probes out of this list. Agent discovery can stop as soon as it
+// finds working agents for both manual and automatic reviews.
+func (s *Server) watchedRepos(ctx context.Context) ([]watchedRepo, error) {
 	repos, err := s.db.ListRepos()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("list repositories: %v", err))
@@ -93,42 +112,15 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
-	out := &WebRepositoriesOutput{Body: WebRepositories{Repositories: []WebRepository{}}}
+	watched := make([]watchedRepo, 0, len(repos))
 	for _, repo := range repos {
 		state := states[repo.RootPath]
 		if !filepath.IsAbs(repo.RootPath) || state == storage.RepoReviewsRemoved {
 			continue
 		}
-		out.Body.Repositories = append(out.Body.Repositories, WebRepository{
-			Name:           repo.Name,
-			RootPath:       repo.RootPath,
-			Paused:         state == storage.RepoReviewsPaused,
-			PostCommitHook: postCommitHookActive(ctx, repo.RootPath),
-		})
+		watched = append(watched, watchedRepo{Repo: repo, Paused: state == storage.RepoReviewsPaused})
 	}
-	return out, nil
-}
-
-// watchedRepos lists the checkouts the web UI shows, with the stored identity
-// and automatic-review state for each.
-func (s *Server) watchedRepos(ctx context.Context) []watchedRepo {
-	out, err := s.webRepositories(ctx)
-	if err != nil {
-		return nil
-	}
-	repos := make([]watchedRepo, 0, len(out.Body.Repositories))
-	for _, shown := range out.Body.Repositories {
-		repo, err := s.db.GetRepoByPath(shown.RootPath)
-		if err != nil {
-			continue
-		}
-		repos = append(repos, watchedRepo{
-			Repo:           *repo,
-			Paused:         shown.Paused,
-			PostCommitHook: shown.PostCommitHook,
-		})
-	}
-	return repos
+	return watched, nil
 }
 
 // humaAddWebRepository installs hooks in a checkout and registers it.
@@ -312,8 +304,8 @@ func isCheckoutRoot(ctx context.Context, path string) bool {
 	return err == nil && samePath(root, path)
 }
 
-func postCommitHookActive(ctx context.Context, rootPath string) bool {
-	return isCheckoutRoot(ctx, rootPath) && githook.HookActive(ctx, rootPath, "post-commit")
+func (repo watchedRepo) postCommitHookActive(ctx context.Context) bool {
+	return githook.HookActive(ctx, repo.RootPath, "post-commit")
 }
 
 func samePath(a, b string) bool {

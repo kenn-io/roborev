@@ -3874,6 +3874,7 @@ func (s *Server) humaRegisterRepo(
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 
+	s.agentHealth.refresh(s.configWatcher.Config())
 	// A commit in a linked worktree uses that worktree's config.
 	checkout := *repo
 	checkout.RootPath = input.Body.RepoPath

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -241,6 +242,55 @@ synthesis_agent = "codex"
 	}
 }
 
+func TestStatusReusesAvailableAgents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAgentHealthCache()
+		t.Cleanup(c.stop)
+		cfg := config.DefaultConfig()
+		assert := assert.New(t)
+		var runs int
+		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			runs++
+			return storage.ComponentHealth{Healthy: true}, agentAvailability{manual: true, automatic: true}
+		}
+		c.start(cfg)
+		c.wait()
+		for range 3 {
+			time.Sleep(30 * time.Second)
+			c.observeAvailability(cfg)
+			c.wait()
+		}
+		assert.Equal(1, runs)
+		time.Sleep(30 * time.Second)
+		c.observeAvailability(cfg)
+		c.wait()
+		assert.Equal(2, runs)
+		c.refresh(cfg)
+		c.wait()
+		assert.Equal(3, runs)
+		c.observeAvailability(config.DefaultConfig())
+		c.wait()
+		assert.Equal(4, runs)
+	})
+}
+
+func TestStatusRechecksAvailableAgentsAfterSignOut(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	c := newAgentHealthCache()
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	t.Cleanup(c.stop)
+	c.start(cfg)
+	c.wait()
+	require.True(t, c.observeAvailability(cfg).manual)
+	c.wait()
+
+	agent.MarkSignInNeeded("test", "")
+	c.observeAvailability(cfg)
+	c.wait()
+	assert.False(t, c.observeAvailability(cfg).manual)
+}
+
 func TestAgentHealthCache(t *testing.T) {
 	cfg := config.DefaultConfig()
 	unhealthy := storage.ComponentHealth{Name: "agents", Message: "no agent"}
@@ -380,8 +430,10 @@ esac
 			c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 				return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
 			}
-			c.repos = func(context.Context) []watchedRepo {
-				return []watchedRepo{{RootPath: dir, Identity: tc.identity, PostCommitHook: true}}
+			c.repos = func(context.Context) ([]watchedRepo, error) {
+				// Skip hook discovery, which also runs rev-parse --git-dir
+				// before the worktree and synthesis settings lookups.
+				return []watchedRepo{{RootPath: dir, Identity: tc.identity, Paused: true}}, nil
 			}
 			t.Cleanup(func() { _, _ = pipe.WriteString("release\n"); c.stop() })
 			cfg := config.DefaultConfig()

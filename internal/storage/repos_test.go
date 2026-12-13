@@ -476,16 +476,18 @@ func TestListRepos(t *testing.T) {
 	})
 
 	// Create repos
-	createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
+	a := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
+	require.NoError(t, db.SetRepoIdentity(a.ID, "example.org/team/repo-a"))
 	createRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
 
 	t.Run("lists repos in order", func(t *testing.T) {
 		repos, err := db.ListRepos()
 		require.NoError(t, err, "ListRepos failed: %v")
 
-		assert.Len(t, repos, 2)
-		// Should be ordered by name
-		assert.False(t, len(repos) >= 2 && repos[0].Name > repos[1].Name)
+		require.Len(t, repos, 2)
+		assert.Equal(t, "example.org/team/repo-a", repos[0].Identity)
+		assert.Equal(t, "repo-b", repos[1].Name)
+		assert.Empty(t, repos[1].Identity)
 	})
 }
 

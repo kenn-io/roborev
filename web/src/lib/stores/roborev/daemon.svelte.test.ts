@@ -136,6 +136,31 @@ describe("native daemon store", () => {
     expect(store.getQueuedJobs()).toBe(3);
   });
 
+  it.effect("defers a hidden tab's poll until it becomes visible", () =>
+    Effect.gen(function* () {
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+      const get = vi.fn().mockRejectedValue(new TypeError("offline"));
+      const testRuntime = makeTestAppRuntime();
+      const store = createDaemonStore({ getStatus: get, runtime: testRuntime });
+      const polling = yield* Effect.forkChild(store.pollingEffect);
+      try {
+        yield* Effect.yieldNow;
+        expect(get).toHaveBeenCalledTimes(1);
+        hidden.mockReturnValue(true);
+        yield* TestClock.adjust("1 minute");
+        expect(get).toHaveBeenCalledTimes(1);
+        hidden.mockReturnValue(false);
+        document.dispatchEvent(new Event("visibilitychange"));
+        yield* Effect.yieldNow;
+        expect(get).toHaveBeenCalledTimes(2);
+      } finally {
+        hidden.mockRestore();
+        yield* Fiber.interrupt(polling);
+        yield* testRuntime.disposeEffect;
+      }
+    }),
+  );
+
   it.effect("retries after one second while unavailable", () =>
     Effect.gen(function* () {
       const get = vi.fn().mockRejectedValue(new TypeError("offline"));
