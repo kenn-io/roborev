@@ -268,6 +268,13 @@
               variant="inline"
               message={rowErrors[repo.root_path]}
             />
+          {:else if !repo.paused && !repo.post_commit_hook}
+            <Notice
+              tone="warning"
+              variant="inline"
+              live={false}
+              message="Reviews are off: the hook is missing. Run roborev init in this folder."
+            />
           {/if}
         </li>
       {/each}

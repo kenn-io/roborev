@@ -648,6 +648,46 @@ describe("SettingsView repositories", () => {
     expect(input).toHaveValue("/work/shared");
   });
 
+  const missingHook =
+    "Reviews are off: the hook is missing. Run roborev init in this folder.";
+
+  it("warns only for an unpaused repository without a hook", async () => {
+    api.getWebRepositories.mockResolvedValue({
+      repositories: [
+        app,
+        { ...lib, post_commit_hook: false },
+        {
+          name: "docs",
+          root_path: "/work/docs",
+          paused: true,
+          post_commit_hook: false,
+        },
+      ],
+    });
+    await openRepositories();
+    expect(screen.getByText(missingHook).closest("li")).toHaveTextContent(
+      "/work/lib",
+    );
+  });
+
+  it("shows a row error in place of the missing hook warning", async () => {
+    api.getWebRepositories.mockResolvedValue({
+      repositories: [{ ...app, post_commit_hook: false }],
+    });
+    await openRepositories();
+    api.setWebRepositoryPaused.mockRejectedValue(
+      new Response(JSON.stringify({ detail: "The daemon is busy." }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await fireEvent.click(
+      screen.getByRole("switch", { name: "Pause reviews in app" }),
+    );
+    expect(await screen.findByText("The daemon is busy.")).toBeInTheDocument();
+    expect(screen.queryByText(missingHook)).not.toBeInTheDocument();
+  });
+
   it("pauses a repository", async () => {
     await openRepositories();
     api.setWebRepositoryPaused.mockResolvedValue({
