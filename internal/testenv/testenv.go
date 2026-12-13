@@ -27,6 +27,8 @@ func RunIsolatedMain(m *testing.M) int {
 }
 
 func runIsolatedMain(run func() int) (code int) {
+	clearSharedWriteUmask()
+
 	// Snapshot prod log state BEFORE overriding ROBOREV_DATA_DIR.
 	// Best-effort: if the home directory can't be resolved (e.g. CI
 	// containers with no HOME), skip the barrier rather than aborting.

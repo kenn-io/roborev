@@ -2,8 +2,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1436,6 +1440,15 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 	require.ErrorContains(t, p.Start(), "GitHub App")
 	healthy, _ := p.HealthCheck()
 	assert.False(t, healthy)
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{
+		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+	}), 0o600))
+	require.NoError(t, os.Chmod(keyFile, 0o600))
+	require.NoError(t, p.Start())
+	p.Stop()
 }
 
 func TestCIPollerStopDrainsQueuedEventsBeforeReturning(t *testing.T) {

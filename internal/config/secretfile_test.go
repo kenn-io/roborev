@@ -11,15 +11,6 @@ import (
 	"go.kenn.io/kit/secretref"
 )
 
-// privateTempDir returns a directory secretref accepts as a secret's parent
-// under any umask.
-func privateTempDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700))
-	return dir
-}
-
 // writeSecretFixture writes exact contents to a private file. WriteFile sets the
 // Windows ACL, which the rewrite keeps.
 func writeSecretFixture(t *testing.T, path, contents string) {
@@ -33,7 +24,7 @@ func TestSecretFilesReadableByOthersAreRefused(t *testing.T) {
 		t.Skip("needs POSIX modes on a file not owned by root")
 	}
 	const token = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
-	path := filepath.Join(privateTempDir(t), "shared-secret")
+	path := filepath.Join(t.TempDir(), "shared-secret")
 	require.NoError(t, os.WriteFile(path, []byte(token), 0o600))
 	require.NoError(t, os.Chmod(path, 0o644))
 

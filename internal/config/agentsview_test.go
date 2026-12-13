@@ -59,7 +59,7 @@ func TestAgentsViewTokenResolution(t *testing.T) {
 	token, err := c.ResolveToken()
 	require.NoError(t, err)
 	assert.Equal(t, "env-token", token)
-	c.TokenFile = filepath.Join(privateTempDir(t), "token")
+	c.TokenFile = filepath.Join(t.TempDir(), "token")
 	_, err = c.ResolveToken()
 	require.ErrorContains(t, err, "agentsview.token_file")
 	writeSecretFixture(t, c.TokenFile, " file-token\n")
@@ -69,7 +69,7 @@ func TestAgentsViewTokenResolution(t *testing.T) {
 }
 
 func TestAgentsViewTokenFileLoadAndHome(t *testing.T) {
-	dir := privateTempDir(t)
+	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
 	t.Setenv("AGENTSVIEW_SERVER_TOKEN", "env-token")

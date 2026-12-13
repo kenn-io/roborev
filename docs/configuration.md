@@ -2151,7 +2151,8 @@ Create the CA and certificates with your usual tooling. The daemon certificate
 needs a subject alternative name for the address clients dial, such as
 `IP:127.0.0.1`, and the server authentication extended key usage. The client
 certificate needs the client authentication extended key usage. Use absolute
-paths:
+paths. `key_file` and `client_key_file` also accept a leading `~/` for your home
+directory:
 
 ```toml
 # ~/.roborev/config.toml

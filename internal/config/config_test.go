@@ -1372,7 +1372,7 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 }
 
 func TestSyncConfigPostgresURLExpandedFileRef(t *testing.T) {
-	dir := privateTempDir(t)
+	dir := t.TempDir()
 	pwFile := filepath.Join(dir, "pg.pw")
 	writeSecretFixture(t, pwFile, "s3cr3t\n")
 
@@ -3526,7 +3526,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 
 func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 	// Create a temp PEM file
-	dir := privateTempDir(t)
+	dir := t.TempDir()
 	pemFile := filepath.Join(dir, "test.pem")
 	pemContent := "-----BEGIN RSA PRIVATE KEY-----\nfakekey\n-----END RSA PRIVATE KEY-----"
 	writeSecretFixture(t, pemFile, pemContent)
@@ -3563,7 +3563,7 @@ func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 
 	t.Run("tilde path expands to home", func(t *testing.T) {
 		// Use a fake HOME so we don't touch the real home directory
-		fakeHome := privateTempDir(t)
+		fakeHome := t.TempDir()
 		t.Setenv("HOME", fakeHome)
 		t.Setenv("USERPROFILE", fakeHome) // Windows compatibility
 
@@ -5543,7 +5543,7 @@ func TestWebAuthTokenFile(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tokenPath := filepath.Join(privateTempDir(t), "web-token")
+			tokenPath := filepath.Join(t.TempDir(), "web-token")
 			if tt.fileContents != nil {
 				writeSecretFixture(t, tokenPath, *tt.fileContents)
 			}
@@ -5571,7 +5571,7 @@ func TestWebAuthTokenFile(t *testing.T) {
 
 func TestRemoteWebConfigAcceptsTokenFile(t *testing.T) {
 	const strongToken = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
-	home := privateTempDir(t)
+	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	writeSecretFixture(t, filepath.Join(home, "web-token"), strongToken+"\n")

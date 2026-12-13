@@ -12,18 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func privateTempDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700))
-	return dir
-}
-
 func TestGenerateKey(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("signing-init requires POSIX permissions")
 	}
-	path := filepath.Join(privateTempDir(t), "reader.key")
+	path := filepath.Join(t.TempDir(), "reader.key")
 	require.NoError(t, GenerateKey(path))
 	_, err := ReadKey("reader", path, "")
 	require.NoError(t, err)
@@ -56,7 +49,7 @@ func TestNativeSecretInput(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("POSIX file mode assertions")
 		}
-		p := filepath.Join(privateTempDir(t), "key")
+		p := filepath.Join(t.TempDir(), "key")
 		require.NoError(t, os.WriteFile(p, []byte(hex.EncodeToString(k.Secret)+"\n"), 0o600))
 		_, err := ReadKey(k.ID, p, "")
 		require.NoError(t, err)

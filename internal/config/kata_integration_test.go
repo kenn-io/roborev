@@ -121,7 +121,7 @@ func TestKataIntegrationKeyIsMaskedAndNeverSerialized(t *testing.T) {
 }
 
 func TestKataIntegrationResolveAPIKey(t *testing.T) {
-	dir := privateTempDir(t)
+	dir := t.TempDir()
 	write := func(name, contents string) string {
 		path := filepath.Join(dir, name)
 		writeSecretFixture(t, path, contents)
@@ -143,7 +143,7 @@ func TestKataIntegrationResolveAPIKey(t *testing.T) {
 		assert.Equal(t, "file-key", key)
 	})
 	t.Run("home relative file", func(t *testing.T) {
-		home := privateTempDir(t)
+		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 		writeSecretFixture(t, filepath.Join(home, "kata-token"), "home-key")

@@ -246,24 +246,8 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.postPRCommentFn = p.postPRComment
 
 	if cfg.CI.GitHubAppConfigured() {
-		pemData, err := cfg.CI.GitHubAppPrivateKeyResolved()
-		if err != nil {
-			log.Printf("CI poller: failed to load GitHub App private key: %v", err)
-		} else {
-			tp, err := NewGitHubAppTokenProvider(cfg.CI.GitHubAppID, pemData)
-			if err == nil {
-				var apiBaseURL string
-				apiBaseURL, err = ghpkg.GitHubAPIBaseURL(p.githubAPIBaseURL())
-				if err == nil {
-					tp.baseURL = strings.TrimRight(apiBaseURL, "/")
-				}
-			}
-			if err != nil {
-				log.Printf("CI poller: failed to create GitHub App token provider: %v", err)
-			} else {
-				p.tokenProvider = tp
-				log.Printf("CI poller: GitHub App authentication enabled (app_id=%d)", cfg.CI.GitHubAppID)
-			}
+		if err := p.loadTokenProvider(cfg); err != nil {
+			log.Printf("CI poller: %v", err)
 		}
 	}
 
@@ -275,6 +259,26 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	}
 
 	return p
+}
+
+// loadTokenProvider sets up GitHub App authentication from cfg.
+func (p *CIPoller) loadTokenProvider(cfg *config.Config) error {
+	pemData, err := cfg.CI.GitHubAppPrivateKeyResolved()
+	if err != nil {
+		return fmt.Errorf("failed to load GitHub App private key: %w", err)
+	}
+	tp, err := NewGitHubAppTokenProvider(cfg.CI.GitHubAppID, pemData)
+	if err != nil {
+		return fmt.Errorf("failed to create GitHub App token provider: %w", err)
+	}
+	apiBaseURL, err := ghpkg.GitHubAPIBaseURL(p.githubAPIBaseURL())
+	if err != nil {
+		return fmt.Errorf("failed to create GitHub App token provider: %w", err)
+	}
+	tp.baseURL = strings.TrimRight(apiBaseURL, "/")
+	p.tokenProvider = tp
+	log.Printf("CI poller: GitHub App authentication enabled (app_id=%d)", cfg.CI.GitHubAppID)
+	return nil
 }
 
 // Start begins polling for PRs
@@ -292,7 +296,10 @@ func (p *CIPoller) Start() error {
 	}
 	// Polling without the App would post with the user's own credentials.
 	if cfg.CI.GitHubAppConfigured() && p.tokenProvider == nil {
-		return errors.New("CI poller: GitHub App is configured but its authentication failed to load")
+		// Retry, so a repaired key works without recreating the poller.
+		if err := p.loadTokenProvider(cfg); err != nil {
+			return fmt.Errorf("CI poller: GitHub App is configured but its authentication failed to load: %w", err)
+		}
 	}
 
 	interval, err := time.ParseDuration(cfg.CI.PollInterval)
