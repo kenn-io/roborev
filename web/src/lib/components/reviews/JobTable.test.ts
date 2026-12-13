@@ -400,7 +400,7 @@ describe("JobTable infinite scroll", () => {
     });
     context.jobs?.setFilter("search", "chosen");
 
-    await screen.findByRole("button", { name: "Retry" });
+    await screen.findByRole("button", { name: "Try again" });
     expect(screen.queryByText("No reviews match")).toBeNull();
     expect(screen.queryByText("No jobs found")).toBeNull();
   });
@@ -483,6 +483,25 @@ describe("JobTable infinite scroll", () => {
     await vi.waitFor(() => expect(renderedRows()).toBe(20));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(pageRequests(api)).toHaveLength(2);
+  });
+
+  it("shows the error code and a retry when the first load fails", async () => {
+    let fail = true;
+    const serve = pagedJobs(10, 1);
+    mountTable(async (query) => {
+      if (fail) throw new Response(null, { status: 500 });
+      return serve(query);
+    });
+
+    expect(await screen.findByText("Can't load reviews")).toBeVisible();
+    expect(screen.getByText("Error code: 500")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Copy details/ })).toBeVisible();
+
+    fail = false;
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await vi.waitFor(() => expect(renderedRows()).toBe(10));
+    expect(screen.queryByText("Can't load reviews")).toBeNull();
   });
 
   it("offers a retry when a list reload fails, then resumes paging", async () => {

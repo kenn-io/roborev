@@ -2,7 +2,11 @@ import { Effect, Option } from "effect";
 import { Setting, type SettingCodec } from "@kenn-io/kit-ui";
 import { SvelteSet } from "svelte/reactivity";
 import type { AppRuntime } from "../../runtime/runtime";
-import { executeRoborevRequest, RoborevStreamError } from "../../api/client";
+import {
+  executeRoborevRequest,
+  type RoborevHTTPError,
+  RoborevStreamError,
+} from "../../api/client";
 import { retryIdempotentRead } from "../../api/retry-policy";
 import {
   cancelJob as cancelJobRequest,
@@ -24,6 +28,7 @@ import {
   RoborevResponseError,
   RoborevWorkflow,
 } from "./workflow";
+import { type DaemonLoadFailure, describeFailure } from "./daemon.svelte";
 
 type CancelJobResponse = CancelJobOutputBody;
 type ListJobsQuery = ListJobsParams;
@@ -170,7 +175,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   });
   let filteredStatusCounts = $state<JobStatusCounts | undefined>(undefined);
   let filteredStatusCountsScope: string | undefined;
-  let storeError = $state<string | null>(null);
+  let storeError = $state.raw<DaemonLoadFailure | null>(null);
   let loadMoreError = $state<string | null>(null);
   // A sort change replaces the rows with a fresh first page. Until a load
   // publishes rows in the new order, the header names a sort the rows do
@@ -371,13 +376,16 @@ export function createJobsStore(opts: JobsStoreOptions) {
         Effect.tapError((failure) =>
           Effect.sync(() => {
             if (generation !== jobsAuthorityGeneration) return;
-            const message =
-              failure instanceof Error ? failure.message : String(failure);
             if (sortPending) {
               sortPending = false;
-              sortError = message;
+              sortError =
+                failure instanceof Error ? failure.message : String(failure);
             } else if (reportFailure) {
-              storeError = message;
+              storeError = describeFailure(
+                failure._tag === "RoborevResponseError"
+                  ? (failure.cause as RoborevHTTPError)
+                  : failure,
+              );
             }
           }),
         ),
@@ -1171,7 +1179,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   function usesFilteredStatusCounts(): boolean {
     return hasActiveFilters();
   }
-  function getError(): string | null {
+  function getError(): DaemonLoadFailure | null {
     return storeError;
   }
   function getLoadMoreError(): string | null {

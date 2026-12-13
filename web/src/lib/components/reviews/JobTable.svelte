@@ -2,6 +2,7 @@
   import {
     Button,
     EmptyState,
+    LoadError,
     Spinner,
     TableHeaderCell,
     overlayScrollbars,
@@ -273,19 +274,33 @@
       </div>
     {/if}
 
-    <!-- Any list error stops scroll loading, so it always offers Retry. A
-       transport failure has an empty message. -->
+    <!-- Any list error stops scroll loading, so it always offers a retry:
+       in place of the rows when there are none, else below them. -->
     {#if jobsStore && jobsStore.getError() !== null}
-      <div class="error-bar" role="alert">
-        {jobsStore.getError() || "Could not load jobs."}
-        <button
-          type="button"
-          class="list-retry"
-          onclick={() => jobsStore.loadJobs()}
-        >
-          Retry
-        </button>
-      </div>
+      {@const failure = jobsStore.getError()!}
+      {#if jobsStore.getJobs().length === 0}
+        <LoadError
+          align="top"
+          title="Can't load reviews"
+          code={failure.code}
+          unreachable={failure.unreachable}
+          message={failure.message}
+          onretry={() => jobsStore.loadJobs()}
+        />
+      {:else}
+        <div class="error-bar" role="alert">
+          {failure.code === undefined
+            ? "Could not load jobs."
+            : "Failed to load jobs"}
+          <button
+            type="button"
+            class="list-retry"
+            onclick={() => jobsStore.loadJobs()}
+          >
+            Retry
+          </button>
+        </div>
+      {/if}
     {/if}
 
     {#if showFirstReview}

@@ -78,18 +78,19 @@ The Reviews workspace follows the daemon's queue in real time. Use the
 repository and branch picker, **Filter** menu (status), search box, and
 closed-review toggle to narrow the list. When your filters or search leave the
 list empty, select **Clear filters** to reset them; **Hide closed** stays as you
-set it. A bar along the bottom shows the daemon
-connection and job counts. Inside a host app's tab, the roborev logo is left out
-and the repository picker takes its place. Hiding closed reviews also hides failed and canceled
-jobs, because they have no review to resolve; select **Failed** or **Canceled**
-in the **Filter** menu to list them anyway. The Closed column shows `yes` for a
-closed review, `no` for an open review, and `--` when no closed state is
-available. Panel member rows show `--` because the synthesis row owns the
-panel's closed state.
+set it. A bar along the bottom shows the daemon connection and job counts.
+Inside a host app's tab, the roborev logo is left out and the repository picker
+takes its place. Hiding closed reviews also hides failed and canceled jobs,
+because they have no review to resolve; select **Failed** or **Canceled** in the
+**Filter** menu to list them anyway. The Closed column shows `yes` for a closed
+review, `no` for an open review, and `--` when no closed state is available.
+Panel member rows show `--` because the synthesis row owns the panel's closed
+state.
 
 If loading branches or a review fails, use **Retry** in the affected view. If
-the page cannot reach the daemon at all, it shows the error code with **Try
-again** and **Copy details**.
+the page cannot reach the daemon at all, or the list of reviews fails to load
+and the table has no rows, it shows the error code with **Try again** and **Copy
+details**.
 
 Search matches jobs whose ref, or the end of a range ref, starts with the text
 you type, and jobs whose branch contains it. A number such as `123`, `#123`, or
@@ -100,9 +101,10 @@ for the preview delay.
 The table loads the most recent jobs first. Scroll to the end of the table to
 load the next page; loading continues until the table fills its scroll area or
 no more jobs remain. The table holds at most 10,000 jobs; a note at the end says
-when it stops at that limit, and filters reach the rest. If a page or the list
-itself fails to load, the table shows an error with a **Retry** button, and
-scrolling loads nothing more until a retry succeeds.
+when it stops at that limit, and filters reach the rest. If a page fails to
+load, or the list fails with rows already on screen, the table shows an error
+with a **Retry** button, and scrolling loads nothing more until a retry
+succeeds.
 
 Select a column header to sort by that column; select it again to reverse the
 order. Numeric and time columns sort largest or newest first. The daemon sorts
@@ -271,13 +273,12 @@ file (`~/.roborev/config.toml`, or the file passed to
     long prompts and job logs are kept. Retention runs hourly.
 
 A **Discard** and **Save** bar appears once something changes. **Save** writes
-the file and the daemon applies it before answering, so the next
-review uses the new values. A repository's `.roborev.toml` still wins for the
-single-value settings it sets; its skip patterns are added to the global ones.
-Its review instructions are also added unless it sets
-`review_guidelines_supersede_global`. A value the daemon rejects, such as an
-unknown reasoning level, leaves the file unchanged and shows the daemon's
-message.
+the file and the daemon applies it before answering, so the next review uses the
+new values. A repository's `.roborev.toml` still wins for the single-value
+settings it sets; its skip patterns are added to the global ones. Its review
+instructions are also added unless it sets `review_guidelines_supersede_global`.
+A value the daemon rejects, such as an unknown reasoning level, leaves the file
+unchanged and shows the daemon's message.
 
 Only a session on the daemon's own computer can save. Token and proxy sessions
 from another machine see the page read-only, because agent settings can grant

@@ -1,7 +1,10 @@
-import { Duration, Effect, Result, Schedule } from "effect";
+import { type Cause, Duration, Effect, Result, Schedule } from "effect";
 
-import { executeRoborevRequest } from "../../api/client";
-import { NetworkRequestError } from "../../api/effect-errors";
+import { executeRoborevRequest, type RoborevHTTPError } from "../../api/client";
+import {
+  NetworkRequestError,
+  type TransientTransportError,
+} from "../../api/effect-errors";
 import { getStatus } from "../../api/generated/daemon/daemon";
 import type { DaemonStatus } from "../../api/generated/models";
 import type { AppRuntime } from "../../runtime/runtime";
@@ -16,12 +19,31 @@ export interface DaemonStoreOptions {
   initiallyAvailable?: boolean;
 }
 
-// Why the last status request failed, for the message shown in place of the
-// reviews when the daemon was never reached.
+// Why a status or job list request failed, for the message shown in place of
+// the reviews.
 export interface DaemonLoadFailure {
   code?: number;
   unreachable: boolean;
   message?: string;
+}
+
+export function describeFailure(
+  failure: RoborevHTTPError | TransientTransportError | Cause.TimeoutError,
+): DaemonLoadFailure {
+  if (failure._tag === "RoborevHTTPError") {
+    return {
+      code: failure.status,
+      unreachable: false,
+      ...(failure.detail !== undefined && { message: failure.detail }),
+    };
+  }
+  if (failure._tag === "TimeoutError") {
+    return { unreachable: true, message: failure.message };
+  }
+  return {
+    unreachable: failure.cause instanceof NetworkRequestError,
+    ...(failure.cause instanceof Error && { message: failure.cause.message }),
+  };
 }
 
 export function createDaemonStore(opts: DaemonStoreOptions) {
@@ -69,25 +91,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     "GET Roborev daemon status",
     (signal) => readGeneratedStatus({ signal }),
   ).pipe(Effect.timeout(STATUS_TIMEOUT));
-
-  function describeFailure(
-    failure: Effect.Error<typeof readStatus>,
-  ): DaemonLoadFailure {
-    if (failure._tag === "RoborevHTTPError") {
-      return {
-        code: failure.status,
-        unreachable: false,
-        ...(failure.detail !== undefined && { message: failure.detail }),
-      };
-    }
-    if (failure._tag === "TimeoutError") {
-      return { unreachable: true, message: failure.message };
-    }
-    return {
-      unreachable: failure.cause instanceof NetworkRequestError,
-      ...(failure.cause instanceof Error && { message: failure.cause.message }),
-    };
-  }
 
   const healthProgram = Effect.gen(function* () {
     const requestGeneration = yield* Effect.sync(() => ++statusGeneration);
