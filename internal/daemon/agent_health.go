@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,12 +17,17 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// signInNeededMarker ends every health problem caused by a signed-out agent.
-const signInNeededMarker = " (sign-in needed)"
+// signInNeededMarker precedes the sign-in instruction that ends every health
+// problem caused by a signed-out agent.
+const signInNeededMarker = "(sign-in needed) "
 
 type agentAvailability struct {
 	manual    bool
 	automatic bool
+	// manualSignIn and automaticSignIn hold the sign-in instruction of a
+	// signed-out agent that keeps that kind of review from running, or "".
+	manualSignIn    string
+	automaticSignIn string
 }
 
 type watchedRepo struct {
@@ -45,9 +51,24 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 		Healthy: false,
 		Message: agentHealthMessage(problems),
 	}, agentAvailability{
-		manual:    len(manual) == 0,
-		automatic: len(automatic) == 0,
+		manual:          len(manual) == 0,
+		automatic:       len(automatic) == 0,
+		manualSignIn:    signInInstruction(manual),
+		automaticSignIn: signInInstruction(automatic),
 	}
+}
+
+// signInInstruction returns the sign-in instruction of the first problem that
+// is a signed-out agent, or "". The panel and member that the problem names are
+// dropped: they are user text, which clients would render as code if it holds a
+// backtick.
+func signInInstruction(problems []string) string {
+	for _, problem := range problems {
+		if _, instruction, ok := strings.Cut(problem, signInNeededMarker); ok {
+			return instruction
+		}
+	}
+	return ""
 }
 
 // agentHealthMessage joins the problems and appends the daemon's PATH when a
@@ -55,7 +76,7 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 // message stays short; the long PATH would only bury the sign-in instruction.
 func agentHealthMessage(problems []string) string {
 	message := strings.Join(problems, "; ")
-	if slices.ContainsFunc(problems, func(p string) bool { return !strings.HasSuffix(p, signInNeededMarker) }) {
+	if slices.ContainsFunc(problems, func(p string) bool { return !strings.Contains(p, signInNeededMarker) }) {
 		message = fmt.Sprintf("%s (daemon PATH=%s)", message, os.Getenv("PATH"))
 	}
 	return message
@@ -126,7 +147,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 			var repos []watchedRepo
 			repos, repoErr = c.repos(c.ctx)
 			if repoErr == nil && len(repos) > 0 {
-				availability = repoReviewAvailability(c.ctx, cfg, repos, availability.automatic)
+				availability = repoReviewAvailability(c.ctx, cfg, repos, availability)
 			}
 		}
 		c.mu.Lock()
@@ -270,11 +291,13 @@ func (c *agentHealthCache) stop() {
 // current branch (inferred from HEAD when detached), its experiment assignment
 // included. Automatic availability considers repositories eligible for
 // automatic reviews (unpaused with an active post-commit hook) when any exist,
-// otherwise valid watched checkouts, and falls back to globalAutomatic when no
-// valid checkout exists. A path that is not the root of its own checkout is
-// skipped, as enqueue would review the enclosing checkout in its place.
+// otherwise valid watched checkouts. A sign-in instruction comes from the same
+// checkouts that decide whether its kind of review can run. When no valid
+// checkout exists, automatic availability and both instructions come from
+// global. A path that is not the root of its own checkout is skipped, as
+// enqueue would review the enclosing checkout in its place.
 func repoReviewAvailability(
-	ctx context.Context, cfg *config.Config, repos []watchedRepo, globalAutomatic bool,
+	ctx context.Context, cfg *config.Config, repos []watchedRepo, global agentAvailability,
 ) agentAvailability {
 	var (
 		manualOK       bool
@@ -282,6 +305,9 @@ func repoReviewAvailability(
 		anyValidAutoOK bool
 		eligibleRepos  int
 		validRepos     int
+		manualSignIn   string
+		eligibleSignIn string
+		anyValidSignIn string
 	)
 	for _, repo := range repos {
 		if ctx.Err() != nil {
@@ -304,6 +330,11 @@ func repoReviewAvailability(
 		if len(manual) == 0 {
 			manualOK = true
 		}
+		manualSignIn = cmp.Or(manualSignIn, signInInstruction(manual))
+		anyValidSignIn = cmp.Or(anyValidSignIn, signInInstruction(automatic))
+		if eligible {
+			eligibleSignIn = cmp.Or(eligibleSignIn, signInInstruction(automatic))
+		}
 		if len(automatic) == 0 {
 			anyValidAutoOK = true
 			if eligible {
@@ -314,15 +345,26 @@ func repoReviewAvailability(
 			break
 		}
 	}
-	automaticOK := globalAutomatic
+	automaticOK, automaticSignIn := global.automatic, global.automaticSignIn
 	if eligibleRepos > 0 {
-		automaticOK = eligibleAutoOK
+		automaticOK, automaticSignIn = eligibleAutoOK, eligibleSignIn
 	} else if validRepos > 0 {
-		automaticOK = anyValidAutoOK
+		automaticOK, automaticSignIn = anyValidAutoOK, anyValidSignIn
+	}
+	if validRepos == 0 {
+		manualSignIn = global.manualSignIn
+	}
+	if manualOK {
+		manualSignIn = ""
+	}
+	if automaticOK {
+		automaticSignIn = ""
 	}
 	return agentAvailability{
-		manual:    manualOK,
-		automatic: automaticOK,
+		manual:          manualOK,
+		automatic:       automaticOK,
+		manualSignIn:    manualSignIn,
+		automaticSignIn: automaticSignIn,
 	}
 }
 
@@ -473,10 +515,18 @@ func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (str
 	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
-	if err == nil && agent.SignInNeeded(a.Name()) {
-		err = errors.New(agent.SignInMessage(a.Name()) + signInNeededMarker)
+	if err == nil && agent.SignInNeeded(a.Name()) &&
+		!backupCanRun(repoCfg, resolution.BackupAgent, cfg) {
+		err = errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
 	}
 	return resolution.PreferredAgent, err
+}
+
+// backupCanRun reports whether the configured backup is installed and signed
+// in, so it can take over from a signed-out agent.
+func backupCanRun(repoCfg *config.RepoConfig, name string, cfg *config.Config) bool {
+	backup, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
+	return err == nil && !agent.SignInNeeded(backup.Name())
 }
 
 func firstLine(s string) string {

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestReviewAgentProblems(t *testing.T) {
@@ -482,7 +483,7 @@ func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
 	agent.MarkSignInNeeded("test", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 	problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
-	want := "test isn't signed in. Sign in to its CLI. (sign-in needed)"
+	want := "(sign-in needed) test isn't signed in. Sign in to its CLI."
 	assert.Equal(t, []string{want}, problems)
 	assert.Equal(t, problems, manual)
 	assert.Equal(t, problems, automatic)
@@ -575,5 +576,214 @@ func TestAgentHealthCacheSettlesSignInChangeDuringRunningCheck(t *testing.T) {
 	close(results)
 	for healthy := range results {
 		assert.False(t, healthy)
+	}
+}
+
+func TestStatusReportsSignInInstructions(t *testing.T) {
+	server, _ := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{Name: "agents"}, agentAvailability{
+			manualSignIn: "sign in for manual", automaticSignIn: "sign in for automatic",
+		}
+	}
+	server.agentHealth.refresh(server.configWatcher.Config())
+	server.agentHealth.wait()
+
+	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	server.agentHealth.wait()
+	require.NoError(t, err)
+
+	assert.Equal(t, "sign in for manual", status.Body.ReviewAgentSignIn)
+	assert.Equal(t, "sign in for automatic", status.Body.AutomaticReviewAgentSignIn)
+}
+
+func TestReviewAgentHealthSignIn(t *testing.T) {
+	codex := "codex"
+	if runtime.GOOS == "windows" {
+		codex += ".exe"
+	}
+	const instruction = "test isn't signed in. Sign in to its CLI."
+	// Both members run "test", the one agent the cases sign out.
+	const memberPanel = `
+default_agent = "test"
+[review]
+default_panel = "guard"
+hook_review_panel = "guard"
+[review.subagents.one]
+agent = "test"
+[review.panels.guard]
+members = ["one"]
+synthesis_agent = "codex"
+`
+	const synthesisPanel = `
+default_agent = "codex"
+[review]
+default_panel = "guard"
+hook_review_panel = "guard"
+[review.subagents.one]
+agent = "codex"
+[review.subagents.two]
+agent = "codex"
+[review.panels.guard]
+members = ["one", "two"]
+synthesis_agent = "test"
+`
+	// One kind of review needs a sign-in, the other an agent that isn't
+	// installed.
+	mixedPanels := func(manual, automatic string) string {
+		return fmt.Sprintf(`
+default_agent = "codex"
+[review]
+default_panel = %q
+hook_review_panel = %q
+[review.subagents.out]
+agent = "test"
+[review.subagents.missing]
+agent = "gemini"
+[review.panels.out]
+members = ["out"]
+synthesis_agent = "codex"
+[review.panels.missing]
+members = ["missing"]
+synthesis_agent = "codex"
+`, manual, automatic)
+	}
+	withBackup := func(toml string) string { return "review_backup_agent = \"codex\"\n" + toml }
+	tests := []struct {
+		name            string
+		config          string
+		signedOut       []string
+		manualDown      bool
+		automaticDown   bool
+		manualSignIn    string
+		automaticSignIn string
+	}{
+		{
+			name: "backup runs the review", config: withBackup(`default_agent = "test"`),
+			signedOut: []string{"test"},
+		},
+		{
+			name: "backup is signed out too", config: withBackup(`default_agent = "test"`),
+			signedOut:  []string{"test", "codex"},
+			manualDown: true, automaticDown: true, manualSignIn: instruction, automaticSignIn: instruction,
+		},
+		{
+			name: "backup is not installed", config: "default_agent = \"test\"\nreview_backup_agent = \"gemini\"",
+			signedOut:  []string{"test"},
+			manualDown: true, automaticDown: true, manualSignIn: instruction, automaticSignIn: instruction,
+		},
+		{
+			name: "panel member backup runs the review", config: withBackup(memberPanel),
+			signedOut: []string{"test"},
+		},
+		{
+			name: "panel member backup is signed out too", config: withBackup(memberPanel),
+			signedOut:  []string{"test", "codex"},
+			manualDown: true, automaticDown: true,
+			manualSignIn: instruction, automaticSignIn: instruction,
+		},
+		{
+			name: "colon in the agent name stays in the instruction",
+			config: `default_agent = "acp.team: reviewer"
+[acp."team: reviewer"]
+command = "codex"
+`,
+			signedOut: []string{"acp.team: reviewer"}, manualDown: true, automaticDown: true,
+			manualSignIn:    "acp.team: reviewer isn't signed in. Sign in to its CLI.",
+			automaticSignIn: "acp.team: reviewer isn't signed in. Sign in to its CLI.",
+		},
+		{
+			name: "synthesis without a backup", config: synthesisPanel, signedOut: []string{"test"},
+			manualDown: true, automaticDown: true,
+			manualSignIn: instruction, automaticSignIn: instruction,
+		},
+		{
+			name: "synthesis backup runs the review", config: synthesisPanel + "synthesis_backup_agent = \"codex\"\n",
+			signedOut: []string{"test"},
+		},
+		{
+			name: "manual needs sign-in, automatic an install", config: mixedPanels("out", "missing"),
+			signedOut: []string{"test"}, manualDown: true, automaticDown: true, manualSignIn: instruction,
+		},
+		{
+			name: "automatic needs sign-in, manual an install", config: mixedPanels("missing", "out"),
+			signedOut: []string{"test"}, manualDown: true, automaticDown: true, automaticSignIn: instruction,
+		},
+		{
+			name: "experiment arm needs sign-in, default arm an install",
+			config: `default_agent = "gemini"
+[experiments.try]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+
+[experiments.try.config]
+agent = "test"
+`,
+			signedOut: []string{"test"}, manualDown: true, automaticDown: true,
+			manualSignIn: instruction, automaticSignIn: instruction,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PATH", filepath.Dir(writeFakeBinary(t, codex)))
+			for _, name := range tt.signedOut {
+				agent.MarkSignInNeeded(name, "")
+				t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+			}
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.config), 0o600))
+			cfg, err := config.LoadGlobalFrom(path)
+			require.NoError(t, err)
+
+			health, availability := reviewAgentHealth(t.Context(), cfg)
+
+			assert.Equal(t, !tt.manualDown, availability.manual, health.Message)
+			assert.Equal(t, !tt.automaticDown, availability.automatic, health.Message)
+			assert.Equal(t, tt.manualSignIn, availability.manualSignIn)
+			assert.Equal(t, tt.automaticSignIn, availability.automaticSignIn)
+		})
+	}
+}
+
+func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
+	const instruction = "test isn't signed in. Sign in to its CLI."
+	signedOutRepo := testutil.NewGitRepo(t)
+	signedOutRepo.CommitFile(".roborev.toml", `agent = "test"`, "use test")
+	missingRepo := testutil.NewGitRepo(t)
+	missingRepo.CommitFile(".roborev.toml", `agent = "codex"`, "use codex")
+	require.NoError(t, os.WriteFile(filepath.Join(missingRepo.Path(), ".git", "hooks", "post-commit"),
+		[]byte("#!/bin/sh\n# roborev\n"), 0o755))
+	agent.MarkSignInNeeded("test", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = filepath.Join(t.TempDir(), "no-codex")
+	signedOut := watchedRepo{RootPath: signedOutRepo.Path()}
+	missing := watchedRepo{RootPath: missingRepo.Path()}
+	global := agentAvailability{manualSignIn: "global manual", automaticSignIn: "global automatic"}
+
+	tests := []struct {
+		name  string
+		repos []watchedRepo
+		want  agentAvailability
+	}{
+		{
+			name: "watched checkout", repos: []watchedRepo{signedOut},
+			want: agentAvailability{manualSignIn: instruction, automaticSignIn: instruction},
+		},
+		{
+			name: "checkout without a hook does not explain an eligible one", repos: []watchedRepo{signedOut, missing},
+			want: agentAvailability{manualSignIn: instruction},
+		},
+		{
+			name: "no valid checkout", repos: []watchedRepo{{RootPath: t.TempDir()}},
+			want: global,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, repoReviewAvailability(t.Context(), cfg, tt.repos, global))
+		})
 	}
 }

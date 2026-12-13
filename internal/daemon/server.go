@@ -2662,6 +2662,8 @@ func (s *Server) humaGetStatus(
 	availability := s.agentHealth.observeAvailability(s.configWatcher.Config())
 	resp.Body.ReviewAgentsAvailable = availability.manual
 	resp.Body.AutomaticReviewAgentsAvailable = availability.automatic
+	resp.Body.ReviewAgentSignIn = availability.manualSignIn
+	resp.Body.AutomaticReviewAgentSignIn = availability.automaticSignIn
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy

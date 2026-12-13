@@ -50,6 +50,8 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   let available = $state(opts.initiallyAvailable ?? false);
   let reviewAgentsAvailable = $state(true);
   let automaticReviewAgentsAvailable = $state(true);
+  let reviewAgentSignIn = $state("");
+  let automaticReviewAgentSignIn = $state("");
   let wasEverAvailable = $state(false);
   let version = $state("");
   let loading = $state(false);
@@ -77,6 +79,8 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   function applyStatus(status: DaemonStatus): void {
     reviewAgentsAvailable = status.review_agents_available;
     automaticReviewAgentsAvailable = status.automatic_review_agents_available;
+    reviewAgentSignIn = status.review_agent_sign_in ?? "";
+    automaticReviewAgentSignIn = status.automatic_review_agent_sign_in ?? "";
     queuedJobs = status.queued_jobs;
     runningJobs = status.running_jobs;
     completedJobs = status.completed_jobs;
@@ -157,6 +161,8 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     isAvailable: () => available,
     getReviewAgentsAvailable: () => reviewAgentsAvailable,
     getAutomaticReviewAgentsAvailable: () => automaticReviewAgentsAvailable,
+    getReviewAgentSignIn: () => reviewAgentSignIn,
+    getAutomaticReviewAgentSignIn: () => automaticReviewAgentSignIn,
     getVersion: () => version,
     getLoadFailure: () => loadFailure,
     isLoading: () => loading,

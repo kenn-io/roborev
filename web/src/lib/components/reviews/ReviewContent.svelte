@@ -3,6 +3,7 @@
   import type { Component } from "svelte";
   import { Button } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
+  import CodeText from "./CodeText.svelte";
 
   type RichReviewContentComponent = Component<{
     output: string;
@@ -109,7 +110,11 @@
 {:else if failed}
   <div class="review-state review-failure" role="alert">
     <strong>Review failed</strong>
-    <p>{failureSummary}</p>
+    <p>
+      {#if signInFailure}<CodeText
+          text={failureSummary}
+        />{:else}{failureSummary}{/if}
+    </p>
     {#if failureDetails}
       <details>
         <summary>Details</summary>

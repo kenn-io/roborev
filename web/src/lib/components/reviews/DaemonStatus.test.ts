@@ -6,6 +6,7 @@ import DaemonStatus from "./DaemonStatus.svelte";
 type DaemonStoreStub = {
   isAvailable: () => boolean;
   getReviewAgentsAvailable: () => boolean;
+  getReviewAgentSignIn: () => string;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -38,6 +39,7 @@ function createDaemonStore(version: string): DaemonStoreStub {
   return {
     isAvailable: () => true,
     getReviewAgentsAvailable: () => true,
+    getReviewAgentSignIn: () => "",
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -61,13 +63,27 @@ describe("DaemonStatus", () => {
     state.filteredScope = false;
   });
 
-  it("shows when no review agent is available", () => {
+  it.each([
+    {
+      signIn: "",
+      title: "No review agent",
+      text: "No review agent",
+    },
+    {
+      signIn: "acp.my`bot isn't signed in. Run `codex login`.",
+      title: "Sign-in needed",
+      text: "acp.my`bot isn't signed in. Run codex login.",
+    },
+  ])("shows that no review agent can run: $text", ({ signIn, title, text }) => {
     state.daemon = {
       ...createDaemonStore("v1"),
       getReviewAgentsAvailable: () => false,
+      getReviewAgentSignIn: () => signIn,
     };
     render(DaemonStatus);
-    expect(screen.getByTitle("No review agent")).toHaveClass("no-agent");
+    const indicator = screen.getByTitle(title);
+    expect(indicator).toHaveTextContent(text);
+    expect(indicator).toHaveClass("no-agent");
   });
 
   it("does not prepend another v when the daemon version already has one", () => {

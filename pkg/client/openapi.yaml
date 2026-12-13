@@ -1094,6 +1094,8 @@ components:
           type: integer
         auto_design:
           $ref: "#/components/schemas/AutoDesignStatus"
+        automatic_review_agent_sign_in:
+          type: string
         automatic_review_agents_available:
           type: boolean
         canceled_jobs:
@@ -1130,6 +1132,8 @@ components:
         rebased_jobs:
           format: int64
           type: integer
+        review_agent_sign_in:
+          type: string
         review_agents_available:
           type: boolean
         running_jobs:

@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   manualAvailable: true,
   automaticAvailable: true,
   statusKnown: true,
+  automaticSignIn: "",
   local: true,
   repos: [] as {
     name: string;
@@ -45,6 +46,7 @@ vi.mock("../../stores/context", () => ({
     roborevDaemon: {
       getReviewAgentsAvailable: () => state.manualAvailable,
       getAutomaticReviewAgentsAvailable: () => state.automaticAvailable,
+      getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
     },
@@ -104,6 +106,7 @@ beforeEach(() => {
   state.manualAvailable = true;
   state.automaticAvailable = true;
   state.statusKnown = true;
+  state.automaticSignIn = "";
   state.local = true;
   state.repos = defaultRepos();
   state.load
@@ -156,6 +159,30 @@ describe("first review", () => {
       screen.queryByRole("button", { name: "Review latest commit" }),
     ).toBeNull();
   });
+
+  it.each([false, true])(
+    "asks to sign in, not install, when the agent is signed out (manual available: %s)",
+    async (manualAvailable) => {
+      state.manualAvailable = manualAvailable;
+      state.automaticAvailable = false;
+      state.automaticSignIn = "codex isn't signed in. Run `codex login`.";
+      state.repos = [];
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      const agentStep = step("Review agent");
+      expect(agentStep.getByText("Sign-in needed")).toBeTruthy();
+      expect(agentStep.getByText("codex login").tagName).toBe("CODE");
+      expect(agentStep.getByText(/This warning clears/)).toBeTruthy();
+      expect(
+        agentStep.getByRole("link", { name: "Agent settings" }),
+      ).toBeTruthy();
+      expect(agentStep.queryByRole("link", { name: /Install/ })).toBeNull();
+      expect(
+        agentStep.queryByRole("button", { name: "Check again" }),
+      ).toBeNull();
+      expect(agentStep.queryByText("roborev daemon restart")).toBeNull();
+    },
+  );
 
   it("re-checks agent availability from the agent step", async () => {
     state.manualAvailable = false;

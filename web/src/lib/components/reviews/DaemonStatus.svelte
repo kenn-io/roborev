@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getReviewStores } from "../../stores/context";
+  import CodeText from "./CodeText.svelte";
 
   const stores = getReviewStores();
   const daemon = stores.roborevDaemon;
@@ -16,12 +17,16 @@
     return filteredCounts ? (filtered ?? "--") : daemonTotal;
   }
 
+  const signIn = $derived(daemon?.getReviewAgentSignIn() ?? "");
+
   const connection = $derived(
     !daemon?.isAvailable()
       ? "Disconnected"
       : daemon.getReviewAgentsAvailable()
         ? "Connected"
-        : "No review agent",
+        : signIn
+          ? "Sign-in needed"
+          : "No review agent",
   );
 
   function formatVersion(version: string): string {
@@ -35,11 +40,16 @@
     <span
       class="conn-indicator"
       class:connected={connection === "Connected"}
-      class:no-agent={connection === "No review agent"}
+      class:no-agent={connection === "No review agent" ||
+        connection === "Sign-in needed"}
       title={connection}
     >
       <span class="conn-dot"></span>
-      {connection}
+      {#if connection === "Sign-in needed"}
+        <span><CodeText text={signIn} /></span>
+      {:else}
+        {connection}
+      {/if}
     </span>
 
     {#if daemon.isAvailable()}
@@ -89,6 +99,7 @@
     font-variant-numeric: tabular-nums;
     min-width: 0;
     flex-wrap: wrap;
+    max-width: 100%;
   }
 
   .conn-indicator {
