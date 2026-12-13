@@ -1323,7 +1323,9 @@ func TestAllCommitMessagesExcluded(t *testing.T) {
 func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 	t.Run("empty URL returns empty", func(t *testing.T) {
 		cfg := SyncConfig{}
-		if got := cfg.PostgresURLExpanded(); got != "" {
+		got, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
+		if got != "" {
 			assert.Condition(t, func() bool {
 				return false
 			}, "Expected empty string, got %q", got)
@@ -1332,7 +1334,9 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 
 	t.Run("URL without env vars unchanged", func(t *testing.T) {
 		cfg := SyncConfig{PostgresURL: "postgres://user:pass@localhost:5432/db"}
-		if got := cfg.PostgresURLExpanded(); got != cfg.PostgresURL {
+		got, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
+		if got != cfg.PostgresURL {
 			assert.Condition(t, func() bool {
 				return false
 			}, "Expected %q, got %q", cfg.PostgresURL, got)
@@ -1344,7 +1348,9 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 
 		cfg := SyncConfig{PostgresURL: "postgres://user:${TEST_PG_PASS}@localhost:5432/db"}
 		expected := "postgres://user:secret123@localhost:5432/db"
-		if got := cfg.PostgresURLExpanded(); got != expected {
+		got, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
+		if got != expected {
 			assert.Condition(t, func() bool {
 				return false
 			}, "Expected %q, got %q", expected, got)
@@ -1355,7 +1361,9 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 		t.Setenv("NONEXISTENT_VAR", "")
 		cfg := SyncConfig{PostgresURL: "postgres://user:${NONEXISTENT_VAR}@localhost:5432/db"}
 		expected := "postgres://user:@localhost:5432/db"
-		if got := cfg.PostgresURLExpanded(); got != expected {
+		got, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
+		if got != expected {
 			assert.Condition(t, func() bool {
 				return false
 			}, "Expected %q, got %q", expected, got)
@@ -1364,21 +1372,24 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 }
 
 func TestSyncConfigPostgresURLExpandedFileRef(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	pwFile := filepath.Join(dir, "pg.pw")
-	require.NoError(t, os.WriteFile(pwFile, []byte("s3cr3t\n"), 0o600))
+	writeSecretFixture(t, pwFile, "s3cr3t\n")
 
 	t.Run("file ref is read and trimmed", func(t *testing.T) {
 		cfg := SyncConfig{PostgresURL: "postgres://user:${file:" + pwFile + "}@localhost:5432/db"}
-		assert.Equal(t, "postgres://user:s3cr3t@localhost:5432/db", cfg.PostgresURLExpanded())
+		got, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
+		assert.Equal(t, "postgres://user:s3cr3t@localhost:5432/db", got)
 	})
 
 	t.Run("file ref escapes reserved URL characters", func(t *testing.T) {
 		reservedPWFile := filepath.Join(dir, "reserved.pw")
-		require.NoError(t, os.WriteFile(reservedPWFile, []byte("p/a#s?s%@word:\n"), 0o600))
+		writeSecretFixture(t, reservedPWFile, "p/a#s?s%@word:\n")
 
 		cfg := SyncConfig{PostgresURL: "postgres://user:${file:" + reservedPWFile + "}@localhost:5432/db"}
-		expanded := cfg.PostgresURLExpanded()
+		expanded, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
 		assert.Equal(t, "postgres://user:p%2Fa%23s%3Fs%25%40word%3A@localhost:5432/db", expanded)
 
 		parsed, err := url.Parse(expanded)
@@ -1392,12 +1403,17 @@ func TestSyncConfigPostgresURLExpandedFileRef(t *testing.T) {
 	t.Run("file ref and env var expand together", func(t *testing.T) {
 		t.Setenv("PG_HOST", "hub.example")
 		cfg := SyncConfig{PostgresURL: "postgres://user:${file:" + pwFile + "}@${PG_HOST}:5432/db"}
-		assert.Equal(t, "postgres://user:s3cr3t@hub.example:5432/db", cfg.PostgresURLExpanded())
+		got, err := cfg.PostgresURLExpanded()
+		require.NoError(t, err)
+		assert.Equal(t, "postgres://user:s3cr3t@hub.example:5432/db", got)
 	})
 
-	t.Run("unreadable file ref becomes empty (fails at dial, no leak)", func(t *testing.T) {
+	t.Run("missing file ref is an error", func(t *testing.T) {
 		cfg := SyncConfig{PostgresURL: "postgres://user:${file:" + filepath.Join(dir, "missing") + "}@localhost:5432/db"}
-		assert.Equal(t, "postgres://user:@localhost:5432/db", cfg.PostgresURLExpanded())
+		got, err := cfg.PostgresURLExpanded()
+		require.ErrorContains(t, err, "sync.postgres_url")
+		assert.Empty(t, got)
+		assert.NotContains(t, err.Error(), dir)
 	})
 
 	t.Run("Validate warns when the password file is missing", func(t *testing.T) {
@@ -1405,6 +1421,13 @@ func TestSyncConfigPostgresURLExpandedFileRef(t *testing.T) {
 		warnings := cfg.Validate()
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0], "file that cannot be read")
+	})
+
+	t.Run("empty file selector is refused", func(t *testing.T) {
+		cfg := SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:}@localhost:5432/db"}
+		_, err := cfg.PostgresURLExpanded()
+		require.ErrorContains(t, err, "file selector is empty")
+		assert.Len(t, cfg.Validate(), 1)
 	})
 
 	t.Run("Validate is quiet when the file exists", func(t *testing.T) {
@@ -3503,15 +3526,10 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 
 func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 	// Create a temp PEM file
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	pemFile := filepath.Join(dir, "test.pem")
 	pemContent := "-----BEGIN RSA PRIVATE KEY-----\nfakekey\n-----END RSA PRIVATE KEY-----"
-	{
-		err := os.WriteFile(pemFile, []byte(pemContent), 0o600)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, err)
-	}
+	writeSecretFixture(t, pemFile, pemContent)
 
 	t.Run("inline PEM returned directly", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: pemContent}
@@ -3545,7 +3563,7 @@ func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 
 	t.Run("tilde path expands to home", func(t *testing.T) {
 		// Use a fake HOME so we don't touch the real home directory
-		fakeHome := t.TempDir()
+		fakeHome := privateTempDir(t)
 		t.Setenv("HOME", fakeHome)
 		t.Setenv("USERPROFILE", fakeHome) // Windows compatibility
 
@@ -3555,11 +3573,7 @@ func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 				return false
 			}, err)
 		}
-		if err := os.WriteFile(fakePem, []byte(pemContent), 0o600); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
+		writeSecretFixture(t, fakePem, pemContent)
 
 		ci := CIConfig{GitHubAppPrivateKey: "~/.roborev/test.pem"}
 		got, err := ci.GitHubAppPrivateKeyResolved()
@@ -5502,7 +5516,7 @@ func TestWebAuthTokenFile(t *testing.T) {
 		{
 			name:         "empty file fails closed",
 			fileContents: &emptyToken,
-			wantErr:      "base64url-encoded 32-byte",
+			wantErr:      "file is empty",
 		},
 		{
 			name:         "multiple lines fail closed",
@@ -5529,9 +5543,9 @@ func TestWebAuthTokenFile(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tokenPath := filepath.Join(t.TempDir(), "web-token")
+			tokenPath := filepath.Join(privateTempDir(t), "web-token")
 			if tt.fileContents != nil {
-				require.NoError(t, os.WriteFile(tokenPath, []byte(*tt.fileContents), 0o600))
+				writeSecretFixture(t, tokenPath, *tt.fileContents)
 			}
 			configPath := filepath.Join(t.TempDir(), "config.toml")
 			contents := "[web]\nlisten = \"127.0.0.1:7374\"\nauth_token_file = " + fmt.Sprintf("%q", tokenPath) + "\n"
@@ -5557,8 +5571,11 @@ func TestWebAuthTokenFile(t *testing.T) {
 
 func TestRemoteWebConfigAcceptsTokenFile(t *testing.T) {
 	const strongToken = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
-	tokenPath := filepath.Join(t.TempDir(), "web-token")
-	require.NoError(t, os.WriteFile(tokenPath, []byte(strongToken+"\n"), 0o600))
+	home := privateTempDir(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeSecretFixture(t, filepath.Join(home, "web-token"), strongToken+"\n")
+	tokenPath := "~/web-token"
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte("[web]\npublic_origin = \"https://reviews.example.com\"\nauth_token_file = "+fmt.Sprintf("%q", tokenPath)+"\n"), 0o600))
 

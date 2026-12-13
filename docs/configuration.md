@@ -708,6 +708,8 @@ teammate = "review-bot"
 | `integrations.kata.default_project` | string | empty | Exact project name that receives hook issues from a repo with no binding. It is not used for review context or goal reviews |
 | `integrations.kata.teammate` | string | `roborev` | Teammate handle sent on published finding root comments and replies (`roborev kata comment`). Kata records the authenticated author separately |
 
+`api_key_file` must be a [private secret file](#secret-files).
+
 Choose either `api_key` or `api_key_file`. Loopback HTTP requires a key; remote
 plaintext HTTP is refused. HTTPS and Unix sockets may omit a key when the server
 authenticates the connection another way. Endpoint URLs cannot contain userinfo,
@@ -1755,6 +1757,8 @@ base_path = "/reviews"
 auth_token_file = "/etc/roborev/web-auth-token"
 ```
 
+`auth_token_file` must be a [private secret file](#secret-files).
+
 `public_origin` must be an exact scheme-and-authority origin with no path. Set
 `base_path` separately when the proxy mounts the browser application below a URL
 prefix; it must start with `/`, have no trailing slash, query, fragment, percent
@@ -2442,6 +2446,24 @@ default_model = "claude-opus-4-8"
 default_model = "anthropic/claude-opus-4-8"
 ```
 
+### Secret Files
+
+`agentsview.token_file`, `web.auth_token_file`,
+`integrations.kata.api_key_file`, a `ci.github_app_private_key` file, a
+`${file:...}` reference in `sync.postgres_url`, and request-signing
+`secret_file` settings name files that hold secrets. A leading `~/` is your home
+directory. Each file:
+
+- is owned by you with mode `0600` or `0400`, or owned by root and not writable
+    by group or others;
+- on Windows, has a protected ACL. Files created by hand usually inherit one, so
+    run `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`;
+- is in a folder that group and others cannot write;
+- is not empty and is at most 64 KiB. Trailing newlines are ignored.
+
+roborev refuses any other file, and the error names the setting without the path
+or the secret.
+
 ### AgentsView
 
 Configure a local or remote AgentsView server to fetch usage and cost over HTTP,
@@ -2463,13 +2485,13 @@ roborev sends your token. The URL must be absolute HTTP(S) with a host. A base
 path is allowed; embedded credentials, queries, and fragments are rejected.
 `agentsview.url` and `cost.endpoint` are mutually exclusive.
 
-`token_file` takes precedence over `AGENTSVIEW_SERVER_TOKEN` in the daemon's
-environment. File contents are trimmed, and `~/` expands to the daemon user's
-home directory. An unreadable or missing configured file is an error. There is
-no inline token setting. Servers without authentication need neither token
-source. Every request uses Bearer authentication when a token is configured.
-`[cost] timeout` governs the lookup, including session ID resolution, and
-defaults to `10s`.
+`token_file` must be a [private secret file](#secret-files). `token_file` takes
+precedence over `AGENTSVIEW_SERVER_TOKEN` in the daemon's environment. File
+contents are trimmed, and `~/` expands to the daemon user's home directory. An
+unreadable or missing configured file is an error. There is no inline token
+setting. Servers without authentication need neither token source. Every request
+uses Bearer authentication when a token is configured. `[cost] timeout` governs
+the lookup, including session ID resolution, and defaults to `10s`.
 
 AgentsView must already have indexed the agent's session and its subagents. With
 AgentsView v0.46.1 or later, roborev resolves a missing raw session ID through

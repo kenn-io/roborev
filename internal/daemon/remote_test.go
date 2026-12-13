@@ -39,6 +39,7 @@ func remoteFixture(t *testing.T) (*Server, config.RemoteConfig, requestsigning.K
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	s := newAuthTestServer(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
 	secret := make([]byte, 64)
 	_, err := rand.Read(secret)
 	require.NoError(t, err)
@@ -433,7 +434,9 @@ func TestRemoteKeyRevocationAndNewIDRotation(t *testing.T) {
 	_, err := rand.Read(fresh)
 	require.NoError(t, err)
 	newKey := requestsigning.Key{ID: "reader-next", Secret: fresh}
-	file := filepath.Join(t.TempDir(), "next.key")
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	file := filepath.Join(dir, "next.key")
 	require.NoError(t, os.WriteFile(file, []byte(hex.EncodeToString(fresh)), 0o600))
 	cfg.Keys[0].ID = newKey.ID
 	cfg.Keys[0].SecretFile = file

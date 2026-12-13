@@ -13,6 +13,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
 )
@@ -1218,7 +1219,8 @@ func TestConfigSetWithInvalidDaemonConfig(t *testing.T) {
 			cmd := configSetCmd()
 			if name == "repair" {
 				tokenPath := filepath.Join(env.DataDir, "token")
-				require.NoError(t, os.WriteFile(tokenPath, []byte(strings.Repeat("A", 43)), 0o600))
+				require.NoError(t, os.Chmod(env.DataDir, 0o700))
+				require.NoError(t, secretref.WriteFile(tokenPath, strings.Repeat("A", 43)))
 				cmd.SetArgs([]string{"web.auth_token_file", tokenPath, "--global"})
 				require.NoError(t, cmd.Execute())
 				cfg, err := config.LoadGlobalFrom(path)

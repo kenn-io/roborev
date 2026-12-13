@@ -5,28 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"runtime"
+
+	"go.kenn.io/kit/secretref"
 )
-
-func privateFile(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return errors.New("signing files must be regular owner-only files")
-	}
-	return nil
-}
-
-func syncDirectory(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
-}
 
 // ReadKey reads a 64-byte hex secret from exactly one private file or named env.
 func ReadKey(id, file, environment string) (Key, error) {
@@ -35,23 +18,11 @@ func ReadKey(id, file, environment string) (Key, error) {
 	}
 	var raw string
 	if file != "" {
-		if err := privateFile(file); err != nil {
-			return Key{}, err
-		}
-		f, err := os.Open(file)
+		secret, err := secretref.Ref{File: file}.Resolve()
 		if err != nil {
-			return Key{}, errors.New("cannot read signing key file")
+			return Key{}, fmt.Errorf("signing secret_file: %w", err)
 		}
-		// The fixed secret encoding is exactly 128 hex bytes plus an optional newline.
-		data, err := io.ReadAll(io.LimitReader(f, 130))
-		closeErr := f.Close()
-		if closeErr != nil || len(data) > 129 {
-			return Key{}, errors.New("invalid signing key file length")
-		}
-		if err != nil {
-			return Key{}, errors.New("cannot read signing key file")
-		}
-		raw = string(data)
+		raw = secret.Value
 	} else {
 		raw = os.Getenv(environment)
 	}
@@ -77,39 +48,22 @@ func stringTrim(raw string) string {
 
 // GenerateKey writes a new secret file without ever putting the secret on stdout.
 func GenerateKey(path string) error {
-	return generateKey(path, syncDirectory)
-}
-
-func generateKey(path string, syncParent func(string) error) error {
 	if runtime.GOOS == "windows" {
 		return errors.New("private signing files require POSIX owner-only permissions")
 	}
-	k := make([]byte, 64)
-	if _, err := rand.Read(k); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return errors.New("key generation requires a new secret file")
-	}
-	complete := false
-	defer func() {
-		if !complete {
-			_ = os.Remove(path)
-			_ = syncDirectory(filepath.Dir(path))
+	var generated string
+	secret, err := secretref.EnsureFile(path, func() (string, error) {
+		k := make([]byte, 64)
+		if _, err := rand.Read(k); err != nil {
+			return "", err
 		}
-	}()
-	_, err = fmt.Fprintln(f, hex.EncodeToString(k))
-	if err == nil {
-		err = f.Sync()
+		generated = hex.EncodeToString(k)
+		return generated, nil
+	})
+	// EnsureFile returns an existing secret instead of failing, so only a
+	// value generated here counts as a new file.
+	if generated == "" || (err == nil && secret.Value != generated) {
+		return errors.Join(errors.New("key generation requires a new secret file"), err)
 	}
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		return err
-	}
-	if err = syncParent(filepath.Dir(path)); err != nil {
-		return err
-	}
-	complete = true
-	return nil
+	return err
 }

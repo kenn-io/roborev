@@ -121,10 +121,10 @@ func TestKataIntegrationKeyIsMaskedAndNeverSerialized(t *testing.T) {
 }
 
 func TestKataIntegrationResolveAPIKey(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	write := func(name, contents string) string {
 		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+		writeSecretFixture(t, path, contents)
 		return path
 	}
 	t.Run("inline key", func(t *testing.T) {
@@ -143,10 +143,10 @@ func TestKataIntegrationResolveAPIKey(t *testing.T) {
 		assert.Equal(t, "file-key", key)
 	})
 	t.Run("home relative file", func(t *testing.T) {
-		home := t.TempDir()
+		home := privateTempDir(t)
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
-		require.NoError(t, os.WriteFile(filepath.Join(home, "kata-token"), []byte("home-key"), 0o600))
+		writeSecretFixture(t, filepath.Join(home, "kata-token"), "home-key")
 		key, err := KataIntegrationConfig{APIKeyFile: "~/kata-token"}.ResolveAPIKey()
 		require.NoError(t, err)
 		assert.Equal(t, "home-key", key)
@@ -160,10 +160,9 @@ func TestKataIntegrationResolveAPIKey(t *testing.T) {
 		require.ErrorContains(t, err, "single")
 	})
 	t.Run("large file", func(t *testing.T) {
-		want := strings.Repeat("k", (1<<20)+1)
-		key, err := KataIntegrationConfig{APIKeyFile: write("big", want)}.ResolveAPIKey()
-		require.NoError(t, err)
-		assert.Equal(t, want, key)
+		big := strings.Repeat("k", (64<<10)+1)
+		_, err := KataIntegrationConfig{APIKeyFile: write("big", big)}.ResolveAPIKey()
+		require.ErrorContains(t, err, "64 KiB")
 	})
 	t.Run("both sources", func(t *testing.T) {
 		_, err := KataIntegrationConfig{APIKey: "k", APIKeyFile: write("both", "k")}.ResolveAPIKey()

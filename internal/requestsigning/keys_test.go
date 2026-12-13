@@ -2,7 +2,6 @@ package requestsigning
 
 import (
 	"encoding/hex"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,24 +12,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGenerateKeyFailureCleansOnlyCreatedFile(t *testing.T) {
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	return dir
+}
+
+func TestGenerateKey(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("durable signing keys require POSIX private files and directory fsync")
+		t.Skip("signing-init requires POSIX permissions")
 	}
-	path := filepath.Join(t.TempDir(), "reader.key")
-	failure := errors.New("fixture directory sync failure")
-	require.ErrorIs(t, generateKey(path, func(dir string) error {
-		assert.Equal(t, filepath.Dir(path), dir)
-		return failure
-	}), failure)
-	assert.NoFileExists(t, path)
-	require.NoError(t, GenerateKey(path), "failed new key initialization must be retryable")
+	path := filepath.Join(privateTempDir(t), "reader.key")
+	require.NoError(t, GenerateKey(path))
+	_, err := ReadKey("reader", path, "")
+	require.NoError(t, err)
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.Error(t, generateKey(path, func(string) error { return failure }))
+
+	require.ErrorContains(t, GenerateKey(path), "requires a new secret file")
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, before, after, "pre-existing signing keys must never be removed")
+	assert.Equal(t, before, after, "an existing signing key must be left unchanged")
+
+	shared := t.TempDir()
+	require.NoError(t, os.Chmod(shared, 0o770))
+	require.ErrorContains(t, GenerateKey(filepath.Join(shared, "reader.key")), "writable by group or others")
+	assert.NoFileExists(t, filepath.Join(shared, "reader.key"))
 }
 
 func TestNativeSecretInput(t *testing.T) {
@@ -48,7 +56,7 @@ func TestNativeSecretInput(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("POSIX file mode assertions")
 		}
-		p := filepath.Join(t.TempDir(), "key")
+		p := filepath.Join(privateTempDir(t), "key")
 		require.NoError(t, os.WriteFile(p, []byte(hex.EncodeToString(k.Secret)+"\n"), 0o600))
 		_, err := ReadKey(k.ID, p, "")
 		require.NoError(t, err)

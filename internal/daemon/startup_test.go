@@ -59,7 +59,7 @@ func TestPrepareStartupRejectsMissingCredentials(t *testing.T) {
 		if prepared != nil {
 			t.Cleanup(func() { _ = prepared.Close() })
 		}
-		require.ErrorContains(t, err, "signing files must be regular owner-only files")
+		require.ErrorContains(t, err, "signing secret_file")
 	})
 }
 

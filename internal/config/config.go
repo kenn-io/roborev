@@ -1408,17 +1408,11 @@ func (web WebConfig) ResolveAuthToken() (string, error) {
 		return web.AuthToken, nil
 	}
 
-	raw, err := os.ReadFile(web.AuthTokenFile)
+	secret, err := secretref.Ref{File: web.AuthTokenFile}.Resolve()
 	if err != nil {
 		return "", fmt.Errorf("read web auth token file: %w", err)
 	}
-	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
-		raw = raw[:len(raw)-1]
-		if len(raw) > 0 && raw[len(raw)-1] == '\r' {
-			raw = raw[:len(raw)-1]
-		}
-	}
-	token := string(raw)
+	token := secret.Value
 	if strings.IndexFunc(token, unicode.IsSpace) >= 0 {
 		return "", fmt.Errorf("web auth token file must contain a single token")
 	}

@@ -1131,6 +1131,7 @@ func TestDaemonRunChangesWorkingDirectoryAndResolvesRelativePaths(t *testing.T) 
 
 func TestDaemonRunValidatesRelativeConfigPathsFromDataDir(t *testing.T) {
 	base := t.TempDir()
+	require.NoError(t, os.Chmod(base, 0o700))
 	callerDir := filepath.Join(base, "worktree")
 	dataDir := filepath.Join(base, "data")
 	require.NoError(t, os.MkdirAll(callerDir, 0o755))
@@ -1155,11 +1156,11 @@ func TestDaemonRunValidatesRelativeConfigPathsFromDataDir(t *testing.T) {
 	})
 	err := cmd.Execute()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "web-token")
+	assert.Contains(t, err.Error(), "read web auth token file: secretref: file: file is missing")
 
 	// Once the token file exists in dataDir, validation succeeds from the same
 	// working directory the running daemon uses.
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "web-token"), []byte(validToken), 0o600))
+	require.NoError(t, secretref.WriteFile(filepath.Join(dataDir, "web-token"), strings.TrimSpace(validToken)))
 	stop := errors.New("stop after config validation")
 	origOpenSearch := openDaemonSearchIndex
 	t.Cleanup(func() { openDaemonSearchIndex = origOpenSearch })

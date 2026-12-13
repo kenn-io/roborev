@@ -123,10 +123,11 @@ postgres_url = "postgres://roborev:${file:/run/secrets/roborev-postgres-password
 
 Store the raw password in the file; roborev trims leading and trailing
 whitespace and percent-encodes URL-reserved characters before substituting it
-into the URL. Ensure the account running the daemon can read the file, and
-restrict the file's permissions to that account. If the file is missing or
-unreadable, configuration validation warns about it and the reference expands to
-an empty value, causing the PostgreSQL connection to fail.
+into the URL. The file must be a
+[private secret file](../configuration.md#secret-files): for example `chmod 600`
+in a folder that group and others cannot write. If the file is missing, empty,
+or refused, configuration validation warns about it and roborev does not
+connect.
 
 File references and environment variables can be used together in the same URL.
 Restart the daemon after editing `postgres_url`. Updating only the contents of a

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.kenn.io/kit/secretref"
 )
 
 // GitHubAppConfig holds GitHub App authentication settings.
@@ -78,21 +80,12 @@ func (c *GitHubAppConfig) GitHubAppPrivateKeyResolved() (string, error) {
 		return trimmed, nil
 	}
 
-	// Expand leading ~ to home directory
-	if strings.HasPrefix(val, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolve home for github_app_private_key: %w", err)
-		}
-		val = home + val[1:]
-	}
-
 	// Otherwise treat as file path
-	data, err := os.ReadFile(val)
+	secret, err := secretref.Ref{File: val}.Resolve()
 	if err != nil {
-		return "", fmt.Errorf("read private key file %s: %w", val, err)
+		return "", fmt.Errorf("read github_app_private_key file: %w", err)
 	}
-	return string(data), nil
+	return secret.Value, nil
 }
 
 // AgentReviewType pairs an agent name with a review type for the review matrix.
