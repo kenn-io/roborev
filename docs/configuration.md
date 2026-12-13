@@ -2456,13 +2456,13 @@ settings, `daemon_tls.key_file`, `daemon_tls.client_key_file`, and
 `remote.tls_key_file` name files that hold secrets. A leading `~/` is your home
 directory. Each file:
 
-- is owned by you with mode `0600` or `0400`, or owned by root and not writable
-    by group or others;
-- on Windows, has a protected ACL. Files created by hand usually inherit one, so
-    run `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`;
-- is in a folder that group and others cannot write. On macOS and Linux, every
-    parent directory up to `/` is checked and must be owned by you or root; a
-    shared folder with the sticky bit, such as `/tmp`, is allowed;
+- on macOS and Linux, is owned by you with mode `0600` or `0400`, or owned by
+    root and not writable by group or others. Every parent directory up to `/`
+    must be owned by you or root and not writable by group or others; a shared
+    folder with the sticky bit, such as `/tmp`, is allowed;
+- on Windows, is owned by you or the Administrators group and has a protected
+    ACL. Parent folders are not checked. Files created by hand usually inherit
+    an ACL, so run `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`;
 - is not empty and is at most 64 KiB. Trailing newlines are ignored.
 
 roborev refuses any other file, and the error names the setting without the path
