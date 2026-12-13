@@ -726,8 +726,10 @@
         >
         <div class="step-body">
           <div class="step-head">
-            <span class="step-title">Review agent</span>
-            {#if agentName}<code class="agent-name">{agentName}</code>{/if}
+            <span class="step-heading">
+              <span class="step-title">Review agent</span>
+              {#if agentName}<code class="agent-name">{agentName}</code>{/if}
+            </span>
             {#if automaticNoAgent}
               <span class="state warning"
                 >{signIn
@@ -1140,10 +1142,14 @@
     gap: var(--space-4);
     min-height: 22px;
   }
-  /* Keeps the name beside the title and the state at the far end. */
+  .step-heading {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-4);
+    min-width: 0;
+  }
   .agent-name {
     min-width: 0;
-    margin-right: auto;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
