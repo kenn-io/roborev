@@ -251,7 +251,9 @@ describe("first review", () => {
       ).toBeTruthy();
       expect(agentStep.queryByRole("link", { name: /Install/ })).toBeNull();
       expect(agentStep.queryByText("roborev daemon restart")).toBeNull();
-      expect(agentStep.getByRole("button", { name: "Check again" })).toBeTruthy();
+      expect(
+        agentStep.getByRole("button", { name: "Check again" }),
+      ).toBeTruthy();
     },
   );
 
