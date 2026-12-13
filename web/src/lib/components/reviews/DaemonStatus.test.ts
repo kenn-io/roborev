@@ -6,6 +6,7 @@ import DaemonStatus from "./DaemonStatus.svelte";
 type DaemonStoreStub = {
   isAvailable: () => boolean;
   getReviewAgentsAvailable: () => boolean;
+  getReviewAgentSignIn: () => string;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -38,6 +39,7 @@ function createDaemonStore(version: string): DaemonStoreStub {
   return {
     isAvailable: () => true,
     getReviewAgentsAvailable: () => true,
+    getReviewAgentSignIn: () => "",
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -68,6 +70,21 @@ describe("DaemonStatus", () => {
     };
     render(DaemonStatus);
     expect(screen.getByTitle("No review agent")).toHaveClass("no-agent");
+  });
+
+  it("says a signed-out review agent needs sign-in", () => {
+    const instruction = "codex isn't signed in. Run `codex login`.";
+    state.daemon = {
+      ...createDaemonStore("v1"),
+      getReviewAgentsAvailable: () => false,
+      getReviewAgentSignIn: () => instruction,
+    };
+    render(DaemonStatus);
+    const indicator = screen.getByTitle(
+      "codex isn't signed in. Run codex login.",
+    );
+    expect(indicator).toHaveTextContent("Sign-in needed");
+    expect(indicator).toHaveClass("no-agent");
   });
 
   it("does not prepend another v when the daemon version already has one", () => {

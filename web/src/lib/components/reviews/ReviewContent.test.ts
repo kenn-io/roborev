@@ -112,9 +112,12 @@ describe("ReviewContent", () => {
     expect(details).not.toHaveAttribute("open");
     expect(details).toHaveTextContent("Not logged in");
     expect(details?.querySelector("summary")).toHaveTextContent("Details");
-    expect(
-      screen.getByText("codex isn't signed in. Run `codex login`."),
-    ).toBeVisible();
+    const command = screen.getByText("codex login");
+    expect(command.tagName).toBe("CODE");
+    expect(command.closest("p")).toHaveTextContent(
+      "codex isn't signed in. Run codex login.",
+    );
+    expect(command.closest("p")).not.toHaveTextContent("`");
     expect(alert.querySelector("p")).not.toHaveTextContent("Not logged in");
   });
 

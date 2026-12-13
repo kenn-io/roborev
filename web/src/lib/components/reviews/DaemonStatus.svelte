@@ -16,12 +16,16 @@
     return filteredCounts ? (filtered ?? "--") : daemonTotal;
   }
 
+  const signIn = $derived(daemon?.getReviewAgentSignIn() ?? "");
+
   const connection = $derived(
     !daemon?.isAvailable()
       ? "Disconnected"
       : daemon.getReviewAgentsAvailable()
         ? "Connected"
-        : "No review agent",
+        : signIn
+          ? "Sign-in needed"
+          : "No review agent",
   );
 
   function formatVersion(version: string): string {
@@ -35,8 +39,11 @@
     <span
       class="conn-indicator"
       class:connected={connection === "Connected"}
-      class:no-agent={connection === "No review agent"}
-      title={connection}
+      class:no-agent={connection === "No review agent" ||
+        connection === "Sign-in needed"}
+      title={connection === "Sign-in needed"
+        ? signIn.replaceAll("`", "")
+        : connection}
     >
       <span class="conn-dot"></span>
       {connection}

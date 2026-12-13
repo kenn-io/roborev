@@ -922,6 +922,7 @@ type DaemonStatus struct {
 	Address                        *string           `json:"address,omitempty"`
 	AppliedJobs                    int64             `json:"applied_jobs"`
 	AutoDesign                     *AutoDesignStatus `json:"auto_design,omitempty"`
+	AutomaticReviewAgentSignIn     *string           `json:"automatic_review_agent_sign_in,omitempty"`
 	AutomaticReviewAgentsAvailable bool              `json:"automatic_review_agents_available"`
 	CanceledJobs                   int64             `json:"canceled_jobs"`
 	CompletedJobs                  int64             `json:"completed_jobs"`
@@ -935,6 +936,7 @@ type DaemonStatus struct {
 	QueuePaused                    bool              `json:"queue_paused"`
 	QueuedJobs                     int64             `json:"queued_jobs"`
 	RebasedJobs                    int64             `json:"rebased_jobs"`
+	ReviewAgentSignIn              *string           `json:"review_agent_sign_in,omitempty"`
 	ReviewAgentsAvailable          bool              `json:"review_agents_available"`
 	RunningJobs                    int64             `json:"running_jobs"`
 	SkippedJobs                    int64             `json:"skipped_jobs"`

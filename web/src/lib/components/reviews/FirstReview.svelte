@@ -23,6 +23,7 @@
   } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
+  import CodeText from "./CodeText.svelte";
 
   const SETUP_POLL_INTERVAL_MS = 5_000;
   const restartCommand = "roborev daemon restart";
@@ -106,6 +107,10 @@
   );
   const automaticNoAgent = $derived(
     stores.roborevDaemon?.getAutomaticReviewAgentsAvailable() === false,
+  );
+  // Set when a signed-out agent is what keeps automatic reviews from running.
+  const signIn = $derived(
+    stores.roborevDaemon?.getAutomaticReviewAgentSignIn() ?? "",
   );
   // Agent availability defaults to true until the daemon first reports
   // status, so wait for that report before showing a step as done.
@@ -586,12 +591,25 @@
             <span class="step-title">Review agent</span>
             {#if automaticNoAgent}
               <span class="state warning"
-                >{manualNoAgent ? "No review agent" : "Unavailable"}</span
+                >{signIn
+                  ? "Sign-in needed"
+                  : manualNoAgent
+                    ? "No review agent"
+                    : "Unavailable"}</span
               >
             {/if}
           </div>
           {#if automaticNoAgent}
-            {#if manualNoAgent}
+            {#if signIn}
+              <p class="hint"><CodeText text={signIn} /></p>
+              <p class="subhint">
+                This warning clears the next time the agent runs successfully,
+                such as on the next commit's review.
+              </p>
+              <div class="links">
+                <a href={appPath("/settings#agents")}>Agent settings</a>
+              </div>
+            {:else if manualNoAgent}
               <p class="hint">
                 Install one, then sign in to it once in a terminal.
               </p>
@@ -650,7 +668,7 @@
             {/if}
             <details>
               <summary>Still not working?</summary>
-              {#if manualNoAgent}
+              {#if manualNoAgent && !signIn}
                 <p>
                   If Check again still shows no agent, restart RoboRev from a
                   terminal where the agent runs:
