@@ -248,9 +248,8 @@ func (c *agentHealthCache) refresh(cfg *config.Config) {
 	c.refreshLocked(cfg)
 }
 
-// observe returns the last result and starts a refresh. Before the first check
-// finishes it reports that the check is still running, as healthy, so that
-// no request waits for an executable probe.
+// observe waits briefly for the first check, then returns the last result and
+// starts a refresh. If the first check is still running, it reports healthy.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
@@ -263,21 +262,21 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 }
 
 // signInSettleTimeout bounds how long a request waits for a check that a
-// sign-in change made stale; roborev status stops waiting for health after
-// two seconds.
+// sign-in change made stale or the first check; roborev status stops waiting
+// for health after two seconds.
 const signInSettleTimeout = time.Second
 
-// settleSignIn waits for a fresh check after a sign-in state change or when
-// the cached result asks the user to sign in. A running check may have read
-// the old state, so it waits for a follow-up behind it.
+// settleSignIn waits for the first check, a fresh check after a sign-in state
+// change, or when the cached result asks the user to sign in. A running check
+// may have read the old state, so it waits for a follow-up behind it.
 func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 	c.mu.Lock()
-	if !c.checked || (c.epoch == agent.SignInEpoch() && (!agent.CodexPreflightSignInNeeded() || (c.availability.manualSignIn == "" && c.availability.automaticSignIn == ""))) || c.ctx.Err() != nil {
+	if c.ctx.Err() != nil || (c.checked && c.epoch == agent.SignInEpoch() && (!agent.CodexPreflightSignInNeeded() || (c.availability.manualSignIn == "" && c.availability.automaticSignIn == ""))) {
 		c.mu.Unlock()
 		return
 	}
 	var wait chan struct{}
-	if c.refreshing && c.runEpoch == agent.SignInEpoch() && c.epoch != agent.SignInEpoch() {
+	if c.refreshing && (!c.checked || (c.runEpoch == agent.SignInEpoch() && c.epoch != agent.SignInEpoch())) {
 		wait = c.running
 	} else if c.refreshing {
 		if c.next == nil {
@@ -306,8 +305,9 @@ func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 // cfg, and explicit repository changes call refresh directly.
 const availabilityFreshFor = 2 * time.Minute
 
-// observeAvailability reports the last result while a stale check refreshes.
-// Until the first check finishes both kinds of review report available.
+// observeAvailability waits briefly for the first check, then reports the last
+// result while a stale check refreshes. If the first check is still running,
+// both kinds of review report available.
 func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailability {
 	c.settleSignIn(cfg)
 	c.mu.Lock()

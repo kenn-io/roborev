@@ -1481,6 +1481,9 @@ done
 	assert.True(t, SignInNeeded("codex"))
 	t.Setenv("ACCOUNT", `{"id":2,"error":{"code":-1,"message":"failed"}}`)
 	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	cfg.Agent.Codex.IgnoreReviewUserConfig = false
+	ProbeCodexLogin(t.Context(), cfg)
 	assert.False(t, SignInNeeded("codex"))
 }
 

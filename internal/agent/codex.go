@@ -960,7 +960,7 @@ func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 		}
 	}
 	result, ok := codexLoginProbe(ctx, codex, false)
-	if ok && ignored && result.providerUser {
+	if ignored && (!ok || result.providerUser) {
 		result, ok = codexLoginProbe(ctx, codex, true)
 	}
 	missing := ok && result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == ""

@@ -378,6 +378,38 @@ func TestAgentHealthCache(t *testing.T) {
 	})
 }
 
+func TestAgentHealthFirstStatusJoinsInitialCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cache := newAgentHealthCache()
+		defer cache.stop()
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var runs atomic.Int32
+		cache.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			if runs.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return storage.ComponentHealth{Name: "agents"}, agentAvailability{automaticSignIn: "sign in"}
+		}
+		cache.start(cfg)
+		<-started
+		result := make(chan agentAvailability, 1)
+		go func() { result <- cache.observeAvailability(cfg) }()
+		synctest.Wait()
+		assert.Empty(t, result)
+		cache.mu.Lock()
+		assert.False(t, cache.dirty)
+		cache.mu.Unlock()
+		assert.EqualValues(t, 1, runs.Load())
+		close(release)
+		availability := <-result
+		assert.False(t, availability.automatic)
+		assert.Equal(t, "sign in", availability.automaticSignIn)
+	})
+}
+
 func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := config.DefaultConfig()
