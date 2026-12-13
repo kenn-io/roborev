@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/secretref"
+
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // SyncConfig holds configuration for PostgreSQL sync
@@ -72,7 +74,7 @@ func postgresPasswordFile(path string) (string, error) {
 	if path == "" {
 		return "", &secretref.SourceError{Source: "file:", Reason: "file selector is empty"}
 	}
-	secret, err := secretref.Ref{File: path}.Resolve()
+	secret, err := secretfile.Resolve(path)
 	if err != nil {
 		return "", err
 	}

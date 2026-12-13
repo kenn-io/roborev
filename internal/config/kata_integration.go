@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"go.kenn.io/kit/secretref"
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // DefaultKataTeammate names roborev's own writes in Kata when no teammate is
@@ -173,7 +173,7 @@ func (k KataIntegrationConfig) ResolveAPIKey() (string, error) {
 		}
 		return key, nil
 	}
-	secret, err := secretref.Ref{File: k.APIKeyFile}.Resolve()
+	secret, err := secretfile.Resolve(k.APIKeyFile)
 	if err != nil {
 		return "", fmt.Errorf("read api_key_file: %w", err)
 	}

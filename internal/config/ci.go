@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/kit/secretref"
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // GitHubAppConfig holds GitHub App authentication settings.
@@ -81,7 +81,7 @@ func (c *GitHubAppConfig) GitHubAppPrivateKeyResolved() (string, error) {
 	}
 
 	// Otherwise treat as file path
-	secret, err := secretref.Ref{File: val}.Resolve()
+	secret, err := secretfile.Resolve(val)
 	if err != nil {
 		return "", fmt.Errorf("read github_app_private_key file: %w", err)
 	}

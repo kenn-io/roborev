@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // serverTLSConfig requires every TCP client to present a certificate signed
@@ -66,7 +67,7 @@ func loadKeyPair(certSetting, certFile, keySetting, keyFile string) (tls.Certifi
 		}
 		return tls.Certificate{}, fmt.Errorf("%s: %w", certSetting, err)
 	}
-	key, err := secretref.Ref{File: keyFile}.Resolve()
+	key, err := secretfile.Resolve(keyFile)
 	if err != nil {
 		reason := "file cannot be read"
 		if source, ok := errors.AsType[*secretref.SourceError](err); ok {

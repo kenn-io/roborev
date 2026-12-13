@@ -9,6 +9,8 @@ import (
 	"runtime"
 
 	"go.kenn.io/kit/secretref"
+
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // ReadKey reads a 64-byte hex secret from exactly one private file or named env.
@@ -18,7 +20,7 @@ func ReadKey(id, file, environment string) (Key, error) {
 	}
 	var raw string
 	if file != "" {
-		secret, err := secretref.Ref{File: file}.Resolve()
+		secret, err := secretfile.Resolve(file)
 		if err != nil {
 			return Key{}, fmt.Errorf("signing secret_file: %w", err)
 		}
@@ -50,6 +52,9 @@ func stringTrim(raw string) string {
 func GenerateKey(path string) error {
 	if runtime.GOOS == "windows" {
 		return errors.New("private signing files require POSIX owner-only permissions")
+	}
+	if err := secretfile.CheckPath(path); err != nil {
+		return fmt.Errorf("signing secret_file: %w", err)
 	}
 	var generated string
 	secret, err := secretref.EnsureFile(path, func() (string, error) {

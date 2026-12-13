@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"go.kenn.io/kit/secretref"
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // AgentsViewConfig selects a local or remote AgentsView usage server.
@@ -39,7 +39,7 @@ func (c AgentsViewConfig) ResolveToken() (string, error) {
 	if c.TokenFile == "" {
 		return os.Getenv("AGENTSVIEW_SERVER_TOKEN"), nil
 	}
-	secret, err := secretref.Ref{File: c.TokenFile}.Resolve()
+	secret, err := secretfile.Resolve(c.TokenFile)
 	if err != nil {
 		return "", fmt.Errorf("agentsview.token_file: %w", err)
 	}

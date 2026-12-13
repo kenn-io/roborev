@@ -28,6 +28,19 @@ func TestGenerateKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "an existing signing key must be left unchanged")
 
+	for _, spaced := range []string{path + " ", " " + path} {
+		_, err = ReadKey("reader", spaced, "")
+		require.ErrorContains(t, err, "leading or trailing whitespace")
+		assert.NotContains(t, err.Error(), path)
+	}
+
+	fresh := filepath.Join(t.TempDir(), "reader.key")
+	err = GenerateKey(fresh + " ")
+	require.ErrorContains(t, err, "leading or trailing whitespace")
+	assert.NotContains(t, err.Error(), fresh)
+	assert.NoFileExists(t, fresh)
+	assert.NoFileExists(t, fresh+" ")
+
 	shared := t.TempDir()
 	require.NoError(t, os.Chmod(shared, 0o770))
 	require.ErrorContains(t, GenerateKey(filepath.Join(shared, "reader.key")), "writable by group or others")

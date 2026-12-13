@@ -70,3 +70,14 @@ func TestSecretFilesReadableByOthersAreRefused(t *testing.T) {
 		assert.NotContains(t, warnings[0], token)
 	})
 }
+
+func TestSecretFilePathWithSurroundingSpaceIsRefused(t *testing.T) {
+	const token = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
+	path := filepath.Join(t.TempDir(), "token")
+	writeSecretFixture(t, path, token)
+
+	_, err := AgentsViewConfig{TokenFile: path + " "}.ResolveToken()
+	require.ErrorContains(t, err, "leading or trailing whitespace")
+	assert.NotContains(t, err.Error(), path)
+	assert.NotContains(t, err.Error(), token)
+}

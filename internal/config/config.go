@@ -27,6 +27,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // ConfigParseError is returned when .roborev.toml exists but
@@ -1415,7 +1416,7 @@ func (web WebConfig) ResolveAuthToken() (string, error) {
 		return web.AuthToken, nil
 	}
 
-	secret, err := secretref.Ref{File: web.AuthTokenFile}.Resolve()
+	secret, err := secretfile.Resolve(web.AuthTokenFile)
 	if err != nil {
 		return "", fmt.Errorf("read web auth token file: %w", err)
 	}
