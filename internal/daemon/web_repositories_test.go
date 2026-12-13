@@ -476,7 +476,7 @@ func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 			out, err := addWebRepository(ctx, server, linked)
 			if separate {
 				assert.Equal(t, http.StatusUnprocessableEntity, errorStatus(err))
-				assert.ErrorContains(t, err, "Run roborev init in that folder instead.")
+				require.ErrorContains(t, err, "Run roborev init in this checkout instead.")
 				return
 			}
 			require.NoError(t, err)
@@ -610,8 +610,8 @@ func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {
 			if tc.outside {
 				// The web page offers no Retry for a 422.
 				assert.Equal(t, http.StatusUnprocessableEntity, errorStatus(err))
-				assert.ErrorContains(t, err, "outside .git")
-				assert.ErrorContains(t, err, "Run roborev init in that folder instead.")
+				require.ErrorContains(t, err, "outside .git")
+				require.ErrorContains(t, err, "Run roborev init in this checkout instead.")
 			} else {
 				assert.Equal(t, http.StatusConflict, errorStatus(err))
 				assert.NotContains(t, err.Error(), "roborev init")

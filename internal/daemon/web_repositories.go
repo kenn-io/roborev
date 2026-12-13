@@ -186,7 +186,7 @@ func (s *Server) installWebRepositoryHooks(ctx context.Context, checkoutRoot, ma
 	if err != nil {
 		return huma.Error500InternalServerError(fmt.Sprintf("check hooks: %v", err))
 	}
-	outsideMessage := fmt.Sprintf("Settings can't %s because its Git hooks folder is outside .git or differs from the main checkout's hooks folder. Run roborev init in that folder instead.", action)
+	outsideMessage := fmt.Sprintf("Settings can't %s because its Git hooks folder is outside .git or differs from the main checkout's hooks folder. Run roborev init in this checkout instead.", action)
 	checkoutHooksPath := strings.TrimSpace(string(checkoutHooks))
 	if !filepath.IsAbs(checkoutHooksPath) {
 		checkoutHooksPath = filepath.Join(checkoutRoot, checkoutHooksPath)

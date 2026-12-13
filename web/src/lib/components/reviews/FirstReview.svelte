@@ -193,10 +193,11 @@
   const addFormShown = $derived(
     local && !ready && !allPaused && repositories?.length === 0,
   );
-  // A listed repository removes the add form, so an add error moves above the
-  // heading and stays until Retry succeeds.
+  // A listed repository removes the add form, so an add error with Retry moves
+  // above the heading and stays until Retry succeeds. One without Retry goes
+  // with the form.
   const strandedAddError = $derived(
-    addError && !addFormShown
+    addError?.retry && !addFormShown
       ? { ...addError, message: withPath(addErrorPath, addError.message) }
       : null,
   );
@@ -264,6 +265,14 @@
           Effect.sync(() => {
             repositories = result.repositories;
             loadError = false;
+            // A refusal with no Retry is fixed outside the page, such as by
+            // roborev init, so an active hook clears it.
+            for (const repo of result.repositories) {
+              const error = hookErrors.get(repo.root_path);
+              if (repo.post_commit_hook && error && !error.retry) {
+                hookErrors.delete(repo.root_path);
+              }
+            }
           }),
         ),
         Effect.ensuring(
@@ -420,11 +429,15 @@
     rowRequests.add(req);
   }
 
-  // While setup is incomplete or paused, setup often happens outside the
-  // browser (terminal or coding agent). Poll periodically and refetch on focus
-  // so the page updates without a manual reload.
+  // While setup is incomplete or paused, or a hook install was refused with no
+  // Retry, the fix happens outside the browser (terminal or coding agent). Poll
+  // periodically and refetch on focus so the page updates without a manual
+  // reload.
+  const refused = $derived(
+    [...hookErrors.values()].some((error) => !error.retry),
+  );
   $effect(() => {
-    if (ready || repositories === null || !statusKnown) return;
+    if ((ready && !refused) || repositories === null || !statusKnown) return;
     const onFocus = () => refreshExternalState();
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") refreshExternalState();
