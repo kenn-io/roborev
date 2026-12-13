@@ -1236,14 +1236,16 @@ func resolveRerunOpts(
 	if err != nil {
 		return storage.ReenqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
-	// An ordinary review that failed sign-in moves to the agent the settings
-	// now pick. The old agent's requested model and provider don't apply to it.
-	switchSignedOut := selectedAgent == "" && job.IsReviewJob() &&
-		!job.IsGoalReviewJob() && job.Source != storage.JobSourceReviewPrompt &&
-		agent.IsSignInFailure(job.Error) &&
-		!resolution.AgentMatches(resolution.PreferredAgent, job.Agent)
-	if switchSignedOut {
-		selectedAgent = resolution.PreferredAgent
+	// An ordinary review that failed sign-in moves to the agent a new review
+	// would use now. If none is available, it keeps its stored agent.
+	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
+		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) {
+		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
+			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
+		)
+		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) {
+			selectedAgent = picked.Name()
+		}
 	}
 	if selectedAgent != "" {
 		selected, err := agent.GetAvailableExactWithConfigFromConfig(
@@ -1286,9 +1288,8 @@ func resolveRerunOpts(
 			model = config.ResolveClassifyModel("", resolutionPath, cfg)
 		}
 		return storage.ReenqueueOpts{
-			Agent:          storageName,
-			Model:          model,
-			ClearRequested: switchSignedOut,
+			Agent: storageName,
+			Model: model,
 		}, nil
 	}
 

@@ -1770,9 +1770,6 @@ type ReenqueueOpts struct {
 	BackupModel   string
 	RestorePlan   bool
 	ScheduleRetry *AnalysisScheduleEntry
-	// ClearRequested drops the requested model and provider, which otherwise
-	// stay on the job and apply to later reruns.
-	ClearRequested bool
 }
 
 // ErrAccountableCompactRerun protects the sole saved compact result after its
@@ -1895,8 +1892,6 @@ func (db *DB) ReenqueueJobWithRequest(
 		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = NULL, synced_at = NULL,
 		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
 		    model = ?, provider = ?,
-		    requested_model = CASE WHEN ? THEN NULL ELSE requested_model END,
-		    requested_provider = CASE WHEN ? THEN NULL ELSE requested_provider END,
 		    reasoning = CASE WHEN ? THEN ? ELSE reasoning END,
 		    review_type = CASE WHEN ? THEN ? ELSE review_type END,
 		    min_severity = CASE WHEN ? THEN ? ELSE min_severity END,
@@ -1914,7 +1909,6 @@ func (db *DB) ReenqueueJobWithRequest(
 	`, enqueuedAt, machineID,
 		opts.RestorePlan || opts.Agent != "", opts.Agent,
 		nullString(opts.Model), nullString(opts.Provider),
-		opts.ClearRequested, opts.ClearRequested,
 		opts.RestorePlan, opts.Reasoning,
 		opts.RestorePlan, opts.ReviewType,
 		opts.RestorePlan, normalizeMinSeverityForWrite(opts.MinSeverity),

@@ -1669,30 +1669,24 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	failAndRerun := func(failedAgent string) *storage.ReviewJob {
-		claimed, err := db.ClaimJob("worker-1")
-		require.NoError(t, err)
-		require.NotNil(t, claimed)
-		_, err = db.FailJob(job.ID, "worker-1", agent.SignInErrorText(failedAgent, "", "Not logged in"))
-		require.NoError(t, err)
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-		updated, err := db.GetJobByID(job.ID)
-		require.NoError(t, err)
-		return updated
-	}
+	claimed, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	_, err = db.FailJob(job.ID, "worker-1", agent.SignInErrorText(signedOut, "", "Not logged in"))
+	require.NoError(t, err)
+	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, req)
+	testutil.AssertStatusCode(t, w, http.StatusOK)
+	updated, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
 
-	for _, failedAgent := range []string{signedOut, current} {
-		updated := failAndRerun(failedAgent)
-		assert.Equal(t, storage.JobStatusQueued, updated.Status)
-		assert.Equal(t, current, updated.Agent)
-		assert.Empty(t, updated.Model)
-		assert.Empty(t, updated.Provider)
-		assert.Empty(t, updated.RequestedModel)
-		assert.Empty(t, updated.RequestedProvider)
-	}
+	assert.Equal(t, storage.JobStatusQueued, updated.Status)
+	assert.Equal(t, current, updated.Agent)
+	assert.Empty(t, updated.Model)
+	assert.Empty(t, updated.Provider)
+	assert.Equal(t, "old-model", updated.RequestedModel)
+	assert.Equal(t, "old-provider", updated.RequestedProvider)
 }
 
 func TestRerunKeepsStoredAgent(t *testing.T) {
@@ -1706,6 +1700,7 @@ func TestRerunKeepsStoredAgent(t *testing.T) {
 		job              storage.ReviewJob
 	}{
 		{"other failure", current, storage.ReviewJob{JobType: storage.JobTypeReview, Error: "agent: failed\n\nDetails: codex isn't signed in."}},
+		{"other tool's sign-in failure", current, storage.ReviewJob{JobType: storage.JobTypeReview, Error: "agent: external service isn't signed in.\n\nDetails: permission denied"}},
 		{"review prompt", current, storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceReviewPrompt, Error: signInError}},
 		{"goal review", current, storage.ReviewJob{JobType: storage.JobTypeGoalReview, Error: signInError}},
 		{"unchanged setting", stored, storage.ReviewJob{JobType: storage.JobTypeReview, Error: signInError}},
@@ -1719,7 +1714,34 @@ func TestRerunKeepsStoredAgent(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotEqual(t, current, opts.Agent)
 			assert.Equal(t, "requested-model", opts.Model)
-			assert.False(t, opts.ClearRequested)
+		})
+	}
+}
+
+func TestRerunAfterSignInFailureUsesBackupAgent(t *testing.T) {
+	const stored, backup = "rerun-stored", "rerun-backup"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: stored})
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: backup})
+	repoPath := t.TempDir()
+	for _, tt := range []struct {
+		name, backup, wantAgent, wantModel string
+	}{
+		{"backup is the stored agent", stored, "", "requested-model"},
+		{"backup is another agent", backup, backup, "backup-model"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert := assert.New(t)
+			cfg := config.DefaultConfig()
+			cfg.DefaultAgent, cfg.CodexCmd = "codex", "missing-codex-command"
+			cfg.DefaultBackupAgent, cfg.DefaultBackupModel = tt.backup, "backup-model"
+			job := storage.ReviewJob{
+				JobType: storage.JobTypeReview, Agent: stored, RepoPath: repoPath,
+				RequestedModel: "requested-model", Error: agent.SignInErrorText(stored, "", "Not logged in"),
+			}
+			opts, err := resolveRerunOpts(&job, cfg, nil, "")
+			require.NoError(t, err)
+			assert.Equal(tt.wantAgent, opts.Agent)
+			assert.Equal(tt.wantModel, opts.Model)
 		})
 	}
 }

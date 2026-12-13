@@ -76,8 +76,8 @@ func SignInErrorText(name, command, details string) string {
 // stand-in for the job's stored agent.
 func IsSignInFailure(stored string) bool {
 	summary, _, found := strings.Cut(stored, "\n\nDetails: ")
-	return found && !strings.Contains(summary, "\n") &&
-		strings.Contains(summary, " isn't signed in.")
+	name, _, signedOut := strings.Cut(summary, " isn't signed in.")
+	return found && signedOut && name != "" && !strings.ContainsAny(name, " \n")
 }
 
 // MarkSignInNeeded records that name failed with a sign-in error from the
