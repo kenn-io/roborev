@@ -55,12 +55,15 @@
   type InitCommand = { label?: string; command: string };
 
   // Windows folders get both shells, since Git Bash users run the POSIX form.
-  // A typed folder could be on either system, so it gets both too, even when
-  // it starts with `/`, which PowerShell reads as the current drive's root.
-  function repoInitCommands(rootPath: string, typed = false): InitCommand[] {
+  // A folder of unknown system gets both too, even when it starts with `/`,
+  // which PowerShell reads as the current drive's root.
+  function repoInitCommands(
+    rootPath: string,
+    unknownSystem = false,
+  ): InitCommand[] {
     const posix = `cd ${shellQuote(rootPath)} && roborev init`;
     const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(rootPath);
-    if (!typed && !windows && rootPath.startsWith("/")) {
+    if (!unknownSystem && !windows && rootPath.startsWith("/")) {
       return [{ command: posix }];
     }
     return [
@@ -108,11 +111,6 @@
   let loadError = $state(false);
   let path = $state("");
   let genericFolder = $state("");
-  const genericInitCommands = $derived(
-    genericFolder.length === 0
-      ? placeholderInitCommands
-      : repoInitCommands(genericFolder, true),
-  );
   let adding = $state(false);
   let addError = $state<RepositoryReviewFailure | null>(null);
   let addErrorPath = "";
@@ -125,6 +123,13 @@
   const hookErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const local = $derived(stores.getCapabilities().rerunJob);
+  // On the daemon's own computer, the Add repository box also names this folder.
+  const initFolder = $derived(local ? path.trim() : genericFolder);
+  const genericInitCommands = $derived(
+    initFolder === ""
+      ? placeholderInitCommands
+      : repoInitCommands(initFolder, !local),
+  );
   const manualNoAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
   );
@@ -483,12 +488,14 @@
 {/snippet}
 
 {#snippet genericInit()}
-  <TextInput
-    ariaLabel="Repository folder"
-    placeholder="Repository folder"
-    value={genericFolder}
-    oninput={(value) => (genericFolder = value)}
-  />
+  {#if !local}
+    <TextInput
+      ariaLabel="Repository folder"
+      placeholder="Repository folder"
+      value={genericFolder}
+      oninput={(value) => (genericFolder = value)}
+    />
+  {/if}
   {@render initCommands(genericInitCommands, "Copy command")}
 {/snippet}
 
@@ -850,7 +857,7 @@
                 {@render actionNotice(addError)}
               {/if}
             {/if}
-            <p class="hint">
+            <p class="hint" class:or-run={local}>
               {local
                 ? "Or run:"
                 : "Run this on the computer hosting this page:"}
@@ -1218,6 +1225,11 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+  }
+  /* "Or run:" introduces the commands, so it sits closer to them than they do
+     to each other. */
+  .or-run {
+    margin-bottom: calc(var(--space-3) * -1);
   }
   .prompt-command code {
     font-family: var(--font-sans);
