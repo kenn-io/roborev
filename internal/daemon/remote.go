@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -90,9 +91,9 @@ func prepareRemoteStartup(cfg config.RemoteConfig) (*preparedRemoteStartup, erro
 		prepared.keys[entry.ID] = key
 	}
 	if !cfg.TrustedProxy {
-		certificate, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.TLSKeyFile)
+		certificate, err := loadKeyPair("remote.cert_file", cfg.CertFile, "remote.tls_key_file", cfg.TLSKeyFile)
 		if err != nil {
-			return nil, errors.New("cannot load remote TLS identity")
+			return nil, fmt.Errorf("cannot load remote TLS identity: %w", err)
 		}
 		prepared.certificate = &certificate
 	}

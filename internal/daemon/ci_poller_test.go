@@ -1416,6 +1416,28 @@ func TestCIPollerStartStopHealth(t *testing.T) {
 	})
 }
 
+func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX modes on a file not owned by root")
+	}
+	t.Setenv("GH_TOKEN", "personal-token")
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	keyFile := filepath.Join(dir, "app.pem")
+	require.NoError(t, os.WriteFile(keyFile, []byte("placeholder"), 0o600))
+	require.NoError(t, os.Chmod(keyFile, 0o644))
+	cfg := config.DefaultConfig()
+	cfg.CI.Enabled = true
+	cfg.CI.GitHubAppID = 1
+	cfg.CI.GitHubAppInstallationID = 2
+	cfg.CI.GitHubAppPrivateKey = keyFile
+	p := NewCIPoller(testutil.OpenTestDB(t), NewStaticConfig(cfg), nil)
+
+	require.ErrorContains(t, p.Start(), "GitHub App")
+	healthy, _ := p.HealthCheck()
+	assert.False(t, healthy)
+}
+
 func TestCIPollerStopDrainsQueuedEventsBeforeReturning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newCIPollerHarness(t, "https://github.com/acme/api.git")

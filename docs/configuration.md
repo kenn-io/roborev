@@ -2450,15 +2450,18 @@ default_model = "anthropic/claude-opus-4-8"
 
 `agentsview.token_file`, `web.auth_token_file`,
 `integrations.kata.api_key_file`, a `ci.github_app_private_key` file, a
-`${file:...}` reference in `sync.postgres_url`, and request-signing
-`secret_file` settings name files that hold secrets. A leading `~/` is your home
+`${file:...}` reference in `sync.postgres_url`, request-signing `secret_file`
+settings, `daemon_tls.key_file`, `daemon_tls.client_key_file`, and
+`remote.tls_key_file` name files that hold secrets. A leading `~/` is your home
 directory. Each file:
 
 - is owned by you with mode `0600` or `0400`, or owned by root and not writable
     by group or others;
 - on Windows, has a protected ACL. Files created by hand usually inherit one, so
     run `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`;
-- is in a folder that group and others cannot write;
+- is in a folder that group and others cannot write. On macOS and Linux, every
+    parent directory up to `/` is checked and must be owned by you or root; a
+    shared folder with the sticky bit, such as `/tmp`, is allowed;
 - is not empty and is at most 64 KiB. Trailing newlines are ignored.
 
 roborev refuses any other file, and the error names the setting without the path

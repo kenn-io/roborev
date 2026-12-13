@@ -290,6 +290,10 @@ func (p *CIPoller) Start() error {
 	if !cfg.CI.Enabled {
 		return fmt.Errorf("CI poller not enabled")
 	}
+	// Polling without the App would post with the user's own credentials.
+	if cfg.CI.GitHubAppConfigured() && p.tokenProvider == nil {
+		return errors.New("CI poller: GitHub App is configured but its authentication failed to load")
+	}
 
 	interval, err := time.ParseDuration(cfg.CI.PollInterval)
 	if err != nil || interval < 30*time.Second {
