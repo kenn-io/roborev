@@ -1229,7 +1229,7 @@
   /* "Or run:" introduces the commands, so it sits closer to them than they do
      to each other. */
   .or-run {
-    margin-bottom: calc(var(--space-2) * -1);
+    margin-bottom: calc(var(--space-3) * -1);
   }
   .prompt-command code {
     font-family: var(--font-sans);
