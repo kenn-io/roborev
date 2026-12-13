@@ -59,12 +59,10 @@ func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 	assert.NotEqual(t, before, SignInEpoch())
 	ClearSignInNeeded("codex")
 	assert.False(t, SignInNeeded("codex"))
-}
 
-func TestClearSignInNeededClearsPreflightSignOut(t *testing.T) {
 	t.Cleanup(func() { SetProbedCodexSignOut("", false) })
 	SetProbedCodexSignOut("codex", true)
-	before := SignInEpoch()
+	before = SignInEpoch()
 
 	ClearSignInNeeded("codex")
 

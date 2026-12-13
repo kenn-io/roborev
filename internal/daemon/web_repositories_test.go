@@ -432,13 +432,7 @@ done
 		t.Setenv("CODEX_API_KEY", "")
 		server.configWatcher.Config().CodexCmd = command
 		repo := testutil.NewGitRepo(t)
-		body, err := json.Marshal(map[string]string{"repo_path": repo.Path()})
-		require.NoError(t, err)
-		response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
-		server.agentHealth.wait()
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var out RegisterRepoResponse
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+		out := register(t, server, repo.Path())
 		assert.Equal(t, "codex", out.ReviewAgent)
 		assert.Contains(t, out.ReviewAgentProblem, "codex isn't signed in")
 	})
