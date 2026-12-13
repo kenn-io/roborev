@@ -71,8 +71,8 @@ describe("DaemonStatus", () => {
     },
     {
       signIn: "codex isn't signed in. Run `codex login`.",
-      title: "codex isn't signed in. Run codex login.",
-      text: "Sign-in needed",
+      title: "Sign-in needed",
+      text: "codex isn't signed in. Run codex login.",
     },
   ])("shows that no review agent can run: $text", ({ signIn, title, text }) => {
     state.daemon = {

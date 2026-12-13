@@ -585,7 +585,11 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	// Manual reviews run "test"; post-commit reviews run a "codex" panel.
 	cfg := server.configWatcher.Config()
 	cfg.DefaultAgent = "test"
-	cfg.CodexCmd = writeFakeBinary(t, "codex")
+	codex := "codex"
+	if runtime.GOOS == "windows" {
+		codex += ".exe"
+	}
+	cfg.CodexCmd = writeFakeBinary(t, codex)
 	cfg.Review.HookPanel = "guard"
 	cfg.Review.Subagents = map[string]config.SubagentSpec{"one": {Agent: "codex"}}
 	cfg.Review.Panels = map[string]config.PanelSpec{"guard": {Members: []string{"one"}}}

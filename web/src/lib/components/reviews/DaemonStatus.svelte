@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getReviewStores } from "../../stores/context";
+  import CodeText from "./CodeText.svelte";
 
   const stores = getReviewStores();
   const daemon = stores.roborevDaemon;
@@ -41,12 +42,14 @@
       class:connected={connection === "Connected"}
       class:no-agent={connection === "No review agent" ||
         connection === "Sign-in needed"}
-      title={connection === "Sign-in needed"
-        ? signIn.replaceAll("`", "")
-        : connection}
+      title={connection}
     >
       <span class="conn-dot"></span>
-      {connection}
+      {#if connection === "Sign-in needed"}
+        <span><CodeText text={signIn} /></span>
+      {:else}
+        {connection}
+      {/if}
     </span>
 
     {#if daemon.isAvailable()}
