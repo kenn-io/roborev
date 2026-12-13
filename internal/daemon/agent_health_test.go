@@ -814,7 +814,6 @@ func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
-	cfg.CodexCmd = writeFakeBinary(t, "codex")
 	t.Cleanup(func() {
 		agent.ClearSignInNeeded("test")
 		agent.ClearSignInNeeded("codex")
