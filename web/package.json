@@ -23,7 +23,6 @@
     "dev": "vite"
   },
   "dependencies": {
-    "@effect/platform-browser": "4.0.0-beta.102",
     "@kenn-io/kit-ui": "github:kenn-io/kit-ui#bf0526d4769e9d1a01310f915fd601432d6bca6b",
     "@kenn-io/roborev-ui": "workspace:*",
     "@lucide/svelte": "1.23.0",

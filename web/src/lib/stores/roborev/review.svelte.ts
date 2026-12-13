@@ -1,5 +1,5 @@
 import { reportCoreAction, reportErrorShown } from "../../utils/app-opened";
-import { Clipboard } from "@effect/platform-browser";
+import { copyToClipboard } from "@kenn-io/kit-ui";
 import { Effect, Option } from "effect";
 import type { AppRuntime } from "../../runtime/runtime";
 import { executeRoborevRequest } from "../../api/client";
@@ -415,17 +415,17 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     );
   }
 
-  const copyOutputEffect = (output: string) =>
-    Effect.gen(function* () {
-      const clipboard = yield* Clipboard.Clipboard;
-      yield* clipboard.writeString(output);
-    });
-
+  // Calls the clipboard helper directly so the fallback runs as close to the
+  // keypress as possible, while the browser still counts it as a user action.
   function copyOutput(): void {
-    opts.runtime.runCommand(copyOutputEffect(review?.output ?? ""), {
-      operation: "copy Roborev review output",
-      safeContext: { owner: opts.owner },
-      onFailure: () => {},
+    const output = review?.output ?? "";
+    const failed = () => opts.onError?.("Failed to copy review output");
+    if (output === "") {
+      failed();
+      return;
+    }
+    void copyToClipboard(output).then((copied) => {
+      if (!copied) failed();
     });
   }
 
@@ -513,7 +513,6 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     addComment,
     addCommentEffect,
     copyOutput,
-    copyOutputEffect,
     setSelectedJobId,
   };
 }
