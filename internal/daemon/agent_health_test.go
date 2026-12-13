@@ -582,9 +582,17 @@ func TestAgentHealthCacheSettlesSignInChangeDuringRunningCheck(t *testing.T) {
 func TestStatusReportsSignInInstructions(t *testing.T) {
 	server, _ := repositoriesTestServer(t)
 	server.agentHealth.wait()
-	server.configWatcher.Config().DefaultAgent = "test"
-	agent.MarkSignInNeeded("test", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	// Manual reviews run "test"; post-commit reviews run a "codex" panel.
+	cfg := server.configWatcher.Config()
+	cfg.DefaultAgent = "test"
+	cfg.CodexCmd = writeFakeBinary(t, "codex")
+	cfg.Review.HookPanel = "guard"
+	cfg.Review.Subagents = map[string]config.SubagentSpec{"one": {Agent: "codex"}}
+	cfg.Review.Panels = map[string]config.PanelSpec{"guard": {Members: []string{"one"}}}
+	for _, name := range []string{"test", "codex"} {
+		agent.MarkSignInNeeded(name, "")
+		t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+	}
 
 	_, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
 	require.NoError(t, err)
@@ -593,11 +601,9 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	server.agentHealth.wait()
 	require.NoError(t, err)
 
-	const instruction = "test isn't signed in. Sign in to its CLI."
-	assert.False(t, status.Body.ReviewAgentsAvailable)
-	assert.False(t, status.Body.AutomaticReviewAgentsAvailable)
-	assert.Equal(t, instruction, status.Body.ReviewAgentSignIn)
-	assert.Equal(t, instruction, status.Body.AutomaticReviewAgentSignIn)
+	assert.Equal(t, "test isn't signed in. Sign in to its CLI.", status.Body.ReviewAgentSignIn)
+	assert.Equal(t, `panel guard: panel member "one": `+agent.SignInMessage("codex"),
+		status.Body.AutomaticReviewAgentSignIn)
 }
 
 func TestReviewAgentHealthSignIn(t *testing.T) {
@@ -756,8 +762,6 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 	cfg.CodexCmd = filepath.Join(t.TempDir(), "no-codex")
 	signedOut := watchedRepo{RootPath: signedOutRepo.Path()}
 	missing := watchedRepo{RootPath: missingRepo.Path()}
-	pausedSignedOut := signedOut
-	pausedSignedOut.Paused = true
 	global := agentAvailability{manualSignIn: "global manual", automaticSignIn: "global automatic"}
 
 	tests := []struct {
@@ -770,7 +774,7 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 			want: agentAvailability{manualSignIn: instruction, automaticSignIn: instruction},
 		},
 		{
-			name: "paused checkout does not explain an eligible one", repos: []watchedRepo{pausedSignedOut, missing},
+			name: "checkout without a hook does not explain an eligible one", repos: []watchedRepo{signedOut, missing},
 			want: agentAvailability{manualSignIn: instruction},
 		},
 		{

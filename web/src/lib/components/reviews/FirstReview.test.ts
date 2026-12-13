@@ -24,7 +24,6 @@ const state = vi.hoisted(() => ({
   manualAvailable: true,
   automaticAvailable: true,
   statusKnown: true,
-  signIn: "",
   automaticSignIn: "",
   local: true,
   repos: [] as {
@@ -47,7 +46,6 @@ vi.mock("../../stores/context", () => ({
     roborevDaemon: {
       getReviewAgentsAvailable: () => state.manualAvailable,
       getAutomaticReviewAgentsAvailable: () => state.automaticAvailable,
-      getReviewAgentSignIn: () => state.signIn,
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
@@ -108,7 +106,6 @@ beforeEach(() => {
   state.manualAvailable = true;
   state.automaticAvailable = true;
   state.statusKnown = true;
-  state.signIn = "";
   state.automaticSignIn = "";
   state.local = true;
   state.repos = defaultRepos();

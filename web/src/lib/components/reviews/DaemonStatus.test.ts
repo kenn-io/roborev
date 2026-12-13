@@ -63,27 +63,26 @@ describe("DaemonStatus", () => {
     state.filteredScope = false;
   });
 
-  it("shows when no review agent is available", () => {
+  it.each([
+    {
+      signIn: "",
+      title: "No review agent",
+      text: "No review agent",
+    },
+    {
+      signIn: "codex isn't signed in. Run `codex login`.",
+      title: "codex isn't signed in. Run codex login.",
+      text: "Sign-in needed",
+    },
+  ])("shows that no review agent can run: $text", ({ signIn, title, text }) => {
     state.daemon = {
       ...createDaemonStore("v1"),
       getReviewAgentsAvailable: () => false,
+      getReviewAgentSignIn: () => signIn,
     };
     render(DaemonStatus);
-    expect(screen.getByTitle("No review agent")).toHaveClass("no-agent");
-  });
-
-  it("says a signed-out review agent needs sign-in", () => {
-    const instruction = "codex isn't signed in. Run `codex login`.";
-    state.daemon = {
-      ...createDaemonStore("v1"),
-      getReviewAgentsAvailable: () => false,
-      getReviewAgentSignIn: () => instruction,
-    };
-    render(DaemonStatus);
-    const indicator = screen.getByTitle(
-      "codex isn't signed in. Run codex login.",
-    );
-    expect(indicator).toHaveTextContent("Sign-in needed");
+    const indicator = screen.getByTitle(title);
+    expect(indicator).toHaveTextContent(text);
     expect(indicator).toHaveClass("no-agent");
   });
 
