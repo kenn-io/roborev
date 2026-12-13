@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/sandbox"
 )
 
@@ -1414,4 +1416,115 @@ func TestCodexSandboxLogDir(t *testing.T) {
 	require.NotEmpty(t, home)
 	assert.NoFileExists(t, filepath.Join(home, "roborev.json"))
 	cleanup()
+}
+
+func TestProbeCodexLogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	t.Setenv("CODEX_API_KEY", "")
+	command := filepath.Join(t.TempDir(), "codex")
+	script := `#!/bin/sh
+if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
+while IFS= read -r line; do
+ case "$line" in
+ *'"id":2'*) if [ "$3" = 'model_provider="openai"' ]; then printf '%s\n' "$RESET_ACCOUNT"; else printf '%s\n' "$ACCOUNT"; fi ;;
+ *'"id":3'*) if [ "$3" = 'model_provider="openai"' ]; then printf '%s\n' "$RESET_CONFIG"; else printf '%s\n' "$CONFIG"; fi ;;
+ esac
+done
+`
+	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = command
+	t.Cleanup(func() { SetProbedCodexSignOut("", false); ClearSignInNeeded("codex") })
+	const missing = `{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}`
+	const loggedIn = `{"id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt"}}}`
+	const plain = `{"id":3,"result":{"config":{"openai_base_url":null},"origins":{}}}`
+	t.Setenv("ACCOUNT", missing)
+	t.Setenv("CONFIG", plain)
+	t.Setenv("RESET_CONFIG", plain)
+	t.Setenv("RESET_ACCOUNT", missing)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	assert.Equal(t, "codex isn't signed in. Run `codex login`.", SignInMessage("codex"))
+	t.Setenv("ACCOUNT", loggedIn)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	MarkSignInNeeded("codex", "codex")
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	ClearSignInNeeded("codex")
+	t.Setenv("ACCOUNT", missing)
+	t.Setenv("CODEX_API_KEY", "key")
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":"http://proxy"},"origins":{"openai_base_url":{"name":{"type":"system"}}}}}`)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":"http://proxy"},"origins":{"openai_base_url":{"name":{"type":"user"}}}}}`)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	cfg.Agent.Codex.IgnoreReviewUserConfig = false
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+	cfg.Agent.Codex.IgnoreReviewUserConfig = true
+	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":null},"origins":{"model_provider":{"name":{"type":"user"}}}}}`)
+	t.Setenv("ACCOUNT", `{"id":2,"result":{"requiresOpenaiAuth":false,"account":null}}`)
+	// Resetting the user provider makes OpenAI authentication necessary.
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	t.Setenv("ACCOUNT", `{"id":2,"error":{"code":-1,"message":"failed"}}`)
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.True(t, SignInNeeded("codex"))
+	cfg.Agent.Codex.IgnoreReviewUserConfig = false
+	ProbeCodexLogin(t.Context(), cfg)
+	assert.False(t, SignInNeeded("codex"))
+}
+
+func TestCodexLoginProbeDeadlineWithInheritedStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	command := filepath.Join(dir, "codex")
+	fifo := filepath.Join(dir, "hold")
+	ready := filepath.Join(dir, "ready")
+	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", fifo, ready).Run())
+	hold, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, hold.Close()) })
+	t.Setenv("HOLD_FIFO", fifo)
+	t.Setenv("READY_FIFO", ready)
+	script := `#!/bin/sh
+exec 3< "$HOLD_FIFO"
+(echo ready > "$READY_FIFO"; cat <&3) &
+wait
+`
+	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+	started := make(chan error, 1)
+	go func() {
+		_, err := os.ReadFile(ready)
+		started <- err
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan bool, 1)
+	go func() {
+		_, ok := codexLoginProbe(ctx, NewCodexAgent(command), false)
+		result <- ok
+	}()
+	select {
+	case err := <-started:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("child did not start")
+	}
+	cancel()
+	select {
+	case ok := <-result:
+		assert.False(t, ok)
+	case <-time.After(10 * time.Second):
+		t.Fatal("probe did not return after cancellation")
+	}
 }

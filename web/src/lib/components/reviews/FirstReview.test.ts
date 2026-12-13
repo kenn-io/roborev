@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   automaticAvailable: true,
   statusKnown: true,
   automaticSignIn: "",
+  automaticAgent: "",
   local: true,
   repos: [] as {
     name: string;
@@ -47,6 +48,7 @@ vi.mock("../../stores/context", () => ({
     roborevDaemon: {
       getReviewAgentsAvailable: () => state.manualAvailable,
       getAutomaticReviewAgentsAvailable: () => state.automaticAvailable,
+      getAutomaticReviewAgent: () => state.automaticAgent,
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
@@ -108,6 +110,7 @@ beforeEach(() => {
   state.automaticAvailable = true;
   state.statusKnown = true;
   state.automaticSignIn = "";
+  state.automaticAgent = "";
   state.local = true;
   state.repos = defaultRepos();
   state.load
@@ -241,15 +244,15 @@ describe("first review", () => {
       const agentStep = step("Review agent");
       expect(agentStep.getByText("Sign-in needed")).toBeTruthy();
       expect(agentStep.getByText("codex login").tagName).toBe("CODE");
-      expect(agentStep.getByText(/This warning clears/)).toBeTruthy();
+      expect(agentStep.getByText(/click Check again/)).toBeTruthy();
       expect(
         agentStep.getByRole("link", { name: "Agent settings" }),
       ).toBeTruthy();
       expect(agentStep.queryByRole("link", { name: /Install/ })).toBeNull();
-      expect(
-        agentStep.queryByRole("button", { name: "Check again" }),
-      ).toBeNull();
       expect(agentStep.queryByText("roborev daemon restart")).toBeNull();
+      expect(
+        agentStep.getByRole("button", { name: "Check again" }),
+      ).toBeTruthy();
     },
   );
 
@@ -321,9 +324,11 @@ describe("first review", () => {
 
   it("asks for a repository without redundant Ready label when agent is ready", async () => {
     state.repos = [];
+    state.automaticAgent = "codex";
     render(FirstReview);
     await screen.findByText("Set up automatic reviews");
     expect(step("Review agent").queryByText("Ready")).toBeNull();
+    expect(step("Review agent").getByText("codex")).toBeTruthy();
     expect(step("Repository").getByText("None added")).toBeTruthy();
     expect(screen.queryByText("No reviews yet")).toBeNull();
   });

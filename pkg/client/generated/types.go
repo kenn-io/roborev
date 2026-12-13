@@ -922,6 +922,7 @@ type DaemonStatus struct {
 	Address                        *string           `json:"address,omitempty"`
 	AppliedJobs                    int64             `json:"applied_jobs"`
 	AutoDesign                     *AutoDesignStatus `json:"auto_design,omitempty"`
+	AutomaticReviewAgent           *string           `json:"automatic_review_agent,omitempty"`
 	AutomaticReviewAgentSignIn     *string           `json:"automatic_review_agent_sign_in,omitempty"`
 	AutomaticReviewAgentsAvailable bool              `json:"automatic_review_agents_available"`
 	CanceledJobs                   int64             `json:"canceled_jobs"`

@@ -59,6 +59,15 @@ func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 	assert.NotEqual(t, before, SignInEpoch())
 	ClearSignInNeeded("codex")
 	assert.False(t, SignInNeeded("codex"))
+
+	t.Cleanup(func() { SetProbedCodexSignOut("", false) })
+	SetProbedCodexSignOut("codex", true)
+	before = SignInEpoch()
+
+	ClearSignInNeeded("codex")
+
+	assert.False(t, SignInNeeded("codex"))
+	assert.NotEqual(t, before, SignInEpoch())
 }
 
 // The Codex missing-credentials phrase is classified once, by the limit rules.

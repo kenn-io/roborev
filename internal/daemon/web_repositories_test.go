@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -408,6 +409,33 @@ hook_review_panel = "team"
 [review.panels.team]
 members = ["security"]
 `
+	t.Run("registration reports a signed-out Codex", func(t *testing.T) {
+		server, _ := repositoriesTestServer(t)
+		server.agentHealth.wait()
+		// Only registration may probe Codex.
+		server.agentHealth.repos = nil
+		server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
+		}
+		t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+		command := filepath.Join(t.TempDir(), "codex")
+		script := `#!/bin/sh
+if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
+while IFS= read -r line; do
+ case "$line" in
+ *'"id":2'*) echo '{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}' ;;
+ *'"id":3'*) echo '{"id":3,"result":{"config":{"openai_base_url":null},"origins":{}}}' ;;
+ esac
+done
+`
+		require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+		t.Setenv("CODEX_API_KEY", "")
+		server.configWatcher.Config().CodexCmd = command
+		repo := testutil.NewGitRepo(t)
+		out := register(t, server, repo.Path())
+		assert.Equal(t, "codex", out.ReviewAgent)
+		assert.Contains(t, out.ReviewAgentProblem, "codex isn't signed in")
+	})
 
 	t.Run("single agent", func(t *testing.T) {
 		server, _ := repositoriesTestServer(t)

@@ -28,6 +28,8 @@ type agentAvailability struct {
 	// signed-out agent that keeps that kind of review from running, or "".
 	manualSignIn    string
 	automaticSignIn string
+	automaticAgent  string
+	problems        []string
 }
 
 type watchedRepo struct {
@@ -42,9 +44,9 @@ type watchedRepo struct {
 // configs can select other agents; `roborev doctor` checks those per repo.
 // It also reports separately whether manual and automatic reviews can run.
 func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
-	problems, manual, automatic := reviewAgentProblems(ctx, cfg)
+	problems, manual, automatic, automaticAgent := reviewAgentProblems(withCodexProbe(ctx), cfg)
 	if len(problems) == 0 {
-		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
+		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true, automaticAgent: automaticAgent}
 	}
 	return storage.ComponentHealth{
 		Name:    "agents",
@@ -55,7 +57,29 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 		automatic:       len(automatic) == 0,
 		manualSignIn:    signInInstruction(manual),
 		automaticSignIn: signInInstruction(automatic),
+		automaticAgent:  automaticAgent,
+		problems:        problems,
 	}
+}
+
+type codexProbeKey struct{}
+
+type codexProbeState struct{ done bool }
+
+func withCodexProbe(ctx context.Context) context.Context {
+	if ctx.Value(codexProbeKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, codexProbeKey{}, &codexProbeState{})
+}
+
+func probeCodexIfRelevant(ctx context.Context, cfg *config.Config, names ...string) {
+	state, ok := ctx.Value(codexProbeKey{}).(*codexProbeState)
+	if !ok || state.done || !slices.ContainsFunc(names, func(name string) bool { return agent.CanonicalName(strings.TrimSpace(name)) == "codex" }) {
+		return
+	}
+	state.done = true
+	agent.ProbeCodexLogin(ctx, cfg)
 }
 
 // signInInstruction returns the sign-in instruction of the first problem that
@@ -141,13 +165,29 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.runEpoch = epoch
 	c.wg.Go(func() {
 		defer close(done)
-		health, availability := c.run(c.ctx, cfg)
+		ctx := withCodexProbe(c.ctx)
+		health, availability := c.run(ctx, cfg)
 		var repoErr error
 		if c.repos != nil {
 			var repos []watchedRepo
 			repos, repoErr = c.repos(c.ctx)
 			if repoErr == nil && len(repos) > 0 {
-				availability = repoReviewAvailability(c.ctx, cfg, repos, availability)
+				problems := slices.DeleteFunc(slices.Clone(availability.problems), func(p string) bool {
+					return strings.Contains(p, signInNeededMarker)
+				})
+				availability = repoReviewAvailability(ctx, cfg, repos, availability)
+				for _, problem := range availability.problems {
+					if !slices.Contains(problems, problem) {
+						problems = append(problems, problem)
+					}
+				}
+				for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
+					if instruction != "" && !slices.Contains(problems, signInNeededMarker+instruction) {
+						problems = append(problems, signInNeededMarker+instruction)
+					}
+				}
+				health.Healthy = len(problems) == 0
+				health.Message = agentHealthMessage(problems)
 			}
 		}
 		c.mu.Lock()
@@ -203,9 +243,8 @@ func (c *agentHealthCache) refresh(cfg *config.Config) {
 	c.refreshLocked(cfg)
 }
 
-// observe returns the last result and starts a refresh. Before the first check
-// finishes it reports that the check is still running, as healthy, so that
-// no request waits for an executable probe.
+// observe waits briefly for the first check, then returns the last result and
+// starts a refresh. If the first check is still running, it reports healthy.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
@@ -218,22 +257,21 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 }
 
 // signInSettleTimeout bounds how long a request waits for a check that a
-// sign-in change made stale; roborev status stops waiting for health after
-// two seconds.
-const signInSettleTimeout = time.Second
+// sign-in change made stale or the first check, staying under the shortest
+// one-second status timeout.
+const signInSettleTimeout = 750 * time.Millisecond
 
-// settleSignIn waits, up to signInSettleTimeout, for a check that starts after
-// an agent signed out or in since the last result, so a request made right
-// after a sign-in failure reports it. A check already running may have read
-// the old state, so it waits for the follow-up behind it.
+// settleSignIn waits for the first check, a fresh check after a sign-in state
+// change, or when the cached result asks the user to sign in. A running check
+// may have read the old state, so it waits for a follow-up behind it.
 func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 	c.mu.Lock()
-	if !c.checked || c.epoch == agent.SignInEpoch() || c.ctx.Err() != nil {
+	if c.ctx.Err() != nil || (c.checked && c.epoch == agent.SignInEpoch() && (!agent.CodexPreflightSignInNeeded() || (c.availability.manualSignIn == "" && c.availability.automaticSignIn == ""))) {
 		c.mu.Unlock()
 		return
 	}
 	var wait chan struct{}
-	if c.refreshing && c.runEpoch == agent.SignInEpoch() {
+	if c.refreshing && (!c.checked || (c.runEpoch == agent.SignInEpoch() && c.epoch != agent.SignInEpoch())) {
 		wait = c.running
 	} else if c.refreshing {
 		if c.next == nil {
@@ -262,9 +300,11 @@ func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 // cfg, and explicit repository changes call refresh directly.
 const availabilityFreshFor = 2 * time.Minute
 
-// observeAvailability reports the last result while a stale check refreshes.
-// Until the first check finishes both kinds of review report available.
+// observeAvailability waits briefly for the first check, then reports the last
+// result while a stale check refreshes. If the first check is still running,
+// both kinds of review report available.
 func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailability {
+	c.settleSignIn(cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.checkedConfig != cfg || c.epoch != agent.SignInEpoch() || time.Since(c.checkedAt) >= availabilityFreshFor {
@@ -295,19 +335,25 @@ func (c *agentHealthCache) stop() {
 // checkouts that decide whether its kind of review can run. When no valid
 // checkout exists, automatic availability and both instructions come from
 // global. A path that is not the root of its own checkout is skipped, as
-// enqueue would review the enclosing checkout in its place.
+// enqueue would review the enclosing checkout in its place. problems holds
+// every checkout's sign-in problem, and the other errors of a kind of review
+// none of these checkouts can run.
 func repoReviewAvailability(
 	ctx context.Context, cfg *config.Config, repos []watchedRepo, global agentAvailability,
 ) agentAvailability {
 	var (
-		manualOK       bool
-		eligibleAutoOK bool
-		anyValidAutoOK bool
-		eligibleRepos  int
-		validRepos     int
-		manualSignIn   string
-		eligibleSignIn string
-		anyValidSignIn string
+		manualOK                    bool
+		eligibleAutoOK              bool
+		anyValidAutoOK              bool
+		eligibleRepos               int
+		validRepos                  int
+		manualSignIn                string
+		eligibleSignIn              string
+		anyValidSignIn              string
+		eligibleAgents, validAgents []string
+		manualProblems              []string
+		eligibleProblems            []string
+		anyValidProblems            []string
 	)
 	for _, repo := range repos {
 		if ctx.Err() != nil {
@@ -324,9 +370,24 @@ func repoReviewAvailability(
 		scoped := cfg.ForRepoCtx(ctx, repo.RootPath)
 		arm, err := selectedReviewArm(ctx, scoped, repo.Repo)
 		if err != nil {
+			problem := firstLine(err.Error())
+			manualProblems = append(manualProblems, problem)
+			anyValidProblems = append(anyValidProblems, problem)
+			if eligible {
+				eligibleProblems = append(eligibleProblems, problem)
+			}
 			continue
 		}
-		_, manual, automatic := reviewArmsProblems(ctx, scoped, repo.RootPath, []config.ExperimentArmConfig{arm})
+		_, manual, automatic, name := reviewArmsProblems(ctx, scoped, repo.RootPath, []config.ExperimentArmConfig{arm})
+		manualProblems = append(manualProblems, manual...)
+		anyValidProblems = append(anyValidProblems, automatic...)
+		if eligible {
+			eligibleProblems = append(eligibleProblems, automatic...)
+		}
+		validAgents = append(validAgents, name)
+		if eligible {
+			eligibleAgents = append(eligibleAgents, name)
+		}
 		if len(manual) == 0 {
 			manualOK = true
 		}
@@ -341,31 +402,60 @@ func repoReviewAvailability(
 				eligibleAutoOK = true
 			}
 		}
-		if manualOK && eligibleAutoOK {
-			break
-		}
 	}
-	automaticOK, automaticSignIn := global.automatic, global.automaticSignIn
+	automaticOK, automaticSignIn, agents := global.automatic, global.automaticSignIn, []string{global.automaticAgent}
+	var automaticProblems []string
 	if eligibleRepos > 0 {
-		automaticOK, automaticSignIn = eligibleAutoOK, eligibleSignIn
+		automaticOK, automaticSignIn, agents = eligibleAutoOK, eligibleSignIn, eligibleAgents
+		automaticProblems = eligibleProblems
 	} else if validRepos > 0 {
-		automaticOK, automaticSignIn = anyValidAutoOK, anyValidSignIn
+		automaticOK, automaticSignIn, agents = anyValidAutoOK, anyValidSignIn, validAgents
+		automaticProblems = anyValidProblems
 	}
 	if validRepos == 0 {
 		manualSignIn = global.manualSignIn
 	}
+	problems := signedOutProblems(slices.Concat(manualProblems, anyValidProblems))
 	if manualOK {
-		manualSignIn = ""
+		manualSignIn, manualProblems = "", nil
 	}
 	if automaticOK {
-		automaticSignIn = ""
+		automaticSignIn, automaticProblems = "", nil
+	}
+	for _, problem := range slices.Concat(manualProblems, automaticProblems) {
+		if !strings.Contains(problem, signInNeededMarker) && !slices.Contains(problems, problem) {
+			problems = append(problems, problem)
+		}
 	}
 	return agentAvailability{
+		problems:        problems,
 		manual:          manualOK,
 		automatic:       automaticOK,
 		manualSignIn:    manualSignIn,
 		automaticSignIn: automaticSignIn,
+		automaticAgent:  soleAgent(agents),
 	}
+}
+
+// signedOutProblems returns each sign-in instruction in problems once, behind
+// signInNeededMarker and without any panel name that preceded it.
+func signedOutProblems(problems []string) []string {
+	var signedOut []string
+	for _, problem := range problems {
+		_, instruction, ok := strings.Cut(problem, signInNeededMarker)
+		if ok && !slices.Contains(signedOut, signInNeededMarker+instruction) {
+			signedOut = append(signedOut, signInNeededMarker+instruction)
+		}
+	}
+	return signedOut
+}
+
+// soleAgent returns the agent every result names, or "" when they differ.
+func soleAgent(names []string) string {
+	if len(slices.Compact(slices.Clone(names))) != 1 {
+		return ""
+	}
+	return names[0]
 }
 
 // selectedReviewArm returns the config a review of the checkout's current
@@ -417,11 +507,11 @@ func reviewBranch(ctx context.Context, path string) string {
 // else the single review agent, the way enqueue resolves them. It returns the
 // problems for all of them and, separately, those manual and automatic reviews
 // meet.
-func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, manual, automatic []string) {
+func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, manual, automatic []string, automaticAgent string) {
 	arms, err := config.WorkflowExperimentArms(config.ExperimentWorkflowReview, cfg, nil, nil)
 	if err != nil {
 		problem := []string{firstLine(err.Error())}
-		return problem, problem, problem
+		return problem, problem, problem, ""
 	}
 	return reviewArmsProblems(ctx, cfg, "", arms)
 }
@@ -429,24 +519,28 @@ func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, man
 // reviewArmsProblems returns the problems of each assignable arm for every
 // kind of review, and separately those manual and automatic reviews meet. A
 // non-empty repo is the checkout the reviews run in, whose own ACP agents panel
-// members can use.
+// members can use. It also names the agent post-commit reviews would run with.
 func reviewArmsProblems(
 	ctx context.Context, cfg *config.Config, repo string, arms []config.ExperimentArmConfig,
-) (problems, manual, automatic []string) {
+) (problems, manual, automatic []string, automaticAgent string) {
 	add := func(list *[]string, problem string) {
 		if !slices.Contains(*list, problem) {
 			*list = append(*list, problem)
 		}
 	}
+	var agents []string
 	for _, arm := range arms {
 		if !arm.Assignable {
 			continue
 		}
 		for _, src := range doctorPanelSources {
 			if ctx.Err() != nil {
-				return problems, manual, automatic
+				return problems, manual, automatic, soleAgent(agents)
 			}
-			_, problem := armProblem(ctx, cfg, repo, arm, src.source)
+			name, problem := armProblem(ctx, cfg, repo, arm, src.source)
+			if src.source == storage.JobSourcePostCommit {
+				agents = append(agents, name)
+			}
 			if problem == "" {
 				continue
 			}
@@ -459,7 +553,7 @@ func reviewArmsProblems(
 			}
 		}
 	}
-	return problems, manual, automatic
+	return problems, manual, automatic, soleAgent(agents)
 }
 
 // automaticReviewProblem reports why a post-commit review of the checkout
@@ -467,12 +561,17 @@ func reviewArmsProblems(
 // names the single review agent when that agent and its backup cannot run.
 // Both results are empty when the review can run.
 func automaticReviewProblem(ctx context.Context, cfg *config.Config, repo storage.Repo) (agentName, problem string) {
+	ctx = withCodexProbe(ctx)
 	scoped := cfg.ForRepoCtx(ctx, repo.RootPath)
 	arm, err := selectedReviewArm(ctx, scoped, repo)
 	if err != nil {
 		return "", firstLine(err.Error())
 	}
-	return armProblem(ctx, scoped, repo.RootPath, arm, storage.JobSourcePostCommit)
+	name, problem := armProblem(ctx, scoped, repo.RootPath, arm, storage.JobSourcePostCommit)
+	if problem == "" {
+		return "", ""
+	}
+	return name, problem
 }
 
 // armProblem reports why the arm's review for the job source cannot run, from
@@ -492,18 +591,18 @@ func armProblem(
 		}
 		return "", ""
 	}
-	name, err := singleReviewAgentError(arm.RepoConfig, cfg)
+	name, err := singleReviewAgentError(ctx, arm.RepoConfig, cfg)
 	if err != nil {
 		return name, firstLine(err.Error())
 	}
-	return "", ""
+	return name, ""
 }
 
 // singleReviewAgentError reports why the single review agent cannot run, and
 // the name of the preferred agent once resolved. It resolves the reasoning
 // level first because reasoning-specific agent settings such as
 // review_agent_thorough select the agent.
-func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (string, error) {
+func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg *config.Config) (string, error) {
 	reasoning, err := config.ResolveReviewReasoningFromConfig("", repoCfg, cfg)
 	if err != nil {
 		return "", err
@@ -512,14 +611,20 @@ func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (str
 	if err != nil {
 		return "", err
 	}
+	probeCodexIfRelevant(ctx, cfg, resolution.PreferredAgent, resolution.BackupAgent)
 	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
-	if err == nil && agent.SignInNeeded(a.Name()) &&
-		!backupCanRun(repoCfg, resolution.BackupAgent, cfg) {
-		err = errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
+	if err != nil {
+		return resolution.PreferredAgent, err
 	}
-	return resolution.PreferredAgent, err
+	if agent.SignInNeeded(a.Name()) {
+		if backupCanRun(repoCfg, resolution.BackupAgent, cfg) {
+			return agent.CanonicalName(strings.TrimSpace(resolution.BackupAgent)), nil
+		}
+		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
+	}
+	return a.Name(), nil
 }
 
 // backupCanRun reports whether the configured backup is installed and signed

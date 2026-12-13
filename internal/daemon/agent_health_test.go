@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -136,11 +137,12 @@ hook_review_panel = "guard"
 			checkHealth: true,
 		},
 		{
-			name:      "experiment arm with a broken single agent",
-			config:    `default_agent = "test"` + fmt.Sprintf(experiment, "0.5"),
-			problem:   `"codex"`,
-			manual:    `"codex"`,
-			automatic: `"codex"`,
+			name:        "experiment arm with a broken single agent",
+			checkHealth: true,
+			config:      `default_agent = "test"` + fmt.Sprintf(experiment, "0.5"),
+			problem:     `"codex"`,
+			manual:      `"codex"`,
+			automatic:   `"codex"`,
 		},
 		{
 			name:   "experiment arm that no review is assigned to is not checked",
@@ -223,7 +225,7 @@ synthesis_agent = "codex"
 			cfg, err := config.LoadGlobalFrom(path)
 			require.NoError(t, err)
 
-			problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
+			problems, manual, automatic, _ := reviewAgentProblems(t.Context(), cfg)
 			for _, check := range []struct {
 				got  []string
 				want string
@@ -238,6 +240,9 @@ synthesis_agent = "codex"
 				_, availability := reviewAgentHealth(t.Context(), cfg)
 				assert.Equal(t, tt.manual == "", availability.manual)
 				assert.Equal(t, tt.automatic == "", availability.automatic)
+				if tt.name == "experiment arm with a broken single agent" {
+					assert.Empty(t, availability.automaticAgent)
+				}
 			}
 		})
 	}
@@ -303,33 +308,49 @@ func TestAgentHealthCache(t *testing.T) {
 	}
 
 	t.Run("requests share one check and see a pending result until it finishes", func(t *testing.T) {
-		started := make(chan struct{}, 10)
-		release := make(chan struct{})
-		var runs atomic.Int32
-		c := newCache(t, func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
-			runs.Add(1)
-			started <- struct{}{}
-			<-release
-			return unhealthy, agentAvailability{manual: true, automatic: false}
+		synctest.Test(t, func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var runs atomic.Int32
+			c := newCache(t, func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+				if runs.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return unhealthy, agentAvailability{manual: true, automaticSignIn: "sign in"}
+			})
+			var firsts []storage.ComponentHealth
+			c.onFirst = func(h storage.ComponentHealth) { firsts = append(firsts, h) }
+			c.start(cfg)
+			<-started
+			start := time.Now()
+			pending := make(chan storage.ComponentHealth, 5)
+			for range 5 {
+				go func() { pending <- c.observe(cfg) }()
+			}
+			for range 5 {
+				h := <-pending
+				assert.True(t, h.Healthy)
+				assert.Contains(t, h.Message, "still running")
+			}
+			assert.Less(t, time.Since(start), time.Second)
+			assert.EqualValues(t, 1, runs.Load())
+			assert.Equal(t, agentAvailability{manual: true, automatic: true}, c.observeAvailability(cfg))
+			result := make(chan agentAvailability, 1)
+			go func() { result <- c.observeAvailability(cfg) }()
+			synctest.Wait()
+			assert.Empty(t, result)
+			c.mu.Lock()
+			assert.False(t, c.dirty)
+			c.mu.Unlock()
+			close(release)
+			availability := <-result
+			assert.False(t, availability.automatic)
+			assert.Equal(t, "sign in", availability.automaticSignIn)
+			c.wait()
+			assert.Equal(t, unhealthy, c.observe(cfg))
+			assert.Equal(t, []storage.ComponentHealth{unhealthy}, firsts)
 		})
-		var firsts []storage.ComponentHealth
-		c.onFirst = func(h storage.ComponentHealth) { firsts = append(firsts, h) }
-
-		for range 5 {
-			pending := c.observe(cfg)
-			assert.True(t, pending.Healthy)
-			assert.Contains(t, pending.Message, "still running")
-			assert.Equal(t, agentAvailability{manual: true, automatic: true}, c.observeAvailability(cfg), "reviews read as available until the first check ends")
-		}
-		<-started
-		assert.EqualValues(t, 1, runs.Load(), "concurrent requests start one check")
-
-		close(release)
-		c.wait()
-		assert.Equal(t, unhealthy, c.observe(cfg))
-		assert.Equal(t, agentAvailability{manual: true, automatic: false}, c.observeAvailability(cfg))
-		c.wait()
-		assert.Equal(t, []storage.ComponentHealth{unhealthy}, firsts, "only the first result is reported at startup")
 	})
 
 	t.Run("refresh queues one follow-up check when a check is in flight", func(t *testing.T) {
@@ -382,12 +403,12 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "codex"
-	problems, _, _ := reviewAgentProblems(t.Context(), cfg)
+	problems, _, _, _ := reviewAgentProblems(t.Context(), cfg)
 	require.NotEmpty(t, problems, "codex is unavailable")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	problems, _, _ = reviewAgentProblems(ctx, cfg)
+	problems, _, _, _ = reviewAgentProblems(ctx, cfg)
 	assert.Empty(t, problems, "a cancelled check does not run its probes")
 }
 
@@ -477,19 +498,19 @@ synthesis_agent = "test"
 func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
-	problems, _, _ := reviewAgentProblems(t.Context(), cfg)
+	problems, _, _, _ := reviewAgentProblems(t.Context(), cfg)
 	require.Empty(t, problems)
 
 	agent.MarkSignInNeeded("test", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
-	problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
+	problems, manual, automatic, _ := reviewAgentProblems(t.Context(), cfg)
 	want := "(sign-in needed) test isn't signed in. Sign in to its CLI."
 	assert.Equal(t, []string{want}, problems)
 	assert.Equal(t, problems, manual)
 	assert.Equal(t, problems, automatic)
 
 	agent.ClearSignInNeeded("test")
-	problems, _, _ = reviewAgentProblems(t.Context(), cfg)
+	problems, _, _, _ = reviewAgentProblems(t.Context(), cfg)
 	assert.Empty(t, problems)
 }
 
@@ -520,9 +541,16 @@ func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 	const name = "signout-health-agent"
 	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
 	c := newAgentHealthCache()
+	var runs atomic.Int32
+	preflightSignedOut := false
 	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		runs.Add(1)
+		agent.SetProbedCodexSignOut("codex", preflightSignedOut)
+		if preflightSignedOut {
+			return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{automaticSignIn: "sign in"}
+		}
 		if agent.SignInNeeded(name) {
-			return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{}
+			return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{manualSignIn: "sign in"}
 		}
 		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 	}
@@ -534,9 +562,24 @@ func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 
 	agent.MarkSignInNeeded(name, "")
 	assert.False(t, c.observe(cfg).Healthy, "status right after the failed review must report the sign-out")
+	c.wait()
+	checks := runs.Load()
+	c.settleSignIn(cfg)
+	assert.Equal(t, checks, runs.Load(), "a failed run's sign-out is not rechecked before each request")
 
 	agent.ClearSignInNeeded(name)
 	assert.True(t, c.observe(cfg).Healthy, "status right after a successful review must clear it")
+	c.wait()
+
+	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+	preflightSignedOut = true
+	c.refresh(cfg)
+	c.wait()
+	require.Equal(t, "sign in", c.availability.automaticSignIn)
+	preflightSignedOut = false
+	availability := c.observeAvailability(cfg)
+	assert.True(t, availability.automatic)
+	assert.Empty(t, availability.automaticSignIn)
 }
 
 // A sign-in change that lands while a check is running may have been missed by
@@ -584,7 +627,7 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	server.agentHealth.wait()
 	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 		return storage.ComponentHealth{Name: "agents"}, agentAvailability{
-			manualSignIn: "sign in for manual", automaticSignIn: "sign in for automatic",
+			manualSignIn: "sign in for manual", automaticSignIn: "sign in for automatic", automaticAgent: "codex",
 		}
 	}
 	server.agentHealth.refresh(server.configWatcher.Config())
@@ -596,6 +639,7 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 
 	assert.Equal(t, "sign in for manual", status.Body.ReviewAgentSignIn)
 	assert.Equal(t, "sign in for automatic", status.Body.AutomaticReviewAgentSignIn)
+	assert.Equal(t, "codex", status.Body.AutomaticReviewAgent)
 }
 
 func TestReviewAgentHealthSignIn(t *testing.T) {
@@ -743,6 +787,9 @@ agent = "test"
 			assert.Equal(t, !tt.automaticDown, availability.automatic, health.Message)
 			assert.Equal(t, tt.manualSignIn, availability.manualSignIn)
 			assert.Equal(t, tt.automaticSignIn, availability.automaticSignIn)
+			if tt.name == "backup runs the review" {
+				assert.Equal(t, "codex", availability.automaticAgent)
+			}
 		})
 	}
 }
@@ -755,6 +802,8 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 	missingRepo.CommitFile(".roborev.toml", `agent = "codex"`, "use codex")
 	require.NoError(t, os.WriteFile(filepath.Join(missingRepo.Path(), ".git", "hooks", "post-commit"),
 		[]byte("#!/bin/sh\n# roborev\n"), 0o755))
+	unhookedRepo := testutil.NewGitRepo(t)
+	unhookedRepo.CommitFile(".roborev.toml", `agent = "codex"`, "use codex")
 	agent.MarkSignInNeeded("test", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 	cfg := config.DefaultConfig()
@@ -770,11 +819,16 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 	}{
 		{
 			name: "watched checkout", repos: []watchedRepo{signedOut},
-			want: agentAvailability{manualSignIn: instruction, automaticSignIn: instruction},
+			want: agentAvailability{manualSignIn: instruction, automaticSignIn: instruction, automaticAgent: "test"},
 		},
 		{
 			name: "checkout without a hook does not explain an eligible one", repos: []watchedRepo{signedOut, missing},
-			want: agentAvailability{manualSignIn: instruction},
+			want: agentAvailability{manualSignIn: instruction, automaticAgent: "codex"},
+		},
+		{
+			name:  "checkouts with different agents name none",
+			repos: []watchedRepo{signedOut, {RootPath: unhookedRepo.Path()}},
+			want:  agentAvailability{manualSignIn: instruction, automaticSignIn: instruction},
 		},
 		{
 			name: "no valid checkout", repos: []watchedRepo{{RootPath: t.TempDir()}},
@@ -783,7 +837,119 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, repoReviewAvailability(t.Context(), cfg, tt.repos, global))
+			got := repoReviewAvailability(t.Context(), cfg, tt.repos, global)
+			got.problems = nil // covered by TestAgentHealthCacheRepositorySignIn
+			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	t.Cleanup(func() {
+		agent.ClearSignInNeeded("test")
+		agent.ClearSignInNeeded("codex")
+		agent.SetProbedCodexSignOut("", false)
+	})
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	cache.repos = func(context.Context) ([]watchedRepo, error) { return []watchedRepo{{RootPath: repo.Path()}}, nil }
+
+	repo.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	cfg.DefaultAgent = "codex"
+	agent.MarkSignInNeeded("codex", "codex")
+	cache.start(cfg)
+	cache.wait()
+	assert.True(t, cache.latest.Healthy, cache.latest.Message)
+	assert.Empty(t, cache.latest.Message)
+
+	cfg.DefaultAgent = "test"
+	repo.CommitFile(".roborev.toml", `agent = "codex"`, "configure")
+	cache.refresh(cfg)
+	cache.wait()
+	assert.False(t, cache.latest.Healthy)
+	assert.Contains(t, cache.latest.Message, "codex isn't signed in")
+	working := testutil.NewGitRepo(t)
+	working.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	cache.repos = func(context.Context) ([]watchedRepo, error) {
+		return []watchedRepo{{RootPath: repo.Path()}, {RootPath: working.Path()}}, nil
+	}
+	cache.refresh(cfg)
+	cache.wait()
+	assert.True(t, cache.availability.manual)
+	assert.True(t, cache.availability.automatic)
+	assert.False(t, cache.latest.Healthy)
+	assert.Equal(t, 1, strings.Count(cache.latest.Message, "codex isn't signed in"))
+	cache.repos = func(context.Context) ([]watchedRepo, error) { return []watchedRepo{{RootPath: repo.Path()}}, nil }
+
+	// A repo's other errors show while the default agent is signed out.
+	cfg.DefaultAgent = "codex"
+	cfg.GeminiCmd = filepath.Join(t.TempDir(), "no-gemini")
+	repo.CommitFile(".roborev.toml", `agent = "gemini"`, "configure")
+	cache.refresh(cfg)
+	cache.wait()
+	assert.False(t, cache.latest.Healthy)
+	assert.Contains(t, cache.latest.Message, "gemini")
+}
+
+func TestCodexHealthRefreshAndProbeCount(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	command := filepath.Join(dir, "codex")
+	account := filepath.Join(dir, "account")
+	count := filepath.Join(dir, "count")
+	script := `#!/bin/sh
+if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
+echo probe >> "$COUNT_FILE"
+while IFS= read -r line; do
+ case "$line" in
+ *'"id":2'*) cat "$ACCOUNT_FILE" ;;
+ *'"id":3'*) echo '{"id":3,"result":{"config":{"openai_base_url":null},"origins":{}}}' ;;
+ esac
+done
+`
+	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+	require.NoError(t, os.WriteFile(account, []byte(`{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}`+"\n"), 0o600))
+	t.Setenv("ACCOUNT_FILE", account)
+	t.Setenv("COUNT_FILE", count)
+	t.Setenv("CODEX_API_KEY", "")
+	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = command
+
+	health, direct := reviewAgentHealth(t.Context(), cfg)
+	const instruction = "codex isn't signed in. Run `codex login`."
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, instruction)
+	assert.False(t, direct.manual)
+	assert.False(t, direct.automatic)
+	assert.Equal(t, instruction, direct.automaticSignIn)
+	assert.Equal(t, "codex", direct.automaticAgent)
+	require.NoError(t, os.Remove(count))
+	agent.SetProbedCodexSignOut("", false)
+
+	cfg.DefaultAgent = "test"
+	first := testutil.NewGitRepo(t)
+	second := testutil.NewGitRepo(t)
+	first.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	second.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	repos := []watchedRepo{{RootPath: first.Path()}, {RootPath: second.Path()}}
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	cache.repos = func(context.Context) ([]watchedRepo, error) { return repos, nil }
+	cache.start(cfg)
+	cache.wait()
+	assert.NoFileExists(t, count)
+	first.CommitFile(".roborev.toml", `agent = "codex"`, "configure")
+	second.CommitFile(".roborev.toml", `agent = "codex"`, "configure")
+	cache.refresh(cfg)
+	cache.wait()
+	data, err := os.ReadFile(count)
+	require.NoError(t, err)
+	assert.Equal(t, "probe\n", string(data))
+	assert.NotEmpty(t, cache.availability.automaticSignIn)
 }

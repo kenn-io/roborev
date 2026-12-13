@@ -12,6 +12,7 @@ export interface DaemonStatus {
   address?: string;
   applied_jobs: number;
   auto_design?: AutoDesignStatus;
+  automatic_review_agent?: string;
   automatic_review_agent_sign_in?: string;
   automatic_review_agents_available: boolean;
   canceled_jobs: number;
