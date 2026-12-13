@@ -17,8 +17,9 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// signInNeededMarker ends every health problem caused by a signed-out agent.
-const signInNeededMarker = " (sign-in needed)"
+// signInNeededMarker precedes the sign-in instruction that ends every health
+// problem caused by a signed-out agent.
+const signInNeededMarker = "(sign-in needed) "
 
 type agentAvailability struct {
 	manual    bool
@@ -63,10 +64,7 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 // backtick.
 func signInInstruction(problems []string) string {
 	for _, problem := range problems {
-		if instruction, ok := strings.CutSuffix(problem, signInNeededMarker); ok {
-			if i := strings.LastIndex(instruction, ": "); i >= 0 {
-				return instruction[i+len(": "):]
-			}
+		if _, instruction, ok := strings.Cut(problem, signInNeededMarker); ok {
 			return instruction
 		}
 	}
@@ -78,7 +76,7 @@ func signInInstruction(problems []string) string {
 // message stays short; the long PATH would only bury the sign-in instruction.
 func agentHealthMessage(problems []string) string {
 	message := strings.Join(problems, "; ")
-	if slices.ContainsFunc(problems, func(p string) bool { return !strings.HasSuffix(p, signInNeededMarker) }) {
+	if slices.ContainsFunc(problems, func(p string) bool { return !strings.Contains(p, signInNeededMarker) }) {
 		message = fmt.Sprintf("%s (daemon PATH=%s)", message, os.Getenv("PATH"))
 	}
 	return message
@@ -519,7 +517,7 @@ func singleReviewAgentError(repoCfg *config.RepoConfig, cfg *config.Config) (str
 	)
 	if err == nil && agent.SignInNeeded(a.Name()) &&
 		!backupCanRun(repoCfg, resolution.BackupAgent, cfg) {
-		err = errors.New(agent.SignInMessage(a.Name()) + signInNeededMarker)
+		err = errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
 	}
 	return resolution.PreferredAgent, err
 }

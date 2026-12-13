@@ -483,7 +483,7 @@ func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
 	agent.MarkSignInNeeded("test", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 	problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
-	want := "test isn't signed in. Sign in to its CLI. (sign-in needed)"
+	want := "(sign-in needed) test isn't signed in. Sign in to its CLI."
 	assert.Equal(t, []string{want}, problems)
 	assert.Equal(t, problems, manual)
 	assert.Equal(t, problems, automatic)
@@ -709,6 +709,16 @@ synthesis_agent = "codex"
 `,
 			signedOut: []string{"test"}, manualDown: true, automaticDown: true,
 			manualSignIn: instruction, automaticSignIn: instruction,
+		},
+		{
+			name: "colon in the agent name stays in the instruction",
+			config: `default_agent = "acp.team: reviewer"
+[acp."team: reviewer"]
+command = "codex"
+`,
+			signedOut: []string{"acp.team: reviewer"}, manualDown: true, automaticDown: true,
+			manualSignIn:    "acp.team: reviewer isn't signed in. Sign in to its CLI.",
+			automaticSignIn: "acp.team: reviewer isn't signed in. Sign in to its CLI.",
 		},
 		{
 			name: "synthesis without a backup", config: synthesisPanel, signedOut: []string{"test"},

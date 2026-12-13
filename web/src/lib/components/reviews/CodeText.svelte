@@ -1,11 +1,11 @@
 <script lang="ts">
-  // Shows each backtick-quoted part of a sentence, such as a command, as code.
+  // Shows the command of a closing "Run `command`." as code. The rest, such as
+  // an agent name, stays plain text even when it holds a backtick.
   let { text }: { text: string } = $props();
+  const run = $derived(/^([\s\S]*Run )`([^`]+)`\.$/.exec(text));
 </script>
 
-{#each text.split("`") as part, index (index)}{#if index % 2 === 1}<code
-      >{part}</code
-    >{:else}{part}{/if}{/each}
+{#if run}{run[1]}<code>{run[2]}</code>.{:else}{text}{/if}
 
 <style>
   code {
