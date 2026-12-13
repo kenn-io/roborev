@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -622,6 +623,20 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	assert.Equal(t, "codex", status.Body.AutomaticReviewAgent)
 }
 
+func TestAgentHealthObserveReturnsBeforeStatusTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := newAgentHealthCache()
+		defer cache.stop()
+		cache.run = func(ctx context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
+			<-ctx.Done()
+			return storage.ComponentHealth{}, agentAvailability{}
+		}
+		start := time.Now()
+		cache.observe(config.DefaultConfig())
+		assert.Less(t, time.Since(start), time.Second)
+	})
+}
+
 func TestReviewAgentHealthSignIn(t *testing.T) {
 	codex := "codex"
 	if runtime.GOOS == "windows" {
@@ -860,6 +875,28 @@ func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
 	cache.wait()
 	assert.False(t, cache.latest.Healthy)
 	assert.Contains(t, cache.latest.Message, "gemini")
+}
+
+func TestAgentHealthReportsSignedOutCheckoutAlongsideWorkingCheckout(t *testing.T) {
+	signedOut := testutil.NewGitRepo(t)
+	signedOut.CommitFile(".roborev.toml", `agent = "codex"`, "configure")
+	working := testutil.NewGitRepo(t)
+	working.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	agent.MarkSignInNeeded("codex", "codex")
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	cache.repos = func(context.Context) ([]watchedRepo, error) {
+		return []watchedRepo{{RootPath: signedOut.Path()}, {RootPath: working.Path()}}, nil
+	}
+	cache.start(cfg)
+	cache.wait()
+	assert.True(t, cache.availability.manual)
+	assert.True(t, cache.availability.automatic)
+	assert.False(t, cache.latest.Healthy)
+	assert.Equal(t, 1, strings.Count(cache.latest.Message, "codex isn't signed in"))
 }
 
 func TestCodexHealthRefreshAndProbeCount(t *testing.T) {

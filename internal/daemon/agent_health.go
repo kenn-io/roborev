@@ -182,11 +182,10 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 					}
 				}
 				for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
-					if instruction != "" {
+					if instruction != "" && !slices.Contains(problems, signInNeededMarker+instruction) {
 						problems = append(problems, signInNeededMarker+instruction)
 					}
 				}
-				problems = slices.Compact(problems)
 				health.Healthy = len(problems) == 0
 				health.Message = agentHealthMessage(problems)
 			}
@@ -258,9 +257,9 @@ func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 }
 
 // signInSettleTimeout bounds how long a request waits for a check that a
-// sign-in change made stale or the first check; roborev status stops waiting
-// for health after two seconds.
-const signInSettleTimeout = time.Second
+// sign-in change made stale or the first check, staying under the shortest
+// one-second status timeout.
+const signInSettleTimeout = 750 * time.Millisecond
 
 // settleSignIn waits for the first check, a fresh check after a sign-in state
 // change, or when the cached result asks the user to sign in. A running check
@@ -336,9 +335,9 @@ func (c *agentHealthCache) stop() {
 // checkouts that decide whether its kind of review can run. When no valid
 // checkout exists, automatic availability and both instructions come from
 // global. A path that is not the root of its own checkout is skipped, as
-// enqueue would review the enclosing checkout in its place. For a kind of
-// review none of these checkouts can run, problems holds their errors, except
-// the signed-out ones that the instructions cover.
+// enqueue would review the enclosing checkout in its place. problems holds
+// every checkout's sign-in problem, and the other errors of a kind of review
+// none of these checkouts can run.
 func repoReviewAvailability(
 	ctx context.Context, cfg *config.Config, repos []watchedRepo, global agentAvailability,
 ) agentAvailability {
@@ -416,15 +415,13 @@ func repoReviewAvailability(
 	if validRepos == 0 {
 		manualSignIn = global.manualSignIn
 	}
+	problems := signedOutProblems(slices.Concat(manualProblems, anyValidProblems))
 	if manualOK {
-		manualSignIn = ""
-		manualProblems = nil
+		manualSignIn, manualProblems = "", nil
 	}
 	if automaticOK {
-		automaticSignIn = ""
-		automaticProblems = nil
+		automaticSignIn, automaticProblems = "", nil
 	}
-	var problems []string
 	for _, problem := range slices.Concat(manualProblems, automaticProblems) {
 		if !strings.Contains(problem, signInNeededMarker) && !slices.Contains(problems, problem) {
 			problems = append(problems, problem)
@@ -438,6 +435,19 @@ func repoReviewAvailability(
 		automaticSignIn: automaticSignIn,
 		automaticAgent:  soleAgent(agents),
 	}
+}
+
+// signedOutProblems returns each sign-in instruction in problems once, behind
+// signInNeededMarker and without any panel name that preceded it.
+func signedOutProblems(problems []string) []string {
+	var signedOut []string
+	for _, problem := range problems {
+		_, instruction, ok := strings.Cut(problem, signInNeededMarker)
+		if ok && !slices.Contains(signedOut, signInNeededMarker+instruction) {
+			signedOut = append(signedOut, signInNeededMarker+instruction)
+		}
+	}
+	return signedOut
 }
 
 // soleAgent returns the agent every result names, or "" when they differ.
