@@ -1650,3 +1650,76 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "project-model", opts.Model)
 }
+
+func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
+	const signedOut, current = "rerun-signed-out", "rerun-signed-in"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: signedOut})
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: current})
+	db, repoPath := testutil.OpenTestDBWithDir(t)
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = current
+	server := NewServer(db, cfg, "")
+	repo, err := db.GetOrCreateRepo(repoPath)
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, "rerun-signin", "Author", "Subject", time.Now())
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-signin", Agent: signedOut,
+		Model: "old-model", RequestedModel: "old-model", RequestedProvider: "old-provider",
+	})
+	require.NoError(t, err)
+
+	failAndRerun := func(failedAgent string) *storage.ReviewJob {
+		claimed, err := db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		_, err = db.FailJob(job.ID, "worker-1", agent.SignInErrorText(failedAgent, "", "Not logged in"))
+		require.NoError(t, err)
+		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
+		w := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(w, req)
+		testutil.AssertStatusCode(t, w, http.StatusOK)
+		updated, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		return updated
+	}
+
+	for _, failedAgent := range []string{signedOut, current} {
+		updated := failAndRerun(failedAgent)
+		assert.Equal(t, storage.JobStatusQueued, updated.Status)
+		assert.Equal(t, current, updated.Agent)
+		assert.Empty(t, updated.Model)
+		assert.Empty(t, updated.Provider)
+		assert.Empty(t, updated.RequestedModel)
+		assert.Empty(t, updated.RequestedProvider)
+	}
+}
+
+func TestRerunKeepsStoredAgent(t *testing.T) {
+	const stored, current = "rerun-kept", "rerun-current"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: stored})
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: current})
+	repoPath := t.TempDir()
+	signInError := agent.SignInErrorText(stored, "", "Not logged in")
+	for _, tt := range []struct {
+		name, configured string
+		job              storage.ReviewJob
+	}{
+		{"other failure", current, storage.ReviewJob{JobType: storage.JobTypeReview, Error: "agent: failed\n\nDetails: codex isn't signed in."}},
+		{"review prompt", current, storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceReviewPrompt, Error: signInError}},
+		{"goal review", current, storage.ReviewJob{JobType: storage.JobTypeGoalReview, Error: signInError}},
+		{"unchanged setting", stored, storage.ReviewJob{JobType: storage.JobTypeReview, Error: signInError}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.DefaultAgent = tt.configured
+			job := tt.job
+			job.Agent, job.RepoPath, job.RequestedModel = stored, repoPath, "requested-model"
+			opts, err := resolveRerunOpts(&job, cfg, nil, "")
+			require.NoError(t, err)
+			assert.NotEqual(t, current, opts.Agent)
+			assert.Equal(t, "requested-model", opts.Model)
+			assert.False(t, opts.ClearRequested)
+		})
+	}
+}

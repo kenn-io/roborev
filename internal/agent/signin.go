@@ -71,6 +71,15 @@ func SignInErrorText(name, command, details string) string {
 	return signInMessage(name, command) + "\n\nDetails: " + strings.TrimSpace(details)
 }
 
+// IsSignInFailure reports whether a stored job error has the shape
+// SignInErrorText writes. It names no agent, since the agent that ran can be a
+// stand-in for the job's stored agent.
+func IsSignInFailure(stored string) bool {
+	summary, _, found := strings.Cut(stored, "\n\nDetails: ")
+	return found && !strings.Contains(summary, "\n") &&
+		strings.Contains(summary, " isn't signed in.")
+}
+
 // MarkSignInNeeded records that name failed with a sign-in error from the
 // executable command. It stays recorded until a run by that agent succeeds.
 func MarkSignInNeeded(name, command string) {
