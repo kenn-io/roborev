@@ -124,9 +124,9 @@
   const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const local = $derived(stores.getCapabilities().rerunJob);
   // On the daemon's own computer, the Add repository box also names this folder.
-  const initFolder = $derived(local ? path : genericFolder);
+  const initFolder = $derived(local ? path.trim() : genericFolder);
   const genericInitCommands = $derived(
-    initFolder.trim() === ""
+    initFolder === ""
       ? placeholderInitCommands
       : repoInitCommands(initFolder, !local),
   );

@@ -643,9 +643,7 @@ describe("first review", () => {
     await type("~");
     expect(await copied("macOS / Linux")).toBe("cd ~ && roborev init");
     await type("  ");
-    expect(await copied("macOS / Linux")).toBe(
-      "cd /path/to/repo && roborev init",
-    );
+    expect(await copied("macOS / Linux")).toBe("cd './  ' && roborev init");
     await type("repo");
     expect(await copied("macOS / Linux")).toBe("cd ./repo && roborev init");
     await type("/work/my repo");
@@ -827,11 +825,17 @@ describe("first review", () => {
 
     await type("/home/dev/demo");
     expect(commands()).toEqual([posix("/home/dev/demo")]);
+    // The command drops the same surrounding spaces as Add repository does.
+    await type(" /home/dev/demo");
+    expect(commands()).toEqual([posix("/home/dev/demo")]);
     await type("/home/dev/demo ");
-    expect(commands()).toEqual([posix("'/home/dev/demo '")]);
-    expect(await copiedCommand("Copy command")).toBe(
-      posix("'/home/dev/demo '"),
+    expect(commands()).toEqual([posix("/home/dev/demo")]);
+    expect(await copiedCommand("Copy command")).toBe(posix("/home/dev/demo"));
+    state.add.mockResolvedValue({ repositories: [] });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
     );
+    expect(state.add.mock.lastCall?.[0]).toEqual({ path: "/home/dev/demo" });
     await type("//server/share");
     expect(commands()).toEqual([
       windows("//server/share"),
