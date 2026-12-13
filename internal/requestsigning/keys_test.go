@@ -68,8 +68,25 @@ func TestNativeSecretInput(t *testing.T) {
 		_, err = ReadKey(k.ID, p, "")
 		require.Error(t, err)
 		require.NoError(t, os.Chmod(p, 0o600))
+		t.Setenv("HOME", filepath.Dir(p))
+		_, err = ReadKey(k.ID, "~/key", "")
+		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(p, []byte(strings.Repeat("0", 130)), 0o600))
 		_, err = ReadKey(k.ID, p, "")
 		require.Error(t, err)
 	})
+}
+
+func TestReadKeyRefusesRootOwnedWorldReadableFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode assertions")
+	}
+	const path = "/etc/hosts"
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o644 {
+		t.Skip("needs a root-owned 0644 file")
+	}
+	_, err = ReadKey("reader", path, "")
+	require.ErrorContains(t, err, "accessible to its owner only")
+	assert.NotContains(t, err.Error(), path)
 }

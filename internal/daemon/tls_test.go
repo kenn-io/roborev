@@ -222,6 +222,9 @@ func TestTLSKeyFilesAreRefused(t *testing.T) {
 	t.Setenv("ROBOREV_TEST_SIGNING_KEY", strings.Repeat("ab", 64))
 	for setting, load := range settings {
 		t.Run(setting+" missing", func(t *testing.T) {
+			if runtime.GOOS == "windows" && setting == "remote.tls_key_file" {
+				t.Skip("remote listener requires POSIX permissions")
+			}
 			pki := newTestPKI(t)
 			keyFile := filepath.Join(filepath.Dir(pki.CAFile), "absent-key.pem")
 			check(t, setting, keyFile, "file is missing", func() error { return load(pki, keyFile) })

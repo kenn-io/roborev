@@ -42,10 +42,11 @@ others cannot write. On macOS and Linux, every parent directory up to `/` is
 checked. Initialization syncs the file and its parent directory before reporting
 success. A key that was written but not synced is left in place. The secret file
 contains 128 lowercase hex characters representing 64 random bytes. It must stay
-a [private secret file](../configuration.md#secret-files). A named environment
-variable containing the same hex format can replace `secret_file` with
-`secret_env`; never put the secret in command arguments, URLs, source files, or
-browser storage.
+a [private secret file](../configuration.md#secret-files). On macOS and Linux, a
+signing key must also be closed to group and others, so a root-owned `0644` file
+is refused. A named environment variable containing the same hex format can
+replace `secret_file` with `secret_env`; never put the secret in command
+arguments, URLs, source files, or browser storage.
 
 The signing key is the only credential a remote reader needs. The listener
 ignores the daemon `auth_key`, and readers never hold it, so a reader cannot use

@@ -20,11 +20,11 @@ func ReadKey(id, file, environment string) (Key, error) {
 	}
 	var raw string
 	if file != "" {
-		secret, err := secretfile.Resolve(file)
+		value, err := secretfile.ReadOwnerOnly(file)
 		if err != nil {
 			return Key{}, fmt.Errorf("signing secret_file: %w", err)
 		}
-		raw = secret.Value
+		raw = value
 	} else {
 		raw = os.Getenv(environment)
 	}

@@ -1190,7 +1190,7 @@ func TestLoadClientConfigWithInvalidDaemonConfig(t *testing.T) {
 		{"valid", "", ""},
 		{"new web warning", "[web]\nauth_token_file = 'missing-token'\n", "[web]"},
 		{"repeated web warning", "[web]\nauth_token_file = 'missing-token'\n", ""},
-		{"changed web warning", "[web]\nauth_token_file = 'another-missing-token'\n", "[web]"},
+		{"changed web warning", "[web]\nauth_token = 'token'\nauth_token_file = 'missing-token'\n", "[web]"},
 		{"new remote warning", "[web]\nauth_token_file = 'missing-token'\n[remote]\nenabled = true\n", "[remote]"},
 		{"repeated warnings", "[web]\nauth_token_file = 'missing-token'\n[remote]\nenabled = true\n", ""},
 	} {
