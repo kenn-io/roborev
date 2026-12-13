@@ -1416,11 +1416,27 @@ func TestSyncConfigPostgresURLExpandedFileRef(t *testing.T) {
 		assert.NotContains(t, err.Error(), dir)
 	})
 
-	t.Run("Validate warns when the password file is missing", func(t *testing.T) {
-		cfg := SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:" + filepath.Join(dir, "nope") + "}@localhost:5432/db"}
-		warnings := cfg.Validate()
-		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], "file that cannot be read")
+	t.Run("Validate warns when the password file is refused", func(t *testing.T) {
+		assertWarns := func(t *testing.T, path string) {
+			t.Helper()
+			cfg := SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:" + path + "}@localhost:5432/db"}
+			warnings := cfg.Validate()
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], "file that cannot be read")
+			assert.NotContains(t, warnings[0], path)
+		}
+		t.Run("missing", func(t *testing.T) {
+			assertWarns(t, filepath.Join(dir, "nope"))
+		})
+		t.Run("world-readable", func(t *testing.T) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs POSIX modes on a file not owned by root")
+			}
+			shared := filepath.Join(dir, "shared.pw")
+			require.NoError(t, os.WriteFile(shared, []byte("s3cr3t"), 0o600))
+			require.NoError(t, os.Chmod(shared, 0o644))
+			assertWarns(t, shared)
+		})
 	})
 
 	t.Run("empty file selector is refused", func(t *testing.T) {

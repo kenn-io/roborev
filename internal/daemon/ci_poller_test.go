@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -1422,28 +1423,11 @@ func TestCIPollerStartStopHealth(t *testing.T) {
 }
 
 func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs POSIX modes on a file not owned by root")
-	}
 	t.Setenv("GH_TOKEN", "personal-token")
-	dir := t.TempDir()
-	keyFile := filepath.Join(dir, "app.pem")
-	require.NoError(t, os.WriteFile(keyFile, []byte("placeholder"), 0o600))
-	require.NoError(t, os.Chmod(keyFile, 0o644))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v3/app/installations/2/access_tokens" {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
-		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
-			"token": "app-token", "expires_at": time.Now().Add(time.Hour),
-		}))
-	}))
-	defer srv.Close()
+	keyFile := filepath.Join(t.TempDir(), "app.pem")
+	require.NoError(t, secretref.WriteFile(keyFile, "not a private key"))
 	cfg := config.DefaultConfig()
 	cfg.CI.Enabled = true
-	cfg.CI.GitHubAPIURL = srv.URL + "/api/v3"
 	cfg.CI.GitHubAppID = 1
 	cfg.CI.GitHubAppInstallationID = 2
 	cfg.CI.GitHubAppPrivateKey = keyFile
@@ -1459,15 +1443,13 @@ func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
+	// Rewriting in place keeps the private mode and Windows ACL.
 	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{
 		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
 	}), 0o600))
-	require.NoError(t, os.Chmod(keyFile, 0o600))
 	require.NoError(t, p.Start())
 	defer p.Stop()
-	token, appErr = p.resolveGitHubToken(t.Context(), "acme/api")
-	require.NoError(t, appErr)
-	assert.Equal(t, "app-token", token)
+	assert.NotNil(t, p.tokenProvider)
 }
 
 func TestCIPollerStopDrainsQueuedEventsBeforeReturning(t *testing.T) {

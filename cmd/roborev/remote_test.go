@@ -184,8 +184,7 @@ func TestRemoteListAndShowRejectUsageBeforeConnecting(t *testing.T) {
 }
 
 func TestSigningInitWritesPrivateNewFiles(t *testing.T) {
-	dir := t.TempDir()
-	key := filepath.Join(dir, "reader.key")
+	key := filepath.Join(t.TempDir(), "reader.key")
 	cmd := signingInitCmd()
 	cmd.SetArgs([]string{"--secret-file", key})
 	if runtime.GOOS == "windows" {

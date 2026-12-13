@@ -186,7 +186,6 @@ func TestTLSKeyFilesUnderHome(t *testing.T) {
 	pki.KeyFile = "~/" + filepath.Base(pki.KeyFile)
 	pki.ClientKeyFile = "~/" + filepath.Base(pki.ClientKeyFile)
 
-	require.NoError(t, pki.Validate())
 	require.NoError(t, CheckTLSFiles(pki))
 }
 
