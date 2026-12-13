@@ -99,6 +99,7 @@
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
     flex-wrap: wrap;
+    max-width: 100%;
   }
 
   .conn-indicator {
@@ -179,5 +180,12 @@
   .retry-btn:hover {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
+  }
+
+  /* The row wraps here, which strands dividers at line ends. */
+  @media (max-width: 640px) {
+    .separator {
+      display: none;
+    }
   }
 </style>
