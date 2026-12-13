@@ -83,8 +83,8 @@ func SignInErrorText(name, command, details string) string {
 func IsSignInFailure(stored string) bool {
 	summary, _, found := strings.Cut(stored, "\n\nDetails: ")
 	name, guidance, signedOut := strings.Cut(summary, signedOutPhrase)
-	// An ACP agent name can hold spaces and colons.
-	if !found || !signedOut || name == "" || strings.Contains(name, "\n") {
+	// An ACP agent name can hold spaces, colons, and newlines.
+	if !found || !signedOut || name == "" {
 		return false
 	}
 	switch guidance {
