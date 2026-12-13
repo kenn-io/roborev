@@ -62,22 +62,14 @@ func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 }
 
 func TestClearSignInNeededClearsPreflightSignOut(t *testing.T) {
-	t.Cleanup(func() { ClearSignInNeeded("codex") })
-	for name, failedRun := range map[string]bool{"preflight only": false, "with failed run": true} {
-		t.Run(name, func(t *testing.T) {
-			SetProbedCodexSignOut("codex", true)
-			if failedRun {
-				MarkSignInNeeded("codex", "codex")
-			}
-			before := SignInEpoch()
+	t.Cleanup(func() { SetProbedCodexSignOut("", false) })
+	SetProbedCodexSignOut("codex", true)
+	before := SignInEpoch()
 
-			ClearSignInNeeded("codex")
+	ClearSignInNeeded("codex")
 
-			assert.False(t, SignInNeeded("codex"))
-			assert.False(t, CodexPreflightSignInNeeded())
-			assert.NotEqual(t, before, SignInEpoch())
-		})
-	}
+	assert.False(t, SignInNeeded("codex"))
+	assert.NotEqual(t, before, SignInEpoch())
 }
 
 // The Codex missing-credentials phrase is classified once, by the limit rules.

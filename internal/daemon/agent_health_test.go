@@ -533,7 +533,6 @@ func TestReviewAgentHealthShowsDaemonPathOnlyWhenItExplainsTheProblem(t *testing
 // health request must report it, rather than the result cached before the
 // failure.
 func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
-	agent.SetProbedCodexSignOut("", false)
 	cfg := config.DefaultConfig()
 	const name = "signout-health-agent"
 	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
