@@ -111,6 +111,34 @@ describe("App", () => {
     appOpened.reportCoreAction.mockClear();
   });
 
+  test("swaps the brand for the repository picker inside a host tab", async () => {
+    vi.stubGlobal("__KIT_UI_HOST_THEME_CHOICE__", {
+      subscribe: () => () => undefined,
+    });
+    try {
+      renderAuthenticatedApp("/reviews", () => undefined);
+
+      const header = await screen.findByRole("banner");
+      expect(
+        await within(header).findByTitle("Filter by repository"),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Roborev" })).toBeNull();
+      expect(screen.getAllByTitle("Filter by repository")).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("opens settings from the gear, not a tab", async () => {
+    renderAuthenticatedApp("/reviews", () => undefined);
+
+    const tabs = await screen.findByRole("navigation", { name: "Application" });
+    expect(within(tabs).queryByRole("button", { name: "Settings" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(location.pathname).toBe("/settings");
+  });
+
   test("keeps a settings draft when navigating away and back", async () => {
     let settingsLoads = 0;
     renderAuthenticatedApp("/reviews", (url) => {

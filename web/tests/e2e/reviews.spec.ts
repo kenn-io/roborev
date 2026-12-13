@@ -333,7 +333,7 @@ test.describe.serial("native review workspace", () => {
       .fill("no-such-fixture-ref");
 
     await expect(
-      page.getByText("No jobs found", { exact: true }),
+      page.getByText("No reviews match", { exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("searchbox", { name: "Search by ref" }),
@@ -342,6 +342,12 @@ test.describe.serial("native review workspace", () => {
     await expect(page.locator(".count-running")).toContainText("0 running");
     await expect(page.locator(".count-done")).toContainText("0 done");
     await expect(page.locator(".count-failed")).toContainText("0 failed");
+
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(
+      page.getByRole("searchbox", { name: "Search by ref" }),
+    ).toHaveValue("");
+    await expect(page.locator(".job-row").first()).toBeVisible();
   });
 
   test("opens a deep-linked rich review with comments", async ({ page }) => {
@@ -459,10 +465,13 @@ test.describe.serial("native review workspace", () => {
 
     await page.reload();
     await expect(
-      page.getByText("Roborev daemon not reachable", { exact: true }),
+      page.getByText("Can't reach Roborev", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Error code: 503", { exact: true }),
     ).toBeVisible();
     unavailable = false;
-    await page.getByRole("button", { name: "Retry" }).click();
+    await page.getByRole("button", { name: "Try again" }).click();
     await expect(
       page.getByRole("region", { name: "Review jobs" }),
     ).toBeVisible();
@@ -483,14 +492,14 @@ test.describe.serial("native review workspace", () => {
     );
 
     await selectStatus(page, "Failed");
-    await expect(page.locator(".error-bar")).toContainText(
-      "Failed to load jobs",
-    );
+    await expect(
+      page.getByText("Error code: 503", { exact: true }),
+    ).toBeVisible();
     await expect(jobRow(page, 52)).toBeVisible();
 
     await page.unroute("**/api/jobs?**");
     await selectStatus(page, "All statuses");
-    await expect(page.locator(".error-bar")).toHaveCount(0);
+    await expect(page.getByText("Error code: 503")).toHaveCount(0);
     await expect(jobRow(page, 52)).toBeVisible();
   });
 
@@ -677,11 +686,26 @@ test.describe.serial("native review workspace", () => {
 
     await page.keyboard.press("?");
     await expect(
-      page.getByText("Keyboard Shortcuts", { exact: true }),
+      page.getByText("Keyboard shortcuts", { exact: true }),
     ).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(
-      page.getByText("Keyboard Shortcuts", { exact: true }),
+      page.getByText("Keyboard shortcuts", { exact: true }),
+    ).toHaveCount(0);
+
+    // The sheet's search box takes focus and accepts ? as a key to look up.
+    await page.keyboard.press("?");
+    const shortcutSearch = page.getByRole("searchbox", {
+      name: "Search shortcuts",
+    });
+    await expect(shortcutSearch).toBeFocused();
+    await page.keyboard.press("?");
+    await expect(shortcutSearch).toHaveValue("?");
+    // Escape empties the box, then closes the sheet.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByText("Keyboard shortcuts", { exact: true }),
     ).toHaveCount(0);
 
     await page.keyboard.press("j");

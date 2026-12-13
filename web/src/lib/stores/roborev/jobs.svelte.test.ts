@@ -925,6 +925,42 @@ describe("createJobsStore event stream", () => {
     store.disconnectEventStream(secondLease);
   });
 
+  it("keeps a failed first load on screen when the event stream reloads", async () => {
+    stubEventStream();
+    const api = {
+      listJobs: vi.fn().mockRejectedValue(new Error("request failed")),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+
+    const load = loadJobs(store);
+    const eventOwner = store.connectEventStream("/api/roborev");
+    await load;
+    await vi.waitFor(() => expect(store.getError()).not.toBeNull());
+    store.disconnectEventStream(eventOwner);
+  });
+
+  it("stays quiet when a live reload fails over a loaded empty list", async () => {
+    stubEventStream();
+    const api = {
+      listJobs: vi
+        .fn()
+        .mockResolvedValueOnce({
+          jobs: [],
+          has_more: false,
+          stats: { done: 0, closed: 0, open: 0 },
+        })
+        .mockRejectedValue(new Error("request failed")),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+    await loadJobs(store);
+
+    const eventOwner = store.connectEventStream("/api/roborev");
+    await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.isLoading()).toBe(false));
+    expect(store.getError()).toBeNull();
+    store.disconnectEventStream(eventOwner);
+  });
+
   it("parses split NDJSON events and cancels an active response body", async () => {
     const encoder = new TextEncoder();
     let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;

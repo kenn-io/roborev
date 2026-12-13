@@ -83,11 +83,11 @@
   .daemon-status {
     display: flex;
     align-items: center;
-    gap: var(--space-5);
+    gap: var(--space-2) var(--space-5);
     color: var(--text-muted);
     font-size: var(--font-size-xs);
     font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
+    min-width: 0;
     flex-wrap: wrap;
   }
 
@@ -121,6 +121,13 @@
     height: 12px;
     flex-shrink: 0;
     background: var(--border-default);
+  }
+
+  /* Wrapped onto several lines, the rules would dangle at the line ends. */
+  @media (max-width: 640px) {
+    .separator {
+      display: none;
+    }
   }
 
   .status-item {

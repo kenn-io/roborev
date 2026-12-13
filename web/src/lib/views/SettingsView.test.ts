@@ -62,7 +62,13 @@ function makeSettings(): WebSettings {
 
 async function renderLoaded(editable = true) {
   render(SettingsView, { props: { editable } });
-  return screen.findByRole("button", { name: "Save" });
+  // The category list appears once the settings have loaded.
+  await screen.findByRole("button", { name: "Repositories" });
+}
+
+// The footer mounts only with something to save, so look the button up late.
+function saveButton() {
+  return screen.getByRole("button", { name: "Save" });
 }
 
 describe("SettingsView", () => {
@@ -101,8 +107,8 @@ describe("SettingsView", () => {
   });
 
   it("saves a changed agent and skip pattern after an edit", async () => {
-    const save = await renderLoaded();
-    expect(save).toBeDisabled();
+    await renderLoaded();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 
     await fireEvent.click(
       screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
@@ -110,7 +116,7 @@ describe("SettingsView", () => {
     await fireEvent.click(
       await screen.findByRole("option", { name: "claude-code" }),
     );
-    expect(save).toBeEnabled();
+    expect(saveButton()).toBeEnabled();
 
     await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
     const patterns = screen.getByLabelText("Files to skip");
@@ -123,7 +129,7 @@ describe("SettingsView", () => {
     saved.review.agent = "claude-code";
     saved.exclude_patterns = ["*.lock", "generated/**"];
     api.putWebSettings.mockResolvedValue(saved);
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
 
     expect(api.putWebSettings).toHaveBeenCalledTimes(1);
     const body = api.putWebSettings.mock.calls[0]?.[0];
@@ -140,7 +146,7 @@ describe("SettingsView", () => {
     expect(body.review_guidelines).toBe("Prefer small functions.");
     expect(await screen.findByText("Saved")).toBeInTheDocument();
     expect(patterns).toHaveValue("*.lock\ngenerated/**");
-    expect(save).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
   });
 
   it("clears one override, restores it on discard, and saves the rest", async () => {
@@ -158,8 +164,7 @@ describe("SettingsView", () => {
       },
     ];
     api.getWebSettings.mockResolvedValue(initial);
-    const save = await renderLoaded();
-    const discard = screen.getByRole("button", { name: "Discard" });
+    await renderLoaded();
 
     expect(
       screen.getByText("Reviews · High reasoning agent"),
@@ -177,13 +182,13 @@ describe("SettingsView", () => {
       screen.queryByText("Reviews · High reasoning agent"),
     ).not.toBeInTheDocument();
     expect(screen.getByText("Fixes · Low reasoning model")).toBeInTheDocument();
-    expect(save).toBeEnabled();
+    expect(saveButton()).toBeEnabled();
 
-    await fireEvent.click(discard);
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(
       screen.getByText("Reviews · High reasoning agent"),
     ).toBeInTheDocument();
-    expect(save).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 
     await fireEvent.click(
       screen.getByRole("button", {
@@ -193,7 +198,7 @@ describe("SettingsView", () => {
     const saved = makeSettings();
     saved.overrides = [initial.overrides[1]!];
     api.putWebSettings.mockResolvedValue(saved);
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
 
     expect(api.putWebSettings).toHaveBeenCalledTimes(1);
     expect(api.putWebSettings.mock.calls[0]?.[0].overrides).toEqual([
@@ -207,7 +212,7 @@ describe("SettingsView", () => {
     expect(
       screen.queryByText("Reviews · High reasoning agent"),
     ).not.toBeInTheDocument();
-    expect(save).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
   });
 
   it.each([
@@ -225,14 +230,14 @@ describe("SettingsView", () => {
         initial[key] = { agent: "codex", model: "old-model", reasoning: "" };
       }
       api.getWebSettings.mockResolvedValue(initial);
-      const save = await renderLoaded();
+      await renderLoaded();
       await fireEvent.click(screen.getByRole("combobox", { name: agentLabel }));
       await fireEvent.click(
         await screen.findByRole("option", { name: "claude-code" }),
       );
       expect(screen.getByRole("textbox", { name: modelLabel })).toHaveValue("");
       api.putWebSettings.mockResolvedValue(initial);
-      await fireEvent.click(save);
+      await fireEvent.click(saveButton());
       expect(api.putWebSettings.mock.calls[0]?.[0][key]).toEqual(
         key === "backup"
           ? { agent: "claude-code", model: "" }
@@ -257,7 +262,7 @@ describe("SettingsView", () => {
   it.each([400, 409])(
     "keeps the draft after a %s save error",
     async (status) => {
-      const save = await renderLoaded();
+      await renderLoaded();
       await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
       const guidelines = screen.getByLabelText("Review instructions");
       await fireEvent.input(guidelines, { target: { value: "My draft" } });
@@ -270,12 +275,12 @@ describe("SettingsView", () => {
           },
         ),
       );
-      await fireEvent.click(save);
+      await fireEvent.click(saveButton());
       expect(
         await screen.findByText("Settings could not be saved."),
       ).toBeInTheDocument();
       expect(guidelines).toHaveValue("My draft");
-      await waitFor(() => expect(save).toBeEnabled());
+      await waitFor(() => expect(saveButton()).toBeEnabled());
       if (status === 409) {
         const updated = makeSettings();
         updated.review_guidelines = "Latest settings";
@@ -293,7 +298,7 @@ describe("SettingsView", () => {
   );
 
   it("disables every control for a remote session", async () => {
-    const save = await renderLoaded(false);
+    await renderLoaded(false);
     expect(
       screen.getByText("Settings can only be changed from this computer."),
     ).toBeInTheDocument();
@@ -303,7 +308,7 @@ describe("SettingsView", () => {
     expect(
       screen.getByRole("textbox", { name: "Reviews default model" }),
     ).toBeDisabled();
-    expect(save).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
   it("shows the canonical agent's saved price", async () => {
@@ -318,7 +323,7 @@ describe("SettingsView", () => {
   });
 
   it("saves limits, budget prices in cents, and retention", async () => {
-    const save = await renderLoaded();
+    await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
 
     const workers = screen.getByRole("spinbutton", { name: "Reviews at once" });
@@ -343,7 +348,7 @@ describe("SettingsView", () => {
     );
 
     api.putWebSettings.mockResolvedValue(makeSettings());
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
 
     expect(api.putWebSettings.mock.calls[0]?.[0]).toMatchObject({
       max_workers: 300,
@@ -363,8 +368,7 @@ describe("SettingsView", () => {
   });
 
   it("saves, discards, and reloads added agent prices", async () => {
-    const save = await renderLoaded();
-    const discard = screen.getByRole("button", { name: "Discard" });
+    await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
     const name = screen.getByRole("textbox", { name: "Agent name" });
     await fireEvent.input(name, { target: { value: " acp.repo-reviewer " } });
@@ -374,7 +378,8 @@ describe("SettingsView", () => {
     await waitFor(() => expect(price).toHaveFocus());
     expect(price).toHaveValue("");
     expect(name).toHaveValue("");
-    expect(save).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+    const discard = screen.getByRole("button", { name: "Discard" });
     expect(discard).toBeEnabled();
 
     await fireEvent.input(price, { target: { value: "0.23" } });
@@ -382,7 +387,7 @@ describe("SettingsView", () => {
     saved.revision = "saved-revision";
     saved.budget.agent_costs["acp.repo-reviewer"] = 23;
     api.putWebSettings.mockResolvedValue(saved);
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
 
     expect(api.putWebSettings.mock.calls[0]?.[0].budget.agent_costs).toEqual({
       codex: 12,
@@ -393,7 +398,7 @@ describe("SettingsView", () => {
     expect(
       screen.getByRole("spinbutton", { name: "acp.repo-reviewer" }),
     ).toHaveValue("0.23");
-    expect(save).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
     expect(discard).toBeDisabled();
     const add = screen.getByRole("button", { name: "Add agent" });
 
@@ -411,7 +416,7 @@ describe("SettingsView", () => {
     });
     await fireEvent.input(name, { target: { value: "acp.other" } });
     api.putWebSettings.mockRejectedValue(new Response(null, { status: 409 }));
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
     await fireEvent.click(
       await screen.findByRole("button", { name: "Reload settings" }),
     );
@@ -446,7 +451,7 @@ describe("SettingsView", () => {
   );
 
   it("keeps budget values while routing is off", async () => {
-    const save = await renderLoaded();
+    await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
     const name = screen.getByRole("textbox", { name: "Agent name" });
     await fireEvent.input(name, { target: { value: "acp.repo-reviewer" } });
@@ -463,7 +468,7 @@ describe("SettingsView", () => {
     expect(screen.getByRole("spinbutton", { name: "codex" })).toBeDisabled();
 
     api.putWebSettings.mockResolvedValue(makeSettings());
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
     expect(api.putWebSettings.mock.calls[0]?.[0].budget).toEqual({
       enabled: false,
       daily_limit_cents: 500,
@@ -491,7 +496,7 @@ describe("SettingsView", () => {
     initial.pinned_max_workers = 2;
     initial.job_timeout_minutes = -1;
     api.getWebSettings.mockResolvedValue(initial);
-    const save = await renderLoaded();
+    await renderLoaded();
     await fireEvent.click(screen.getByRole("button", { name: "Limits" }));
 
     const workers = screen.getByRole("spinbutton", { name: "Reviews at once" });
@@ -509,7 +514,7 @@ describe("SettingsView", () => {
       { target: { value: "7" } },
     );
     api.putWebSettings.mockResolvedValue(initial);
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
     expect(api.putWebSettings.mock.calls[0]?.[0]).toMatchObject({
       max_workers: 4,
       job_timeout_minutes: -1,
@@ -525,7 +530,9 @@ describe("SettingsView", () => {
 
     await fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
 
-    expect(await screen.findByRole("button", { name: "Save" })).toBeDisabled();
+    expect(
+      await screen.findByRole("button", { name: "Repositories" }),
+    ).toBeInTheDocument();
   });
 });
 

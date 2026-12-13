@@ -2,7 +2,11 @@ import { Effect, Option } from "effect";
 import { Setting, type SettingCodec } from "@kenn-io/kit-ui";
 import { SvelteSet } from "svelte/reactivity";
 import type { AppRuntime } from "../../runtime/runtime";
-import { executeRoborevRequest, RoborevStreamError } from "../../api/client";
+import {
+  executeRoborevRequest,
+  type RoborevHTTPError,
+  RoborevStreamError,
+} from "../../api/client";
 import { retryIdempotentRead } from "../../api/retry-policy";
 import {
   cancelJob as cancelJobRequest,
@@ -24,6 +28,7 @@ import {
   RoborevResponseError,
   RoborevWorkflow,
 } from "./workflow";
+import { type DaemonLoadFailure, describeFailure } from "./daemon.svelte";
 
 type CancelJobResponse = CancelJobOutputBody;
 type ListJobsQuery = ListJobsParams;
@@ -170,7 +175,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   });
   let filteredStatusCounts = $state<JobStatusCounts | undefined>(undefined);
   let filteredStatusCountsScope: string | undefined;
-  let storeError = $state<string | null>(null);
+  let storeError = $state.raw<DaemonLoadFailure | null>(null);
   let loadMoreError = $state<string | null>(null);
   // A sort change replaces the rows with a fresh first page. Until a load
   // publishes rows in the new order, the header names a sort the rows do
@@ -194,7 +199,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
   let filterRepo = $state<string | undefined>(undefined);
   let filterBranch = $state<string | undefined>(undefined);
   let filterStatus = $state<string | undefined>(undefined);
-  let filterSearch = $state<string | undefined>(undefined);
+  // A new object on every write, so clearing an already empty search still
+  // reaches the search box and drops what was typed there.
+  let filterSearch = $state.raw<{ value?: string | undefined }>({});
   let filterJobType = $state<string | undefined>(undefined);
 
   // Sorting runs in the daemon. Every list request carries the sort, and
@@ -227,7 +234,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     if (filterBranch === "(none)") q.branch_empty = "true";
     else if (filterBranch) q.branch = filterBranch;
     if (filterStatus) q.status = filterStatus;
-    if (filterSearch) q.search = filterSearch;
+    if (filterSearch.value) q.search = filterSearch.value;
     if (booleanFilterPreferences.hideClosed) q.closed = "false";
     if (filterJobType) q.job_type = filterJobType;
     if (!booleanFilterPreferences.showAutoDesign) q.hide_classify_jobs = "true";
@@ -371,13 +378,22 @@ export function createJobsStore(opts: JobsStoreOptions) {
         Effect.tapError((failure) =>
           Effect.sync(() => {
             if (generation !== jobsAuthorityGeneration) return;
-            const message =
-              failure instanceof Error ? failure.message : String(failure);
             if (sortPending) {
               sortPending = false;
-              sortError = message;
-            } else if (reportFailure) {
-              storeError = message;
+              sortError =
+                failure instanceof Error ? failure.message : String(failure);
+            } else if (
+              reportFailure ||
+              (jobs.length === 0 && pageScope !== filterScope())
+            ) {
+              // A silent live reload over an empty table still reports when
+              // the current filters and sort never loaded, so it cannot pass
+              // a failed load off as no jobs.
+              storeError = describeFailure(
+                failure._tag === "RoborevResponseError"
+                  ? (failure.cause as RoborevHTTPError)
+                  : failure,
+              );
             }
           }),
         ),
@@ -576,7 +592,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         break;
       case "search":
         if (typeof value === "boolean") return;
-        filterSearch = value;
+        filterSearch = { value };
         break;
       case "hideClosed":
         if (typeof value !== "boolean") return;
@@ -592,6 +608,17 @@ export function createJobsStore(opts: JobsStoreOptions) {
         break;
     }
     if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+  }
+
+  function clearFilters(): void {
+    const previousScope = filterScope();
+    filterRepo = undefined;
+    filterBranch = undefined;
+    filterStatus = undefined;
+    filterSearch = {};
+    filterJobType = undefined;
+    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    loadJobs();
   }
 
   function setRepoBranchFilter(
@@ -1160,7 +1187,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   function usesFilteredStatusCounts(): boolean {
     return hasActiveFilters();
   }
-  function getError(): string | null {
+  function getError(): DaemonLoadFailure | null {
     return storeError;
   }
   function getLoadMoreError(): string | null {
@@ -1191,7 +1218,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     return filterStatus;
   }
   function getFilterSearch(): string | undefined {
-    return filterSearch;
+    return filterSearch.value;
   }
   function getFilterHideClosed(): boolean {
     return booleanFilterPreferences.hideClosed;
@@ -1281,6 +1308,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     setFilter,
     submitSearch,
     setRepoBranchFilter,
+    clearFilters,
     setSortColumn,
     retrySort: reloadSortedJobs,
     cancelJob,

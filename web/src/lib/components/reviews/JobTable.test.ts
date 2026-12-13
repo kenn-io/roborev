@@ -345,6 +345,9 @@ describe("JobTable infinite scroll", () => {
       context.jobs?.setFilter("hideClosed", true);
       await screen.findByText("No jobs found");
       expect(screen.queryByText("No reviews yet")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Clear filters" }),
+      ).toBeNull();
     },
   );
 
@@ -365,10 +368,42 @@ describe("JobTable infinite scroll", () => {
       }));
       await screen.findByText("No reviews yet");
       context.jobs?.setFilter(filter, value);
-      await screen.findByText("No jobs found");
+      await screen.findByText("No reviews match");
       expect(screen.queryByText("No reviews yet")).toBeNull();
     },
   );
+
+  it("clears every filter that emptied the list", async () => {
+    mountTable(async () => ({
+      jobs: [],
+      has_more: false,
+      next_cursor: null,
+      stats: { done: 0, closed: 1, open: 0 },
+    }));
+    await vi.waitFor(() => expect(context.jobs?.hasLoadedJobs()).toBe(true));
+    context.jobs?.setFilter("search", "chosen");
+    context.jobs?.setFilter("status", "done");
+    context.jobs?.setFilter("hideClosed", true);
+
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Clear filters" }),
+    );
+
+    expect(context.jobs?.getFilterSearch()).toBeUndefined();
+    expect(context.jobs?.getFilterStatus()).toBeUndefined();
+    expect(context.jobs?.getFilterHideClosed()).toBe(true);
+  });
+
+  it("does not report a mismatch when the list failed to load", async () => {
+    mountTable(async () => {
+      throw new Response(null, { status: 500 });
+    });
+    context.jobs?.setFilter("search", "chosen");
+
+    await screen.findByRole("button", { name: "Try again" });
+    expect(screen.queryByText("No reviews match")).toBeNull();
+    expect(screen.queryByText("No jobs found")).toBeNull();
+  });
 
   it("sends one request while a page is loading", async () => {
     rowsThatFit = 5;
@@ -386,7 +421,9 @@ describe("JobTable infinite scroll", () => {
     scrollToEnd();
     await settle();
     expect(pageRequests(api)).toHaveLength(1);
-    expect(screen.getByRole("status")).toHaveTextContent("Loading...");
+    expect(
+      screen.getByRole("status", { name: "Loading reviews" }),
+    ).toBeInTheDocument();
 
     pending.resolve();
 
@@ -448,6 +485,25 @@ describe("JobTable infinite scroll", () => {
     expect(pageRequests(api)).toHaveLength(2);
   });
 
+  it("shows the error code and a retry when the first load fails", async () => {
+    let fail = true;
+    const serve = pagedJobs(10, 1);
+    mountTable(async (query) => {
+      if (fail) throw new Response(null, { status: 500 });
+      return serve(query);
+    });
+
+    expect(await screen.findByText("Can't load reviews")).toBeVisible();
+    expect(screen.getByText("Error code: 500")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Copy details/ })).toBeVisible();
+
+    fail = false;
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await vi.waitFor(() => expect(renderedRows()).toBe(10));
+    expect(screen.queryByText("Can't load reviews")).toBeNull();
+  });
+
   it("offers a retry when a list reload fails, then resumes paging", async () => {
     rowsThatFit = 5;
     const serve = pagedJobs(10, 2);
@@ -460,16 +516,19 @@ describe("JobTable infinite scroll", () => {
 
     failList = true;
     context.jobs?.setFilter("status", "done");
-    const failure = await screen.findByRole("alert");
-    expect(failure).toHaveTextContent("Could not load jobs.");
+    expect(await screen.findByText("Can't load reviews")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Copy details/ })).toBeVisible();
+    expect(renderedRows()).toBeGreaterThan(0);
     scrollToEnd();
     await settle();
     expect(pageRequests(api)).toHaveLength(0);
 
     failList = false;
-    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
-    await vi.waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await vi.waitFor(() =>
+      expect(screen.queryByText("Can't load reviews")).toBeNull(),
+    );
     await vi.waitFor(() => expect(renderedRows()).toBe(20));
     expect(pageRequests(api)).toHaveLength(1);
   });
