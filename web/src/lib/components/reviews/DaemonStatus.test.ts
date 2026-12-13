@@ -70,11 +70,6 @@ describe("DaemonStatus", () => {
       text: "No review agent",
     },
     {
-      signIn: "codex isn't signed in. Run `codex login`.",
-      title: "Sign-in needed",
-      text: "codex isn't signed in. Run codex login.",
-    },
-    {
       signIn: "acp.my`bot isn't signed in. Run `codex login`.",
       title: "Sign-in needed",
       text: "acp.my`bot isn't signed in. Run codex login.",

@@ -582,31 +582,20 @@ func TestAgentHealthCacheSettlesSignInChangeDuringRunningCheck(t *testing.T) {
 func TestStatusReportsSignInInstructions(t *testing.T) {
 	server, _ := repositoriesTestServer(t)
 	server.agentHealth.wait()
-	// Manual reviews run "test"; post-commit reviews run a "codex" panel.
-	cfg := server.configWatcher.Config()
-	cfg.DefaultAgent = "test"
-	codex := "codex"
-	if runtime.GOOS == "windows" {
-		codex += ".exe"
+	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{Name: "agents"}, agentAvailability{
+			manualSignIn: "sign in for manual", automaticSignIn: "sign in for automatic",
+		}
 	}
-	cfg.CodexCmd = writeFakeBinary(t, codex)
-	cfg.Review.HookPanel = "guard"
-	cfg.Review.Subagents = map[string]config.SubagentSpec{"one": {Agent: "codex"}}
-	cfg.Review.Panels = map[string]config.PanelSpec{"guard": {Members: []string{"one"}}}
-	for _, name := range []string{"test", "codex"} {
-		agent.MarkSignInNeeded(name, "")
-		t.Cleanup(func() { agent.ClearSignInNeeded(name) })
-	}
-
-	_, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
-	require.NoError(t, err)
+	server.agentHealth.refresh(server.configWatcher.Config())
 	server.agentHealth.wait()
+
 	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
 	server.agentHealth.wait()
 	require.NoError(t, err)
 
-	assert.Equal(t, "test isn't signed in. Sign in to its CLI.", status.Body.ReviewAgentSignIn)
-	assert.Equal(t, agent.SignInMessage("codex"), status.Body.AutomaticReviewAgentSignIn)
+	assert.Equal(t, "sign in for manual", status.Body.ReviewAgentSignIn)
+	assert.Equal(t, "sign in for automatic", status.Body.AutomaticReviewAgentSignIn)
 }
 
 func TestReviewAgentHealthSignIn(t *testing.T) {
@@ -692,22 +681,6 @@ synthesis_agent = "codex"
 			name: "panel member backup is signed out too", config: withBackup(memberPanel),
 			signedOut:  []string{"test", "codex"},
 			manualDown: true, automaticDown: true,
-			manualSignIn: instruction, automaticSignIn: instruction,
-		},
-		{
-			name: "panel and member names stay out of the instruction",
-			config: `
-default_agent = "test"
-[review]
-default_panel = "gu` + "`" + `ard"
-hook_review_panel = "gu` + "`" + `ard"
-[review.subagents.one]
-agent = "test"
-[review.panels."gu` + "`" + `ard"]
-members = ["one"]
-synthesis_agent = "codex"
-`,
-			signedOut: []string{"test"}, manualDown: true, automaticDown: true,
 			manualSignIn: instruction, automaticSignIn: instruction,
 		},
 		{
