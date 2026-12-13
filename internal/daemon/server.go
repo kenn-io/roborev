@@ -1236,6 +1236,7 @@ func resolveRerunOpts(
 	if err != nil {
 		return storage.ReenqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
+	var selected agent.Agent
 	// An ordinary review that failed sign-in moves to the agent a new review
 	// would use now. If none is available, it keeps its stored agent.
 	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
@@ -1244,17 +1245,19 @@ func resolveRerunOpts(
 			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
 		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) {
-			selectedAgent = picked.Name()
+			selected, selectedAgent = picked, picked.Name()
 		}
 	}
 	if selectedAgent != "" {
-		selected, err := agent.GetAvailableExactWithConfigFromConfig(
-			resolution.RepoConfig, selectedAgent, cfg,
-		)
-		if err != nil {
-			return storage.ReenqueueOpts{}, fmt.Errorf(
-				"resolve selected agent %q: %w", selectedAgent, err,
+		if selected == nil {
+			selected, err = agent.GetAvailableExactWithConfigFromConfig(
+				resolution.RepoConfig, selectedAgent, cfg,
 			)
+			if err != nil {
+				return storage.ReenqueueOpts{}, fmt.Errorf(
+					"resolve selected agent %q: %w", selectedAgent, err,
+				)
+			}
 		}
 		if job.JobType == storage.JobTypeClassify && !agent.IsSchemaAgent(selected) {
 			return storage.ReenqueueOpts{}, fmt.Errorf(
@@ -1302,11 +1305,20 @@ func resolveRerunOpts(
 	}
 
 	provider := strings.TrimSpace(job.RequestedProvider)
-	if model := strings.TrimSpace(job.RequestedModel); model != "" {
+	requested := strings.TrimSpace(job.RequestedModel)
+	model := requested
+	// An earlier rerun or failover may have moved the job to another agent,
+	// so keep the model and provider that go with the stored one. A
+	// budget-routed job returns to its original request instead.
+	if rerunAgent == "" {
+		provider = strings.TrimSpace(job.Provider)
+		model = strings.TrimSpace(job.Model)
+	}
+	if requested != "" {
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 
-	model := resolution.ModelForSelectedAgent(job.Agent, "")
+	model = resolution.ModelForSelectedAgent(job.Agent, "")
 	return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 }
 

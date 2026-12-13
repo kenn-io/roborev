@@ -1687,6 +1687,22 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	assert.Empty(t, updated.Provider)
 	assert.Equal(t, "old-model", updated.RequestedModel)
 	assert.Equal(t, "old-provider", updated.RequestedProvider)
+
+	// A second rerun keeps the new agent's settings, not the old request.
+	_, err = db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	_, err = db.FailJob(job.ID, "worker-1", "agent: failed")
+	require.NoError(t, err)
+	req = testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
+	w = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, req)
+	testutil.AssertStatusCode(t, w, http.StatusOK)
+	updated, err = db.GetJobByID(job.ID)
+	require.NoError(t, err)
+
+	assert.Equal(t, current, updated.Agent)
+	assert.Empty(t, updated.Model)
+	assert.Empty(t, updated.Provider)
 }
 
 func TestRerunKeepsStoredAgent(t *testing.T) {
@@ -1709,7 +1725,8 @@ func TestRerunKeepsStoredAgent(t *testing.T) {
 			cfg := config.DefaultConfig()
 			cfg.DefaultAgent = tt.configured
 			job := tt.job
-			job.Agent, job.RepoPath, job.RequestedModel = stored, repoPath, "requested-model"
+			job.Agent, job.RepoPath = stored, repoPath
+			job.Model, job.RequestedModel = "requested-model", "requested-model"
 			opts, err := resolveRerunOpts(&job, cfg, nil, "")
 			require.NoError(t, err)
 			assert.NotEqual(t, current, opts.Agent)
@@ -1736,7 +1753,7 @@ func TestRerunAfterSignInFailureUsesBackupAgent(t *testing.T) {
 			cfg.DefaultBackupAgent, cfg.DefaultBackupModel = tt.backup, "backup-model"
 			job := storage.ReviewJob{
 				JobType: storage.JobTypeReview, Agent: stored, RepoPath: repoPath,
-				RequestedModel: "requested-model", Error: agent.SignInErrorText(stored, "", "Not logged in"),
+				Model: "requested-model", RequestedModel: "requested-model", Error: agent.SignInErrorText(stored, "", "Not logged in"),
 			}
 			opts, err := resolveRerunOpts(&job, cfg, nil, "")
 			require.NoError(t, err)
