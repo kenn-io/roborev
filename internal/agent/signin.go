@@ -101,7 +101,9 @@ func MarkSignInNeeded(name, command string) {
 
 // ClearSignInNeeded forgets a sign-in failure after a successful run.
 func ClearSignInNeeded(name string) {
-	if _, ok := signedOut.LoadAndDelete(CanonicalName(name)); ok {
+	_, failed := signedOut.LoadAndDelete(CanonicalName(name))
+	_, probed := probedSignOut.LoadAndDelete(CanonicalName(name))
+	if failed || probed {
 		signInEpoch.Add(1)
 	}
 }
