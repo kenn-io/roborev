@@ -58,10 +58,15 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 }
 
 // signInInstruction returns the sign-in instruction of the first problem that
-// is a signed-out agent, or "".
+// is a signed-out agent, or "". The panel and member that the problem names are
+// dropped: they are user text, which clients would render as code if it holds a
+// backtick.
 func signInInstruction(problems []string) string {
 	for _, problem := range problems {
 		if instruction, ok := strings.CutSuffix(problem, signInNeededMarker); ok {
+			if i := strings.LastIndex(instruction, ": "); i >= 0 {
+				return instruction[i+len(": "):]
+			}
 			return instruction
 		}
 	}

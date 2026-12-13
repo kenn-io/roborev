@@ -606,8 +606,7 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "test isn't signed in. Sign in to its CLI.", status.Body.ReviewAgentSignIn)
-	assert.Equal(t, `panel guard: panel member "one": `+agent.SignInMessage("codex"),
-		status.Body.AutomaticReviewAgentSignIn)
+	assert.Equal(t, agent.SignInMessage("codex"), status.Body.AutomaticReviewAgentSignIn)
 }
 
 func TestReviewAgentHealthSignIn(t *testing.T) {
@@ -616,8 +615,6 @@ func TestReviewAgentHealthSignIn(t *testing.T) {
 		codex += ".exe"
 	}
 	const instruction = "test isn't signed in. Sign in to its CLI."
-	const memberInstruction = `panel guard: panel member "one": ` + instruction
-	const synthesisInstruction = "panel guard synthesis: " + instruction
 	// Both members run "test", the one agent the cases sign out.
 	const memberPanel = `
 default_agent = "test"
@@ -663,7 +660,6 @@ members = ["missing"]
 synthesis_agent = "codex"
 `, manual, automatic)
 	}
-	const outInstruction = `panel out: panel member "out": ` + instruction
 	withBackup := func(toml string) string { return "review_backup_agent = \"codex\"\n" + toml }
 	tests := []struct {
 		name            string
@@ -696,12 +692,28 @@ synthesis_agent = "codex"
 			name: "panel member backup is signed out too", config: withBackup(memberPanel),
 			signedOut:  []string{"test", "codex"},
 			manualDown: true, automaticDown: true,
-			manualSignIn: memberInstruction, automaticSignIn: memberInstruction,
+			manualSignIn: instruction, automaticSignIn: instruction,
+		},
+		{
+			name: "panel and member names stay out of the instruction",
+			config: `
+default_agent = "test"
+[review]
+default_panel = "gu` + "`" + `ard"
+hook_review_panel = "gu` + "`" + `ard"
+[review.subagents.one]
+agent = "test"
+[review.panels."gu` + "`" + `ard"]
+members = ["one"]
+synthesis_agent = "codex"
+`,
+			signedOut: []string{"test"}, manualDown: true, automaticDown: true,
+			manualSignIn: instruction, automaticSignIn: instruction,
 		},
 		{
 			name: "synthesis without a backup", config: synthesisPanel, signedOut: []string{"test"},
 			manualDown: true, automaticDown: true,
-			manualSignIn: synthesisInstruction, automaticSignIn: synthesisInstruction,
+			manualSignIn: instruction, automaticSignIn: instruction,
 		},
 		{
 			name: "synthesis backup runs the review", config: synthesisPanel + "synthesis_backup_agent = \"codex\"\n",
@@ -709,11 +721,11 @@ synthesis_agent = "codex"
 		},
 		{
 			name: "manual needs sign-in, automatic an install", config: mixedPanels("out", "missing"),
-			signedOut: []string{"test"}, manualDown: true, automaticDown: true, manualSignIn: outInstruction,
+			signedOut: []string{"test"}, manualDown: true, automaticDown: true, manualSignIn: instruction,
 		},
 		{
 			name: "automatic needs sign-in, manual an install", config: mixedPanels("missing", "out"),
-			signedOut: []string{"test"}, manualDown: true, automaticDown: true, automaticSignIn: outInstruction,
+			signedOut: []string{"test"}, manualDown: true, automaticDown: true, automaticSignIn: instruction,
 		},
 		{
 			name: "experiment arm needs sign-in, default arm an install",
