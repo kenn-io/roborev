@@ -803,7 +803,9 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, repoReviewAvailability(t.Context(), cfg, tt.repos, global))
+			got := repoReviewAvailability(t.Context(), cfg, tt.repos, global)
+			got.problems = nil // covered by TestAgentHealthCacheReportsRepoErrorWhenSignedOut
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
@@ -836,6 +838,29 @@ func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
 	cache.wait()
 	assert.False(t, cache.latest.Healthy)
 	assert.Contains(t, cache.latest.Message, "codex isn't signed in")
+}
+
+func TestAgentHealthCacheReportsRepoErrorWhenSignedOut(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile(".roborev.toml", `agent = "gemini"`, "use gemini")
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "codex"
+	cfg.GeminiCmd = filepath.Join(t.TempDir(), "no-gemini")
+	agent.MarkSignInNeeded("codex", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	cache.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		problem := signInNeededMarker + "codex isn't signed in."
+		return storage.ComponentHealth{Name: "agents"}, agentAvailability{problems: []string{problem}}
+	}
+	cache.repos = func(context.Context) ([]watchedRepo, error) { return []watchedRepo{{RootPath: repo.Path()}}, nil }
+
+	cache.start(cfg)
+	cache.wait()
+
+	assert.False(t, cache.latest.Healthy)
+	assert.Contains(t, cache.latest.Message, "gemini")
 }
 
 func TestAgentHealthFailedRunSignInDoesNotSettleAgain(t *testing.T) {

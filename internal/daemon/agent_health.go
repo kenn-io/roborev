@@ -176,6 +176,11 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 					return strings.Contains(p, signInNeededMarker)
 				})
 				availability = repoReviewAvailability(ctx, cfg, repos, availability)
+				for _, problem := range availability.problems {
+					if !slices.Contains(problems, problem) {
+						problems = append(problems, problem)
+					}
+				}
 				for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
 					if instruction != "" {
 						problems = append(problems, signInNeededMarker+instruction)
@@ -331,7 +336,9 @@ func (c *agentHealthCache) stop() {
 // checkouts that decide whether its kind of review can run. When no valid
 // checkout exists, automatic availability and both instructions come from
 // global. A path that is not the root of its own checkout is skipped, as
-// enqueue would review the enclosing checkout in its place.
+// enqueue would review the enclosing checkout in its place. For a kind of
+// review none of these checkouts can run, problems holds their errors, except
+// the signed-out ones that the instructions cover.
 func repoReviewAvailability(
 	ctx context.Context, cfg *config.Config, repos []watchedRepo, global agentAvailability,
 ) agentAvailability {
@@ -345,6 +352,9 @@ func repoReviewAvailability(
 		eligibleSignIn              string
 		anyValidSignIn              string
 		eligibleAgents, validAgents []string
+		manualProblems              []string
+		eligibleProblems            []string
+		anyValidProblems            []string
 	)
 	for _, repo := range repos {
 		if ctx.Err() != nil {
@@ -361,9 +371,20 @@ func repoReviewAvailability(
 		scoped := cfg.ForRepoCtx(ctx, repo.RootPath)
 		arm, err := selectedReviewArm(ctx, scoped, repo.Repo)
 		if err != nil {
+			problem := firstLine(err.Error())
+			manualProblems = append(manualProblems, problem)
+			anyValidProblems = append(anyValidProblems, problem)
+			if eligible {
+				eligibleProblems = append(eligibleProblems, problem)
+			}
 			continue
 		}
 		_, manual, automatic, name := reviewArmsProblems(ctx, scoped, repo.RootPath, []config.ExperimentArmConfig{arm})
+		manualProblems = append(manualProblems, manual...)
+		anyValidProblems = append(anyValidProblems, automatic...)
+		if eligible {
+			eligibleProblems = append(eligibleProblems, automatic...)
+		}
 		validAgents = append(validAgents, name)
 		if eligible {
 			eligibleAgents = append(eligibleAgents, name)
@@ -384,21 +405,33 @@ func repoReviewAvailability(
 		}
 	}
 	automaticOK, automaticSignIn, agents := global.automatic, global.automaticSignIn, []string{global.automaticAgent}
+	var automaticProblems []string
 	if eligibleRepos > 0 {
 		automaticOK, automaticSignIn, agents = eligibleAutoOK, eligibleSignIn, eligibleAgents
+		automaticProblems = eligibleProblems
 	} else if validRepos > 0 {
 		automaticOK, automaticSignIn, agents = anyValidAutoOK, anyValidSignIn, validAgents
+		automaticProblems = anyValidProblems
 	}
 	if validRepos == 0 {
 		manualSignIn = global.manualSignIn
 	}
 	if manualOK {
 		manualSignIn = ""
+		manualProblems = nil
 	}
 	if automaticOK {
 		automaticSignIn = ""
+		automaticProblems = nil
+	}
+	var problems []string
+	for _, problem := range slices.Concat(manualProblems, automaticProblems) {
+		if !strings.Contains(problem, signInNeededMarker) && !slices.Contains(problems, problem) {
+			problems = append(problems, problem)
+		}
 	}
 	return agentAvailability{
+		problems:        problems,
 		manual:          manualOK,
 		automatic:       automaticOK,
 		manualSignIn:    manualSignIn,
