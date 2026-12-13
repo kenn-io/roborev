@@ -46,20 +46,14 @@ func IsSignInError(msg string) bool {
 // names a login command only for an executable whose login is known; any
 // other executable gets generic guidance.
 func signInMessage(name, command string) string {
-	return CanonicalName(name) + signedOutPhrase + signInGuidance(command)
-}
-
-const signedOutPhrase = " isn't signed in."
-
-// signInGuidance is the sentence that follows signedOutPhrase for command.
-func signInGuidance(command string) string {
+	name = CanonicalName(name)
 	switch command {
 	case "claude":
-		return " Run `claude auth login`."
+		return fmt.Sprintf("%s isn't signed in. Run `claude auth login`.", name)
 	case "codex", "agy":
-		return fmt.Sprintf(" Run `%s login`.", command)
+		return fmt.Sprintf("%s isn't signed in. Run `%s login`.", name, command)
 	}
-	return " Sign in to its CLI."
+	return fmt.Sprintf("%s isn't signed in. Sign in to its CLI.", name)
 }
 
 // SignInMessage is the message for an agent whose failure MarkSignInNeeded
@@ -82,15 +76,15 @@ func SignInErrorText(name, command, details string) string {
 // stand-in for the job's stored agent.
 func IsSignInFailure(stored string) bool {
 	summary, _, found := strings.Cut(stored, "\n\nDetails: ")
-	name, guidance, signedOut := strings.Cut(summary, signedOutPhrase)
+	name, _, ok := strings.Cut(summary, " isn't signed in.")
 	// An ACP agent name can hold spaces, colons, and newlines.
-	if !found || !signedOut || name == "" {
+	if !found || !ok || name == "" {
 		return false
 	}
-	switch guidance {
-	case signInGuidance("claude"), signInGuidance("codex"),
-		signInGuidance("agy"), signInGuidance(""):
-		return true
+	for _, command := range []string{"claude", "codex", "agy", ""} {
+		if summary == signInMessage(name, command) {
+			return true
+		}
 	}
 	return false
 }

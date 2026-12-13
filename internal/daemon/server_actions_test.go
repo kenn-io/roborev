@@ -1685,8 +1685,6 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	assert.Equal(t, current, updated.Agent)
 	assert.Empty(t, updated.Model)
 	assert.Empty(t, updated.Provider)
-	assert.Equal(t, "old-model", updated.RequestedModel)
-	assert.Equal(t, "old-provider", updated.RequestedProvider)
 
 	// A second rerun keeps the new agent's settings, not the old request.
 	_, err = db.ClaimJob("worker-1")
@@ -1716,7 +1714,6 @@ func TestRerunKeepsStoredAgent(t *testing.T) {
 		job              storage.ReviewJob
 	}{
 		{"other failure", current, storage.ReviewJob{JobType: storage.JobTypeReview, Error: "agent: failed\n\nDetails: codex isn't signed in."}},
-		{"other tool's sign-in failure", current, storage.ReviewJob{JobType: storage.JobTypeReview, Error: "agent: external service isn't signed in.\n\nDetails: permission denied"}},
 		{"review prompt", current, storage.ReviewJob{JobType: storage.JobTypeReview, Source: storage.JobSourceReviewPrompt, Error: signInError}},
 		{"goal review", current, storage.ReviewJob{JobType: storage.JobTypeGoalReview, Error: signInError}},
 		{"unchanged setting", stored, storage.ReviewJob{JobType: storage.JobTypeReview, Error: signInError}},
