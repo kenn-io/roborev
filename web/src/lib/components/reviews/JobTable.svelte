@@ -56,8 +56,8 @@
       !jobsStore.areAllJobsLoaded(),
   );
 
-  // Whether something the user chose can be hiding reviews: a filter, or
-  // hiding closed reviews that exist.
+  // The filters Clear filters resets. Hide closed is a saved preference, so it
+  // stays as the user set it.
   const filtered = $derived(
     jobsStore !== undefined &&
       Boolean(
@@ -65,13 +65,17 @@
         jobsStore.getFilterBranch() ||
         jobsStore.getFilterStatus() ||
         jobsStore.getFilterSearch() ||
-        jobsStore.getFilterJobType() ||
-        (jobsStore.getFilterHideClosed() &&
-          jobsStore.getStats().closed +
-            jobsStore.getStats().failed +
-            jobsStore.getStats().canceled >
-            0),
+        jobsStore.getFilterJobType(),
       ),
+  );
+
+  const hidingClosed = $derived(
+    jobsStore !== undefined &&
+      jobsStore.getFilterHideClosed() &&
+      jobsStore.getStats().closed +
+        jobsStore.getStats().failed +
+        jobsStore.getStats().canceled >
+        0,
   );
 
   // A list emptied by a filter keeps the filter message; only a scope with no
@@ -82,7 +86,8 @@
       jobsStore.hasLoadedJobs() &&
       jobsStore.getError() === null &&
       jobsStore.getJobs().length === 0 &&
-      !filtered,
+      !filtered &&
+      !hidingClosed,
   );
   let wasShowingFirstReview = false;
   const showFirstReview = $derived.by(() => {

@@ -343,8 +343,11 @@ describe("JobTable infinite scroll", () => {
       }));
       await vi.waitFor(() => expect(renderedRows()).toBe(1));
       context.jobs?.setFilter("hideClosed", true);
-      await screen.findByText("No reviews match");
+      await screen.findByText("No jobs found");
       expect(screen.queryByText("No reviews yet")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Clear filters" }),
+      ).toBeNull();
     },
   );
 
@@ -388,7 +391,7 @@ describe("JobTable infinite scroll", () => {
 
     expect(context.jobs?.getFilterSearch()).toBeUndefined();
     expect(context.jobs?.getFilterStatus()).toBeUndefined();
-    expect(context.jobs?.getFilterHideClosed()).toBe(false);
+    expect(context.jobs?.getFilterHideClosed()).toBe(true);
   });
 
   it("does not report a mismatch when the list failed to load", async () => {

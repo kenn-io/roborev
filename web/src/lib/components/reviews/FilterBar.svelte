@@ -73,7 +73,8 @@
       Effect.sleep("300 millis").pipe(
         Effect.andThen(
           Effect.sync(() => {
-            jobsStore?.setFilter("search", value || undefined);
+            // Read the box again: Clear filters may have emptied it meanwhile.
+            jobsStore?.setFilter("search", searchValue || undefined);
           }),
         ),
       ),

@@ -91,7 +91,6 @@ describe("native daemon store", () => {
     expect(store.getReviewAgentsAvailable()).toBe(false);
     expect(store.getAutomaticReviewAgentsAvailable()).toBe(true);
     expect(store.getVersion()).toBe("test-version");
-    expect(store.getEndpoint()).toBe(window.location.origin);
     expect(store.getQueuedJobs()).toBe(6);
     expect(store.getRunningJobs()).toBe(7);
     expect(store.getCompletedJobs()).toBe(3);

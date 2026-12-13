@@ -30,7 +30,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   let automaticReviewAgentsAvailable = $state(true);
   let wasEverAvailable = $state(false);
   let version = $state("");
-  let endpoint = $state("");
   let loading = $state(false);
   let loadFailure = $state.raw<DaemonLoadFailure | undefined>(undefined);
   let queuedJobs = $state(0);
@@ -113,7 +112,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     yield* Effect.sync(() => {
       available = true;
       wasEverAvailable = true;
-      endpoint = globalThis.location.origin;
       applyStatus(result.success);
     });
     return recovered;
@@ -157,7 +155,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     getReviewAgentsAvailable: () => reviewAgentsAvailable,
     getAutomaticReviewAgentsAvailable: () => automaticReviewAgentsAvailable,
     getVersion: () => version,
-    getEndpoint: () => endpoint,
     getLoadFailure: () => loadFailure,
     isLoading: () => loading,
     getQueuedJobs: () => queuedJobs,

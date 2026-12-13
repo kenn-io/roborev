@@ -256,7 +256,7 @@
   /* The top bar never shrinks this side, so a long repository name has to
      be cut here or it pushes the tabs and buttons off a narrow window. */
   .header-picker :global(.picker-button) {
-    max-width: min(20rem, 30vw);
+    max-width: min(20rem, max(8rem, 30vw));
   }
 
   .header-picker--disabled {

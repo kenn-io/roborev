@@ -601,7 +601,6 @@ export function createJobsStore(opts: JobsStoreOptions) {
     filterStatus = undefined;
     filterSearch = undefined;
     filterJobType = undefined;
-    setBooleanFilterPreference("hideClosed", false, filterOwner);
     if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
     loadJobs();
   }

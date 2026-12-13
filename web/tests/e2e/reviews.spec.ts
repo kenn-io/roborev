@@ -693,6 +693,16 @@ test.describe.serial("native review workspace", () => {
       page.getByText("Keyboard shortcuts", { exact: true }),
     ).toHaveCount(0);
 
+    // ? opens and closes the sheet, although its search box takes focus.
+    await page.keyboard.press("?");
+    await expect(
+      page.getByRole("searchbox", { name: "Search shortcuts" }),
+    ).toBeFocused();
+    await page.keyboard.press("?");
+    await expect(
+      page.getByText("Keyboard shortcuts", { exact: true }),
+    ).toHaveCount(0);
+
     await page.keyboard.press("j");
     const highlighted = page.locator(".job-row.highlighted");
     await expect(highlighted).toHaveCount(1);

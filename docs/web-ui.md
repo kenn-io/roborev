@@ -76,8 +76,9 @@ agent is available.
 
 The Reviews workspace follows the daemon's queue in real time. Use the
 repository and branch picker, **Filter** menu (status), search box, and
-closed-review toggle to narrow the list. When filters hide every review, select
-**Clear filters** to show them again. A bar along the bottom shows the daemon
+closed-review toggle to narrow the list. When your filters or search leave the
+list empty, select **Clear filters** to reset them; **Hide closed** stays as you
+set it. A bar along the bottom shows the daemon
 connection and job counts. Inside a host app's tab, the roborev logo is left out
 and the repository picker takes its place. Hiding closed reviews also hides failed and canceled
 jobs, because they have no review to resolve; select **Failed** or **Canceled**
