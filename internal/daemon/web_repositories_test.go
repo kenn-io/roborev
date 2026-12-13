@@ -375,6 +375,7 @@ func TestWebRepositoriesStateClearedByRegistration(t *testing.T) {
 	body, err := json.Marshal(map[string]string{"repo_path": repo.Path()})
 	require.NoError(t, err)
 	response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
+	server.agentHealth.wait()
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	state, err := server.db.RepoReviewState(ctx, repo.Path())
 	require.NoError(t, err)
@@ -390,6 +391,8 @@ func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
 		body, err := json.Marshal(map[string]string{"repo_path": path})
 		require.NoError(t, err)
 		response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
+		// The next registration can change the config this check reads.
+		server.agentHealth.wait()
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var out RegisterRepoResponse
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
@@ -1009,5 +1012,30 @@ members = ["one"]
 			assert.Equal(t, tc.manual, status.Body.ReviewAgentsAvailable)
 			assert.Equal(t, tc.automatic, status.Body.AutomaticReviewAgentsAvailable)
 		})
+	}
+}
+
+// Include the work that finishes after the HTTP response. A client can
+// otherwise see a fast response while the daemon keeps running Git.
+func BenchmarkIdleStatus(b *testing.B) {
+	db := testutil.OpenTestDB(b)
+	for range 12 {
+		dir := b.TempDir()
+		require.NoError(b, exec.CommandContext(b.Context(), "git", "init", "-q", dir).Run())
+		require.NoError(b, os.WriteFile(filepath.Join(dir, ".git", "hooks", "post-commit"), []byte("#!/bin/sh\nroborev review\n"), 0o755))
+		_, err := db.GetOrCreateRepo(dir)
+		require.NoError(b, err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	b.Cleanup(func() { _ = server.Close() })
+	server.agentHealth.start(cfg)
+	server.agentHealth.wait()
+	for b.Loop() {
+		status, err := server.humaGetStatus(b.Context(), &GetStatusInput{})
+		require.NoError(b, err)
+		require.True(b, status.Body.ReviewAgentsAvailable && status.Body.AutomaticReviewAgentsAvailable)
+		server.agentHealth.wait()
 	}
 }

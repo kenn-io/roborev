@@ -26,8 +26,7 @@ type agentAvailability struct {
 
 type watchedRepo struct {
 	storage.Repo
-	Paused         bool
-	PostCommitHook bool
+	Paused bool
 }
 
 // reviewAgentHealth reports whether this daemon can run the review agents
@@ -67,8 +66,8 @@ func agentHealthMessage(problems []string) string {
 // identify it, and that can hang, while roborev status stops waiting for
 // health after two seconds. At most one background check runs at a time. A
 // request returns the last result, or a pending observation before the first
-// one exists, and starts a refresh. Stopping the cache cancels its context and
-// waits for the running check, so no check outlives the daemon.
+// one exists. Health requests always ask for a refresh. Stopping the cache
+// cancels its context and waits for the running check.
 type agentHealthCache struct {
 	ctx    context.Context //nolint:containedctx // cache lifetime; Stop cancels it and waits for the check
 	cancel context.CancelFunc
@@ -79,16 +78,18 @@ type agentHealthCache struct {
 	// repos, when set, lists the watched checkouts. Manual and automatic review
 	// availability follow the configs each checkout selects, whatever the
 	// global agent can run.
-	repos func(ctx context.Context) []watchedRepo
+	repos func(ctx context.Context) ([]watchedRepo, error)
 
-	mu           sync.Mutex
-	latest       storage.ComponentHealth
-	availability agentAvailability
-	checked      bool
-	epoch        uint64 // sign-in epoch the latest result was computed under
-	refreshing   bool
-	dirty        bool
-	dirtyCfg     *config.Config
+	mu            sync.Mutex
+	latest        storage.ComponentHealth
+	availability  agentAvailability
+	checked       bool
+	checkedConfig *config.Config
+	checkedAt     time.Time
+	epoch         uint64 // sign-in epoch the latest result was computed under
+	refreshing    bool
+	dirty         bool
+	dirtyCfg      *config.Config
 	// running closes when the running check finishes; next closes when the
 	// follow-up check queued behind it finishes.
 	running  chan struct{}
@@ -120,8 +121,11 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.wg.Go(func() {
 		defer close(done)
 		health, availability := c.run(c.ctx, cfg)
+		var repoErr error
 		if c.repos != nil {
-			if repos := c.repos(c.ctx); len(repos) > 0 {
+			var repos []watchedRepo
+			repos, repoErr = c.repos(c.ctx)
+			if repoErr == nil && len(repos) > 0 {
 				availability = repoReviewAvailability(c.ctx, cfg, repos, availability.automatic)
 			}
 		}
@@ -139,6 +143,10 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 		}
 		first := !c.checked
 		c.latest, c.availability, c.checked, c.epoch = health, availability, true, epoch
+		c.checkedConfig = nil
+		if repoErr == nil && availability.manual && availability.automatic {
+			c.checkedConfig, c.checkedAt = cfg, time.Now()
+		}
 		if first && c.onFirst != nil {
 			c.onFirst(health)
 		}
@@ -227,12 +235,20 @@ func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 	}
 }
 
-// observeAvailability reports whether manual and automatic reviews can run and
-// starts a refresh. Until the first check finishes both report available.
+// A full check took over 700 ms for 12 checkouts in BenchmarkIdleStatus.
+// Reuse a positive result for four 30-second browser poll intervals. Missing
+// agents need an immediate retry after installation. A config reload replaces
+// cfg, and explicit repository changes call refresh directly.
+const availabilityFreshFor = 2 * time.Minute
+
+// observeAvailability reports the last result while a stale check refreshes.
+// Until the first check finishes both kinds of review report available.
 func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailability {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.refreshLocked(cfg)
+	if c.checkedConfig != cfg || c.epoch != agent.SignInEpoch() || time.Since(c.checkedAt) >= availabilityFreshFor {
+		c.refreshLocked(cfg)
+	}
 	if !c.checked {
 		return agentAvailability{manual: true, automatic: true}
 	}
@@ -275,7 +291,7 @@ func repoReviewAvailability(
 			continue
 		}
 		validRepos++
-		eligible := !repo.Paused && repo.PostCommitHook
+		eligible := !repo.Paused && repo.postCommitHookActive(ctx)
 		if eligible {
 			eligibleRepos++
 		}

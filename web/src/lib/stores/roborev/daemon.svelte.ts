@@ -102,7 +102,21 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
       ),
     ),
   );
-  const pollingEffect = healthProgram.pipe(Effect.repeat(pollingSchedule));
+  // Wait for the tab to return before polling. Explicit checks still run.
+  const visible = Effect.callback<void>((resume, signal) => {
+    if (!document.hidden) return resume(Effect.void);
+    const wake = () => {
+      if (!document.hidden) {
+        document.removeEventListener("visibilitychange", wake);
+        resume(Effect.void);
+      }
+    };
+    document.addEventListener("visibilitychange", wake, { signal });
+  });
+  const pollingEffect = visible.pipe(
+    Effect.andThen(healthProgram),
+    Effect.repeat(pollingSchedule),
+  );
 
   function runStatus(operation: string): void {
     opts.runtime.runCommand(healthProgram, {

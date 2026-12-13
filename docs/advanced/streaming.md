@@ -79,6 +79,14 @@ check is still running. After that, each request returns the last result and
 starts one background refresh. After you install or remove an agent, the next
 request after the refresh shows the new state.
 
+`/api/status` returns live queue counts. When both manual and automatic reviews
+can run, status polls reuse that result for two minutes. The next poll starts a
+background check. A global config reload or a change in an agent’s sign-in state
+makes the next poll check again. Registering a repository or changing its review
+state in the web UI triggers a check directly. If an agent is missing, each poll
+can start a new check so the daemon can detect a new installation. The browser
+defers automatic status polls while the tab is hidden.
+
 ### Worker health
 
 `/api/health` reports stalled jobs through the `workers` component. A running
