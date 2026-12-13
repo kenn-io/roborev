@@ -643,7 +643,9 @@ describe("first review", () => {
     await type("~");
     expect(await copied("macOS / Linux")).toBe("cd ~ && roborev init");
     await type("  ");
-    expect(await copied("macOS / Linux")).toBe("cd './  ' && roborev init");
+    expect(await copied("macOS / Linux")).toBe(
+      "cd /path/to/repo && roborev init",
+    );
     await type("repo");
     expect(await copied("macOS / Linux")).toBe("cd ./repo && roborev init");
     await type("/work/my repo");
@@ -823,9 +825,13 @@ describe("first review", () => {
     expect(step("Repository").getByText("PowerShell")).toBeTruthy();
     expect(step("Repository").getByText("macOS / Linux")).toBeTruthy();
 
-    await type(" /home/dev/demo ");
+    await type("/home/dev/demo");
     expect(commands()).toEqual([posix("/home/dev/demo")]);
-    expect(await copiedCommand("Copy command")).toBe(posix("/home/dev/demo"));
+    await type("/home/dev/demo ");
+    expect(commands()).toEqual([posix("'/home/dev/demo '")]);
+    expect(await copiedCommand("Copy command")).toBe(
+      posix("'/home/dev/demo '"),
+    );
     await type("//server/share");
     expect(commands()).toEqual([
       windows("//server/share"),

@@ -57,10 +57,13 @@
   // Windows folders get both shells, since Git Bash users run the POSIX form.
   // A folder of unknown system gets both too, even when it starts with `/`,
   // which PowerShell reads as the current drive's root.
-  function repoInitCommands(rootPath: string, typed = false): InitCommand[] {
+  function repoInitCommands(
+    rootPath: string,
+    unknownSystem = false,
+  ): InitCommand[] {
     const posix = `cd ${shellQuote(rootPath)} && roborev init`;
     const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(rootPath);
-    if (!typed && !windows && rootPath.startsWith("/")) {
+    if (!unknownSystem && !windows && rootPath.startsWith("/")) {
       return [{ command: posix }];
     }
     return [
@@ -120,14 +123,12 @@
   const hookErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const local = $derived(stores.getCapabilities().rerunJob);
-  // On the daemon's own computer, the Add repository box also names the folder
-  // for the command below it. A single leading `/` typed there can't be a
-  // Windows folder, since RoboRev on Windows refuses to add one.
-  const initFolder = $derived(local ? path.trim() : genericFolder);
+  // On the daemon's own computer, the Add repository box also names this folder.
+  const initFolder = $derived(local ? path : genericFolder);
   const genericInitCommands = $derived(
-    initFolder === ""
+    initFolder.trim() === ""
       ? placeholderInitCommands
-      : repoInitCommands(initFolder, !(local && /^\/(?!\/)/.test(initFolder))),
+      : repoInitCommands(initFolder, !local),
   );
   const manualNoAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
@@ -856,7 +857,7 @@
                 {@render actionNotice(addError)}
               {/if}
             {/if}
-            <p class="hint">
+            <p class="hint" class:or-run={local}>
               {local
                 ? "Or run:"
                 : "Run this on the computer hosting this page:"}
@@ -1224,6 +1225,11 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+  }
+  /* "Or run:" introduces the commands, so it sits closer to them than they do
+     to each other. */
+  .or-run {
+    margin-bottom: calc(var(--space-2) * -1);
   }
   .prompt-command code {
     font-family: var(--font-sans);
