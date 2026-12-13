@@ -246,6 +246,7 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		return p
 	}
 	for _, o := range plan.memberOpts {
+		probeCodexIfRelevant(ctx, cfg, o.Agent, o.BackupAgent)
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
 		if agent.SignInNeeded(o.Agent) && !backupCanRun(repoCfg, o.BackupAgent, cfg) {
 			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
@@ -268,6 +269,7 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			return p
 		}
 	}
+	probeCodexIfRelevant(ctx, cfg, plan.synthOpts.Agent, plan.synthOpts.BackupAgent)
 	p.Synthesis = doctorSynthesis(ctx, repo, plan.synthOpts.Agent, plan.synthOpts.BackupAgent, cfg)
 	return p
 }

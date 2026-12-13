@@ -1429,7 +1429,7 @@ func TestProbeCodexLogin(t *testing.T) {
 if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
 while IFS= read -r line; do
  case "$line" in
- *'"id":2'*) printf '%s\n' "$ACCOUNT" ;;
+ *'"id":2'*) if [ "$3" = 'model_provider="openai"' ]; then printf '%s\n' "$RESET_ACCOUNT"; else printf '%s\n' "$ACCOUNT"; fi ;;
  *'"id":3'*) if [ "$3" = 'model_provider="openai"' ]; then printf '%s\n' "$RESET_CONFIG"; else printf '%s\n' "$CONFIG"; fi ;;
  esac
 done
@@ -1444,6 +1444,7 @@ done
 	t.Setenv("ACCOUNT", missing)
 	t.Setenv("CONFIG", plain)
 	t.Setenv("RESET_CONFIG", plain)
+	t.Setenv("RESET_ACCOUNT", missing)
 	ProbeCodexLogin(t.Context(), cfg)
 	assert.True(t, SignInNeeded("codex"))
 	assert.Equal(t, "codex isn't signed in. Run `codex login`.", SignInMessage("codex"))
@@ -1461,7 +1462,7 @@ done
 	t.Setenv("CODEX_API_KEY", "")
 	t.Setenv("CODEX_ACCESS_TOKEN", "token")
 	ProbeCodexLogin(t.Context(), cfg)
-	assert.False(t, SignInNeeded("codex"))
+	assert.True(t, SignInNeeded("codex"))
 	t.Setenv("CODEX_ACCESS_TOKEN", "")
 	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":"http://proxy"},"origins":{"openai_base_url":{"name":{"type":"system"}}}}}`)
 	ProbeCodexLogin(t.Context(), cfg)
@@ -1475,12 +1476,39 @@ done
 	cfg.Agent.Codex.IgnoreReviewUserConfig = true
 	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":null},"origins":{"model_provider":{"name":{"type":"user"}}}}}`)
 	t.Setenv("ACCOUNT", `{"id":2,"result":{"requiresOpenaiAuth":false,"account":null}}`)
-	// A provider reset changes the account result in a real server; verify the
-	// second invocation through its config response here.
-	t.Setenv("RESET_CONFIG", `{"id":3,"error":{"code":-1,"message":"failed"}}`)
+	// Resetting the user provider makes OpenAI authentication necessary.
 	ProbeCodexLogin(t.Context(), cfg)
-	assert.False(t, SignInNeeded("codex"))
+	assert.True(t, SignInNeeded("codex"))
 	t.Setenv("ACCOUNT", `{"id":2,"error":{"code":-1,"message":"failed"}}`)
 	ProbeCodexLogin(t.Context(), cfg)
 	assert.False(t, SignInNeeded("codex"))
+}
+
+func TestCodexLoginProbeDeadlineWithInheritedStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	command := filepath.Join(dir, "codex")
+	pidFile := filepath.Join(dir, "child.pid")
+	t.Setenv("CHILD_PID_FILE", pidFile)
+	require.NoError(t, os.WriteFile(command, []byte("#!/bin/sh\nsleep 30 &\necho $! > \"$CHILD_PID_FILE\"\nwait\n"), 0o755))
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err == nil {
+				process, err := os.FindProcess(pid)
+				if err == nil {
+					_ = process.Kill()
+				}
+			}
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, ok := codexLoginProbe(ctx, NewCodexAgent(command), false)
+	assert.False(t, ok)
+	assert.Less(t, time.Since(start), 2*time.Second)
 }

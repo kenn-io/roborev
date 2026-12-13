@@ -963,7 +963,7 @@ func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 	if ok && ignored && result.providerUser {
 		result, ok = codexLoginProbe(ctx, codex, true)
 	}
-	missing := ok && result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == "" && os.Getenv("CODEX_ACCESS_TOKEN") == ""
+	missing := ok && result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == ""
 	SetProbedCodexSignOut(Executable(codex), missing)
 }
 
@@ -982,6 +982,7 @@ func codexLoginProbe(ctx context.Context, a *CodexAgent, resetProvider bool) (co
 	}
 	cmd := exec.CommandContext(ctx, a.Command, args...)
 	configureCapabilityProbe(ctx, cmd)
+	cmd.WaitDelay = identityProbeWaitDelay
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return codexLoginResult{}, false
@@ -993,6 +994,8 @@ func codexLoginProbe(ctx context.Context, a *CodexAgent, resetProvider bool) (co
 	if err = cmd.Start(); err != nil {
 		return codexLoginResult{}, false
 	}
+	stopClose := context.AfterFunc(ctx, func() { _ = out.Close() })
+	defer stopClose()
 	defer func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	_, err = io.WriteString(in, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"roborev\",\"version\":\"1\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n{\"id\":3,\"method\":\"config/read\",\"params\":{\"includeLayers\":false}}\n")
 	if err != nil {

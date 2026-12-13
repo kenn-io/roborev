@@ -832,3 +832,59 @@ done
 	assert.True(t, availability.automatic)
 	assert.Equal(t, "codex", availability.automaticAgent)
 }
+
+func TestCodexHealthRefreshAndProbeCount(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	command := filepath.Join(dir, "codex")
+	account := filepath.Join(dir, "account")
+	count := filepath.Join(dir, "count")
+	script := `#!/bin/sh
+if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
+echo probe >> "$COUNT_FILE"
+while IFS= read -r line; do
+ case "$line" in
+ *'"id":2'*) cat "$ACCOUNT_FILE" ;;
+ *'"id":3'*) echo '{"id":3,"result":{"config":{"openai_base_url":null},"origins":{}}}' ;;
+ esac
+done
+`
+	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+	require.NoError(t, os.WriteFile(account, []byte(`{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}`+"\n"), 0o600))
+	t.Setenv("ACCOUNT_FILE", account)
+	t.Setenv("COUNT_FILE", count)
+	t.Setenv("CODEX_API_KEY", "")
+	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = command
+	cfg.DefaultAgent = "test"
+	first := testutil.NewGitRepo(t)
+	second := testutil.NewGitRepo(t)
+	first.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	second.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	repos := []watchedRepo{{RootPath: first.Path()}, {RootPath: second.Path()}}
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	cache.repos = func(context.Context) ([]watchedRepo, error) { return repos, nil }
+	cache.start(cfg)
+	cache.wait()
+	assert.NoFileExists(t, count)
+	first.CommitFile(".roborev.toml", `agent = "codex"`, "configure")
+	second.CommitFile(".roborev.toml", `agent = "codex"`, "configure")
+	cache.refresh(cfg)
+	cache.wait()
+	data, err := os.ReadFile(count)
+	require.NoError(t, err)
+	assert.Equal(t, "probe\n", string(data))
+	assert.NotEmpty(t, cache.availability.automaticSignIn)
+	require.NoError(t, os.WriteFile(account, []byte(`{"id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt"}}}`+"\n"), 0o600))
+	availability := cache.observeAvailability(cfg)
+	assert.True(t, availability.automatic)
+	assert.Empty(t, availability.automaticSignIn)
+	second.CommitFile(".roborev.toml", `agent = "test"`, "configure")
+	cache.refresh(cfg)
+	cache.wait()
+	assert.Empty(t, cache.availability.automaticAgent)
+}
