@@ -136,6 +136,10 @@
   const automaticNoAgent = $derived(
     stores.roborevDaemon?.getAutomaticReviewAgentsAvailable() === false,
   );
+  // The agent a commit's review runs with, or "" when no single one does.
+  const agentName = $derived(
+    stores.roborevDaemon?.getAutomaticReviewAgent() ?? "",
+  );
   // Set when a signed-out agent is what keeps automatic reviews from running.
   const signIn = $derived(
     stores.roborevDaemon?.getAutomaticReviewAgentSignIn() ?? "",
@@ -481,6 +485,25 @@
   />
 {/snippet}
 
+{#snippet checkAgainButton()}
+  <Button
+    size="sm"
+    tone="neutral"
+    surface="outline"
+    label={checkingAgent ? "Checking..." : "Check again"}
+    busy={checkingAgent}
+    disabled={checkingAgent}
+    onclick={checkAgain}
+  />
+{/snippet}
+
+{#snippet settingsAndCheckAgain()}
+  <div class="command-row">
+    <a href={appPath("/settings#agents")}>Agent settings</a>
+    {@render checkAgainButton()}
+  </div>
+{/snippet}
+
 {#snippet strandedAdd()}
   {#if strandedAddError}
     {@render actionNotice(strandedAddError)}
@@ -704,6 +727,7 @@
         <div class="step-body">
           <div class="step-head">
             <span class="step-title">Review agent</span>
+            {#if agentName}<code class="agent-name">{agentName}</code>{/if}
             {#if automaticNoAgent}
               <span class="state warning"
                 >{signIn
@@ -718,12 +742,10 @@
             {#if signIn}
               <p class="hint"><CodeText text={signIn} /></p>
               <p class="subhint">
-                This warning clears the next time the agent runs successfully,
-                such as on the next commit's review.
+                After you sign in, click Check again. A warning left by a failed
+                review clears on the agent's next successful run.
               </p>
-              <div class="links">
-                <a href={appPath("/settings#agents")}>Agent settings</a>
-              </div>
+              {@render settingsAndCheckAgain()}
             {:else if manualNoAgent}
               <p class="hint">
                 Install one, then sign in to it once in a terminal.
@@ -753,33 +775,14 @@
                 <span class="subhint">After installing, click Check again.</span
                 >
                 <div class="command-row">
-                  <Button
-                    size="sm"
-                    tone="neutral"
-                    surface="outline"
-                    label={checkingAgent ? "Checking..." : "Check again"}
-                    busy={checkingAgent}
-                    disabled={checkingAgent}
-                    onclick={checkAgain}
-                  />
+                  {@render checkAgainButton()}
                 </div>
               </div>
             {:else}
               <p class="hint">
                 Automatic reviews can't run with the current agent settings.
               </p>
-              <div class="command-row">
-                <a href={appPath("/settings#agents")}>Agent settings</a>
-                <Button
-                  size="sm"
-                  tone="neutral"
-                  surface="outline"
-                  label={checkingAgent ? "Checking..." : "Check again"}
-                  busy={checkingAgent}
-                  disabled={checkingAgent}
-                  onclick={checkAgain}
-                />
-              </div>
+              {@render settingsAndCheckAgain()}
             {/if}
             <details>
               <summary>Still not working?</summary>
@@ -1136,6 +1139,14 @@
     justify-content: space-between;
     gap: var(--space-4);
     min-height: 22px;
+  }
+  /* Keeps the name beside the title and the state at the far end. */
+  .agent-name {
+    min-width: 0;
+    margin-right: auto;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
   }
   .state {
     color: var(--text-muted);
