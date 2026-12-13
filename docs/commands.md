@@ -2051,7 +2051,7 @@ modified new hook.
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `qwen`, `grok`, `zcode`, or `all` for install |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install |
 | `--dry-run` | Report whether each target needs changes without writing (`install`) |
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |

@@ -12,7 +12,7 @@ roborev agent skills install
 Skills are updated automatically when you run `roborev update`.
 `roborev agent hook install` also installs or updates the matching bundled
 skills for Claude Code, Codex, Factory Droid, Grok Build, Copilot, Cursor,
-Gemini, Hermes, and Qwen.
+Gemini, Hermes, omp, and Qwen.
 
 ## Skills
 

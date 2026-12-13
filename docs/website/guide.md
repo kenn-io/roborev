@@ -78,7 +78,7 @@ reviewed automatically.
 
 Run `roborev agent setup` to wire Claude Code and Codex with hooks, skills, and
 optional `--mcp` support. For Copilot CLI, Cursor, Factory Droid, Gemini CLI,
-Grok Build, Hermes, Qwen, or ZCode, run `roborev agent hook install`. The daemon
+Grok Build, Hermes, omp, Qwen, or ZCode, run `roborev agent hook install`. The daemon
 counts turns, commits, and failed reviews per session; once a threshold is
 reached, it tells the active agent which open review IDs to fix. Reminders never
 run `roborev fix` on their own, and `roborev agent hook snooze` pauses reminders

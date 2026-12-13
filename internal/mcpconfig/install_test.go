@@ -166,3 +166,61 @@ func TestInstallPreservesConfigSymlinkAndMode(t *testing.T) {
 	assert.Equal(t, "dark", doc["theme"])
 	assert.Contains(t, doc["mcpServers"], "roborev")
 }
+
+func TestInstallWritesOmpMCPJSONWithTransportType(t *testing.T) {
+	for _, transport := range []string{"stdio", "http"} {
+		t.Run(transport, func(t *testing.T) {
+			dir := t.TempDir()
+			opts := Options{Agent: skills.AgentOmp, ConfigDir: dir, Executable: "/opt/bin/roborev", Transport: transport}
+			if transport == "http" {
+				opts.URL = "http://127.0.0.1:7373/mcp"
+			}
+			result, err := Install(opts)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(dir, "mcp.json"), result.Path)
+
+			data, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
+			require.NoError(t, err)
+			var doc map[string]any
+			require.NoError(t, json.Unmarshal(data, &doc))
+			entry := serversAt(doc, "mcpServers")["roborev"].(map[string]any)
+			assert.Equal(t, transport, entry["type"])
+		})
+	}
+}
+
+func TestConfigPathExplicitOverridesIgnoreInvalidOmpProfile(t *testing.T) {
+	t.Setenv("OMP_PROFILE", "Work")
+	dir := t.TempDir()
+
+	path, err := ConfigPath(Options{Agent: skills.AgentOmp, ConfigDir: dir})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "mcp.json"), path)
+
+	explicit := filepath.Join(dir, "custom.json")
+	path, err = ConfigPath(Options{Agent: skills.AgentOmp, ConfigPath: explicit})
+	require.NoError(t, err)
+	assert.Equal(t, explicit, path)
+
+	_, err = ConfigPath(Options{Agent: skills.AgentOmp})
+	require.ErrorContains(t, err, "Work")
+}
+
+func TestConfigPathRejectsUnknownAgentWithExplicitOverrides(t *testing.T) {
+	_, err := ConfigPath(Options{Agent: "bogus", ConfigPath: filepath.Join(t.TempDir(), "x.json")})
+	require.ErrorContains(t, err, `unsupported agent "bogus"`)
+	_, err = ConfigPath(Options{Agent: "bogus", ConfigDir: t.TempDir()})
+	require.ErrorContains(t, err, `unsupported agent "bogus"`)
+}
+
+func TestConfigPathClaudeExplicitPathNeedsNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	explicit := filepath.Join(t.TempDir(), "claude.json")
+
+	path, err := ConfigPath(Options{Agent: skills.AgentClaude, ConfigPath: explicit})
+
+	require.NoError(t, err)
+	assert.Equal(t, explicit, path)
+}
