@@ -26,6 +26,8 @@ func TestIsSignInFailure(t *testing.T) {
 	assert.False(t, IsSignInFailure("stderr: Error: Not logged in"))
 	assert.False(t, IsSignInFailure("agent: exit status 1\n\nDetails: codex isn't signed in."))
 	assert.False(t, IsSignInFailure("agent: external service isn't signed in.\n\nDetails: permission denied"))
+	assert.True(t, IsSignInFailure(SignInErrorText("acp.work agent", "", "Not logged in")))
+	assert.False(t, IsSignInFailure("codex isn't signed in. Ask your admin.\n\nDetails: Not logged in"))
 }
 
 func TestSignInNeededClearsAfterSuccess(t *testing.T) {
