@@ -840,14 +840,14 @@ describe("SettingsView Check again", () => {
   });
 
   it("updates the agent labels and keeps unsaved edits", async () => {
-    const save = await renderLoaded();
+    await renderLoaded();
     await fireEvent.click(
       screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
     );
     await fireEvent.click(
       await screen.findByRole("option", { name: "claude-code" }),
     );
-    expect(save).toBeEnabled();
+    expect(saveButton()).toBeEnabled();
     expect(await agentLabels()).toContain("gemini (not installed)");
 
     const fresh = makeSettings();
@@ -865,7 +865,7 @@ describe("SettingsView Check again", () => {
         name: "Reviews default agent: claude-code",
       }),
     ).toBeTruthy();
-    expect(save).toBeEnabled();
+    expect(saveButton()).toBeEnabled();
   });
 
   it("stays busy until the settings re-read settles", async () => {
@@ -896,7 +896,7 @@ describe("SettingsView Check again", () => {
   });
 
   it("drops a re-read that a save has replaced", async () => {
-    const save = await renderLoaded();
+    await renderLoaded();
     await fireEvent.click(
       screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
     );
@@ -911,7 +911,7 @@ describe("SettingsView Check again", () => {
     const saved = makeSettings();
     saved.review.agent = "claude-code";
     api.putWebSettings.mockResolvedValue(saved);
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
     await screen.findByText("Saved");
 
     const stale = makeSettings();
@@ -922,7 +922,7 @@ describe("SettingsView Check again", () => {
   });
 
   it("keeps the disabled button when a save reports every agent available mid-click", async () => {
-    const save = await renderLoaded();
+    await renderLoaded();
     await fireEvent.click(
       screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
     );
@@ -937,7 +937,7 @@ describe("SettingsView Check again", () => {
     saved.review.agent = "claude-code";
     for (const agent of saved.agents) agent.available = true;
     api.putWebSettings.mockResolvedValue(saved);
-    await fireEvent.click(save);
+    await fireEvent.click(saveButton());
     await screen.findByText("Saved");
 
     expect(checkButton()).toHaveTextContent("Checking...");
