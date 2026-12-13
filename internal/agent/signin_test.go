@@ -21,6 +21,13 @@ func TestIsSignInError(t *testing.T) {
 	}
 }
 
+func TestIsSignInFailure(t *testing.T) {
+	assert.True(t, IsSignInFailure(SignInErrorText("codex", "codex", "Not logged in\nmore")))
+	assert.False(t, IsSignInFailure("stderr: Error: Not logged in"))
+	assert.False(t, IsSignInFailure("agent: external service isn't signed in.\n\nDetails: permission denied"))
+	assert.True(t, IsSignInFailure(SignInErrorText("acp.work: spaced\nagent", "", "Not logged in")))
+}
+
 func TestSignInNeededClearsAfterSuccess(t *testing.T) {
 	MarkSignInNeeded("claude", "claude")
 	t.Cleanup(func() { ClearSignInNeeded("claude-code") })

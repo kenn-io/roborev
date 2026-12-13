@@ -71,6 +71,24 @@ func SignInErrorText(name, command, details string) string {
 	return signInMessage(name, command) + "\n\nDetails: " + strings.TrimSpace(details)
 }
 
+// IsSignInFailure reports whether a stored job error has the shape
+// SignInErrorText writes. It names no agent, since the agent that ran can be a
+// stand-in for the job's stored agent.
+func IsSignInFailure(stored string) bool {
+	summary, _, found := strings.Cut(stored, "\n\nDetails: ")
+	name, _, ok := strings.Cut(summary, " isn't signed in.")
+	// An ACP agent name can hold spaces, colons, and newlines.
+	if !found || !ok || name == "" {
+		return false
+	}
+	for _, command := range []string{"claude", "codex", "agy", ""} {
+		if summary == signInMessage(name, command) {
+			return true
+		}
+	}
+	return false
+}
+
 // MarkSignInNeeded records that name failed with a sign-in error from the
 // executable command. It stays recorded until a run by that agent succeeds.
 func MarkSignInNeeded(name, command string) {
