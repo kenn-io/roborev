@@ -43,6 +43,9 @@ type EnqueueRequest struct {
 	Panel             string                  `json:"panel,omitempty"`               // Panel name; "none" forces single-agent
 	HoldSynthesis     bool                    `json:"hold_synthesis,omitempty"`      // Wait for an explicit synthesis request; requires a named foreground panel
 	Source            string                  `json:"source,omitempty"`              // Provenance, e.g. "post_commit" (empty = foreground)
+
+	// Receipt is saved with the queued jobs so a retried request queues once.
+	Receipt *storage.PanelEnqueueRequest `json:"-"`
 }
 
 // EnqueueCreatedResponse is returned when an enqueue creates a single job.

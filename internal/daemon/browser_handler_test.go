@@ -288,17 +288,42 @@ func TestBrowserHandlerProxyBootstrapRejectsInvalidRequestShape(t *testing.T) {
 	}
 }
 
-func TestBrowserHandlerProxyBootstrapReplacesStaleCookie(t *testing.T) {
-	handler, sessions := newProxyBrowserHandlerFixture(t, "")
-	request := proxyBrowserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
-	request.AddCookie(sessions.Cookie("stale-ambient-session"))
-	recorder := httptest.NewRecorder()
+func TestBrowserHandlerBootstrapStaleCookie(t *testing.T) {
+	tests := []struct {
+		name      string
+		authToken string
+		proxy     bool
+		want      int
+	}{
+		{name: "local session renews", want: http.StatusOK},
+		{name: "proxy session renews", proxy: true, want: http.StatusOK},
+		{name: "token session requires login", authToken: testBrowserAuthToken, want: http.StatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, sessions := newBrowserHandlerFixture(t, tt.authToken)
+			request := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
+			if tt.proxy {
+				handler, sessions = newProxyBrowserHandlerFixture(t, "")
+				request = proxyBrowserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
+			}
+			request.Header.Set("Sec-Fetch-Site", "same-origin")
+			request.Header.Set("Sec-Fetch-Mode", "cors")
+			request.Header.Set("Sec-Fetch-Dest", "empty")
+			request.AddCookie(sessions.Cookie("stale-ambient-session"))
+			recorder := httptest.NewRecorder()
 
-	handler.ServeHTTP(recorder, request)
+			handler.ServeHTTP(recorder, request)
 
-	assert.Equal(t, http.StatusOK, recorder.Code)
-	require.Len(t, recorder.Result().Cookies(), 1)
-	assert.NotEqual(t, "stale-ambient-session", recorder.Result().Cookies()[0].Value)
+			assert.Equal(t, tt.want, recorder.Code)
+			if tt.want == http.StatusOK {
+				require.Len(t, recorder.Result().Cookies(), 1)
+			}
+			for _, cookie := range recorder.Result().Cookies() {
+				assert.NotEqual(t, "stale-ambient-session", cookie.Value)
+			}
+		})
+	}
 }
 
 func TestBrowserHandlerProxySessionStatus(t *testing.T) {

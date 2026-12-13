@@ -124,6 +124,9 @@ type EnqueueOpts struct {
 	NonVoting             bool                       // Advisory member: stored and labeled, excluded from synthesis and verdict
 	ClaimBlocked          bool                       // Local-only gate: ClaimJob must not claim while set
 	Experiment            *ExperimentAssignmentInput // Standalone assignment, or panel assignment when set on synthesis
+	// Receipt records that this request ID queued the job, in the same
+	// transaction. A second save of the same ID fails and rolls back its job.
+	Receipt *PanelEnqueueRequest
 }
 
 // execer is satisfied by *DB (it embeds *sql.DB), *sql.Conn, and *sql.Tx.
@@ -152,6 +155,13 @@ func (db *DB) EnqueueJob(opts EnqueueOpts) (*ReviewJob, error) {
 	}
 	if opts.Experiment != nil {
 		if err := insertExperimentAssignmentTx(ctx, tx, ReviewUnitJob, uid, opts.Experiment, machineID, now); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Receipt != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO panel_enqueue_requests
+ (request_id, request_hash, result_job_id, panel_run_uuid) VALUES (?, ?, ?, ?)`,
+			opts.Receipt.ID, opts.Receipt.Hash, job.ID, uuid.Nil()); err != nil {
 			return nil, err
 		}
 	}
