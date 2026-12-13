@@ -1,4 +1,4 @@
-import { type Cause, Duration, Effect, Exit, Option, Result, Schedule } from "effect";
+import { type Cause, Duration, Effect, Exit, Result, Schedule } from "effect";
 
 import { executeRoborevRequest, type RoborevHTTPError } from "../../api/client";
 import {
