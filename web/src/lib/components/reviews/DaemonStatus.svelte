@@ -181,11 +181,4 @@
     background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
-
-  /* The row wraps here, which strands dividers at line ends. */
-  @media (max-width: 640px) {
-    .separator {
-      display: none;
-    }
-  }
 </style>
