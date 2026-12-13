@@ -3,6 +3,7 @@
 package testutil
 
 import (
+	"bufio"
 	"context"
 	"os/exec"
 	"testing"
@@ -17,14 +18,21 @@ import (
 func StartLivenessChild(t *testing.T) (int, func()) {
 	t.Helper()
 	// Cleanup closes stdin and waits after the test context is canceled.
-	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "sh", "-c", "read -r line || true", "roborev", "daemon", "run")
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "sh", "-c", "echo ready; read -r line || true", "roborev", "daemon", "run")
 	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		require.NoError(t, cmd.Wait())
 	})
+	// Wait for sh to enter userspace so execve has finished swapping the child's
+	// mm and populating /proc/<pid>/cmdline before callers inspect it.
+	ready, err := bufio.NewReader(stdout).ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "ready\n", ready)
 
 	return cmd.Process.Pid, func() {
 		t.Helper()
