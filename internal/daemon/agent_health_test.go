@@ -223,7 +223,7 @@ synthesis_agent = "codex"
 			cfg, err := config.LoadGlobalFrom(path)
 			require.NoError(t, err)
 
-			problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
+			problems, manual, automatic, _ := reviewAgentProblems(t.Context(), cfg)
 			for _, check := range []struct {
 				got  []string
 				want string
@@ -414,12 +414,12 @@ func TestReviewAgentProblemsStopsWhenCancelled(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "codex"
-	problems, _, _ := reviewAgentProblems(t.Context(), cfg)
+	problems, _, _, _ := reviewAgentProblems(t.Context(), cfg)
 	require.NotEmpty(t, problems, "codex is unavailable")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	problems, _, _ = reviewAgentProblems(ctx, cfg)
+	problems, _, _, _ = reviewAgentProblems(ctx, cfg)
 	assert.Empty(t, problems, "a cancelled check does not run its probes")
 }
 
@@ -509,19 +509,19 @@ synthesis_agent = "test"
 func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
-	problems, _, _ := reviewAgentProblems(t.Context(), cfg)
+	problems, _, _, _ := reviewAgentProblems(t.Context(), cfg)
 	require.Empty(t, problems)
 
 	agent.MarkSignInNeeded("test", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
-	problems, manual, automatic := reviewAgentProblems(t.Context(), cfg)
+	problems, manual, automatic, _ := reviewAgentProblems(t.Context(), cfg)
 	want := "(sign-in needed) test isn't signed in. Sign in to its CLI."
 	assert.Equal(t, []string{want}, problems)
 	assert.Equal(t, problems, manual)
 	assert.Equal(t, problems, automatic)
 
 	agent.ClearSignInNeeded("test")
-	problems, _, _ = reviewAgentProblems(t.Context(), cfg)
+	problems, _, _, _ = reviewAgentProblems(t.Context(), cfg)
 	assert.Empty(t, problems)
 }
 

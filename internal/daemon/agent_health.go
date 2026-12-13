@@ -44,16 +44,7 @@ type watchedRepo struct {
 // configs can select other agents; `roborev doctor` checks those per repo.
 // It also reports separately whether manual and automatic reviews can run.
 func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
-	ctx = withCodexProbe(ctx)
-	arms, err := config.WorkflowExperimentArms(config.ExperimentWorkflowReview, cfg, nil, nil)
-	var problems, manual, automatic []string
-	var automaticAgent string
-	if err != nil {
-		problems = []string{firstLine(err.Error())}
-		manual, automatic = problems, problems
-	} else {
-		problems, manual, automatic, automaticAgent = reviewArmsProblemsWithAgent(ctx, cfg, "", arms)
-	}
+	problems, manual, automatic, automaticAgent := reviewAgentProblems(withCodexProbe(ctx), cfg)
 	if len(problems) == 0 {
 		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true, automaticAgent: automaticAgent}
 	}
@@ -186,11 +177,11 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 				})
 				availability = repoReviewAvailability(ctx, cfg, repos, availability)
 				for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
-					problem := signInNeededMarker + instruction
-					if instruction != "" && !slices.Contains(problems, problem) {
-						problems = append(problems, problem)
+					if instruction != "" {
+						problems = append(problems, signInNeededMarker+instruction)
 					}
 				}
+				problems = slices.Compact(problems)
 				health.Healthy = len(problems) == 0
 				health.Message = agentHealthMessage(problems)
 			}
@@ -344,19 +335,16 @@ func (c *agentHealthCache) stop() {
 func repoReviewAvailability(
 	ctx context.Context, cfg *config.Config, repos []watchedRepo, global agentAvailability,
 ) agentAvailability {
-	ctx = withCodexProbe(ctx)
 	var (
-		manualOK                        bool
-		eligibleAutoOK                  bool
-		anyValidAutoOK                  bool
-		eligibleRepos                   int
-		validRepos                      int
-		manualSignIn                    string
-		eligibleSignIn                  string
-		anyValidSignIn                  string
-		eligibleAgent, validAgent       string
-		eligibleNamed, validNamed       bool
-		eligibleDisagree, validDisagree bool
+		manualOK                    bool
+		eligibleAutoOK              bool
+		anyValidAutoOK              bool
+		eligibleRepos               int
+		validRepos                  int
+		manualSignIn                string
+		eligibleSignIn              string
+		anyValidSignIn              string
+		eligibleAgents, validAgents []string
 	)
 	for _, repo := range repos {
 		if ctx.Err() != nil {
@@ -375,18 +363,10 @@ func repoReviewAvailability(
 		if err != nil {
 			continue
 		}
-		_, manual, automatic, name := reviewArmsProblemsWithAgent(ctx, scoped, repo.RootPath, []config.ExperimentArmConfig{arm})
-		if validNamed && validAgent != name {
-			validDisagree = true
-		} else if !validNamed {
-			validAgent, validNamed = name, true
-		}
+		_, manual, automatic, name := reviewArmsProblems(ctx, scoped, repo.RootPath, []config.ExperimentArmConfig{arm})
+		validAgents = append(validAgents, name)
 		if eligible {
-			if eligibleNamed && eligibleAgent != name {
-				eligibleDisagree = true
-			} else if !eligibleNamed {
-				eligibleAgent, eligibleNamed = name, true
-			}
+			eligibleAgents = append(eligibleAgents, name)
 		}
 		if len(manual) == 0 {
 			manualOK = true
@@ -403,17 +383,11 @@ func repoReviewAvailability(
 			}
 		}
 	}
-	automaticOK, automaticSignIn, automaticAgent := global.automatic, global.automaticSignIn, global.automaticAgent
+	automaticOK, automaticSignIn, agents := global.automatic, global.automaticSignIn, []string{global.automaticAgent}
 	if eligibleRepos > 0 {
-		automaticOK, automaticSignIn, automaticAgent = eligibleAutoOK, eligibleSignIn, eligibleAgent
-		if eligibleDisagree {
-			automaticAgent = ""
-		}
+		automaticOK, automaticSignIn, agents = eligibleAutoOK, eligibleSignIn, eligibleAgents
 	} else if validRepos > 0 {
-		automaticOK, automaticSignIn, automaticAgent = anyValidAutoOK, anyValidSignIn, validAgent
-		if validDisagree {
-			automaticAgent = ""
-		}
+		automaticOK, automaticSignIn, agents = anyValidAutoOK, anyValidSignIn, validAgents
 	}
 	if validRepos == 0 {
 		manualSignIn = global.manualSignIn
@@ -429,8 +403,16 @@ func repoReviewAvailability(
 		automatic:       automaticOK,
 		manualSignIn:    manualSignIn,
 		automaticSignIn: automaticSignIn,
-		automaticAgent:  automaticAgent,
+		automaticAgent:  soleAgent(agents),
 	}
+}
+
+// soleAgent returns the agent every result names, or "" when they differ.
+func soleAgent(names []string) string {
+	if len(slices.Compact(slices.Clone(names))) != 1 {
+		return ""
+	}
+	return names[0]
 }
 
 // selectedReviewArm returns the config a review of the checkout's current
@@ -482,11 +464,11 @@ func reviewBranch(ctx context.Context, path string) string {
 // else the single review agent, the way enqueue resolves them. It returns the
 // problems for all of them and, separately, those manual and automatic reviews
 // meet.
-func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, manual, automatic []string) {
+func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, manual, automatic []string, automaticAgent string) {
 	arms, err := config.WorkflowExperimentArms(config.ExperimentWorkflowReview, cfg, nil, nil)
 	if err != nil {
 		problem := []string{firstLine(err.Error())}
-		return problem, problem, problem
+		return problem, problem, problem, ""
 	}
 	return reviewArmsProblems(ctx, cfg, "", arms)
 }
@@ -494,15 +476,8 @@ func reviewAgentProblems(ctx context.Context, cfg *config.Config) (problems, man
 // reviewArmsProblems returns the problems of each assignable arm for every
 // kind of review, and separately those manual and automatic reviews meet. A
 // non-empty repo is the checkout the reviews run in, whose own ACP agents panel
-// members can use.
+// members can use. It also names the agent post-commit reviews would run with.
 func reviewArmsProblems(
-	ctx context.Context, cfg *config.Config, repo string, arms []config.ExperimentArmConfig,
-) (problems, manual, automatic []string) {
-	problems, manual, automatic, _ = reviewArmsProblemsWithAgent(ctx, cfg, repo, arms)
-	return
-}
-
-func reviewArmsProblemsWithAgent(
 	ctx context.Context, cfg *config.Config, repo string, arms []config.ExperimentArmConfig,
 ) (problems, manual, automatic []string, automaticAgent string) {
 	add := func(list *[]string, problem string) {
@@ -510,22 +485,18 @@ func reviewArmsProblemsWithAgent(
 			*list = append(*list, problem)
 		}
 	}
-	var named, disagree bool
+	var agents []string
 	for _, arm := range arms {
 		if !arm.Assignable {
 			continue
 		}
 		for _, src := range doctorPanelSources {
 			if ctx.Err() != nil {
-				return problems, manual, automatic, automaticAgent
+				return problems, manual, automatic, soleAgent(agents)
 			}
 			name, problem := armProblem(ctx, cfg, repo, arm, src.source)
 			if src.source == storage.JobSourcePostCommit {
-				if !named {
-					automaticAgent, named = name, true
-				} else if automaticAgent != name {
-					disagree = true
-				}
+				agents = append(agents, name)
 			}
 			if problem == "" {
 				continue
@@ -539,10 +510,7 @@ func reviewArmsProblemsWithAgent(
 			}
 		}
 	}
-	if disagree {
-		automaticAgent = ""
-	}
-	return problems, manual, automatic, automaticAgent
+	return problems, manual, automatic, soleAgent(agents)
 }
 
 // automaticReviewProblem reports why a post-commit review of the checkout
