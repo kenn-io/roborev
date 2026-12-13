@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -208,6 +210,13 @@ func TestHealthCIPollerFirstAttemptWithoutOutput(t *testing.T) {
 }
 
 func TestHealthCIPollerSkipStatusIsNotRepeated(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell script agent stubs")
+	}
+	pathWithOnlyGit(t)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	agent.SetProbedCodexSignOut("", false)
+	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
 	for _, tc := range []struct {
 		name        string
 		state       string

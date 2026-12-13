@@ -414,18 +414,10 @@ hook_review_panel = "team"
 [review.panels.team]
 members = ["security"]
 `
-	t.Run("sign-in before background check completes", func(t *testing.T) {
+	t.Run("registration reports a signed-out Codex", func(t *testing.T) {
 		server, _ := repositoriesTestServer(t)
 		server.agentHealth.wait()
-		started := make(chan struct{})
-		release := make(chan struct{})
-		server.agentHealth.run = func(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
-			select {
-			case <-started:
-			default:
-				close(started)
-				<-release
-			}
+		server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 			return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 		}
 		t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
@@ -441,15 +433,11 @@ done
 `
 		require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
 		t.Setenv("CODEX_API_KEY", "")
-		t.Setenv("CODEX_ACCESS_TOKEN", "")
 		server.configWatcher.Config().CodexCmd = command
-		server.agentHealth.start(server.configWatcher.Config())
-		<-started
 		repo := testutil.NewGitRepo(t)
 		body, err := json.Marshal(map[string]string{"repo_path": repo.Path()})
 		require.NoError(t, err)
 		response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
-		close(release)
 		server.agentHealth.wait()
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var out RegisterRepoResponse

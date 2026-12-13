@@ -1423,7 +1423,6 @@ func TestProbeCodexLogin(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	t.Setenv("CODEX_API_KEY", "")
-	t.Setenv("CODEX_ACCESS_TOKEN", "")
 	command := filepath.Join(t.TempDir(), "codex")
 	script := `#!/bin/sh
 if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
@@ -1460,10 +1459,6 @@ done
 	ProbeCodexLogin(t.Context(), cfg)
 	assert.False(t, SignInNeeded("codex"))
 	t.Setenv("CODEX_API_KEY", "")
-	t.Setenv("CODEX_ACCESS_TOKEN", "token")
-	ProbeCodexLogin(t.Context(), cfg)
-	assert.True(t, SignInNeeded("codex"))
-	t.Setenv("CODEX_ACCESS_TOKEN", "")
 	t.Setenv("CONFIG", `{"id":3,"result":{"config":{"openai_base_url":"http://proxy"},"origins":{"openai_base_url":{"name":{"type":"system"}}}}}`)
 	ProbeCodexLogin(t.Context(), cfg)
 	assert.False(t, SignInNeeded("codex"))
@@ -1493,25 +1488,43 @@ func TestCodexLoginProbeDeadlineWithInheritedStdout(t *testing.T) {
 	}
 	dir := t.TempDir()
 	command := filepath.Join(dir, "codex")
-	pidFile := filepath.Join(dir, "child.pid")
-	t.Setenv("CHILD_PID_FILE", pidFile)
-	require.NoError(t, os.WriteFile(command, []byte("#!/bin/sh\nsleep 30 &\necho $! > \"$CHILD_PID_FILE\"\nwait\n"), 0o755))
-	t.Cleanup(func() {
-		data, err := os.ReadFile(pidFile)
-		if err == nil {
-			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-			if err == nil {
-				process, err := os.FindProcess(pid)
-				if err == nil {
-					_ = process.Kill()
-				}
-			}
-		}
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	fifo := filepath.Join(dir, "hold")
+	ready := filepath.Join(dir, "ready")
+	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", fifo, ready).Run())
+	hold, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, hold.Close()) })
+	t.Setenv("HOLD_FIFO", fifo)
+	t.Setenv("READY_FIFO", ready)
+	script := `#!/bin/sh
+exec 3< "$HOLD_FIFO"
+(echo ready > "$READY_FIFO"; cat <&3) &
+wait
+`
+	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+	started := make(chan error, 1)
+	go func() {
+		_, err := os.ReadFile(ready)
+		started <- err
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start := time.Now()
-	_, ok := codexLoginProbe(ctx, NewCodexAgent(command), false)
-	assert.False(t, ok)
-	assert.Less(t, time.Since(start), 2*time.Second)
+	result := make(chan bool, 1)
+	go func() {
+		_, ok := codexLoginProbe(ctx, NewCodexAgent(command), false)
+		result <- ok
+	}()
+	select {
+	case err := <-started:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("child did not start")
+	}
+	cancel()
+	select {
+	case ok := <-result:
+		assert.False(t, ok)
+	case <-time.After(10 * time.Second):
+		t.Fatal("probe did not return after cancellation")
+	}
 }

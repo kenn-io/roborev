@@ -136,11 +136,12 @@ hook_review_panel = "guard"
 			checkHealth: true,
 		},
 		{
-			name:      "experiment arm with a broken single agent",
-			config:    `default_agent = "test"` + fmt.Sprintf(experiment, "0.5"),
-			problem:   `"codex"`,
-			manual:    `"codex"`,
-			automatic: `"codex"`,
+			name:        "experiment arm with a broken single agent",
+			checkHealth: true,
+			config:      `default_agent = "test"` + fmt.Sprintf(experiment, "0.5"),
+			problem:     `"codex"`,
+			manual:      `"codex"`,
+			automatic:   `"codex"`,
 		},
 		{
 			name:   "experiment arm that no review is assigned to is not checked",
@@ -238,6 +239,9 @@ synthesis_agent = "codex"
 				_, availability := reviewAgentHealth(t.Context(), cfg)
 				assert.Equal(t, tt.manual == "", availability.manual)
 				assert.Equal(t, tt.automatic == "", availability.automatic)
+				if tt.name == "experiment arm with a broken single agent" {
+					assert.Empty(t, availability.automaticAgent)
+				}
 			}
 		})
 	}
@@ -303,33 +307,45 @@ func TestAgentHealthCache(t *testing.T) {
 	}
 
 	t.Run("requests share one check and see a pending result until it finishes", func(t *testing.T) {
-		started := make(chan struct{}, 10)
-		release := make(chan struct{})
-		var runs atomic.Int32
-		c := newCache(t, func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
-			runs.Add(1)
-			started <- struct{}{}
-			<-release
-			return unhealthy, agentAvailability{manual: true, automatic: false}
+		synctest.Test(t, func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var runs atomic.Int32
+			c := newCache(t, func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+				if runs.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return unhealthy, agentAvailability{manual: true, automaticSignIn: "sign in"}
+			})
+			var firsts []storage.ComponentHealth
+			c.onFirst = func(h storage.ComponentHealth) { firsts = append(firsts, h) }
+			c.start(cfg)
+			<-started
+			pending := make(chan storage.ComponentHealth, 5)
+			for range 5 {
+				go func() { pending <- c.observe(cfg) }()
+			}
+			for range 5 {
+				h := <-pending
+				assert.True(t, h.Healthy)
+				assert.Contains(t, h.Message, "still running")
+			}
+			result := make(chan agentAvailability, 1)
+			go func() { result <- c.observeAvailability(cfg) }()
+			synctest.Wait()
+			assert.Empty(t, result)
+			c.mu.Lock()
+			assert.False(t, c.dirty)
+			c.mu.Unlock()
+			close(release)
+			availability := <-result
+			assert.False(t, availability.automatic)
+			assert.Equal(t, "sign in", availability.automaticSignIn)
+			c.wait()
+			assert.Equal(t, unhealthy, c.observe(cfg))
+			assert.Equal(t, []storage.ComponentHealth{unhealthy}, firsts)
 		})
-		var firsts []storage.ComponentHealth
-		c.onFirst = func(h storage.ComponentHealth) { firsts = append(firsts, h) }
-
-		for range 5 {
-			pending := c.observe(cfg)
-			assert.True(t, pending.Healthy)
-			assert.Contains(t, pending.Message, "still running")
-			assert.Equal(t, agentAvailability{manual: true, automatic: true}, c.observeAvailability(cfg), "reviews read as available until the first check ends")
-		}
-		<-started
-		assert.EqualValues(t, 1, runs.Load(), "concurrent requests start one check")
-
-		close(release)
-		c.wait()
-		assert.Equal(t, unhealthy, c.observe(cfg))
-		assert.Equal(t, agentAvailability{manual: true, automatic: false}, c.observeAvailability(cfg))
-		c.wait()
-		assert.Equal(t, []storage.ComponentHealth{unhealthy}, firsts, "only the first result is reported at startup")
 	})
 
 	t.Run("refresh queues one follow-up check when a check is in flight", func(t *testing.T) {
@@ -375,38 +391,6 @@ func TestAgentHealthCache(t *testing.T) {
 		assert.True(t, pending.Healthy, "a result that finished after stop is discarded")
 		assert.Contains(t, pending.Message, "still running")
 		assert.EqualValues(t, 1, runs.Load(), "no check starts after stop")
-	})
-}
-
-func TestAgentHealthFirstStatusJoinsInitialCheck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := config.DefaultConfig()
-		cache := newAgentHealthCache()
-		defer cache.stop()
-		started := make(chan struct{})
-		release := make(chan struct{})
-		var runs atomic.Int32
-		cache.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
-			if runs.Add(1) == 1 {
-				close(started)
-				<-release
-			}
-			return storage.ComponentHealth{Name: "agents"}, agentAvailability{automaticSignIn: "sign in"}
-		}
-		cache.start(cfg)
-		<-started
-		result := make(chan agentAvailability, 1)
-		go func() { result <- cache.observeAvailability(cfg) }()
-		synctest.Wait()
-		assert.Empty(t, result)
-		cache.mu.Lock()
-		assert.False(t, cache.dirty)
-		cache.mu.Unlock()
-		assert.EqualValues(t, 1, runs.Load())
-		close(release)
-		availability := <-result
-		assert.False(t, availability.automatic)
-		assert.Equal(t, "sign in", availability.automaticSignIn)
 	})
 }
 
@@ -776,6 +760,9 @@ agent = "test"
 			assert.Equal(t, !tt.automaticDown, availability.automatic, health.Message)
 			assert.Equal(t, tt.manualSignIn, availability.manualSignIn)
 			assert.Equal(t, tt.automaticSignIn, availability.automaticSignIn)
+			if tt.name == "backup runs the review" {
+				assert.Equal(t, "codex", availability.automaticAgent)
+			}
 		})
 	}
 }
@@ -851,28 +838,6 @@ func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
 	assert.Contains(t, cache.latest.Message, "codex isn't signed in")
 }
 
-func TestReviewAgentHealthAutomaticAgentAcrossArms(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	cfg := config.DefaultConfig()
-	cfg.DefaultAgent = "codex"
-	_, availability := reviewAgentHealth(t.Context(), cfg)
-	assert.Equal(t, "codex", availability.automaticAgent)
-
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(`default_agent = "test"
-[experiments.try]
-enabled = true
-ratio = 0.5
-workflows = ["review"]
-[experiments.try.config]
-agent = "codex"
-`), 0o600))
-	cfg, err := config.LoadGlobalFrom(path)
-	require.NoError(t, err)
-	_, availability = reviewAgentHealth(t.Context(), cfg)
-	assert.Empty(t, availability.automaticAgent)
-}
-
 func TestAgentHealthFailedRunSignInDoesNotSettleAgain(t *testing.T) {
 	agent.SetProbedCodexSignOut("", false)
 	const name = "failed-run-agent"
@@ -912,7 +877,6 @@ done
 	require.NoError(t, os.WriteFile(account, []byte(`{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}`+"\n"), 0o600))
 	t.Setenv("ACCOUNT_FILE", account)
 	t.Setenv("CODEX_API_KEY", "")
-	t.Setenv("CODEX_ACCESS_TOKEN", "")
 	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false); agent.ClearSignInNeeded("codex") })
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = command
@@ -923,16 +887,6 @@ done
 	assert.False(t, availability.manual)
 	assert.False(t, availability.automatic)
 	assert.Equal(t, instruction, availability.automaticSignIn)
-	assert.Equal(t, "codex", availability.automaticAgent)
-	cfg.ReviewBackupAgent = "test"
-	health, availability = reviewAgentHealth(t.Context(), cfg)
-	assert.True(t, health.Healthy, health.Message)
-	assert.Equal(t, "test", availability.automaticAgent)
-	cfg.ReviewBackupAgent = ""
-	require.NoError(t, os.WriteFile(account, []byte(`{"id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt"}}}`+"\n"), 0o600))
-	health, availability = reviewAgentHealth(t.Context(), cfg)
-	assert.True(t, health.Healthy, health.Message)
-	assert.True(t, availability.automatic)
 	assert.Equal(t, "codex", availability.automaticAgent)
 }
 

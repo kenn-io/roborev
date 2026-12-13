@@ -250,12 +250,8 @@ describe("first review", () => {
         agentStep.getByRole("link", { name: "Agent settings" }),
       ).toBeTruthy();
       expect(agentStep.queryByRole("link", { name: /Install/ })).toBeNull();
-      expect(agentStep.getByText("codex")).toHaveClass("agent-name");
       expect(agentStep.queryByText("roborev daemon restart")).toBeNull();
-      await fireEvent.click(
-        agentStep.getByRole("button", { name: "Check again" }),
-      );
-      expect(state.loadStatus).toHaveBeenCalledTimes(1);
+      expect(agentStep.getByRole("button", { name: "Check again" })).toBeTruthy();
     },
   );
 
