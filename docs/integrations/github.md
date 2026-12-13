@@ -264,6 +264,10 @@ To use a named panel for CI, define `[review.subagents]` and `[review.panels]`,
 then replace `agents` and `review_types` with `panel = "ci"`. See
 [Named CI Panels](#named-ci-panels).
 
+A key file must be a [private secret file](../configuration.md#secret-files):
+`chmod 600` on Unix, or `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`
+on Windows, in a folder that group and others cannot write.
+
 The `github_app_private_key` field accepts:
 
 - A file path: `~/.roborev/roborev.pem` (tilde is expanded)

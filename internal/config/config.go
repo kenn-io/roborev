@@ -27,6 +27,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // ConfigParseError is returned when .roborev.toml exists but
@@ -199,9 +200,9 @@ type WebConfig struct {
 type DaemonTLSConfig struct {
 	CAFile         string `toml:"ca_file" comment:"Absolute path to the CA certificate that signs the daemon and client certificates. Setting it enables mutual TLS on the daemon's TCP listener. Requires daemon restart."`
 	CertFile       string `toml:"cert_file" comment:"Absolute path to the daemon's TLS server certificate."`
-	KeyFile        string `toml:"key_file" comment:"Absolute path to the daemon's TLS server private key."`
+	KeyFile        string `toml:"key_file" comment:"Absolute or ~/ path to the daemon's TLS server private key."`
 	ClientCertFile string `toml:"client_cert_file" comment:"Absolute path to the client certificate roborev commands present to the daemon."`
-	ClientKeyFile  string `toml:"client_key_file" comment:"Absolute path to the private key for client_cert_file."`
+	ClientKeyFile  string `toml:"client_key_file" comment:"Absolute or ~/ path to the private key for client_cert_file."`
 }
 
 // Enabled reports whether mutual TLS is configured.
@@ -212,13 +213,20 @@ func (c DaemonTLSConfig) Enabled() bool {
 // Validate rejects partial mutual TLS settings. The daemon checks cert_file
 // and key_file when it starts, because a client-only config omits them.
 func (c DaemonTLSConfig) Validate() error {
-	for _, file := range []struct{ key, path string }{
-		{"ca_file", c.CAFile},
-		{"cert_file", c.CertFile},
-		{"key_file", c.KeyFile},
-		{"client_cert_file", c.ClientCertFile},
-		{"client_key_file", c.ClientKeyFile},
+	// Key files are private secret files, which also accept ~/ for the home directory.
+	for _, file := range []struct {
+		key, path string
+		homeOK    bool
+	}{
+		{"ca_file", c.CAFile, false},
+		{"cert_file", c.CertFile, false},
+		{"key_file", c.KeyFile, true},
+		{"client_cert_file", c.ClientCertFile, false},
+		{"client_key_file", c.ClientKeyFile, true},
 	} {
+		if file.homeOK && strings.HasPrefix(file.path, "~/") {
+			continue
+		}
 		if file.path != "" && !filepath.IsAbs(file.path) {
 			return fmt.Errorf("daemon_tls.%s must be an absolute path", file.key)
 		}
@@ -1408,17 +1416,11 @@ func (web WebConfig) ResolveAuthToken() (string, error) {
 		return web.AuthToken, nil
 	}
 
-	raw, err := os.ReadFile(web.AuthTokenFile)
+	secret, err := secretfile.Resolve(web.AuthTokenFile)
 	if err != nil {
 		return "", fmt.Errorf("read web auth token file: %w", err)
 	}
-	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
-		raw = raw[:len(raw)-1]
-		if len(raw) > 0 && raw[len(raw)-1] == '\r' {
-			raw = raw[:len(raw)-1]
-		}
-	}
-	token := string(raw)
+	token := secret.Value
 	if strings.IndexFunc(token, unicode.IsSpace) >= 0 {
 		return "", fmt.Errorf("web auth token file must contain a single token")
 	}

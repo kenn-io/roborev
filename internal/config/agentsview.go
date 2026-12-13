@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
+
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // AgentsViewConfig selects a local or remote AgentsView usage server.
@@ -38,17 +39,9 @@ func (c AgentsViewConfig) ResolveToken() (string, error) {
 	if c.TokenFile == "" {
 		return os.Getenv("AGENTSVIEW_SERVER_TOKEN"), nil
 	}
-	path := c.TokenFile
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("agentsview.token_file: cannot resolve home directory")
-		}
-		path = filepath.Join(home, path[2:])
-	}
-	data, err := os.ReadFile(path)
+	secret, err := secretfile.Resolve(c.TokenFile)
 	if err != nil {
-		return "", fmt.Errorf("agentsview.token_file: cannot read token file")
+		return "", fmt.Errorf("agentsview.token_file: %w", err)
 	}
-	return strings.TrimSpace(string(data)), nil
+	return strings.TrimSpace(secret.Value), nil
 }

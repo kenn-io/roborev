@@ -13,6 +13,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
 )
@@ -1189,7 +1190,7 @@ func TestLoadClientConfigWithInvalidDaemonConfig(t *testing.T) {
 		{"valid", "", ""},
 		{"new web warning", "[web]\nauth_token_file = 'missing-token'\n", "[web]"},
 		{"repeated web warning", "[web]\nauth_token_file = 'missing-token'\n", ""},
-		{"changed web warning", "[web]\nauth_token_file = 'another-missing-token'\n", "[web]"},
+		{"changed web warning", "[web]\nauth_token = 'token'\nauth_token_file = 'missing-token'\n", "[web]"},
 		{"new remote warning", "[web]\nauth_token_file = 'missing-token'\n[remote]\nenabled = true\n", "[remote]"},
 		{"repeated warnings", "[web]\nauth_token_file = 'missing-token'\n[remote]\nenabled = true\n", ""},
 	} {
@@ -1218,7 +1219,7 @@ func TestConfigSetWithInvalidDaemonConfig(t *testing.T) {
 			cmd := configSetCmd()
 			if name == "repair" {
 				tokenPath := filepath.Join(env.DataDir, "token")
-				require.NoError(t, os.WriteFile(tokenPath, []byte(strings.Repeat("A", 43)), 0o600))
+				require.NoError(t, secretref.WriteFile(tokenPath, strings.Repeat("A", 43)))
 				cmd.SetArgs([]string{"web.auth_token_file", tokenPath, "--global"})
 				require.NoError(t, cmd.Execute())
 				cfg, err := config.LoadGlobalFrom(path)

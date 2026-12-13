@@ -78,6 +78,11 @@ client_key_file = '{pki}client-key.pem'`},
 cert_file = '{pki}daemon.pem'
 client_cert_file = '{pki}client.pem'
 client_key_file = '{pki}client-key.pem'`, wantErr: "cert_file and key_file must be set together"},
+		{name: "key files under home", section: `ca_file = '{pki}ca.pem'
+cert_file = '{pki}daemon.pem'
+key_file = '~/daemon-key.pem'
+client_cert_file = '{pki}client.pem'
+client_key_file = '~/client-key.pem'`},
 		{name: "relative path", section: `ca_file = 'ca.pem'`, wantErr: "ca_file must be an absolute path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
