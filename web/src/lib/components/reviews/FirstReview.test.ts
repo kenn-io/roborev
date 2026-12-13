@@ -282,12 +282,14 @@ describe("first review", () => {
 
   describe("Check again on a local browser", () => {
     let agents: boolean;
+    let signIn: string;
 
     function realDaemon(recheck: (...args: never[]) => Promise<unknown>) {
       const store = createDaemonStore({
         getStatus: vi.fn(async () => ({
           review_agents_available: agents,
           automatic_review_agents_available: agents,
+          automatic_review_agent_sign_in: signIn,
           active_workers: 0,
           canceled_jobs: 0,
           completed_jobs: 0,
@@ -317,6 +319,7 @@ describe("first review", () => {
 
     beforeEach(() => {
       agents = false;
+      signIn = "";
       state.editSettings = true;
       state.manualAvailable = false;
       state.automaticAvailable = false;
@@ -425,6 +428,29 @@ describe("first review", () => {
 
       recheck.resolve({});
       await screen.findByText("No reviews yet");
+    });
+
+    it("keeps the sign-in button in place while a recheck finishes", async () => {
+      signIn = "Run codex login";
+      const recheck = deferred<unknown>();
+      const store = realDaemon(() => recheck.promise);
+      store.checkHealth();
+      await waitFor(() => expect(store.getWasEverAvailable()).toBe(true));
+      render(FirstReview);
+      await screen.findByText("Sign-in needed");
+      await fireEvent.click(checkButton());
+      const button = checkButton();
+      signIn = "";
+      store.checkHealth();
+      await waitFor(() =>
+        expect(store.getAutomaticReviewAgentSignIn()).toBe(""),
+      );
+      expect(checkButton()).toBe(button);
+      expect(button).toBeDisabled();
+      recheck.resolve({});
+      await waitFor(() =>
+        expect(step("Review agent").getByText("No review agent")).toBeTruthy(),
+      );
     });
 
     it("does not post on polling or focus refresh", async () => {

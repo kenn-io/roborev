@@ -123,6 +123,8 @@
   type View = {
     branch: "ready" | "paused" | "setup";
     agent: "ok" | "manual" | "automatic";
+    signIn: string;
+    agentName: string;
   };
   let frozenView = $state<View | null>(null);
   let request: ReturnType<typeof runtime.runCommand> | undefined;
@@ -222,6 +224,8 @@
   const liveView = $derived<View>({
     branch: ready ? "ready" : allPaused ? "paused" : "setup",
     agent: !automaticNoAgent ? "ok" : manualNoAgent ? "manual" : "automatic",
+    signIn,
+    agentName,
   });
   // The click's own view holds while it runs, so a poll that flips the agent
   // flags can't unmount the disabled button.
@@ -776,11 +780,13 @@
           <div class="step-head">
             <span class="step-heading">
               <span class="step-title">Review agent</span>
-              {#if agentName}<code class="agent-name">{agentName}</code>{/if}
+              {#if shown.agentName}<code class="agent-name"
+                  >{shown.agentName}</code
+                >{/if}
             </span>
             {#if shown.agent !== "ok"}
               <span class="state warning"
-                >{signIn
+                >{shown.signIn
                   ? "Sign-in needed"
                   : shown.agent === "manual"
                     ? "No review agent"
@@ -789,8 +795,8 @@
             {/if}
           </div>
           {#if shown.agent !== "ok"}
-            {#if signIn}
-              <p class="hint"><CodeText text={signIn} /></p>
+            {#if shown.signIn}
+              <p class="hint"><CodeText text={shown.signIn} /></p>
               <p class="subhint">
                 After you sign in, click Check again. A warning left by a failed
                 review clears on the agent's next successful run.
@@ -839,7 +845,7 @@
             {/if}
             <details>
               <summary>Still not working?</summary>
-              {#if shown.agent === "manual" && !signIn}
+              {#if shown.agent === "manual" && !shown.signIn}
                 <p>
                   If Check again still shows no agent, restart RoboRev from a
                   terminal where the agent runs:
