@@ -23,6 +23,11 @@ All notable changes to roborev, grouped by minor release.
     the queue with **Retry** and **Dismiss**. Retrying a review whose answer was
     lost does not queue it twice. See
     [Browser UI](/docs/web-ui/#reviews-workspace).
+- `roborev check-agents` now checks agents with structured output (Codex, Claude
+    Code, Pi, Grok, Gemini on agy) through the JSON Schema mode their reviews
+    use, so it reports an install whose schema mode fails, such as `agy` older
+    than 1.1.8 or a Pi that cannot load its schema extension, instead of passing
+    it.
 
 ## 0.78.0
 
