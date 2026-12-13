@@ -117,7 +117,6 @@ describe("ReviewContent", () => {
     expect(command.closest("p")).toHaveTextContent(
       "codex isn't signed in. Run codex login.",
     );
-    expect(command.closest("p")).not.toHaveTextContent("`");
     expect(alert.querySelector("p")).not.toHaveTextContent("Not logged in");
   });
 

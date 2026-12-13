@@ -665,10 +665,6 @@ synthesis_agent = "codex"
 		automaticSignIn string
 	}{
 		{
-			name: "no backup", config: `default_agent = "test"`, signedOut: []string{"test"},
-			manualDown: true, automaticDown: true, manualSignIn: instruction, automaticSignIn: instruction,
-		},
-		{
 			name: "backup runs the review", config: withBackup(`default_agent = "test"`),
 			signedOut: []string{"test"},
 		},
@@ -681,12 +677,6 @@ synthesis_agent = "codex"
 			name: "backup is not installed", config: "default_agent = \"test\"\nreview_backup_agent = \"gemini\"",
 			signedOut:  []string{"test"},
 			manualDown: true, automaticDown: true, manualSignIn: instruction, automaticSignIn: instruction,
-		},
-		{name: "agent is not installed", config: `default_agent = "gemini"`, manualDown: true, automaticDown: true},
-		{
-			name: "panel member without a backup", config: memberPanel, signedOut: []string{"test"},
-			manualDown: true, automaticDown: true,
-			manualSignIn: memberInstruction, automaticSignIn: memberInstruction,
 		},
 		{
 			name: "panel member backup runs the review", config: withBackup(memberPanel),

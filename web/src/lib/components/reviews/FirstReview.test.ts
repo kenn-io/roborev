@@ -163,36 +163,29 @@ describe("first review", () => {
     ).toBeNull();
   });
 
-  it("asks to sign in, not install, when the agent is signed out", async () => {
-    state.manualAvailable = false;
-    state.automaticAvailable = false;
-    state.automaticSignIn = "codex isn't signed in. Run `codex login`.";
-    state.repos = [];
-    render(FirstReview);
-    await screen.findByText("Set up automatic reviews");
-    const agentStep = step("Review agent");
-    expect(agentStep.getByText("Sign-in needed")).toBeTruthy();
-    expect(agentStep.getByText("codex login").tagName).toBe("CODE");
-    expect(agentStep.getByText(/This warning clears/)).toBeTruthy();
-    expect(
-      agentStep.getByRole("link", { name: "Agent settings" }),
-    ).toBeTruthy();
-    expect(agentStep.queryByRole("link", { name: /Install/ })).toBeNull();
-    expect(agentStep.queryByRole("button", { name: "Check again" })).toBeNull();
-    expect(agentStep.queryByText("roborev daemon restart")).toBeNull();
-  });
-
-  it("asks to sign in when only automatic reviews are signed out", async () => {
-    state.automaticAvailable = false;
-    state.automaticSignIn = "codex isn't signed in. Run `codex login`.";
-    state.repos = [];
-    render(FirstReview);
-    await screen.findByText("Set up automatic reviews");
-    const agentStep = step("Review agent");
-    expect(agentStep.getByText("Sign-in needed")).toBeTruthy();
-    expect(agentStep.getByText("codex login").tagName).toBe("CODE");
-    expect(agentStep.queryByRole("button", { name: "Check again" })).toBeNull();
-  });
+  it.each([false, true])(
+    "asks to sign in, not install, when the agent is signed out (manual available: %s)",
+    async (manualAvailable) => {
+      state.manualAvailable = manualAvailable;
+      state.automaticAvailable = false;
+      state.automaticSignIn = "codex isn't signed in. Run `codex login`.";
+      state.repos = [];
+      render(FirstReview);
+      await screen.findByText("Set up automatic reviews");
+      const agentStep = step("Review agent");
+      expect(agentStep.getByText("Sign-in needed")).toBeTruthy();
+      expect(agentStep.getByText("codex login").tagName).toBe("CODE");
+      expect(agentStep.getByText(/This warning clears/)).toBeTruthy();
+      expect(
+        agentStep.getByRole("link", { name: "Agent settings" }),
+      ).toBeTruthy();
+      expect(agentStep.queryByRole("link", { name: /Install/ })).toBeNull();
+      expect(
+        agentStep.queryByRole("button", { name: "Check again" }),
+      ).toBeNull();
+      expect(agentStep.queryByText("roborev daemon restart")).toBeNull();
+    },
+  );
 
   it("re-checks agent availability from the agent step", async () => {
     state.manualAvailable = false;
