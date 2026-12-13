@@ -382,7 +382,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
               sortPending = false;
               sortError =
                 failure instanceof Error ? failure.message : String(failure);
-            } else if (reportFailure) {
+            } else if (reportFailure || jobs.length === 0) {
+              // A silent live reload that fails over an empty table still
+              // reports, so it cannot pass a failed load off as no jobs.
               storeError = describeFailure(
                 failure._tag === "RoborevResponseError"
                   ? (failure.cause as RoborevHTTPError)
