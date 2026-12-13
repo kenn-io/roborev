@@ -12,6 +12,7 @@ import (
 
 func TestIsPIDAliveForUpdateRejectsUnreapedChild(t *testing.T) {
 	pid, exit := testutil.StartLivenessChild(t)
+	assert.Equal(t, updatePIDRoborev, identifyPIDForUpdate(pid))
 	assert.True(t, isPIDAliveForUpdateDefault(pid))
 	exit()
 	assert.False(t, isPIDAliveForUpdateDefault(pid))
