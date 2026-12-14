@@ -35,6 +35,8 @@ type Attachment struct {
 // itself impose this limit.
 const maxReviewAttachmentBytes int64 = 256 << 20
 
+// Kata validates these identifiers with its internal uid package, which cannot
+// be imported here. Match its strict ULID format at this external boundary.
 var (
 	attachmentIDPattern   = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 	attachmentHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)

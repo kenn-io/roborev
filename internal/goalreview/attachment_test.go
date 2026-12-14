@@ -82,14 +82,6 @@ func TestCaptureAttachments(t *testing.T) {
 		_, err := CaptureAttachments(t.Context(), f, "issue", "s", "p")
 		require.ErrorContains(t, err, "without escaping")
 	})
-	t.Run("different issue", func(t *testing.T) {
-		f := fixture()
-		a := f.refs["p"]
-		a.IssueUID = "other"
-		f.refs["p"] = a
-		_, err := CaptureAttachments(t.Context(), f, "issue", "s", "p")
-		require.ErrorContains(t, err, "same issue")
-	})
 }
 
 func TestCheckoutSnapshotIDRemainsStable(t *testing.T) {

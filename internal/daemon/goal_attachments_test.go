@@ -5,14 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -52,7 +55,25 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 		}
 		return false
 	}
-	req := GoalAttachmentsRequest{RepoPath: repo.Path(), Issue: "ab12", Spec: specID, Plan: planID, Agent: "pi"}
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	server.configWatcher.Config().ClaudeCodeCmd = executable
+	req := GoalAttachmentsRequest{RepoPath: repo.Path(), Issue: "ab12", Spec: specID, Plan: planID, Agent: "claude-code", Provider: "synthetic-provider"}
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review/attachments", req))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "provider requires the resolved reviewer to be pi")
+	// The requested Pi reviewer can resolve to Claude when Pi is unavailable.
+	cfg := server.configWatcher.Config()
+	cfg.PiCmd = "/nonexistent/synthetic-pi"
+	cfg.ReviewBackupAgent = "claude-code"
+	req.Agent = "pi"
+	w = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review/attachments", req))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "provider requires the resolved reviewer to be pi")
+	cfg.PiCmd = executable
+	cfg.ReviewBackupAgent = ""
 	post := func() GoalAttachmentsResponse {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -64,6 +85,7 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	}
 	preview := post()
 	require.Nil(t, preview.Job)
+	assert.Equal(t, "synthetic-provider", preview.Preview.Provider)
 	require.Len(t, preview.Preview.Artifacts, 2)
 	assert.Equal(t, "spec", preview.Preview.Artifacts[0].Kind)
 	assert.Equal(t, "plan", preview.Preview.Artifacts[1].Kind)
@@ -82,10 +104,13 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	// The worker reads the stored snapshot after the live attachment disappears.
 	delete(content, specID)
 	var seen goalreview.Snapshot
-	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+	server.workerPool.goalReviewRunner = func(_ context.Context, a agent.Agent, _ string, snapshot goalreview.Snapshot, _ prompt.SnapshotResult, _ io.Writer) ([]goalreview.Finding, error) {
+		pi, ok := a.(*agent.PiAgent)
+		require.True(t, ok)
+		assert.Equal(t, "synthetic-provider", pi.Provider)
 		seen = snapshot
 		return []goalreview.Finding{{Severity: "medium", Message: "graph mismatch", Fix: "fix", Location: goalreview.Location{KataID: "ab12"}}, {Severity: "low", Message: "unanchored", Fix: "fix"}}, nil
-	})
+	}
 	claimed, err := server.db.ClaimJob("attachment-test-worker")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
@@ -132,7 +157,7 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	}
 	status = http.StatusOK
 	delete(metadata, "sha256")
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review/attachments", req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	jobs, err := server.db.ListJobs("", "", 0, 0)
