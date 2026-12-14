@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +20,6 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/tokens"
@@ -265,26 +265,37 @@ Examples:
 			}
 			defer resp.Body.Close()
 
+			command := followupCommand(ep)
+
 			var review storage.Review
 			skipped := false
 			if resp.StatusCode == http.StatusNotFound {
-				// Active, failed, and canceled jobs can have stored prompts
-				// without a review row. Use the job for prompt requests.
-				fallback := showPrompt && jobIDForPromptFallback >= 0 &&
-					fetchJobPromptReview(client, addr, jobIDForPromptFallback, &review)
-				// A skipped job has no review because no agent ran. Report
-				// the skip rather than a missing review.
-				if !showPrompt {
-					switch {
-					case jobIDForPromptFallback >= 0:
-						skipped = fetchSkippedJobReview(client, addr, jobIDForPromptFallback, &review)
-					case skippedCommitSHA != "":
-						skipped = fetchSkippedCommitReview(ctx, skippedCommitSHA, &review)
+				if jobIDForPromptFallback < 0 {
+					// A commit whose latest review job was skipped has no
+					// review row because no agent ran. Report the skip.
+					if showPrompt || skippedCommitSHA == "" || !fetchSkippedCommitReview(ctx, skippedCommitSHA, &review) {
+						return fmt.Errorf("no review found for %s", displayRef)
 					}
-					fallback = skipped
-				}
-				if !fallback {
-					return fmt.Errorf("no review found for %s", displayRef)
+					skipped = true
+				} else {
+					job, err := newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
+					switch {
+					case errors.Is(err, ErrJobNotFound):
+						return fmt.Errorf("job %d not found", jobIDForPromptFallback)
+					case err != nil:
+						return fmt.Errorf("no review found for %s (job lookup failed: %w)", displayRef, err)
+					case showPrompt && jobHasStoredPrompt(job):
+						// Active, failed, and canceled jobs can have stored
+						// prompts without a review row.
+						review = storage.Review{JobID: job.ID, Agent: job.Agent, Prompt: job.Prompt, Job: job}
+					case !showPrompt && job.Status == storage.JobStatusSkipped:
+						// A skipped job has no review because no agent ran.
+						// Report the skip rather than a missing review.
+						review = storage.Review{JobID: job.ID, Agent: job.Agent, Job: job}
+						skipped = true
+					default:
+						return jobWithoutReviewError(job, command)
+					}
 				}
 			} else if resp.StatusCode != http.StatusOK {
 				body, _ := io.ReadAll(resp.Body)
@@ -296,10 +307,6 @@ Examples:
 			var hint *cliHint
 			// Remote history is read-only, so it cannot run the suggested writes.
 			if !showPrompt && !ep.IsRemote() {
-				command := "roborev"
-				if serverAddr != "" {
-					command += " --server " + daemon.ShellEscape(ep.ConfigAddr())
-				}
 				hint = openReviewHint(review, command)
 			}
 
@@ -411,29 +418,6 @@ Examples:
 	return cmd
 }
 
-// fetchSkippedJobReview populates out with a skipped job, which has no review
-// because no agent ran. It reports false for any other job or lookup failure.
-func fetchSkippedJobReview(client *http.Client, addr string, jobID int64, out *storage.Review) bool {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(context.Background(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil || len(result.Jobs) == 0 ||
-		result.Jobs[0].Status != storage.JobStatusSkipped {
-		return false
-	}
-	job := result.Jobs[0]
-	*out = storage.Review{JobID: job.ID, Agent: job.Agent, Job: &job}
-	return true
-}
-
 // fetchSkippedCommitReview populates out with the latest review job for sha in
 // the current repo when that job was skipped. The daemon's commit lookup picks
 // the same job and returns 404 because a skipped job has no review row.
@@ -467,43 +451,37 @@ func isCommitReviewLookupJob(job storage.ReviewJob) bool {
 	return false
 }
 
-// fetchJobPromptReview populates out from an active, failed, or canceled
-// job's stored prompt when no review exists. It leaves out untouched when
-// the job is missing, has no prompt, or has an unsupported status.
-func fetchJobPromptReview(client *http.Client, addr string, jobID int64, out *storage.Review) bool {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(context.Background(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil || len(result.Jobs) == 0 {
-		return false
-	}
-
-	job := result.Jobs[0]
+// jobHasStoredPrompt reports whether show --prompt can print a job's stored
+// prompt when the job has no review.
+func jobHasStoredPrompt(job *storage.ReviewJob) bool {
 	if job.Prompt == "" {
 		return false
 	}
-	if job.Status != storage.JobStatusQueued && job.Status != storage.JobStatusRunning &&
-		job.Status != storage.JobStatusFailed && job.Status != storage.JobStatusCanceled {
-		return false
+	switch job.Status {
+	case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusFailed, storage.JobStatusCanceled:
+		return true
 	}
+	return false
+}
 
-	jobCopy := job
-	*out = storage.Review{
-		JobID:  job.ID,
-		Agent:  job.Agent,
-		Prompt: job.Prompt,
-		Job:    &jobCopy,
+// jobWithoutReviewError explains why a job has no review. Active jobs point to
+// job wait; finished jobs say how they ended.
+func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
+	switch job.Status {
+	case storage.JobStatusQueued, storage.JobStatusRunning:
+		return withHint(fmt.Errorf("job %d has no review yet: it is %s", job.ID, job.Status),
+			fmt.Sprintf("wait for the review: %s job wait --job %d", command, job.ID))
+	case storage.JobStatusCanceled:
+		return fmt.Errorf("job %d has no review: it was canceled", job.ID)
+	case storage.JobStatusFailed:
+		if job.Error != "" {
+			return fmt.Errorf("job %d has no review: it failed: %s", job.ID, job.Error)
+		}
+		return fmt.Errorf("job %d has no review: it failed", job.ID)
+	case storage.JobStatusSkipped:
+		return fmt.Errorf("job %d has no review: it was skipped: %s", job.ID, job.SkipReason)
 	}
-	return true
+	return fmt.Errorf("job %d has no review (status %s)", job.ID, job.Status)
 }
 
 // fetchPanelMembers loads a panel run's member rows (ordered by member index)

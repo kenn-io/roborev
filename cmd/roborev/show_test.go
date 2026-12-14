@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -556,14 +557,14 @@ func TestShowPromptForJob(t *testing.T) {
 	assert.Equal(t, "Review this diff please", review.Prompt)
 	cmd := showCmd()
 	cmd.SetArgs([]string{"--job", "42"})
-	assertErrorContains(t, cmd.Execute(), "no review found")
+	assertErrorContains(t, cmd.Execute(), "job 42 has no review: it failed")
 
 	t.Run("completed review uses stored review prompt", func(t *testing.T) {
 		mockReviewDaemon(t, storage.Review{JobID: 42, Agent: "codex", Prompt: "Completed review instructions", Job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusDone}})
 		assert.Contains(t, runShowCmd(t, "--job", "42", "--prompt"), "\nCompleted review instructions\n")
 	})
 
-	t.Run("queued job without a stored prompt still reports not found", func(t *testing.T) {
+	t.Run("queued job without a stored prompt reports its state", func(t *testing.T) {
 		daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/review":
@@ -585,7 +586,7 @@ func TestShowPromptForJob(t *testing.T) {
 		cmd := showCmd()
 		cmd.SetArgs([]string{"--job", "42", "--prompt"})
 		err := cmd.Execute()
-		assertErrorContains(t, err, "no review found")
+		assertErrorContains(t, err, "job 42 has no review yet: it is queued")
 	})
 }
 
@@ -613,6 +614,63 @@ func TestShowSkippedJob(t *testing.T) {
 	require.NotNil(t, review.Job)
 	assert.Equal(t, storage.JobStatusSkipped, review.Job.Status)
 	assert.Equal(t, reason, review.Job.SkipReason)
+}
+
+// A job without a review reports why, so a caller can tell whether to keep
+// waiting. A missing job ID stays distinguishable from a job without a review.
+func TestShowJobWithoutReviewReportsState(t *testing.T) {
+	waitHint := "wait for the review: roborev job wait --job 42"
+	for _, tc := range []struct {
+		name        string
+		jobs        []storage.ReviewJob
+		wantMessage string
+		wantHint    string
+	}{
+		{name: "queued", jobs: []storage.ReviewJob{{ID: 42, Status: storage.JobStatusQueued}}, wantMessage: "job 42 has no review yet: it is queued", wantHint: waitHint},
+		{name: "running", jobs: []storage.ReviewJob{{ID: 42, Status: storage.JobStatusRunning}}, wantMessage: "job 42 has no review yet: it is running", wantHint: waitHint},
+		{name: "canceled", jobs: []storage.ReviewJob{{ID: 42, Status: storage.JobStatusCanceled}}, wantMessage: "job 42 has no review: it was canceled", wantHint: "run 'roborev job show --help' for usage and examples"},
+		{name: "failed", jobs: []storage.ReviewJob{{ID: 42, Status: storage.JobStatusFailed, Error: "agent exited with status 2"}}, wantMessage: "job 42 has no review: it failed: agent exited with status 2", wantHint: "run 'roborev job show --help' for usage and examples"},
+		{name: "failed without reason", jobs: []storage.ReviewJob{{ID: 42, Status: storage.JobStatusFailed}}, wantMessage: "job 42 has no review: it failed", wantHint: "run 'roborev job show --help' for usage and examples"},
+		{name: "missing", jobs: []storage.ReviewJob{}, wantMessage: "job 42 not found", wantHint: "run 'roborev job show --help' for usage and examples"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			isolateCLIErrorGlobals(t)
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/review":
+					http.Error(w, "not found", http.StatusNotFound)
+				case "/api/jobs":
+					assert.Equal("42", r.URL.Query().Get("id"))
+					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": tc.jobs})
+				default:
+					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
+				}
+			}))
+
+			code, stdout, stderr := executeCLISearch("job", "show", "--job", "42")
+			assert.Equal(1, code)
+			assert.Empty(stdout)
+			assert.Equal("Error: "+tc.wantMessage+"\nhint: "+tc.wantHint+"\n", stderr)
+
+			code, stdout, stderr = executeCLISearch("job", "show", "--job", "42", "--json")
+			assert.Equal(1, code)
+			assert.Empty(stdout)
+			var envelope struct {
+				Error struct {
+					Code     string `json:"code"`
+					Message  string `json:"message"`
+					Hint     string `json:"hint"`
+					ExitCode int    `json:"exit_code"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+			assert.Equal("runtime", envelope.Error.Code)
+			assert.Equal(tc.wantMessage, envelope.Error.Message)
+			assert.Equal(tc.wantHint, envelope.Error.Hint)
+			assert.Equal(1, envelope.Error.ExitCode)
+		})
+	}
 }
 
 func TestShowSkippedCommit(t *testing.T) {
@@ -716,7 +774,7 @@ func TestShowNumericRefFallback(t *testing.T) {
 	}{
 		{name: "commit review takes precedence", args: []string{"12345"}, refStatus: http.StatusOK, wantOutput: "commit review", wantCalls: []string{"sha"}},
 		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "job"}},
-		{name: "missing both identifies job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "no review found for job 12345", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}}, // the job lookup checks for a skip
+		{name: "missing both reports job state", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "job 12345 has no review: it failed", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}},
 		{name: "server error does not retry", args: []string{"12345"}, refStatus: http.StatusInternalServerError, wantError: "500", wantCalls: []string{"sha"}},
 		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}},
 		{name: "explicit job skips ref", args: []string{"--job", "12345"}, jobStatus: http.StatusOK, wantOutput: "job review", wantCalls: []string{"job"}},
@@ -851,6 +909,32 @@ func TestFoldedReviewFollowupServer(t *testing.T) {
 			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
 			require.NoError(t, err)
 			assert.Equal(t, []string{"--server", addr, "job", "show", "--job", "7", "--all"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
+		})
+	}
+}
+
+// The job wait hint for an active job targets the selected daemon, including a
+// remote URL's path, so following it waits on the same job.
+func TestActiveJobWaitHintServer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://example.org/history'\n"), 0o600))
+	oldAddr := serverAddr
+	t.Cleanup(func() { serverAddr = oldAddr })
+	for _, addr := range []string{"127.0.0.1:7374", "unix:///tmp/review's socket", "https://example.org/history"} {
+		t.Run(addr, func(t *testing.T) {
+			ep, err := daemon.ParseEndpoint(addr)
+			require.NoError(t, err)
+			serverAddr = addr
+			exit, ok := errors.AsType[*exitError](jobWithoutReviewError(&storage.ReviewJob{ID: 7, Status: storage.JobStatusRunning}, followupCommand(ep)))
+			require.True(t, ok)
+			_, command, found := strings.Cut(exit.hint, "wait for the review: ")
+			require.True(t, found, exit.hint)
+			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
+			require.NoError(t, err)
+			assert.Equal(t, []string{"--server", addr, "job", "wait", "--job", "7"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
 		})
 	}
 }
