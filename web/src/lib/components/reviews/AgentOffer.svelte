@@ -84,6 +84,32 @@
     return () => request.interrupt();
   });
 
+  // Current and old names of the same reasoning level.
+  const levelNames = [
+    ["low", "fast"],
+    ["high", "thorough"],
+    ["xhigh", "maximum"],
+    ["max", "maximum"],
+  ];
+
+  // Whether an agent other than `from` runs the level this model is set for.
+  function usedByOtherAgent(
+    model: string,
+    overrides: WebSettings["overrides"],
+    from: string,
+  ): boolean {
+    const level = model.slice("review_model_".length);
+    const names = [
+      level,
+      ...levelNames.filter((n) => n.includes(level)).flat(),
+    ];
+    return overrides.some(
+      (override) =>
+        names.some((name) => override.key === `review_agent_${name}`) &&
+        agentName(override.value) !== from,
+    );
+  }
+
   // Makes the offered agent the Reviews default, if the settings as they are
   // now still allow it.
   function switchAgent(): void {
@@ -112,13 +138,10 @@
             // The old agent's models don't carry over, and a reasoning level
             // that names it would still pick it.
             review: { ...settings.review, agent, model: "" },
-            overrides: settings.overrides.filter(
-              (override) =>
-                !override.key.startsWith("review_model_") &&
-                !(
-                  override.key.startsWith("review_agent_") &&
-                  agentName(override.value) === from
-                ),
+            overrides: settings.overrides.filter(({ key, value }) =>
+              key.startsWith("review_model_")
+                ? usedByOtherAgent(key, settings.overrides, from)
+                : !key.startsWith("review_agent_") || agentName(value) !== from,
             ),
           };
           // The update takes no read-only fields.

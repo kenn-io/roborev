@@ -1546,7 +1546,11 @@ describe("first review", () => {
   it("saves the offered agent without the old models, then rechecks", async () => {
     state.editSettings = true;
     const override = (key: string) => ({ key, label: key, value: "set" });
-    const kept = ["review_agent_fast", "review_backup_model", "fix_model_fast"];
+    const kept = [
+      "review_backup_agent",
+      "review_backup_model",
+      "fix_model_fast",
+    ];
     state.getSettings.mockResolvedValue({
       ...settings(),
       overrides: ["review_model_fast", "review_model_max", ...kept].map(
@@ -1595,6 +1599,42 @@ describe("first review", () => {
       renderSignedOut(from);
 
       await fireEvent.click(await offerButton(offered));
+
+      await waitFor(() => expect(state.putSettings).toHaveBeenCalledOnce());
+      expect(state.putSettings.mock.calls[0]?.[0].overrides).toEqual(kept);
+    },
+  );
+
+  it.each([
+    ["review_agent_low", "review_model_low"],
+    ["review_agent_fast", "review_model_low"],
+    ["review_agent_low", "review_model_fast"],
+    ["review_agent_maximum", "review_model_xhigh"],
+  ])(
+    "keeps the model of a level where %s names another agent: %s",
+    async (agentKey, modelKey) => {
+      state.editSettings = true;
+      const override = (key: string, value: string) => ({
+        key,
+        label: key,
+        value,
+      });
+      const kept = [
+        override(agentKey, "gemini"),
+        override(modelKey, "gemini-test"),
+      ];
+      state.getSettings.mockResolvedValue({
+        ...settings(),
+        overrides: [
+          ...kept,
+          override("review_model_medium", "gpt-test"),
+          override("review_agent_high", "codex"),
+          override("review_model_high", "gpt-test"),
+        ],
+      });
+      renderSignedOut();
+
+      await fireEvent.click(await offerButton());
 
       await waitFor(() => expect(state.putSettings).toHaveBeenCalledOnce());
       expect(state.putSettings.mock.calls[0]?.[0].overrides).toEqual(kept);
