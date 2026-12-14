@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +20,6 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/tokens"
@@ -260,10 +260,7 @@ Examples:
 			}
 			defer resp.Body.Close()
 
-			command := "roborev"
-			if serverAddr != "" {
-				command += " --server " + daemon.ShellEscape(ep.ConfigAddr())
-			}
+			command := followupCommand(ep)
 
 			var review storage.Review
 			skipped := false
@@ -271,12 +268,12 @@ Examples:
 				if jobIDForPromptFallback < 0 {
 					return fmt.Errorf("no review found for %s", displayRef)
 				}
-				job, found, err := lookupJob(ctx, client, addr, jobIDForPromptFallback)
+				job, err := newDaemonReviewAPI(addr, client).getJob(ctx, jobIDForPromptFallback)
 				switch {
+				case errors.Is(err, ErrJobNotFound):
+					return fmt.Errorf("job %d not found", jobIDForPromptFallback)
 				case err != nil:
 					return fmt.Errorf("no review found for %s (job lookup failed: %w)", displayRef, err)
-				case !found:
-					return fmt.Errorf("job %d not found", jobIDForPromptFallback)
 				case showPrompt && jobHasStoredPrompt(job):
 					// Active, failed, and canceled jobs can have stored
 					// prompts without a review row.
@@ -408,30 +405,6 @@ Examples:
 	cmd.Flags().BoolVar(&showPrompt, "prompt", false, "show the prompt sent to the agent instead of the review output")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output as JSON")
 	return cmd
-}
-
-// lookupJob loads one job by ID. found is false when the daemon has no job with
-// that ID.
-func lookupJob(ctx context.Context, client *http.Client, addr string, jobID int64) (job *storage.ReviewJob, found bool, err error) {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
-	if err != nil {
-		return nil, false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, false, fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return nil, false, fmt.Errorf("parse job: %w", err)
-	}
-	if len(result.Jobs) == 0 {
-		return nil, false, nil
-	}
-	return &result.Jobs[0], true, nil
 }
 
 // jobHasStoredPrompt reports whether show --prompt can print a job's stored

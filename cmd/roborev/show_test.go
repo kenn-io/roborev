@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -835,6 +836,32 @@ func TestFoldedReviewFollowupServer(t *testing.T) {
 			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
 			require.NoError(t, err)
 			assert.Equal(t, []string{"--server", addr, "job", "show", "--job", "7", "--all"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
+		})
+	}
+}
+
+// The job wait hint for an active job targets the selected daemon, including a
+// remote URL's path, so following it waits on the same job.
+func TestActiveJobWaitHintServer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://example.org/history'\n"), 0o600))
+	oldAddr := serverAddr
+	t.Cleanup(func() { serverAddr = oldAddr })
+	for _, addr := range []string{"127.0.0.1:7374", "unix:///tmp/review's socket", "https://example.org/history"} {
+		t.Run(addr, func(t *testing.T) {
+			ep, err := daemon.ParseEndpoint(addr)
+			require.NoError(t, err)
+			serverAddr = addr
+			exit, ok := errors.AsType[*exitError](jobWithoutReviewError(&storage.ReviewJob{ID: 7, Status: storage.JobStatusRunning}, followupCommand(ep)))
+			require.True(t, ok)
+			_, command, found := strings.Cut(exit.hint, "wait for the review: ")
+			require.True(t, found, exit.hint)
+			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
+			require.NoError(t, err)
+			assert.Equal(t, []string{"--server", addr, "job", "wait", "--job", "7"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
 		})
 	}
 }
