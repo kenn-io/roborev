@@ -289,6 +289,9 @@ describe("first review", () => {
       expect(
         agentStep.getByRole("button", { name: "Check again" }),
       ).toBeTruthy();
+      // These settings are read-only, so there is no agent to switch to.
+      expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
+      expect(state.getSettings).not.toHaveBeenCalled();
     },
   );
 
@@ -1525,133 +1528,84 @@ describe("first review", () => {
   }
   const offerButton = (agent = "claude-code") =>
     screen.findByRole("button", { name: `Review with ${agent}` });
-
-  it.each([
-    ["codex", "claude-code"],
-    ["claude-code", "codex"],
-  ])("offers the other agent when %s is signed out", async (from, offered) => {
-    state.editSettings = true;
-    state.getSettings.mockResolvedValue({
-      ...settings(""),
-      agents: [{ name: offered, available: true }],
-    });
-    renderSignedOut(from);
-
-    expect(await offerButton(offered)).toBeEnabled();
-    expect(screen.getByText(`${offered} is also installed.`)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Agent settings" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
-  });
-
-  it("saves the offered agent without the old models, then rechecks", async () => {
-    state.editSettings = true;
-    const override = (key: string) => ({ key, label: key, value: "set" });
-    const kept = [
-      "review_backup_agent",
-      "review_backup_model",
-      "fix_model_fast",
-    ];
-    state.getSettings.mockResolvedValue({
-      ...settings(),
-      overrides: ["review_model_fast", "review_model_max", ...kept].map(
-        override,
-      ),
-    });
-    renderSignedOut();
-
-    await fireEvent.click(await offerButton());
-
-    await waitFor(() => expect(state.recheck).toHaveBeenCalledOnce());
-    expect(state.putSettings.mock.calls[0]?.[0]).toEqual({
-      revision: "test-revision",
-      review: { agent: "claude-code", model: "", reasoning: "high" },
-      overrides: kept.map(override),
-    });
-    expect(state.putSettings.mock.invocationCallOrder[0]).toBeLessThan(
-      state.recheck.mock.invocationCallOrder[0]!,
-    );
+  const override = (key: string, value: string) => ({ key, label: key, value });
+  // Codex is signed out, and one reasoning level names a third agent.
+  const codexSignedOut = (agentLevel: string, modelLevel: string) => ({
+    from: "codex",
+    offered: "claude-code",
+    current: settings(),
+    model: "",
+    kept: [
+      override(`review_agent_${agentLevel}`, "gemini"),
+      override(`review_model_${modelLevel}`, "gemini-test"),
+      override("review_backup_agent", "codex"),
+      override("review_backup_model", "gpt-test"),
+      override("fix_model_fast", "gpt-test"),
+      override("fix_agent_high", "codex"),
+    ],
+    dropped: [
+      override("review_model_medium", "gpt-test"),
+      override("review_agent_high", "codex"),
+      override("review_model_high", "gpt-test"),
+    ],
   });
 
   it.each([
-    ["codex", "codex", "claude-code"],
-    ["claude-code", "claude-code", "codex"],
-    ["claude-code", "claude", "codex"],
+    codexSignedOut("low", "low"),
+    codexSignedOut("fast", "low"),
+    codexSignedOut("low", "fast"),
+    codexSignedOut("maximum", "xhigh"),
+    {
+      from: "claude-code",
+      offered: "codex",
+      current: {
+        ...settings(""),
+        agents: [{ name: "codex", available: true }],
+      },
+      model: "",
+      kept: [
+        override("review_agent_medium", "codex"),
+        override("review_backup_agent", "claude"),
+        override("fix_agent_high", "claude"),
+      ],
+      dropped: [
+        override("review_agent_high", "claude"),
+        override("review_agent_xhigh", "claude-code"),
+        override("review_model_fast", "opus-test"),
+        override("review_model_max", "opus-test"),
+      ],
+    },
   ])(
-    "drops a reasoning level's agent when %s is signed out and it names %s",
-    async (from, named, offered) => {
+    "switches from $from to $offered, keeping $kept.0.key and $kept.1.key",
+    async ({ from, offered, current, model, kept, dropped }) => {
       state.editSettings = true;
-      const override = (key: string, value: string) => ({
-        key,
-        label: key,
-        value,
-      });
-      const kept = [
-        override("review_agent_low", offered),
-        override("review_agent_medium", "gemini"),
-        override("review_backup_agent", named),
-        override("fix_agent_high", named),
-      ];
       state.getSettings.mockResolvedValue({
-        ...settings(from),
-        agents: [{ name: offered, available: true }],
-        overrides: [override("review_agent_high", named), ...kept],
+        ...current,
+        overrides: [...kept, ...dropped],
       });
+      state.recheck.mockResolvedValue(false);
       renderSignedOut(from);
 
-      await fireEvent.click(await offerButton(offered));
+      const button = await offerButton(offered);
+      expect(button).toBeEnabled();
+      expect(screen.getByText(`${offered} is also installed.`)).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Agent settings" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+      await fireEvent.click(button);
 
-      await waitFor(() => expect(state.putSettings).toHaveBeenCalledOnce());
-      expect(state.putSettings.mock.calls[0]?.[0].overrides).toEqual(kept);
+      expect(
+        await screen.findByText("Couldn't check for agents. Try again."),
+      ).toBeTruthy();
+      expect(state.putSettings.mock.calls[0]?.[0]).toEqual({
+        revision: "test-revision",
+        review: { agent: offered, model, reasoning: "high" },
+        overrides: kept,
+      });
+      expect(state.putSettings.mock.invocationCallOrder[0]).toBeLessThan(
+        state.recheck.mock.invocationCallOrder[0]!,
+      );
     },
   );
-
-  it.each([
-    ["review_agent_low", "review_model_low"],
-    ["review_agent_fast", "review_model_low"],
-    ["review_agent_low", "review_model_fast"],
-    ["review_agent_maximum", "review_model_xhigh"],
-  ])(
-    "keeps the model of a level where %s names another agent: %s",
-    async (agentKey, modelKey) => {
-      state.editSettings = true;
-      const override = (key: string, value: string) => ({
-        key,
-        label: key,
-        value,
-      });
-      const kept = [
-        override(agentKey, "gemini"),
-        override(modelKey, "gemini-test"),
-      ];
-      state.getSettings.mockResolvedValue({
-        ...settings(),
-        overrides: [
-          ...kept,
-          override("review_model_medium", "gpt-test"),
-          override("review_agent_high", "codex"),
-          override("review_model_high", "gpt-test"),
-        ],
-      });
-      renderSignedOut();
-
-      await fireEvent.click(await offerButton());
-
-      await waitFor(() => expect(state.putSettings).toHaveBeenCalledOnce());
-      expect(state.putSettings.mock.calls[0]?.[0].overrides).toEqual(kept);
-    },
-  );
-
-  it("says when agents can't be checked after the switch is saved", async () => {
-    state.editSettings = true;
-    state.recheck.mockResolvedValue(false);
-    renderSignedOut();
-
-    await fireEvent.click(await offerButton());
-
-    expect(
-      await screen.findByText("Couldn't check for agents. Try again."),
-    ).toBeTruthy();
-  });
 
   it("says when the switch can't be saved and lets it be retried", async () => {
     state.editSettings = true;
@@ -1668,26 +1622,22 @@ describe("first review", () => {
   });
 
   it.each([
-    ["is missing", settings("codex", { available: false })],
-    ["is signed out", settings("codex", { sign_in_needed: true })],
-    ["isn't needed: a third agent is the default", settings("gemini")],
-  ])("has no switch button when the other agent %s", async (_, current) => {
+    ["the other agent is missing", settings("codex", { available: false })],
+    [
+      "the other agent is signed out",
+      settings("codex", { sign_in_needed: true }),
+    ],
+    ["a third agent is the default", settings("gemini")],
+    ["the other agent is already the default", settings("claude-code")],
+    ["the signed-out agent is a third one", settings("gemini"), "gemini"],
+  ])("has no switch button when %s", async (_, current, from = "codex") => {
     state.editSettings = true;
     state.getSettings.mockResolvedValue(current);
-    renderSignedOut();
+    renderSignedOut(from);
     await screen.findByText("Sign-in needed");
-    await waitFor(() => expect(state.getSettings).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve));
 
     expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
     expect(screen.queryByText(/is also installed/)).toBeNull();
-  });
-
-  it("has no switch button when settings are read-only", async () => {
-    renderSignedOut();
-    await screen.findByText("Sign-in needed");
-
-    expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
-    expect(state.getSettings).not.toHaveBeenCalled();
   });
 });

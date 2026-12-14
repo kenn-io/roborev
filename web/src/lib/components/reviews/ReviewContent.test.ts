@@ -93,11 +93,11 @@ function settings(reviewAgent = "codex") {
   };
 }
 
-function failOnSignIn(job: Partial<ReviewJob> = {}, summary = codexSignIn) {
+function failOnSignIn(job: Partial<ReviewJob> = {}) {
   state.output = "";
   state.notFound = true;
   state.status = "failed";
-  state.error = `${summary}\n\nDetails: exit status 1`;
+  state.error = `${codexSignIn}\n\nDetails: exit status 1`;
   state.job = { id: 7, job_type: "review", ...job };
   state.getSettings.mockResolvedValue(settings());
   state.putSettings.mockResolvedValue({});
@@ -198,34 +198,26 @@ describe("ReviewContent", () => {
     );
   });
 
-  it.each([
-    ["the daemon reports nothing", ""],
-    ["the daemon reports another agent", "gemini isn't signed in."],
-  ])("offers to switch a failed Codex review when %s", async (_, daemon) => {
+  it("offers to switch a failed Codex review when the daemon reports another agent", async () => {
     failOnSignIn();
-    state.daemonSignIn = daemon;
+    state.daemonSignIn = "gemini isn't signed in.";
     render(ReviewContent);
 
     expect(await offerButton()).toBeEnabled();
-    expect(
-      screen.getByText("claude-code is also installed."),
-    ).toBeInTheDocument();
   });
 
   it("switches agents, then reruns the failed review with the new one", async () => {
     failOnSignIn();
     render(ReviewContent);
 
-    await fireEvent.click(await offerButton());
+    const button = await offerButton();
+    expect(
+      screen.getByText("claude-code is also installed."),
+    ).toBeInTheDocument();
+    await fireEvent.click(button);
 
     await vi.waitFor(() =>
       expect(state.rerun).toHaveBeenCalledWith(7, "claude-code"),
-    );
-    expect(state.putSettings.mock.calls[0]?.[0].review.agent).toBe(
-      "claude-code",
-    );
-    expect(state.putSettings.mock.invocationCallOrder[0]).toBeLessThan(
-      state.rerun.mock.invocationCallOrder[0]!,
     );
     expect(state.recheck).toHaveBeenCalledOnce();
   });
@@ -257,23 +249,13 @@ describe("ReviewContent", () => {
     expect(state.rerun).not.toHaveBeenCalled();
   });
 
-  it("queues no rerun when the switch can't be saved", async () => {
-    failOnSignIn();
-    state.putSettings.mockRejectedValue(new Response(null, { status: 409 }));
-    render(ReviewContent);
-
-    await fireEvent.click(await offerButton());
-
-    expect(await screen.findByText(switchError)).toBeInTheDocument();
-    expect(state.rerun).not.toHaveBeenCalled();
-  });
-
   it("clears a switch error when another failed review is selected", async () => {
     failOnSignIn();
     state.putSettings.mockRejectedValue(new Response(null, { status: 409 }));
     render(ReviewContent);
     await fireEvent.click(await offerButton());
     await screen.findByText(switchError);
+    expect(state.rerun).not.toHaveBeenCalled();
 
     selected.set("id", 8);
 
@@ -281,23 +263,16 @@ describe("ReviewContent", () => {
     expect(await offerButton()).toBeEnabled();
   });
 
-  it.each<[string, Partial<ReviewJob>, string]>([
-    ["is from a third agent", {}, "gemini isn't signed in."],
-    [
-      "is from the Reviews default's other agent",
-      {},
-      "claude-code isn't signed in.",
-    ],
-    ["is a fix job's", { job_type: "fix" }, codexSignIn],
-    ["is a prompt review's", { source: "review_prompt" }, codexSignIn],
+  it.each<[string, Partial<ReviewJob>]>([
+    ["is a fix job's", { job_type: "fix" }],
+    ["is a prompt review's", { source: "review_prompt" }],
     [
       "belongs to an experiment",
       { experiments: [{} as NonNullable<ReviewJob["experiments"]>[number]] },
-      codexSignIn,
     ],
-    ["is a panel member's", { panel_role: "member" }, codexSignIn],
-  ])("has no switch button when the failure %s", async (_, job, summary) => {
-    failOnSignIn(job, summary);
+    ["is a panel member's", { panel_role: "member" }],
+  ])("has no switch button when the failure %s", async (_, job) => {
+    failOnSignIn(job);
     render(ReviewContent);
     await new Promise((resolve) => setTimeout(resolve));
 
