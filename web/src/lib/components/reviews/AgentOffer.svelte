@@ -25,9 +25,8 @@
 
   const runtime = getAppRuntime();
   const stores = getReviewStores();
-  const instruction = $derived(signIn);
   const signedOut = $derived(
-    /^(codex|claude-code) isn't signed in\./.exec(instruction)?.[1] ?? "",
+    /^(codex|claude-code) isn't signed in\./.exec(signIn)?.[1] ?? "",
   );
   // The other agent of the pair, or "" when neither of them is signed out.
   const offered = $derived(
@@ -37,7 +36,7 @@
   // The instruction that the latest settings allow an offer for, so an older
   // instruction's answer shows nothing.
   let offeredFor = $state("");
-  const show = $derived(offered !== "" && offeredFor === instruction);
+  const show = $derived(offered !== "" && offeredFor === signIn);
   let switching = $state(false);
   let failed = $state(false);
 
@@ -59,7 +58,7 @@
   }
 
   $effect(() => {
-    const at = instruction;
+    const at = signIn;
     const from = signedOut;
     const agent = offered;
     if (!agent || rechecking || !stores.getCapabilities().editSettings) return;
@@ -113,7 +112,6 @@
   // Makes the offered agent the Reviews default, if the settings as they are
   // now still allow it.
   function switchAgent(): void {
-    if (switching) return;
     switching = true;
     failed = false;
     const from = signedOut;
