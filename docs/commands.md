@@ -152,12 +152,12 @@ selection. Remote history is read-only and omits this hint.
 jobs. Queued and running jobs keep their prompts. Read a stored prompt with
 `roborev job show --prompt --job <id>`, including failed and canceled jobs.
 
-A skipped job prints its skip reason and exits 0. For any other job without a
-review, `job show` exits 1 with an error that gives the job's state, unless
-`--prompt` finds a stored prompt to print. A queued or running job's hint points
-to `roborev job wait --job <id>`. A canceled job says so, and a failed job
-includes its failure reason. A job ID the daemon does not know reports
-`job <id> not found`.
+A skipped job prints its skip reason and exits 0. When a job looked up by ID has
+no review for any other reason, `job show` exits 1 with an error that gives the
+job's state, unless `--prompt` finds a stored prompt to print. A queued or
+running job's hint points to `roborev job wait --job <id>`. A canceled job says
+so, and a failed job includes its failure reason. A job ID the daemon does not
+know reports `job <id> not found`.
 
 Errors go to stderr and include an actionable recovery hint. Commands supporting
 `--json` emit a JSON error envelope with `error.code`, `error.message`,
@@ -384,9 +384,20 @@ roborev job log 42             # View job log
 | `--analysis-type <name>` | Filter by the recorded `roborev analyze` type |
 | `--file <path>` | Filter by an exact recorded repository-relative file path; repeatable |
 
+When the latest review of a commit was skipped, for example because every
+changed file is excluded, `roborev job show` prints the skip reason instead of
+reporting no review. This works for a job ID, a commit, or no argument (HEAD).
+`--json` returns the job with `status` `skipped`, its `skip_reason`, and no
+verdict.
+
 `roborev job list` filters to the current branch by default. Use
 `--all-branches` to omit the branch filter. `--all-branches` and `--branch`
 cannot be combined.
+
+`--status` takes one of `queued`, `running`, `done`, `failed`, `canceled`,
+`applied`, `rebased` or `skipped`. An unknown status exits with code `4`. A
+repeated `--status` or a positional argument exits with code `2`. Run one
+command per status to check several states.
 
 Jobs created by `roborev analyze` record the analysis type and the files that
 were supplied to the prompt. File paths use slash separators and are relative to

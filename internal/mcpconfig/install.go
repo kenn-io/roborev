@@ -57,6 +57,9 @@ func Install(opts Options) (Result, error) {
 		}
 		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)})
 		if errors.Is(err, agentmcp.ErrForeignServer) {
+			if result.Foreign != nil && result.Foreign.ManagedBy != "" {
+				return Result{}, fmt.Errorf("%s: %w", name, managedServerError(result.Foreign.ManagedBy))
+			}
 			return Result{}, fmt.Errorf("%s: %w; save any custom settings in the \"roborev\" entry, remove it, and install again", name, err)
 		}
 		if err != nil {
@@ -79,6 +82,15 @@ func Install(opts Options) (Result, error) {
 		}
 	}
 	return result, nil
+}
+
+// A manager may suffix its name with a private entry ID. Report only the name.
+func managedServerError(marker string) error {
+	manager, _, _ := strings.Cut(marker, ":")
+	if strings.TrimSpace(manager) == "" {
+		return agentmcp.ErrForeignServer
+	}
+	return fmt.Errorf("%w: roborev is managed by %q; update or remove it through that manager before installing", agentmcp.ErrForeignServer, strings.TrimSpace(manager))
 }
 
 // Server translates RoboRev's MCP options to Kit's server descriptor.
@@ -177,6 +189,12 @@ func Merge(data []byte, opts Options) ([]byte, error) {
 	servers, err := serversObject(doc, key)
 	if err != nil {
 		return nil, err
+	}
+	// Shared hook/MCP files and profiles outside Kit's install path merge
+	// in memory. Honor the same explicit ownership marker there.
+	existing, _ := servers["roborev"].(map[string]any)
+	if marker, _ := existing["_managedBy"].(string); strings.TrimSpace(marker) != "" {
+		return nil, managedServerError(marker)
 	}
 	entry := map[string]any{}
 	if opts.Transport == "stdio" {

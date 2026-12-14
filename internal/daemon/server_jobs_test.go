@@ -2420,6 +2420,23 @@ func TestHandleListJobsIDParsing(t *testing.T) {
 	}
 }
 
+func TestHandleListJobsRejectsUnknownStatus(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	for _, status := range []string{"cancelled", "queued,running", "pending"} {
+		t.Run(status, func(t *testing.T) {
+			rr := serveHuma(t, server, http.MethodGet, "/api/jobs?status="+url.QueryEscape(status), nil)
+			assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), "unknown job status")
+			assert.Contains(t, rr.Body.String(), "canceled")
+		})
+	}
+	for _, status := range storage.JobStatusNames() {
+		t.Run(status, func(t *testing.T) {
+			fetchJobs(t, server, "status="+status)
+		})
+	}
+}
+
 func TestHandleListJobsJobTypeFilter(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 

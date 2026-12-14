@@ -91,6 +91,7 @@ type jobRow struct {
 	ReviewType    string                 `json:"review_type,omitempty"`
 	RubricSHA256  *string                `json:"rubric_sha256,omitempty"`
 	Status        string                 `json:"status"`
+	SkipReason    string                 `json:"skip_reason,omitempty"`
 	Verdict       string                 `json:"verdict,omitempty"`
 	Closed        *bool                  `json:"closed,omitempty"`
 	FindingCounts *storage.FindingCounts `json:"finding_counts,omitempty"`
@@ -730,6 +731,7 @@ func newJobRow(job *storage.ReviewJob) jobRow {
 		ReviewType:    job.ReviewType,
 		RubricSHA256:  job.RubricSHA256,
 		Status:        string(job.Status),
+		SkipReason:    job.SkipReason,
 		Verdict:       verdictLabel(job.Verdict),
 		Closed:        job.Closed,
 		FindingCounts: job.FindingCounts,

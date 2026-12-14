@@ -55,6 +55,10 @@ are replaced atomically, preserving existing permissions and symlink targets.
 Avoid editing the same configuration concurrently during installation.
 `--dry-run` prints the merged configuration without writing it.
 
+If another tool marks the `roborev` entry with `_managedBy`, the installer
+leaves it in place and reports the manager. Update or remove the entry through
+that tool before retrying. This also applies to `agent hook install --mcp`.
+
 For Claude Code and Codex, updating the `roborev` entry keeps custom settings
 such as environment variables, unless you switch between stdio and HTTP. For
 other agents, the installer replaces the whole entry.
@@ -222,7 +226,9 @@ bytes of JSON on November 6, 2026. `TestRegisteredToolsAndGuidance` enforces a
 | `roborev_search_reviews` | Search completed review history by text or meaning, globally or with repository, branch, time, verdict, and state filters |
 
 Job listings omit prompts and diffs. Review results omit the prompt and return
-`verdict` as `pass`, `fail`, or empty when no verdict exists yet.
+`verdict` as `pass`, `fail`, or empty when no verdict exists yet. A skipped job
+has no review and no verdict; its job row carries `skip_reason`, such as every
+changed file being excluded.
 
 Every tool declares its read-only, destructive, idempotent, and open-world
 hints. Reads are non-destructive and idempotent. Search is open-world because

@@ -374,7 +374,7 @@ func TestFindJobForCommit(t *testing.T) {
 				handler(w, r)
 			}))
 
-			job, err := findJobForCommit(repoDir, tt.commitSHA)
+			job, err := findJobForCommit(t.Context(), repoDir, tt.commitSHA)
 
 			if tt.expectError != "" {
 				require.Error(t, err)

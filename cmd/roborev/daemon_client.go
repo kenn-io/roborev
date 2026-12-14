@@ -149,8 +149,15 @@ func showReview(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	return nil
 }
 
-// findJobForCommit finds a job for the given commit SHA in the specified repo
-func findJobForCommit(repoPath, sha string) (*storage.ReviewJob, error) {
+// findJobForCommit finds the newest job that reviews the given commit SHA in
+// the specified repo.
+func findJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
+	return findJobForCommitMatching(ctx, repoPath, sha, reviewsCommit)
+}
+
+// findJobForCommitMatching finds the newest job for the given commit SHA in
+// the specified repo that satisfies match.
+func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
 	ep := getDaemonEndpoint()
 	addr := ep.BaseURL()
 	client := ep.HTTPClient(5 * time.Second)
@@ -166,7 +173,7 @@ func findJobForCommit(repoPath, sha string) (*storage.ReviewJob, error) {
 
 	// Query by git_ref and repo to avoid matching jobs from different repos.
 	// Fetch every match: newer fix and task jobs can share the ref.
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(context.Background(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(0))}})
+	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(0))}})
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +191,7 @@ func findJobForCommit(repoPath, sha string) (*storage.ReviewJob, error) {
 	}
 
 	for i := range result.Jobs {
-		if reviewsCommit(result.Jobs[i]) {
+		if match(result.Jobs[i]) {
 			return &result.Jobs[i], nil
 		}
 	}
@@ -194,7 +201,7 @@ func findJobForCommit(repoPath, sha string) (*storage.ReviewJob, error) {
 	// Fetch jobs and filter client-side to avoid cross-repo mismatch
 	// Use high limit since we're filtering client-side; in practice same SHA
 	// across many repos is rare
-	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(context.Background(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}
@@ -214,7 +221,7 @@ func findJobForCommit(repoPath, sha string) (*storage.ReviewJob, error) {
 	// Filter client-side: find a job whose repo path matches when normalized
 	for i := range fallbackResult.Jobs {
 		job := &fallbackResult.Jobs[i]
-		if !reviewsCommit(*job) {
+		if !match(*job) {
 			continue
 		}
 		jobRepo := job.RepoPath

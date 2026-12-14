@@ -1770,6 +1770,13 @@ func (s *Server) humaListJobs(
 		return resp, nil
 	}
 
+	// An unknown status would match no rows and look like an empty queue.
+	if input.Status != "" && !storage.JobStatus(input.Status).Valid() {
+		return nil, huma.Error400BadRequest(fmt.Sprintf(
+			"unknown job status %q; use one of %s", input.Status, strings.Join(storage.JobStatusNames(), ", "),
+		))
+	}
+
 	// repo is repeatable: a display name spanning multiple repos sends one
 	// ?repo= per path. A single path uses the positional equality filter
 	// (fast path); multiple paths use an IN clause via WithRepoPaths so the
