@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/spf13/cobra"
 
@@ -54,15 +55,12 @@ func previewGoalFinding(cmd *cobra.Command, ep daemon.DaemonEndpoint, req daemon
 func escapeFindingJSON(input string) string {
 	var b strings.Builder
 	for _, r := range input {
-		if r != '\n' && !unicode.IsPrint(r) {
-			if r <= 0xffff {
-				fmt.Fprintf(&b, "\\u%04x", r)
-			} else {
-				r -= 0x10000
-				fmt.Fprintf(&b, "\\u%04x\\u%04x", 0xd800+(r>>10), 0xdc00+(r&0x3ff))
-			}
-		} else {
+		if r == '\n' || unicode.IsPrint(r) {
 			b.WriteRune(r)
+			continue
+		}
+		for _, u := range utf16.AppendRune(nil, r) {
+			fmt.Fprintf(&b, "\\u%04x", u)
 		}
 	}
 	return b.String()

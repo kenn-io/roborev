@@ -39,7 +39,7 @@ func (s *Server) humaGoalFindingSubmit(ctx context.Context, input *EnqueueInput)
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
 	if snapshot.ID() != input.Body.KataFindingSnapshotID {
-		return rawJSONOutput(http.StatusConflict, ErrorResponse{Error: "Superpowers artifacts or Kata finding thread changed since preview"})
+		return rawJSONOutput(http.StatusConflict, ErrorResponse{Error: "Superpowers artifacts, Kata graph or finding thread changed since preview"})
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
