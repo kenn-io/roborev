@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"uuid"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -147,8 +148,12 @@ func decodeText(t *testing.T, result *mcp.CallToolResult, out any) {
 	require.NoError(t, json.Unmarshal([]byte(text.Text), out))
 }
 
-// Base catalog: 19,684 bytes, plus 10% rounded up to the next 1,000 bytes.
-const toolCatalogBudget = 22_000
+// toolCatalogBudget is a coarse guard against runaway growth of the tool
+// list, not a tight limit. Harnesses such as Claude Code and Codex now defer
+// MCP tool schemas and load each one only when a tool is used, so the full
+// catalog is no longer sent with every request. Clients that still load it
+// up front pay for all of it, so some limit stays.
+const toolCatalogBudget = 30_000
 
 func toolCatalogJSONSize(t *testing.T, value any) int {
 	t.Helper()
@@ -524,6 +529,49 @@ func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
 	var failure toolErrorOutput
 	decodeText(t, result, &failure)
 	assert.Equal(ErrorCodeInvalidArgument, failure.Error.Code)
+}
+
+func TestGetReviewGivesPanelMemberItsSynthesisParent(t *testing.T) {
+	run := uuid.MustParse("00000000-0000-4000-8000-000000000002")
+	var queries []JobsQuery
+	backend := &fakeBackend{
+		getReviewFn: func(_ context.Context, ref ReviewRef) (*storage.Review, error) {
+			job := &storage.ReviewJob{ID: ref.JobID, JobType: storage.JobTypeRange, PanelRunUUID: &run}
+			switch ref.JobID {
+			case 1:
+				job.PanelRole = storage.PanelRoleMember
+			case 2:
+				job.JobType, job.PanelRole = storage.JobTypeSynthesis, storage.PanelRoleSynthesis
+			}
+			return &storage.Review{JobID: ref.JobID, Job: job}, nil
+		},
+		listJobsFn: func(_ context.Context, q JobsQuery) (JobsPage, error) {
+			queries = append(queries, q)
+			return JobsPage{Jobs: []storage.ReviewJob{
+				{ID: 1, PanelRole: storage.PanelRoleMember, PanelRunUUID: &run},
+				{ID: 2, PanelRole: storage.PanelRoleSynthesis, PanelRunUUID: &run},
+			}}, nil
+		},
+	}
+	session := connectSession(t, backend)
+
+	result := callTool(t, session, "roborev_get_review", map[string]any{"job_id": 1})
+	require.False(t, result.IsError)
+	var out reviewOutput
+	decodeText(t, result, &out)
+	require.NotNil(t, out.Job)
+	assert.Equal(t, storage.PanelRoleMember, out.Job.PanelRole)
+	require.NotNil(t, out.SynthesisJobID)
+	assert.Equal(t, int64(2), *out.SynthesisJobID)
+	assert.Equal(t, []JobsQuery{{PanelRun: run}}, queries)
+
+	result = callTool(t, session, "roborev_get_review", map[string]any{"job_id": 2})
+	require.False(t, result.IsError)
+	out = reviewOutput{}
+	decodeText(t, result, &out)
+	require.NotNil(t, out.Job)
+	assert.Nil(t, out.SynthesisJobID, "a synthesis parent does not point elsewhere")
+	assert.Len(t, queries, 1, "only member detail looks up its run")
 }
 
 func TestBackendErrorsCarryStableCodes(t *testing.T) {

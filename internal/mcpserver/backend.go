@@ -59,6 +59,9 @@ type JobsQuery struct {
 	Status   string
 	JobType  string
 	Closed   *bool
+	// PanelRun returns one panel run, members and synthesis, instead of
+	// the parent-only listing.
+	PanelRun uuid.UUID
 	Limit    int
 	Cursor   string
 }

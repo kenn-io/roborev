@@ -11,10 +11,10 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// TestFetchPanelMembersRequestsFullRun verifies show requests the full member
-// list (limit=0) so a panel with >=50 rows is not truncated, and that the
-// synthesis row is filtered out of the returned members.
-func TestFetchPanelMembersRequestsFullRun(t *testing.T) {
+// TestFetchPanelRunRequestsFullRun verifies show requests the full run
+// (limit=0) so a panel with >=50 rows is not truncated, and that the
+// synthesis row is returned apart from the members.
+func TestFetchPanelRunRequestsFullRun(t *testing.T) {
 	assert := assert.New(t)
 	runUUID := testUUID("run-uuid-1")
 	var gotLimit, gotPanelRun string
@@ -31,7 +31,7 @@ func TestFetchPanelMembersRequestsFullRun(t *testing.T) {
 	}))
 	defer server.Close()
 
-	members, err := fetchPanelMembers(server.Client(), server.URL, runUUID)
+	members, synthesis, err := fetchPanelRun(t.Context(), server.Client(), server.URL, runUUID)
 	require.NoError(t, err)
 
 	assert.Equal("0", gotLimit, "show must request the full run (limit=0)")
@@ -40,6 +40,8 @@ func TestFetchPanelMembersRequestsFullRun(t *testing.T) {
 	require.Len(t, members, 2)
 	assert.Equal(int64(40), members[0].ID)
 	assert.Equal(int64(41), members[1].ID)
+	require.NotNil(t, synthesis)
+	assert.Equal(int64(99), synthesis.ID)
 }
 
 func sampleMembers() []storage.ReviewJob {

@@ -33,19 +33,37 @@ type cliHint struct {
 	Next    string `json:"next,omitempty"`
 }
 
-func openReviewHint(review storage.Review, command string) *cliHint {
-	if review.Job == nil || !review.Job.IsReadableReview() || review.Closed || review.Verdict() != storage.VerdictFail {
+// openReviewHint suggests commenting on and closing an open failed review. A
+// panel member's findings are closed through its run's synthesis parent, so
+// for a member the hint targets synthesis, and is omitted unless that parent
+// is an open failed review.
+func openReviewHint(review storage.Review, synthesis *storage.ReviewJob, command string) *cliHint {
+	if review.Job == nil || !review.Job.IsReadableReview() || review.Verdict() != storage.VerdictFail {
 		return nil
 	}
-	next := fmt.Sprintf("%s job comment --job %d -m \"<what changed>\" && %s job close %d", command, review.JobID, command, review.JobID)
+	if review.Job.PanelRole != storage.PanelRoleMember {
+		if review.Closed {
+			return nil
+		}
+		return closeReviewHint(review.JobID,
+			fmt.Sprintf("review %d is open. After its findings are fixed or answered, record what changed and close it", review.JobID),
+			command)
+	}
+	if synthesis == nil || synthesis.Closed == nil || *synthesis.Closed ||
+		synthesis.Verdict == nil || *synthesis.Verdict != string(storage.VerdictFail) {
+		return nil
+	}
+	return closeReviewHint(synthesis.ID,
+		fmt.Sprintf("review %d is a panel member; its combined review %d is open and can hold findings from other reviewers. Read review %d, and after all its findings are fixed or answered, record what changed and close it", review.JobID, synthesis.ID, synthesis.ID),
+		command)
+}
+
+func closeReviewHint(jobID int64, message, command string) *cliHint {
+	next := fmt.Sprintf("%s job comment --job %d -m \"<what changed>\" && %s job close %d", command, jobID, command, jobID)
 	if runtime.GOOS == "windows" {
-		next = fmt.Sprintf("%s job comment --job %d -m \"<what changed>\"; if ($LASTEXITCODE -eq 0) { %s job close %d }", command, review.JobID, command, review.JobID)
+		next = fmt.Sprintf("%s job comment --job %d -m \"<what changed>\"; if ($LASTEXITCODE -eq 0) { %s job close %d }", command, jobID, command, jobID)
 	}
-	return &cliHint{
-		Code:    "review_open",
-		Message: fmt.Sprintf("review %d is open. After its findings are fixed or answered, record what changed and close it", review.JobID),
-		Next:    next,
-	}
+	return &cliHint{Code: "review_open", Message: message, Next: next}
 }
 
 // showPanelMember is one reviewer in the additive show --json panel block.
@@ -59,8 +77,9 @@ type showPanelMember struct {
 	NonVoting  bool   `json:"non_voting,omitempty"`
 }
 
-// showPanelBlock is the additive "panel" object on show --json for a synthesis
-// (parent) review: the run handle plus its member reviewers.
+// showPanelBlock is the additive "panel" object on show --json for a panel
+// review, either the synthesis parent or a member: the run handle, its
+// synthesis parent, and its member reviewers.
 type showPanelBlock struct {
 	RunUUID        uuid.UUID         `json:"run_uuid"`
 	Name           string            `json:"name"`
@@ -304,10 +323,24 @@ Examples:
 				return fmt.Errorf("failed to parse response: %w", err)
 			}
 
+			// A panel review, parent or member, shows its run. A member's
+			// hint also needs the run's synthesis parent.
+			var panelMembers []storage.ReviewJob
+			var panelSynthesis *storage.ReviewJob
+			if review.Job != nil && review.Job.PanelRunUUID != nil &&
+				(review.Job.IsSynthesisJob() || review.Job.PanelRole == storage.PanelRoleMember) {
+				if members, synthesis, err := fetchPanelRun(ctx, client, addr, *review.Job.PanelRunUUID); err == nil {
+					panelMembers, panelSynthesis = members, synthesis
+				}
+				if review.Job.IsSynthesisJob() {
+					panelSynthesis = review.Job
+				}
+			}
+
 			var hint *cliHint
 			// Remote history is read-only, so it cannot run the suggested writes.
 			if !showPrompt && !ep.IsRemote() {
-				hint = openReviewHint(review, command)
+				hint = openReviewHint(review, panelSynthesis, command)
 			}
 
 			var allComments []storage.Response
@@ -334,11 +367,9 @@ Examples:
 				if !ep.IsRemote() {
 					out.Comments = fetchShowComments(client, addr, review)
 				}
-				if review.Job != nil && review.Job.IsSynthesisJob() && review.Job.PanelRunUUID != nil {
-					if members, err := fetchPanelMembers(client, addr, *review.Job.PanelRunUUID); err == nil && len(members) > 0 {
-						block := buildShowPanelBlock(review.JobID, *review.Job.PanelRunUUID, review.Job.PanelName, members)
-						out.Panel = &block
-					}
+				if len(panelMembers) > 0 && panelSynthesis != nil {
+					block := buildShowPanelBlock(panelSynthesis.ID, *review.Job.PanelRunUUID, panelSynthesis.PanelName, panelMembers)
+					out.Panel = &block
 				}
 				enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
 				if err := json.MarshalEncode(enc, &out); err != nil {
@@ -374,10 +405,8 @@ Examples:
 			if s := review.FileCoverage.FormatSummary(); s != "" {
 				fmt.Printf("Files: %s\n", s)
 			}
-			if review.Job != nil && review.Job.IsSynthesisJob() && review.Job.PanelRunUUID != nil {
-				if members, err := fetchPanelMembers(client, addr, *review.Job.PanelRunUUID); err == nil && len(members) > 0 {
-					fmt.Println(formatReviewersSummary(members))
-				}
+			if review.Job != nil && review.Job.IsSynthesisJob() && len(panelMembers) > 0 {
+				fmt.Println(formatReviewersSummary(panelMembers))
 			}
 			fmt.Println(strings.Repeat("-", 60))
 			if showPrompt {
@@ -484,38 +513,42 @@ func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
 	return fmt.Errorf("job %d has no review (status %s)", job.ID, job.Status)
 }
 
-// fetchPanelMembers loads a panel run's member rows (ordered by member index)
-// via GET /api/jobs?panel_run=<uuid>. The endpoint returns members plus the
-// synthesis row; this keeps only members. limit=0 requests the full run so a
-// panel with >=50 rows is not truncated (the synthesis row also counts toward
-// the default cap).
-func fetchPanelMembers(client *http.Client, addr string, runUUID uuid.UUID) ([]storage.ReviewJob, error) {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(context.Background(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), Limit: new(int64(0))}})
+// fetchPanelRun loads a panel run via GET /api/jobs?panel_run=<uuid> and
+// returns its member rows (ordered by member index) and its synthesis row,
+// which is nil if the run has none. limit=0 requests the full run so a panel
+// with >=50 rows is not truncated (the synthesis row also counts toward the
+// default cap).
+func fetchPanelRun(ctx context.Context, client *http.Client, addr string, runUUID uuid.UUID) ([]storage.ReviewJob, *storage.ReviewJob, error) {
+	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), Limit: new(int64(0))}})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("list panel members: server returned %s", resp.Status)
+		return nil, nil, fmt.Errorf("list panel run: server returned %s", resp.Status)
 	}
 
 	var result struct {
 		Jobs []storage.ReviewJob `json:"jobs"`
 	}
 	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var members []storage.ReviewJob
-	for _, j := range result.Jobs {
-		if j.PanelRole == storage.PanelRoleMember {
+	var synthesis *storage.ReviewJob
+	for i, j := range result.Jobs {
+		switch j.PanelRole {
+		case storage.PanelRoleMember:
 			members = append(members, j)
+		case storage.PanelRoleSynthesis:
+			synthesis = &result.Jobs[i]
 		}
 	}
 	sort.Slice(members, func(i, j int) bool {
 		return members[i].PanelMemberIndex < members[j].PanelMemberIndex
 	})
-	return members, nil
+	return members, synthesis, nil
 }
 
 // fetchShowComments retrieves comments for a review, merging legacy

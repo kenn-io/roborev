@@ -50,10 +50,9 @@ roborev job show --from-skill --job <job_id> --json
 ```
 
 If `job.panel_role` is `"member"`, do **not** comment on or close that job.
-Resolve the synthesis parent for the same `job.panel_run_uuid` if it is already
-known from the conversation or discovery output; otherwise ask the user for the
-synthesis parent ID. Only continue once the resolved job ID is a synthesis
-parent or a non-panel review.
+Use its synthesis parent from `panel.synthesis_job_id` in the same output; if
+that field is missing, ask the user for the synthesis parent ID. Only continue
+once the resolved job ID is a synthesis parent or a non-panel review.
 
 ### 2. Record the comment and close the review
 

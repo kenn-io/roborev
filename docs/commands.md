@@ -145,7 +145,9 @@ emit JSON through their own `--format` option.
 
 For an open failed local review, `job show` adds a stderr `hint:` with the
 comment-and-close step, and `job show --json` adds a `hints` entry with code
-`review_open`. Both follow-up commands retain an explicit local `--server`
+`review_open`. For a panel member, the hint targets the run's synthesis parent,
+since that is the review `job list --open` reports, and is omitted once the
+parent is closed. Both follow-up commands retain an explicit local `--server`
 selection. Remote history is read-only and omits this hint.
 
 `job list --json` and `daemon status --json` omit stored prompts from finished

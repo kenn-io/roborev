@@ -153,6 +153,79 @@ func TestMCPEndpointServesInProcessBackend(t *testing.T) {
 	require.Eventually(func() bool { return activityCalls.Load() >= 1 }, time.Second, time.Millisecond)
 }
 
+// TestMCPEndpointGivesPanelMemberItsOwnSynthesisParent reads members of two
+// panel runs through the daemon's /mcp endpoint. Each must name its own run's
+// parent, not the newest synthesis job in the parent-only listing.
+func TestMCPEndpointGivesPanelMemberItsOwnSynthesisParent(t *testing.T) {
+	server, db := newMCPTestServer(t, true)
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	type panelRun struct {
+		run               uuid.UUID
+		member, synthesis int64
+	}
+	var runs []panelRun
+	for _, spec := range []struct {
+		name string
+		run  uuid.UUID
+	}{
+		{"older", uuid.MustParse("00000000-0000-4000-8000-000000000001")},
+		{"newer", uuid.MustParse("00000000-0000-4000-8000-000000000002")},
+	} {
+		name, runUUID := spec.name, spec.run
+		members, synthesis, err := db.EnqueuePanelRun([]storage.EnqueueOpts{{
+			RepoID: repo.ID, GitRef: "base..head-" + name, Agent: "test", JobType: storage.JobTypeRange,
+			PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember, PanelMemberName: "alpha",
+		}}, storage.EnqueueOpts{
+			RepoID: repo.ID, GitRef: "base..head-" + name, Agent: "test", JobType: storage.JobTypeSynthesis,
+			PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: name,
+		})
+		require.NoError(t, err)
+		require.Len(t, members, 1)
+		claimed, err := db.ClaimJob("mcp-worker")
+		require.NoError(t, err)
+		require.Equal(t, members[0].ID, claimed.ID)
+		require.NoError(t, testutil.CompleteReviewFixture(db, members[0].ID, "test", "prompt", "- High - Finding"))
+		runs = append(runs, panelRun{run: runUUID, member: members[0].ID, synthesis: synthesis.ID})
+	}
+
+	// The in-process backend must apply the run filter, not return the
+	// parent-only listing.
+	page, err := server.mcpBackend().ListJobs(t.Context(), mcpserver.JobsQuery{PanelRun: runs[0].run})
+	require.NoError(t, err)
+	var ids []int64
+	for _, job := range page.Jobs {
+		ids = append(ids, job.ID)
+	}
+	assert.ElementsMatch(t, []int64{runs[0].member, runs[0].synthesis}, ids)
+
+	httpSrv := httptest.NewServer(server.httpServer.Handler)
+	t.Cleanup(httpSrv.Close)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint: httpSrv.URL + mcpserver.HTTPPath, HTTPClient: httpSrv.Client(), DisableStandaloneSSE: true,
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+
+	for _, run := range runs {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "roborev_get_review", Arguments: map[string]any{"job_id": run.member},
+		})
+		require.NoError(t, err)
+		require.False(t, result.IsError, "%v", result.Content)
+		var out struct {
+			Job struct {
+				PanelRole string `json:"panel_role"`
+			} `json:"job"`
+			SynthesisJobID int64 `json:"synthesis_job_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
+		assert.Equal(t, storage.PanelRoleMember, out.Job.PanelRole)
+		assert.Equal(t, run.synthesis, out.SynthesisJobID, "member %d", run.member)
+	}
+}
+
 func TestMCPBackendListJobsMatchesHTTPDefaults(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

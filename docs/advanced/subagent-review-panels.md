@@ -426,7 +426,9 @@ panel parents:
 3 reviewers: bug P, security F, design -
 ```
 
-`roborev job show --json` adds a `panel` block for synthesis parents:
+`roborev job show --json` adds a `panel` block for synthesis parents and their
+members. On a member, `synthesis_job_id` names the parent to comment on and
+close:
 
 ```json
 {
