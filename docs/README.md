@@ -223,9 +223,10 @@ notes are separate actions; use the publishing workflow only when requested.
 ## Publishing
 
 Production docs deploy only through the shared `Deploy docs` GitHub Actions
-workflow that publishes kenn-io docs sites. A maintainer runs it for
-`kenn-io/roborev` at a full 40-character commit SHA. There is no local deploy
-command.
+workflow that publishes kenn-io docs sites. Maintainers with deploy access
+dispatch it with two inputs: `repository` set to `kenn-io/roborev`, and `ref`
+set to the full 40-character SHA of the commit to publish. There is no local
+deploy command.
 
 The workflow checks out that commit and runs:
 
