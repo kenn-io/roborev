@@ -156,8 +156,8 @@ proposes the complete [custom review types](../advanced/custom-review-types.md),
 rubrics, panel, and post-commit batching. It writes nothing until you approve.
 After approval it validates the configuration, and with your consent runs one
 trial review to tune the rubrics. Custom review types need an agent with
-structured output: Codex, Claude Code, Pi, Grok, or Gemini on `agy`. Unless a
-type names its own agent, it uses the repository's `agent` or the global
+structured output: Codex, Claude Code, Pi, Grok, omp, or Gemini on `agy`. Unless
+a type names its own agent, it uses the repository's `agent` or the global
 `default_agent`, not `review_agent`, so the skill checks which agent each
 reviewer gets and asks before changing it.
 
