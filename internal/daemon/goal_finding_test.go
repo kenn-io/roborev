@@ -24,8 +24,12 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	goalArtifacts(t, repo.Path())
 	bindToReviews(t, repo, fake)
-	registerGoalReviewPi(t, server.configWatcher.Config())
-	server.configWatcher.Config().Hooks = []config.HookConfig{{Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments}}
+	cfg := *server.configWatcher.Config()
+	registerGoalReviewPi(t, &cfg)
+	cfg.Hooks = []config.HookConfig{{Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments}}
+	server.configWatcher.cfgMu.Lock()
+	server.configWatcher.cfg = &cfg
+	server.configWatcher.cfgMu.Unlock()
 	original := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi"})
 	claimed, err := server.db.ClaimJob("worker")
 	require.NoError(t, err)
@@ -95,7 +99,11 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, job.Prompt, stored.Prompt)
 	assert.NotContains(t, stored.Prompt, "Edited synthetic")
-	server.configWatcher.Config().Hooks[0].Sources = []string{storage.JobSourceGoalEvidence}
+	updatedCfg := *server.configWatcher.Config()
+	updatedCfg.Hooks = []config.HookConfig{{Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments, Sources: []string{storage.JobSourceGoalEvidence}}}
+	server.configWatcher.cfgMu.Lock()
+	server.configWatcher.cfg = &updatedCfg
+	server.configWatcher.cfgMu.Unlock()
 	code, _ = doDaemonJSON[ErrorResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: original.ID})
 	assert.Equal(t, http.StatusBadRequest, code)
 	claimed, err = server.db.ClaimJob("worker")
@@ -194,8 +202,12 @@ func TestGoalFindingSummaryPublicationDoesNotDiscloseDetails(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	goalArtifacts(t, repo.Path())
 	bindToReviews(t, repo, fake)
-	registerGoalReviewPi(t, server.configWatcher.Config())
-	server.configWatcher.Config().Hooks = []config.HookConfig{{Event: "review.completed", Type: "kata", Findings: config.KataFindingsSummary}}
+	cfg := *server.configWatcher.Config()
+	registerGoalReviewPi(t, &cfg)
+	cfg.Hooks = []config.HookConfig{{Event: "review.completed", Type: "kata", Findings: config.KataFindingsSummary}}
+	server.configWatcher.cfgMu.Lock()
+	server.configWatcher.cfg = &cfg
+	server.configWatcher.cfgMu.Unlock()
 	original := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi"})
 	_, err := server.db.ClaimJob("worker")
 	require.NoError(t, err)
