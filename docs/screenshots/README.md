@@ -47,7 +47,8 @@ bash docs/screenshots/update-generated-assets-branch.sh --skip-generate
 ```
 
 Add `--push` only when the updated `docs-generated-assets` branch is ready to
-publish.
+publish. The next docs deploy serves the branch tip; see
+[Publishing](../README.md#publishing).
 
 ## Capture From an Approved Corpus
 

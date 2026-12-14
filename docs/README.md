@@ -222,9 +222,27 @@ notes are separate actions; use the publishing workflow only when requested.
 
 ## Publishing
 
-`make docs-deploy` uploads the `docs/` directory as the Vercel project, so the
-project's root directory setting stays at `.`. `docs/vercel.json` sets the build
-and overrides the project's own build settings:
+Production docs deploy only through the shared `Deploy docs` GitHub Actions
+workflow that publishes kenn-io docs sites. A maintainer runs it for
+`kenn-io/roborev` at a full 40-character commit SHA. There is no local deploy
+command.
+
+The workflow checks out that commit and runs:
+
+```bash
+make docs-install
+rm -rf docs/assets/static docs/assets/generated
+bash docs/assets/hydrate-assets.sh
+make docs-build
+make docs-check
+```
+
+Hydration fetches the current tips of `docs-assets` and `docs-generated-assets`,
+so the deploy serves the accepted screenshots on the `docs-generated-assets` tip
+at that moment. The workflow then uploads `docs/`, with the hydrated assets, as
+the Vercel project root and deploys it to production. Vercel's remote build
+finds no git checkout, keeps the uploaded assets, and builds with
+`docs/vercel.json`, which overrides the project's own build settings:
 
 | Setting | Value |
 | --- | --- |
@@ -244,37 +262,3 @@ to the site root. Every rendered docs page advertises its twin with
 Docs used to be served from the site root. `vercel.json` carries a permanent
 redirect for every old page, its Markdown twin, and the `/assets/...` media
 paths, so external links and older binaries keep resolving.
-
-Link the `docs/` directory once:
-
-```bash
-vercel link --cwd docs
-```
-
-When prompted, choose the roborev docs Vercel project. The Vercel CLI looks for
-the link in the directory it deploys, which is `docs/`. A link at the repository
-root is not used, and the deploy stops and asks for a team. The generated
-`docs/.vercel/` directory and `docs/.env.local` file are local-only and ignored.
-
-Deploy committed docs changes with:
-
-```bash
-scripts/update-docs.sh
-```
-
-That helper requires a clean tracked tree, installs the docs toolchain,
-regenerates and pushes `docs-generated-assets`, clears and rehydrates local
-assets, builds, checks, and then runs:
-
-```bash
-make docs-deploy
-```
-
-Create a Vercel preview/staging deployment before production with:
-
-```bash
-make docs-deploy-staging
-```
-
-Use `make docs-deploy` directly only when the asset branches and local build
-state are already correct.
