@@ -40,7 +40,7 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 				return err
 			}
 			req.KataFinding = &selector
-			snapshotID, err := previewGoalFinding(cmd, ep, req)
+			snapshotID, err := previewGoalFinding(cmd, ep, req, quiet)
 			if err != nil {
 				return err
 			}

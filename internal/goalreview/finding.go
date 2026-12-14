@@ -30,6 +30,9 @@ func ParseFindingRef(s string) (string, int, error) {
 
 func NewFindingThread(ref, uid string, n int, a kata.ThreadAnalysis) (FindingThread, error) {
 	if n < 1 || n > len(a.Roots) || a.Roots[n-1].State == "missing" {
+		if a.Truncated {
+			return FindingThread{}, fmt.Errorf("finding %d root not found in truncated comment list", n)
+		}
 		return FindingThread{}, fmt.Errorf("finding %d root not found", n)
 	}
 	root := a.Roots[n-1]

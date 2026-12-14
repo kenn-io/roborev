@@ -13,7 +13,7 @@ import (
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
-func previewGoalFinding(cmd *cobra.Command, ep daemon.DaemonEndpoint, req daemon.EnqueueRequest) (string, error) {
+func previewGoalFinding(cmd *cobra.Command, ep daemon.DaemonEndpoint, req daemon.EnqueueRequest, quiet bool) (string, error) {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return "", err
@@ -41,8 +41,10 @@ func previewGoalFinding(cmd *cobra.Command, ep daemon.DaemonEndpoint, req daemon
 	if err != nil {
 		return "", err
 	}
-	if _, err := fmt.Fprintln(cmd.OutOrStdout(), escapeFindingJSON(string(rendered))); err != nil {
-		return "", err
+	if !quiet {
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), escapeFindingJSON(string(rendered))); err != nil {
+			return "", err
+		}
 	}
 	return preview.SnapshotID, nil
 }

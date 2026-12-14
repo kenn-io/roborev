@@ -33,6 +33,13 @@ func (s *Server) humaGoalFindingSubmit(ctx context.Context, input *EnqueueInput)
 	if err != nil {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
+	snapshot, err := s.captureGoalFinding(ctx, input.Body)
+	if err != nil {
+		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+	}
+	if snapshot.ID() != input.Body.KataFindingSnapshotID {
+		return rawJSONOutput(http.StatusConflict, ErrorResponse{Error: "Superpowers artifacts or Kata finding thread changed since preview"})
+	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	state, err := s.db.RepoReviewState(ctx, root)
@@ -41,13 +48,6 @@ func (s *Server) humaGoalFindingSubmit(ctx context.Context, input *EnqueueInput)
 	}
 	if state == storage.RepoReviewsRemoved {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "repository was removed"})
-	}
-	snapshot, err := s.captureGoalFinding(ctx, input.Body)
-	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
-	}
-	if snapshot.ID() != input.Body.KataFindingSnapshotID {
-		return rawJSONOutput(http.StatusConflict, ErrorResponse{Error: "Superpowers artifacts or Kata finding thread changed since preview"})
 	}
 	input.Body.Source = storage.JobSourceGoalEvidence
 	return s.enqueueGoalReviewWithConfig(ctx, input.Body, "", &snapshot)
@@ -83,9 +83,6 @@ func (s *Server) goalFindingThread(ctx context.Context, root, project, selector 
 	if err != nil {
 		return goalreview.FindingThread{}, err
 	}
-	if _, err = client.EnsurePublicationSchema(ctx); err != nil {
-		return goalreview.FindingThread{}, err
-	}
 	shown, name, err := client.ShowIssueThread(ctx, ref)
 	if err != nil {
 		return goalreview.FindingThread{}, err
@@ -93,13 +90,19 @@ func (s *Server) goalFindingThread(ctx context.Context, root, project, selector 
 	if name != project {
 		return goalreview.FindingThread{}, fmt.Errorf("finding project must match the bound Kata project")
 	}
+	if kata.AmbiguousFindingMarker(shown.Issue, shown.Comments, n-1) {
+		return goalreview.FindingThread{}, fmt.Errorf("finding %d has ambiguous root comments", n)
+	}
 	truncated := shown.CommentsTruncated != nil && *shown.CommentsTruncated
 	return goalreview.NewFindingThread(ref, shown.Issue.UID, n, kata.AnalyzeThread(uuid.Nil(), 0, shown.Issue, shown.Comments, truncated))
 }
 
 func validateFindingRequest(req *EnqueueRequest) error {
-	if req.RepoPath == "" || req.CustomPrompt != "" || req.Agentic || req.GitRef != "" || req.CommitSHA != "" || req.Branch != "" || req.Since != "" || req.Panel != "" || req.DiffContent != "" || len(req.DirtyFiles) > 0 || req.MinSeverity != "" || req.OutputPrefix != "" || (req.JobType != "" && req.JobType != storage.JobTypeGoalReview) {
-		return fmt.Errorf("goal review requires repo_path and rejects commit selectors, panels, custom prompts and agentic inputs")
+	if err := validateGoalReviewRequest(req); err != nil {
+		return err
+	}
+	if req.AnalysisType != "" || len(req.AnalysisFiles) > 0 || req.AnalysisCommitSHA != "" {
+		return fmt.Errorf("goal review rejects analysis inputs")
 	}
 	if req.HoldSynthesis || req.ReviewPrompt != "" {
 		return fmt.Errorf("goal review rejects hold_synthesis and review_prompt")

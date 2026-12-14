@@ -452,6 +452,26 @@ func ParseFindingMarker(body string) (reviewUUID uuid.UUID, position int, ok boo
 	return id, pos, true, nil
 }
 
+// AmbiguousFindingMarker reports malformed root comments that name this slot.
+func AmbiguousFindingMarker(issue gen.ShowIssueOut, comments []gen.CommentOut, position int) bool {
+	for _, c := range comments {
+		if c.ReplyToUID != nil && *c.ReplyToUID != "" || issue.Author != "" && c.Author != issue.Author {
+			continue
+		}
+		_, _, _, err := ParseFindingMarker(c.Body)
+		if err == nil {
+			continue
+		}
+		for _, match := range findingMarkerRE.FindAllStringSubmatch(c.Body, -1) {
+			pos, err := strconv.Atoi(match[2])
+			if err == nil && pos == position {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // AnalyzeThread maps top-level finding root comments and threaded replies on a
 // Kata issue, and flags any condition that makes resuming publication unsafe.
 func AnalyzeThread(reviewUUID uuid.UUID, findingCount int, issue gen.ShowIssueOut, comments []gen.CommentOut, truncated bool) ThreadAnalysis {
