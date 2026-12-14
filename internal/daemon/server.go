@@ -1306,7 +1306,19 @@ func resolveRerunOpts(
 	if attachmentJob || strings.TrimSpace(job.BackupAgent) != "" {
 		backupAgent = job.BackupAgent
 	}
-	if err := validateRerunAgent(resolutionPath, job.Agent, backupAgent, cfg); err != nil {
+	if attachmentJob {
+		selected, err := resolveRerunAgent(resolutionPath, job.Agent, backupAgent, cfg)
+		if err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
+		if !resolution.AgentMatches(selected.Name(), job.Agent) {
+			if err := goalreview.ValidateAgent(selected); err != nil {
+				return storage.ReenqueueOpts{}, err
+			}
+			// The confirmed backup uses its own model and never the primary's provider.
+			return storage.ReenqueueOpts{Agent: selected.Name(), Model: job.BackupModel}, nil
+		}
+	} else if err := validateRerunAgent(resolutionPath, job.Agent, backupAgent, cfg); err != nil {
 		return storage.ReenqueueOpts{}, err
 	}
 
@@ -1351,14 +1363,19 @@ func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path,
 }
 
 func validateRerunAgent(repoPath string, agentName string, backupAgent string, cfg *config.Config) error {
-	_, err := agent.GetPreferredOrBackupWithConfig(repoPath, agentName, cfg, backupAgent)
+	_, err := resolveRerunAgent(repoPath, agentName, backupAgent, cfg)
+	return err
+}
+
+func resolveRerunAgent(repoPath string, agentName string, backupAgent string, cfg *config.Config) (agent.Agent, error) {
+	selected, err := agent.GetPreferredOrBackupWithConfig(repoPath, agentName, cfg, backupAgent)
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
-			return fmt.Errorf("invalid agent: %w", err)
+			return nil, fmt.Errorf("invalid agent: %w", err)
 		}
-		return fmt.Errorf("no agent available: %w", err)
+		return nil, fmt.Errorf("no agent available: %w", err)
 	}
-	return nil
+	return selected, nil
 }
 
 func findCompatibleReusableSession(
