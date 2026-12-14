@@ -20,6 +20,34 @@ The spec is authoritative; the plan explains how to implement it. Reviews give
 agents feedback they can act on throughout the work. A successful review is one
 piece of evidence alongside tests and the feature's observed success criteria.
 
+## Review pinned Kata attachments
+
+With `[integrations.kata]` enabled and the checkout bound to a Kata project,
+select the full attachment IDs on one issue. A spec is required; a plan is
+optional. Kata must save attachment SHA-256 checksums; v0.26.0 does not yet do
+so. Each attachment must be a nonempty UTF-8 Markdown file no larger than 256
+MiB. This review ceiling matches Kata's upload ceiling at
+`kenn-io/kata@89bf5e69` (`internal/daemon/docbank_upload.go:24` and
+`internal/federationsigning/attachment_transfer.go:22`); it is not a Kata GET
+limit. A plan's `Spec:` reference, if present, must equal the spec's filename.
+
+```bash
+roborev review --type goal --attachment-issue project#abc4 \
+  --spec-attachment FULL_SPEC_ID --plan-attachment FULL_PLAN_ID
+```
+
+The command prints the selected versions, issue graph count, reviewer, storage
+and routing details, and a confirmation digest. It exits unsuccessfully without
+queueing. Repeat it with `--confirm-attachments DIGEST` to queue the same
+preview. If the preview changes, inspect the new digest before confirming. The
+attachment options cannot be combined with `--local`, `--spec`, or `--plan`.
+
+The daemon stores the frozen documents and open issues in its review database,
+which may be synchronized to PostgreSQL. It sends them to the reviewer; large
+prompts may also be written temporarily under the configured `snapshot_dir`. The
+stored prompt retains the content even if the attachment is later removed.
+Finding locations identify the filename and version.
+
 ## Let an agent run the engineering loop
 
 Install the bundled skills with `roborev agent skills install`. With Superpowers

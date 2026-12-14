@@ -48,6 +48,7 @@ func describeEnqueue(job storage.ReviewJob, memberCount int, dirty bool) string 
 }
 
 func reviewCmd() *cobra.Command {
+	var attachmentIssue, specAttachment, planAttachment, confirmAttachments string
 	var (
 		repoPath    string
 		sha         string
@@ -146,10 +147,20 @@ Examples:
 				if cmd.Flags().Changed("plan") {
 					plan = &planFile
 				}
+				if attachmentOptionsChanged(cmd) {
+					if err := validateAttachmentOptions(cmd, attachmentIssue, specAttachment, planAttachment); err != nil {
+						return usageErr(cmd, err)
+					}
+					return runGoalAttachments(cmd, root, goalreview.AgentOptions{Agent: agent, Model: model, Provider: provider, Reasoning: reasoning}, attachmentIssue, specAttachment, planAttachment, confirmAttachments, wait, quiet, all)
+				}
 				return runGoalReview(cmd, root, goalreview.AgentOptions{Agent: agent, Model: model, Provider: provider, Reasoning: reasoning}, local, wait, quiet, all, spec, plan)
 			}
 			if cmd.Flags().Changed("spec") || cmd.Flags().Changed("plan") {
 				return usageErr(cmd, fmt.Errorf("--spec and --plan require --type goal"))
+			}
+
+			if attachmentOptionsChanged(cmd) {
+				return usageErr(cmd, fmt.Errorf("attachment options require --type goal"))
 			}
 
 			// Skip during rebase to avoid reviewing every replayed commit
@@ -469,6 +480,10 @@ Examples:
 	cmd.Flags().StringVar(&provider, "provider", "", "provider for pi agent (e.g. anthropic, openai)")
 	cmd.Flags().StringVar(&minSeverity, "min-severity", "", "minimum severity threshold: critical, high, medium, low")
 	cmd.Flags().StringVar(&panel, "panel", "", "review panel to fan out to (config panel name; 'none' forces single-agent)")
+	cmd.Flags().StringVar(&attachmentIssue, "attachment-issue", "", "Kata issue containing goal review attachments")
+	cmd.Flags().StringVar(&specAttachment, "spec-attachment", "", "Full Kata spec attachment ID")
+	cmd.Flags().StringVar(&planAttachment, "plan-attachment", "", "Full Kata plan attachment ID")
+	cmd.Flags().StringVar(&confirmAttachments, "confirm-attachments", "", "Confirm the attachment preview digest")
 	registerAgentCompletion(cmd)
 	registerReasoningCompletion(cmd)
 	registerReviewTypeCompletion(cmd)

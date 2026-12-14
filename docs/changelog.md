@@ -22,6 +22,9 @@ All notable changes to roborev, grouped by minor release.
     assessments as schema-checked JSON. See
     [omp Structured Output](/docs/agents/#omp-structured-output).
 
+- Goal reviews can preview and review pinned Kata spec and plan attachments. See
+    [goal reviews](/docs/integrations/goal-review/#review-pinned-kata-attachments).
+
 **Bug fixes**
 
 - On Linux, `roborev daemon restart` and `roborev update` restart a daemon owned

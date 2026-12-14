@@ -50,6 +50,12 @@ func (s *Server) enqueueGoalGateReview(ctx context.Context, root string, snapsho
 }
 
 func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueRequest, configRoot string, captured *goalreview.Snapshot) (*RawJSONOutput, error) {
+	return s.enqueueGoalReviewResolved(ctx, req, configRoot, captured, nil)
+}
+
+type goalReviewSettings struct{ Agent, Model, Provider, Reasoning, BackupAgent, BackupModel string }
+
+func (s *Server) enqueueGoalReviewResolved(ctx context.Context, req EnqueueRequest, configRoot string, captured *goalreview.Snapshot, settings *goalReviewSettings) (*RawJSONOutput, error) {
 	bad := func(err error) (*RawJSONOutput, error) {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
@@ -84,15 +90,13 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 			return bad(err)
 		}
 	}
-	cfg := s.configWatcher.Config()
-	a, reasoning, err := goalreview.ResolveAgent(configRoot, cfg, goalreview.AgentOptions{Agent: req.Agent, Model: req.Model, Provider: req.Provider, Reasoning: req.Reasoning})
-	if err != nil {
-		return bad(err)
+	if settings == nil {
+		settings, err = s.resolveGoalReviewSettings(configRoot, req, false)
+		if err != nil {
+			return bad(err)
+		}
 	}
-	resolution, err := agent.ResolveWorkflowConfig(req.Agent, configRoot, cfg, "review", reasoning)
-	if err != nil {
-		return bad(err)
-	}
+
 	identity, source := config.ResolveRepoIdentitySource(mainRoot, nil)
 	repo, err := s.db.GetOrCreateRepo(mainRoot, identity, source)
 	if err != nil {
@@ -102,7 +106,7 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	if filepath.Clean(root) != filepath.Clean(mainRoot) {
 		worktree = root
 	}
-	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: a.Name(), Model: resolution.ModelForSelectedAgent(a.Name(), req.Model), Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
+	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: settings.Agent, Model: settings.Model, Provider: settings.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: settings.Reasoning, BackupAgent: settings.BackupAgent, BackupModel: settings.BackupModel, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
 	if err != nil {
 		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
 	}
@@ -111,6 +115,26 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	s.broadcaster.Broadcast(Event{Type: "goal_review.enqueued", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: repo.RootPath, RepoName: repo.Name, SHA: job.GitRef, Branch: job.Branch, Agent: job.Agent, WorktreePath: worktree})
 	s.workerPool.wake()
 	return rawJSONOutput(http.StatusCreated, EnqueueCreatedResponse{ReviewJob: job, UUID: *job.UUID})
+}
+
+func (s *Server) resolveGoalReviewSettings(root string, req EnqueueRequest, freezeBackup bool) (*goalReviewSettings, error) {
+	cfg := s.configWatcher.Config()
+	a, reasoning, err := goalreview.ResolveAgent(root, cfg, goalreview.AgentOptions{Agent: req.Agent, Model: req.Model, Provider: req.Provider, Reasoning: req.Reasoning})
+	if err != nil {
+		return nil, err
+	}
+	resolution, err := agent.ResolveWorkflowConfig(req.Agent, root, cfg, "review", reasoning)
+	if err != nil {
+		return nil, err
+	}
+	settings := &goalReviewSettings{Agent: a.Name(), Model: resolution.ModelForSelectedAgent(a.Name(), req.Model), Provider: req.Provider, Reasoning: reasoning}
+	if freezeBackup && resolution.BackupAgent != "" {
+		if backup, err := agent.GetAvailableExactWithConfig(root, resolution.BackupAgent, cfg); err == nil && goalreview.ValidateAgent(backup) == nil && !resolution.AgentMatches(backup.Name(), a.Name()) {
+			settings.BackupAgent = backup.Name()
+			settings.BackupModel = resolution.ModelForSelectedAgent(backup.Name(), "")
+		}
+	}
+	return settings, nil
 }
 
 func jobEventType(job *storage.ReviewJob, event string) string {
