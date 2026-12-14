@@ -148,8 +148,12 @@ func decodeText(t *testing.T, result *mcp.CallToolResult, out any) {
 	require.NoError(t, json.Unmarshal([]byte(text.Text), out))
 }
 
-// Base catalog: 19,684 bytes, plus 10% rounded up to the next 1,000 bytes.
-const toolCatalogBudget = 22_000
+// toolCatalogBudget is a coarse guard against runaway growth of the tool
+// list, not a tight limit. Harnesses such as Claude Code and Codex now defer
+// MCP tool schemas and load each one only when a tool is used, so the full
+// catalog is no longer sent with every request. Clients that still load it
+// up front pay for all of it, so some limit stays.
+const toolCatalogBudget = 30_000
 
 func toolCatalogJSONSize(t *testing.T, value any) int {
 	t.Helper()

@@ -127,7 +127,7 @@ type reviewOutput struct {
 	Job           *jobRow                `json:"job,omitempty"`
 	// SynthesisJobID is set for a panel member: the synthesis parent to
 	// comment on and close instead of the member.
-	SynthesisJobID *int64 `json:"synthesis_job_id,omitempty"`
+	SynthesisJobID *int64 `json:"synthesis_job_id,omitempty" jsonschema:"for a panel member, the job id of its run's synthesis parent; comment on and close that review, not the member"`
 }
 
 type commentRow struct {
@@ -205,8 +205,9 @@ func (s *Server) registerTools() {
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.listJobs))
 	mcp.AddTool(s.mcp, &mcp.Tool{
-		Name:        "roborev_get_review",
-		Description: "Return a review's full output, verdict, and finding counts by job id or commit SHA.",
+		Name: "roborev_get_review",
+		Description: "Return the full review output, verdict, and finding counts for a job id " +
+			"or the latest review of a commit SHA.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{
