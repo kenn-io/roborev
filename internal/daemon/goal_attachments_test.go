@@ -267,47 +267,94 @@ func TestAttachmentGoalRerunUsesAvailableConfirmedBackup(t *testing.T) {
 	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
 		t.Setenv(name, "")
 	}
-	server, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	registered, err := db.GetOrCreateRepo(repo.Path())
-	require.NoError(t, err)
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	cfg := server.configWatcher.Config()
-	cfg.PiCmd = "/nonexistent/synthetic-pi"
-	cfg.ClaudeCodeCmd = executable
-	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md@v", Content: "frozen spec", Attachment: kata.Attachment{ID: "attachment"}}}}
-	frozen := goalreview.BuildPrompt(snapshot)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: snapshot.ID(), JobType: storage.JobTypeGoalReview, ReviewType: "goal", Source: storage.JobSourceGoalEvidence, Agent: "pi", Model: "primary-model", Provider: "primary-provider", BackupAgent: "claude-code", BackupModel: "backup-model", Prompt: frozen, PromptPrebuilt: true})
-	require.NoError(t, err)
-	claimed, err := db.ClaimJob("original-worker")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	changed, err := db.FailJob(job.ID, "original-worker", "synthetic failure")
-	require.NoError(t, err)
-	require.True(t, changed)
-	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
-	require.NoError(t, err)
-	rerun, err := db.ClaimJob("rerun-worker")
-	require.NoError(t, err)
-	require.NotNil(t, rerun)
-	assert.Equal(t, "claude-code", rerun.Agent)
-	assert.Equal(t, "backup-model", rerun.Model)
-	assert.Empty(t, rerun.Provider)
-	assert.Equal(t, frozen, rerun.Prompt)
-	called := false
-	server.workerPool.goalReviewRunner = func(_ context.Context, a agent.Agent, _ string, captured goalreview.Snapshot, _ prompt.SnapshotResult, _ io.Writer) ([]goalreview.Finding, error) {
-		called = true
-		claude, ok := a.(*agent.ClaudeAgent)
-		require.True(t, ok)
-		assert.Equal(t, "backup-model", claude.Model)
-		assert.Equal(t, snapshot.ID(), captured.ID())
-		return nil, nil
+	for _, tc := range []struct {
+		name       string
+		disappears bool
+	}{{"unavailable at rerun", false}, {"disappears after rerun", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			registered, err := db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+			executable, err := os.Executable()
+			require.NoError(t, err)
+			cfg := server.configWatcher.Config()
+			cfg.PiCmd = executable
+			cfg.ClaudeCodeCmd = executable
+			if !tc.disappears {
+				cfg.PiCmd = "/nonexistent/synthetic-pi"
+			}
+			snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md@v", Content: "frozen spec", Attachment: kata.Attachment{ID: "attachment"}}}}
+			frozen := goalreview.BuildPrompt(snapshot)
+			job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, GitRef: snapshot.ID(), JobType: storage.JobTypeGoalReview, ReviewType: "goal", Source: storage.JobSourceGoalEvidence, Agent: "pi", Model: "primary-model", Provider: "primary-provider", BackupAgent: "claude-code", BackupModel: "backup-model", Prompt: frozen, PromptPrebuilt: true})
+			require.NoError(t, err)
+			claimed, err := db.ClaimJob("original-worker")
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			changed, err := db.FailJob(job.ID, "original-worker", "synthetic failure")
+			require.NoError(t, err)
+			require.True(t, changed)
+			_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+			require.NoError(t, err)
+			if tc.disappears {
+				cfg.PiCmd = "/nonexistent/synthetic-pi"
+			}
+			rerun, err := db.ClaimJob("rerun-worker")
+			require.NoError(t, err)
+			require.NotNil(t, rerun)
+			if tc.disappears {
+				assert.Equal(t, "pi", rerun.Agent)
+				server.workerPool.processGoalReview(t.Context(), "rerun-worker", rerun, cfg)
+				rerun, err = db.ClaimJob("backup-worker")
+				require.NoError(t, err)
+				require.NotNil(t, rerun)
+			} else {
+				assert.Empty(t, rerun.Provider)
+			}
+			assert.Equal(t, "claude-code", rerun.Agent)
+			assert.Equal(t, "backup-model", rerun.Model)
+			assert.Equal(t, frozen, rerun.Prompt)
+			called := false
+			server.workerPool.goalReviewRunner = func(_ context.Context, a agent.Agent, _ string, captured goalreview.Snapshot, _ prompt.SnapshotResult, _ io.Writer) ([]goalreview.Finding, error) {
+				called = true
+				claude, ok := a.(*agent.ClaudeAgent)
+				require.True(t, ok)
+				assert.Equal(t, "backup-model", claude.Model)
+				assert.Equal(t, snapshot.ID(), captured.ID())
+				return nil, nil
+			}
+			worker := "rerun-worker"
+			if tc.disappears {
+				worker = "backup-worker"
+			}
+			server.workerPool.processGoalReview(t.Context(), worker, rerun, cfg)
+			finished, err := db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.True(t, called)
+			assert.Equal(t, storage.JobStatusDone, finished.Status)
+			assert.Equal(t, frozen, finished.Prompt)
+			// The saved backup cannot fail over back to the original primary.
+			cfg.PiCmd = executable
+			cfg.ClaudeCodeCmd = "/nonexistent/synthetic-claude"
+			_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+			require.ErrorContains(t, err, "no agent available")
+		})
 	}
-	server.workerPool.processGoalReview(t.Context(), "rerun-worker", rerun, cfg)
-	finished, err := db.GetJobByID(job.ID)
+}
+
+func TestAttachmentGoalUnavailableWithoutBackupRetries(t *testing.T) {
+	c := newWorkerTestContext(t, 1)
+	cfg := c.Pool.cfgGetter.Config()
+	cfg.PiCmd = "/nonexistent/synthetic-pi"
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md@v", Content: "spec", Attachment: kata.Attachment{ID: "attachment"}}}}
+	queued, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, GitRef: snapshot.ID(), JobType: storage.JobTypeGoalReview, Source: storage.JobSourceGoalEvidence, Agent: "pi", Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
 	require.NoError(t, err)
-	assert.True(t, called)
-	assert.Equal(t, storage.JobStatusDone, finished.Status)
-	assert.Equal(t, frozen, finished.Prompt)
+	job, err := c.DB.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	c.Pool.processGoalReview(t.Context(), "worker", job, cfg)
+	stored, err := c.DB.GetJobByID(queued.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusQueued, stored.Status)
+	assert.Equal(t, 1, stored.RetryCount)
 }
