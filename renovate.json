@@ -3,7 +3,7 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["bun", "github-actions", "gomod", "pep621"],
+  "enabledManagers": ["bun", "dockerfile", "github-actions", "gomod", "pep621"],
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
@@ -30,6 +30,17 @@
       "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions dependencies",
       "groupSlug": "github-actions-dependencies"
+    },
+    {
+      "matchManagers": ["dockerfile"],
+      "groupName": "Dockerfile dependencies",
+      "groupSlug": "dockerfile-dependencies"
+    },
+    {
+      "description": ["Stay on Debian 12 (bookworm) until the golang build stage moves off bookworm."],
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["debian"],
+      "allowedVersions": "<13"
     },
     {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
