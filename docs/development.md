@@ -70,7 +70,8 @@ docker buildx bake image --load --set image.tags=roborev:local
 
 The `release-image` CI job builds both archives, then runs the native image to
 check its version, embedded web assets, user, update refusal, and that a
-registered repository survives a restart. tini is PID 1, so agent subprocesses that outlive their parent are reaped. It publishes nothing.
+registered repository survives a restart. tini is PID 1, so agent subprocesses
+that outlive their parent are reaped. It publishes nothing.
 
 ## Project Structure
 
