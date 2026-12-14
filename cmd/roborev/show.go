@@ -322,8 +322,8 @@ Examples:
 			var hint *cliHint
 			// Remote history is read-only, so it cannot run the suggested writes.
 			if !showPrompt && !ep.IsRemote() {
-			command := showCommand(ep)
-			hint = openReviewHint(review, command)
+				command := showCommand(ep)
+				hint = openReviewHint(review, command)
 			}
 
 			var allComments []storage.Response
