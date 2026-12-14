@@ -52,6 +52,7 @@ func TestRemoteShowRequiresCommentsBeforeOutput(t *testing.T) {
 					_, _ = w.Write([]byte(`{"ok":true,"service":"roborev","version":"test"}`))
 				case "/history/api/review":
 					assert.Equal("42", r.URL.Query().Get("job_id"))
+					assert.False(r.URL.Query().Has("repo"))
 					_, _ = w.Write([]byte(`{"id":1,"job_id":42,"agent":"test","output":"review output","job":{"id":42,"commit_id":7,"git_ref":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","job_type":"review"}}`))
 				case "/history/api/comments":
 					mu.Lock()

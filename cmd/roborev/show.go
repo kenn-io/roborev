@@ -245,7 +245,7 @@ Examples:
 				}
 			}
 
-			if query.Has("sha") {
+			if query.Has("sha") && !ep.IsRemote() {
 				root, err := gitrepo.MainRoot(ctx, ".")
 				if err != nil {
 					root, _ = gitrepo.Root(ctx, ".")
