@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -9,7 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/storage"
 )
 
 func TestPrintGoalAttachments(t *testing.T) {
@@ -56,4 +60,41 @@ func TestValidateAttachmentOptions(t *testing.T) {
 	parent.AddCommand(child)
 	require.NoError(t, parent.PersistentFlags().Set("global", "value"))
 	require.NoError(t, validateAttachmentOptions(child, "issue", "spec", ""))
+}
+
+func TestGoalAttachmentsPreviewStaleAndConfirm(t *testing.T) {
+	endpoint := updateTestEndpoint(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req daemon.GoalAttachmentsRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		assert.Equal(t, "issue", req.Issue)
+		result := daemon.GoalAttachmentsResponse{Digest: "current-digest", Preview: daemon.GoalAttachmentsPreview{Project: "project", Issue: "issue"}}
+		if req.ConfirmDigest == result.Digest {
+			result.Job = &storage.ReviewJob{ID: 42, Agent: "pi", GitRef: "abcdef123456"}
+		}
+		require.NoError(t, json.NewEncoder(w).Encode(result))
+	}))
+	for _, tc := range []struct {
+		name, confirm, output string
+		wantExit              bool
+	}{
+		{"preview", "", "--confirm-attachments current-digest", true},
+		{"stale", "old-digest", "confirmation digest no longer matches", true},
+		{"confirm", "current-digest", "Enqueued job 42", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&output)
+			err := runGoalAttachmentsWithEndpoint(cmd, endpoint, "/synthetic", goalreview.AgentOptions{}, "issue", "spec", "", tc.confirm, false, false, false)
+			if tc.wantExit {
+				var exit *exitError
+				require.ErrorAs(t, err, &exit)
+				assert.Equal(t, 1, exit.code)
+				assert.True(t, cmd.SilenceErrors)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Contains(t, output.String(), tc.output)
+		})
+	}
 }

@@ -73,7 +73,8 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "provider requires the resolved reviewer to be pi")
 	cfg.PiCmd = executable
-	cfg.ReviewBackupAgent = ""
+	cfg.ReviewBackupAgent = "claude-code"
+	cfg.ReviewBackupModel = "synthetic-backup-model"
 	post := func() GoalAttachmentsResponse {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -86,6 +87,8 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	preview := post()
 	require.Nil(t, preview.Job)
 	assert.Equal(t, "synthetic-provider", preview.Preview.Provider)
+	assert.Equal(t, "claude-code", preview.Preview.BackupAgent)
+	assert.Equal(t, "synthetic-backup-model", preview.Preview.BackupModel)
 	require.Len(t, preview.Preview.Artifacts, 2)
 	assert.Equal(t, "spec", preview.Preview.Artifacts[0].Kind)
 	assert.Equal(t, "plan", preview.Preview.Artifacts[1].Kind)
@@ -95,6 +98,8 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	req.ConfirmDigest = preview.Digest
 	submitted := post()
 	require.NotNil(t, submitted.Job)
+	assert.Equal(t, preview.Preview.BackupAgent, submitted.Job.BackupAgent)
+	assert.Equal(t, preview.Preview.BackupModel, submitted.Job.BackupModel)
 	snapshot, err := goalreview.ParseSnapshot(submitted.Job.Prompt)
 	require.NoError(t, err)
 	assert.Equal(t, preview.Preview.SnapshotID, snapshot.ID())
@@ -199,4 +204,28 @@ func TestGoalAttachmentsRequiresRepoPath(t *testing.T) {
 	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review/attachments", GoalAttachmentsRequest{}))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "repo_path is required")
+}
+
+func TestAttachmentGoalRerunUsesFrozenSettings(t *testing.T) {
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+		t.Setenv(name, "")
+	}
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cfg := config.DefaultConfig()
+	cfg.PiCmd = executable
+	cfg.ClaudeCodeCmd = executable
+	cfg.ReviewBackupAgent = "claude-code"
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md@v", Content: "spec", Attachment: kata.Attachment{ID: "attachment"}}}}
+	job := &storage.ReviewJob{JobType: storage.JobTypeGoalReview, Source: storage.JobSourceGoalEvidence, Agent: "pi", Model: "stored-model", Provider: "stored-provider", Prompt: goalreview.BuildPrompt(snapshot), RepoPath: t.TempDir()}
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Equal(t, "stored-model", opts.Model)
+	assert.Equal(t, "stored-provider", opts.Provider)
+	cfg.PiCmd = "/nonexistent/synthetic-pi"
+	_, err = resolveRerunOpts(job, cfg, nil, "")
+	require.ErrorContains(t, err, "no agent available")
+	job.BackupAgent = "claude-code"
+	_, err = resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
 }
