@@ -298,7 +298,7 @@ jobs:
           wait_ready() {
             for ((attempt=0; attempt<60; attempt++)); do
               # workflowretry: allow Poll the local daemon for readiness.
-              if rr daemon status --json 2>/dev/null | jq -e '.running == true' >/dev/null; then
+              if rr daemon status --json 2>/dev/null | jq -e '.running == true and .daemon != null and ((.error // "") == "")' >/dev/null; then
                 return 0
               fi
               sleep 1
