@@ -152,7 +152,7 @@ func TestClaudeCommandLinePastesIntoShell(t *testing.T) {
 	}
 	shellWords := func(commandLine string) []string {
 		t.Helper()
-		out, err := exec.Command(sh, "-c", `set -- `+commandLine+`; printf '%s\0' "$@"`).Output()
+		out, err := exec.CommandContext(t.Context(), sh, "-c", `set -- `+commandLine+`; printf '%s\0' "$@"`).Output()
 		require.NoError(t, err)
 		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	}
