@@ -78,8 +78,9 @@ All notable changes to roborev, grouped by minor release.
     commentary or tool calls.
 - Signed-out review agents now fail immediately (or fall back to the backup
     agent) with the login command instead of retrying raw exit errors, appear as
-    `sign-in needed` in `roborev doctor`, `roborev daemon status`, and Settings,
-    and rerun with the current agent once switched. See
+    `sign-in needed` in `roborev doctor` and Settings (and in
+    `roborev daemon status` when no backup can take over), and rerun with the
+    current agent once switched. See
     [Troubleshooting](/docs/guides/troubleshooting/#review-agent-not-signed-in).
 - The daemon now discovers review agents installed after startup (including
     standard Windows tool folders), and browser **Check again** refreshes `PATH`
