@@ -120,9 +120,6 @@ act on the first failed review in the same turn.
     arrive out of order with lifecycle events. See
     [Event Types](/docs/advanced/streaming/#event-types).
 
-- Goal reviews can preview and review pinned Kata spec and plan attachments. See
-    [goal reviews](/docs/integrations/goal-review/#review-pinned-kata-attachments).
-
 **Bug fixes**
 
 - On Linux, `roborev daemon restart`, `roborev update`, and automatic recovery
