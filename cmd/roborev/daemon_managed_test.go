@@ -82,6 +82,30 @@ func TestEnsureDaemonManagedFailsWhenServiceStaysDown(t *testing.T) {
 	assert.Len(t, *units, 1)
 }
 
+func TestPauseManagedDaemonDownDoesNotStartService(t *testing.T) {
+	// The service starts its daemon unpaused, so queued jobs could start
+	// before the pause request reaches it.
+	starts, units := managedNoRuntime(t, "co.example.roborev")
+	err := setQueuePaused(t.Context(), true)
+	require.ErrorIs(t, err, errManagedDaemonDown)
+	var exitErr *exitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Contains(t, exitErr.hint, "co.example.roborev")
+	assert.Contains(t, exitErr.hint, "retry roborev pause")
+	assert.Empty(t, *units)
+	assert.Zero(t, *starts)
+}
+
+func TestUnpauseManagedDaemonDownStartsService(t *testing.T) {
+	starts, units := managedNoRuntime(t, "co.example.roborev")
+	managedDaemonWait = 10 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		require.ErrorIs(t, setQueuePaused(t.Context(), false), errManagedDaemonDown)
+	})
+	assert.Len(t, *units, 1)
+	assert.Zero(t, *starts)
+}
+
 func TestEnsureDaemonForHookManagedDoesNotWait(t *testing.T) {
 	starts, units := managedNoRuntime(t, "co.example.roborev")
 	managedDaemonWait = 5 * time.Second // the hook path must not use it

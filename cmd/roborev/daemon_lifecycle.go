@@ -516,6 +516,15 @@ func awaitManagedDaemon(service string, wait time.Duration) error {
 	if runtime.GOOS == "darwin" && service != "" && !strings.Contains(service, "/") {
 		unit = fmt.Sprintf("gui/%d/%s", os.Getuid(), service)
 	}
+	if pendingStartPause != nil && *pendingStartPause {
+		// The service starts its daemon unpaused, so its workers could claim
+		// queued jobs before the pause request lands.
+		hint := "start it through its service manager, then retry roborev pause"
+		if unit != "" {
+			hint = "run " + serviceStartCommand + " " + unit + ", then retry roborev pause"
+		}
+		return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
+	}
 	// ensureDaemon callers pass no context yet; the wait is bounded here.
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
