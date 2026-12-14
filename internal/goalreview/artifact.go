@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"go.kenn.io/roborev/internal/kata"
 )
 
 // ErrNoSpecs means automatic discovery found no spec. Explicit missing paths
@@ -23,9 +25,10 @@ type Selection struct {
 }
 
 type Artifact struct {
-	Kind    string `json:"kind"`
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Kind       string          `json:"kind"`
+	Path       string          `json:"path"`
+	Content    string          `json:"content"`
+	Attachment kata.Attachment `json:"attachment,omitzero"`
 }
 
 type Artifacts struct {

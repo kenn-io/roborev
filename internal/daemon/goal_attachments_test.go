@@ -1,0 +1,124 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/testutil"
+)
+
+func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+		t.Setenv(name, "")
+	}
+	server, fake := kataAPIServer(t)
+	registerGoalReviewPi(t, server.configWatcher.Config())
+	repo := testutil.NewGitRepo(t)
+	bindToReviews(t, repo, fake)
+	issue := fake.AddIssue(7, "ab12", "Feature", "")
+	specID := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	planID := "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	content := map[string]string{specID: "the agreed spec", planID: "Spec: spec.md\nplan"}
+	for id, name := range map[string]string{specID: "spec.md", planID: "plan.md"} {
+		sum := sha256.Sum256([]byte(content[id]))
+		issue.Out.Metadata["attachment."+id] = map[string]any{"name": name, "docbank_version": "6f1c2e8a-2222-4222-8222-222222222222", "size": len(content[id]), "sha256": hex.EncodeToString(sum[:])}
+	}
+	status := http.StatusOK
+	fake.Override = func(w http.ResponseWriter, r *http.Request) bool {
+		for id, text := range content {
+			if strings.HasSuffix(r.URL.Path, "/attachments/"+id+"/content") {
+				if status != http.StatusOK {
+					w.WriteHeader(status)
+					return true
+				}
+				_, _ = w.Write([]byte(text))
+				return true
+			}
+		}
+		return false
+	}
+	req := GoalAttachmentsRequest{RepoPath: repo.Path(), Issue: "ab12", Spec: specID, Plan: planID, Agent: "pi"}
+	post := func() GoalAttachmentsResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review/attachments", req))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var response GoalAttachmentsResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		return response
+	}
+	preview := post()
+	require.Nil(t, preview.Job)
+	require.Len(t, preview.Preview.Artifacts, 2)
+	assert.Equal(t, "spec", preview.Preview.Artifacts[0].Kind)
+	assert.Equal(t, "plan", preview.Preview.Artifacts[1].Kind)
+	assert.Equal(t, issue.Out.UID, preview.Preview.Artifacts[0].Attachment.IssueUID)
+	req.ConfirmDigest = "stale"
+	assert.Nil(t, post().Job)
+	req.ConfirmDigest = preview.Digest
+	submitted := post()
+	require.NotNil(t, submitted.Job)
+	snapshot, err := goalreview.ParseSnapshot(submitted.Job.Prompt)
+	require.NoError(t, err)
+	assert.Equal(t, preview.Preview.SnapshotID, snapshot.ID())
+	assert.Contains(t, submitted.Job.Prompt, "the agreed spec")
+
+	// The worker reads the stored snapshot after the live attachment disappears.
+	delete(content, specID)
+	var seen goalreview.Snapshot
+	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
+		seen = snapshot
+		return nil, nil
+	})
+	claimed, err := server.db.ClaimJob("attachment-test-worker")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	server.workerPool.processGoalReview(t.Context(), "attachment-test-worker", claimed, server.configWatcher.Config())
+	assert.Equal(t, snapshot.ID(), seen.ID())
+	assert.Contains(t, goalreview.BuildPrompt(seen), "the agreed spec")
+	// Select a new version, then pin the same bytes under another version.
+	content[specID] = "the revised spec"
+	metadata := issue.Out.Metadata["attachment."+specID].(map[string]any)
+	sum := sha256.Sum256([]byte(content[specID]))
+	metadata["size"] = len(content[specID])
+	metadata["sha256"] = hex.EncodeToString(sum[:])
+	metadata["docbank_version"] = "6f1c2e8a-3333-4333-8333-333333333333"
+	req.ConfirmDigest = preview.Digest
+	assert.Nil(t, post().Job)
+	req.ConfirmDigest = ""
+	next := post()
+	req.ConfirmDigest = next.Digest
+	revised := post()
+	require.NotNil(t, revised.Job)
+	assert.Contains(t, revised.Job.Prompt, "the revised spec")
+	metadata["docbank_version"] = "6f1c2e8a-4444-4444-8444-444444444444"
+	req.ConfirmDigest = ""
+	sameBytes := post()
+	assert.NotEqual(t, next.Preview.SnapshotID, sameBytes.Preview.SnapshotID)
+	assert.NotEqual(t, next.Preview.Artifacts[0].Attachment.Version, sameBytes.Preview.Artifacts[0].Attachment.Version)
+	// Kata errors and missing checksum reject capture without queueing.
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusGone, http.StatusServiceUnavailable} {
+		status = code
+		w := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review/attachments", req))
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	}
+	status = http.StatusOK
+	delete(metadata, "sha256")
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review/attachments", req))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	assert.Len(t, jobs, 2)
+}

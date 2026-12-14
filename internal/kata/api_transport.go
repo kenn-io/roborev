@@ -143,6 +143,25 @@ func newTransport(opts transportOptions) (*transport, error) {
 // do sends one request and decodes a success reply into out. path is a decoded
 // URL path; identifier segments must pass validatePathSegment first.
 func (t *transport) do(ctx context.Context, method, path string, query url.Values, body any, header http.Header, out any, success ...int) (http.Header, error) {
+	resp, err := t.send(ctx, method, path, query, body, header, false, success...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: read response", ErrUnreachable)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return nil, fmt.Errorf("%w: decode response", ErrInvalidResponse)
+	}
+	return resp.Header.Clone(), nil
+}
+
+func (t *transport) send(ctx context.Context, method, path string, query url.Values, body any, header http.Header, attachment bool, success ...int) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -158,7 +177,11 @@ func (t *transport) do(ctx context.Context, method, path string, query url.Value
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Accept", "application/json")
+	if attachment {
+		req.Header.Set("Accept", "*/*")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
 	if t.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+t.apiKey)
 	}
@@ -185,26 +208,22 @@ func (t *transport) do(ctx context.Context, method, path string, query url.Value
 		// cause adds nothing the caller can act on.
 		return nil, fmt.Errorf("%w: request failed", ErrUnreachable)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
 	if !slices.Contains(success, resp.StatusCode) {
+		defer func() { _ = resp.Body.Close() }()
+		if attachment {
+			class := classifyStatus(resp.StatusCode)
+			if resp.StatusCode == http.StatusGone {
+				class = ErrNotFound
+			}
+			return nil, &APIError{Status: resp.StatusCode, Class: class}
+		}
 		apiErr := readAPIError(resp)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		return nil, apiErr
 	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, fmt.Errorf("%w: read response", ErrUnreachable)
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return nil, fmt.Errorf("%w: decode response", ErrInvalidResponse)
-	}
-	return resp.Header.Clone(), nil
+	return resp, nil
 }
 
 // readAPIError classifies a failed reply and keeps Kata's error code and

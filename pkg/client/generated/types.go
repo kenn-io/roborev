@@ -611,6 +611,22 @@ type AnalyticsVerdictStats struct {
 	Rated       int64   `json:"rated"`
 }
 
+type Attachment struct {
+	ID       string  `json:"id" validate:"required"`
+	Issue    string  `json:"issue" validate:"required"`
+	IssueUID string  `json:"issue_uid" validate:"required"`
+	Name     string  `json:"name" validate:"required"`
+	Origin   *string `json:"origin,omitempty"`
+	Project  string  `json:"project" validate:"required"`
+	Sha256   string  `json:"sha256" validate:"required"`
+	Size     int64   `json:"size"`
+	Version  string  `json:"version" validate:"required"`
+}
+
+func (a Attachment) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(a))
+}
+
 type AutoDesignStatus struct {
 	ClassifierFailed    int64 `json:"classifier_failed"`
 	Enabled             bool  `json:"enabled"`
@@ -2996,6 +3012,141 @@ type FixJobRequest struct {
 	PlanFirst   *bool   `json:"plan_first,omitempty"`
 	Prompt      *string `json:"prompt,omitempty"`
 	StaleJobID  *int64  `json:"stale_job_id,omitempty"`
+}
+
+type GoalAttachmentPreview struct {
+	Attachment Attachment `json:"attachment"`
+	Kind       string     `json:"kind" validate:"required"`
+}
+
+func (g GoalAttachmentPreview) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(g.Attachment).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Attachment", err)
+		}
+	}
+	if err := typesValidator.Var(g.Kind, "required"); err != nil {
+		errors = errors.Append("Kind", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type GoalAttachmentsPreview struct {
+	Agent         string                  `json:"agent" validate:"required"`
+	Artifacts     []GoalAttachmentPreview `json:"artifacts" validate:"required"`
+	BackupAgent   string                  `json:"backup_agent" validate:"required"`
+	BackupModel   string                  `json:"backup_model" validate:"required"`
+	BudgetRouting bool                    `json:"budget_routing"`
+	Issue         string                  `json:"issue" validate:"required"`
+	Model         string                  `json:"model" validate:"required"`
+	OpenIssues    int64                   `json:"open_issues"`
+	Project       string                  `json:"project" validate:"required"`
+	Provider      string                  `json:"provider" validate:"required"`
+	Reasoning     string                  `json:"reasoning" validate:"required"`
+	SnapshotDir   string                  `json:"snapshot_dir" validate:"required"`
+	SnapshotID    string                  `json:"snapshot_id" validate:"required"`
+	Sync          bool                    `json:"sync"`
+}
+
+func (g GoalAttachmentsPreview) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(g.Agent, "required"); err != nil {
+		errors = errors.Append("Agent", err)
+	}
+	if err := typesValidator.Var(g.Artifacts, "required"); err != nil {
+		errors = errors.Append("Artifacts", err)
+	}
+	for i, item := range g.Artifacts {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Artifacts[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(g.BackupAgent, "required"); err != nil {
+		errors = errors.Append("BackupAgent", err)
+	}
+	if err := typesValidator.Var(g.BackupModel, "required"); err != nil {
+		errors = errors.Append("BackupModel", err)
+	}
+	if err := typesValidator.Var(g.Issue, "required"); err != nil {
+		errors = errors.Append("Issue", err)
+	}
+	if err := typesValidator.Var(g.Model, "required"); err != nil {
+		errors = errors.Append("Model", err)
+	}
+	if err := typesValidator.Var(g.Project, "required"); err != nil {
+		errors = errors.Append("Project", err)
+	}
+	if err := typesValidator.Var(g.Provider, "required"); err != nil {
+		errors = errors.Append("Provider", err)
+	}
+	if err := typesValidator.Var(g.Reasoning, "required"); err != nil {
+		errors = errors.Append("Reasoning", err)
+	}
+	if err := typesValidator.Var(g.SnapshotDir, "required"); err != nil {
+		errors = errors.Append("SnapshotDir", err)
+	}
+	if err := typesValidator.Var(g.SnapshotID, "required"); err != nil {
+		errors = errors.Append("SnapshotID", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type GoalAttachmentsRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema        *string `json:"$schema,omitempty"`
+	Agent         *string `json:"agent,omitempty"`
+	ConfirmDigest *string `json:"confirm_digest,omitempty"`
+	Issue         string  `json:"issue" validate:"required"`
+	Model         *string `json:"model,omitempty"`
+	Plan          *string `json:"plan,omitempty"`
+	Provider      *string `json:"provider,omitempty"`
+	Reasoning     *string `json:"reasoning,omitempty"`
+	RepoPath      string  `json:"repo_path" validate:"required"`
+	Spec          string  `json:"spec" validate:"required"`
+}
+
+func (g GoalAttachmentsRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(g))
+}
+
+type GoalAttachmentsResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema  *string                `json:"$schema,omitempty"`
+	Digest  string                 `json:"digest" validate:"required"`
+	Job     *ReviewJob             `json:"job,omitempty"`
+	Preview GoalAttachmentsPreview `json:"preview"`
+}
+
+func (g GoalAttachmentsResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(g.Digest, "required"); err != nil {
+		errors = errors.Append("Digest", err)
+	}
+	if g.Job != nil {
+		if v, ok := any(g.Job).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Job", err)
+			}
+		}
+	}
+	if v, ok := any(g.Preview).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Preview", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type GoalGateRequest struct {
