@@ -1568,6 +1568,39 @@ describe("first review", () => {
     );
   });
 
+  it.each([
+    ["codex", "codex", "claude-code"],
+    ["claude-code", "claude-code", "codex"],
+    ["claude-code", "claude", "codex"],
+  ])(
+    "drops a reasoning level's agent when %s is signed out and it names %s",
+    async (from, named, offered) => {
+      state.editSettings = true;
+      const override = (key: string, value: string) => ({
+        key,
+        label: key,
+        value,
+      });
+      const kept = [
+        override("review_agent_low", offered),
+        override("review_agent_medium", "gemini"),
+        override("review_backup_agent", named),
+        override("fix_agent_high", named),
+      ];
+      state.getSettings.mockResolvedValue({
+        ...settings(from),
+        agents: [{ name: offered, available: true }],
+        overrides: [override("review_agent_high", named), ...kept],
+      });
+      renderSignedOut(from);
+
+      await fireEvent.click(await offerButton(offered));
+
+      await waitFor(() => expect(state.putSettings).toHaveBeenCalledOnce());
+      expect(state.putSettings.mock.calls[0]?.[0].overrides).toEqual(kept);
+    },
+  );
+
   it("says when agents can't be checked after the switch is saved", async () => {
     state.editSettings = true;
     state.recheck.mockResolvedValue(false);

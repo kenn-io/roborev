@@ -46,9 +46,8 @@
     (signal) => getWebSettings({ signal }),
   );
 
-  // The Reviews default, which also takes claude-code's alias.
-  function reviewDefault(settings: WebSettings): string {
-    const name = settings.review.agent;
+  // Settings also take claude-code's alias.
+  function agentName(name: string): string {
     return name === "claude" ? "claude-code" : name;
   }
 
@@ -68,7 +67,7 @@
       readSettings.pipe(
         Effect.tap((settings) =>
           Effect.sync(() => {
-            const current = reviewDefault(settings);
+            const current = agentName(settings.review.agent);
             offeredFor =
               usable(settings, agent) && (current === "" || current === from)
                 ? at
@@ -98,7 +97,7 @@
     runtime.runCommand(
       readSettings.pipe(
         Effect.flatMap((settings) => {
-          const current = reviewDefault(settings);
+          const current = agentName(settings.review.agent);
           if (usable(settings, agent) && current === agent) return switched;
           if (
             !usable(settings, agent) ||
@@ -110,10 +109,16 @@
           }
           const update: WebSettingsUpdate & Partial<WebSettings> = {
             ...settings,
-            // The old agent's models don't carry over.
+            // The old agent's models don't carry over, and a reasoning level
+            // that names it would still pick it.
             review: { ...settings.review, agent, model: "" },
             overrides: settings.overrides.filter(
-              (override) => !override.key.startsWith("review_model_"),
+              (override) =>
+                !override.key.startsWith("review_model_") &&
+                !(
+                  override.key.startsWith("review_agent_") &&
+                  agentName(override.value) === from
+                ),
             ),
           };
           // The update takes no read-only fields.
