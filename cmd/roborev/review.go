@@ -131,10 +131,6 @@ Examples:
 				return withHint(invalidValue(fmt.Errorf("not a git repository: %w", err)), "change into a git repository, or pass --repo <path>; then run 'roborev init' for setup")
 			}
 
-			if quiet && findingPreview {
-				return usageErr(cmd, fmt.Errorf("--kata-finding-preview does not support --quiet"))
-			}
-
 			if reviewType == config.ReviewTypeGoal {
 				if len(args) != 0 {
 					return usageErr(cmd, fmt.Errorf("goal review takes no commit arguments"))
@@ -144,7 +140,7 @@ Examples:
 						return usageErr(cmd, fmt.Errorf("goal review does not support --%s", name))
 					}
 				}
-				if err := validateGoalFindingFlags(true, local, cmd.Flags().Changed("kata-finding"), findingPreview); err != nil {
+				if err := validateGoalFindingFlags(true, local, cmd.Flags().Changed("kata-finding"), findingPreview, quiet); err != nil {
 					return usageErr(cmd, err)
 				}
 				var spec, plan *string
@@ -156,7 +152,7 @@ Examples:
 				}
 				return runGoalReview(cmd, root, goalreview.AgentOptions{Agent: agent, Model: model, Provider: provider, Reasoning: reasoning}, local, wait, quiet, all, spec, plan)
 			}
-			if err := validateGoalFindingFlags(false, local, cmd.Flags().Changed("kata-finding"), findingPreview); err != nil {
+			if err := validateGoalFindingFlags(false, local, cmd.Flags().Changed("kata-finding"), findingPreview, quiet); err != nil {
 				return usageErr(cmd, err)
 			}
 			if cmd.Flags().Changed("spec") || cmd.Flags().Changed("plan") {
@@ -756,12 +752,15 @@ func tryBranchReviewForRef(
 	return rangeRef, true
 }
 
-func validateGoalFindingFlags(goal, local, finding, preview bool) error {
+func validateGoalFindingFlags(goal, local, finding, preview, quiet bool) error {
+	if quiet && preview {
+		return fmt.Errorf("--kata-finding-preview does not support --quiet")
+	}
 	if (finding || preview) && !goal {
-		return fmt.Errorf("Kata finding selection requires --type goal")
+		return fmt.Errorf("kata finding selection requires --type goal")
 	}
 	if (finding || preview) && local {
-		return fmt.Errorf("Kata finding selection does not support --local")
+		return fmt.Errorf("kata finding selection does not support --local")
 	}
 	if preview && !finding {
 		return fmt.Errorf("--kata-finding-preview requires --kata-finding")

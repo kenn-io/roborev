@@ -165,7 +165,7 @@ export const getSubmitGoalFindingUrl = () => {
 export const submitGoalFinding = async (
   enqueueRequest: NonReadonly<EnqueueRequest>,
   options?: RequestInit,
-): Promise<unknown | EnqueueCreatedResponse> => {
+): Promise<EnqueueCreatedResponse> => {
   const getHeaders = (
     h?: NonNullable<RequestInit["headers"]>,
   ): Record<string, string | readonly string[]> => {
@@ -187,18 +187,15 @@ export const submitGoalFinding = async (
     }
     return headers;
   };
-  return roborevFetch<unknown | EnqueueCreatedResponse>(
-    getSubmitGoalFindingUrl(),
-    {
-      ...options,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...getHeaders(options?.headers),
-      },
-      body: JSON.stringify(enqueueRequest),
+  return roborevFetch<EnqueueCreatedResponse>(getSubmitGoalFindingUrl(), {
+    ...options,
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getHeaders(options?.headers),
     },
-  );
+    body: JSON.stringify(enqueueRequest),
+  });
 };
 
 export const getMarkJobAppliedUrl = () => {

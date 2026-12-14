@@ -10,11 +10,11 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestPreviewGoalFinding(t *testing.T) {
@@ -99,9 +99,9 @@ func TestGoalFindingFlagValidation(t *testing.T) {
 		{true, true, true, false, "--local"},
 		{true, false, false, true, "requires --kata-finding"},
 	} {
-		require.ErrorContains(t, validateGoalFindingFlags(tc.goal, tc.local, tc.finding, tc.preview), tc.want)
+		require.ErrorContains(t, validateGoalFindingFlags(tc.goal, tc.local, tc.finding, tc.preview, false), tc.want)
 	}
-	require.NoError(t, validateGoalFindingFlags(true, false, true, true))
+	require.NoError(t, validateGoalFindingFlags(true, false, true, true, false))
 }
 
 func TestGoalFindingOldDaemonDoesNotSubmit(t *testing.T) {
@@ -126,17 +126,25 @@ func TestGoalFindingOldDaemonDoesNotSubmit(t *testing.T) {
 }
 
 func TestGoalFindingQuietAndDisabledPreview(t *testing.T) {
-	repo := testutil.NewGitRepo(t)
-	for _, args := range [][]string{
-		{"--repo", repo.Path(), "--type", "goal", "--kata-finding", "reviews#abc/1", "--quiet", "--kata-finding-preview"},
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--kata-finding-preview=false"}, ""},
+		{[]string{"--kata-finding-preview"}, "requires --kata-finding"},
+		{[]string{"--kata-finding-preview", "--quiet"}, "does not support --quiet"},
 	} {
 		cmd := reviewCmd()
-		cmd.SetArgs(args)
-		require.ErrorContains(t, cmd.Execute(), "does not support --quiet")
+		require.NoError(t, cmd.Flags().Parse(tc.args))
+		preview, err := cmd.Flags().GetBool("kata-finding-preview")
+		require.NoError(t, err)
+		quiet, err := cmd.Flags().GetBool("quiet")
+		require.NoError(t, err)
+		err = validateGoalFindingFlags(true, false, false, preview, quiet)
+		if tc.want == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, tc.want)
+		}
 	}
-	cmd := reviewCmd()
-	cmd.SetArgs([]string{"--repo", repo.Path(), "--type", "goal", "--local", "--kata-finding-preview=false", "--agent", "not-a-real-agent"})
-	err := cmd.Execute()
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "--kata-finding-preview")
 }

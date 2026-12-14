@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/spf13/cobra"
+
 	"go.kenn.io/roborev/internal/daemon"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )

@@ -68,13 +68,8 @@ func ParseSnapshot(prompt string) (Snapshot, error) {
 	}
 	if f := snapshot.Finding; f != nil {
 		ref, n, err := ParseFindingRef(fmt.Sprintf("%s/%d", f.Ref, f.Finding))
-		if err != nil || ref != f.Ref || n != f.Finding || f.Root.State != "complete" || f.Root.Position != n-1 || !utf8.ValidString(f.Root.Body) {
+		if err != nil || ref != f.Ref || n != f.Finding || f.Root.State != "complete" || f.Root.Position != n-1 {
 			return Snapshot{}, fmt.Errorf("invalid captured Kata finding")
-		}
-		for _, reply := range f.Root.Replies {
-			if !utf8.ValidString(reply.Body) || !utf8.ValidString(reply.Evidence) || !utf8.ValidString(reply.Reason) {
-				return Snapshot{}, fmt.Errorf("invalid captured Kata reply")
-			}
 		}
 	}
 	kinds := map[string]bool{}

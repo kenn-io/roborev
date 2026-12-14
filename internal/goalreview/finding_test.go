@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/kata"
 )
 
@@ -48,4 +49,20 @@ func TestParseFindingRef(t *testing.T) {
 		_, _, err := ParseFindingRef(input)
 		assert.Error(t, err, input)
 	}
+}
+
+func TestFindingThreadDecodedRefutation(t *testing.T) {
+	evidence := "Synthetic evidence retaining all whitespace.  \n"
+	reason := kata.RefuteReasonSpurious
+	body, err := kata.EncodeRefuteReason("refute", evidence, &reason)
+	require.NoError(t, err)
+	replies := []kata.FindingReply{{UID: "a", Kind: "refute", Body: body, Reason: reason, ReasonState: kata.ReasonStateExplicit, Evidence: evidence}, {UID: "b", Kind: "refute", Body: "invalid marker and content", ReasonState: kata.ReasonStateInvalid}}
+	analysis := kata.ThreadAnalysis{Roots: []kata.FindingRoot{{State: "complete", Replies: replies}}}
+	thread, err := NewFindingThread("reviews#abc", "issue", 1, analysis)
+	require.NoError(t, err)
+	assert.Equal(t, evidence, thread.Root.Replies[0].Body)
+	assert.Empty(t, thread.Root.Replies[0].Evidence)
+	assert.Equal(t, reason, thread.Root.Replies[0].Reason)
+	assert.Equal(t, "invalid marker and content", thread.Root.Replies[1].Body)
+	assert.Equal(t, body, analysis.Roots[0].Replies[0].Body)
 }

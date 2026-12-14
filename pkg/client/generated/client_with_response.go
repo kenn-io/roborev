@@ -1344,24 +1344,8 @@ func (c *Client) SubmitGoalFindingWithResponse(ctx context.Context, options *Sub
 	}
 
 	switch resp.StatusCode {
-	case 200:
-		out.JSON200 = new(SubmitGoalFindingResponse)
-		bodyBytes := resp.Content
-		if len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, out.JSON200); err != nil {
-				return out, &runtime.ResponseDecodeError{
-					StatusCode:    resp.StatusCode,
-					ContentType:   resp.Headers.Get("Content-Type"),
-					ContentLength: len(bodyBytes),
-					TargetType:    "SubmitGoalFindingResponse",
-					Body:          bodyBytes,
-					Err:           err,
-				}
-			}
-		}
-		return out, nil
 	case 201:
-		out.JSON201 = new(SubmitGoalFindingResponseJSON)
+		out.JSON201 = new(SubmitGoalFindingResponse)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSON201); err != nil {
@@ -1369,7 +1353,7 @@ func (c *Client) SubmitGoalFindingWithResponse(ctx context.Context, options *Sub
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "SubmitGoalFindingResponseJSON",
+					TargetType:    "SubmitGoalFindingResponse",
 					Body:          bodyBytes,
 					Err:           err,
 				}

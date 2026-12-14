@@ -493,6 +493,7 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 		})
 
 	huma.Post(api, "/api/goal-finding/submit", s.humaGoalFindingSubmit, func(o *huma.Operation) {
+		o.DefaultStatus = http.StatusCreated
 		o.OperationID = "submit-goal-finding"
 		o.Summary = "Enqueue a goal review with a previewed finding thread"
 		o.Tags = []string{"jobs"}
