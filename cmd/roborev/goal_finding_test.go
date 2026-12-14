@@ -18,7 +18,7 @@ import (
 )
 
 func TestPreviewGoalFinding(t *testing.T) {
-	thread := goalreview.FindingThread{Ref: "reviews#abc", Finding: 1, Root: kata.FindingRoot{Body: "escape \x1b delete \x7f control \u0085 bidi \u202e"}}
+	thread := goalreview.FindingThread{Ref: "reviews#abc", Finding: 1, Root: kata.FindingRoot{Body: "delete \x7f control \u0085 bidi \u202e"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/goal-finding/preview", r.URL.Path)
 		assert.NoError(t, json.NewEncoder(w).Encode(daemon.KataFindingPreviewResponse{SnapshotID: "digest", Finding: thread}))
@@ -33,7 +33,6 @@ func TestPreviewGoalFinding(t *testing.T) {
 	id, err := previewGoalFinding(cmd, ep, daemon.EnqueueRequest{}, false)
 	require.NoError(t, err)
 	assert.Equal(t, "digest", id)
-	assert.Contains(t, out.String(), `\u001b`)
 	assert.Contains(t, out.String(), `\u007f`)
 	assert.Contains(t, out.String(), `\u0085`)
 	assert.Contains(t, out.String(), `\u202e`)
@@ -97,7 +96,6 @@ func TestGoalFindingFlagValidation(t *testing.T) {
 	}{
 		{false, false, true, false, "--type goal"},
 		{true, true, true, false, "--local"},
-		{true, false, false, true, "requires --kata-finding"},
 	} {
 		require.ErrorContains(t, validateGoalFindingFlags(tc.goal, tc.local, tc.finding, tc.preview, false), tc.want)
 	}

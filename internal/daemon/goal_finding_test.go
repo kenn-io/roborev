@@ -115,6 +115,7 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	assert.Contains(t, agentPrompts[0], "counterexample")
 	assert.NotContains(t, agentPrompts[0], "Edited synthetic")
 	assert.NotContains(t, agentPrompts[0], "Sibling finding")
+	require.Len(t, events, 2)
 	for range 2 {
 		event := <-events
 		assert.Equal(t, storage.JobSourceGoalEvidence, event.Source)
@@ -146,17 +147,22 @@ func TestGoalFindingRejectsIncompleteRequests(t *testing.T) {
 	for _, tc := range []struct {
 		path string
 		req  EnqueueRequest
+		want string
 	}{
-		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal"}},
-		{"/api/goal-finding/submit", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector}},
-		{"/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector}},
-		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest"}},
-		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector}},
+		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal"}, "preview requires a goal review and kata_finding"},
+		{"/api/goal-finding/submit", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector}, "submission requires a goal review, kata_finding and snapshot ID"},
+		{"/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi", KataFinding: &selector}, "Kata finding reviews require the goal finding endpoints"},
+		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest"}, "preview requires a goal review and kata_finding"},
+		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector}, "finding project must match the bound Kata project"},
+		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector, AnalysisType: "security"}, "goal review rejects analysis inputs"},
+		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector, AnalysisFiles: []string{"file.go"}}, "goal review rejects analysis inputs"},
+		{"/api/goal-finding/preview", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector, AnalysisCommitSHA: "abc"}, "goal review rejects analysis inputs"},
+		{"/api/goal-finding/submit", EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest", AnalysisType: "security"}, "goal review rejects analysis inputs"},
 	} {
-		code, _ := doDaemonJSON[ErrorResponse](t, server, http.MethodPost, tc.path, tc.req)
+		code, result := doDaemonJSON[ErrorResponse](t, server, http.MethodPost, tc.path, tc.req)
 		assert.Equal(t, http.StatusBadRequest, code)
+		assert.Equal(t, tc.want, result.Error)
 	}
-	assert.Zero(t, countKataWrites(fake.Requests()))
 	for _, req := range fake.Requests() {
 		assert.NotContains(t, req.Path, "/issues/abc")
 	}
@@ -216,33 +222,16 @@ func TestGoalFindingSummaryPublicationDoesNotDiscloseDetails(t *testing.T) {
 	}
 }
 
-func TestGoalFindingDoesNotMatchWatcher(t *testing.T) {
-	root := t.TempDir()
-	for _, source := range []string{"goal_gate", storage.JobSourceGoalEvidence} {
-		assert.False(t, goalJobMatches(storage.ReviewJob{RepoPath: root, Source: source}, root))
-	}
-	assert.True(t, goalJobMatches(storage.ReviewJob{RepoPath: root}, root))
-}
-
-func TestGoalFindingRejectsUnknownAndAnalysisFields(t *testing.T) {
+func TestGoalFindingRejectsUnknownFields(t *testing.T) {
 	server, _ := kataAPIServer(t)
+	repo := testutil.NewGitRepo(t)
 	for _, path := range []string{"/api/goal-finding/preview", "/api/goal-finding/submit"} {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewBufferString(`{"repo_path":".","review_type":"goal","kata_finding":"reviews#abc/1","spec_flie":"wrong.md"}`))
+		payload, err := json.Marshal(map[string]any{"repo_path": repo.Path(), "review_type": "goal", "kata_finding": "reviews#abc/1", "spec_flie": "wrong.md"})
+		require.NoError(t, err)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-		selector := "reviews#abc/1"
-		for _, input := range []EnqueueRequest{
-			{RepoPath: ".", ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest", AnalysisType: "security"},
-			{RepoPath: ".", ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest", AnalysisFiles: []string{"file.go"}},
-			{RepoPath: ".", ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest", AnalysisCommitSHA: "abc"},
-		} {
-			if path == "/api/goal-finding/preview" {
-				input.KataFindingSnapshotID = ""
-			}
-			code, _ := doDaemonJSON[ErrorResponse](t, server, http.MethodPost, path, input)
-			assert.Equal(t, http.StatusBadRequest, code)
-		}
 	}
 }

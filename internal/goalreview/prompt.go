@@ -67,8 +67,8 @@ func ParseSnapshot(prompt string) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("invalid Superpowers snapshot source/stage")
 	}
 	if f := snapshot.Finding; f != nil {
-		ref, n, err := ParseFindingRef(fmt.Sprintf("%s/%d", f.Ref, f.Finding))
-		if err != nil || ref != f.Ref || n != f.Finding || f.Root.State != "complete" || f.Root.Position != n-1 {
+		_, n, err := ParseFindingRef(fmt.Sprintf("%s/%d", f.Ref, f.Finding))
+		if err != nil || f.Root.State != "complete" || f.Root.Position != n-1 {
 			return Snapshot{}, fmt.Errorf("invalid captured Kata finding")
 		}
 	}
