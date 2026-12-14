@@ -39,6 +39,13 @@ func NewFindingThread(ref, uid string, n int, a kata.ThreadAnalysis) (FindingThr
 	if root.State != "complete" {
 		return FindingThread{}, fmt.Errorf("finding %d has duplicate root comments", n)
 	}
+	root.Replies = slices.Clone(root.Replies)
+	for i := range root.Replies {
+		if root.Replies[i].ReasonState == kata.ReasonStateExplicit {
+			root.Replies[i].Body = root.Replies[i].Evidence
+			root.Replies[i].Evidence = ""
+		}
+	}
 	root.Comment = nil
 	root.Body = kata.StripFindingMarker(root.Body)
 	slices.SortFunc(root.Replies, func(a, b kata.FindingReply) int {

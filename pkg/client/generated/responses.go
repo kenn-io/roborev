@@ -184,9 +184,7 @@ type PreviewGoalFindingErrorResponse = ErrorResponse
 
 type PreviewGoalFindingErrorResponseJSON = ErrorResponse
 
-type SubmitGoalFindingResponse struct{}
-
-type SubmitGoalFindingResponseJSON = EnqueueCreatedResponse
+type SubmitGoalFindingResponse = EnqueueCreatedResponse
 
 type SubmitGoalFindingErrorResponse = ErrorResponse
 
@@ -696,8 +694,7 @@ type SubmitGoalFindingResp struct {
 	HTTPResponse *http.Response
 	Body         []byte
 	StatusCode   int
-	JSON200      *SubmitGoalFindingResponse
-	JSON201      *SubmitGoalFindingResponseJSON
+	JSON201      *SubmitGoalFindingResponse
 	JSON400      *SubmitGoalFindingErrorResponse
 	JSON403      *SubmitGoalFindingErrorResponseJSON
 	JSON409      *SubmitGoalFindingErrorResponseJSON409

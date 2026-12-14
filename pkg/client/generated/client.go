@@ -100,7 +100,7 @@ type ClientInterface interface {
 	PreviewGoalFindingWithResponse(ctx context.Context, options *PreviewGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PreviewGoalFindingResp, error)
 
 	// SubmitGoalFinding Enqueue a goal review with a previewed finding thread
-	SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SubmitGoalFindingResponseJSON, error)
+	SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SubmitGoalFindingResponse, error)
 	SubmitGoalFindingWithResponse(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SubmitGoalFindingResp, error)
 
 	// GoalReview Review Superpowers intent and a proposed Kata graph edit
@@ -1524,7 +1524,7 @@ func (c *Client) PreviewGoalFinding(ctx context.Context, options *PreviewGoalFin
 }
 
 // SubmitGoalFinding Enqueue a goal review with a previewed finding thread
-func (c *Client) SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SubmitGoalFindingResponseJSON, error) {
+func (c *Client) SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SubmitGoalFindingResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/goal-finding/submit",
@@ -1538,7 +1538,7 @@ func (c *Client) SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindi
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*SubmitGoalFindingResponseJSON, error) {
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*SubmitGoalFindingResponse, error) {
 		bodyBytes := resp.Content
 		if resp.StatusCode != 201 {
 			target := new(SubmitGoalFindingErrorResponse)
@@ -1562,7 +1562,7 @@ func (c *Client) SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindi
 			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
 				runtime.WithStatusCode(resp.StatusCode))
 		}
-		target := new(SubmitGoalFindingResponseJSON)
+		target := new(SubmitGoalFindingResponse)
 		// Handle empty response body gracefully
 		if len(bodyBytes) == 0 {
 			return target, nil
@@ -1572,7 +1572,7 @@ func (c *Client) SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindi
 				StatusCode:    resp.StatusCode,
 				ContentType:   resp.Headers.Get("Content-Type"),
 				ContentLength: len(bodyBytes),
-				TargetType:    "SubmitGoalFindingResponseJSON",
+				TargetType:    "SubmitGoalFindingResponse",
 				Body:          bodyBytes,
 				Err:           err,
 			}

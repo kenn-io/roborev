@@ -7763,11 +7763,6 @@ paths:
               $ref: "#/components/schemas/EnqueueRequest"
         required: true
       responses:
-        "200":
-          content:
-            application/json:
-              schema: {}
-          description: OK
         "201":
           content:
             application/json:

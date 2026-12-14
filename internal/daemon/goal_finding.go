@@ -8,6 +8,7 @@ import (
 	"uuid"
 
 	gitrepo "go.kenn.io/kit/git/repo"
+
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"

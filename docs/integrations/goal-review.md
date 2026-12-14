@@ -119,14 +119,17 @@ issue in the workspace's bound Kata project. Enable `[integrations.kata]` first.
 If a publication hook uses `project` or `default_project`, it must name that
 bound project for its findings to be selectable. The selected text is sent to
 the review agent as untrusted evidence and stored with the prompt. Anyone with
-access to stored job prompts can read it.
+access to stored job prompts can read it. With `findings = "summary"`, the
+published root identifies the finding but omits its claim and remedy.
 
 Roborev prints the selected thread before enqueueing. Add
 `--kata-finding-preview` to print it without creating a job. If the snapshot
 captured for submission differs from the preview, enqueue fails with a conflict;
 rerun the command to preview the new snapshot. These options require a daemon
-that supports finding previews. `--quiet` suppresses the thread output while
-retaining the digest check; it cannot be combined with `--kata-finding-preview`.
+that supports finding previews. Each command invocation captures a fresh
+preview; a separate preview-only invocation does not bind a later command.
+`--quiet` suppresses the thread output while retaining the digest check; it
+cannot be combined with `--kata-finding-preview`.
 
 ## Select the artifacts
 
@@ -251,8 +254,8 @@ do not automatically publish goal findings. To publish explicitly, enable
 then run `roborev kata create <goal-job-id>`. A review with `--kata-finding` has
 source `goal_evidence`; include it in a hook's `sources` filter if configured.
 This hook also auto-publishes matching failing code reviews. Publishing a goal
-review started without `--kata-finding` requires a hook with no `sources` filter.
-To publish only `--kata-finding` reviews on request, use
+review started without `--kata-finding` requires a hook with no `sources`
+filter. To publish only `--kata-finding` reviews on request, use
 `sources = ["goal_evidence"]`.
 
 Publication does not change the verdict or close an issue. Publication can

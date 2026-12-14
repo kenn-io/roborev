@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/prompt"
@@ -134,7 +135,6 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	server.workerPool.processGoalReview(t.Context(), "worker", claimed, server.configWatcher.Config())
 	require.Len(t, agentPrompts, 2)
 	assert.Equal(t, agentPrompts[0], agentPrompts[1])
-
 }
 
 func TestGoalFindingRejectsIncompleteRequests(t *testing.T) {
@@ -227,7 +227,7 @@ func TestGoalFindingDoesNotMatchWatcher(t *testing.T) {
 func TestGoalFindingRejectsUnknownAndAnalysisFields(t *testing.T) {
 	server, _ := kataAPIServer(t)
 	for _, path := range []string{"/api/goal-finding/preview", "/api/goal-finding/submit"} {
-		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"repo_path":".","review_type":"goal","kata_finding":"reviews#abc/1","spec_flie":"wrong.md"}`))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewBufferString(`{"repo_path":".","review_type":"goal","kata_finding":"reviews#abc/1","spec_flie":"wrong.md"}`))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(rec, req)
