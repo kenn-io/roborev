@@ -424,8 +424,7 @@ CLI must be on `PATH`; it is not needed for hooks and context when
 the repo is unbound, prompt context is silently skipped. Other failures are
 logged by the prompt builder and the configured hook. With
 `[integrations.kata]` enabled, set `findings = "comments"` (or `"summary"`) to
-publish one Kata comment per structured finding and use `roborev kata show`,
-`create`, and `comment` to inspect and reply to findings. See the
+publish one Kata comment per structured finding. See the
 [Kata integration guide](docs/integrations/kata.md#explicit-api-connection)
 for details.
 
