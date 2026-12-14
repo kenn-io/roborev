@@ -2066,6 +2066,7 @@ modified new hook.
 | `--codex-executable <path>` | Use this Codex executable for setup and checks |
 | `--approve-new-codex-hooks` | Approve newly installed Codex hooks after obtaining the user's consent; cannot be combined with `--check` or `--print` |
 | `--mcp[=false]` | Select MCP or CLI mode; omission keeps the installed mode |
+| `--replace` | Take over foreign roborev hooks and selected same-named MCP servers |
 | `--check` | Check readiness without installing |
 | `--json` | Print the readiness report as JSON |
 | `--print` | Print manual MCP registration commands |
@@ -2078,8 +2079,15 @@ modified new hook.
 | `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install |
 | `--dry-run` | Report whether each target needs changes without writing (`install`) |
 | `--config <path>` | Override the native config path for one explicit profile |
+| `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |
 | `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Mutually exclusive with `--command` |
+
+If another manager owns a hook with roborev's marker, Kit leaves it alone and
+reports the conflict. Use `roborev agent setup --check` to inspect Claude Code
+and Codex. To take over a hook, stop managing it in the other tool, then preview
+with `roborev agent hook install --agent claude --replace --dry-run` and omit
+`--dry-run` to apply. Keep the same config and command overrides.
 
 The default install detects agents by executable or existing config directory;
 `--agent all` skips detection. Factory Droid remains user-scoped and rejects

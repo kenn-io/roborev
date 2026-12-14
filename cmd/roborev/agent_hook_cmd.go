@@ -218,6 +218,7 @@ func agentHookInstallCmd() *cobra.Command {
 	cmd.Flags().Var(&agentHookSecondsOrDuration{d: &opts.Timeout}, "timeout", "hook timeout (e.g. 10s, 1m, or bare integer seconds)")
 	cmd.Flags().BoolVar(&opts.StopForm, "stop-form", opts.StopForm, "register ZCode's Stop/PreToolUse/PostToolUse hooks instead of UserPromptSubmit/SessionStart (ZCode does not dispatch those events yet)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", opts.DryRun, "print what would change without writing files")
+	cmd.Flags().BoolVar(&opts.ReplaceForeign, "replace", false, "take over foreign roborev hooks for one explicit Kit agent profile")
 	return cmd
 }
 

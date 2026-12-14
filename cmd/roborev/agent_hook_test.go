@@ -44,6 +44,52 @@ func TestAgentHookInstallSupportsExplicitQwenProfile(t *testing.T) {
 	assert.Contains(t, string(body), "--source=roborev-agent-hook")
 }
 
+func TestAgentHookInstallForeignOwnership(t *testing.T) {
+	assert := assert.New(t)
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	fakeAgent(t, "claude")
+	path := filepath.Join(dir, "settings.json")
+	content := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"custom --source=roborev-agent-hook","_managedBy":"skillshare:private-id"},{"type":"command","command":"keep-me"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	install := func(flags ...string) error {
+		cmd := agentHookCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(append([]string{"install", "--agent", "claude", "--config", path, "--command", "roborev agent-hook run --agent claude"}, flags...))
+		return cmd.Execute()
+	}
+	for _, flags := range [][]string{nil, {"--dry-run"}} {
+		err := install(flags...)
+		require.ErrorIs(t, err, kitagenthook.ErrForeignHook)
+		require.ErrorContains(t, err, "skillshare")
+		require.ErrorContains(t, err, "Stop")
+		require.ErrorContains(t, err, "--replace")
+		assert.NotContains(err.Error(), "private-id")
+	}
+	row, _ := agentReadiness(t.Context(), "claude", true)
+	assert.Equal("foreign", string(row.State))
+	assert.Contains(row.Reason, "skillshare")
+	require.NoError(t, install("--replace", "--dry-run"))
+	assert.Equal(content, readFile(t, path))
+	assert.NoDirExists(filepath.Join(dir, "skills"))
+
+	require.NoError(t, install("--replace"))
+	assert.Contains(readFile(t, path), "keep-me")
+	assert.NotContains(readFile(t, path), "skillshare")
+	owned, err := agenthook.Installed(kitagenthook.AgentClaude, path)
+	require.NoError(t, err)
+	assert.True(owned)
+	require.NoError(t, install())
+}
+
+func TestAgentHookInstallReplaceRequiresExplicitKitProfile(t *testing.T) {
+	for _, profile := range []string{"", "all", "grok", "zcode"} {
+		err := agenthook.RunInstall(agenthook.InstallOptions{Agent: profile, ReplaceForeign: true}, io.Discard)
+		require.ErrorContains(t, err, "--replace requires one explicit Kit agent profile")
+	}
+}
+
 func TestAgentHookInstallBareBinary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

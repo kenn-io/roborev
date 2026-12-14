@@ -17,15 +17,32 @@ func TestInstalledMissingFile(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestInstalledDetectsRoborevHook(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
+func TestInstalledDistinguishesForeignFromRecordedHooks(t *testing.T) {
+	assert := assert.New(t)
+	path := filepath.Join(t.TempDir(), "settings.json")
 	content := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"roborev agent-hook run --source=roborev-agent-hook"}]}]}}`
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 
 	ok, err := Installed(kitagenthook.AgentClaude, path)
+	require.ErrorIs(t, err, kitagenthook.ErrForeignHook)
+	assert.False(ok)
+	body, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.True(t, ok)
+	assert.Equal(content, string(body))
+
+	opts := kitInstallOptions(kitagenthook.AgentClaude, InstallOptions{ConfigPath: path, Executable: "roborev"})
+	_, err = kitagenthook.Uninstall(kitagenthook.AgentClaude, opts)
+	require.ErrorIs(t, err, kitagenthook.ErrForeignHook)
+	body, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(content, string(body))
+
+	opts.ReplaceForeign = true
+	_, err = kitagenthook.Install(kitagenthook.AgentClaude, opts)
+	require.NoError(t, err)
+	ok, err = Installed(kitagenthook.AgentClaude, path)
+	require.NoError(t, err)
+	assert.True(ok)
 }
 
 func TestInstalledForAgentDetectsGrokHook(t *testing.T) {
