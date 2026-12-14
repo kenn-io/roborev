@@ -161,7 +161,7 @@
         <li class="guide-stop" id="hook">
           <div class="guide-copy">
             <h2>Let the session fix its own reviews.</h2>
-            <p>Run <code>roborev agent setup</code> to wire Claude Code and Codex with hooks, skills, and optional <code>--mcp</code> support. For Copilot CLI, Cursor, Factory Droid, Gemini CLI, Grok Build, Hermes, Qwen, or ZCode, run <code>roborev agent hook install</code>. The daemon counts turns, commits, and failed reviews per session; once a threshold is reached, it tells the active agent which open review IDs to fix.</p>
+            <p>Run <code>roborev agent setup</code> to wire Claude Code and Codex with hooks, skills, and optional <code>--mcp</code> support. For Copilot CLI, Cursor, Factory Droid, Gemini CLI, Grok Build, Hermes, omp, Qwen, or ZCode, run <code>roborev agent hook install</code>. The daemon counts turns, commits, and failed reviews per session; once a threshold is reached, it tells the active agent which open review IDs to fix.</p>
             <p>Reminders never run <code>roborev fix</code> on their own. Only one session fixes a worktree at a time, hooks fail open if the daemon is stopped, and <code>roborev agent hook snooze</code> pauses reminders when you need quiet.</p>
             <p><a href="/docs/agent-hook/">Agent Hook</a></p>
           </div>
