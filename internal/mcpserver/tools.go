@@ -469,8 +469,9 @@ func (s *Server) panelSynthesisJobID(ctx context.Context, run uuid.UUID) (*int64
 		return nil, err
 	}
 	for i := range page.Jobs {
-		if page.Jobs[i].PanelRole == storage.PanelRoleSynthesis {
-			return &page.Jobs[i].ID, nil
+		job := &page.Jobs[i]
+		if job.PanelRole == storage.PanelRoleSynthesis && job.PanelRunUUID != nil && *job.PanelRunUUID == run {
+			return &job.ID, nil
 		}
 	}
 	return nil, nil

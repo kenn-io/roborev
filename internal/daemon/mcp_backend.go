@@ -65,6 +65,7 @@ func (b mcpBackend) ListJobs(ctx context.Context, q mcpserver.JobsQuery) (mcpser
 		Offset:          -1,
 		Before:          -1,
 		Cursor:          q.Cursor,
+		PanelRun:        q.PanelRun,
 	}
 	if q.ID > 0 {
 		input.ID = q.ID
