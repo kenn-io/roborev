@@ -97,11 +97,13 @@ func TestClaudeBuildArgs(t *testing.T) {
 		assertArgsContainContiguous(t, args, []string{"--disallowedTools", "mcp__*"})
 
 		assertArgsContainContiguous(t, args, []string{"--allowedTools", "Read,Glob,Grep"})
-		assertArgsContainContiguous(t, args, []string{"--append-system-prompt",
+		assertArgsContainContiguous(t, args, []string{
+			"--append-system-prompt",
 			"Your only tools for inspecting the repository are Read, Glob, Grep. " +
 				"There is no shell, so do not try to run git or other commands; use these tools instead. " +
 				"When you must read a whole file, such as a task prompt file, call Read with allow_large: true. " +
-				"If the result is cut short, read the remaining lines with offset."})
+				"If the result is cut short, read the remaining lines with offset.",
+		})
 	})
 
 	t.Run("AgenticMode", func(t *testing.T) {
