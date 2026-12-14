@@ -16,8 +16,10 @@ func TestPrintGoalAttachments(t *testing.T) {
 	var output bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&output)
-	printGoalAttachments(cmd, daemon.GoalAttachmentsResponse{Digest: "digest", Preview: daemon.GoalAttachmentsPreview{Project: "project", Issue: "abcd", Artifacts: []daemon.GoalAttachmentPreview{{Kind: "spec", Attachment: kata.Attachment{Name: "spec.md", IssueUID: "uid", ID: "id", Version: "v1"}}, {Kind: "plan", Attachment: kata.Attachment{Name: "plan.md", Version: "v2"}}}, Agent: "pi\x1b[31m", SnapshotDir: ".roborev"}})
+	printGoalAttachments(cmd, daemon.GoalAttachmentsResponse{Digest: "digest", Preview: daemon.GoalAttachmentsPreview{SnapshotID: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Project: "project", Issue: "abcd", Artifacts: []daemon.GoalAttachmentPreview{{Kind: "spec", Attachment: kata.Attachment{Name: "spec.md", IssueUID: "uid", ID: "id", Version: "v1"}}, {Kind: "plan", Attachment: kata.Attachment{Name: "plan.md", Version: "v2"}}}, Agent: "pi\x1b[31m", SnapshotDir: ".roborev"}})
 	assert.Contains(t, output.String(), "project#abcd (uid)")
+	assert.Contains(t, output.String(), "Snapshot ID: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	assert.Contains(t, output.String(), "Edits to any open issue invalidate this confirmation.")
 	assert.Contains(t, output.String(), "spec  spec.md")
 	assert.Contains(t, output.String(), "plan  plan.md")
 	assert.Contains(t, output.String(), "--confirm-attachments digest")

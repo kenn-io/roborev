@@ -23,6 +23,10 @@ const (
 	// DefaultRequestTimeout matches Kata v0.19.0's non-streaming request budget
 	// (internal/client/client.go:38-40).
 	DefaultRequestTimeout = 5 * time.Second
+	// attachmentTransferTimeout matches Kata's streaming transfer deadline at
+	// kenn-io/kata@89bf5e69 internal/federationsigning/attachment_transfer.go:24
+	// and internal/daemon/federation_signing.go:139.
+	attachmentTransferTimeout = 75 * time.Minute
 )
 
 // Transport and API errors. Callers test them with errors.Is; the status
@@ -93,11 +97,12 @@ type transportOptions struct {
 // and bearer authentication from the key.
 // The key stays private to this value.
 type transport struct {
-	base         *url.URL
-	kind         config.KataEndpointKind
-	apiKey       string
-	http         *http.Client
-	securityNote string
+	base              *url.URL
+	kind              config.KataEndpointKind
+	apiKey            string
+	http              *http.Client
+	securityNote      string
+	attachmentTimeout time.Duration
 }
 
 func newTransport(opts transportOptions) (*transport, error) {
@@ -135,6 +140,10 @@ func newTransport(opts transportOptions) (*transport, error) {
 		}
 		t.securityNote = note
 		client.Transport = &http.Transport{DialContext: dial, DisableKeepAlives: true}
+	}
+	t.attachmentTimeout = timeout
+	if opts.Timeout <= 0 {
+		t.attachmentTimeout = attachmentTransferTimeout
 	}
 	t.http = &client
 	return t, nil
@@ -191,7 +200,11 @@ func (t *transport) send(ctx context.Context, method, path string, query url.Val
 		}
 	}
 
-	resp, err := t.http.Do(req)
+	client := *t.http
+	if attachment {
+		client.Timeout = t.attachmentTimeout
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
