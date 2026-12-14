@@ -100,6 +100,32 @@ func TestWebSettingsRevisionIgnoresSecretChanges(t *testing.T) {
 	assert.Equal(t, settings.Revision, updated.Revision)
 }
 
+func TestWebSettingsDefaultAgent(t *testing.T) {
+	server, path := settingsTestServer(t)
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var settings WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+	assert.Equal(t, "codex", settings.DefaultAgent)
+
+	cfg, err := config.LoadGlobalClientFrom(path)
+	require.NoError(t, err)
+	cfg.DefaultAgent = "gemini"
+	require.NoError(t, config.SaveGlobalTo(path, cfg))
+	response = serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+	var updated WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &updated))
+	assert.Equal(t, "gemini", updated.DefaultAgent)
+	assert.NotEqual(t, settings.Revision, updated.Revision)
+	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
+	assert.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	response = putLocalWebSettings(t, server, updated.WebSettingsUpdate)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var saved WebSettings
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &saved))
+	assert.Equal(t, "gemini", saved.DefaultAgent)
+}
+
 func TestWebSettingsSaveAndReload(t *testing.T) {
 	server, path := settingsTestServer(t)
 	original, err := os.ReadFile(path)

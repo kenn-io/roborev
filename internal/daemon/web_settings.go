@@ -70,6 +70,7 @@ type WebSettingsAgent struct {
 type WebSettings struct {
 	WebSettingsUpdate
 	Agents           []WebSettingsAgent `json:"agents"`
+	DefaultAgent     string             `json:"default_agent"`
 	PinnedMaxWorkers int                `json:"pinned_max_workers"`
 }
 
@@ -95,7 +96,10 @@ func webSettingsUpdateFromConfig(cfg *config.Config) WebSettingsUpdate {
 		AutoClosePassingReviews: cfg.AutoClosePassingReviews,
 	}
 	// The serialized settings determine the revision.
-	data, _ := json.Marshal(update)
+	data, _ := json.Marshal(struct {
+		WebSettingsUpdate
+		DefaultAgent string `json:"default_agent"`
+	}{update, strings.TrimSpace(cfg.DefaultAgent)})
 	update.Revision = fmt.Sprintf("%x", sha256.Sum256(data))
 	return update
 }
@@ -112,6 +116,7 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 	settings := WebSettings{
 		WebSettingsUpdate: webSettingsUpdateFromConfig(cfg),
 		Agents:            []WebSettingsAgent{},
+		DefaultAgent:      strings.TrimSpace(cfg.DefaultAgent),
 	}
 	for _, diagnosis := range agent.DiagnoseAll(nil, cfg) {
 		settings.Agents = append(settings.Agents, WebSettingsAgent{diagnosis.Name, diagnosis.Available, diagnosis.SignInNeeded})

@@ -15,6 +15,7 @@ export interface WebSettings {
   auto_close_passing_reviews: boolean;
   backup: WebBackupSettings;
   budget: WebBudgetSettings;
+  default_agent: string;
   exclude_patterns: string[];
   fix: WebWorkflowSettings;
   /** Days to keep job logs; zero keeps them forever. */
