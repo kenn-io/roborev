@@ -3036,20 +3036,19 @@ func (g GoalAttachmentPreview) Validate() error {
 }
 
 type GoalAttachmentsPreview struct {
-	Agent         string                  `json:"agent" validate:"required"`
-	Artifacts     []GoalAttachmentPreview `json:"artifacts" validate:"required"`
-	BackupAgent   string                  `json:"backup_agent" validate:"required"`
-	BackupModel   string                  `json:"backup_model" validate:"required"`
-	BudgetRouting bool                    `json:"budget_routing"`
-	Issue         string                  `json:"issue" validate:"required"`
-	Model         string                  `json:"model" validate:"required"`
-	OpenIssues    int64                   `json:"open_issues"`
-	Project       string                  `json:"project" validate:"required"`
-	Provider      string                  `json:"provider" validate:"required"`
-	Reasoning     string                  `json:"reasoning" validate:"required"`
-	SnapshotDir   string                  `json:"snapshot_dir" validate:"required"`
-	SnapshotID    string                  `json:"snapshot_id" validate:"required"`
-	Sync          bool                    `json:"sync"`
+	Agent       string                  `json:"agent" validate:"required"`
+	Artifacts   []GoalAttachmentPreview `json:"artifacts" validate:"required"`
+	BackupAgent string                  `json:"backup_agent" validate:"required"`
+	BackupModel string                  `json:"backup_model" validate:"required"`
+	Issue       string                  `json:"issue" validate:"required"`
+	Model       string                  `json:"model" validate:"required"`
+	OpenIssues  int64                   `json:"open_issues"`
+	Project     string                  `json:"project" validate:"required"`
+	Provider    string                  `json:"provider" validate:"required"`
+	Reasoning   string                  `json:"reasoning" validate:"required"`
+	SnapshotDir string                  `json:"snapshot_dir" validate:"required"`
+	SnapshotID  string                  `json:"snapshot_id" validate:"required"`
+	Sync        bool                    `json:"sync"`
 }
 
 func (g GoalAttachmentsPreview) Validate() error {

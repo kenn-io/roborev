@@ -170,6 +170,7 @@ func Render(findings []Finding) string {
 	if len(findings) == 0 {
 		return "No issues found."
 	}
+
 	var result strings.Builder
 	for _, finding := range findings {
 		location := formatLocation(finding.Location)
@@ -179,4 +180,33 @@ func Render(findings []Finding) string {
 		fmt.Fprintf(&result, "- %s: %s%s Fix: %s\n", finding.Severity, location, strings.ReplaceAll(finding.Message, "\n", " "), strings.ReplaceAll(finding.Fix, "\n", " "))
 	}
 	return strings.TrimSpace(result.String())
+}
+
+func attachmentProvenance(snapshot Snapshot) string {
+	var paths []string
+	for _, artifact := range snapshot.Artifacts {
+		if artifact.Attachment.ID != "" {
+			paths = append(paths, artifact.Path)
+		}
+	}
+	slices.Sort(paths)
+	return strings.Join(paths, ", ")
+}
+
+// DocumentWithSnapshot adds frozen attachment revisions to the stored summary.
+func DocumentWithSnapshot(findings []Finding, snapshot Snapshot) structuredreview.Document {
+	doc := Document(findings)
+	if provenance := attachmentProvenance(snapshot); provenance != "" {
+		doc.Summary += " Reviewed attachments: " + provenance + "."
+	}
+	return doc
+}
+
+// RenderWithSnapshot places attachment revisions above all findings.
+func RenderWithSnapshot(findings []Finding, snapshot Snapshot) string {
+	rendered := Render(findings)
+	if provenance := attachmentProvenance(snapshot); provenance != "" {
+		return "Reviewed attachments: " + provenance + ".\n" + rendered
+	}
+	return rendered
 }

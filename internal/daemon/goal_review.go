@@ -136,6 +136,23 @@ func (s *Server) resolveGoalReviewSettings(root string, req EnqueueRequest, free
 	return settings, nil
 }
 
+// Attachment snapshots lock routing; other goal-evidence jobs retain their own policy.
+func isAttachmentGoalJob(job *storage.ReviewJob) bool {
+	if job == nil || job.Source != storage.JobSourceGoalEvidence || !job.IsGoalReviewJob() {
+		return false
+	}
+	snapshot, err := goalreview.ParseSnapshot(job.Prompt)
+	if err != nil {
+		return false
+	}
+	for _, artifact := range snapshot.Artifacts {
+		if artifact.Attachment.ID != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func jobEventType(job *storage.ReviewJob, event string) string {
 	if job != nil && job.IsGoalReviewJob() {
 		return "goal_review." + event
@@ -235,8 +252,8 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 		}
 		return
 	}
-	output := goalreview.Render(findings)
-	document := goalreview.Document(findings)
+	output := goalreview.RenderWithSnapshot(findings, snapshot)
+	document := goalreview.DocumentWithSnapshot(findings, snapshot)
 	raw, err := json.Marshal(document)
 	if err != nil {
 		fail(err)

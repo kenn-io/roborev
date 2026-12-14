@@ -12,9 +12,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
+	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
 func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
@@ -72,13 +77,14 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, preview.Preview.SnapshotID, snapshot.ID())
 	assert.Contains(t, submitted.Job.Prompt, "the agreed spec")
+	assert.Equal(t, storage.JobSourceGoalEvidence, submitted.Job.Source)
 
 	// The worker reads the stored snapshot after the live attachment disappears.
 	delete(content, specID)
 	var seen goalreview.Snapshot
 	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, snapshot goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
 		seen = snapshot
-		return nil, nil
+		return []goalreview.Finding{{Severity: "medium", Message: "graph mismatch", Fix: "fix", Location: goalreview.Location{KataID: "ab12"}}, {Severity: "low", Message: "unanchored", Fix: "fix"}}, nil
 	})
 	claimed, err := server.db.ClaimJob("attachment-test-worker")
 	require.NoError(t, err)
@@ -86,6 +92,17 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	server.workerPool.processGoalReview(t.Context(), "attachment-test-worker", claimed, server.configWatcher.Config())
 	assert.Equal(t, snapshot.ID(), seen.ID())
 	assert.Contains(t, goalreview.BuildPrompt(seen), "the agreed spec")
+	review, err := server.db.GetReviewByJobID(claimed.ID)
+	require.NoError(t, err)
+	assert.Contains(t, review.Output, "spec.md@6f1c2e8a-2222-4222-8222-222222222222")
+	raw, err := json.Marshal(review.StructuredOutput)
+	require.NoError(t, err)
+	doc, err := structuredreview.Decode(raw)
+	require.NoError(t, err)
+	assert.Contains(t, doc.Summary, "spec.md@6f1c2e8a-2222-4222-8222-222222222222")
+	require.Len(t, doc.Findings, 2)
+	assert.Equal(t, "Kata ab12", doc.Findings[0].Location)
+	assert.Empty(t, doc.Findings[1].Location)
 	// Select a new version, then pin the same bytes under another version.
 	content[specID] = "the revised spec"
 	metadata := issue.Out.Metadata["attachment."+specID].(map[string]any)
@@ -121,4 +138,40 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	jobs, err := server.db.ListJobs("", "", 0, 0)
 	require.NoError(t, err)
 	assert.Len(t, jobs, 2)
+}
+
+func TestAttachmentGoalRoutingIsFrozen(t *testing.T) {
+	c := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.Budget.Enabled = false
+	cfg.Budget.DailyLimitCents = 100
+	cfg.Budget.AgentCosts = config.BudgetAgentCosts{"pi": 100}
+	c.reconfigurePool(cfg)
+	require.NotNil(t, c.Pool.budgetRouter)
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md@v", Content: "spec", Attachment: kata.Attachment{ID: "attachment"}}}}
+	queued, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, GitRef: snapshot.ID(), JobType: storage.JobTypeGoalReview, Source: storage.JobSourceGoalEvidence, Agent: "pi", Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
+	require.NoError(t, err)
+	job, err := c.DB.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	assert.Equal(t, queued.ID, job.ID)
+	cfg.Budget.Enabled = true
+	selected, proceed := c.Pool.selectBudgetJobAgent(t.Context(), "worker", job, cfg)
+	assert.Nil(t, selected)
+	assert.True(t, proceed)
+	assert.Empty(t, c.Pool.resolveBackupAgent(job))
+	cfg.ReviewBackupAgent = "claude-code"
+	cfg.ReviewBackupModel = "synthetic-backup"
+	assert.Empty(t, c.Pool.resolveBackupAgent(job))
+	assert.Empty(t, c.Pool.resolveBackupModel(job))
+	job.Prompt = goalreview.BuildPrompt(goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "spec"}}})
+	assert.False(t, isAttachmentGoalJob(job))
+}
+
+func TestGoalAttachmentsRequiresRepoPath(t *testing.T) {
+	server, _ := kataAPIServer(t)
+	w := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w, testutil.MakeJSONRequest(t, http.MethodPost, "/api/goal-review/attachments", GoalAttachmentsRequest{}))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "repo_path is required")
 }

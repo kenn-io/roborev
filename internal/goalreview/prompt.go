@@ -36,7 +36,7 @@ Return exactly one JSON object {"findings": [...]} with severity high/medium/low
 	prompt.WriteString("Known mechanical findings: " + string(checks) + "\n")
 	prompt.WriteString(snapshotStart + string(data) + snapshotEnd)
 	if len(snapshot.Artifacts) > 0 && snapshot.Artifacts[0].Attachment.ID != "" {
-		prompt.WriteString("Attachment paths are name@version; the plan Spec reference names the spec by name.\n")
+		prompt.WriteString("Attachment paths are name@version; the plan Spec reference may use the spec name or its designated docs/superpowers/specs/ path.\n")
 	}
 	for _, artifact := range snapshot.Artifacts {
 		fmt.Fprintf(&prompt, "\nCaptured %s %s:\n", artifact.Kind, artifact.Path)

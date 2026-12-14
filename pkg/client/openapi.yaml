@@ -3273,8 +3273,6 @@ components:
           type: string
         backup_model:
           type: string
-        budget_routing:
-          type: boolean
         issue:
           type: string
         model:
@@ -3306,7 +3304,6 @@ components:
         - reasoning
         - backup_agent
         - backup_model
-        - budget_routing
         - snapshot_dir
         - sync
       type: object

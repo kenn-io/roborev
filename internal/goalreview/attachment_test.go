@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/roborev/internal/kata"
 )
 
@@ -20,26 +21,36 @@ type attachmentFixture struct {
 func (f *attachmentFixture) Binding(context.Context) (kata.Binding, error) {
 	return kata.Binding{Project: "example"}, nil
 }
+
 func (f *attachmentFixture) List(context.Context, kata.ListOpts) ([]kata.Issue, error) {
 	return []kata.Issue{{ShortID: "abcd", Status: "open"}}, nil
 }
+
 func (f *attachmentFixture) Show(context.Context, string) (kata.Issue, error) {
 	return kata.Issue{}, errors.New("unused")
 }
+
 func (f *attachmentFixture) Create(context.Context, kata.CreateReq) (kata.CreateResult, error) {
 	return kata.CreateResult{}, errors.New("unused")
 }
-func (f *attachmentFixture) ResolveAttachment(_ context.Context, _, id string) (kata.Attachment, error) {
+
+func (f *attachmentFixture) ResolveAttachments(_ context.Context, _ string, ids []string) ([]kata.Attachment, error) {
 	f.calls++
-	a := f.refs[id]
-	if f.mutate && f.calls > len(f.refs) {
-		a.Version = "changed"
+	result := make([]kata.Attachment, 0, len(ids))
+	for _, id := range ids {
+		a := f.refs[id]
+		if f.mutate && f.calls > 1 {
+			a.Version = "changed"
+		}
+		result = append(result, a)
 	}
-	return a, nil
+	return result, nil
 }
+
 func (f *attachmentFixture) ReadAttachment(_ context.Context, a kata.Attachment) ([]byte, error) {
 	return f.content[a.ID], nil
 }
+
 func TestCaptureAttachments(t *testing.T) {
 	fixture := func() *attachmentFixture {
 		return &attachmentFixture{refs: map[string]kata.Attachment{"s": {ID: "s", Name: "spec.md", Version: "v1", IssueUID: "uid", Project: "example"}, "p": {ID: "p", Name: "plan.md", Version: "v2", IssueUID: "uid", Project: "example"}}, content: map[string][]byte{"s": []byte("spec"), "p": []byte("Spec: spec.md\nplan")}}
@@ -84,4 +95,48 @@ func TestCaptureAttachments(t *testing.T) {
 func TestCheckoutSnapshotIDRemainsStable(t *testing.T) {
 	snapshot := Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []Artifact{{Kind: "spec", Path: "spec.md", Content: "spec"}}}
 	assert.Equal(t, "2e5bf25656e1a665f73dcfae2502a7ee6af83380b2e363f8a7afb23d98e21949", snapshot.ID())
+}
+
+func TestAttachmentPlanSpecReference(t *testing.T) {
+	for _, tc := range []struct {
+		ref   string
+		valid bool
+	}{
+		{"feature-design.md", true},
+		{"docs/superpowers/specs/feature-design.md", true},
+		{"docs/feature-design.md", false},
+		{"other/docs/superpowers/specs/feature-design.md", false},
+		{"../docs/superpowers/specs/feature-design.md", false},
+		{"/docs/superpowers/specs/feature-design.md", false},
+		{"docs/superpowers/specs/sub/feature-design.md", false},
+		{"docs/superpowers/specs/other-design.md", false},
+		{"./docs/superpowers/specs/feature-design.md", false},
+		{`docs\superpowers\specs\feature-design.md`, false},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			f := &attachmentFixture{refs: map[string]kata.Attachment{"s": {ID: "s", Name: "feature-design.md", Version: "v1", IssueUID: "uid", Project: "example"}, "p": {ID: "p", Name: "plan.md", Version: "v2", IssueUID: "uid", Project: "example"}}, content: map[string][]byte{"s": []byte("spec"), "p": []byte("Spec: " + tc.ref)}}
+			_, err := CaptureAttachments(t.Context(), f, "issue", "s", "p")
+			if tc.valid {
+				require.NoError(t, err)
+				assert.Equal(t, 2, f.calls)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestAttachmentFindingProvenance(t *testing.T) {
+	snapshot := Snapshot{Source: "superpowers", Stage: "plan", Artifacts: []Artifact{{Kind: "spec", Path: "feature-design.md@v1", Content: "spec", Attachment: kata.Attachment{ID: "s"}}, {Kind: "plan", Path: "plan.md@v2", Content: "plan", Attachment: kata.Attachment{ID: "p"}}}, Issues: []kata.Issue{{ShortID: "abcd", Status: "open"}}}
+	findings := []Finding{{Severity: "medium", Message: "graph mismatch", Fix: "fix", Location: Location{KataID: "abcd"}}, {Severity: "low", Message: "unanchored", Fix: "fix"}}
+	doc := DocumentWithSnapshot(findings, snapshot)
+	assert.Contains(t, doc.Summary, "feature-design.md@v1")
+	assert.Contains(t, doc.Summary, "plan.md@v2")
+	assert.Equal(t, "Kata abcd", doc.Findings[0].Location)
+	assert.Empty(t, doc.Findings[1].Location)
+	assert.Equal(t, findings, FindingsFromDocument(doc, snapshot))
+	assert.Contains(t, doc.Markdown(""), "feature-design.md@v1")
+	assert.Contains(t, RenderWithSnapshot(findings, snapshot), "plan.md@v2")
+	assert.Contains(t, RenderWithSnapshot(nil, snapshot), "feature-design.md@v1")
+	assert.Equal(t, "Goal review complete.", Document(findings).Summary)
 }
