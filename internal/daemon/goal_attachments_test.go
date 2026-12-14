@@ -173,6 +173,10 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 func TestAttachmentGoalRoutingIsFrozen(t *testing.T) {
 	c := newWorkerTestContext(t, 1)
 	cfg := config.DefaultConfig()
+	registerGoalReviewPi(t, cfg)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cfg.ClaudeCodeCmd = executable
 	cfg.Budget.Enabled = false
 	cfg.Budget.DailyLimitCents = 100
 	cfg.Budget.AgentCosts = config.BudgetAgentCosts{"pi": 100}
@@ -189,7 +193,6 @@ func TestAttachmentGoalRoutingIsFrozen(t *testing.T) {
 	selected, proceed := c.Pool.selectBudgetJobAgent(t.Context(), "worker", job, cfg)
 	assert.Nil(t, selected)
 	assert.True(t, proceed)
-	assert.Empty(t, c.Pool.resolveBackupAgent(job))
 	cfg.ReviewBackupAgent = "claude-code"
 	cfg.ReviewBackupModel = "synthetic-backup"
 	assert.Empty(t, c.Pool.resolveBackupAgent(job))
@@ -219,6 +222,10 @@ func TestAttachmentGoalRerunUsesFrozenSettings(t *testing.T) {
 	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md@v", Content: "spec", Attachment: kata.Attachment{ID: "attachment"}}}}
 	job := &storage.ReviewJob{JobType: storage.JobTypeGoalReview, Source: storage.JobSourceGoalEvidence, Agent: "pi", Model: "stored-model", Provider: "stored-provider", Prompt: goalreview.BuildPrompt(snapshot), RepoPath: t.TempDir()}
 	opts, err := resolveRerunOpts(job, cfg, nil, "")
+	require.NoError(t, err)
+	assert.Equal(t, "stored-model", opts.Model)
+	assert.Equal(t, "stored-provider", opts.Provider)
+	opts, err = resolveRerunOpts(job, cfg, nil, "pi")
 	require.NoError(t, err)
 	assert.Equal(t, "stored-model", opts.Model)
 	assert.Equal(t, "stored-provider", opts.Provider)

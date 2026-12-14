@@ -277,11 +277,11 @@ roborev review --branch --panel none          # Force single-agent review
 | `-m, --model <model>` | Model to use (format varies by agent) |
 | `--type <type>` | Review type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`, `goal`); `goal` reviews Superpowers intent artifacts |
 | `--spec <path>` | Design spec for `--type goal`; omit for unambiguous discovery |
+| `--plan <path>` | Linked implementation plan for `--type goal` |
 | `--attachment-issue <issue>` | Kata issue containing selected goal review attachments |
 | `--spec-attachment <id>` | Full spec attachment ID; requires `--attachment-issue` |
 | `--plan-attachment <id>` | Full optional plan attachment ID |
 | `--confirm-attachments <digest>` | Confirm a printed attachment preview and queue it |
-| `--plan <path>` | Linked implementation plan for `--type goal` |
 | `--reasoning <level>` | Set a reasoning level; prefer exact `low`/`medium`/`high`/`xhigh`/`max`, while legacy presets remain supported. See [Reasoning Levels](/docs/configuration/#reasoning-levels) |
 | `--fast` | Legacy shorthand for `--reasoning fast` |
 | `--min-severity <level>` | Lowest severity that fails the review (`low`/`medium`/`high`/`critical`); lower findings are still reported |

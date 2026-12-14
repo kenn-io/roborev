@@ -118,9 +118,6 @@ func decodeAttachment(metadata map[string]any, issueUID, shortID, project, id st
 	if !utf8.ValidString(meta.Name) || meta.Name == "" || path.Base(meta.Name) != meta.Name || strings.ContainsAny(meta.Name, `\\/`) || strings.ContainsFunc(meta.Name, unicode.IsControl) || !strings.EqualFold(path.Ext(meta.Name), ".md") {
 		return Attachment{}, fmt.Errorf("%w: attachment name must be a Markdown basename", ErrInvalidResponse)
 	}
-	if err := validatePathSegment(issueUID); err != nil {
-		return Attachment{}, err
-	}
 	return Attachment{IssueUID: issueUID, Issue: shortID, Project: project, ID: id, Origin: meta.Origin, Name: meta.Name, Version: meta.Version, SHA256: meta.SHA256, Size: *meta.Size}, nil
 }
 

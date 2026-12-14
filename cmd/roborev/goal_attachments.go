@@ -38,7 +38,14 @@ func runGoalAttachmentsWithEndpoint(cmd *cobra.Command, ep daemon.DaemonEndpoint
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("attachment goal review failed: %s", sanitizeSearchSingleLine(string(body)))
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		message := daemonErrorMessage(resp.StatusCode, body)
+		if json.Unmarshal(body, &problem) == nil && problem.Detail != "" {
+			message = problem.Detail
+		}
+		return fmt.Errorf("attachment goal review failed: %s", sanitizeSearchSingleLine(message))
 	}
 	var result daemon.GoalAttachmentsResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {

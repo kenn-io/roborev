@@ -1279,7 +1279,7 @@ func resolveRerunOpts(
 		storageName := agent.StorageNameFromConfig(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
-		if job.AnalysisType != "" && storageName == job.Agent {
+		if (job.AnalysisType != "" || isAttachmentGoalJob(job)) && storageName == job.Agent {
 			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
 		}
 		// Keep the original request as provenance, but do not carry its
