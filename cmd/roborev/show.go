@@ -245,6 +245,16 @@ Examples:
 				}
 			}
 
+			if query.Has("sha") {
+				root, err := gitrepo.MainRoot(ctx, ".")
+				if err != nil {
+					root, _ = gitrepo.Root(ctx, ".")
+				}
+				if root != "" {
+					query.Set("repo", root)
+				}
+			}
+
 			resp, err := newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")

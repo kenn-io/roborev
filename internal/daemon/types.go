@@ -153,6 +153,7 @@ type ListJobsOutput struct {
 type GetReviewInput struct {
 	JobID int64  `query:"job_id" default:"-1" doc:"Look up review by job ID"`
 	SHA   string `query:"sha" doc:"Look up review by commit SHA"`
+	Repo  string `query:"repo" doc:"Restrict SHA lookup to this repository path"`
 }
 
 // GetReviewOutput is the response for GET /api/review.

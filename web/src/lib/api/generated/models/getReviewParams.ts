@@ -11,4 +11,8 @@ export type GetReviewParams = {
    * Look up review by commit SHA
    */
   sha?: string;
+  /**
+   * Restrict SHA lookup to this repository path
+   */
+  repo?: string;
 };

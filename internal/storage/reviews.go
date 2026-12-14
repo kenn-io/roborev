@@ -85,16 +85,29 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 // "no review yet" signal callers already handle — instead of a stale older
 // review.
 func (db *DB) GetReviewByCommitSHA(sha string) (*Review, error) {
+	return db.getReviewByCommitSHA(sha, 0)
+}
+
+// GetReviewByCommitSHAForRepo restricts ref resolution to one repository.
+func (db *DB) GetReviewByCommitSHAForRepo(sha string, repoID int64) (*Review, error) {
+	if repoID <= 0 {
+		return nil, sql.ErrNoRows
+	}
+	return db.getReviewByCommitSHA(sha, repoID)
+}
+
+func (db *DB) getReviewByCommitSHA(sha string, repoID int64) (*Review, error) {
 	var jobID int64
 	err := db.QueryRow(`
 		SELECT j.id
 		FROM review_jobs j
 		WHERE j.git_ref = ?
+		  AND (? = 0 OR j.repo_id = ?)
 		  AND j.job_type IN ('review','range','dirty','synthesis','compact')
 		  AND COALESCE(j.panel_role, '') != 'member'
 		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
-	`, sha).Scan(&jobID)
+	`, sha, repoID, repoID).Scan(&jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,14 +116,27 @@ func (db *DB) GetReviewByCommitSHA(sha string) (*Review, error) {
 
 // GetAllReviewsForGitRef returns all reviews for a git ref (commit SHA or range) for re-review context
 func (db *DB) GetAllReviewsForGitRef(gitRef string) ([]Review, error) {
+	return db.getAllReviewsForGitRef(gitRef, 0)
+}
+
+// GetAllReviewsForGitRefInRepo returns prior attempts from one repository.
+func (db *DB) GetAllReviewsForGitRefInRepo(gitRef string, repoID int64) ([]Review, error) {
+	if repoID <= 0 {
+		return nil, nil
+	}
+	return db.getAllReviewsForGitRef(gitRef, repoID)
+}
+
+func (db *DB) getAllReviewsForGitRef(gitRef string, repoID int64) ([]Review, error) {
 	rows, err := db.Query(`
 		SELECT `+reviewSelectColumns+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		WHERE j.git_ref = ?
+		  AND (? = 0 OR j.repo_id = ?)
 		  AND COALESCE(j.panel_role, '') != 'member'
 		ORDER BY rv.created_at ASC
-	`, gitRef)
+	`, gitRef, repoID, repoID)
 	if err != nil {
 		return nil, err
 	}

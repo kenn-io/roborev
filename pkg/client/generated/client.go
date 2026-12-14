@@ -4015,6 +4015,7 @@ func (c *Client) GetReview(ctx context.Context, options *GetReviewRequestOptions
 
 	queryEncoding := map[string]runtime.QueryEncoding{
 		"job_id": {Style: "form", Explode: &[]bool{false}[0]},
+		"repo":   {Style: "form", Explode: &[]bool{false}[0]},
 		"sha":    {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{

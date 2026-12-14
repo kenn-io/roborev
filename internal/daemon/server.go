@@ -2112,7 +2112,15 @@ func (s *Server) humaGetReview(
 	if input.JobID >= 0 {
 		review, err = s.db.GetReviewByJobID(input.JobID)
 	} else if input.SHA != "" {
-		review, err = s.db.GetReviewByCommitSHA(input.SHA)
+		if input.Repo != "" {
+			var repo *storage.Repo
+			repo, err = s.db.GetRepoByPath(input.Repo)
+			if err == nil {
+				review, err = s.db.GetReviewByCommitSHAForRepo(input.SHA, repo.ID)
+			}
+		} else {
+			review, err = s.db.GetReviewByCommitSHA(input.SHA)
+		}
 	} else {
 		return nil, huma.Error400BadRequest(
 			"job_id or sha parameter required",

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -935,6 +936,75 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
 			require.NoError(t, err)
 			assert.Equal(t, []string{"--server", addr, "job", "wait", "--job", "7"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
+ 		})
+ 	}
+}
+
+func TestShowWorktreeScopesRefToMainRepo(t *testing.T) {
+	fixture := t.TempDir()
+	t.Setenv("HOME", fixture)
+	t.Setenv("ROBOREV_DATA_DIR", filepath.Join(fixture, "data"))
+	repoDir, worktreeDir, _, wtSHA := setupRepoWithWorktree(t)
+	getQuery := mockReviewDaemon(t, storage.Review{
+		VerdictBool: testutil.ReviewFixtureVerdict("LGTM"),
+		ID:          1, JobID: 42, Output: "LGTM", Agent: "test",
+	})
+	chdir(t, worktreeDir)
+	runShowCmd(t, "HEAD")
+	query, err := url.ParseQuery(getQuery())
+	require.NoError(t, err)
+	assert.Equal(t, wtSHA, query.Get("sha"))
+	assert.Equal(t, repoDir, query.Get("repo"))
+}
+
+func TestShowAndWaitUseRepositoryForSharedCommit(t *testing.T) {
+	fixture := t.TempDir()
+	t.Setenv("HOME", fixture)
+	t.Setenv("ROBOREV_DATA_DIR", filepath.Join(fixture, "data"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(fixture, "config"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+		t.Setenv(name, "")
+	}
+	bin := filepath.Join(fixture, "bin")
+	require.NoError(t, os.Mkdir(bin, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "agentsview"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	a := newTestGitRepo(t)
+	sha := a.CommitFile("shared.txt", "shared", "shared")
+	b := filepath.Join(t.TempDir(), "clone")
+	output, err := exec.CommandContext(t.Context(), "git", "clone", "--no-hardlinks", a.Dir, b).CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	db := testutil.OpenTestDB(t)
+	repoA, err := db.GetOrCreateRepo(a.Dir)
+	require.NoError(t, err)
+	repoB, err := db.GetOrCreateRepo(b)
+	require.NoError(t, err)
+	jobA := testutil.CreateCompletedReview(t, db, repoA.ID, sha, "test", "No issues found. review A")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+
+	chdir(t, b)
+	cmd := showCmd()
+	cmd.SetArgs([]string{"HEAD"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	require.ErrorContains(t, cmd.Execute(), "no review found")
+	assert.Contains(t, runShowCmd(t, "--job", fmt.Sprint(jobA.ID)), "review A")
+
+	jobB := testutil.CreateCompletedReview(t, db, repoB.ID, sha, "test", "No issues found. review B")
+	for _, tc := range []struct {
+		dir, review string
+		jobID       int64
+	}{{a.Dir, "review A", jobA.ID}, {b, "review B", jobB.ID}} {
+		t.Run(tc.review, func(t *testing.T) {
+			chdir(t, tc.dir)
+			show := runShowCmd(t, "HEAD")
+			wait, err := runWait(t, "HEAD")
+			require.NoError(t, err)
+			assert.Contains(t, show, tc.review)
+			assert.Contains(t, wait, tc.review)
+			assert.Contains(t, runShowCmd(t, "--job", fmt.Sprint(tc.jobID)), tc.review)
 		})
 	}
 }

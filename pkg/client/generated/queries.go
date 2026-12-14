@@ -401,6 +401,9 @@ type GetReviewQuery struct {
 
 	// Sha Look up review by commit SHA
 	Sha *string `json:"sha,omitempty"`
+
+	// Repo Restrict SHA lookup to this repository path
+	Repo *string `json:"repo,omitempty"`
 }
 
 type SearchReviewsQuery struct {

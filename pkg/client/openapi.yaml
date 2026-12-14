@@ -9069,6 +9069,13 @@ paths:
           schema:
             description: Look up review by commit SHA
             type: string
+        - description: Restrict SHA lookup to this repository path
+          explode: false
+          in: query
+          name: repo
+          schema:
+            description: Restrict SHA lookup to this repository path
+            type: string
       responses:
         "200":
           content:
