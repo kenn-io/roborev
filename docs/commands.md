@@ -270,7 +270,7 @@ roborev review --branch --panel none          # Force single-agent review
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
 | `--wait` | Block until review completes (intended for CI, scripting, and orchestrators; not recommended in interactive agent sessions) |
-| `--quiet` | Only show progress/elapsed time |
+| `-q, --quiet` | Suppress informational output and usage, but still show runtime errors |
 | `--branch [name]` | Review all commits on branch since base (optionally specify branch name) |
 | `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
 | `--agent <name>` | Use a specific agent for review: a built-in (`codex`, `claude-code`, `gemini`, `copilot`, `opencode`, `cursor`, `kiro`, `kilo`, `droid`, `pi`, `grok`, `muse`, `omp`) or a configured ACP agent |
@@ -286,6 +286,10 @@ roborev review --branch --panel none          # Force single-agent review
 | `--repo <path>` | Specify repository path |
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
+
+For compatibility with Git hooks, `review --quiet` exits successfully outside a
+Git repository and skips automatic Git hook installation and upgrades. These
+exceptions do not apply to `--type goal`.
 
 Daemon-backed `review --wait` folds low-severity and unlikely findings unless
 you pass `--all`. The verdict and exit code include the hidden findings.
