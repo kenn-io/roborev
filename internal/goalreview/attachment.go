@@ -49,9 +49,6 @@ func CaptureAttachments(ctx context.Context, client AttachmentClient, issue, spe
 		snapshot.Artifacts = append(snapshot.Artifacts, Artifact{Kind: role, Path: ref.Name + "@" + ref.Version, Content: string(data), Attachment: ref})
 	}
 	if len(refs) == 2 {
-		if refs[0].IssueUID != refs[1].IssueUID || refs[0].Project != refs[1].Project {
-			return Snapshot{}, fmt.Errorf("attachments must belong to the same issue and project")
-		}
 		if refs[0].Name == refs[1].Name {
 			return Snapshot{}, fmt.Errorf("spec and plan names must differ")
 		}

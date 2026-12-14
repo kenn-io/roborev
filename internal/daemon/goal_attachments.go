@@ -83,6 +83,9 @@ func (s *Server) humaGoalAttachments(ctx context.Context, input *GoalAttachments
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	if req.Provider != "" && settings.Agent != "pi" {
+		return nil, huma.Error400BadRequest("provider requires the resolved reviewer to be pi")
+	}
 	dir, err := config.ResolveSnapshotDir(root)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
