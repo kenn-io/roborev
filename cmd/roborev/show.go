@@ -274,6 +274,28 @@ Examples:
 					return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
 				}
 			}
+			if resp.StatusCode == http.StatusNotFound && skippedCommitSHA != "" &&
+				numericRefJobID == 0 && !ep.IsRemote() {
+				// A repo can be reached through a path alias after it was moved.
+				// If the daemon cannot resolve the exact repo registration, use
+				// the existing normalized repo-scoped job lookup before reporting
+				// the commit as missing. The helper filters its unscoped query by
+				// normalized repository path, so this does not leak another repo.
+				repoRoot := query.Get("repo")
+				if repoRoot != "" {
+					if job, lookupErr := findJobForCommitMatching(ctx, repoRoot, skippedCommitSHA, isCommitReviewLookupJob); lookupErr == nil && job != nil && job.Status == storage.JobStatusDone && job.IsReadableReview() {
+						resp.Body.Close()
+						query.Del("sha")
+						query.Del("repo")
+						query.Set("job_id", strconv.FormatInt(job.ID, 10))
+						jobIDForPromptFallback = job.ID
+						resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
+						if err != nil {
+							return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
+						}
+					}
+				}
+			}
 			defer resp.Body.Close()
 
 			command := followupCommand(ep)

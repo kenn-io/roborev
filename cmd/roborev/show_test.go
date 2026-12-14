@@ -938,8 +938,8 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 			out, err := exec.CommandContext(t.Context(), "sh", "-c", "roborev() { printf '%s\\n' \"$@\"; }; "+command).Output()
 			require.NoError(t, err)
 			assert.Equal(t, []string{"--server", addr, "job", "wait", "--job", "7"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
- 		})
- 	}
+		})
+	}
 }
 
 func TestShowWorktreeScopesRefToMainRepo(t *testing.T) {
@@ -1008,4 +1008,47 @@ func TestShowAndWaitUseRepositoryForSharedCommit(t *testing.T) {
 			assert.Contains(t, runShowCmd(t, "--job", fmt.Sprint(tc.jobID)), tc.review)
 		})
 	}
+}
+
+func TestShowFallsBackToNormalizedRepoLookupAfterMove(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlink support")
+	}
+	fixture := t.TempDir()
+	t.Setenv("HOME", fixture)
+	t.Setenv("ROBOREV_DATA_DIR", filepath.Join(fixture, "data"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(fixture, "config"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+		t.Setenv(name, "")
+	}
+	t.Cleanup(testutil.MockExecutable(t, "agentsview", 1))
+
+	source := newTestGitRepo(t)
+	sha := source.CommitFile("shared.txt", "shared", "shared")
+	clone := filepath.Join(t.TempDir(), "clone")
+	output, err := exec.CommandContext(t.Context(), "git", "clone", "--no-hardlinks", source.Dir, clone).CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	db := testutil.OpenTestDB(t)
+	// Store the same physical root that the daemon records before the clone is
+	// moved. The old path becomes a symlink below, so the normalized fallback
+	// can still identify this repository after the move.
+	resolvedClone, err := filepath.EvalSymlinks(clone)
+	require.NoError(t, err)
+	repo, err := db.GetOrCreateRepo(resolvedClone)
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, repo.ID, sha, "test", "No issues found. review after move")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+
+	moved := clone + "-moved"
+	require.NoError(t, os.Rename(clone, moved))
+	require.NoError(t, os.Symlink(moved, clone))
+	chdir(t, moved)
+
+	shown := runShowCmd(t, "HEAD", "--json")
+	var review storage.Review
+	require.NoError(t, json.Unmarshal([]byte(shown), &review))
+	assert.Contains(t, review.Output, "review after move")
 }
