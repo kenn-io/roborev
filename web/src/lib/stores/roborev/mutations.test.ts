@@ -52,10 +52,14 @@ describe("Roborev mutation ownership", () => {
       navigate: vi.fn(),
     });
 
-    store.rerunJob(17);
+    store.rerunJob(17, "claude-code");
     store.rerunJob(17);
 
     await vi.waitFor(() => expect(rerunJob).toHaveBeenCalledOnce());
+    expect(rerunJob).toHaveBeenCalledWith(
+      expect.objectContaining({ job_id: 17, agent: "claude-code" }),
+      expect.anything(),
+    );
     expect(store.isRerunning(17)).toBe(true);
     rerun.resolve({
       success: true,

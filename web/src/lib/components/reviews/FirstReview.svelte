@@ -26,6 +26,7 @@
   import { getReviewStores } from "../../stores/context";
   import { withPath } from "../../utils/with-path";
   import type { RepositoryReviewFailure } from "../../stores/roborev/jobs.svelte";
+  import AgentOffer from "./AgentOffer.svelte";
   import CodeText from "./CodeText.svelte";
 
   const SETUP_POLL_INTERVAL_MS = 5_000;
@@ -801,7 +802,11 @@
                 After you sign in, click Check again. A warning left by a failed
                 review clears on the agent's next successful run.
               </p>
-              {@render settingsAndCheckAgain()}
+              <AgentOffer
+                signIn={shown.signIn}
+                onswitched={checkAgain}
+                actions={settingsAndCheckAgain}
+              />
               {@render checkError()}
             {:else if shown.agent === "manual"}
               <p class="hint">

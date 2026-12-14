@@ -46,6 +46,8 @@ const state = vi.hoisted(() => ({
   add: vi.fn(),
   setPaused: vi.fn(),
   loadStatus: vi.fn(),
+  getSettings: vi.fn(),
+  putSettings: vi.fn(),
 }));
 vi.mock("../../stores/context", () => ({
   getReviewStores: () => ({
@@ -60,6 +62,7 @@ vi.mock("../../stores/context", () => ({
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
+      isRechecking: () => false,
       recheckAgents: state.recheck,
     },
     roborevJobs: jobs,
@@ -71,6 +74,8 @@ vi.mock("../../api/generated/web-ui/web-ui", () => ({
   reviewWebRepository: state.review,
   addWebRepository: state.add,
   setWebRepositoryPaused: state.setPaused,
+  getWebSettings: state.getSettings,
+  putWebSettings: state.putSettings,
 }));
 let runtime: ReturnType<typeof makeTestAppRuntime>;
 let jobs: ReturnType<typeof createJobsStore>;
@@ -99,6 +104,23 @@ async function copiedCommand(name: string): Promise<string | undefined> {
   } finally {
     writeText.mockRestore();
   }
+}
+
+// Codex is the Reviews default, and Claude Code is installed beside it.
+function settings(
+  reviewAgent = "codex",
+  offered: Partial<{ available: boolean; sign_in_needed: boolean }> = {},
+) {
+  return {
+    revision: "test-revision",
+    review: { agent: reviewAgent, model: "gpt-test", reasoning: "high" },
+    agents: [
+      { name: "codex", available: true },
+      { name: "claude-code", available: true, ...offered },
+    ],
+    overrides: [] as { key: string; label: string; value: string }[],
+    pinned_max_workers: 0,
+  };
 }
 
 beforeEach(() => {
@@ -132,6 +154,8 @@ beforeEach(() => {
   state.add.mockReset();
   state.setPaused.mockReset();
   state.loadStatus.mockReset();
+  state.getSettings.mockReset().mockResolvedValue(settings());
+  state.putSettings.mockReset().mockResolvedValue({});
 });
 
 function httpFailure(status: number, detail: string): Response {
@@ -1491,5 +1515,106 @@ describe("first review", () => {
     expect(
       screen.getByRole("button", { name: "Copy command: roborev review" }),
     ).toBeTruthy();
+  });
+
+  function renderSignedOut(signedOut = "codex") {
+    state.automaticAvailable = false;
+    state.automaticSignIn = `${signedOut} isn't signed in. Sign in to its CLI.`;
+    state.repos = [];
+    return render(FirstReview);
+  }
+  const offerButton = (agent = "claude-code") =>
+    screen.findByRole("button", { name: `Review with ${agent}` });
+
+  it.each([
+    ["codex", "claude-code"],
+    ["claude-code", "codex"],
+  ])("offers the other agent when %s is signed out", async (from, offered) => {
+    state.editSettings = true;
+    state.getSettings.mockResolvedValue({
+      ...settings(""),
+      agents: [{ name: offered, available: true }],
+    });
+    renderSignedOut(from);
+
+    expect(await offerButton(offered)).toBeEnabled();
+    expect(screen.getByText(`${offered} is also installed.`)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Agent settings" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
+  it("saves the offered agent without the old models, then rechecks", async () => {
+    state.editSettings = true;
+    const override = (key: string) => ({ key, label: key, value: "set" });
+    const kept = ["review_agent_fast", "review_backup_model", "fix_model_fast"];
+    state.getSettings.mockResolvedValue({
+      ...settings(),
+      overrides: ["review_model_fast", "review_model_max", ...kept].map(
+        override,
+      ),
+    });
+    renderSignedOut();
+
+    await fireEvent.click(await offerButton());
+
+    await waitFor(() => expect(state.recheck).toHaveBeenCalledOnce());
+    expect(state.putSettings.mock.calls[0]?.[0]).toEqual({
+      revision: "test-revision",
+      review: { agent: "claude-code", model: "", reasoning: "high" },
+      overrides: kept.map(override),
+    });
+    expect(state.putSettings.mock.invocationCallOrder[0]).toBeLessThan(
+      state.recheck.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("says when agents can't be checked after the switch is saved", async () => {
+    state.editSettings = true;
+    state.recheck.mockResolvedValue(false);
+    renderSignedOut();
+
+    await fireEvent.click(await offerButton());
+
+    expect(
+      await screen.findByText("Couldn't check for agents. Try again."),
+    ).toBeTruthy();
+  });
+
+  it("says when the switch can't be saved and lets it be retried", async () => {
+    state.editSettings = true;
+    state.putSettings.mockRejectedValue(httpFailure(409, "stale revision"));
+    renderSignedOut();
+
+    await fireEvent.click(await offerButton());
+
+    expect(
+      await screen.findByText("Couldn't switch the review agent. Try again."),
+    ).toBeTruthy();
+    expect(await offerButton()).toBeEnabled();
+    expect(state.recheck).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["is missing", settings("codex", { available: false })],
+    ["is signed out", settings("codex", { sign_in_needed: true })],
+    ["isn't needed: a third agent is the default", settings("gemini")],
+  ])("has no switch button when the other agent %s", async (_, current) => {
+    state.editSettings = true;
+    state.getSettings.mockResolvedValue(current);
+    renderSignedOut();
+    await screen.findByText("Sign-in needed");
+    await waitFor(() => expect(state.getSettings).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
+    expect(screen.queryByText(/is also installed/)).toBeNull();
+  });
+
+  it("has no switch button when settings are read-only", async () => {
+    renderSignedOut();
+    await screen.findByText("Sign-in needed");
+
+    expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
+    expect(state.getSettings).not.toHaveBeenCalled();
   });
 });
