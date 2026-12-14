@@ -106,7 +106,7 @@ async function copiedCommand(name: string): Promise<string | undefined> {
   }
 }
 
-// Codex is the Reviews default, and Claude Code is installed beside it.
+// Codex is signed out and the Reviews default, beside an installed Claude Code.
 function settings(
   reviewAgent = "codex",
   offered: Partial<{ available: boolean; sign_in_needed: boolean }> = {},
@@ -115,7 +115,7 @@ function settings(
     revision: "test-revision",
     review: { agent: reviewAgent, model: "gpt-test", reasoning: "high" },
     agents: [
-      { name: "codex", available: true },
+      { name: "codex", available: true, sign_in_needed: true },
       { name: "claude-code", available: true, ...offered },
     ],
     overrides: [] as { key: string; label: string; value: string }[],
@@ -1554,7 +1554,10 @@ describe("first review", () => {
       offered: "codex",
       current: {
         ...settings(""),
-        agents: [{ name: "codex", available: true }],
+        agents: [
+          { name: "codex", available: true },
+          { name: "claude-code", available: true, sign_in_needed: true },
+        ],
       },
       model: "",
       kept: [
@@ -1576,6 +1579,7 @@ describe("first review", () => {
         overrides: [...kept, ...dropped],
       });
       state.recheck.mockResolvedValue(false);
+      state.automaticAgent = from;
       renderSignedOut(from);
 
       const button = await offerButton(offered);
@@ -1618,13 +1622,14 @@ describe("first review", () => {
     expect(state.recheck).not.toHaveBeenCalled();
   });
 
-  // Either agent could take over, but one reasoning level still names `agent`.
-  const levelNames = (agent: string) => ({
+  // One reasoning level still names the signed-out agent.
+  const levelNames = (agent: string, from = agent) => ({
     ...settings(""),
-    agents: [
-      { name: "codex", available: true },
-      { name: "claude-code", available: true },
-    ],
+    agents: ["codex", "claude-code"].map((name) => ({
+      name,
+      available: true,
+      sign_in_needed: name === from,
+    })),
     overrides: [override("review_agent_high", agent)],
   });
 
@@ -1643,10 +1648,15 @@ describe("first review", () => {
       levelNames("claude-code"),
       "claude-code",
     ],
-    ["a reasoning level names claude", levelNames("claude"), "claude-code"],
+    [
+      "a reasoning level names claude",
+      levelNames("claude", "claude-code"),
+      "claude-code",
+    ],
   ])("has no switch button when %s", async (_, current, from = "codex") => {
     state.editSettings = true;
     state.getSettings.mockResolvedValue(current);
+    state.automaticAgent = from;
     renderSignedOut(from);
     await screen.findByText("Sign-in needed");
     await new Promise((resolve) => setTimeout(resolve));

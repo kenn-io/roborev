@@ -50,8 +50,13 @@
     return name === "claude" ? "claude-code" : name;
   }
 
-  // Whether the settings let `agent` stand in for `from`. A reasoning level that
-  // names `from` would keep using it after a switch.
+  // The configured default agent, else the one automatic reviews inherit.
+  function currentAgent(settings: WebSettings, automatic: string): string {
+    return agentName(settings.review.agent || automatic);
+  }
+
+  // Whether the settings let `agent` stand in for `from`, which is still signed
+  // out. A reasoning level that names `from` would keep using it after a switch.
   function canOffer(
     settings: WebSettings,
     agent: string,
@@ -61,6 +66,9 @@
       settings.agents.some(
         (entry) =>
           entry.name === agent && entry.available && !entry.sign_in_needed,
+      ) &&
+      settings.agents.some(
+        (entry) => entry.name === from && entry.sign_in_needed,
       ) &&
       !settings.overrides.some(
         ({ key, value }) =>
@@ -73,15 +81,15 @@
     const at = signIn;
     const from = signedOut;
     const agent = offered;
+    const automatic = stores.roborevDaemon?.getAutomaticReviewAgent() ?? "";
     if (!agent || rechecking || !stores.getCapabilities().editSettings) return;
     const request = runtime.runCommand(
       readSettings.pipe(
         Effect.tap((settings) =>
           Effect.sync(() => {
-            const current = agentName(settings.review.agent);
             offeredFor =
               canOffer(settings, agent, from) &&
-              (current === "" || current === from)
+              currentAgent(settings, automatic) === from
                 ? at
                 : "";
           }),
@@ -108,10 +116,13 @@
     runtime.runCommand(
       readSettings.pipe(
         Effect.flatMap((settings) => {
-          const current = agentName(settings.review.agent);
+          const current = currentAgent(
+            settings,
+            stores.roborevDaemon?.getAutomaticReviewAgent() ?? "",
+          );
           const allowed = canOffer(settings, agent, from);
           if (allowed && current === agent) return switched;
-          if (!allowed || (current !== "" && current !== from)) {
+          if (!allowed || current !== from) {
             return Effect.sync(() => {
               offeredFor = "";
             });

@@ -4,6 +4,7 @@
   import { Button } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
   import { canRerunJob } from "../../utils/roborev-panel";
+  import { reviewTypeLabel } from "../../utils/roborev-review-type";
   import AgentOffer from "./AgentOffer.svelte";
   import CodeText from "./CodeText.svelte";
 
@@ -34,7 +35,8 @@
   const failureSummary = $derived(signInFailure?.[1] ?? failureReason);
   const failureDetails = $derived(signInFailure?.[2] ?? "");
   // The failed review that another agent could rerun: an ordinary review that
-  // failed sign-in. Other reruns keep their agent.
+  // failed sign-in. Other reruns keep their agent, and security and design
+  // reviews can have their own.
   const offerJob = $derived(
     signInFailure &&
       selectedJob &&
@@ -42,6 +44,9 @@
       canRerunJob(selectedJob) &&
       ["review", "range", "dirty"].includes(selectedJob.job_type) &&
       selectedJob.source !== "review_prompt" &&
+      ["default", "exhaustive"].includes(
+        reviewTypeLabel(selectedJob.review_type),
+      ) &&
       !selectedJob.experiments?.length
       ? selectedJob
       : undefined,

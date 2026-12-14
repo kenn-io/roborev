@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   error: "",
   job: {} as Partial<ReviewJob>,
   daemonSignIn: "",
+  automaticAgent: "codex",
   rerun: vi.fn(),
   getSettings: vi.fn(),
   putSettings: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("../../stores/context", () => ({
     getCapabilities: () => ({ editSettings: true, rerunJob: true }),
     roborevDaemon: {
       getAutomaticReviewAgentSignIn: () => state.daemonSignIn,
+      getAutomaticReviewAgent: () => state.automaticAgent,
       isRechecking: () => false,
       recheckAgents: state.recheck,
     },
@@ -72,6 +74,7 @@ afterEach(() => {
   state.error = "";
   state.job = {};
   state.daemonSignIn = "";
+  state.automaticAgent = "codex";
   selected.clear();
   state.rerun.mockReset();
   state.getSettings.mockReset();
@@ -86,7 +89,7 @@ function settings(reviewAgent = "codex") {
   return {
     review: { agent: reviewAgent, model: "", reasoning: "" },
     agents: [
-      { name: "codex", available: true },
+      { name: "codex", available: true, sign_in_needed: true },
       { name: "claude-code", available: true },
     ],
     overrides: [],
@@ -252,6 +255,55 @@ describe("ReviewContent", () => {
     expect(state.rerun).not.toHaveBeenCalled();
   });
 
+  it("has no switch button once the failed agent is signed in again", async () => {
+    failOnSignIn();
+    state.getSettings.mockResolvedValue({
+      ...settings(),
+      agents: [
+        { name: "codex", available: true },
+        { name: "claude-code", available: true },
+      ],
+    });
+    render(ReviewContent);
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
+  });
+
+  it("has no switch button when the inherited default is a third agent", async () => {
+    failOnSignIn();
+    state.getSettings.mockResolvedValue(settings(""));
+    state.automaticAgent = "gemini";
+    render(ReviewContent);
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
+  });
+
+  it("keeps an inherited default changed after the button appeared", async () => {
+    failOnSignIn();
+    state.getSettings.mockResolvedValue(settings(""));
+    render(ReviewContent);
+    const button = await offerButton();
+    state.automaticAgent = "gemini";
+
+    await fireEvent.click(button);
+
+    await vi.waitFor(() => expect(button).not.toBeInTheDocument());
+    expect(state.putSettings).not.toHaveBeenCalled();
+    expect(state.rerun).not.toHaveBeenCalled();
+  });
+
+  it.each(["default", "exhaustive"])(
+    "offers to switch a failed %s review",
+    async (review_type) => {
+      failOnSignIn({ review_type });
+      render(ReviewContent);
+
+      expect(await offerButton()).toBeEnabled();
+    },
+  );
+
   it("clears a switch error when another failed review is selected", async () => {
     failOnSignIn();
     state.putSettings.mockRejectedValue(new Response(null, { status: 409 }));
@@ -274,6 +326,8 @@ describe("ReviewContent", () => {
       { experiments: [{} as NonNullable<ReviewJob["experiments"]>[number]] },
     ],
     ["is a panel member's", { panel_role: "member" }],
+    ["is a security review's", { review_type: "security" }],
+    ["is a design review's", { review_type: "design" }],
   ])("has no switch button when the failure %s", async (_, job) => {
     failOnSignIn(job);
     render(ReviewContent);
