@@ -88,6 +88,30 @@ sudo dnf install ./roborev_<version>_linux_amd64.rpm
 The packages install the `roborev` binary to `/usr/bin` and include user-level
 systemd units for the daemon.
 
+## Container Image
+
+Releases publish `ghcr.io/kenn-io/roborev:<version>` for `linux/amd64` and
+`linux/arm64`. The image runs `roborev daemon run` in the foreground as UID and
+GID `1000`. `/data` is both `HOME` and the data directory, so the database,
+logs, and `/data/config.toml` live there. Keep `/data` on a volume:
+
+```bash
+docker run -d --name roborev -v roborev-data:/data \
+  ghcr.io/kenn-io/roborev:<version>
+```
+
+The daemon API and browser listener bind loopback inside the container. Run CLI
+commands there:
+
+```bash
+docker exec roborev roborev status
+```
+
+The image includes Git but no review agents, so it rejects reviews until an
+agent can run. Build a derived image that installs the [agents](agents/index.md)
+you use. Repositories must be mounted at the paths the daemon records for them.
+`roborev update` refuses to replace the binary; pull a newer image instead.
+
 ## Go Install
 
 If you have Go installed:

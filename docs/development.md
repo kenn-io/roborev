@@ -29,8 +29,9 @@ go build \
 ```
 
 - `roborev update`, including `--force`, refuses to replace these builds. For
-    `homebrew`, the message tells users to run `brew upgrade roborev`. Other
-    names get a message naming the package.
+    `homebrew`, the message tells users to run `brew upgrade roborev`. For
+    `docker`, it tells them to pull a newer image. Other names get a message
+    naming the package.
 - `roborev update --check` still reports newer releases and says to upgrade
     through the package manager.
 - The terminal interface skips update checks and update notifications.
@@ -47,6 +48,30 @@ make homebrew VERSION=1.2.3 BINDIR=/path/to/bin
 
 Other `make` and GoReleaser builds read `Distribution` from the `DISTRIBUTION`
 variable, which is empty by default.
+
+### Container image
+
+`docker-bake.hcl` defines the release image, which the external release process
+publishes as `ghcr.io/kenn-io/roborev:<version>`. Its `image` target builds a
+local image, and the `oci-amd64` and `oci-arm64` targets write one OCI archive
+per platform to `OCI_OUTPUT_DIR`. The targets read `VERSION` (the release tag,
+such as `v1.2.3`, which `roborev version` prints), `OCI_VERSION` (the bare
+version label), `REVISION`, and `BUILD_DATE`. `COMMIT` belongs to the shared
+release contract; roborev does not stamp it.
+
+`docker/release/Dockerfile` builds the web bundle and a `CGO_ENABLED=0` binary
+with `Distribution` set to `docker` and no telemetry key. The runtime stage is
+Debian rather than Alpine: `internal/proctrack` uses purego, which links the
+binary against the glibc loader even without cgo.
+
+```bash
+docker buildx bake image --load --set image.tags=roborev:local
+```
+
+The `release-image` CI job builds both archives, then runs the native image to
+check its version, embedded web assets, user, update refusal, and that a
+registered repository survives a restart. tini is PID 1, so agent subprocesses
+that outlive their parent are reaped. It publishes nothing.
 
 ## Project Structure
 

@@ -329,15 +329,20 @@ func reviewText(review *storage.Review, all bool, ep daemon.DaemonEndpoint) stri
 	}
 	output, folded := review.FoldedOutput()
 	if folded {
-		command := "roborev"
-		if serverAddr != "" {
-			addr := ep.ConfigAddr()
-			if ep.IsRemote() {
-				addr = ep.BaseURL()
-			}
-			command += " --server " + daemon.ShellEscape(addr)
-		}
-		output = strings.TrimSuffix(output, "\n") + fmt.Sprintf(".\nTo list them:\n  %s job show --job %d --all", command, review.JobID)
+		output = strings.TrimSuffix(output, "\n") + fmt.Sprintf(".\nTo list them:\n  %s job show --job %d --all", followupCommand(ep), review.JobID)
 	}
 	return output
+}
+
+// followupCommand is the roborev invocation for a suggested next command. It
+// keeps an explicit --server selection, including a remote URL's path.
+func followupCommand(ep daemon.DaemonEndpoint) string {
+	if serverAddr == "" {
+		return "roborev"
+	}
+	addr := ep.ConfigAddr()
+	if ep.IsRemote() {
+		addr = ep.BaseURL()
+	}
+	return "roborev --server " + daemon.ShellEscape(addr)
 }

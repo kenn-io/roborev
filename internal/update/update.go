@@ -81,6 +81,8 @@ func UpgradeHint() string {
 	switch version.Distribution {
 	case "homebrew":
 		return "Homebrew manages this installation; use 'brew upgrade roborev' to update"
+	case "docker":
+		return "The container image manages this installation; pull a newer ghcr.io/kenn-io/roborev image to update"
 	default:
 		return fmt.Sprintf("Package %q manages this installation; upgrade roborev through that package manager", version.Distribution)
 	}

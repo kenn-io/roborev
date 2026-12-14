@@ -76,6 +76,28 @@ func TestUpdaterPerformUpdateRefusesPackageManagedBuild(t *testing.T) {
 	assert.Empty(reporter.steps.String())
 }
 
+func TestUpgradeHintNamesTheDeliveryChannel(t *testing.T) {
+	original := version.Distribution
+	t.Cleanup(func() { version.Distribution = original })
+
+	tests := []struct {
+		distribution string
+		want         string
+	}{
+		{"", ""},
+		{"kenn", ""},
+		{"homebrew", "Homebrew manages this installation; use 'brew upgrade roborev' to update"},
+		{"docker", "The container image manages this installation; pull a newer ghcr.io/kenn-io/roborev image to update"},
+		{"nix", `Package "nix" manages this installation; upgrade roborev through that package manager`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.distribution, func(t *testing.T) {
+			version.Distribution = tt.distribution
+			assert.Equal(t, tt.want, UpgradeHint())
+		})
+	}
+}
+
 func TestUpdaterCheckForUpdateSkipsNetworkWithFreshCache(t *testing.T) {
 	cacheDir := t.TempDir()
 	now := time.Date(2026, 3, 19, 12, 0, 0, 0, time.UTC)
