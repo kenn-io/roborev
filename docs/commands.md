@@ -377,6 +377,11 @@ roborev job log 42             # View job log
 | `--analysis-type <name>` | Filter by the recorded `roborev analyze` type |
 | `--file <path>` | Filter by an exact recorded repository-relative file path; repeatable |
 
+When a job has no review yet, `job show` still exits nonzero but reports its
+known state. Queued or running jobs include a `job wait --job <id>` command;
+canceled jobs identify the cancellation, and failed jobs include the recorded
+failure reason. A missing job ID remains a distinct `no review found` error.
+
 `roborev job list` filters to the current branch by default. Use
 `--all-branches` to omit the branch filter. `--all-branches` and `--branch`
 cannot be combined.

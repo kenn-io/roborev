@@ -555,7 +555,7 @@ func TestShowPromptForJob(t *testing.T) {
 	assert.Equal(t, "Review this diff please", review.Prompt)
 	cmd := showCmd()
 	cmd.SetArgs([]string{"--job", "42"})
-	assertErrorContains(t, cmd.Execute(), "no review found")
+	assertErrorContains(t, cmd.Execute(), "job 42 failed")
 
 	t.Run("completed review uses stored review prompt", func(t *testing.T) {
 		mockReviewDaemon(t, storage.Review{JobID: 42, Agent: "codex", Prompt: "Completed review instructions", Job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusDone}})
@@ -614,6 +614,104 @@ func TestShowSkippedJob(t *testing.T) {
 	assert.Equal(t, reason, review.Job.SkipReason)
 }
 
+func TestShowJobWithoutReview(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		job     *storage.ReviewJob
+		message string
+		hint    string
+	}{
+		{name: "queued", job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusQueued}, message: "job 42 is queued", hint: "run roborev job wait --job 42 to wait for it"},
+		{name: "running", job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusRunning}, message: "job 42 is running", hint: "run roborev job wait --job 42 to wait for it"},
+		{name: "canceled", job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusCanceled}, message: "job 42 was canceled", hint: "inspect the job log with roborev job log 42"},
+		{name: "failed", job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusFailed, Error: "synthetic failure"}, message: "job 42 failed: synthetic failure", hint: "inspect the job log with roborev job log 42"},
+		{name: "missing", message: "no review found for job 42", hint: "run 'roborev job show --help' for usage and examples"},
+	} {
+		for _, jsonOutput := range []bool{false, true} {
+			for _, explicit := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/json=%t/explicit=%t", tc.name, jsonOutput, explicit), func(t *testing.T) {
+					isolateDaemonSelection(t)
+					daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						switch r.URL.Path {
+						case "/api/review":
+							http.NotFound(w, r)
+						case "/api/jobs":
+							assert.Equal(t, "42", r.URL.Query().Get("id"))
+							jobs := []storage.ReviewJob{}
+							if tc.job != nil {
+								jobs = append(jobs, *tc.job)
+							}
+							assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"jobs": jobs}))
+						}
+					}))
+					args := []string{"job", "show"}
+					if explicit {
+						args = append(args, "--job")
+					}
+					args = append(args, "42")
+					if jsonOutput {
+						args = append(args, "--json")
+					}
+					root := newRootCmd()
+					var out, stderr bytes.Buffer
+					root.SetOut(&out)
+					root.SetErr(&stderr)
+					assert.Equal(t, 1, executeCLI(root, args))
+					assert.Empty(t, out.String())
+					if jsonOutput {
+						var envelope struct {
+							Error struct {
+								Code     string `json:"code"`
+								Message  string `json:"message"`
+								Hint     string `json:"hint"`
+								ExitCode int    `json:"exit_code"`
+							} `json:"error"`
+						}
+						require.NoError(t, json.Unmarshal(stderr.Bytes(), &envelope))
+						assert.Equal(t, "runtime", envelope.Error.Code)
+						assert.Equal(t, tc.message, envelope.Error.Message)
+						assert.Equal(t, tc.hint, envelope.Error.Hint)
+						assert.Equal(t, 1, envelope.Error.ExitCode)
+					} else {
+						assert.Contains(t, stderr.String(), tc.message)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestShowJobStateHintKeepsSelectedServer(t *testing.T) {
+	isolateDaemonSelection(t)
+	mock := daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/review":
+			http.NotFound(w, r)
+		case "/api/jobs":
+			assert.Equal(t, "42", r.URL.Query().Get("id"))
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{{
+				ID: 42, Status: storage.JobStatusRunning,
+			}}})
+		}
+	}))
+	addr := strings.TrimPrefix(mock.Server.URL, "http://")
+	root := newRootCmd()
+	var out, stderr bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&stderr)
+	assert.Equal(t, 1, executeCLI(root, []string{"--server", addr, "job", "show", "--job", "42", "--json"}))
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+			Hint    string `json:"hint"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(stderr.Bytes(), &envelope))
+	assert.Equal(t, "job 42 is running", envelope.Error.Message)
+	assert.Equal(t, "run roborev --server '"+addr+"' job wait --job 42 to wait for it", envelope.Error.Hint)
+	assert.NotContains(t, envelope.Error.Hint, "job show --help")
+}
+
 func TestShowNoComments(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")
@@ -643,7 +741,7 @@ func TestShowNumericRefFallback(t *testing.T) {
 	}{
 		{name: "commit review takes precedence", args: []string{"12345"}, refStatus: http.StatusOK, wantOutput: "commit review", wantCalls: []string{"sha"}},
 		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "job"}},
-		{name: "missing both identifies job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "no review found for job 12345", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}}, // the job lookup checks for a skip
+		{name: "missing both identifies job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "no review found for job 12345", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}},
 		{name: "server error does not retry", args: []string{"12345"}, refStatus: http.StatusInternalServerError, wantError: "500", wantCalls: []string{"sha"}},
 		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}},
 		{name: "explicit job skips ref", args: []string{"--job", "12345"}, jobStatus: http.StatusOK, wantOutput: "job review", wantCalls: []string{"job"}},
@@ -690,7 +788,11 @@ func TestShowNumericRefFallback(t *testing.T) {
 				case "/api/jobs":
 					record("prompt")
 					assert.Equal(t, "12345", r.URL.Query().Get("id"))
-					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}}})
+					var jobs []storage.ReviewJob
+					if tc.name == "prompt falls back to stored job" {
+						jobs = append(jobs, storage.ReviewJob{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"})
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
 				}
 			}))
 			cmd := showCmd()
