@@ -292,11 +292,13 @@ jobs:
           container=""
           trap 'if [ -n "$container" ]; then docker logs "$container" || true; docker rm -f "$container" >/dev/null || true; fi' EXIT
           container=$(docker run -d -v "$data_dir:/data" "$image")
+          # --server pins every command to the image's daemon, so a command
+          # cannot start a second daemon and hide a failed entrypoint.
+          rr() { docker exec "$container" roborev --server 127.0.0.1:7373 "$@"; }
           wait_ready() {
             for ((attempt=0; attempt<60; attempt++)); do
               # workflowretry: allow Poll the local daemon for readiness.
-              # --server reports an unreachable daemon instead of starting one.
-              if docker exec "$container" roborev status --server 127.0.0.1:7373 >/dev/null 2>&1; then
+              if rr daemon status --json 2>/dev/null | jq -e '.running == true' >/dev/null; then
                 return 0
               fi
               sleep 1
@@ -306,14 +308,14 @@ jobs:
           }
           wait_ready
           test "$(docker exec "$container" id -u)" = 1000
-          docker exec "$container" roborev status
+          test "$(docker exec "$container" cat /proc/1/comm)" = tini
           docker exec "$container" sh -c 'git init -q /data/fixture &&
-            git -C /data/fixture -c user.name=smoke -c user.email=smoke@example.invalid commit -q --allow-empty -m fixture &&
-            cd /data/fixture && roborev init --no-daemon'
-          docker exec "$container" roborev repo list | grep -F fixture
+            git -C /data/fixture -c user.name=smoke -c user.email=smoke@example.invalid commit -q --allow-empty -m fixture'
+          docker exec -w /data/fixture "$container" roborev --server 127.0.0.1:7373 init --no-daemon
+          rr repo list | grep -F fixture
           docker restart "$container"
           wait_ready
-          docker exec "$container" roborev repo list | grep -F fixture
+          rr repo list | grep -F fixture
           docker exec "$container" test -s /data/reviews.db
 
   test:

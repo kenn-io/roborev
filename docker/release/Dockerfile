@@ -43,9 +43,11 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 # glibc's loader even with CGO_ENABLED=0. Match the build stage's Debian.
 FROM debian:bookworm-slim
 
-# The daemon runs git for every review.
+# The daemon runs git for every review. tini runs as PID 1 and reaps agent
+# subprocesses that outlive their parent; roborev reaps only the processes it
+# started.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git \
+    && apt-get install -y --no-install-recommends ca-certificates git tini \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1000 roborev \
     && useradd -u 1000 -g roborev -d /data -m -s /usr/sbin/nologin roborev
@@ -56,5 +58,5 @@ ENV HOME=/data \
     ROBOREV_DATA_DIR=/data
 WORKDIR /data
 USER 1000:1000
-ENTRYPOINT ["/usr/local/bin/roborev"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/roborev"]
 CMD ["daemon", "run"]
