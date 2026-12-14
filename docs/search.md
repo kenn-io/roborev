@@ -88,7 +88,10 @@ the job ID, metadata, and excerpt of the member selected by ranking.
 
 Filters apply to each matching member before grouping. For example, an open
 panel member can satisfy `--open` even when the panel synthesis review is
-closed. The returned job ID still identifies the matching member.
+closed. The returned job ID still identifies the matching member. Running
+`roborev job show --json` on that member returns its synthesis parent in
+`panel.synthesis_job_id`, and the MCP review detail returns it in
+`job.synthesis_job_id`. Comment on and close the parent, not the member.
 
 ## Coverage and result state
 

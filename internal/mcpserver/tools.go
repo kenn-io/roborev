@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"uuid"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -99,6 +100,9 @@ type jobRow struct {
 	StartedAt     *time.Time             `json:"started_at,omitempty"`
 	FinishedAt    *time.Time             `json:"finished_at,omitempty"`
 	ParentJobID   *int64                 `json:"parent_job_id,omitempty"`
+	// SynthesisJobID is set on a panel member's review detail: the
+	// synthesis parent to comment on and close instead of the member.
+	SynthesisJobID *int64 `json:"synthesis_job_id,omitempty"`
 }
 
 type listJobsOutput struct {
@@ -434,6 +438,12 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 	}
 	if review.Job != nil {
 		row := newJobRow(review.Job)
+		if review.Job.PanelRole == storage.PanelRoleMember && review.Job.PanelRunUUID != nil {
+			row.SynthesisJobID, err = s.panelSynthesisJobID(ctx, *review.Job.PanelRunUUID)
+			if err != nil {
+				return reviewOutput{}, err
+			}
+		}
 		out.Job = &row
 		out.Verdict = row.Verdict
 		out.FindingCounts = row.FindingCounts
@@ -449,6 +459,21 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		}
 	}
 	return out, nil
+}
+
+// panelSynthesisJobID returns the job ID of a panel run's synthesis parent,
+// or nil if the run has none.
+func (s *Server) panelSynthesisJobID(ctx context.Context, run uuid.UUID) (*int64, error) {
+	page, err := s.backend.ListJobs(ctx, JobsQuery{PanelRun: run})
+	if err != nil {
+		return nil, err
+	}
+	for i := range page.Jobs {
+		if page.Jobs[i].PanelRole == storage.PanelRoleSynthesis {
+			return &page.Jobs[i].ID, nil
+		}
+	}
+	return nil, nil
 }
 
 func (s *Server) listComments(ctx context.Context, in reviewRefInput) (listCommentsOutput, error) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -184,6 +185,11 @@ func TestHTTPBackendListJobsByIDAndGitRef(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "abc123", d.requests[1].Query().Get("git_ref"))
 	assert.Equal(t, "1", d.requests[1].Query().Get("limit"))
+	run := uuid.MustParse("00000000-0000-4000-8000-000000000003")
+	_, err = backend.ListJobs(t.Context(), JobsQuery{PanelRun: run})
+	require.NoError(t, err)
+	assert.Equal(t, run.String(), d.requests[2].Query().Get("panel_run")) //nolint:forbidigo // HTTP query text boundary.
+	assert.False(t, d.requests[2].Query().Has("limit"), "an unbounded panel run request returns the whole run")
 }
 
 func TestHTTPBackendSearchSerializesEveryFilterAndPreservesResponse(t *testing.T) {

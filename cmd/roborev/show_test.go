@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,7 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 			hint := openReviewHint(storage.Review{
 				JobID: 7, Closed: tc.closed, VerdictBool: tc.verdict,
 				Job: &storage.ReviewJob{ID: 7, JobType: tc.jobType},
-			}, tc.command)
+			}, nil, tc.command)
 			if tc.wantNext == "" {
 				assert.Nil(t, hint)
 				return
@@ -118,13 +119,126 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 	}
 }
 
+// TestShowPanelMemberHintClosesSynthesis follows the hint from a failing panel
+// member against a real daemon: it must close the run's synthesis parent, which
+// is what open-review listings report, and stop suggesting a close afterwards.
+func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("follows the Unix shell form of the hint")
+	}
+	isolateDaemonSelection(t)
+	db := testutil.OpenTestDB(t)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	daemonFromHandler(t, server.Handler())
+	ep := getDaemonEndpoint()
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
+	}
+
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	runUUID := testUUID("member-hint-run")
+	members, synthesis, err := db.EnqueuePanelRun([]storage.EnqueueOpts{{
+		RepoID: repo.ID, GitRef: "base..head", Agent: "test", JobType: storage.JobTypeRange,
+		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember, PanelMemberName: "alpha",
+	}}, storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "base..head", Agent: "test", JobType: storage.JobTypeSynthesis,
+		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "single",
+	})
+	require.NoError(t, err)
+	require.Len(t, members, 1)
+	member := members[0]
+	claimed, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, member.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, member.ID, "test", "prompt", "- High - Member finding"))
+	require.NoError(t, db.MaybeReleasePanelSynthesis(runUUID))
+	claimed, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, synthesis.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, synthesis.ID, "test", "prompt", "- High - Member finding"))
+
+	type showOutput struct {
+		Panel *showPanelBlock `json:"panel"`
+		Hints []cliHint       `json:"hints"`
+	}
+	showMember := func() showOutput {
+		t.Helper()
+		run := runCLI(t, "job", "show", "--job", strconv.FormatInt(member.ID, 10), "--json")
+		require.NoError(t, run.err, run.stderr)
+		var out showOutput
+		require.NoError(t, json.Unmarshal([]byte(run.stdout), &out))
+		return out
+	}
+
+	out := showMember()
+	require.NotNil(t, out.Panel)
+	assert.Equal(t, synthesis.ID, out.Panel.SynthesisJobID)
+	assert.Equal(t, "single", out.Panel.Name)
+	require.Len(t, out.Panel.Members, 1)
+	assert.Equal(t, member.ID, out.Panel.Members[0].JobID)
+	require.Len(t, out.Hints, 1)
+	assert.Equal(t, "review_open", out.Hints[0].Code)
+	assert.Equal(t, fmt.Sprintf("review %d is a panel member; its combined review %d is open. After the findings are fixed or answered, record what changed and close review %d", member.ID, synthesis.ID, synthesis.ID), out.Hints[0].Message)
+
+	// Run the suggested commands exactly as the hint prints them.
+	for command := range strings.SplitSeq(strings.ReplaceAll(out.Hints[0].Next, `"<what changed>"`, "fixed"), " && ") {
+		args := strings.Fields(command)
+		require.Equal(t, "roborev", args[0])
+		run := runCLI(t, args[1:]...)
+		require.NoError(t, run.err, run.stderr)
+	}
+
+	parent, err := db.GetReviewByJobID(synthesis.ID)
+	require.NoError(t, err)
+	assert.True(t, parent.Closed, "the hint must close the synthesis parent")
+	memberReview, err := db.GetReviewByJobID(member.ID)
+	require.NoError(t, err)
+	assert.False(t, memberReview.Closed, "the matching member stays as it was")
+
+	out = showMember()
+	require.NotNil(t, out.Panel, "the member still identifies its parent once the parent is closed")
+	assert.Equal(t, synthesis.ID, out.Panel.SynthesisJobID)
+	assert.Empty(t, out.Hints, "no close hint once the parent is closed")
+}
+
+func TestShowPanelMemberHintRequiresOpenFailedSynthesis(t *testing.T) {
+	member := storage.Review{
+		JobID: 5, VerdictBool: new(0),
+		Job: &storage.ReviewJob{ID: 5, JobType: storage.JobTypeRange, PanelRole: storage.PanelRoleMember},
+	}
+	for _, tc := range []struct {
+		name      string
+		synthesis *storage.ReviewJob
+		wantHint  bool
+	}{
+		{name: "open failed parent", synthesis: &storage.ReviewJob{ID: 9, Closed: new(false), Verdict: new("F")}, wantHint: true},
+		{name: "parent not found", synthesis: nil},
+		{name: "parent has no review yet", synthesis: &storage.ReviewJob{ID: 9}},
+		{name: "closed parent", synthesis: &storage.ReviewJob{ID: 9, Closed: new(true), Verdict: new("F")}},
+		{name: "passing parent", synthesis: &storage.ReviewJob{ID: 9, Closed: new(false), Verdict: new("P")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hint := openReviewHint(member, tc.synthesis, "roborev")
+			if !tc.wantHint {
+				assert.Nil(t, hint)
+				return
+			}
+			require.NotNil(t, hint)
+			assert.Contains(t, hint.Next, "job close 9")
+			assert.NotContains(t, hint.Next, "job close 5")
+		})
+	}
+}
+
 func TestShowHintPowerShellConditionalClose(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("exercises Windows PowerShell")
 	}
 	hint := openReviewHint(storage.Review{
 		JobID: 7, VerdictBool: new(0), Job: &storage.ReviewJob{ID: 7, JobType: storage.JobTypeReview},
-	}, "roborev")
+	}, nil, "roborev")
 	for _, tc := range []struct {
 		name string
 		code int

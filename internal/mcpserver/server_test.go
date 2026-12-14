@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"uuid"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -505,6 +506,49 @@ func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
 	var failure toolErrorOutput
 	decodeText(t, result, &failure)
 	assert.Equal(ErrorCodeInvalidArgument, failure.Error.Code)
+}
+
+func TestGetReviewGivesPanelMemberItsSynthesisParent(t *testing.T) {
+	run := uuid.MustParse("00000000-0000-4000-8000-000000000002")
+	var queries []JobsQuery
+	backend := &fakeBackend{
+		getReviewFn: func(_ context.Context, ref ReviewRef) (*storage.Review, error) {
+			job := &storage.ReviewJob{ID: ref.JobID, JobType: storage.JobTypeRange, PanelRunUUID: &run}
+			switch ref.JobID {
+			case 1:
+				job.PanelRole = storage.PanelRoleMember
+			case 2:
+				job.JobType, job.PanelRole = storage.JobTypeSynthesis, storage.PanelRoleSynthesis
+			}
+			return &storage.Review{JobID: ref.JobID, Job: job}, nil
+		},
+		listJobsFn: func(_ context.Context, q JobsQuery) (JobsPage, error) {
+			queries = append(queries, q)
+			return JobsPage{Jobs: []storage.ReviewJob{
+				{ID: 1, PanelRole: storage.PanelRoleMember, PanelRunUUID: &run},
+				{ID: 2, PanelRole: storage.PanelRoleSynthesis, PanelRunUUID: &run},
+			}}, nil
+		},
+	}
+	session := connectSession(t, backend)
+
+	result := callTool(t, session, "roborev_get_review", map[string]any{"job_id": 1})
+	require.False(t, result.IsError)
+	var out reviewOutput
+	decodeText(t, result, &out)
+	require.NotNil(t, out.Job)
+	assert.Equal(t, storage.PanelRoleMember, out.Job.PanelRole)
+	require.NotNil(t, out.Job.SynthesisJobID)
+	assert.Equal(t, int64(2), *out.Job.SynthesisJobID)
+	assert.Equal(t, []JobsQuery{{PanelRun: run}}, queries)
+
+	result = callTool(t, session, "roborev_get_review", map[string]any{"job_id": 2})
+	require.False(t, result.IsError)
+	out = reviewOutput{}
+	decodeText(t, result, &out)
+	require.NotNil(t, out.Job)
+	assert.Nil(t, out.Job.SynthesisJobID, "a synthesis parent does not point elsewhere")
+	assert.Len(t, queries, 1, "only member detail looks up its run")
 }
 
 func TestBackendErrorsCarryStableCodes(t *testing.T) {
