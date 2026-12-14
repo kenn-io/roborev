@@ -799,6 +799,7 @@ func TestShowNumericRefFallback(t *testing.T) {
 					if r.URL.Query().Has("sha") {
 						record("sha")
 						assert.Equal(t, sha, r.URL.Query().Get("sha"))
+						assert.NotEmpty(t, r.URL.Query().Get("repo"))
 						if !assert.NotZero(t, tc.refStatus, "unexpected ref lookup") {
 							w.WriteHeader(http.StatusInternalServerError)
 							return
@@ -810,6 +811,7 @@ func TestShowNumericRefFallback(t *testing.T) {
 					} else {
 						record("job")
 						assert.Equal(t, "12345", r.URL.Query().Get("job_id"))
+						assert.False(t, r.URL.Query().Has("repo"))
 						if !assert.NotZero(t, tc.jobStatus, "unexpected job lookup") {
 							w.WriteHeader(http.StatusInternalServerError)
 							return

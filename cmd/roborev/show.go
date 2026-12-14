@@ -265,6 +265,7 @@ Examples:
 				// the job error below) knows the commit was tried first.
 				fmt.Fprintf(cmd.ErrOrStderr(), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				query.Del("sha")
+				query.Del("repo")
 				query.Set("job_id", numericRefArg)
 				displayRef = "job " + numericRefArg
 				jobIDForPromptFallback = numericRefJobID
