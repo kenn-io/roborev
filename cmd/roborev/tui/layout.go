@@ -70,6 +70,19 @@ func layoutString(layout splitlayout.Mode) string {
 	return "stacked"
 }
 
+// parseLayoutPreference reads the [tui] layout setting. It reports false for
+// an empty or unknown value, which leaves the layout to the terminal size.
+func parseLayoutPreference(value string) (splitlayout.Mode, bool) {
+	switch value {
+	case "split":
+		return splitlayout.Split, true
+	case "stacked":
+		return splitlayout.Stacked, true
+	default:
+		return splitlayout.Stacked, false
+	}
+}
+
 // detailFollowDebounce coalesces held-down queue navigation into a single
 // detail fetch (kata uses the same value).
 const detailFollowDebounce = 75 * time.Millisecond

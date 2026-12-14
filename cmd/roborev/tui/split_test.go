@@ -1361,6 +1361,20 @@ func TestToggleLayoutKey(t *testing.T) {
 	assert.NotEmpty(m.flashMessage)
 }
 
+func TestToggleLayoutKeyDoesNotWriteConfig(t *testing.T) { //nolint:paralleltest // t.Setenv of ROBOREV_DATA_DIR
+	tmpDir := setupTuiTestEnv(t)
+	m := splitModel(withDimensions(150, 40))
+
+	res, cmd := m.handleToggleLayoutKey()
+	m = res.(model)
+	require.Equal(t, splitlayout.Stacked, m.layout)
+	collectMsgs(cmd)
+
+	_, err := os.Stat(filepath.Join(tmpDir, "config.toml"))
+	assert.True(t, os.IsNotExist(err),
+		"L changes the layout for the session only; [tui] layout is set by hand")
+}
+
 // TestBootstrapDetailPreservesScrollOnMatchingReview covers entering split
 // (via L) when a full-screen review is already open and matches the current
 // selection: nothing needs fetching, so maybeBootstrapDetail must not

@@ -826,6 +826,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 	columnBorders := false
 	tasksEnabled := false
 	splitListWidth := 0
+	layoutPref := ""
 	hiddenCols := parseHiddenColumns(nil)
 	colOrder := parseColumnOrder(nil)
 	taskColOrder := parseTaskColumnOrder(nil)
@@ -851,6 +852,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 			columnBorders = cfg.ColumnBorders
 			tasksEnabled = cfg.Advanced.TasksEnabled
 			splitListWidth = cfg.TUI.SplitListWidth
+			layoutPref = cfg.TUI.Layout
 
 			if migrateColumnConfig(cfg) {
 				if err := config.SaveGlobal(cfg); err != nil {
@@ -976,6 +978,10 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		expandedPanels:      map[uuid.UUID]bool{},
 		panelMembers:        map[uuid.UUID][]storage.ReviewJob{},
 		promptCmdExpanded:   true,
+	}
+	if mode, ok := parseLayoutPreference(layoutPref); ok {
+		m.layoutLocked = true
+		m.preferredLayout = mode
 	}
 	// Seed the cached classify-visibility decision once so render and
 	// fetch can read m.classifyEffective without hitting disk.
