@@ -28,6 +28,7 @@ jobs:
       lint: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.lint == 'true' }}
       web: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.web == 'true' }}
       release-commands: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.release-commands == 'true' }}
+      image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.image == 'true' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -91,6 +92,18 @@ jobs:
               - '.github/workflows/release-commands.yml'
               - '.github/workflows/ci.yml'
               - '.github/workflows/actions.lock'
+            image:
+              - '.dockerignore'
+              - 'docker-bake.hcl'
+              - 'docker/release/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'package.json'
+              - 'bun.lock'
+              - 'web/**'
+              - 'packages/roborev-ui/**'
+              - 'internal/web/**'
+              - '.github/workflows/ci.yml'
 
   release-commands:
     needs: go-changes
@@ -219,6 +232,89 @@ jobs:
 
       - name: Verify checks leave the tree unchanged
         run: git diff --exit-code
+
+  # Build the per-platform OCI archives the release process publishes as
+  # ghcr.io/kenn-io/roborev, then run the native image. Publishes nothing.
+  release-image:
+    needs: go-changes
+    if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.image == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: v0.0.0-snapshot
+      OCI_VERSION: 0.0.0-snapshot
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up image emulation
+        uses: step-security/setup-qemu-action@v4.4.0
+
+      - name: Set up image builder
+        uses: step-security/setup-buildx-action@v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+
+      - name: Build release image archives
+        run: |
+          export OCI_OUTPUT_DIR="$RUNNER_TEMP/oci"
+          mkdir -p "$OCI_OUTPUT_DIR"
+          COMMIT="${GITHUB_SHA::8}" REVISION="$GITHUB_SHA" \
+            BUILD_DATE="$(git show -s --format=%cI HEAD)" \
+            docker buildx bake "--allow=fs.write=$OCI_OUTPUT_DIR" oci-amd64 oci-arm64 \
+            --provenance=mode=min,version=v1 --sbom=true
+          test -s "$OCI_OUTPUT_DIR/amd64.oci.tar"
+          test -s "$OCI_OUTPUT_DIR/arm64.oci.tar"
+
+      - name: Load the native release image
+        run: >-
+          docker buildx bake image --load
+          --set image.platform=linux/amd64
+          --set image.tags=roborev-release:snapshot
+
+      - name: Exercise the native release image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=roborev-release:snapshot
+          test "$(docker image inspect "$image" --format '{{.Config.User}}')" = '1000:1000'
+          docker run --rm "$image" version | grep -F "$VERSION"
+          docker run --rm "$image" verify-web-assets
+          if docker run --rm "$image" update > update.log 2>&1; then
+            echo 'roborev update must refuse to replace the image binary' >&2
+            exit 1
+          fi
+          grep -F 'pull a newer ghcr.io/kenn-io/roborev image' update.log
+
+          data_dir=$(mktemp -d)
+          sudo chown 1000:1000 "$data_dir"
+          container=""
+          trap 'if [ -n "$container" ]; then docker logs "$container" || true; docker rm -f "$container" >/dev/null || true; fi' EXIT
+          container=$(docker run -d -v "$data_dir:/data" "$image")
+          wait_ready() {
+            for ((attempt=0; attempt<60; attempt++)); do
+              # workflowretry: allow Poll the local daemon for readiness.
+              # --server reports an unreachable daemon instead of starting one.
+              if docker exec "$container" roborev status --server 127.0.0.1:7373 >/dev/null 2>&1; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo 'The daemon did not become ready' >&2
+            return 1
+          }
+          wait_ready
+          test "$(docker exec "$container" id -u)" = 1000
+          docker exec "$container" roborev status
+          docker exec "$container" sh -c 'git init -q /data/fixture &&
+            git -C /data/fixture -c user.name=smoke -c user.email=smoke@example.invalid commit -q --allow-empty -m fixture &&
+            cd /data/fixture && roborev init --no-daemon'
+          docker exec "$container" roborev repo list | grep -F fixture
+          docker restart "$container"
+          wait_ready
+          docker exec "$container" roborev repo list | grep -F fixture
+          docker exec "$container" test -s /data/reviews.db
 
   test:
     needs: go-changes

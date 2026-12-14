@@ -1,0 +1,50 @@
+.git
+.gitignore
+.dockerignore
+
+# Build, lint, and test artifacts.
+/bin
+/dist
+/roborev
+/custom-gcl
+/.cache
+/.gocache
+/.gomodcache
+/.golangci-lint-cache
+*.exe
+*.out
+*.test
+/gotestsum/
+/web/coverage/
+/web/playwright-report/
+/web/test-results/
+/packages/*/test-results/
+
+# Dependencies and web bundles are rebuilt inside the image.
+**/node_modules
+/web/dist
+/internal/web/.dist-staging-*/
+/internal/web/.dist-backup-*/
+/docs/.venv/
+/docs/site/
+
+# Local daemon state and secrets. Image builds must never capture a
+# developer's review database, config, or snapshot files in context.
+/.roborev/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Repo-local work, agent, and editor state.
+/.worktrees/
+/.superpowers/
+/.codex/
+/.claude/settings.local.json
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
