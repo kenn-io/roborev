@@ -1546,7 +1546,6 @@ describe("first review", () => {
       dropped: [
         override("review_model_low", "gemini-test"),
         override("review_model_medium", "gpt-test"),
-        override("review_agent_high", "codex"),
         override("review_model_high", "gpt-test"),
       ],
     },
@@ -1564,8 +1563,6 @@ describe("first review", () => {
         override("fix_agent_high", "claude"),
       ],
       dropped: [
-        override("review_agent_high", "claude"),
-        override("review_agent_xhigh", "claude-code"),
         override("review_model_fast", "opus-test"),
         override("review_model_max", "opus-test"),
       ],
@@ -1621,6 +1618,16 @@ describe("first review", () => {
     expect(state.recheck).not.toHaveBeenCalled();
   });
 
+  // Either agent could take over, but one reasoning level still names `agent`.
+  const levelNames = (agent: string) => ({
+    ...settings(""),
+    agents: [
+      { name: "codex", available: true },
+      { name: "claude-code", available: true },
+    ],
+    overrides: [override("review_agent_high", agent)],
+  });
+
   it.each([
     ["the other agent is missing", settings("codex", { available: false })],
     [
@@ -1630,6 +1637,13 @@ describe("first review", () => {
     ["a third agent is the default", settings("gemini")],
     ["the other agent is already the default", settings("claude-code")],
     ["the signed-out agent is a third one", settings("gemini"), "gemini"],
+    ["a reasoning level names codex", levelNames("codex")],
+    [
+      "a reasoning level names claude-code",
+      levelNames("claude-code"),
+      "claude-code",
+    ],
+    ["a reasoning level names claude", levelNames("claude"), "claude-code"],
   ])("has no switch button when %s", async (_, current, from = "codex") => {
     state.editSettings = true;
     state.getSettings.mockResolvedValue(current);

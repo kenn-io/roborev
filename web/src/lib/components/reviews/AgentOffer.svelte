@@ -50,10 +50,22 @@
     return name === "claude" ? "claude-code" : name;
   }
 
-  function usable(settings: WebSettings, agent: string): boolean {
-    return settings.agents.some(
-      (entry) =>
-        entry.name === agent && entry.available && !entry.sign_in_needed,
+  // Whether the settings let `agent` stand in for `from`. A reasoning level that
+  // names `from` would keep using it after a switch.
+  function canOffer(
+    settings: WebSettings,
+    agent: string,
+    from: string,
+  ): boolean {
+    return (
+      settings.agents.some(
+        (entry) =>
+          entry.name === agent && entry.available && !entry.sign_in_needed,
+      ) &&
+      !settings.overrides.some(
+        ({ key, value }) =>
+          key.startsWith("review_agent_") && agentName(value) === from,
+      )
     );
   }
 
@@ -68,7 +80,8 @@
           Effect.sync(() => {
             const current = agentName(settings.review.agent);
             offeredFor =
-              usable(settings, agent) && (current === "" || current === from)
+              canOffer(settings, agent, from) &&
+              (current === "" || current === from)
                 ? at
                 : "";
           }),
@@ -96,24 +109,19 @@
       readSettings.pipe(
         Effect.flatMap((settings) => {
           const current = agentName(settings.review.agent);
-          if (usable(settings, agent) && current === agent) return switched;
-          if (
-            !usable(settings, agent) ||
-            (current !== "" && current !== from)
-          ) {
+          const allowed = canOffer(settings, agent, from);
+          if (allowed && current === agent) return switched;
+          if (!allowed || (current !== "" && current !== from)) {
             return Effect.sync(() => {
               offeredFor = "";
             });
           }
           const update: WebSettingsUpdate & Partial<WebSettings> = {
             ...settings,
-            // Review models don't carry over, and a reasoning level that names
-            // the old agent would still pick it.
+            // Review models don't carry over.
             review: { ...settings.review, agent, model: "" },
             overrides: settings.overrides.filter(
-              ({ key, value }) =>
-                !key.startsWith("review_model_") &&
-                !(key.startsWith("review_agent_") && agentName(value) === from),
+              ({ key }) => !key.startsWith("review_model_"),
             ),
           };
           // The update takes no read-only fields.
