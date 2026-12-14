@@ -119,7 +119,7 @@ func (a *ClaudeAgent) CommandName() string {
 
 func (a *ClaudeAgent) CommandLine() string {
 	if a.strictPolicy != nil {
-		return a.Command + " " + strings.Join(a.buildStrictArgs(true), " ")
+		return shellCommandLine(a.Command, a.buildStrictArgs(true))
 	}
 	agenticMode := a.Agentic || AllowUnsafeAgents()
 	return a.commandLine(agenticMode)
@@ -127,12 +127,26 @@ func (a *ClaudeAgent) CommandLine() string {
 
 // PlanningCommandLine returns Claude's representative read-only planning command.
 func (a *ClaudeAgent) PlanningCommandLine() string {
-	return a.Command + " " + strings.Join(a.clone(withClonedSessionID("")).buildPlanningArgs(true), " ")
+	return shellCommandLine(a.Command, a.clone(withClonedSessionID("")).buildPlanningArgs(true))
 }
 
 func (a *ClaudeAgent) commandLine(agenticMode bool) string {
-	args := a.buildArgs(agenticMode, true)
-	return a.Command + " " + strings.Join(args, " ")
+	return shellCommandLine(a.Command, a.buildArgs(agenticMode, true))
+}
+
+// shellCommandLine joins command and args for display, single-quoting each
+// word a POSIX shell would split or expand. The browser UI copies the result
+// to paste into a shell, and the system prompt note has spaces and a ';'.
+func shellCommandLine(command string, args []string) string {
+	words := make([]string, 0, len(args)+1)
+	for _, w := range append([]string{command}, args...) {
+		if w != "" && strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./,:=@%+") == "" {
+			words = append(words, w)
+			continue
+		}
+		words = append(words, "'"+strings.ReplaceAll(w, "'", `'\''`)+"'")
+	}
+	return strings.Join(words, " ")
 }
 
 // parseModel splits a model spec of the form "<model>@<base_url>" into its
