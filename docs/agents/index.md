@@ -38,9 +38,11 @@ Custom wrappers are left unchanged.
 When a review agent CLI is not signed in, the job fails immediately (or moves to
 the configured backup agent) with the login command (`codex login`,
 `claude auth login`, `agy login`, or generic CLI guidance) and marks the agent
-`sign-in needed` in `roborev daemon status`, `roborev doctor`, and browser
-Settings until its next successful review. A signed-out Codex is detected before
-the first review.
+`sign-in needed` in `roborev doctor` and browser Settings (and degrades the
+`agents` health component in `roborev daemon status` when no usable backup can
+take over). Recorded sign-in failures clear after the agent's next successful
+review; a signed-out Codex is also detected before the first review and
+refreshes on later login checks.
 
 ## Auto-Detection
 

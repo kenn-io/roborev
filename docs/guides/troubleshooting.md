@@ -53,10 +53,12 @@ checks.
 If an installed review agent CLI is not signed in, roborev fails the review
 immediately (or moves to a configured backup agent) and prints the login command
 (`codex login`, `claude auth login`, `agy login`, or generic CLI guidance) with
-the agent's raw output under **Details**. `roborev daemon status`,
-`roborev doctor`, and browser Settings mark the agent `sign-in needed` until its
-next successful review (the daemon keeps this state in memory, so a restart
-clears it). A signed-out Codex is also detected before the first review.
+the agent's raw output under **Details**. `roborev doctor` and browser Settings
+mark the agent `sign-in needed`, and `roborev daemon status` degrades the
+`agents` health component when no usable backup agent can take over. Recorded
+sign-in failures stay in daemon memory until the agent's next successful review
+(or a daemon restart). A signed-out Codex is also detected before the first
+review, and that preflight result refreshes on later checks.
 
 After signing in—or after switching to another configured agent—rerunning an
 ordinary review that failed with a sign-in error uses the repository's current

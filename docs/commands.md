@@ -1953,10 +1953,13 @@ stdout.
 When Agent Hook reminders are snoozed, `roborev daemon status` lists every
 active scope with its repository, exact worktree, branch, and local expiry time.
 The section is omitted when no snoozes are active. JSON output exposes the same
-records under `daemon.active_snoozes`. When a review agent is signed out (either
-detected up front for Codex or after a sign-in failure), `roborev daemon status`
-marks the `agents` health component degraded with `sign-in needed` until a
-review with that agent succeeds.
+records under `daemon.active_snoozes`. When a signed-out agent prevents
+configured reviews from running and no usable backup agent can take over,
+`roborev daemon status` degrades the `agents` health component with
+`sign-in needed` (while per-agent diagnostics in `roborev doctor` and browser
+Settings still mark the signed-out agent even when a backup takes over).
+Recorded sign-in failures clear after a review with that agent succeeds (or on
+daemon restart); Codex preflight sign-out refreshes on later checks.
 
 If daemon access is denied, `roborev daemon status` reports the status as
 unavailable and suggests allowing loopback or Unix-socket access when running in

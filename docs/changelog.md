@@ -14,8 +14,8 @@ All notable changes to roborev, grouped by minor release.
     refuse to open the upgraded database, and releases before 0.72.0 do not
     check the schema version and may try to use it. Stop the daemon with
     `roborev daemon stop` and back up its data directory (`~/.roborev` or
-    `$ROBOREV_DATA_DIR`) first; to roll back, restore that backup before running
-    an older release.
+    `$ROBOREV_DATA_DIR`), plus any database at a custom `--db` path, first; to
+    roll back, restore that backup before running an older release.
 - omp reviews, rebuttals, and classification now need omp 19.5.1 or later;
     upgrade omp before upgrading roborev. Planning and other read-only runs
     still need omp 19.2.0 or later. `roborev fix` and the fix step of
@@ -168,13 +168,15 @@ All notable changes to roborev, grouped by minor release.
     to a backup agent) with the login command (`codex login`,
     `claude auth login`, `agy login`, or generic CLI sign-in guidance) and raw
     output collapsed under Details, instead of retrying raw exit errors.
-    `roborev daemon status`, `roborev doctor`, and browser Settings mark the
-    agent `sign-in needed` until its next successful review; the browser header
-    and setup card ask you to sign in instead of install; and a signed-out Codex
-    is detected before the first review. Rerunning an ordinary review that
-    failed with a sign-in error now uses the repository's currently configured
-    agent (or backup) instead of repeating the signed-out agent. See
-    [Browser UI](/docs/web-ui/#reviews-workspace) and
+    `roborev doctor` and browser Settings mark the agent `sign-in needed`,
+    `roborev daemon status` degrades the `agents` health component when no
+    usable backup agent can take over, the browser header and setup card ask you
+    to sign in instead of install, and a signed-out Codex is detected before the
+    first review (recorded sign-in failures clear after the agent's next
+    successful review; Codex preflight results refresh on later checks).
+    Rerunning an ordinary review that failed with a sign-in error now uses the
+    repository's currently configured agent (or backup) instead of repeating the
+    signed-out agent. See [Browser UI](/docs/web-ui/#reviews-workspace) and
     [Troubleshooting](/docs/guides/troubleshooting/#review-agent-not-signed-in).
 - The daemon now searches standard user tool folders even when they did not
     exist at startup (including Codex, npm, and Node.js folders on Windows), and
