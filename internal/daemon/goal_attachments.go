@@ -94,8 +94,7 @@ func (s *Server) humaGoalAttachments(ctx context.Context, input *GoalAttachments
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	cfg := s.configWatcher.Config()
-	p := GoalAttachmentsPreview{SnapshotID: snapshot.ID(), Project: snapshot.Project, OpenIssues: len(snapshot.Issues), Agent: settings.Agent, Model: settings.Model, Provider: settings.Provider, Reasoning: settings.Reasoning, BackupAgent: settings.BackupAgent, BackupModel: settings.BackupModel, SnapshotDir: dir, Sync: cfg.Sync.Enabled}
+	p := GoalAttachmentsPreview{SnapshotID: snapshot.ID(), Project: snapshot.Project, OpenIssues: len(snapshot.Issues), Agent: settings.Agent, Model: settings.Model, Provider: settings.Provider, Reasoning: settings.Reasoning, BackupAgent: settings.BackupAgent, BackupModel: settings.BackupModel, SnapshotDir: dir, Sync: s.syncEnabledAtStart}
 	for _, kind := range []string{"spec", "plan"} {
 		for _, a := range snapshot.Artifacts {
 			if a.Kind == kind {
