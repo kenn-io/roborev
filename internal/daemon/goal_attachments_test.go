@@ -86,7 +86,7 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 	}
 	preview := post()
 	require.Nil(t, preview.Job)
-	// Sync workers keep their startup state when configuration is reloaded.
+	// Disclose both the running worker and a setting pending restart.
 	for _, enabledAtStart := range []bool{false, true} {
 		server.syncEnabledAtStart = enabledAtStart
 		cfg.Sync.Enabled = enabledAtStart
@@ -94,15 +94,23 @@ func TestGoalAttachmentsPreviewAndConfirmation(t *testing.T) {
 		assert.Equal(t, enabledAtStart, beforeReload.Preview.Sync)
 		cfg.Sync.Enabled = !enabledAtStart
 		afterReload := post()
-		assert.Equal(t, enabledAtStart, afterReload.Preview.Sync)
-		assert.Equal(t, beforeReload.Digest, afterReload.Digest)
-		// A restart adopts the new setting and invalidates the confirmation.
+		assert.True(t, afterReload.Preview.Sync)
+		if enabledAtStart {
+			assert.Equal(t, beforeReload.Digest, afterReload.Digest)
+		} else {
+			assert.NotEqual(t, beforeReload.Digest, afterReload.Digest)
+		}
 		server.syncEnabledAtStart = cfg.Sync.Enabled
 		afterRestart := post()
 		assert.Equal(t, !enabledAtStart, afterRestart.Preview.Sync)
-		assert.NotEqual(t, beforeReload.Digest, afterRestart.Digest)
+		if enabledAtStart {
+			assert.NotEqual(t, afterReload.Digest, afterRestart.Digest)
+		} else {
+			assert.Equal(t, afterReload.Digest, afterRestart.Digest)
+		}
 	}
 	server.syncEnabledAtStart = false
+	cfg.Sync.Enabled = false
 	preview = post()
 	assert.Equal(t, "synthetic-provider", preview.Preview.Provider)
 	assert.Equal(t, "claude-code", preview.Preview.BackupAgent)
