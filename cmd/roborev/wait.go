@@ -138,7 +138,7 @@ Examples:
 				if mainRoot == "" {
 					mainRoot, _ = gitrepo.Root(ctx, ".")
 				}
-				job, err := findJobForCommit(mainRoot, sha)
+				job, err := findJobForCommit(ctx, mainRoot, sha)
 				if err != nil {
 					return err
 				}
@@ -241,7 +241,7 @@ func waitMultiple(
 		if mainRoot == "" {
 			mainRoot = repoRoot
 		}
-		job, err := findJobForCommit(mainRoot, r.sha)
+		job, err := findJobForCommit(ctx, mainRoot, r.sha)
 		if err != nil {
 			return err
 		}

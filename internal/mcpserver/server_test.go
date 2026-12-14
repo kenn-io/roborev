@@ -474,6 +474,25 @@ func TestListJobsAppliesLimitsAndTrimsRows(t *testing.T) {
 	assert.Equal(defaultJobLimit, got.Limit)
 }
 
+func TestListJobsReportsSkipReason(t *testing.T) {
+	const reason = "all changed files are excluded by exclude_patterns"
+	backend := &fakeBackend{listJobsFn: func(_ context.Context, _ JobsQuery) (JobsPage, error) {
+		return JobsPage{Jobs: []storage.ReviewJob{{
+			ID: 1, GitRef: "abc123", Agent: "test", JobType: storage.JobTypeReview,
+			Status: storage.JobStatusSkipped, SkipReason: reason,
+		}}}, nil
+	}}
+
+	result := callTool(t, connectSession(t, backend), "roborev_list_jobs", map[string]any{"status": "skipped"})
+	require.False(t, result.IsError)
+	var out listJobsOutput
+	decodeText(t, result, &out)
+	require.Len(t, out.Jobs, 1)
+	assert.Equal(t, "skipped", out.Jobs[0].Status)
+	assert.Equal(t, reason, out.Jobs[0].SkipReason)
+	assert.Empty(t, out.Jobs[0].Verdict)
+}
+
 func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

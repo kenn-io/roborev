@@ -27,7 +27,7 @@ func listCmd() *cobra.Command {
 		allBranches   bool
 		repoPath      string
 		limit         int
-		status        string
+		status        repeatCountedString
 		analysisType  string
 		analysisFiles []string
 		jsonOutput    bool
@@ -53,9 +53,17 @@ Examples:
   roborev list --open                 # Only open (unresolved) reviews
   roborev list --closed               # Only closed reviews
   roborev list --limit 5              # Show at most 5 jobs`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if branch != "" && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
+			}
+			if status.count > 1 {
+				return usageErr(cmd, fmt.Errorf("--status accepts one status; pass it once"))
+			}
+			if status.value != "" && !storage.JobStatus(status.value).Valid() {
+				return validationErr(cmd, fmt.Errorf("unknown --status %q; use one of %s",
+					status.value, strings.Join(storage.JobStatusNames(), ", ")))
 			}
 
 			ctx := cmd.Context()
@@ -113,8 +121,8 @@ Examples:
 				params.Branch = new(branch)
 				params.BranchIncludeEmpty = new(generated.ListJobsQueryBranchIncludeEmpty("true"))
 			}
-			if status != "" {
-				params.Status = new(status)
+			if status.value != "" {
+				params.Status = new(status.value)
 			}
 			if analysisType != "" {
 				params.AnalysisType = new(analysisType)
@@ -222,7 +230,7 @@ Examples:
 	cmd.Flags().BoolVar(&allBranches, "all-branches", false, "include jobs from all branches")
 	cmd.Flags().StringVar(&repoPath, "repo", "", "filter by repo path (default: current repo)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "max number of jobs to return")
-	cmd.Flags().StringVar(&status, "status", "", "filter by status (queued, running, done, failed)")
+	cmd.Flags().Var(&status, "status", "filter by one status ("+strings.Join(storage.JobStatusNames(), ", ")+")")
 	cmd.Flags().StringVar(&analysisType, "analysis-type", "", "filter by recorded analysis type")
 	cmd.Flags().StringArrayVar(&analysisFiles, "file", nil, "filter by recorded repository-relative analysis file")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output as JSON")
@@ -233,6 +241,21 @@ Examples:
 	cmd.MarkFlagsMutuallyExclusive("closed", "open")
 	cmd.MarkFlagsMutuallyExclusive("closed", "unaddressed")
 	return cmd
+}
+
+// repeatCountedString is a string flag that counts how often it was set, so a
+// repeated single-value flag can be rejected instead of keeping the last value.
+type repeatCountedString struct {
+	value string
+	count int
+}
+
+func (s *repeatCountedString) String() string { return s.value }
+func (s *repeatCountedString) Type() string   { return "string" }
+func (s *repeatCountedString) Set(v string) error {
+	s.value = v
+	s.count++
+	return nil
 }
 
 func normalizeListFile(repoRoot, file string) string {

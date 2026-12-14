@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -726,6 +727,78 @@ func TestShowSkippedJob(t *testing.T) {
 	require.NotNil(t, review.Job)
 	assert.Equal(t, storage.JobStatusSkipped, review.Job.Status)
 	assert.Equal(t, reason, review.Job.SkipReason)
+}
+
+func TestShowSkippedCommit(t *testing.T) {
+	const reason = "all changed files are excluded by exclude_patterns"
+	skippedReview := storage.ReviewJob{ID: 1, Agent: "test", JobType: storage.JobTypeReview, Status: storage.JobStatusSkipped, SkipReason: reason}
+	for _, tc := range []struct {
+		name string
+		args []string
+		jobs []storage.ReviewJob
+		want string // empty means the lookup reports no review
+	}{
+		{name: "head by default", jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
+		{name: "head ref", args: []string{"HEAD"}, jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
+		{name: "full sha", args: []string{"<sha>"}, jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
+		{
+			name: "jobs the commit lookup ignores",
+			jobs: []storage.ReviewJob{
+				{ID: 4, JobType: storage.JobTypeFix, Status: storage.JobStatusDone},
+				{ID: 3, JobType: storage.JobTypeClassify, Status: storage.JobStatusSkipped, SkipReason: "no design review needed"},
+				{ID: 2, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, Status: storage.JobStatusSkipped, SkipReason: "member skipped"},
+				skippedReview,
+			},
+			want: "Job 1 was skipped: " + reason,
+		},
+		{
+			name: "newer review still running",
+			jobs: []storage.ReviewJob{{ID: 2, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}, skippedReview},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			repo.CommitFile("count.txt", "1", "count")
+			sha := repo.Run("rev-parse", "HEAD")
+			chdir(t, repo.Dir)
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/review":
+					assert.Equal(t, sha, r.URL.Query().Get("sha"))
+					http.Error(w, "not found", http.StatusNotFound)
+				case "/api/jobs":
+					assert.Equal(t, sha, r.URL.Query().Get("git_ref"))
+					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": tc.jobs})
+				default:
+					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
+				}
+			}))
+			args := slices.Clone(tc.args)
+			for i, arg := range args {
+				if arg == "<sha>" {
+					args[i] = sha
+				}
+			}
+
+			if tc.want == "" {
+				cmd := showCmd()
+				cmd.SetArgs(args)
+				var err error
+				captureStdout(t, func() { err = cmd.Execute() })
+				require.ErrorContains(t, err, "no review found for "+sha[:7])
+				return
+			}
+
+			assert.Contains(t, runShowCmd(t, args...), tc.want)
+			var review storage.Review
+			require.NoError(t, json.Unmarshal([]byte(runShowCmd(t, append(args, "--json")...)), &review))
+			require.NotNil(t, review.Job)
+			assert.Equal(t, int64(1), review.JobID)
+			assert.Equal(t, storage.JobStatusSkipped, review.Job.Status)
+			assert.Equal(t, reason, review.Job.SkipReason)
+			assert.Nil(t, review.Job.Verdict)
+		})
+	}
 }
 
 func TestShowNoComments(t *testing.T) {

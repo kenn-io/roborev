@@ -186,6 +186,12 @@ func TestListCommand(t *testing.T) {
 			wantQuery: []string{"status=done", "limit=10"},
 		},
 		{
+			name:      "canceled status passes through",
+			args:      []string{"--status", "canceled"},
+			handler:   jobsHandler([]storage.ReviewJob{}, false),
+			wantQuery: []string{"status=canceled"},
+		},
+		{
 			name:      "analysis filters normalize and pass through",
 			args:      []string{"--analysis-type", "refactor", "--file", filepath.Join("pkg", "a.go")},
 			handler:   jobsHandler([]storage.ReviewJob{}, false),
