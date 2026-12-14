@@ -381,6 +381,11 @@ roborev job log 42             # View job log
 `--all-branches` to omit the branch filter. `--all-branches` and `--branch`
 cannot be combined.
 
+`--status` takes one of `queued`, `running`, `done`, `failed`, `canceled`,
+`applied`, `rebased` or `skipped`. An unknown status exits with code `4`. A
+repeated `--status` or a positional argument exits with code `2`. Run one
+command per status to check several states.
+
 Jobs created by `roborev analyze` record the analysis type and the files that
 were supplied to the prompt. File paths use slash separators and are relative to
 the repository root. The file filter checks exact array membership, so
