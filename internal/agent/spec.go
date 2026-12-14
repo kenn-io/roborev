@@ -10,12 +10,11 @@ import (
 )
 
 type agentSpec struct {
-	Name             string
-	DefaultCommand   string
-	Aliases          []string
-	FallbackRank     int
-	CommandOverride  func(*config.Config) string
-	CloneWithCommand func(Agent, string) Agent
+	Name            string
+	DefaultCommand  string
+	Aliases         []string
+	FallbackRank    int
+	CommandOverride func(*config.Config) string
 	// ValidateCommand optionally rejects a LookPath hit that is not this
 	// agent (e.g. Cursor's "agent" colliding with Grok's installer alias).
 	// When nil, any existing executable is accepted.
@@ -30,15 +29,6 @@ var allAgentSpecs = []agentSpec{
 		CommandOverride: func(cfg *config.Config) string {
 			return cfg.CodexCmd
 		},
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*CodexAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
-		},
 	},
 	{
 		Name:           "claude-code",
@@ -48,15 +38,6 @@ var allAgentSpecs = []agentSpec{
 		CommandOverride: func(cfg *config.Config) string {
 			return cfg.ClaudeCodeCmd
 		},
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*ClaudeAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
-		},
 	},
 	{
 		Name:           "gemini",
@@ -64,16 +45,6 @@ var allAgentSpecs = []agentSpec{
 		FallbackRank:   3,
 		CommandOverride: func(cfg *config.Config) string {
 			return cfg.GeminiCmd
-		},
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*GeminiAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			clone.CommandAuto = false
-			return &clone
 		},
 	},
 	{
@@ -88,15 +59,6 @@ var allAgentSpecs = []agentSpec{
 		CommandOverride: func(cfg *config.Config) string {
 			return cfg.OpenCodeCmd
 		},
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*OpenCodeAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
-		},
 	},
 	{
 		Name:           "cursor",
@@ -105,15 +67,6 @@ var allAgentSpecs = []agentSpec{
 		FallbackRank:   6,
 		CommandOverride: func(cfg *config.Config) string {
 			return cfg.CursorCmd
-		},
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*CursorAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
 		},
 		// Grok Build's installer also creates an "agent" symlink/copy.
 		// Only treat PATH "agent" as Cursor when it is not Grok.
@@ -136,15 +89,6 @@ var allAgentSpecs = []agentSpec{
 		CommandOverride: func(cfg *config.Config) string {
 			return cfg.DroidCmd
 		},
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*DroidAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
-		},
 	},
 	{
 		Name:           "pi",
@@ -152,15 +96,6 @@ var allAgentSpecs = []agentSpec{
 		FallbackRank:   10,
 		CommandOverride: func(cfg *config.Config) string {
 			return cfg.PiCmd
-		},
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*PiAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
 		},
 	},
 	{
@@ -171,45 +106,18 @@ var allAgentSpecs = []agentSpec{
 		CommandOverride: func(cfg *config.Config) string {
 			return cfg.GrokCmd
 		},
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*GrokAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
-		},
 	},
 	{
 		Name:            "muse",
 		DefaultCommand:  "muse",
 		FallbackRank:    12,
 		CommandOverride: func(cfg *config.Config) string { return cfg.MuseCmd },
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*MuseAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
-		},
 	},
 	{
 		Name:            "omp",
 		DefaultCommand:  "omp",
 		FallbackRank:    13,
 		CommandOverride: func(cfg *config.Config) string { return cfg.OmpCmd },
-		CloneWithCommand: func(a Agent, command string) Agent {
-			agent, ok := a.(*OmpAgent)
-			if !ok {
-				return a
-			}
-			clone := *agent
-			clone.Command = command
-			return &clone
-		},
 	},
 	{
 		Name:           defaultACPName,
@@ -288,15 +196,15 @@ func applyCommandOverrides(a Agent, cfg *config.Config) Agent {
 	if cfg == nil || a == nil {
 		return a
 	}
-	spec, ok := agentSpecsByName[resolveAlias(a.Name())]
-	if !ok || spec.CloneWithCommand == nil {
+	cloner, ok := a.(commandCloner)
+	if !ok {
 		return a
 	}
-	override := commandOverrideForAgent(spec.Name, cfg)
+	override := commandOverrideForAgent(a.Name(), cfg)
 	if override == "" {
 		return a
 	}
-	return spec.CloneWithCommand(a, override)
+	return cloner.WithCommand(override)
 }
 
 func applyAgentConfigOverrides(a Agent, cfg *config.Config) Agent {

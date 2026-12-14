@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"maps"
@@ -199,7 +200,7 @@ func (m model) queueHelpLines() int {
 }
 
 // queueCompact returns true when chrome should be hidden
-// (status line, table header, scroll indicator, flash, help footer).
+// (status line, table header, scroll indicator, help footer).
 // Triggered automatically for short terminals or manually via distraction-free mode.
 func (m model) queueCompact() bool {
 	return m.height < 15 || m.distractionFree
@@ -451,20 +452,22 @@ func fitTitleLeft(app, filters, hideClosed string, width int) string {
 	return xansi.Truncate(app+filters, width, "…")
 }
 
-// renderQueueTitle builds line 1 of the queue header. The app name and active
-// filter chips take the prominent left space; the client version is reference
-// info, right-aligned and dimmed, and is the first thing dropped when the line
-// is tight (then the hiding-closed flag, then filter text truncates). On a
-// daemon/client version mismatch the daemon version is shown in red inside the
-// parentheses ("roborev (<client>, Daemon: <daemon>)") in place of the
-// right-aligned version, so the warning is prominent and self-explanatory. A
-// paused queue adds a yellow [PAUSED] marker to the app name.
-func (m model) renderQueueTitle() string {
-	width := m.width
-	if width <= 0 {
-		width = 100
+// rightAlignVersion appends the dimmed client version to left, right-aligned
+// to width, when there is room for it with at least two spaces of separation.
+// Otherwise it returns left unchanged.
+func rightAlignVersion(left string, width int) string {
+	right := statusStyle.Render(version.Version)
+	if gap := width - xansi.StringWidth(left) - xansi.StringWidth(right); gap >= 2 {
+		return left + strings.Repeat(" ", gap) + right
 	}
+	return left
+}
 
+// titleApp builds the app name that leads the title row. On a daemon/client
+// version mismatch the daemon version is shown in red inside the parentheses
+// ("roborev (<client>, Daemon: <daemon>)"). A paused or snoozed queue adds a
+// yellow marker.
+func (m model) titleApp() string {
 	var app string
 	if m.versionMismatch {
 		daemonVersion := m.daemonVersion
@@ -488,7 +491,21 @@ func (m model) renderQueueTitle() string {
 			snooze.SnoozedUntil.Local().Format("Jan 02 15:04") + "]"
 		app += " " + warningFlashStyle.Render(label)
 	}
+	return app
+}
 
+// renderQueueTitle builds line 1 of the queue header. The app name and active
+// filter chips take the prominent left space; the client version is reference
+// info, right-aligned and dimmed, and is the first thing dropped when the line
+// is tight (then the hiding-closed flag, then filter text truncates). A version
+// mismatch warning replaces the right-aligned version.
+func (m model) renderQueueTitle() string {
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
+
+	app := m.titleApp()
 	filters := m.titleFilters()
 	hideClosed := ""
 	if m.hideClosed {
@@ -497,14 +514,23 @@ func (m model) renderQueueTitle() string {
 
 	// Matching: right-align the dimmed version when there is room for it (with
 	// at least two spaces of separation); otherwise it drops out entirely.
-	if !m.versionMismatch {
-		right := statusStyle.Render(version.Version)
-		full := app + filters + hideClosed
-		if gap := width - xansi.StringWidth(full) - xansi.StringWidth(right); gap >= 2 {
-			return full + strings.Repeat(" ", gap) + right
+	if full := app + filters + hideClosed; !m.versionMismatch {
+		if aligned := rightAlignVersion(full, width); aligned != full {
+			return aligned
 		}
 	}
 	return fitTitleLeft(app, filters, hideClosed, width)
+}
+
+// compactFlashTitle keeps the app name, its state markers, and the filters
+// beside a flash when all fit in width, and otherwise gives the whole row to the
+// flash. A flash wider than the row loses its end, so it still says what
+// happened. The client version stays right-aligned when there is room.
+func (m model) compactFlashTitle(flash string, width int) string {
+	if line := m.titleApp() + m.titleFilters() + "  " + flash; xansi.StringWidth(line) <= width {
+		flash = line
+	}
+	return rightAlignVersion(xansi.Truncate(flash, width, "…"), width)
 }
 
 // firstReviewLines wraps the empty-queue message for a scope that has never
@@ -539,7 +565,12 @@ func (m model) renderQueueView() string {
 	var b strings.Builder
 	compact := m.queueCompact()
 
-	b.WriteString(m.renderQueueTitle())
+	// Compact mode hides the status row, so a flash shares the title row.
+	if flash := m.renderFlash(viewQueue); compact && flash != "" {
+		b.WriteString(m.compactFlashTitle(flash, cmp.Or(m.width, 100)))
+	} else {
+		b.WriteString(m.renderQueueTitle())
+	}
 	b.WriteString("\x1b[K\n") // Clear to end of line
 
 	if !compact {
@@ -1620,26 +1651,76 @@ func (m model) saveColumnOptions() tea.Cmd {
 	}
 }
 
+// columnOptionsLayout describes where the Table Options menu draws its rows.
+type columnOptionsLayout struct {
+	top         int    // first option's row
+	separatorAt int    // option index preceded by a blank line, or -1
+	header      string // title and blank line, empty when compact
+	gap         string // blank line before the help row, empty when compact
+	help        string // rendered help row(s)
+	first       int    // first visible option index
+	count       int    // number of visible options
+}
+
+// compactColumnOptionsLayout drops the title and blank lines, then scrolls the
+// options so the selection and the help row stay on screen. The window is
+// derived from the selection alone: it centers on colOptionsIdx and clamps to
+// the list.
+func (m model) compactColumnOptionsLayout(lay columnOptionsLayout) columnOptionsLayout {
+	lay.top, lay.separatorAt, lay.header, lay.gap = 0, -1, "", ""
+	n := len(m.colOptionsList)
+	lay.count = max(1, min(n, m.height-strings.Count(lay.help, "\n")-1))
+	lay.first = max(0, min(m.colOptionsIdx-lay.count/2, n-lay.count))
+	return lay
+}
+
+// columnOptionsLayout returns the menu layout. The full layout has a title,
+// a blank line, the options with a blank before the borders toggle, a blank
+// line, and the help row. When that is taller than the terminal, the title and
+// all three blank lines are dropped, and if the options still don't fit they
+// scroll so the selection and the help row stay visible.
+func (m model) columnOptionsLayout() columnOptionsLayout {
+	helpRows := [][]helplayout.HelpItem{
+		{{Key: "↑/↓", Description: "navigate"}, {Key: "j/k", Description: "reorder"}, {Key: "space", Description: "toggle"}, {Key: "esc", Description: "close"}},
+	}
+	help := helprender.RenderHelpTable(convertAndReflowHelpRows(helpRows, m.width), helpTableStyles)
+	lay := columnOptionsLayout{top: 2, separatorAt: -1, help: help, gap: "\n", count: len(m.colOptionsList)}
+	lay.header = titleStyle.Render("Table Options") + "\n\n"
+	for i, opt := range m.colOptionsList {
+		if opt.id == colOptionBorders && i > 0 {
+			lay.separatorAt = i
+			break
+		}
+	}
+	height := lay.top + len(m.colOptionsList) + 1 + strings.Count(help, "\n") + 1
+	if lay.separatorAt >= 0 {
+		height++
+	}
+	if height > m.height {
+		lay = m.compactColumnOptionsLayout(lay)
+	}
+	return lay
+}
+
 // renderColumnOptionsView renders the column toggle modal.
 func (m model) renderColumnOptionsView() string {
 	var b strings.Builder
+	lay := m.columnOptionsLayout()
 
-	b.WriteString(titleStyle.Render("Table Options"))
-	b.WriteString("\n\n")
+	b.WriteString(lay.header)
 
-	for i, opt := range m.colOptionsList {
+	for j, opt := range m.colOptionsList[lay.first : lay.first+lay.count] {
 		check := "[ ]"
 		if opt.enabled {
 			check = "[x]"
 		}
 		prefix := "  "
 		line := fmt.Sprintf("%s %s", check, opt.name)
-		if i == m.colOptionsIdx {
+		if lay.first+j == m.colOptionsIdx {
 			prefix = "> "
 			line = selectedStyle.Render(line)
 		}
-		// Separator before settings/toggles
-		if opt.id == colOptionBorders && i > 0 {
+		if j == lay.separatorAt {
 			b.WriteString("\n")
 		}
 		b.WriteString(prefix)
@@ -1647,11 +1728,8 @@ func (m model) renderColumnOptionsView() string {
 		b.WriteString("\x1b[K\n")
 	}
 
-	b.WriteString("\n")
-	helpRows := [][]helplayout.HelpItem{
-		{{Key: "↑/↓", Description: "navigate"}, {Key: "j/k", Description: "reorder"}, {Key: "space", Description: "toggle"}, {Key: "esc", Description: "close"}},
-	}
-	b.WriteString(helprender.RenderHelpTable(convertAndReflowHelpRows(helpRows, m.width), helpTableStyles))
+	b.WriteString(lay.gap)
+	b.WriteString(lay.help)
 
 	return b.String()
 }

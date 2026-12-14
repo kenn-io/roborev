@@ -1784,6 +1784,22 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		log.Printf("[%s] Fix job %d: running agent in worktree %s", workerID, job.ID, wt.Dir)
 	}
 
+	// A session the agent cannot resume in the final run directory would
+	// start fresh silently; drop the stored resume record so the job does not
+	// claim a resume that did not happen. Rebuttals were checked above.
+	if checker, ok := a.(agent.SessionResumeChecker); ok && job.SessionID != "" && job.Source != storage.JobSourceRebuttal {
+		if resumeErr := checker.CheckSessionResume(job.SessionID, reviewRepoPath); resumeErr != nil {
+			log.Printf("[%s] Job %d: cannot resume session %s (%v); starting a fresh session", workerID, job.ID, job.SessionID, resumeErr)
+			if err := clearSession(); err != nil {
+				wp.failOrRetryContext(ctx, workerID, job, agentName, fmt.Sprintf("clear unresumable session: %v", err))
+				return
+			}
+			if sa, ok := a.(agent.SessionAgent); ok {
+				a = sa.WithSessionID("")
+			}
+		}
+	}
+
 	if !contextCountResolved && strings.Contains(reviewPrompt, prompt.PriorRangeReviewsFilePathPlaceholder) {
 		// CI jobs must read the count from the default-branch config.
 		countBuilder, countErr := wp.promptBuilderForJob(ctx, checkout, job, cfg)
@@ -1973,7 +1989,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		log.Printf("[%s] Agent error on job %d: %v",
 			workerID, job.ID, err)
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, err)
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
 		return
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
@@ -2092,6 +2108,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
+				agent.ClearSignInNeeded(agentName)
 			}
 		}
 
@@ -2369,6 +2386,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	workerID string,
 	job *storage.ReviewJob,
 	agentName string,
+	executable string,
 	executionErr error,
 ) {
 	if ctx.Err() == context.DeadlineExceeded {
@@ -2389,6 +2407,15 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	classification, attached := agent.LimitClassificationFromError(executionErr)
 	if !attached {
 		classification = wp.classify(agent.CanonicalName(agentName), errorMsg)
+	}
+	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
+		(classification.SignIn || agent.IsSignInError(errorMsg)) {
+		// Retrying cannot help until the person signs in.
+		agent.MarkSignInNeeded(agentName, executable)
+		wp.failoverOrFailNonRetryableAgentContext(
+			ctx, workerID, job, agentName, agent.SignInErrorText(agentName, executable, errorMsg),
+		)
+		return
 	}
 	if classification.Kind == agent.LimitKindNone && agent.IsUnavailable(executionErr) {
 		wp.failoverOrFailNonRetryableAgentContext(

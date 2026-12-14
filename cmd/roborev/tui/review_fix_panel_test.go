@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -175,20 +176,42 @@ func TestFixKeyFromQueueFetchesReviewWithPendingFlag(t *testing.T) {
 	assert.NotNil(t, cmd)
 }
 
-func TestFixKeyDisabledShowsFlash(t *testing.T) {
+func TestTasksKeysDisabledShowFlash(t *testing.T) {
 	t.Parallel()
 	job := makeJob(42)
-	m := initTestModel(
-		withCurrentView(viewQueue),
-		withTestJobs(job),
-		withSelection(0, 42),
-	)
+	views := []struct {
+		name string
+		opts []testModelOption
+		want string
+	}{
+		{"queue", []testModelOption{withCurrentView(viewQueue)}, "Press o: Tasks workflow on"},
+		{
+			"review",
+			[]testModelOption{
+				withCurrentView(viewReview),
+				withReview(&storage.Review{JobID: 42, Job: &job}),
+			},
+			"Go queue, o: Tasks workflow on",
+		},
+	}
+	for _, v := range views {
+		for _, key := range []rune{'F', 'T'} {
+			t.Run(fmt.Sprintf("%s/%c", v.name, key), func(t *testing.T) {
+				t.Parallel()
+				opts := append([]testModelOption{
+					withTestJobs(job),
+					withSelection(0, 42),
+				}, v.opts...)
+				m := initTestModel(opts...)
 
-	got, cmd := pressKey(m, 'F')
+				got, cmd := pressKey(m, key)
 
-	assert.Nil(t, cmd)
-	assert.False(t, got.reviewFixPanelPending)
-	assert.Contains(t, got.flashMessage, "Tasks workflow disabled")
+				assert.Nil(t, cmd)
+				assert.False(t, got.reviewFixPanelPending)
+				assert.Equal(t, v.want, got.flashMessage)
+			})
+		}
+	}
 }
 
 func TestFixPanelClosedOnReviewNavNext(t *testing.T) {

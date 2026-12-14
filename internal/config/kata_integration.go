@@ -4,11 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
+
+	"go.kenn.io/roborev/internal/secretfile"
 )
 
 // DefaultKataTeammate names roborev's own writes in Kata when no teammate is
@@ -173,24 +173,12 @@ func (k KataIntegrationConfig) ResolveAPIKey() (string, error) {
 		}
 		return key, nil
 	}
-	path := k.APIKeyFile
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolve home for api_key_file: %w", err)
-		}
-		path = filepath.Join(home, rest)
-	}
-	data, err := os.ReadFile(path)
+	secret, err := secretfile.Resolve(k.APIKeyFile)
 	if err != nil {
-		return "", fmt.Errorf("read api_key_file: %w", errors.Unwrap(err))
+		return "", fmt.Errorf("read api_key_file: %w", err)
 	}
-	key := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
-	switch {
-	case key == "":
-		return "", errors.New("api_key_file is empty")
-	case strings.IndexFunc(key, unicode.IsSpace) >= 0:
+	if strings.IndexFunc(secret.Value, unicode.IsSpace) >= 0 {
 		return "", errors.New("api_key_file must contain a single token")
 	}
-	return key, nil
+	return secret.Value, nil
 }

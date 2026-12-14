@@ -38,11 +38,12 @@ const (
 var (
 	defaultTransportMu     sync.Mutex
 	defaultTransportSource *http.Transport
-	defaultTransportCached *http.Transport
+	defaultTransportCached http.RoundTripper
 )
 
 // DefaultHTTPTransport returns a shared HTTP transport with HTTP/2 ping health
-// checks enabled when http.DefaultTransport is an *http.Transport. Non-standard
+// checks and failed-read timing logs when http.DefaultTransport is an
+// *http.Transport. Non-standard
 // http.DefaultTransport wrappers (such as test guards) are returned as-is.
 func DefaultHTTPTransport() http.RoundTripper {
 	base, ok := http.DefaultTransport.(*http.Transport)
@@ -57,8 +58,8 @@ func DefaultHTTPTransport() http.RoundTripper {
 	cloned := base.Clone()
 	configureHTTP2HealthCheck(cloned)
 	defaultTransportSource = base
-	defaultTransportCached = cloned
-	return cloned
+	defaultTransportCached = readTimingTransport{next: cloned}
+	return defaultTransportCached
 }
 
 // configureHTTP2HealthCheck enables HTTP/2 ping health checks on transport when

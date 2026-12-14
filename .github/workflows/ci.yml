@@ -105,11 +105,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.67.0
 
       - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
 
       - uses: actions/setup-node@v7.1.0
         with:
@@ -140,7 +140,7 @@ jobs:
 
       - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
 
       - name: Check for breaking API contract changes
         env:
@@ -155,11 +155,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.67.0
 
       - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
 
       - uses: actions/setup-node@v7.1.0
         with:
@@ -277,7 +277,7 @@ jobs:
 
       - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
 
       - name: Restore Go caches
@@ -307,7 +307,7 @@ jobs:
             --packages "$packages" \
             -- -timeout 15m -race -shuffle=on -tags integration
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.67.0
         if: matrix.os == 'ubuntu-latest'
 
       - name: Test connection with current Kata (Linux)
@@ -443,7 +443,7 @@ jobs:
 
       - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
 
       - name: Restore Go caches
@@ -489,7 +489,7 @@ jobs:
 
       - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
 
       - name: Restore Go caches
@@ -558,7 +558,7 @@ jobs:
 
       - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
 
       - name: Restore Go caches
@@ -598,13 +598,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.67.0
 
       - uses: actions/setup-go@v7.0.0
         id: setup_go
         if: needs.go-changes.outputs.changed == 'true'
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
 
       - name: Resolve pinned golangci-lint version
         if: needs.go-changes.outputs.changed == 'true'

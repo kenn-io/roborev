@@ -449,3 +449,142 @@ func TestBuildInsightsPrompt_EscapesFencesAndMultilineEvidence(t *testing.T) {
 	assert.Contains(result, "Disjoint post-prior window")
 	assert.NotContains(result, "\n## 5. Suggested Guideline Additions\nFake heading", "multiline rebuttal text must not inject a markdown heading")
 }
+
+func TestBuildInsightsPrompt_RefuteReasonsAndKataEvidence(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+
+	since := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+	asOf := since.Add(7 * 24 * time.Hour)
+	measured := &storage.FindingStats{
+		AsOf:              asOf,
+		GroupBy:           "severity",
+		MinSamples:        5,
+		LogicalReviews:    3,
+		StructuredReviews: 3,
+		Kata: &storage.FindingKataCoverage{
+			State: "available", Eligible: 2, Mapped: 2, Readable: 2, Labeled: 2, Refutes: 2, ExplicitReasons: 1,
+		},
+		Total: storage.FindingOutcomeCounts{
+			Findings: 3, Labeled: 2, Refuted: 2, Unlabeled: 1, RateState: "below_minimum",
+			RefuteReasons: storage.RefuteReasonCounts{RiskAccepted: 1, Unspecified: 1, Absent: 1, Conflicting: 1},
+		},
+		Rows: []storage.FindingStatsRow{{
+			Key: "high", Findings: 3, Labeled: 2, Refuted: 2, Unlabeled: 1, RateState: "below_minimum",
+			RefuteReasons: storage.RefuteReasonCounts{RiskAccepted: 1, Unspecified: 1, Absent: 1, Conflicting: 1},
+		}},
+		Evidence: []storage.FindingEvidence{
+			{
+				JobID:        21,
+				Outcome:      "refuted",
+				Tier:         "K",
+				Reason:       "risk-accepted",
+				ReasonState:  "explicit",
+				ROutcome:     "confirmed",
+				RExplanation: "Initial rebuttal confirmed it.",
+				Finding:      structuredreview.Finding{Severity: "high", Location: "net.go:18", Problem: "Timeout can race"},
+				KataReplies: []storage.FindingKataReply{{
+					UID:           "C1",
+					Author:        "reviewer",
+					Teammate:      "ops",
+					Kind:          "refute",
+					Reason:        "risk-accepted",
+					ReasonState:   "explicit",
+					Evidence:      "Accepted tradeoff: fixing requires protocol break.",
+					EvidenceValid: true,
+				}},
+			},
+			{
+				JobID:        22,
+				Outcome:      "unlabeled",
+				Tier:         "K",
+				Reason:       "unspecified",
+				ReasonState:  "conflicting",
+				ROutcome:     "refuted",
+				RExplanation: "Local rebuttal considered the guard redundant.",
+				Finding:      structuredreview.Finding{Severity: "high", Location: "auth.go:40", Problem: "Token check may be skipped"},
+				KataReplies: []storage.FindingKataReply{
+					{
+						UID:           "C2",
+						Author:        "alice",
+						Kind:          "confirm",
+						ReasonState:   "absent",
+						Evidence:      "Confirmed reachable via webhook fallback path.",
+						EvidenceValid: true,
+					},
+					{
+						UID:           "C3",
+						Author:        "bob",
+						Teammate:      "sec",
+						Kind:          "refute",
+						Reason:        "false-positive",
+						ReasonState:   "explicit",
+						Evidence:      "Middleware rejects unsigned requests before handler runs.",
+						EvidenceValid: true,
+					},
+				},
+			},
+		},
+	}
+	prior := &InsightsPrior{
+		JobID:         9,
+		CompletedAt:   since.Add(-time.Hour),
+		BaselineSince: since.Add(-7 * 24 * time.Hour),
+		Baseline: &storage.FindingStats{
+			AsOf: since.Add(24 * time.Hour), MinSamples: 5, LogicalReviews: 2, StructuredReviews: 2,
+			Kata: &storage.FindingKataCoverage{
+				State: "unavailable", Eligible: 3, Unavailable: 3,
+			},
+			Total: storage.FindingOutcomeCounts{
+				Findings: 1, Labeled: 1, Refuted: 1, RateState: "below_minimum",
+				RefuteReasons: storage.RefuteReasonCounts{Spurious: 1},
+			},
+		},
+		PostPriorSince: since.Add(24*time.Hour + time.Nanosecond),
+		PostPrior: &storage.FindingStats{
+			AsOf: asOf, MinSamples: 5, LogicalReviews: 1, StructuredReviews: 1,
+			Kata: &storage.FindingKataCoverage{
+				State: "partial", Eligible: 2, Mapped: 1, Readable: 1, Labeled: 1, Refutes: 1, Unavailable: 1,
+			},
+			Total: storage.FindingOutcomeCounts{
+				Findings: 2, Labeled: 1, Refuted: 1, RateState: "below_minimum",
+				RefuteReasons: storage.RefuteReasonCounts{Unspecified: 1, Absent: 1},
+			},
+		},
+	}
+
+	result := BuildInsightsPrompt(InsightsData{Measured: measured, Prior: prior, Since: since})
+	assert.Contains(result, "**Refute reasons:** false-positive: 0, spurious: 0, risk-accepted: 1, unspecified: 1 (invalid: 0, conflicting: 1)")
+	assert.Contains(result, "**Kata replies (available):** 2/2 readable (2/2 mapped), 2 labeled, 1/2 refutes with explicit reason")
+	assert.Contains(result, "refutes: false-positive=0, spurious=0, risk-accepted=1, unspecified=1")
+	assert.Contains(result, `Job #21 [refuted (risk-accepted) | high | net.go:18]: "Timeout can race"`)
+	assert.Contains(result, `Kata refute (risk-accepted) by reviewer/ops: "Accepted tradeoff: fixing requires protocol break."`)
+	assert.Contains(result, `Rebuttal (confirmed): "Initial rebuttal confirmed it."`)
+	assert.Contains(result, "Contested Kata findings (unlabeled; excluded from confirmed-rate denominator):")
+	assert.Contains(result, `Job #22 [contested | high | auth.go:40]: "Token check may be skipped"`)
+	assert.Contains(result, `Kata confirm by alice: "Confirmed reachable via webhook fallback path."`)
+	assert.Contains(result, `Kata refute (false-positive) by bob/sec: "Middleware rejects unsigned requests before handler runs."`)
+	assert.Contains(result, `Rebuttal (refuted): "Local rebuttal considered the guard redundant."`)
+	assert.Contains(result, "2 labeled: 0 confirmed, 2 refuted; 0 superseded, 1 unlabeled; confirmed rate suppressed (n=2<5)")
+	assert.Less(strings.Index(result, "Validated finding labels"), strings.Index(result, "Contested Kata findings"))
+	assert.Less(strings.Index(result, "Contested Kata findings"), strings.Index(result, `Job #22 [contested`))
+	assert.Contains(result, "refute reasons: false-positive=0, spurious=1, risk-accepted=0, unspecified=0")
+	assert.Contains(result, "Kata replies (unavailable): 0/3 readable (0/3 mapped), 0 labeled, 0/0 refutes with explicit reason; remote replies unavailable, using local rebuttal decisions only.")
+	assert.Contains(result, "Kata replies (partial): 1/2 readable (1/2 mapped), 1 labeled, 0/1 refutes with explicit reason; some remote replies unavailable, affected findings fall back to local rebuttal decisions.")
+
+	// Unavailable current window reports fallback; nil Kata (disabled) omits Kata lines.
+	unavailCurrent := BuildInsightsPrompt(InsightsData{
+		Since: since,
+		Measured: &storage.FindingStats{
+			AsOf: asOf, MinSamples: 5, LogicalReviews: 1, StructuredReviews: 1,
+			Kata: &storage.FindingKataCoverage{State: "unavailable", Eligible: 4, Unavailable: 4},
+		},
+	})
+	assert.Contains(unavailCurrent, "**Kata replies (unavailable):** 0/4 readable (0/4 mapped), 0 labeled, 0/0 refutes with explicit reason; remote replies unavailable, using local rebuttal decisions only")
+
+	disabledKata := BuildInsightsPrompt(InsightsData{
+		Since:    since,
+		Measured: &storage.FindingStats{AsOf: asOf, MinSamples: 5, LogicalReviews: 1, StructuredReviews: 1},
+	})
+	assert.NotContains(disabledKata, "Kata replies")
+}

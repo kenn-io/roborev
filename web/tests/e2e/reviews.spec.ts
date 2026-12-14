@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { expect, test } from "@playwright/test";
 
 import {
@@ -11,6 +13,29 @@ import {
 } from "./support";
 
 test.describe.serial("native review workspace", () => {
+  test("keeps a review comment through navigation and reload", async ({
+    page,
+  }) => {
+    await openReview(page, 51);
+    const comment = page.getByPlaceholder("Add a comment...");
+    await comment.fill("A review draft");
+    await jobRow(page, 52).click();
+    await expect(comment).toHaveValue("");
+    await comment.fill("Another review draft");
+    await jobRow(page, 51).click();
+    await expect(comment).toHaveValue("A review draft");
+    for (const tab of ["Log", "Prompt"]) {
+      await page.getByRole("button", { name: tab, exact: true }).click();
+      await page.getByRole("button", { name: "Review", exact: true }).click();
+      await expect(comment).toHaveValue("A review draft");
+    }
+    await page.getByRole("button", { name: "Close review details" }).click();
+    await jobRow(page, 51).click();
+    await expect(comment).toHaveValue("A review draft");
+    await page.reload();
+    await expect(comment).toHaveValue("A review draft");
+  });
+
   test("renders application navigation as compact product chrome", async ({
     page,
   }) => {
@@ -310,7 +335,7 @@ test.describe.serial("native review workspace", () => {
       .fill("no-such-fixture-ref");
 
     await expect(
-      page.getByText("No jobs found", { exact: true }),
+      page.getByText("No reviews match", { exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("searchbox", { name: "Search by ref" }),
@@ -319,6 +344,12 @@ test.describe.serial("native review workspace", () => {
     await expect(page.locator(".count-running")).toContainText("0 running");
     await expect(page.locator(".count-done")).toContainText("0 done");
     await expect(page.locator(".count-failed")).toContainText("0 failed");
+
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(
+      page.getByRole("searchbox", { name: "Search by ref" }),
+    ).toHaveValue("");
+    await expect(page.locator(".job-row").first()).toBeVisible();
   });
 
   test("opens a deep-linked rich review with comments", async ({ page }) => {
@@ -436,10 +467,13 @@ test.describe.serial("native review workspace", () => {
 
     await page.reload();
     await expect(
-      page.getByText("Roborev daemon not reachable", { exact: true }),
+      page.getByText("Can't reach Roborev", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Error code: 503", { exact: true }),
     ).toBeVisible();
     unavailable = false;
-    await page.getByRole("button", { name: "Retry" }).click();
+    await page.getByRole("button", { name: "Try again" }).click();
     await expect(
       page.getByRole("region", { name: "Review jobs" }),
     ).toBeVisible();
@@ -460,14 +494,14 @@ test.describe.serial("native review workspace", () => {
     );
 
     await selectStatus(page, "Failed");
-    await expect(page.locator(".error-bar")).toContainText(
-      "Failed to load jobs",
-    );
+    await expect(
+      page.getByText("Error code: 503", { exact: true }),
+    ).toBeVisible();
     await expect(jobRow(page, 52)).toBeVisible();
 
     await page.unroute("**/api/jobs?**");
     await selectStatus(page, "All statuses");
-    await expect(page.locator(".error-bar")).toHaveCount(0);
+    await expect(page.getByText("Error code: 503")).toHaveCount(0);
     await expect(jobRow(page, 52)).toBeVisible();
   });
 
@@ -514,8 +548,9 @@ test.describe.serial("native review workspace", () => {
   test("posts a comment through the daemon mutation contract", async ({
     page,
   }) => {
-    await openReview(page, 52);
-    const comment = "Browser parity comment";
+    // Leave the seeded comments on job 52 intact when the group is replayed.
+    await openReview(page, 51);
+    const comment = `Browser parity comment ${randomUUID()}`;
 
     await page.locator(".comment-textarea").fill(comment);
     await page.locator(".submit-btn").click();
@@ -525,13 +560,16 @@ test.describe.serial("native review workspace", () => {
     ).toHaveCount(1);
     const response = await page.evaluate(async () => {
       const session = sessionStorage.getItem("roborev.web.session");
-      const result = await fetch("/api/comments?job_id=52", {
+      const result = await fetch("/api/comments?job_id=51", {
         headers: { "X-Roborev-Web-Session": session ?? "" },
       });
       return { status: result.status, body: await result.text() };
     });
     expect(response.status).toBe(200);
     expect(response.body).toContain(comment);
+
+    await openReview(page, 52);
+    await expect(page.locator(".response-item")).toHaveCount(2);
   });
 
   test("closes a review and reflects the authoritative result", async ({
@@ -599,10 +637,13 @@ test.describe.serial("native review workspace", () => {
     await jobRow(page, 54).click();
     const drawer = page.getByRole("region", { name: "Review details" });
     await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
-    await expect(drawer.locator(".command-line")).toHaveCount(0);
+    await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+    await expect(drawer.locator(".prompt-frame")).toBeVisible();
+    const anyCommand = drawer.getByRole("button", { name: /^Copy command/ });
+    await expect(anyCommand).toHaveCount(0);
 
     await jobRow(page, 55).click();
-    await expect(drawer.locator(".command-line")).toHaveCount(0);
+    await expect(anyCommand).toHaveCount(0);
     await expect(drawer.getByText("Reasoning: thorough")).toHaveCount(0);
   });
 
@@ -616,16 +657,19 @@ test.describe.serial("native review workspace", () => {
       const command =
         "codex exec --model fixture-large -c model_reasoning_effort=high";
       await expect(drawer.getByText("Reasoning: thorough")).toBeVisible();
-      await expect(drawer.locator(".command-line code")).toHaveText(command);
-      await drawer.getByRole("button", { name: "Copy command" }).click();
+      const commandBox = drawer.getByRole("button", {
+        name: `Copy command: ${command}`,
+      });
+      await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+      await commandBox.click();
       await expect
         .poll(() => page.evaluate(() => navigator.clipboard.readText()))
         .toBe(command);
-      await drawer.getByRole("button", { name: "Log", exact: true }).click();
-      await expect(drawer.locator(".command-line code")).toBeVisible();
-
       await openReview(page, 55);
-      await expect(drawer.locator(".command-line")).toHaveCount(0);
+      await drawer.getByRole("button", { name: "Prompt", exact: true }).click();
+      await expect(
+        drawer.getByRole("button", { name: /^Copy command/ }),
+      ).toHaveCount(0);
       await expect(drawer.getByText("Reasoning: thorough")).toHaveCount(0);
     },
   );
@@ -648,11 +692,26 @@ test.describe.serial("native review workspace", () => {
 
     await page.keyboard.press("?");
     await expect(
-      page.getByText("Keyboard Shortcuts", { exact: true }),
+      page.getByText("Keyboard shortcuts", { exact: true }),
     ).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(
-      page.getByText("Keyboard Shortcuts", { exact: true }),
+      page.getByText("Keyboard shortcuts", { exact: true }),
+    ).toHaveCount(0);
+
+    // The sheet's search box takes focus and accepts ? as a key to look up.
+    await page.keyboard.press("?");
+    const shortcutSearch = page.getByRole("searchbox", {
+      name: "Search shortcuts",
+    });
+    await expect(shortcutSearch).toBeFocused();
+    await page.keyboard.press("?");
+    await expect(shortcutSearch).toHaveValue("?");
+    // Escape empties the box, then closes the sheet.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByText("Keyboard shortcuts", { exact: true }),
     ).toHaveCount(0);
 
     await page.keyboard.press("j");
@@ -677,6 +736,8 @@ test.describe.serial("native review workspace", () => {
     expect(releaseRequests).toBe(2);
     await page.keyboard.press("Escape");
 
+    // Closing the dialog returns focus to its button; move it off so Enter opens the job.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/reviews/${id}$`));
     await page.keyboard.press("Escape");

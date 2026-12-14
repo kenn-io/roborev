@@ -76,8 +76,6 @@ Found unused variable in a.txt
 
 Verdict: FAIL
 
-**Agent assessment:** Fail
-
 ## Findings
 
 ### 1. Medium
@@ -99,8 +97,6 @@ Comments on this review:
 No issues found.
 
 Verdict: PASS
-
-**Agent assessment:** Pass
 
 No issues found.
 

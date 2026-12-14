@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -288,17 +289,42 @@ func TestBrowserHandlerProxyBootstrapRejectsInvalidRequestShape(t *testing.T) {
 	}
 }
 
-func TestBrowserHandlerProxyBootstrapReplacesStaleCookie(t *testing.T) {
-	handler, sessions := newProxyBrowserHandlerFixture(t, "")
-	request := proxyBrowserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
-	request.AddCookie(sessions.Cookie("stale-ambient-session"))
-	recorder := httptest.NewRecorder()
+func TestBrowserHandlerBootstrapStaleCookie(t *testing.T) {
+	tests := []struct {
+		name      string
+		authToken string
+		proxy     bool
+		want      int
+	}{
+		{name: "local session renews", want: http.StatusOK},
+		{name: "proxy session renews", proxy: true, want: http.StatusOK},
+		{name: "token session requires login", authToken: testBrowserAuthToken, want: http.StatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, sessions := newBrowserHandlerFixture(t, tt.authToken)
+			request := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
+			if tt.proxy {
+				handler, sessions = newProxyBrowserHandlerFixture(t, "")
+				request = proxyBrowserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
+			}
+			request.Header.Set("Sec-Fetch-Site", "same-origin")
+			request.Header.Set("Sec-Fetch-Mode", "cors")
+			request.Header.Set("Sec-Fetch-Dest", "empty")
+			request.AddCookie(sessions.Cookie("stale-ambient-session"))
+			recorder := httptest.NewRecorder()
 
-	handler.ServeHTTP(recorder, request)
+			handler.ServeHTTP(recorder, request)
 
-	assert.Equal(t, http.StatusOK, recorder.Code)
-	require.Len(t, recorder.Result().Cookies(), 1)
-	assert.NotEqual(t, "stale-ambient-session", recorder.Result().Cookies()[0].Value)
+			assert.Equal(t, tt.want, recorder.Code)
+			if tt.want == http.StatusOK {
+				require.Len(t, recorder.Result().Cookies(), 1)
+			}
+			for _, cookie := range recorder.Result().Cookies() {
+				assert.NotEqual(t, "stale-ambient-session", cookie.Value)
+			}
+		})
+	}
 }
 
 func TestBrowserHandlerProxySessionStatus(t *testing.T) {
@@ -1269,4 +1295,82 @@ func TestProjectBrowserReviewJobReadable(t *testing.T) {
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal(body, &fields))
 	assert.Equal(t, true, fields["readable"])
+}
+
+func TestBrowserHandlerRecheckAgents(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.agentHealth.repos = nil
+	var probes atomic.Int32
+	server.agentHealth.probePATH = func(context.Context) (string, error) { probes.Add(1); return "", nil }
+	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
+	}
+	local, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
+	credentials, err := sessions.NewLocalSession()
+	require.NoError(t, err)
+	request := func(method, path string) *http.Request {
+		r := browserRequest(t.Context(), method, path, nil)
+		r.AddCookie(sessions.Cookie(credentials.Ambient))
+		r.Header.Set(WebSessionHeader, credentials.Tab)
+		r.Header.Set(WebCSRFHeader, credentials.CSRF)
+		return r
+	}
+	for _, path := range []string{"/api/status?recheck=1", "/api/ui/settings?recheck=1"} {
+		w := httptest.NewRecorder()
+		local.ServeHTTP(w, request(http.MethodGet, path))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	server.agentHealth.wait()
+	require.Zero(t, probes.Load())
+	for _, which := range []string{"origin", "csrf"} {
+		r := request(http.MethodPost, "/api/ui/agents/recheck")
+		if which == "origin" {
+			r.Header.Set("Origin", "http://wrong.example")
+		} else {
+			r.Header.Del(WebCSRFHeader)
+		}
+		w := httptest.NewRecorder()
+		local.ServeHTTP(w, r)
+		require.Equal(t, http.StatusForbidden, w.Code)
+		require.Zero(t, probes.Load())
+	}
+	remote, remoteSessions := newBrowserHandlerFixtureWithCore(t, testBrowserAuthToken, server.httpServer.Handler)
+	r := authenticatedBrowserMutationRequest(t, remoteSessions, "/api/ui/agents/recheck", nil)
+	w := httptest.NewRecorder()
+	remote.ServeHTTP(w, r)
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Zero(t, probes.Load())
+	w = httptest.NewRecorder()
+	local.ServeHTTP(w, request(http.MethodPost, "/api/ui/agents/recheck"))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.EqualValues(t, 1, probes.Load())
+}
+
+func TestBrowserRecheckFailureIsDocumented(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	server.agentHealth.wait()
+	server.agentHealth.repos = nil
+	server.agentHealth.probePATH = func(context.Context) (string, error) { return "", fmt.Errorf("shell failed") }
+	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{}, agentAvailability{}
+	}
+	local, sessions := newBrowserHandlerFixtureWithCore(t, "", server.httpServer.Handler)
+	credentials, err := sessions.NewLocalSession()
+	require.NoError(t, err)
+	r := browserRequest(t.Context(), http.MethodPost, "/api/ui/agents/recheck", nil)
+	r.AddCookie(sessions.Cookie(credentials.Ambient))
+	r.Header.Set(WebSessionHeader, credentials.Tab)
+	r.Header.Set(WebCSRFHeader, credentials.CSRF)
+	w := httptest.NewRecorder()
+	local.ServeHTTP(w, r)
+	require.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
+	spec, err := OpenAPISpec()
+	require.NoError(t, err)
+	var document map[string]any
+	require.NoError(t, json.Unmarshal(spec, &document))
+	paths := document["paths"].(map[string]any)
+	post := paths["/api/ui/agents/recheck"].(map[string]any)["post"].(map[string]any)
+	for _, status := range []int{http.StatusForbidden, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		require.Contains(t, post["responses"].(map[string]any), fmt.Sprint(status))
+	}
 }

@@ -822,3 +822,31 @@ func TestDoctorCICommentSilenceAdvice(t *testing.T) {
 	assert.Equal(t, []string{"Requires commit status-write permission for your GitHub App or personal token."}, got.Details)
 	assert.NotContains(t, got.Summary, "App required")
 }
+
+func TestDoctorGuidelinesNotesAgentHookReviewFlow(t *testing.T) {
+	repo := testutil.InitTestRepo(t)
+	repo.CommitFile(".roborev.toml", "review_guidelines = 'g'\n[agent_hook]\nreview_flow = 'digraph { a -> b }'\n", "flow")
+	cfg, raw, err := config.LoadRepoConfigWithRaw(repo.Root)
+	require.NoError(t, err)
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, repoBranch: "main", repoCfg: cfg, repoRaw: raw, global: config.DefaultConfig()}
+
+	got := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
+	assert.Equal(t, doctorOK, got.Status)
+	assert.Contains(t, got.Details, "Agent Hook review flow loaded from main")
+}
+
+func TestDoctorSignedOutBackupWarns(t *testing.T) {
+	env := &doctorEnv{
+		ctx:    t.Context(),
+		global: &config.Config{DefaultAgent: "claude-code", ReviewBackupAgent: "codex"},
+		ping:   &daemon.PingInfo{OK: true},
+		daemonAgents: &doctorDaemonAgents{Requested: []agent.Diagnosis{
+			{Name: "claude-code", Error: `agent "claude-code" unavailable`},
+			{Name: "codex", Available: true, SignInNeeded: true, Error: "codex isn't signed in. Run `codex login`."},
+		}},
+	}
+	review, _ := checkDoctorReviewAgent(env, "reviews")
+	assert.Equal(t, doctorWarn, review.Status)
+	assert.Contains(t, review.Details, "codex isn't signed in. Run `codex login`. (sign-in needed)")
+	assert.Contains(t, review.Fix, "sign in to codex")
+}

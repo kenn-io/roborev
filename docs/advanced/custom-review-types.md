@@ -195,22 +195,23 @@ configuration error; Roborev never substitutes the generic review prompt.
 ## Structured results and compatible agents
 
 Custom types require an agent with native JSON Schema output support. Roborev
-currently supports custom reviews with `codex`, `claude-code`, `pi`, `grok`, and
-`gemini` when it runs the `agy` CLI. ACP agents and the legacy `gemini` CLI have
-no schema option. If the resolved agent lacks that capability, Roborev rejects
-the review before enqueue instead of storing a job that can only fail or falling
-back to unconstrained prose. `roborev config validate` applies the same check to
-each custom type, each panel member, and each `[ci]` review matrix entry when no
-CI panel is set, including their backup agents. It also checks the config each
-experiment produces, enabled or not. A configuration fails validation before a
-post-commit hook or the CI poller tries to queue it.
+currently supports custom reviews with `codex`, `claude-code`, `pi`, `grok`,
+`omp`, and `gemini` when it runs the `agy` CLI. ACP agents and the legacy
+`gemini` CLI have no schema option. If the resolved agent lacks that capability,
+Roborev rejects the review before enqueue instead of storing a job that can only
+fail or falling back to unconstrained prose. `roborev config validate` applies
+the same check to each custom type, each panel member, and each `[ci]` review
+matrix entry when no CI panel is set, including their backup agents. It also
+checks the config each experiment produces, enabled or not. A configuration
+fails validation before a post-commit hook or the CI poller tries to queue it.
 
 Roborev does not impose one shared minimum version across those independent
 CLIs. The installed command must support the schema mechanism used by its
-adapter: `--output-schema` for Codex, `--json-schema` for Claude Code, Grok, and
-`agy` (1.1.8 or later), and the `pi-json-schema` extension for Pi. An
-unsupported flag or missing Pi extension is reported as an agent execution
-error; update the CLI or install the extension before retrying the review.
+adapter: `--output-schema` for Codex and omp (19.5.1 or later), `--json-schema`
+for Claude Code, Grok, and `agy` (1.1.8 or later), and the `pi-json-schema`
+extension for Pi. An unsupported flag or missing Pi extension is reported as an
+agent execution error; update the CLI or install the extension before retrying
+the review.
 
 The schema is fixed by roborev. The agent must return:
 
@@ -277,13 +278,13 @@ problem and fix text at nearly the same lines of the same file. It orders the
 rest by severity, then by how many panel members reported them, then by
 confidence.
 
-The agent's verdict is shown in the review as an assessment but does not change
-the outcome: the findings and the severity threshold decide pass or fail. The
-exception is `unable_to_review`, which means the agent could not assess the
-change at all. Roborev treats that as an agent failure, so normal retry and
-backup-agent failover apply instead of recording a clean pass. A `fail` verdict
-with no findings is rejected the same way, because the agent has not said what
-is wrong.
+The agent's `pass` or `fail` verdict is recorded but not shown in the review,
+and it does not change the outcome: the findings and the severity threshold
+decide pass or fail. The exception is `unable_to_review`, which means the agent
+could not assess the change at all. Roborev treats that as an agent failure, so
+normal retry and backup-agent failover apply instead of recording a clean pass.
+A `fail` verdict with no findings is rejected the same way, because the agent
+has not said what is wrong.
 
 | Agent verdict | Findings | Review outcome |
 |---------------|----------|----------------|

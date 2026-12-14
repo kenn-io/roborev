@@ -15,6 +15,7 @@ import {
   type OwnedAppRuntime,
 } from "../../runtime/runtime";
 
+import { createJobsStore } from "../../stores/roborev/jobs.svelte";
 import FilterBarTestHarness from "./FilterBarTestHarness.svelte";
 
 type JobsStoreStub = {
@@ -160,4 +161,38 @@ describe("FilterBar", () => {
       "search-b",
     );
   });
+
+  it.each([
+    ["a search", "search", "first"],
+    ["only a status", "status", "done"],
+  ] as const)(
+    "does not apply a pending search after clearing %s",
+    async (_, key, value) => {
+      vi.useFakeTimers();
+      const jobs = createJobsStore({
+        api: {
+          listJobs: vi.fn(() => new Promise(() => {})),
+          cancelJob: vi.fn(),
+          rerunJob: vi.fn(),
+        } as never,
+        runtime,
+        owner: "filter-bar-test",
+        navigate: vi.fn(),
+      });
+      jobs.setFilter(key, value);
+      state.jobs = jobs as unknown as JobsStoreStub;
+      render(FilterBarTestHarness, { props: { runtime } });
+      const input = screen.getByRole("searchbox", {
+        name: "Search by ref, branch, or pull request",
+      });
+
+      await fireEvent.input(input, { target: { value: "second" } });
+      jobs.clearFilters();
+      await vi.advanceTimersByTimeAsync(300);
+
+      expect(jobs.getFilterSearch()).toBeUndefined();
+      expect(input).toHaveValue("");
+      jobs.dispose();
+    },
+  );
 });

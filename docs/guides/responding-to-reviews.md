@@ -144,8 +144,8 @@ Rebuttals require an open, completed local code review, a stored session ID and
 the original checkout. Only these agents can run a rebuttal: Codex, Claude Code,
 Pi, omp and Grok. Other agents, CI reviews and isolated review sessions are
 unsupported. An omp rebuttal also needs the review's omp session in omp's
-default session store, recorded in the same checkout. See
-[omp](/docs/agents/#omp).
+default session store, recorded in the same checkout; otherwise roborev refuses
+the rebuttal before saving it. See [omp](/docs/agents/#omp).
 
 Assessments enforce read-only permissions even when `allow_unsafe_agents` is
 enabled. An adapter that cannot enforce this policy is rejected before launch.

@@ -259,12 +259,13 @@ func (a *GrokAgent) clone(opts ...agentCloneOption) *GrokAgent {
 		opts...,
 	)
 	return &GrokAgent{
-		Command:   cfg.Command,
-		Model:     cfg.Model,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-		SessionID: cfg.SessionID,
-		Sandbox:   a.Sandbox,
+		Command:         cfg.Command,
+		Model:           cfg.Model,
+		Reasoning:       cfg.Reasoning,
+		Agentic:         cfg.Agentic,
+		SessionID:       cfg.SessionID,
+		Sandbox:         a.Sandbox,
+		fallbackSandbox: a.fallbackSandbox,
 	}
 }
 
@@ -289,6 +290,11 @@ func (a *GrokAgent) WithModel(model string) Agent {
 // WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *GrokAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
+}
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *GrokAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
 }
 
 func (a *GrokAgent) Name() string {

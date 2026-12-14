@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"testing"
+	"time"
 
 	kittelemetry "go.kenn.io/kit/telemetry/posthog"
 
@@ -23,8 +27,35 @@ func TestMain(m *testing.M) {
 	if os.Getenv("ROBOREV_TEST_FAKE_CODEX") == "1" {
 		os.Exit(fakeCodexAppServer())
 	}
+	if addr := os.Getenv("ROBOREV_TEST_DETACHED_CWD_ADDR"); addr != "" {
+		os.Exit(reportDetachedWorkingDir(addr))
+	}
 	if os.Getenv("ROBOREV_TEST_DAEMON_TELEMETRY") != "1" {
 		kittelemetry.DisableProcess()
 	}
 	os.Exit(testenv.RunIsolatedMain(m))
+}
+
+func reportDetachedWorkingDir(addr string) int {
+	wd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	// Helper subprocess runs directly from TestMain without a caller context.
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(context.Background(), "tcp", addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintln(conn, wd); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	// Hold the process alive until the parent closes the connection after
+	// verifying that its original directory can be removed.
+	_, _ = io.Copy(io.Discard, conn)
+	return 0
 }

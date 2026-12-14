@@ -11,12 +11,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
+	"uuid"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -375,10 +378,112 @@ func TestWebRepositoriesStateClearedByRegistration(t *testing.T) {
 	body, err := json.Marshal(map[string]string{"repo_path": repo.Path()})
 	require.NoError(t, err)
 	response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
+	server.agentHealth.wait()
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	state, err := server.db.RepoReviewState(ctx, repo.Path())
 	require.NoError(t, err)
 	assert.Empty(t, state)
+}
+
+func TestRegisterRepoReportsReviewAgentProblem(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell script agent stubs")
+	}
+	register := func(t *testing.T, server *Server, path string) RegisterRepoResponse {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"repo_path": path})
+		require.NoError(t, err)
+		response := serveHuma(t, server, http.MethodPost, "/api/repos/register", body)
+		// The next registration can change the config this check reads.
+		server.agentHealth.wait()
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var out RegisterRepoResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+		return out
+	}
+	const panel = `
+[review]
+hook_review_panel = "team"
+[review.subagents.security]
+%s
+[review.panels.team]
+members = ["security"]
+`
+	t.Run("registration reports a signed-out Codex", func(t *testing.T) {
+		server, _ := repositoriesTestServer(t)
+		server.agentHealth.wait()
+		// Only registration may probe Codex.
+		server.agentHealth.repos = nil
+		server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
+		}
+		t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+		command := filepath.Join(t.TempDir(), "codex")
+		script := `#!/bin/sh
+if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi
+while IFS= read -r line; do
+ case "$line" in
+ *'"id":2'*) echo '{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}' ;;
+ *'"id":3'*) echo '{"id":3,"result":{"config":{"openai_base_url":null},"origins":{}}}' ;;
+ esac
+done
+`
+		require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+		t.Setenv("CODEX_API_KEY", "")
+		server.configWatcher.Config().CodexCmd = command
+		repo := testutil.NewGitRepo(t)
+		out := register(t, server, repo.Path())
+		assert.Equal(t, "codex", out.ReviewAgent)
+		assert.Contains(t, out.ReviewAgentProblem, "codex isn't signed in")
+	})
+
+	t.Run("single agent", func(t *testing.T) {
+		server, _ := repositoriesTestServer(t)
+		server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+		repo := testutil.NewGitRepo(t)
+		out := register(t, server, repo.Path())
+		assert.Equal(t, "codex", out.ReviewAgent)
+		assert.Contains(t, out.ReviewAgentProblem, "codex")
+
+		server.configWatcher.Config().CodexCmd = ""
+		out = register(t, server, repo.Path())
+		assert.Empty(t, out.ReviewAgent)
+		assert.Empty(t, out.ReviewAgentProblem)
+	})
+
+	for _, member := range []struct{ name, spec string }{
+		{"member sets agent", `agent = "codex"`},
+		{"member without agent", `reasoning = "standard"`},
+	} {
+		t.Run("panel "+member.name, func(t *testing.T) {
+			server, _ := repositoriesTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", fmt.Sprintf(panel, member.spec))
+
+			pathWithOnlyGit(t)
+			out := register(t, server, repo.Path())
+			assert.Empty(t, out.ReviewAgent)
+			assert.Contains(t, out.ReviewAgentProblem, "panel team")
+			assert.Contains(t, out.ReviewAgentProblem, `"security"`)
+			assert.Contains(t, out.ReviewAgentProblem, `"codex"`)
+		})
+	}
+
+	t.Run("linked worktree config", func(t *testing.T) {
+		server, _ := repositoriesTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("a.txt", "a\n", "first")
+		linked := filepath.Join(t.TempDir(), "linked")
+		repo.Run("worktree", "add", "-b", "feature", linked)
+		require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`
+agent = "acp.broken"
+[acp.broken]
+command = "roborev-missing-agent"
+`), 0o644))
+
+		assert.Equal(t, "acp.broken", register(t, server, linked).ReviewAgent)
+		assert.Empty(t, register(t, server, repo.Path()).ReviewAgentProblem)
+	})
 }
 
 func TestWebRepositoriesLinkedWorktree(t *testing.T) {
@@ -398,7 +503,8 @@ func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 			}
 			out, err := addWebRepository(ctx, server, linked)
 			if separate {
-				assert.Equal(t, http.StatusConflict, errorStatus(err))
+				assert.Equal(t, http.StatusUnprocessableEntity, errorStatus(err))
+				require.ErrorContains(t, err, "Run roborev init in this checkout instead.")
 				return
 			}
 			require.NoError(t, err)
@@ -407,6 +513,17 @@ func TestWebRepositoriesLinkedWorktree(t *testing.T) {
 			assert.FileExists(t, filepath.Join(repo.Path(), ".git", "hooks", "post-commit"))
 		})
 	}
+}
+
+// pathWithOnlyGit leaves only git on PATH, so no installed agent is found.
+// It needs symlinks, so callers skip Windows.
+func pathWithOnlyGit(t *testing.T) {
+	t.Helper()
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink(gitPath, filepath.Join(dir, "git")))
+	t.Setenv("PATH", dir)
 }
 
 func runGitIn(t *testing.T, dir string, args ...string) {
@@ -518,11 +635,15 @@ func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {
 			before := checkoutFiles(t, repo.Path())
 			configuredBefore := hookFiles(t, configuredHooks)
 			_, err := addWebRepository(ctx, server, repo.Path())
-			assert.Equal(t, http.StatusConflict, errorStatus(err))
 			if tc.outside {
-				assert.Contains(t, err.Error(), "outside .git")
+				// The web page offers no Retry for a 422.
+				assert.Equal(t, http.StatusUnprocessableEntity, errorStatus(err))
+				require.ErrorContains(t, err, "outside .git")
+				require.ErrorContains(t, err, "Run roborev init in this checkout instead.")
+			} else {
+				assert.Equal(t, http.StatusConflict, errorStatus(err))
+				assert.NotContains(t, err.Error(), "roborev init")
 			}
-			assert.NotContains(t, err.Error(), "roborev init")
 			assert.Equal(t, before, checkoutFiles(t, repo.Path()))
 			assert.Equal(t, configuredBefore, hookFiles(t, configuredHooks))
 			repos, err := server.db.ListRepos()
@@ -605,7 +726,7 @@ func reviewWebRepository(ctx context.Context, server *Server, path string) (*Web
 }
 
 func TestWebRepositoryReview(t *testing.T) {
-	for _, outcome := range []string{"queued", "skipped", "enqueue error", "unregistered", "removed", "missing nested checkout"} {
+	for _, outcome := range []string{"queued", "skipped", "enqueue error", "unregistered", "removed", "missing nested checkout", "storage failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			server, ctx := repositoriesTestServer(t)
 			repo := testutil.NewGitRepo(t)
@@ -642,8 +763,19 @@ func TestWebRepositoryReview(t *testing.T) {
 			if outcome == "missing nested checkout" {
 				require.NoError(t, os.Rename(filepath.Join(path, ".git"), filepath.Join(t.TempDir(), "child-git")))
 			}
+			if outcome == "storage failure" {
+				_, err := server.db.ExecContext(t.Context(), `CREATE TRIGGER fail_review BEFORE INSERT ON review_jobs BEGIN SELECT RAISE(FAIL, 'database is locked'); END`)
+				require.NoError(t, err)
+			}
 			out, err := reviewWebRepository(ctx, server, path)
 			switch outcome {
+			case "storage failure":
+				assert.Equal(t, http.StatusInternalServerError, errorStatus(err))
+				require.ErrorContains(t, err, "database is locked")
+			case "enqueue error":
+				// The page offers Retry, which works once the agent is installed.
+				assert.Equal(t, http.StatusServiceUnavailable, errorStatus(err))
+				require.ErrorContains(t, err, "no review agent available")
 			case "unregistered", "removed", "missing nested checkout":
 				assert.Equal(t, http.StatusNotFound, errorStatus(err))
 			case "queued":
@@ -665,6 +797,133 @@ func TestWebRepositoryReview(t *testing.T) {
 			}
 		})
 	}
+}
+
+func reviewWebRepositoryRequest(ctx context.Context, server *Server, path string, id uuid.UUID) (*WebReviewOutput, error) {
+	input := &WebRepositoryReviewInput{}
+	input.Body.RootPath, input.Body.RequestID = path, &id
+	return server.humaReviewWebRepository(ctx, input)
+}
+
+func countJobs(t *testing.T, server *Server) int {
+	t.Helper()
+	jobs, err := server.db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	return len(jobs)
+}
+
+// A browser that loses the response retries with the same request ID.
+func TestWebRepositoryReviewRetryQueuesOnce(t *testing.T) {
+	for name, config := range map[string]string{
+		"single": "",
+		"panel":  "[review]\ndefault_panel = \"guard\"\n[review.subagents.ok]\nagent = \"test\"\n[review.panels.guard]\nmembers = [\"ok\"]\nsynthesis_agent = \"test\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			server, ctx := repositoriesTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			if config != "" {
+				repo.WriteFile(".roborev.toml", config)
+			}
+			repo.CommitFile("a.txt", "a", "change")
+			_, err := server.db.GetOrCreateRepo(repo.Path())
+			require.NoError(t, err)
+
+			id := uuid.New()
+			out, err := reviewWebRepositoryRequest(ctx, server, repo.Path(), id)
+			require.NoError(t, err)
+			require.True(t, out.Body.Queued, out.Body.Reason)
+			queued := countJobs(t, server)
+			if config != "" {
+				require.Greater(t, queued, 1, "panel jobs")
+			}
+			out, err = reviewWebRepositoryRequest(ctx, server, repo.Path(), id)
+			require.NoError(t, err)
+			assert.True(out.Body.Queued)
+			assert.Equal(queued, countJobs(t, server), "retry")
+		})
+	}
+}
+
+func TestWebRepositoryReviewRejectsInvalidRetry(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	other := testutil.NewGitRepo(t)
+	other.CommitFile("b.txt", "b", "change")
+	_, err = server.db.GetOrCreateRepo(other.Path())
+	require.NoError(t, err)
+	id := uuid.New()
+	out, err := reviewWebRepositoryRequest(ctx, server, repo.Path(), id)
+	require.NoError(t, err)
+	require.True(t, out.Body.Queued, out.Body.Reason)
+	queued := countJobs(t, server)
+	_, err = reviewWebRepositoryRequest(ctx, server, other.Path(), id)
+	assert.Equal(t, http.StatusConflict, errorStatus(err))
+	_, err = reviewWebRepositoryRequest(ctx, server, repo.Path(), uuid.Nil())
+	assert.Equal(t, http.StatusBadRequest, errorStatus(err))
+	assert.Equal(t, queued, countJobs(t, server), "refused requests")
+}
+
+// Two overlapping requests that share an ID queue one review between them.
+func TestWebRepositoryReviewSameRequestIDAtOnce(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "change")
+	_, err := server.db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	paths := []string{repo.Path(), repo.Path()}
+	var arrived sync.WaitGroup
+	arrived.Add(len(paths))
+	server.testBeforeWebReviewEnqueue = func() {
+		arrived.Done()
+		arrived.Wait()
+	}
+	id := uuid.New()
+	errs := make(chan error, len(paths))
+	for _, path := range paths {
+		go func() {
+			_, err := reviewWebRepositoryRequest(ctx, server, path, id)
+			errs <- err
+		}()
+	}
+	statuses := []int{}
+	for range paths {
+		err := testutil.ReceiveWithTimeout(t, errs, workerStartTimeout)
+		statuses = append(statuses, errorStatus(err))
+	}
+	assert.Equal(t, []int{0, 0}, statuses)
+	assert.Equal(t, 1, countJobs(t, server))
+}
+
+// A hooks folder roborev can't write reports a daemon-side failure, so the
+// page offers Retry once the user fixes the folder.
+func TestWebRepositoriesReadOnlyHooksFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce Unix directory permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	hooks := filepath.Join(repo.Path(), ".git", "hooks")
+	require.NoError(t, os.Chmod(hooks, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(hooks, 0o755) })
+	_, err := addWebRepository(ctx, server, repo.Path())
+	require.Equal(t, http.StatusInternalServerError, errorStatus(err))
+	require.ErrorContains(t, err, "Fix the problem")
+	require.ErrorContains(t, err, "press Add repository again")
+
+	input := &WebRepositoryAddInput{}
+	input.Body.Path = repo.Path()
+	input.Body.ExactRoot = true
+	_, err = server.humaAddWebRepository(ctx, input)
+	server.agentHealth.wait()
+	require.Equal(t, http.StatusInternalServerError, errorStatus(err))
+	assert.ErrorContains(t, err, "press Install hook again")
 }
 
 func TestWebRepositoriesPostCommitHook(t *testing.T) {
@@ -926,5 +1185,30 @@ members = ["one"]
 			assert.Equal(t, tc.manual, status.Body.ReviewAgentsAvailable)
 			assert.Equal(t, tc.automatic, status.Body.AutomaticReviewAgentsAvailable)
 		})
+	}
+}
+
+// Include the work that finishes after the HTTP response. A client can
+// otherwise see a fast response while the daemon keeps running Git.
+func BenchmarkIdleStatus(b *testing.B) {
+	db := testutil.OpenTestDB(b)
+	for range 12 {
+		dir := b.TempDir()
+		require.NoError(b, exec.CommandContext(b.Context(), "git", "init", "-q", dir).Run())
+		require.NoError(b, os.WriteFile(filepath.Join(dir, ".git", "hooks", "post-commit"), []byte("#!/bin/sh\nroborev review\n"), 0o755))
+		_, err := db.GetOrCreateRepo(dir)
+		require.NoError(b, err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	b.Cleanup(func() { _ = server.Close() })
+	server.agentHealth.start(cfg)
+	server.agentHealth.wait()
+	for b.Loop() {
+		status, err := server.humaGetStatus(b.Context(), &GetStatusInput{})
+		require.NoError(b, err)
+		require.True(b, status.Body.ReviewAgentsAvailable && status.Body.AutomaticReviewAgentsAvailable)
+		server.agentHealth.wait()
 	}
 }

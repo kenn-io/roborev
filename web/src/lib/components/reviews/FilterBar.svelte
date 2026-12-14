@@ -6,6 +6,7 @@
   import { getReviewStores } from "../../stores/context";
   import { Checkbox, FilterDropdown, SearchInput } from "@kenn-io/kit-ui";
   import RepoTreePicker from "./RepoTreePicker.svelte";
+  import { inHostTab } from "../../utils/hosted";
 
   interface Props {
     disabled?: boolean;
@@ -15,6 +16,8 @@
   const stores = getReviewStores();
   const jobsStore = stores.roborevJobs;
   const runtime = getAppRuntime();
+  // A host tab shows the picker in the top bar.
+  const hosted = inHostTab();
 
   const statusOptions = [
     { value: "", label: "All statuses" },
@@ -25,7 +28,8 @@
     { value: "canceled", label: "Canceled" },
   ];
 
-  let searchValue = $state(jobsStore?.getFilterSearch() ?? "");
+  // Follows the store, so a cleared search also empties the box.
+  let searchValue = $derived(jobsStore?.getFilterSearch() ?? "");
   let searchExecution: AppExecution<void, never> | undefined;
 
   function setStatusFilter(value: string): void {
@@ -69,7 +73,8 @@
       Effect.sleep("300 millis").pipe(
         Effect.andThen(
           Effect.sync(() => {
-            jobsStore?.setFilter("search", value || undefined);
+            // Read the box again: Clear filters may have emptied it meanwhile.
+            jobsStore?.setFilter("search", searchValue || undefined);
           }),
         ),
       ),
@@ -92,13 +97,15 @@
   }
 </script>
 
-<div class="filter-bar">
-  <div class:filter-disabled={disabled}>
-    <RepoTreePicker />
-  </div>
+<div class="filter-bar" class:filter-bar--hosted={hosted}>
+  {#if !hosted}
+    <div class:filter-disabled={disabled}>
+      <RepoTreePicker />
+    </div>
+  {/if}
 
   <FilterDropdown
-    label="Status"
+    label="Filter"
     active={(jobsStore?.getFilterStatus() ?? "") !== ""}
     showBadge={false}
     sections={statusSections}
@@ -154,6 +161,13 @@
     min-width: 160px;
     flex: 1;
     max-width: 280px;
+  }
+
+  /* Without the repository picker, the first line is shorter than the
+     shortcuts button beside it, which sits low once the filters wrap. This
+     makes the line as tall as the button. */
+  .filter-bar--hosted .search-wrap {
+    margin-block: var(--space-1);
   }
 
   :global(.filter-checkbox) {

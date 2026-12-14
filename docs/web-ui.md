@@ -74,16 +74,33 @@ can resume one directly. Once both steps are done, local users can select
 **Review latest commit** beside each watched repository when a manual review
 agent is available.
 
-The Reviews workspace follows the daemon's queue in real time. Use the
-repository and branch picker, status filter, search box, and closed-review
-toggle to narrow the list. Hiding closed reviews also hides failed and canceled
-jobs, because they have no review to resolve; select **Failed** or **Canceled**
-in the status filter to list them anyway. The Closed column shows `yes` for a
-closed review, `no` for an open review, and `--` when no closed state is
-available. Panel member rows show `--` because the synthesis row owns the
-panel's closed state.
+When adding a repository, installing a hook, resuming a repository, or starting
+a review fails, the error stays beside it. Errors that can clear on their own,
+such as a daemon error, an expired session, a timeout, or a dropped connection,
+offer **Retry**, as does a hook that needs repair once you fix it. Other errors
+stay until you change what they name. If the connection drops before the daemon
+answers **Review latest commit**, the page says it could not confirm the review
+started, and **Retry** does not queue the same review twice. A review error
+stays above the queue after the first review fills it, with **Retry** where it
+can help and **Dismiss** to clear it.
 
-If loading branches or a review fails, use **Retry** in the affected view.
+The Reviews workspace follows the daemon's queue in real time. Use the
+repository and branch picker, **Filter** menu (status), search box, and
+closed-review toggle to narrow the list. When your filters or search leave the
+list empty, select **Clear filters** to reset them; **Hide closed** stays as you
+set it. A bar along the bottom shows the daemon connection and job counts.
+Inside a host app's tab, the roborev logo is left out and the repository picker
+takes its place. Hiding closed reviews also hides failed and canceled jobs,
+because they have no review to resolve; select **Failed** or **Canceled** in the
+**Filter** menu to list them anyway. The Closed column shows `yes` for a closed
+review, `no` for an open review, and `--` when no closed state is available.
+Panel member rows show `--` because the synthesis row owns the panel's closed
+state.
+
+If loading branches or a review fails, use **Retry** in the affected view. If
+the page cannot reach the daemon at all, or the list of reviews fails to load,
+it shows the error code with **Try again** and **Copy details**. Rows already on
+screen stay.
 
 Search matches jobs whose ref, or the end of a range ref, starts with the text
 you type, and jobs whose branch contains it. A number such as `123`, `#123`, or
@@ -94,9 +111,9 @@ for the preview delay.
 The table loads the most recent jobs first. Scroll to the end of the table to
 load the next page; loading continues until the table fills its scroll area or
 no more jobs remain. The table holds at most 10,000 jobs; a note at the end says
-when it stops at that limit, and filters reach the rest. If a page or the list
-itself fails to load, the table shows an error with a **Retry** button, and
-scrolling loads nothing more until a retry succeeds.
+when it stops at that limit, and filters reach the rest. If a page fails to
+load, the table shows an error with a **Retry** button. After that, or after a
+failed list load, scrolling loads nothing more until a retry succeeds.
 
 Select a column header to sort by that column; select it again to reverse the
 order. Numeric and time columns sort largest or newest first. The daemon sorts
@@ -115,10 +132,9 @@ without counts last. Panel reviews appear as a synthesis row that can be
 expanded to show its individual reviewers.
 
 The detail drawer shows the job's recorded reasoning level beside the agent and
-model. In an owner-local browser session, the drawer also shows the recorded
-agent command with a copy button above the Review, Log, and Prompt tabs. Long
-commands scroll horizontally. Remote token and proxy sessions omit command lines
-because agent arguments can contain credentials.
+model. In an owner-local browser session, the Prompt tab shows the recorded
+agent command above the prompt; click it to copy. Remote token and proxy
+sessions omit command lines because agent arguments can contain credentials.
 
 The Type column identifies standard reviews as `default` and shows the
 configured name for specialized or custom reviews. The detail drawer repeats
@@ -166,7 +182,7 @@ The most common keyboard controls are:
 | `l` / `p` | Show its log or prompt |
 | `y` | Copy its review output |
 | `Esc` | Close the detail drawer |
-| `?` | Show all keyboard shortcuts |
+| `?` | Show all keyboard shortcuts, with a search box |
 
 Review deep links and Analytics filters are stored in the URL. They can be
 bookmarked on one daemon, but numeric job IDs and local data are not portable to
@@ -249,7 +265,7 @@ filter selection.
 
 ## Settings
 
-Open **Settings** in the application shell, or navigate directly to `/settings`
+Select the gear in the application header, or navigate directly to `/settings`
 (below `web.base_path` when configured). The page edits the global configuration
 file (`~/.roborev/config.toml`, or the file passed to
 `roborev daemon run --config`):
@@ -265,13 +281,13 @@ file (`~/.roborev/config.toml`, or the file passed to
 - **Limits** sets concurrent reviews, job timeout, daily spend routing, and how
     long prompts and job logs are kept. Retention runs hourly.
 
-**Save** writes the file and the daemon applies it before answering, so the next
-review uses the new values. A repository's `.roborev.toml` still wins for the
-single-value settings it sets; its skip patterns are added to the global ones.
-Its review instructions are also added unless it sets
-`review_guidelines_supersede_global`. A value the daemon rejects, such as an
-unknown reasoning level, leaves the file unchanged and shows the daemon's
-message.
+A **Discard** and **Save** bar appears once something changes. **Save** writes
+the file and the daemon applies it before answering, so the next review uses the
+new values. A repository's `.roborev.toml` still wins for the single-value
+settings it sets; its skip patterns are added to the global ones. Its review
+instructions are also added unless it sets `review_guidelines_supersede_global`.
+A value the daemon rejects, such as an unknown reasoning level, leaves the file
+unchanged and shows the daemon's message.
 
 Only a session on the daemon's own computer can save. Token and proxy sessions
 from another machine see the page read-only, because agent settings can grant
@@ -295,6 +311,9 @@ again.
     Manual reviews and CI polling remain available. Past reviews stay in
     **Reviews**, and your files and commits don't change. Adding the repository
     again brings it back.
+
+An unpaused repository without a working post-commit hook shows a warning to run
+`roborev init` in that folder.
 
 Pause and Remove are available only in Settings.
 
@@ -322,9 +341,10 @@ Choose a fixed loopback port. Generate a 32-byte base64url token:
 openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
 ```
 
-Store the generated value in a host-local file readable by the Roborev daemon,
-with an optional single trailing newline, and configure that file in
-`~/.roborev/config.toml`:
+Store the generated value in a host-local file owned by the user running the
+Roborev daemon, with an optional single trailing newline. On macOS and Linux,
+run `chmod 600` on the file; see [Secret Files](configuration.md#secret-files)
+for all the rules. Then configure the file in `~/.roborev/config.toml`:
 
 ```toml
 [web]

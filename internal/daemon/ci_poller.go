@@ -116,6 +116,7 @@ type CIPoller struct {
 	broadcaster   Broadcaster
 	tokenProvider *GitHubAppTokenProvider
 	githubAPIURL  string // Startup value; changing hosts requires a daemon restart.
+	appAtStartup  bool   // The daemon started with a GitHub App configured.
 	prListHTTP    *http.Client
 
 	// Test seams for mocking side effects (gh/git/LLM) in unit tests.
@@ -209,9 +210,7 @@ type ciPollFailure struct {
 
 type ciRepoConfigSource = config.RepoConfigSource
 
-// NewCIPoller creates a new CI poller.
-// If GitHub App is configured, it initializes a token provider so gh commands
-// authenticate as the app bot instead of the user's personal account.
+// NewCIPoller creates a new CI poller. Start loads GitHub App authentication.
 func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster) *CIPoller {
 	cfg := cfgGetter.Config()
 	githubAPIURL := strings.TrimSpace(cfg.CI.GitHubAPIURL)
@@ -223,6 +222,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 		cfgGetter:          cfgGetter,
 		broadcaster:        broadcaster,
 		githubAPIURL:       githubAPIURL,
+		appAtStartup:       cfg.CI.GitHubAppConfigured(),
 		prListHTTP:         ghpkg.NewConditionalHTTPClient(),
 		discordQuotaDedupe: make(map[string]time.Time),
 		discordNowFn:       time.Now,
@@ -245,36 +245,32 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.loadRepoConfigFn = loadCIRepoConfig
 	p.postPRCommentFn = p.postPRComment
 
-	if cfg.CI.GitHubAppConfigured() {
-		pemData, err := cfg.CI.GitHubAppPrivateKeyResolved()
-		if err != nil {
-			log.Printf("CI poller: failed to load GitHub App private key: %v", err)
-		} else {
-			tp, err := NewGitHubAppTokenProvider(cfg.CI.GitHubAppID, pemData)
-			if err == nil {
-				var apiBaseURL string
-				apiBaseURL, err = ghpkg.GitHubAPIBaseURL(p.githubAPIBaseURL())
-				if err == nil {
-					tp.baseURL = strings.TrimRight(apiBaseURL, "/")
-				}
-			}
-			if err != nil {
-				log.Printf("CI poller: failed to create GitHub App token provider: %v", err)
-			} else {
-				p.tokenProvider = tp
-				log.Printf("CI poller: GitHub App authentication enabled (app_id=%d)", cfg.CI.GitHubAppID)
-			}
-		}
-	}
-
-	// Create repo resolver after token provider setup so
-	// githubAPIBaseURL() returns the correct Enterprise URL.
 	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
 	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
 		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL)
 	}
 
 	return p
+}
+
+// loadTokenProvider sets up GitHub App authentication from cfg.
+func (p *CIPoller) loadTokenProvider(cfg *config.Config) error {
+	pemData, err := cfg.CI.GitHubAppPrivateKeyResolved()
+	if err != nil {
+		return fmt.Errorf("failed to load GitHub App private key: %w", err)
+	}
+	tp, err := NewGitHubAppTokenProvider(cfg.CI.GitHubAppID, pemData)
+	if err != nil {
+		return fmt.Errorf("failed to create GitHub App token provider: %w", err)
+	}
+	apiBaseURL, err := ghpkg.GitHubAPIBaseURL(p.githubAPIBaseURL())
+	if err != nil {
+		return fmt.Errorf("failed to create GitHub App token provider: %w", err)
+	}
+	tp.baseURL = strings.TrimRight(apiBaseURL, "/")
+	p.tokenProvider = tp
+	log.Printf("CI poller: GitHub App authentication enabled (app_id=%d)", cfg.CI.GitHubAppID)
+	return nil
 }
 
 // Start begins polling for PRs
@@ -289,6 +285,13 @@ func (p *CIPoller) Start() error {
 	cfg := p.cfgGetter.Config()
 	if !cfg.CI.Enabled {
 		return fmt.Errorf("CI poller not enabled")
+	}
+	// Polling without the App would post with the user's own credentials.
+	if cfg.CI.GitHubAppConfigured() && p.tokenProvider == nil {
+		// A failed load is retried, so a repaired key works on the next Start.
+		if err := p.loadTokenProvider(cfg); err != nil {
+			return fmt.Errorf("CI poller: GitHub App is configured but its authentication failed to load: %w", err)
+		}
 	}
 
 	interval, err := time.ParseDuration(cfg.CI.PollInterval)
@@ -2420,10 +2423,16 @@ func (p *CIPoller) githubTokenForRepo(ghRepo string) string {
 // resolveGitHubToken returns the GitHub App token for ghRepo's owner, or the
 // fallback token. appErr is the GitHub App token failure that forced the
 // fallback, so a caller left without a token can tell a refresh that may
-// succeed later from a daemon that has no credentials.
+// succeed later from a daemon that has no credentials. A daemon that started
+// with an App that has not loaded yields no token rather than the user's own.
+// An App added by a config reload is not loaded until restart, so the fallback
+// token stays in use.
 func (p *CIPoller) resolveGitHubToken(ctx context.Context, ghRepo string) (token string, appErr error) {
 	// Extract owner from "owner/repo"
 	owner, _, _ := strings.Cut(ghRepo, "/")
+	if p.tokenProvider == nil && p.appAtStartup && p.cfgGetter.Config().CI.GitHubAppConfigured() {
+		return "", errors.New("GitHub App authentication is not loaded")
+	}
 	if p.tokenProvider != nil {
 		cfg := p.cfgGetter.Config()
 		installationID := cfg.CI.InstallationIDForOwner(owner)
@@ -3122,30 +3131,7 @@ func (p *CIPoller) releasePanelClaim(id int64) {
 // Availability skips add a note without failing the status. Panels without
 // usable output are deferred or finalized by finalizePanelRun before posting.
 func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string) {
-	results := toReviewResults(members)
-	failedMembers := 0
-	quotaSkips := 0
-	timeoutSkips := 0
-	transientSkips := 0
-	for i, m := range members {
-		r := results[i]
-		switch storage.JobStatus(m.Status) {
-		case storage.JobStatusFailed, storage.JobStatusCanceled:
-			if r.AllowFailure {
-				continue
-			}
-			failedMembers++
-			if reviewpkg.IsQuotaFailure(r) {
-				quotaSkips++
-			} else if reviewpkg.IsTimeoutCancellation(r) {
-				timeoutSkips++
-			} else if reviewpkg.IsTransientFailure(r) {
-				transientSkips++
-			}
-		}
-	}
-	skippedTotal := quotaSkips + timeoutSkips + transientSkips
-	realFailures := max(failedMembers-quotaSkips-timeoutSkips-transientSkips, 0)
+	realFailures, skippedTotal := requiredMemberFailures(toReviewResults(members))
 
 	state = "success"
 	desc = "Review complete"

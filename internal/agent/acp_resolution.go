@@ -256,7 +256,7 @@ func AvailableNamesFromConfig(repoCfg *config.RepoConfig, cfg *config.Config) []
 
 func unavailablePreferredBackupError(preferred string, backups []string) error {
 	return fmt.Errorf(
-		"no configured agent available (preferred: %q, backups: %s)\nYou may need to run 'roborev daemon restart' from a shell that has access to your agents",
+		"no configured agent available (preferred: %q, backups: %s)\nAfter installing an agent, retry; if it still isn't found, run 'roborev daemon restart' from a shell where it runs",
 		preferred,
 		strings.Join(nonEmptyResolvedAgentNames(backups), ", "),
 	)
@@ -438,7 +438,7 @@ func getAvailableFallbackWithConfig(preferred string, repoCfg *config.RepoConfig
 	}
 
 	if len(available) == 0 {
-		return nil, fmt.Errorf("no agents available (install one of: %s)\nYou may need to run 'roborev daemon restart' from a shell that has access to your agents", strings.Join(installHintAgentNames(), ", "))
+		return nil, fmt.Errorf("no agents available (install one of: %s)\nAfter installing an agent, retry; if it still isn't found, run 'roborev daemon restart' from a shell where it runs", strings.Join(installHintAgentNames(), ", "))
 	}
 
 	a, _ := Get(available[0])

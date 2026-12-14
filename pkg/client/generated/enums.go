@@ -8,18 +8,36 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 )
 
+type FindingKataCoverageState string
+
+const (
+	Available   FindingKataCoverageState = "available"
+	Partial     FindingKataCoverageState = "partial"
+	Unavailable FindingKataCoverageState = "unavailable"
+)
+
+// Validate checks if the FindingKataCoverageState value is valid
+func (f FindingKataCoverageState) Validate() error {
+	switch f {
+	case Available, Partial, Unavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingKataCoverageState value, got: %v", f))
+	}
+}
+
 type FindingOutcomeCountsRateState string
 
 const (
-	Available    FindingOutcomeCountsRateState = "available"
-	BelowMinimum FindingOutcomeCountsRateState = "below_minimum"
-	Unavailable  FindingOutcomeCountsRateState = "unavailable"
+	BelowMinimum                             FindingOutcomeCountsRateState = "below_minimum"
+	FindingOutcomeCountsRateStateAvailable   FindingOutcomeCountsRateState = "available"
+	FindingOutcomeCountsRateStateUnavailable FindingOutcomeCountsRateState = "unavailable"
 )
 
 // Validate checks if the FindingOutcomeCountsRateState value is valid
 func (f FindingOutcomeCountsRateState) Validate() error {
 	switch f {
-	case Available, BelowMinimum, Unavailable:
+	case BelowMinimum, FindingOutcomeCountsRateStateAvailable, FindingOutcomeCountsRateStateUnavailable:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FindingOutcomeCountsRateState value, got: %v", f))

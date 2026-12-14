@@ -313,6 +313,41 @@ describe("createJobsStore filter preferences", () => {
     );
   });
 
+  it("uses the default for a corrupt saved filter while keeping the other choice", async () => {
+    localStorage.setItem("roborev:web:hideClosed", "1");
+    localStorage.setItem("roborev:web:showAutoDesign", "1");
+    const api = {
+      listJobs: vi.fn().mockResolvedValue({
+        jobs: [],
+        has_more: false,
+        stats: { done: 0, closed: 0, open: 0 },
+      }),
+    };
+    const firstStore = createJobsStore({
+      api: api as never,
+      navigate: vi.fn(),
+    });
+    expect(firstStore.getFilterHideClosed()).toBe(true);
+    expect(firstStore.getFilterShowAutoDesign()).toBe(true);
+    firstStore.setFilter("showAutoDesign", false);
+    firstStore.setFilter("showAutoDesign", true);
+    firstStore.dispose();
+    localStorage.setItem("roborev:web:showAutoDesign", "broken");
+
+    const restoredStore = createJobsStore({
+      api: api as never,
+      navigate: vi.fn(),
+    });
+    await loadJobs(restoredStore);
+
+    expect(restoredStore.getFilterHideClosed()).toBe(true);
+    expect(restoredStore.getFilterShowAutoDesign()).toBe(false);
+    expect(api.listJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ closed: "false", hide_classify_jobs: "true" }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
   it("synchronizes filter changes across live jobs stores", async () => {
     const firstApi = {
       listJobs: vi.fn().mockResolvedValue({
@@ -358,11 +393,17 @@ describe("createJobsStore filter preferences", () => {
   });
 
   it("keeps filtering when browser storage is unavailable", async () => {
-    const getItem = vi
-      .spyOn(Storage.prototype, "getItem")
-      .mockImplementation(() => {
-        throw new Error("storage unavailable");
-      });
+    const blocked = vi.fn(() => {
+      throw new Error("storage unavailable");
+    });
+    const blockedWrite = vi.fn(() => {
+      throw new Error("storage unavailable");
+    });
+    vi.stubGlobal("localStorage", {
+      getItem: blocked,
+      setItem: blockedWrite,
+      removeItem: blocked,
+    });
     const firstApi = {
       listJobs: vi.fn().mockResolvedValue({
         jobs: [],
@@ -377,13 +418,8 @@ describe("createJobsStore filter preferences", () => {
         stats: { done: 0, closed: 0, open: 0 },
       }),
     };
-    const setItem = vi
-      .spyOn(Storage.prototype, "setItem")
-      .mockImplementation(() => {
-        throw new Error("storage unavailable");
-      });
-
     try {
+      expect(() => localStorage.getItem("test")).toThrow("storage unavailable");
       const firstStore = createJobsStore({
         api: firstApi as never,
         navigate: vi.fn(),
@@ -393,6 +429,7 @@ describe("createJobsStore filter preferences", () => {
 
       firstStore.setFilter("hideClosed", true);
       firstStore.setFilter("showAutoDesign", true);
+      expect(blockedWrite).toHaveBeenCalledTimes(2);
       const secondStore = createJobsStore({
         api: secondApi as never,
         navigate: vi.fn(),
@@ -412,9 +449,19 @@ describe("createJobsStore filter preferences", () => {
         },
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
+      firstStore.dispose();
+      secondStore.dispose();
+      vi.unstubAllGlobals();
+      localStorage.setItem("roborev:web:hideClosed", "0");
+      localStorage.setItem("roborev:web:showAutoDesign", "1");
+      const reopenedStore = createJobsStore({
+        api: secondApi as never,
+        navigate: vi.fn(),
+      });
+      expect(reopenedStore.getFilterHideClosed()).toBe(false);
+      expect(reopenedStore.getFilterShowAutoDesign()).toBe(true);
     } finally {
-      getItem.mockRestore();
-      setItem.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 });
@@ -876,6 +923,42 @@ describe("createJobsStore event stream", () => {
     expect(signals[1]?.aborted).toBe(false);
     expect(store.isEventStreamConnected()).toBe(true);
     store.disconnectEventStream(secondLease);
+  });
+
+  it("keeps a failed first load on screen when the event stream reloads", async () => {
+    stubEventStream();
+    const api = {
+      listJobs: vi.fn().mockRejectedValue(new Error("request failed")),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+
+    const load = loadJobs(store);
+    const eventOwner = store.connectEventStream("/api/roborev");
+    await load;
+    await vi.waitFor(() => expect(store.getError()).not.toBeNull());
+    store.disconnectEventStream(eventOwner);
+  });
+
+  it("stays quiet when a live reload fails over a loaded empty list", async () => {
+    stubEventStream();
+    const api = {
+      listJobs: vi
+        .fn()
+        .mockResolvedValueOnce({
+          jobs: [],
+          has_more: false,
+          stats: { done: 0, closed: 0, open: 0 },
+        })
+        .mockRejectedValue(new Error("request failed")),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+    await loadJobs(store);
+
+    const eventOwner = store.connectEventStream("/api/roborev");
+    await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.isLoading()).toBe(false));
+    expect(store.getError()).toBeNull();
+    store.disconnectEventStream(eventOwner);
   });
 
   it("parses split NDJSON events and cancels an active response body", async () => {

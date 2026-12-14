@@ -28,6 +28,7 @@ type memberSpec struct {
 	instructions string
 	timeout      string
 	nonVoting    bool
+	allowFailure bool
 }
 
 // enqueuePanelRun builds and enqueues a panel run (members + gated synthesis)
@@ -52,6 +53,7 @@ func enqueuePanelRun(
 			Instructions: m.instructions,
 			Timeout:      m.timeout,
 			NonVoting:    m.nonVoting,
+			AllowFailure: m.allowFailure,
 		})
 		require.NoError(t, err)
 		opts = append(opts, storage.EnqueueOpts{

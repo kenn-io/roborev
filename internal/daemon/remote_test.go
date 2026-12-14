@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/requestsigning"
@@ -44,7 +45,7 @@ func remoteFixture(t *testing.T) (*Server, config.RemoteConfig, requestsigning.K
 	require.NoError(t, err)
 	key := requestsigning.Key{ID: "reader", Secret: secret}
 	keyfile := filepath.Join(dir, "signing.key")
-	require.NoError(t, os.WriteFile(keyfile, []byte(hex.EncodeToString(secret)), 0o600))
+	require.NoError(t, secretref.WriteFile(keyfile, hex.EncodeToString(secret)))
 	cfg := config.RemoteConfig{Enabled: true, TrustedProxy: true, ExternalURL: "https://reviews.example.com/history", MaxHeaderBytes: 8192, MaxConcurrent: 2, ReadHeaderTimeout: "5s", ReadTimeout: "30s", RequestTimeout: "1m", Keys: []config.RemoteSigningKey{{ID: key.ID, SecretFile: keyfile, Grants: []string{"history:read"}, AllRepos: true}}}
 	return s, cfg, key
 }

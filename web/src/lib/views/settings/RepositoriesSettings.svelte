@@ -237,6 +237,8 @@
     <ul class="list">
       {#each repositories as repo (repo.root_path)}
         {@const busy = pending[repo.root_path] === true}
+        {@const rowError = rowErrors[repo.root_path]}
+        {@const missingHook = !repo.paused && !repo.post_commit_hook}
         <li class="repository">
           <div class="row">
             <div class="details">
@@ -262,12 +264,23 @@
               />
             </div>
           </div>
-          {#if rowErrors[repo.root_path]}
+          {#if rowError || missingHook}
             <Notice
-              tone="error"
+              tone={rowError ? "error" : "warning"}
               variant="inline"
-              message={rowErrors[repo.root_path]}
-            />
+              live={Boolean(rowError)}
+            >
+              {#if rowError}
+                <p class="notice-line">{rowError}</p>
+              {/if}
+              {#if missingHook}
+                <p class="notice-line">
+                  Reviews are off: the hook is missing. Run roborev init in this
+                  folder. A hook manager such as Husky can remove it during npm
+                  install.
+                </p>
+              {/if}
+            </Notice>
           {/if}
         </li>
       {/each}
@@ -357,6 +370,10 @@
     flex-shrink: 0;
     align-items: center;
     gap: var(--space-6);
+  }
+
+  .notice-line {
+    margin: 0;
   }
 
   .hint {

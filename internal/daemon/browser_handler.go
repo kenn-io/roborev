@@ -42,6 +42,7 @@ var browserAPIRoutes = map[routeKey]routePolicy{
 	{http.MethodGet, "/api/ui/review-projection"}:    authenticatedRoute,
 	{http.MethodGet, "/api/ui/analytics"}:            authenticatedRoute,
 	{http.MethodGet, "/api/ui/repositories"}:         authenticatedRoute,
+	{http.MethodPost, "/api/ui/agents/recheck"}:      mutationRoute,
 	{http.MethodPost, "/api/ui/repositories"}:        mutationRoute,
 	{http.MethodPost, "/api/ui/repositories/paused"}: mutationRoute,
 	{http.MethodPost, "/api/ui/repositories/remove"}: mutationRoute,
@@ -494,10 +495,8 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 		if cookieErr == nil {
 			credentials, err = sessions.Bootstrap(cookie.Value)
 		}
-		refreshProxySession := cookieErr == nil &&
-			errors.Is(err, ErrWebSessionRequired) &&
-			policy.AllowsProxySession(request)
-		if cookieErr != nil || refreshProxySession {
+		// A missing or stale cookie gets the same session a fresh request would.
+		if errors.Is(err, ErrWebSessionRequired) {
 			switch {
 			case policy.AllowsLocalSession(request):
 				credentials, err = sessions.NewLocalSession()

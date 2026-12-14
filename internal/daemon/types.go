@@ -43,6 +43,9 @@ type EnqueueRequest struct {
 	Panel             string                  `json:"panel,omitempty"`               // Panel name; "none" forces single-agent
 	HoldSynthesis     bool                    `json:"hold_synthesis,omitempty"`      // Wait for an explicit synthesis request; requires a named foreground panel
 	Source            string                  `json:"source,omitempty"`              // Provenance, e.g. "post_commit" (empty = foreground)
+
+	// Receipt is saved with the queued jobs so a retried request queues once.
+	Receipt *storage.PanelEnqueueRequest `json:"-"`
 }
 
 // EnqueueCreatedResponse is returned when an enqueue creates a single job.
@@ -598,6 +601,13 @@ type GetStatusOutput struct {
 	Body storage.DaemonStatus
 }
 
+type RecheckAgentsOutput struct {
+	Body struct {
+		ReviewAgentsAvailable          bool `json:"review_agents_available"`
+		AutomaticReviewAgentsAvailable bool `json:"automatic_review_agents_available"`
+	}
+}
+
 // -- POST /api/update/{prepare,renew,release} --
 
 type UpdateDrainRequestBody struct {
@@ -727,9 +737,17 @@ type RegisterRepoInput struct {
 	Body RegisterRepoRequest
 }
 
+// RegisterRepoResponse is the registered repository, plus the review agent
+// and the reason when this checkout's automatic reviews can't run.
+type RegisterRepoResponse struct {
+	storage.Repo
+	ReviewAgent        string `json:"review_agent,omitempty"`
+	ReviewAgentProblem string `json:"review_agent_problem,omitempty"`
+}
+
 // RegisterRepoOutput is the response for POST /api/repos/register.
 type RegisterRepoOutput struct {
-	Body *storage.Repo
+	Body *RegisterRepoResponse
 }
 
 // UpdateJobBranchRequest is the request body for POST /api/job/update-branch.

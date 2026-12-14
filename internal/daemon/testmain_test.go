@@ -51,6 +51,6 @@ func installStubReviewAgent() func() {
 	if err := os.WriteFile(codex, []byte(script), 0o755); err != nil {
 		panic(err)
 	}
-	os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+dir)
+	os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return func() { _ = os.RemoveAll(dir) }
 }

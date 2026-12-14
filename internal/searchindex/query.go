@@ -150,8 +150,8 @@ func identifierFTSQuery(query string) string {
 	return "{identifiers} : " + prepared.Match
 }
 
-// lexicalLeg bounds rows kept and ranked after FTS scoring, which still scores
-// every hit. It then loads every matching member of the selected groups.
+// lexicalLeg scores FTS hits only when identifier hits don't fill groupLimit
+// groups. It then loads every matching member of the selected groups.
 func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, window int) sqlquery.Query {
 	match := literalFTSQuery(query)
 	if match == "" {
@@ -170,7 +170,7 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	hit := `SELECT d.doc_key, d.group_key, d.job_id, ` + finished + ` AS finished_key,
 	               -bm25(review_fts) AS score
 	          FROM review_fts JOIN review_mirror AS d ON d.rowid = review_fts.rowid
-	         WHERE review_fts MATCH ? AND (` + predicate.SQL + `)
+	         WHERE (SELECT n FROM idg) < ? AND review_fts MATCH ? AND (` + predicate.SQL + `)
 	         ORDER BY score DESC, finished_key DESC, d.job_id DESC, d.doc_key ASC`
 	var args []any
 	statement := `
@@ -180,6 +180,7 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 		 WHERE review_fts MATCH ? AND (` + exact + `) AND (` + predicate.SQL + `)
 		 ORDER BY finished_key DESC, d.job_id DESC, d.doc_key ASC LIMIT ?
 	),
+	idg AS MATERIALIZED (SELECT count(DISTINCT group_key) AS n FROM ident),
 	win AS MATERIALIZED (` + hit + ` LIMIT ?),
 	short AS MATERIALIZED (
 		SELECT ((SELECT count(*) FROM ident) = ? AND (SELECT count(DISTINCT group_key) FROM ident) < ?)
@@ -224,7 +225,7 @@ func (index *Index) lexicalLeg(query string, filters SearchFilters, groupLimit, 
 	args = append(args, exactArgs...)
 	args = append(args, predicate.Args...)
 	args = append(args, window)
-	args = append(args, match)
+	args = append(args, groupLimit, match)
 	args = append(args, predicate.Args...)
 	args = append(args, window, window, groupLimit, window, groupLimit, groupLimit)
 	args = append(args, exactArgs...)

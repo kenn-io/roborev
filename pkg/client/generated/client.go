@@ -244,7 +244,7 @@ type ClientInterface interface {
 	MoveRepoWithResponse(ctx context.Context, options *MoveRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*MoveRepoResp, error)
 
 	// RegisterRepo Register a repository
-	RegisterRepo(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResponse, error)
+	RegisterRepo(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResponseJSON, error)
 	RegisterRepoWithResponse(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResp, error)
 
 	// RenameRepo Rename a repository's display name
@@ -302,6 +302,10 @@ type ClientInterface interface {
 	// BackfillTokens Backfill token usage from AgentsView payloads
 	BackfillTokens(ctx context.Context, options *BackfillTokensRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BackfillTokensResponse, error)
 	BackfillTokensWithResponse(ctx context.Context, options *BackfillTokensRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BackfillTokensResp, error)
+
+	// RecheckWebAgents Recheck local review agent availability
+	RecheckWebAgents(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RecheckWebAgentsResponse, error)
+	RecheckWebAgentsWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RecheckWebAgentsResp, error)
 
 	// GetWebAnalytics Get a coherent SQLite analytics snapshot
 	GetWebAnalytics(ctx context.Context, options *GetWebAnalyticsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetWebAnalyticsResponse, error)
@@ -3809,7 +3813,7 @@ func (c *Client) MoveRepo(ctx context.Context, options *MoveRepoRequestOptions, 
 }
 
 // RegisterRepo Register a repository
-func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResponse, error) {
+func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RegisterRepoResponseJSON, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/repos/register",
@@ -3823,7 +3827,7 @@ func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestO
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*RegisterRepoResponse, error) {
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*RegisterRepoResponseJSON, error) {
 		bodyBytes := resp.Content
 		if resp.StatusCode != 200 {
 			target := new(RegisterRepoErrorResponse)
@@ -3847,7 +3851,7 @@ func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestO
 			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
 				runtime.WithStatusCode(resp.StatusCode))
 		}
-		target := new(RegisterRepoResponse)
+		target := new(RegisterRepoResponseJSON)
 		// Handle empty response body gracefully
 		if len(bodyBytes) == 0 {
 			return target, nil
@@ -3857,7 +3861,7 @@ func (c *Client) RegisterRepo(ctx context.Context, options *RegisterRepoRequestO
 				StatusCode:    resp.StatusCode,
 				ContentType:   resp.Headers.Get("Content-Type"),
 				ContentLength: len(bodyBytes),
-				TargetType:    "RegisterRepoResponse",
+				TargetType:    "RegisterRepoResponseJSON",
 				Body:          bodyBytes,
 				Err:           err,
 			}
@@ -4793,6 +4797,68 @@ func (c *Client) BackfillTokens(ctx context.Context, options *BackfillTokensRequ
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/tokens/backfill")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// RecheckWebAgents Recheck local review agent availability
+func (c *Client) RecheckWebAgents(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RecheckWebAgentsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/ui/agents/recheck",
+		Method:     "POST",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*RecheckWebAgentsResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(RecheckWebAgentsErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "RecheckWebAgentsErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(RecheckWebAgentsResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "RecheckWebAgentsResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/ui/agents/recheck")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

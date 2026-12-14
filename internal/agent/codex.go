@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -89,6 +90,7 @@ func (a *CodexAgent) clone(opts ...agentCloneOption) *CodexAgent {
 		IgnoreUserConfig:          a.IgnoreUserConfig,
 		ConfigOverrides:           a.ConfigOverrides,
 		omitThreadSource:          a.omitThreadSource,
+		userAuthOverrides:         a.userAuthOverrides,
 		sandbox:                   a.sandbox,
 	}
 }
@@ -114,6 +116,11 @@ func (a *CodexAgent) WithModel(model string) Agent {
 // WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *CodexAgent) WithSessionID(sessionID string) Agent {
 	return a.clone(withClonedSessionID(sessionID))
+}
+
+// WithCommand returns a copy of the agent that runs command.
+func (a *CodexAgent) WithCommand(command string) Agent {
+	return a.clone(withClonedCommand(command))
 }
 
 // WithCodexSkillsDisabled returns a copy of agent with Codex skill instructions
@@ -929,3 +936,124 @@ func init() {
 // shell/file tool entirely. Allowing codex to classify untrusted commit
 // text would let a prompt-injected commit read local secrets and
 // exfiltrate them via the JSON `reason` field.
+
+// ProbeCodexLogin checks the resolved Codex configuration without starting a review.
+// An inconclusive probe clears only the preflight result, never a failed run.
+func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
+	a, err := GetAvailableExactWithConfigFromConfig(nil, "codex", cfg)
+	if err != nil {
+		SetProbedCodexSignOut("", false)
+		return
+	}
+	codex, ok := a.(*CodexAgent)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
+	defer cancel()
+	ignored := config.ResolveIgnoreCodexReviewUserConfig("", cfg)
+	if ignored {
+		ignored, err = codexSupportsIgnoreUserConfig(ctx, codex.Command)
+		if err != nil {
+			SetProbedCodexSignOut("", false)
+			return
+		}
+	}
+	result, ok := codexLoginProbe(ctx, codex, false)
+	if ignored && (!ok || result.providerUser) {
+		result, ok = codexLoginProbe(ctx, codex, true)
+	}
+	missing := ok && result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == ""
+	SetProbedCodexSignOut(Executable(codex), missing)
+}
+
+type codexLoginResult struct {
+	requiresAuth, accountNull, providerUser, baseURLUser bool
+	baseURL                                              string
+}
+
+func codexLoginProbe(ctx context.Context, a *CodexAgent, resetProvider bool) (codexLoginResult, bool) {
+	args := []string{"app-server"}
+	if resetProvider {
+		args = append(args, "-c", `model_provider="openai"`)
+	}
+	for _, override := range a.ConfigOverrides {
+		args = append(args, "-c", override)
+	}
+	cmd := exec.CommandContext(ctx, a.Command, args...)
+	configureCapabilityProbe(ctx, cmd)
+	cmd.WaitDelay = identityProbeWaitDelay
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return codexLoginResult{}, false
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return codexLoginResult{}, false
+	}
+	if err = cmd.Start(); err != nil {
+		return codexLoginResult{}, false
+	}
+	stopClose := context.AfterFunc(ctx, func() { _ = out.Close() })
+	defer stopClose()
+	defer func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	_, err = io.WriteString(in, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"roborev\",\"version\":\"1\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n{\"id\":3,\"method\":\"config/read\",\"params\":{\"includeLayers\":false}}\n")
+	if err != nil {
+		return codexLoginResult{}, false
+	}
+	var result codexLoginResult
+	seenAccount, seenConfig := false, false
+	reader := bufio.NewReader(out)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			return result, false
+		}
+		var msg struct {
+			ID     int            `json:"id"`
+			Result jsontext.Value `json:"result"`
+			Error  jsontext.Value `json:"error"`
+		}
+		if json.Unmarshal(line, &msg) != nil || len(msg.Error) > 0 {
+			if msg.ID == 2 || msg.ID == 3 {
+				return result, false
+			}
+			continue
+		}
+		switch msg.ID {
+		case 2:
+			var account struct {
+				Requires *bool          `json:"requiresOpenaiAuth"`
+				Account  jsontext.Value `json:"account"`
+			}
+			if json.Unmarshal(msg.Result, &account) != nil || account.Requires == nil || len(account.Account) == 0 {
+				return result, false
+			}
+			result.requiresAuth, result.accountNull = *account.Requires, string(account.Account) == "null"
+			seenAccount = true
+		case 3:
+			var cfg struct {
+				Config struct {
+					BaseURL *string `json:"openai_base_url"`
+				} `json:"config"`
+				Origins map[string]struct {
+					Name struct {
+						Type string `json:"type"`
+					} `json:"name"`
+				} `json:"origins"`
+			}
+			if json.Unmarshal(msg.Result, &cfg) != nil || cfg.Origins == nil {
+				return result, false
+			}
+			if cfg.Config.BaseURL != nil {
+				result.baseURL = *cfg.Config.BaseURL
+			}
+			result.baseURLUser = cfg.Origins["openai_base_url"].Name.Type == "user"
+			result.providerUser = cfg.Origins["model_provider"].Name.Type == "user"
+			seenConfig = true
+		}
+		if seenAccount && seenConfig {
+			return result, true
+		}
+	}
+}

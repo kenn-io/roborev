@@ -26,17 +26,18 @@ const DefaultFindingMinSamples = 5
 // FindingOutcomeCounts keeps raw denominators even when rates are unavailable.
 // Confirmed and refuted come from rebuttal reassessments, not applied fixes.
 type FindingOutcomeCounts struct {
-	Findings       int      `json:"findings"`
-	Labeled        int      `json:"labeled"`
-	Confirmed      int      `json:"confirmed"`
-	Refuted        int      `json:"refuted"`
-	Superseded     int      `json:"superseded"`
-	Unlabeled      int      `json:"unlabeled"`
-	ConfirmedRate  *float64 `json:"confirmed_rate"`
-	RateState      string   `json:"rate_state" enum:"available,below_minimum,unavailable"`
-	FailingReviews int      `json:"failing_reviews"`
-	ClosedReviews  int      `json:"closed_reviews"`
-	ResolutionRate *float64 `json:"resolution_rate"`
+	Findings       int                `json:"findings"`
+	Labeled        int                `json:"labeled"`
+	Confirmed      int                `json:"confirmed"`
+	Refuted        int                `json:"refuted"`
+	Superseded     int                `json:"superseded"`
+	Unlabeled      int                `json:"unlabeled"`
+	RefuteReasons  RefuteReasonCounts `json:"refute_reasons"`
+	ConfirmedRate  *float64           `json:"confirmed_rate"`
+	RateState      string             `json:"rate_state" enum:"available,below_minimum,unavailable"`
+	FailingReviews int                `json:"failing_reviews"`
+	ClosedReviews  int                `json:"closed_reviews"`
+	ResolutionRate *float64           `json:"resolution_rate"`
 }
 
 // FindingStatsRow describes one stable grouping cell. Severity spend overlaps
@@ -58,10 +59,16 @@ type FindingEvidence struct {
 	Index           int
 	Finding         structuredreview.Finding
 	Outcome         string // confirmed, refuted, superseded, or unlabeled
-	Tier            string // R for validated rebuttals; empty otherwise
+	Tier            string // Effective R rebuttal or K assertion; empty when unlabeled
 	AssessmentJobID int64
 	AssessmentUUID  string
 	Explanation     string
+	Reason          string
+	ReasonState     string
+	KataRootUID     string
+	KataReplies     []FindingKataReply
+	ROutcome        string
+	RExplanation    string
 }
 
 // RebuttalCoverage reports why retained assessments did not become labels.
@@ -92,11 +99,13 @@ type FindingStats struct {
 	UnableDocuments   int                  `json:"unable_documents"`
 	EligibleFindings  int                  `json:"eligible_findings"`
 	Rebuttals         RebuttalCoverage     `json:"rebuttals"`
+	Kata              *FindingKataCoverage `json:"kata,omitempty"`
 	Total             FindingOutcomeCounts `json:"total"`
 	Cost              CostAggregate        `json:"cost"`
 	Rows              []FindingStatsRow    `json:"rows"`
 	Members           *MemberStats         `json:"members,omitempty"`
 	Evidence          []FindingEvidence    `json:"-"`
+	retained          []*findingReview
 }
 
 // ValidateFindingOptions is shared by storage and HTTP/CLI boundaries.
@@ -131,29 +140,33 @@ func (db *DB) GetFindingStats(ctx context.Context, opts SummaryOptions, groupBy 
 }
 
 type findingReview struct {
-	id         int64
-	repoID     int64
-	repoPath   string
-	uuid       string
-	run        string
-	panelName  string
-	reviewUUID string
-	kind       string
-	agent      string
-	model      string
-	reviewType string
-	source     string
-	ciBase     string
-	finished   time.Time
-	finishRaw  string
-	enqueued   string
-	closed     bool
-	failed     bool
-	document   sql.NullString
-	doc        *structuredreview.Document
-	executions []findingExecutionCost
-	evidence   []FindingEvidence
-	keys       []string
+	id            int64
+	repoID        int64
+	repoPath      string
+	uuid          string
+	run           string
+	panelName     string
+	reviewUUID    string
+	kind          string
+	agent         string
+	model         string
+	reviewType    string
+	source        string
+	ciBase        string
+	finished      time.Time
+	finishRaw     string
+	enqueued      string
+	closed        bool
+	failed        bool
+	kataPolicy    string
+	kataIssueUID  string
+	kataSynced    bool
+	document      sql.NullString
+	doc           *structuredreview.Document
+	executions    []findingExecutionCost
+	evidence      []FindingEvidence
+	localEvidence []FindingEvidence
+	keys          []string
 }
 
 type findingExecutionCost struct {
@@ -190,7 +203,9 @@ func findingReviewsQuery(opts SummaryOptions) (string, []any) {
  COALESCE(j.panel_name,''), COALESCE(rv.uuid,''), j.job_type, j.agent, COALESCE(j.model,''),
  COALESCE(j.review_type,''), COALESCE(j.source,''), COALESCE(j.ci_base_branch,''),
  j.finished_at, j.enqueued_at, COALESCE(rv.closed,0),
- COALESCE(rv.verdict_bool=0 AND COALESCE(j.error,'')='',0), rv.structured_output
+ COALESCE(rv.verdict_bool=0 AND COALESCE(j.error,'')='',0), COALESCE(rv.kata_policy,''), COALESCE(rv.kata_issue_uid,''),
+ (COALESCE(rv.synced_at,'')!='' OR COALESCE(j.synced_at,'')!='' OR (COALESCE(j.source_machine_id,'')!='' AND j.source_machine_id!=COALESCE((SELECT value FROM sync_state WHERE key='machine_id'),'')) OR (COALESCE(rv.updated_by_machine_id,'')!='' AND rv.updated_by_machine_id!=COALESCE((SELECT value FROM sync_state WHERE key='machine_id'),''))),
+ rv.structured_output
  FROM review_jobs j INDEXED BY idx_review_jobs_analytics JOIN repos r ON r.id=j.repo_id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE ` + conditions + ` ORDER BY j.id`
 	return query, args
 }
@@ -219,7 +234,7 @@ func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy s
 	for rows.Next() {
 		r := &findingReview{}
 		var finished, enqueued string
-		if err = rows.Scan(&r.id, &r.repoID, &r.repoPath, &r.uuid, &r.run, &r.panelName, &r.reviewUUID, &r.kind, &r.agent, &r.model, &r.reviewType, &r.source, &r.ciBase, &finished, &enqueued, &r.closed, &r.failed, &r.document); err != nil {
+		if err = rows.Scan(&r.id, &r.repoID, &r.repoPath, &r.uuid, &r.run, &r.panelName, &r.reviewUUID, &r.kind, &r.agent, &r.model, &r.reviewType, &r.source, &r.ciBase, &finished, &enqueued, &r.closed, &r.failed, &r.kataPolicy, &r.kataIssueUID, &r.kataSynced, &r.document); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -257,22 +272,26 @@ func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy s
 		}
 		if r.doc != nil {
 			for i, found := range r.doc.Findings {
-				r.evidence = append(r.evidence, FindingEvidence{JobID: r.id, ReviewUUID: r.reviewUUID, Index: i, Finding: found, Outcome: "unlabeled"})
+				r.evidence = append(r.evidence, FindingEvidence{
+					JobID:       r.id,
+					ReviewUUID:  r.reviewUUID,
+					Index:       i,
+					Finding:     found,
+					Outcome:     "unlabeled",
+					Reason:      "unspecified",
+					ReasonState: "absent",
+				})
 			}
 		}
 	}
 	if err = applyFindingLabels(q, reviews, opts.AsOf, opts.Branch, &f.Rebuttals); err != nil {
 		return nil, err
 	}
-	cells := map[string]*FindingStatsRow{}
-	totalExecutions := map[int64]bool{}
-	cellExecutions := map[string]map[int64]bool{}
 	for _, r := range reviews {
 		r.executions, err = findingReviewCosts(q, r, opts.AsOf)
 		if err != nil {
 			return nil, err
 		}
-		addDistinctFindingCost(&f.Cost, r.executions, totalExecutions)
 		if groupBy == "severity" {
 			seen := map[string]bool{}
 			for _, e := range r.evidence {
@@ -300,6 +319,31 @@ func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy s
 				}
 			}
 		}
+		r.localEvidence = append([]FindingEvidence(nil), r.evidence...)
+	}
+	f.retained = reviews
+	f.aggregateFindings()
+	if groupBy == "member" {
+		f.Members, err = findingMemberStats(ctx, q, reviews, opts.AsOf)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+func (f *FindingStats) aggregateFindings() {
+	reviews, groupBy, minimum := f.retained, f.GroupBy, f.MinSamples
+	f.EligibleFindings = 0
+	f.Total = FindingOutcomeCounts{}
+	f.Cost = CostAggregate{}
+	f.Rows = []FindingStatsRow{}
+	f.Evidence = nil
+	cells := map[string]*FindingStatsRow{}
+	totalExecutions := map[int64]bool{}
+	cellExecutions := map[string]map[int64]bool{}
+	for _, r := range reviews {
+		addDistinctFindingCost(&f.Cost, r.executions, totalExecutions)
 		addReviewCounts(&f.Total, r)
 		// Rebuttal labeling is available for local standalone reviews; this
 		// counts their findings without promising every session is resumable.
@@ -307,7 +351,7 @@ func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy s
 			f.EligibleFindings += len(r.evidence)
 		}
 		for _, e := range r.evidence {
-			addFindingOutcome(&f.Total, e.Outcome)
+			addFindingEvidence(&f.Total, e)
 		}
 		f.Evidence = append(f.Evidence, r.evidence...)
 		for _, key := range r.keys {
@@ -325,7 +369,7 @@ func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy s
 			addDistinctFindingCost(&c.Cost, r.executions, cellExecutions[key])
 			for _, e := range r.evidence {
 				if groupBy != "severity" || e.Finding.Severity == key {
-					addFindingOutcome(&c.FindingOutcomeCounts, e.Outcome)
+					addFindingEvidence(&c.FindingOutcomeCounts, e)
 				}
 			}
 		}
@@ -356,13 +400,6 @@ func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy s
 		}
 		f.Rows = append(f.Rows, *c)
 	}
-	if groupBy == "member" {
-		f.Members, err = findingMemberStats(ctx, q, reviews, opts.AsOf)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return f, nil
 }
 
 func addReviewCounts(c *FindingOutcomeCounts, r *findingReview) {

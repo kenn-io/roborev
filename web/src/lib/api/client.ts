@@ -78,6 +78,7 @@ export class RoborevStreamError extends Schema.TaggedErrorClass<RoborevStreamErr
     operation: Schema.String,
     retryable: Schema.Boolean,
     status: Schema.optionalKey(Schema.String),
+    httpStatus: Schema.optionalKey(Schema.Number),
     cause: Schema.Defect(),
   },
 ) {}
@@ -160,6 +161,10 @@ export function decodeRoborevNdjson<
   });
 }
 
+// A 401 clears once the session is renewed.
+const isRetryableHttpStatus = (status: number) =>
+  [401, 408, 429].includes(status) || status >= 500;
+
 function releaseResponseBody(response: Response): Effect.Effect<void> {
   const body = response.body;
   if (body === null) return Effect.void;
@@ -198,10 +203,7 @@ export function roborevEventStream(
         return Stream.fail(
           RoborevStreamError.make({
             operation: "open Roborev event stream",
-            retryable:
-              response.status === 408 ||
-              response.status === 429 ||
-              response.status >= 500,
+            retryable: isRetryableHttpStatus(response.status),
             cause: new Error(
               `Roborev event stream returned ${response.status}`,
             ),
@@ -289,10 +291,8 @@ export const loadRoborevJobOutput = Effect.fn("RoborevApi.loadJobOutput")(
           return yield* Effect.fail(
             RoborevStreamError.make({
               operation: "load Roborev job output",
-              retryable:
-                response.status === 408 ||
-                response.status === 429 ||
-                response.status >= 500,
+              retryable: isRetryableHttpStatus(response.status),
+              httpStatus: response.status,
               cause: new Error(
                 `Roborev job output returned ${response.status}`,
               ),
@@ -354,10 +354,7 @@ export function roborevJobOutputStream(
         return Stream.fail(
           RoborevStreamError.make({
             operation: "stream Roborev job output",
-            retryable:
-              response.status === 408 ||
-              response.status === 429 ||
-              response.status >= 500,
+            retryable: isRetryableHttpStatus(response.status),
             cause: new Error(
               response.body === null
                 ? "Roborev job output returned no response body"

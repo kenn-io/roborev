@@ -206,7 +206,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 	}
 	if err != nil {
 		if execution, ok := errors.AsType[*goalreview.ExecutionError](err); ok {
-			wp.failOrRetryAgentExecutionContext(ctx, workerID, job, a.Name(), execution.Err)
+			wp.failOrRetryAgentExecutionContext(ctx, workerID, job, a.Name(), agent.Executable(a), execution.Err)
 		} else {
 			fail(err)
 		}
@@ -232,6 +232,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 			return
 		}
 		completed = true
+		agent.ClearSignInNeeded(a.Name())
 		verdict := storage.ParseVerdict(output)
 		wp.autoClosePassingReview(workerID, job, verdict)
 		event.Type = "goal_review.completed"

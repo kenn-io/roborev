@@ -12,8 +12,9 @@ roborev agent skills install
 ```
 
 Bundled skills support Claude Code, Codex, Factory Droid, Grok Build, Copilot,
-Cursor, Gemini, Hermes, Qwen, and ZCode. Each agent uses its user configuration
-`skills/` directory, such as `~/.gemini/skills/`. Hermes honors `HERMES_HOME`.
+Cursor, Gemini, Hermes, omp, Qwen, and ZCode. Each agent uses its user
+configuration `skills/` directory, such as `~/.gemini/skills/`. Hermes honors
+`HERMES_HOME`.
 
 To use MCP for review data, comments, closing reviews, snoozing, and hook fix
 completion, install with `roborev agent skills install --mcp` and configure the
@@ -156,8 +157,8 @@ proposes the complete [custom review types](../advanced/custom-review-types.md),
 rubrics, panel, and post-commit batching. It writes nothing until you approve.
 After approval it validates the configuration, and with your consent runs one
 trial review to tune the rubrics. Custom review types need an agent with
-structured output: Codex, Claude Code, Pi, Grok, or Gemini on `agy`. Unless a
-type names its own agent, it uses the repository's `agent` or the global
+structured output: Codex, Claude Code, Pi, Grok, omp, or Gemini on `agy`. Unless
+a type names its own agent, it uses the repository's `agent` or the global
 `default_agent`, not `review_agent`, so the skill checks which agent each
 reviewer gets and asks before changing it.
 
@@ -413,14 +414,22 @@ Skills are installed as agent-specific configuration:
 - **Cursor**: `~/.cursor/skills/`
 - **Gemini**: `$GEMINI_CLI_HOME/.gemini/skills/` or `~/.gemini/skills/`
 - **Hermes**: `$HERMES_HOME/skills/` or `~/.hermes/skills/`
+- **omp**: `~/.omp/agent/skills/`, or the directory chosen by `OMP_PROFILE`,
+    `PI_PROFILE`, `PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR`
 - **Qwen**: `$QWEN_HOME/skills/` or `~/.qwen/skills/`
 
 The same resolved directories are used when installing, updating, and checking
 skill status. Agent-hook config discovery is supplied by kit and honors each
 harness's home variable, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-`COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. Custom paths
-supplied with `roborev agent skills install --path` are direct, user-managed
-destinations and are not included in skill status or update operations.
+`COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. For omp, kit
+reads `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, and `PI_CODING_AGENT_DIR`;
+an invalid profile name is an error, not a fallback to `~/.omp/agent`. Without
+`--agent omp`, that error is reported only when the `omp` executable is on
+`PATH` or omp's config root (`~/.omp`) exists. When only `PI_CODING_AGENT_DIR`
+selects the omp directory, `skills install` and `mcp install` detect omp only if
+the `omp` executable is on `PATH`. Custom paths supplied with
+`roborev agent skills install --path` are direct, user-managed destinations and
+are not included in skill status or update operations.
 
 The review skills use `--wait` internally so the agent can present results
 inline. The fix skills call `roborev job show --job <id> --json` to fetch review

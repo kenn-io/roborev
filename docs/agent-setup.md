@@ -77,7 +77,9 @@ Explain to the user that `roborev init` will:
 
 - Install the post-commit and pre-push hooks. If the repository uses a hook
     manager such as Husky through `core.hooksPath`, roborev installs into that
-    directory.
+    directory. For where roborev will and will not write hooks, see the "Git
+    Hook Maintenance" section of
+    <https://roborev.io/docs/guides/repository-management.md>.
 - Create `~/.roborev/config.toml` if it does not exist.
 - Add the snapshot directory (`.roborev/` by default) to `.gitignore`. This is a
     change to a tracked file, so the user may want to commit it.
@@ -182,7 +184,7 @@ user whether to install it. Do not install it by default.
 - `roborev agent hook install` adds a hook command to each detected coding
     agent's user-level config (for example, `~/.claude/settings.json` or the
     Codex hooks config). It supports Claude Code, Codex, Copilot CLI, Cursor,
-    Factory Droid, Gemini CLI, Hermes, Qwen, Grok Build, and ZCode.
+    Factory Droid, Gemini CLI, Hermes, omp, Qwen, Grok Build, and ZCode.
 - The hook runs on shell tool calls and when the agent tries to stop. It counts
     turns, commits, and open failed reviews for the current repository.
 - By default, once four open failed reviews accumulate, the hook injects an

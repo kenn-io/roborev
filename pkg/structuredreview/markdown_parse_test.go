@@ -17,9 +17,6 @@ func TestParseMarkdownRoundTripsRenderedDocuments(t *testing.T) {
 		"pass without findings": {doc: Document{
 			SchemaVersion: SchemaVersion, Summary: "The change renames a helper.", Verdict: VerdictPass, Findings: []Finding{},
 		}},
-		"version 1 without a verdict": {doc: Document{
-			SchemaVersion: SchemaVersion, Summary: "The change renames a helper.", Findings: []Finding{},
-		}},
 		"unable to review": {doc: Document{
 			SchemaVersion: SchemaVersion, Summary: "The diff could not be read.", Verdict: VerdictUnableToReview, Findings: []Finding{},
 		}},
@@ -37,10 +34,6 @@ func TestParseMarkdownRoundTripsRenderedDocuments(t *testing.T) {
 				Problem: "Retries ignore the context.\n\n- The loop never checks ctx.Done().\n- A canceled request keeps running.",
 				Fix:     "Check the context before each attempt:\n\n```go\nif err := ctx.Err(); err != nil {\n\treturn err\n}\n```",
 			}},
-		}},
-		"version 1 with findings": {doc: Document{
-			SchemaVersion: SchemaVersion, Summary: "The change adds a flag.",
-			Findings: []Finding{{Severity: "medium", Problem: "The flag has no test.", Fix: "Add a test.", Location: "cmd/flag.go"}},
 		}},
 		"findings below the rendered threshold": {minSeverity: "high", doc: Document{
 			SchemaVersion: SchemaVersion, Summary: "The change adds a flag.", Verdict: VerdictPass,
@@ -72,9 +65,14 @@ func TestParseMarkdownRoundTripsRenderedDocuments(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			// Markdown omits a pass or fail agent verdict.
+			want := tt.doc
+			if !want.UnableToReview() {
+				want.Verdict = ""
+			}
 			got, err := ParseMarkdown(tt.doc.Markdown(tt.minSeverity), ParseMarkdownOptions{SourceLabels: tt.doc.SourceLabels})
 			require.NoError(t, err)
-			assert.Equal(t, tt.doc, got)
+			assert.Equal(t, want, got)
 		})
 	}
 }

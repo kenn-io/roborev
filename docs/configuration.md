@@ -334,6 +334,8 @@ max_chars = 50000
 | `review_guidelines` | string | Project-specific guidelines for the reviewer |
 | `review_md_fallback` | bool | Use `REVIEW.md` when `review_guidelines` is empty or unset (default: `true`) |
 | `review_guidelines_supersede_global` | bool | Use repo guidelines instead of appending global `review_guidelines` |
+| `agent_hook.review_flow` | string | Optional DOT flow added to Agent Hook reminders that use the built-in instruction. Read from the default branch, falling back to the working tree when the default branch has no `.roborev.toml`. See [Repository review flow](agent-hook.md#repository-review-flow) |
+| `agent_hook.act_on_first_failed_review` | bool | Act on the first failed review of the agent's own commits and hold the agent's Stop for up to 3 minutes until their reviews finish. Reviews every commit at once, overriding `post_commit_batch_size` and `post_commit_quiet_period`. A user failed-review threshold of 0 stays disabled. Set on the default branch; reinstall hooks to raise the Stop timeout (Grok and ZCode keep theirs). See [Acting on the first failed review](agent-hook.md#acting-on-the-first-failed-review) |
 | `session_context.mode` | string | Set `off` to stop this repository from sending agent session context when it is on globally. Repositories cannot turn it on. See [Agent session context](#agent-session-context) |
 | `kata_rubrics.mode` | string | Set `off` to opt out of global rubric archiving. Repositories cannot turn it on. See [Kata integration](/docs/integrations/kata/#archiving-custom-rubrics) |
 | `kata_context.mode` | string | Kata task context in review prompts: `off`, `current`, or `open`. See [Kata Integration](#kata-integration) |
@@ -705,6 +707,8 @@ teammate = "review-bot"
 | `integrations.kata.api_key_file` | string | empty | Credential file read when the API client is created; a leading `~/` expands to the home directory |
 | `integrations.kata.default_project` | string | empty | Exact project name that receives hook issues from a repo with no binding. It is not used for review context or goal reviews |
 | `integrations.kata.teammate` | string | `roborev` | Teammate handle sent on published finding root comments and replies (`roborev kata comment`). Kata records the authenticated author separately |
+
+`api_key_file` must be a [private secret file](#secret-files).
 
 Choose either `api_key` or `api_key_file`. Loopback HTTP requires a key; remote
 plaintext HTTP is refused. HTTPS and Unix sockets may omit a key when the server
@@ -1755,6 +1759,8 @@ base_path = "/reviews"
 auth_token_file = "/etc/roborev/web-auth-token"
 ```
 
+`auth_token_file` must be a [private secret file](#secret-files).
+
 `public_origin` must be an exact scheme-and-authority origin with no path. Set
 `base_path` separately when the proxy mounts the browser application below a URL
 prefix; it must start with `/`, have no trailing slash, query, fragment, percent
@@ -2147,7 +2153,8 @@ Create the CA and certificates with your usual tooling. The daemon certificate
 needs a subject alternative name for the address clients dial, such as
 `IP:127.0.0.1`, and the server authentication extended key usage. The client
 certificate needs the client authentication extended key usage. Use absolute
-paths:
+paths. `key_file` and `client_key_file` also accept a leading `~/` for your home
+directory:
 
 ```toml
 # ~/.roborev/config.toml
@@ -2287,8 +2294,17 @@ current liveness and the failure.
 These daemons stay in use while they respond and report an error otherwise:
 
 - A daemon from another installation.
-- A daemon started as a child of the unit's main process, such as by a wrapper
-    script.
+- A daemon started as a child of the main process of `roborev.service`, such as
+    by a wrapper script.
+
+A daemon that runs as a wrapper child of the main process of any other unit,
+such as a terminal server or an agent harness, is treated like a daemon outside
+any service: recovery prints no skipped message and no advice to restart that
+unit, and takeover at daemon start follows the same rule. A responsive daemon
+still follows the usual rules for daemons outside a service. If the other unit
+cannot be read, recovery still reports it, because it cannot tell whether that
+unit runs the daemon directly. `roborev daemon restart` restarts such a daemon
+detached.
 
 A daemon that only shares a unit's cgroup uses ordinary detached recovery. For
 example, `roborev daemon start` in a `Type=oneshot` unit with
@@ -2433,6 +2449,27 @@ default_model = "claude-opus-4-8"
 default_model = "anthropic/claude-opus-4-8"
 ```
 
+### Secret Files
+
+`agentsview.token_file`, `web.auth_token_file`,
+`integrations.kata.api_key_file`, a `ci.github_app_private_key` file, a
+`${file:...}` reference in `sync.postgres_url`, request-signing `secret_file`
+settings, `daemon_tls.key_file`, `daemon_tls.client_key_file`, and
+`remote.tls_key_file` name files that hold secrets. A leading `~/` is your home
+directory. Each file:
+
+- on macOS and Linux, is owned by you with mode `0600` or `0400`, or owned by
+    root and not writable by group or others. Every parent directory up to `/`
+    must be owned by you or root and not writable by group or others; a shared
+    folder with the sticky bit, such as `/tmp`, is allowed;
+- on Windows, is owned by you or the Administrators group and has a protected
+    ACL. Parent folders are not checked. Files created by hand usually inherit
+    an ACL, so run `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`;
+- is not empty and is at most 64 KiB. Trailing newlines are ignored.
+
+roborev refuses any other file, and the error names the setting without the path
+or the secret.
+
 ### AgentsView
 
 Configure a local or remote AgentsView server to fetch usage and cost over HTTP,
@@ -2454,13 +2491,13 @@ roborev sends your token. The URL must be absolute HTTP(S) with a host. A base
 path is allowed; embedded credentials, queries, and fragments are rejected.
 `agentsview.url` and `cost.endpoint` are mutually exclusive.
 
-`token_file` takes precedence over `AGENTSVIEW_SERVER_TOKEN` in the daemon's
-environment. File contents are trimmed, and `~/` expands to the daemon user's
-home directory. An unreadable or missing configured file is an error. There is
-no inline token setting. Servers without authentication need neither token
-source. Every request uses Bearer authentication when a token is configured.
-`[cost] timeout` governs the lookup, including session ID resolution, and
-defaults to `10s`.
+`token_file` must be a [private secret file](#secret-files). `token_file` takes
+precedence over `AGENTSVIEW_SERVER_TOKEN` in the daemon's environment. File
+contents are trimmed, and `~/` expands to the daemon user's home directory. An
+unreadable or missing configured file is an error. There is no inline token
+setting. Servers without authentication need neither token source. Every request
+uses Bearer authentication when a token is configured. `[cost] timeout` governs
+the lookup, including session ID resolution, and defaults to `10s`.
 
 AgentsView must already have indexed the agent's session and its subagents. With
 AgentsView v0.46.1 or later, roborev resolves a missing raw session ID through
@@ -3038,9 +3075,10 @@ to a design-review job or marks it skipped accordingly.
 
 Currently `claude-code` (via `--json-schema`), `grok` (via headless
 `--json-schema` with fail-closed tool denial and validated `structuredOutput`
-only), and `pi` (via the configured JSON schema extension) implement the
-structured-output capability. Other agents are rejected at config-resolve time
-with a list of valid choices.
+only), `pi` (via the configured JSON schema extension), and `omp` (via
+`--output-schema` with no tools apart from `yield`, omp 19.5.1 or later)
+implement the structured-output capability. Other agents are rejected at
+config-resolve time with a list of valid choices.
 
 These keys live at the top level of the config file (not inside
 `[auto_design_review]`), since they describe the classifier agent the same way

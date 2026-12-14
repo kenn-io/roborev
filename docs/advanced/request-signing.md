@@ -37,13 +37,16 @@ Generate a fresh key without printing the secret:
 roborev signing init --secret-file /run/secrets/review-reader.key
 ```
 
-The destination must be a new file in an existing private directory.
-Initialization syncs the file and its parent directory before reporting success.
-If it fails, it removes only the file it created. The secret file contains 128
-lowercase hex characters representing 64 random bytes. Keep it owner-only. A
-named environment variable containing the same hex format can replace
-`secret_file` with `secret_env`; never put the secret in command arguments,
-URLs, source files, or browser storage.
+The destination must be a new file in an existing directory that group and
+others cannot write. On macOS and Linux, every parent directory up to `/` is
+checked. Initialization syncs the file and its parent directory before reporting
+success. A key that was written but not synced is left in place. The secret file
+contains 128 lowercase hex characters representing 64 random bytes. It must stay
+a [private secret file](../configuration.md#secret-files). On macOS and Linux, a
+signing key must also be closed to group and others, so a root-owned `0644` file
+is refused. A named environment variable containing the same hex format can
+replace `secret_file` with `secret_env`; never put the secret in command
+arguments, URLs, source files, or browser storage.
 
 The signing key is the only credential a remote reader needs. The listener
 ignores the daemon `auth_key`, and readers never hold it, so a reader cannot use
@@ -224,9 +227,9 @@ restart. Streams reconnect on their own; re-run one-off commands. A wall-clock
 step backward can briefly let a request whose nonce was already pruned verify
 again; TLS remains the primary protection against capture.
 
-The verifier and `signing-init` are not available on Windows because Go file
-modes cannot enforce owner-only access there. Windows native clients can use
-`secret_env` with normal HTTPS trust.
+The verifier and `signing-init` are not available on Windows. Windows native
+clients can use `secret_env`, or a `secret_file` with a protected ACL, with
+normal HTTPS trust.
 
 To rotate a key:
 

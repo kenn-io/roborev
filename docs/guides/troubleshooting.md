@@ -12,8 +12,9 @@ run at any time. Use `roborev doctor --json` to hand the report to an agent.
 
 A common cause of failed reviews is a daemon that cannot find an agent your
 shell can run. This happens when the daemon started from a login item, a service
-manager, or a shell with a different `PATH`. On macOS and Linux the daemon adds
-common user tool directories to its `PATH` when it starts, if they exist:
+manager, or a shell with a different `PATH`. The daemon adds common user tool
+directories to its `PATH` when it starts, including ones created later, so an
+agent installed there is found without a restart. On macOS and Linux:
 
 - `~/.local/bin`
 - mise and asdf shims
@@ -22,10 +23,26 @@ common user tool directories to its `PATH` when it starts, if they exist:
 - `/usr/local/bin`
 - `~/.npm-global/bin`, `~/.bun/bin`, `~/.volta/bin`, and `~/.cargo/bin`
 
+On Windows:
+
+- `%USERPROFILE%\.local\bin`
+- `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`
+- `%APPDATA%\npm`
+- `%ProgramFiles%\nodejs`
+
 An agent installed elsewhere can still be missing. `roborev daemon status` then
 shows the `agents` health component as unhealthy, and doctor lists the agent
-under `agents.daemon_path`. Run `roborev daemon restart` from a shell where the
-agent works, or set the agent's `*_cmd` config key to an absolute path.
+under `agents.daemon_path`. On macOS and Linux, add the directory to the file
+where your shell sets `PATH`, then click Check again on the first-run page. For
+zsh, use `~/.zshrc` or `~/.zprofile`; for bash, use `~/.bash_profile`, or
+`~/.profile` when `~/.bash_profile` doesn't exist; for fish, use
+`~/.config/fish/config.fish`. The daemon runs your interactive login shell
+(`-l -i`), using `SHELL` or your account's shell when `SHELL` is unset or
+unusable. Check again also applies the login shell's directory order, but keeps
+directories already in the daemon's `PATH` if the shell no longer lists them. To
+remove those directories, or when using only the CLI, run
+`roborev daemon restart` from a shell where the agent works. You can also set
+the agent's `*_cmd` config key to an absolute path.
 
 See [Diagnosing Setup](/docs/commands/#diagnosing-setup) for the full list of
 checks.

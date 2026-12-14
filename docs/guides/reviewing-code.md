@@ -454,7 +454,7 @@ following agents support it:
 | OpenCode | `opencode run --session <session>` |
 | Kilo | `kilo run --session <session>` |
 | Pi | `pi --session <path>` |
-| omp | `omp --resume <session file>`; omp starts a fresh session when the session was recorded in another checkout or is outside omp's default store |
+| omp | `omp --resume <session file>`; omp starts a fresh session when the session was recorded in another checkout or is outside omp's default store; `fix` warns and a rebuttal is refused |
 
 Session reuse requires Gemini CLI 0.20.0 or Antigravity 1.1.8 or later.
 
@@ -605,7 +605,7 @@ Roborev reads back these formats, which it defined itself:
 
 | Format | What it looks like |
 |--------|--------------------|
-| Rendered document | The Markdown roborev generates from a JSON review: `## Summary`, an optional `**Agent assessment:**` line, and `## Findings` with numbered severity headings |
+| Rendered document | The Markdown roborev generates from a JSON review: `## Summary`, an `**Agent assessment:**` line when the agent could not review the change (output from earlier releases also has one for pass or fail), and `## Findings` with numbered severity headings |
 | Findings list | The output older review prompts asked for: `## Review Findings`, one group of `**Severity**`, `**Location**`, `**Problem**`, and `**Fix**` bullets per finding, and a `## Summary` section |
 | No issues | A review whose first or last line is `No issues found.`. The rest of the text becomes the summary |
 | Threshold marker | A review that is only `SEVERITY_THRESHOLD_MET`. The reviewer reported that every finding was below the minimum severity and recorded none, and the summary says so |

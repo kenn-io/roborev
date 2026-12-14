@@ -26,7 +26,7 @@ List files, packages, or directories that concentrate failures, with the count o
 
 ## 3. Noise Candidates
 
-Use validated refuted rebuttal assessments as noise evidence. Confirmed findings are counterexamples to suppression. Review closure is resolution only; neither closure nor comments label a finding confirmed or refuted. Distinguish superseded and unlabeled findings, which do not enter the confirmed-rate denominator. Confirmed means agent-confirmed, not proof that a fix was applied.
+Use validated refuted findings and their reasons as noise evidence: false-positive supports precision investigation; spurious supports scope investigation; risk-accepted records a real risk and tradeoff, not technical invalidity or a reason to suppress a real bug. Unspecified refutes support broad noise analysis, not reason-specific claims. Confirmed findings are counterexamples to suppression. Review closure is resolution only; neither closure nor free-text comments label a finding confirmed or refuted. Distinguish superseded and unlabeled findings, which do not enter the confirmed-rate denominator. Confirmed means confirmed by a rebuttal or Kata reply, not proof that a fix was applied.
 
 ## 4. Guideline Gaps
 
@@ -300,32 +300,57 @@ func formatInsightsContext(data InsightsData, included, truncated int) string {
 				m.Rebuttals.Valid, m.Rebuttals.Unbound, m.Rebuttals.Stale,
 				m.Rebuttals.Ambiguous, m.Rebuttals.Invalid, m.Rebuttals.Ineligible)
 		}
+		if m.Total.Refuted > 0 || m.Total.RefuteReasons.Invalid > 0 || m.Total.RefuteReasons.Conflicting > 0 {
+			rr := m.Total.RefuteReasons
+			fmt.Fprintf(&sb, "- **Refute reasons:** false-positive: %d, spurious: %d, risk-accepted: %d, unspecified: %d",
+				rr.FalsePositive, rr.Spurious, rr.RiskAccepted, rr.Unspecified)
+			if rr.Invalid > 0 || rr.Conflicting > 0 {
+				fmt.Fprintf(&sb, " (invalid: %d, conflicting: %d)", rr.Invalid, rr.Conflicting)
+			}
+			sb.WriteString("\n")
+		}
+		if state, details, ok := formatInsightsKataDetails(m.Kata); ok {
+			fmt.Fprintf(&sb, "- **Kata replies (%s):** %s\n", state, details)
+		}
 		if len(m.Rows) > 0 {
 			sb.WriteString("\nBy severity:\n")
 			for _, row := range m.Rows {
-				fmt.Fprintf(&sb, "- %s: %d findings (%d confirmed, %d refuted, %d superseded, %d unlabeled; %s) | resolution %d/%d\n",
+				fmt.Fprintf(&sb, "- %s: %d findings (%d confirmed, %d refuted, %d superseded, %d unlabeled; %s) | resolution %d/%d",
 					row.Key, row.Findings, row.Confirmed, row.Refuted,
 					row.Superseded, row.Unlabeled,
 					formatInsightsRate(row.FindingOutcomeCounts, m.MinSamples),
 					row.ClosedReviews, row.FailingReviews)
+				if row.Refuted > 0 {
+					rr := row.RefuteReasons
+					fmt.Fprintf(&sb, " | refutes: false-positive=%d, spurious=%d, risk-accepted=%d, unspecified=%d",
+						rr.FalsePositive, rr.Spurious, rr.RiskAccepted, rr.Unspecified)
+				}
+				sb.WriteString("\n")
 			}
 		}
-		var labeled []storage.FindingEvidence
+		var labeled, contested []storage.FindingEvidence
 		for _, e := range m.Evidence {
-			if e.Outcome == "confirmed" || e.Outcome == "refuted" {
+			switch {
+			case e.Outcome == "confirmed" || e.Outcome == "refuted":
 				labeled = append(labeled, e)
+			case e.Tier == "K" && e.Outcome == "unlabeled" && e.ReasonState == "conflicting":
+				contested = append(contested, e)
 			}
 		}
 		if len(labeled) > 0 {
-			sb.WriteString("\nValidated rebuttal labels (includes findings on passing reviews; check confirmed findings as counterexamples):\n")
+			sb.WriteString("\nValidated finding labels (includes findings on passing reviews; check confirmed findings as counterexamples):\n")
 			for _, e := range labeled {
-				loc := e.Finding.Location
-				if loc == "" {
-					loc = "(no location)"
+				outcomeLabel := e.Outcome
+				if e.Outcome == "refuted" && e.ReasonState == "explicit" && e.Reason != "" {
+					outcomeLabel = fmt.Sprintf("refuted (%s)", sanitizePromptLabel(e.Reason))
 				}
-				fmt.Fprintf(&sb, "- Job #%d [%s | %s | %s]: %q\n  Rebuttal (%s): %q\n",
-					e.JobID, e.Outcome, e.Finding.Severity, loc, e.Finding.Problem,
-					e.Outcome, e.Explanation)
+				writeInsightsFindingEvidence(&sb, e, outcomeLabel)
+			}
+		}
+		if len(contested) > 0 {
+			sb.WriteString("\nContested Kata findings (unlabeled; excluded from confirmed-rate denominator):\n")
+			for _, e := range contested {
+				writeInsightsFindingEvidence(&sb, e, "contested")
 			}
 		}
 		sb.WriteString("\n")
@@ -346,21 +371,39 @@ func formatInsightsContext(data InsightsData, included, truncated int) string {
 			}
 		}
 		if b := p.Baseline; b != nil {
-			fmt.Fprintf(&sb, "Prior window (%s to %s): %d logical reviews (%d structured), %d findings (%d labeled: %d confirmed, %d refuted; %s), resolution %d/%d.\n",
+			fmt.Fprintf(&sb, "Prior window (%s to %s): %d logical reviews (%d structured), %d findings (%d labeled: %d confirmed, %d refuted; %s), resolution %d/%d",
 				p.BaselineSince.UTC().Format(time.RFC3339), b.AsOf.UTC().Format(time.RFC3339),
 				b.LogicalReviews, b.StructuredReviews, b.Total.Findings, b.Total.Labeled,
 				b.Total.Confirmed, b.Total.Refuted,
 				formatInsightsRate(b.Total, b.MinSamples),
 				b.Total.ClosedReviews, b.Total.FailingReviews)
+			if b.Total.Refuted > 0 {
+				rr := b.Total.RefuteReasons
+				fmt.Fprintf(&sb, "; refute reasons: false-positive=%d, spurious=%d, risk-accepted=%d, unspecified=%d",
+					rr.FalsePositive, rr.Spurious, rr.RiskAccepted, rr.Unspecified)
+			}
+			if state, details, ok := formatInsightsKataDetails(b.Kata); ok {
+				fmt.Fprintf(&sb, "; Kata replies (%s): %s", state, details)
+			}
+			sb.WriteString(".\n")
 			if !b.AsOf.Before(data.Since) {
 				sb.WriteString("Note: the current window overlaps the prior window; do not compare overlapping totals directly.\n")
 				if after := p.PostPrior; after != nil {
-					fmt.Fprintf(&sb, "Disjoint post-prior window (%s to %s): %d logical reviews (%d structured), %d findings (%d labeled: %d confirmed, %d refuted; %s), resolution %d/%d.\n",
+					fmt.Fprintf(&sb, "Disjoint post-prior window (%s to %s): %d logical reviews (%d structured), %d findings (%d labeled: %d confirmed, %d refuted; %s), resolution %d/%d",
 						p.PostPriorSince.UTC().Format(time.RFC3339), after.AsOf.UTC().Format(time.RFC3339),
 						after.LogicalReviews, after.StructuredReviews, after.Total.Findings, after.Total.Labeled,
 						after.Total.Confirmed, after.Total.Refuted,
 						formatInsightsRate(after.Total, after.MinSamples),
 						after.Total.ClosedReviews, after.Total.FailingReviews)
+					if after.Total.Refuted > 0 {
+						rr := after.Total.RefuteReasons
+						fmt.Fprintf(&sb, "; refute reasons: false-positive=%d, spurious=%d, risk-accepted=%d, unspecified=%d",
+							rr.FalsePositive, rr.Spurious, rr.RiskAccepted, rr.Unspecified)
+					}
+					if state, details, ok := formatInsightsKataDetails(after.Kata); ok {
+						fmt.Fprintf(&sb, "; Kata replies (%s): %s", state, details)
+					}
+					sb.WriteString(".\n")
 				}
 			}
 		} else {
@@ -369,6 +412,56 @@ func formatInsightsContext(data InsightsData, included, truncated int) string {
 		sb.WriteString("\n")
 	}
 	return sb.String()
+}
+
+func writeInsightsFindingEvidence(sb *strings.Builder, e storage.FindingEvidence, outcomeLabel string) {
+	loc := e.Finding.Location
+	if loc == "" {
+		loc = "(no location)"
+	}
+	fmt.Fprintf(sb, "- Job #%d [%s | %s | %s]: %q\n",
+		e.JobID, outcomeLabel, e.Finding.Severity, loc, e.Finding.Problem)
+	if e.Tier == "K" {
+		for _, reply := range e.KataReplies {
+			author := sanitizePromptLabel(reply.Author)
+			if author == "" {
+				author = "unknown"
+			}
+			if teammate := sanitizePromptLabel(reply.Teammate); teammate != "" {
+				author += "/" + teammate
+			}
+			kind := sanitizePromptLabel(reply.Kind)
+			if reply.ReasonState == "explicit" && reply.Reason != "" {
+				fmt.Fprintf(sb, "  Kata %s (%s) by %s: %q\n", kind, sanitizePromptLabel(reply.Reason), author, reply.Evidence)
+			} else {
+				fmt.Fprintf(sb, "  Kata %s by %s: %q\n", kind, author, reply.Evidence)
+			}
+		}
+		if e.ROutcome != "" {
+			fmt.Fprintf(sb, "  Rebuttal (%s): %q\n", e.ROutcome, e.RExplanation)
+		}
+		return
+	}
+	fmt.Fprintf(sb, "  Rebuttal (%s): %q\n", e.Outcome, e.Explanation)
+}
+
+func formatInsightsKataDetails(k *storage.FindingKataCoverage) (state, details string, ok bool) {
+	if k == nil || k.Eligible == 0 {
+		return "", "", false
+	}
+	state = k.State
+	if state == "" {
+		state = "unavailable"
+	}
+	details = fmt.Sprintf("%d/%d readable (%d/%d mapped), %d labeled, %d/%d refutes with explicit reason",
+		k.Readable, k.Eligible, k.Mapped, k.Eligible, k.Labeled, k.ExplicitReasons, k.Refutes)
+	switch state {
+	case "unavailable":
+		details += "; remote replies unavailable, using local rebuttal decisions only"
+	case "partial":
+		details += "; some remote replies unavailable, affected findings fall back to local rebuttal decisions"
+	}
+	return state, details, true
 }
 
 func formatInsightsRate(c storage.FindingOutcomeCounts, minSamples int) string {

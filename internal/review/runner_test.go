@@ -155,27 +155,6 @@ func TestRunAgentReviewTreatsUnableToReviewAsFailure(t *testing.T) {
 	require.ErrorContains(t, err, "truncated before any code appeared")
 }
 
-func TestRunAgentReviewRendersAgentVerdict(t *testing.T) {
-	a := &structuredBatchAgent{
-		name: "structured",
-		result: jsontext.Value(`{
-  "schema_version": 4,
-  "summary": "Clean change.",
-  "verdict": "pass",
-  "findings": []
-}`),
-	}
-
-	got, err := RunAgentReview(
-		t.Context(), a, t.TempDir(), "HEAD", "prompt",
-		"default", "", nil, nil,
-	)
-	require.NoError(t, err)
-	assert.Equal(t, storage.VerdictPass, got.Verdict)
-	assert.Contains(t, got.Output, "**Agent assessment:** Pass")
-	assert.Contains(t, got.Output, "No issues found.")
-}
-
 func TestRunAgentReviewRejectsOldSchemaFromLiveAgent(t *testing.T) {
 	a := &structuredBatchAgent{
 		name:   "structured",
@@ -293,6 +272,7 @@ func TestExtractTrailingJSONObject(t *testing.T) {
 		{name: "fenced block after narration", raw: narratedReview("Investigating.", valid), want: valid},
 		{name: "fenced block alone", raw: "```json\n" + valid + "\n```", want: valid},
 		{name: "unfenced object after narration", raw: "Investigating.\n" + valid, want: valid},
+		{name: "indented object after narration", raw: "Investigating.\n  " + valid, want: "  " + valid},
 		{name: "complete object earlier in narration", raw: "{\"a\":1} was the old config.\n" + valid, want: valid},
 		{name: "last of two fenced blocks", raw: narratedReview("Draft.", `{"draft":true}`) + "Final:\n```json\n" + valid + "\n```", want: valid},
 		{name: "object on a prose line", raw: "The result is " + valid},

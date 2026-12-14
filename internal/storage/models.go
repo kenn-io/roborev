@@ -511,6 +511,13 @@ type DaemonStatus struct {
 	// review can run for eligible repositories, or with the global config when
 	// none exist.
 	AutomaticReviewAgentsAvailable bool `json:"automatic_review_agents_available"`
+	// ReviewAgentSignIn is the instruction for signing in when a signed-out
+	// review agent keeps manual reviews from running.
+	ReviewAgentSignIn string `json:"review_agent_sign_in,omitempty"`
+	// AutomaticReviewAgent names the single agent selected for automatic reviews.
+	AutomaticReviewAgent string `json:"automatic_review_agent,omitempty"`
+	// AutomaticReviewAgentSignIn is the same for automatic reviews.
+	AutomaticReviewAgentSignIn string `json:"automatic_review_agent_sign_in,omitempty"`
 
 	AutoDesign *AutoDesignStatus `json:"auto_design,omitempty"` // Auto design review counters; nil when disabled everywhere
 }

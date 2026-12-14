@@ -1201,3 +1201,49 @@ func TestClaudeClassifyPreservesLargeStructuredResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, result, string(got))
 }
+
+// npmShimCall and npmClaudeShim are what cmd-shim 4.1 and later generate for
+// claude.exe; npm 6's cmd-shim 3.0 wraps the same call differently.
+const npmShimCall = `"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*`
+
+var npmClaudeShim = strings.Join([]string{
+	"@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
+	":start", "SETLOCAL", "CALL :find_dp0", "", npmShimCall, "",
+}, "\r\n")
+
+func TestNpmClaudeExe(t *testing.T) {
+	oldShim := strings.Join([]string{
+		"@ECHO off", "SETLOCAL", "CALL :find_dp0", npmShimCall,
+		"ENDLOCAL", "EXIT /b %errorlevel%", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", "",
+	}, "\r\n")
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	require.NoError(t, os.MkdirAll(filepath.Dir(exe), 0o755))
+	require.NoError(t, os.WriteFile(exe, nil, 0o755))
+	for _, tc := range []struct {
+		name, file, content string
+		swap                bool
+	}{
+		{"npm shim", "claude.cmd", npmClaudeShim, true},
+		{"upper-case CMD", "claude.CMD", npmClaudeShim, true},
+		{"cmd-shim 3.0 shim", "old.cmd", oldShim, true},
+		{"other invocation", "f.cmd", strings.Replace(oldShim, "claude.exe", "other.exe", 1), false},
+		{"EXIT /b first", "a.cmd", "EXIT /b\r\n" + strings.Replace(npmClaudeShim, "EXIT /b\r\n", "", 1), false},
+		{"wrapper", "d.cmd", "@echo off\r\nset TOKEN=x\r\n\"%~dp0node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := filepath.Join(dir, tc.file)
+			require.NoError(t, os.WriteFile(in, []byte(tc.content), 0o644))
+			want := in
+			if tc.swap {
+				want = exe
+			}
+			assert.Equal(t, want, npmClaudeExe(in))
+		})
+	}
+
+	bare := filepath.Join(t.TempDir(), "claude.cmd")
+	require.NoError(t, os.WriteFile(bare, []byte(npmClaudeShim), 0o644))
+	assert.Equal(t, bare, npmClaudeExe(bare), "shim without layout")
+	assert.Equal(t, exe, npmClaudeExe(exe), "exe")
+}

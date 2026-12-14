@@ -55,11 +55,14 @@ type Server struct {
 	settingsMu                sync.Mutex
 	testBeforePostCommitCheck func()
 	testBeforeWebRepoStateSet func()
+	// testBeforeWebReviewEnqueue runs after a review request's receipt check.
+	testBeforeWebReviewEnqueue func()
 
 	authKey                 string                 // Immutable startup credential.
 	daemonTLS               config.DaemonTLSConfig // Immutable startup TLS settings.
 	preparedStartup         *PreparedStartup       // Resources prepared before takeover.
 	tcpTLS                  bool                   // The TCP API listener requires mutual TLS.
+	findingKataReader       findingKataReader      // Test seam; nil uses live Kata when enabled.
 	db                      *storage.DB
 	configWatcher           *ConfigWatcher
 	broadcaster             Broadcaster
@@ -78,6 +81,7 @@ type Server struct {
 	searchSubscriberID      int
 	searchWG                sync.WaitGroup
 	agentHealth             *agentHealthCache
+	recheckBudget           time.Duration
 	searchStopped           bool
 	httpServer              *http.Server
 	remoteServer            *http.Server
@@ -241,6 +245,7 @@ func newServerWithLogs(
 		goalGate:           newGoalGate(),
 		hookBinary:         daemonHookBinary,
 		agentHealth:        newAgentHealthCache(),
+		recheckBudget:      15 * time.Second,
 		daemonTLS:          cfg.DaemonTLS,
 		db:                 db,
 		appOpened:          telemetry.AppOpenedLimiter{Database: db},
@@ -1235,14 +1240,28 @@ func resolveRerunOpts(
 	if err != nil {
 		return storage.ReenqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
-	if selectedAgent != "" {
-		selected, err := agent.GetAvailableExactWithConfigFromConfig(
-			resolution.RepoConfig, selectedAgent, cfg,
+	var selected agent.Agent
+	// An ordinary review that failed sign-in moves to the agent a new review
+	// would use now. If none is available, it keeps its stored agent.
+	if selectedAgent == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
+		job.Source != storage.JobSourceReviewPrompt && agent.IsSignInFailure(job.Error) {
+		picked, err := agent.GetPreferredOrBackupWithConfigFromConfig(
+			resolution.RepoConfig, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 		)
-		if err != nil {
-			return storage.ReenqueueOpts{}, fmt.Errorf(
-				"resolve selected agent %q: %w", selectedAgent, err,
+		if err == nil && !resolution.AgentMatches(picked.Name(), job.Agent) {
+			selected, selectedAgent = picked, picked.Name()
+		}
+	}
+	if selectedAgent != "" {
+		if selected == nil {
+			selected, err = agent.GetAvailableExactWithConfigFromConfig(
+				resolution.RepoConfig, selectedAgent, cfg,
 			)
+			if err != nil {
+				return storage.ReenqueueOpts{}, fmt.Errorf(
+					"resolve selected agent %q: %w", selectedAgent, err,
+				)
+			}
 		}
 		if job.JobType == storage.JobTypeClassify && !agent.IsSchemaAgent(selected) {
 			return storage.ReenqueueOpts{}, fmt.Errorf(
@@ -1290,11 +1309,20 @@ func resolveRerunOpts(
 	}
 
 	provider := strings.TrimSpace(job.RequestedProvider)
-	if model := strings.TrimSpace(job.RequestedModel); model != "" {
+	requested := strings.TrimSpace(job.RequestedModel)
+	model := requested
+	// An earlier rerun or failover may have moved the job to another agent,
+	// so keep the model and provider that go with the stored one. A
+	// budget-routed job returns to its original request instead.
+	if rerunAgent == "" {
+		provider = strings.TrimSpace(job.Provider)
+		model = strings.TrimSpace(job.Model)
+	}
+	if requested != "" {
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 
-	model := resolution.ModelForSelectedAgent(job.Agent, "")
+	model = resolution.ModelForSelectedAgent(job.Agent, "")
 	return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 }
 
@@ -2661,6 +2689,9 @@ func (s *Server) humaGetStatus(
 	availability := s.agentHealth.observeAvailability(s.configWatcher.Config())
 	resp.Body.ReviewAgentsAvailable = availability.manual
 	resp.Body.AutomaticReviewAgentsAvailable = availability.automatic
+	resp.Body.ReviewAgentSignIn = availability.manualSignIn
+	resp.Body.AutomaticReviewAgentSignIn = availability.automaticSignIn
+	resp.Body.AutomaticReviewAgent = availability.automaticAgent
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
 	resp.Body.UpdateDrainPolicy = updatePolicy
@@ -2735,6 +2766,9 @@ func (s *Server) humaGetSummary(
 	}
 
 	summary, err := s.db.GetSummary(opts)
+	if err == nil {
+		err = s.enrichFindingStats(ctx, summary.Findings)
+	}
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("get summary: %v", err),
@@ -3677,6 +3711,7 @@ func (s *Server) enqueueSingleAgent(
 	o.Provider = in.descriptor.requestedProvider
 	o.Reasoning = in.reasoning
 	o.ReviewType = in.req.ReviewType
+	o.Receipt = in.req.Receipt
 	if in.req.ReviewSettings != nil {
 		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel
 		// Even an empty severity is supplied policy, not an invitation to resolve local defaults.
@@ -3864,13 +3899,19 @@ func (s *Server) humaRegisterRepo(
 	}
 
 	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
 	repo, err := s.registerRepoPath(ctx, repoRoot)
+	s.settingsMu.Unlock()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
 
-	return &RegisterRepoOutput{Body: repo}, nil
+	s.agentHealth.refresh(s.configWatcher.Config())
+	// A commit in a linked worktree uses that worktree's config.
+	checkout := *repo
+	checkout.RootPath = input.Body.RepoPath
+	resp := &RegisterRepoResponse{Repo: *repo}
+	resp.ReviewAgent, resp.ReviewAgentProblem = automaticReviewProblem(ctx, s.configWatcher.Config(), checkout)
+	return &RegisterRepoOutput{Body: resp}, nil
 }
 
 // registerRepoPath records a main checkout and turns its automatic reviews

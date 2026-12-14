@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -575,6 +576,74 @@ func countKataWrites(reqs []katafake.Request) int {
 		}
 	}
 	return n
+}
+
+func TestKataCommentRefuteReasonEndToEnd(t *testing.T) {
+	server, fake := kataAPIServer(t)
+	fake.Principal = "ci-bot"
+
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("app.go", "package app\n", "init")
+	bindToReviews(t, repo, fake)
+	server.configWatcher.Config().Hooks = []config.HookConfig{{
+		Event: "review.completed", Type: "kata", Findings: config.KataFindingsComments,
+	}}
+	findings := []structuredreview.Finding{
+		{Severity: "medium", Location: "app.go:10", Problem: "Internal formatting detail", Fix: "Reformat"},
+	}
+	job, _ := seedFailedStructuredReview(t, server.db, repo.Path(), sha, findings)
+
+	code, pub := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "complete", pub.State)
+
+	// Reject short evidence with --reason before touching Kata.
+	writesBefore := countKataWrites(fake.Requests())
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonSpurious), Body: "x",
+	})
+	require.Equal(t, http.StatusBadRequest, code)
+	assert.Equal(t, writesBefore, countKataWrites(fake.Requests()))
+
+	// Post a valid refutation with an explicit reason and custom teammate, then verify readback + prompt formatting.
+	evidence := "  " + strings.Repeat("界", 40) + "\n"
+	code, posted := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonSpurious), Teammate: "facts-codex", Body: evidence,
+	})
+	require.Equal(t, http.StatusOK, code)
+	assert.True(t, posted.Changed)
+	assert.Equal(t, kata.RefuteReasonSpurious, posted.Reason)
+	assert.Equal(t, "facts-codex", posted.Teammate)
+
+	// A second teammate posting the same evidence gets its own distinct reply and idempotency key.
+	code, secondPosted := doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+		JobID: job.ID, Target: "1", Kind: "refute", Reason: new(kata.RefuteReasonSpurious), Teammate: "sec-claude", Body: evidence,
+	})
+	require.Equal(t, http.StatusOK, code)
+	assert.True(t, secondPosted.Changed)
+	assert.NotEqual(t, posted.CommentUID, secondPosted.CommentUID)
+	assert.Equal(t, "sec-claude", secondPosted.Teammate)
+
+	// Invalid teammate handle is rejected with 400 before contacting Kata.
+	code, _ = doDaemonJSON[map[string]any](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{
+		JobID: job.ID, Target: "1", Kind: "refute", Teammate: "bad teammate!", Body: evidence,
+	})
+	require.Equal(t, http.StatusBadRequest, code)
+
+	code, shown := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodGet, fmt.Sprintf("/api/kata/discussion?job_id=%d", job.ID), nil)
+	require.Equal(t, http.StatusOK, code)
+	require.Len(t, shown.Roots, 1)
+	require.Len(t, shown.Roots[0].Replies, 2)
+	reply := shown.Roots[0].Replies[0]
+	assert.Equal(t, "<!-- roborev-refute:v1 reason=spurious -->\n"+evidence, reply.Body)
+	assert.Equal(t, kata.RefuteReasonSpurious, reply.Reason)
+	assert.Equal(t, kata.ReasonStateExplicit, reply.ReasonState)
+	assert.Equal(t, "facts-codex", reply.Teammate)
+	assert.Equal(t, evidence, reply.Evidence)
+	assert.Contains(t, shown.PromptText, "[spurious]")
+	assert.Contains(t, shown.PromptText, "ci-bot/facts-codex")
+	assert.Contains(t, shown.PromptText, "ci-bot/sec-claude")
+	assert.NotContains(t, shown.PromptText, "roborev-refute:v1")
 }
 
 func withRemoteBrowserPrincipal(ctx context.Context) context.Context {

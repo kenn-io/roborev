@@ -2,8 +2,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -506,7 +511,7 @@ func TestGitHubTokenForRepo_PrefersAppTokenOverEnvironment(t *testing.T) {
 }
 
 func TestGitHubTokenForRepo_FallsBackToEnvironment(t *testing.T) {
-	p := &CIPoller{tokenProvider: nil}
+	p := &CIPoller{tokenProvider: nil, cfgGetter: NewStaticConfig(config.DefaultConfig())}
 	t.Setenv("GH_TOKEN", "personal_token")
 	assert.Equal(t, "personal_token", p.githubTokenForRepo("acme/api"))
 }
@@ -528,7 +533,7 @@ func TestGitHubTokenForRepo_FallsBackToGHAuthToken(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
 
-	p := &CIPoller{tokenProvider: nil}
+	p := &CIPoller{tokenProvider: nil, cfgGetter: NewStaticConfig(config.DefaultConfig())}
 
 	assert.Equal(t, "gh-auth-token", p.githubTokenForRepo("acme/api"))
 }
@@ -719,6 +724,7 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 	cfg.CI.GitHubAppPrivateKey = pemData
 	cfg.CI.GitHubAppInstallationID = 111111
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+	require.NoError(t, p.loadTokenProvider(cfg))
 	var reloadedRequests atomic.Int32
 	reloadedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reloadedRequests.Add(1)
@@ -1414,6 +1420,51 @@ func TestCIPollerStartStopHealth(t *testing.T) {
 		assert.False(t, healthy)
 		assert.Equal(t, "not running", msg)
 	})
+}
+
+func TestCIPollerStartRefusesUnloadableGitHubApp(t *testing.T) {
+	t.Setenv("GH_TOKEN", "personal-token")
+	keyFile := filepath.Join(t.TempDir(), "app.pem")
+	require.NoError(t, secretref.WriteFile(keyFile, "not a private key"))
+	cfg := config.DefaultConfig()
+	cfg.CI.Enabled = true
+	cfg.CI.GitHubAppID = 1
+	cfg.CI.GitHubAppInstallationID = 2
+	cfg.CI.GitHubAppPrivateKey = keyFile
+	p := NewCIPoller(testutil.OpenTestDB(t), NewStaticConfig(cfg), nil)
+
+	require.ErrorContains(t, p.Start(), "GitHub App")
+	healthy, _ := p.HealthCheck()
+	assert.False(t, healthy)
+	// Queued work must not borrow the user's credentials while the App is down.
+	token, appErr := p.resolveGitHubToken(t.Context(), "acme/api")
+	assert.Empty(t, token)
+	require.Error(t, appErr)
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	// Rewriting in place keeps the private mode and Windows ACL.
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{
+		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+	}), 0o600))
+	require.NoError(t, p.Start())
+	defer p.Stop()
+	assert.NotNil(t, p.tokenProvider)
+}
+
+func TestResolveGitHubTokenKeepsFallbackWhenAppAddedByReload(t *testing.T) {
+	t.Setenv("GH_TOKEN", "personal-token")
+	cfg := config.DefaultConfig()
+	p := NewCIPoller(testutil.OpenTestDB(t), NewStaticConfig(cfg), nil)
+
+	// A live reload adds the App to a daemon that started without one.
+	cfg.CI.GitHubAppID = 1
+	cfg.CI.GitHubAppInstallationID = 2
+	cfg.CI.GitHubAppPrivateKey = filepath.Join(t.TempDir(), "app.pem")
+
+	token, appErr := p.resolveGitHubToken(t.Context(), "acme/api")
+	assert.Equal(t, "personal-token", token)
+	assert.NoError(t, appErr)
 }
 
 func TestCIPollerStopDrainsQueuedEventsBeforeReturning(t *testing.T) {
@@ -4731,11 +4782,7 @@ func TestProcessPRNamedPanelOmittedAgentAutoDetectsAvailableAgent(t *testing.T) 
 	assert := assert.New(t)
 	p, db, _, repo, cfg := newCIPanelGitHarness(t)
 	p.agentResolverFn = nil
-	gitPath, gitErr := exec.LookPath("git")
-	require.NoError(t, gitErr)
-	binDir := t.TempDir()
-	require.NoError(t, os.Symlink(gitPath, filepath.Join(binDir, "git")))
-	t.Setenv("PATH", binDir)
+	pathWithOnlyGit(t)
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-named-panel-auto"})
 
 	cfg.CI.Panel = "ci"

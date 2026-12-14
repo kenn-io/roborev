@@ -1,12 +1,16 @@
 <script lang="ts">
   import {
+    Button,
     EmptyState,
+    LoadError,
+    Spinner,
     TableHeaderCell,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
   import type { SortColumn } from "../../stores/roborev/jobs.svelte";
   import { isPanelParent } from "../../utils/roborev-panel";
+  import { withPath } from "../../utils/with-path";
   import JobRow from "./JobRow.svelte";
   import FirstReview from "./FirstReview.svelte";
 
@@ -54,27 +58,24 @@
       !jobsStore.areAllJobsLoaded(),
   );
 
-  // A list emptied by a chosen filter, or by hiding closed reviews that
-  // exist, keeps the filter message; only a scope with no reviews at all
-  // offers the first one. Once shown, keep it mounted across background job
+  // The filters Clear filters resets. Hide closed is a saved preference, so it
+  // stays as the user set it.
+  const filtered = $derived(
+    jobsStore !== undefined &&
+      Boolean(
+        jobsStore.getFilterRepo() ||
+        jobsStore.getFilterBranch() ||
+        jobsStore.getFilterStatus() ||
+        jobsStore.getFilterSearch() ||
+        jobsStore.getFilterJobType(),
+      ),
+  );
+
+  // A list emptied by a filter keeps the filter message; only a scope with no
+  // reviews at all offers the first one. Once shown, keep it mounted across background job
   // reloads so a stream reconnect does not wipe a typed repository path.
   const eligibleForFirstReview = $derived(
-    jobsStore !== undefined &&
-      jobsStore.hasLoadedJobs() &&
-      jobsStore.getError() === null &&
-      jobsStore.getJobs().length === 0 &&
-      !jobsStore.getFilterRepo() &&
-      !jobsStore.getFilterBranch() &&
-      !jobsStore.getFilterStatus() &&
-      !jobsStore.getFilterSearch() &&
-      !jobsStore.getFilterJobType() &&
-      !(
-        jobsStore.getFilterHideClosed() &&
-        jobsStore.getStats().closed +
-          jobsStore.getStats().failed +
-          jobsStore.getStats().canceled >
-          0
-      ),
+    jobsStore?.isFirstReviewEligible() ?? false,
   );
   let wasShowingFirstReview = false;
   const showFirstReview = $derived.by(() => {
@@ -113,6 +114,13 @@
     jobsStore?.setSortColumn(col);
   }
 
+  // With no rows, a failed load fills the space under the headings.
+  const failedEmpty = $derived(
+    jobsStore !== undefined &&
+      jobsStore.getError() !== null &&
+      jobsStore.getJobs().length === 0,
+  );
+
   function sortDirection(col: ColumnDef) {
     return jobsStore?.getSortColumn() === col.key
       ? jobsStore.getSortDirection()
@@ -125,6 +133,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     class="table-wrapper"
+    class:table-wrapper--failed={failedEmpty}
     role="region"
     aria-label="Review jobs"
     tabindex="0"
@@ -136,6 +145,26 @@
     })}
   >
     {#if !showFirstReview}
+      {#each jobsStore?.repositoryReviewFailures ?? [] as [rootPath, failure] (rootPath)}
+        <div class="error-bar" role="alert">
+          {withPath(rootPath, failure.message)}
+          <span class="list-actions">
+            {#if failure.retry}
+              <button type="button" class="list-retry" onclick={failure.retry}>
+                Retry
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="list-retry"
+              onclick={() =>
+                jobsStore?.repositoryReviewFailures.delete(rootPath)}
+            >
+              Dismiss
+            </button>
+          </span>
+        </div>
+      {/each}
       <table
         class="job-table"
         class:sorting={jobsStore?.isSortPending()}
@@ -249,29 +278,49 @@
       ></div>
     {/if}
 
+    <!-- Over an empty table the spinner sits in its middle; while more rows
+       load it follows them, clear of the rows already shown. -->
     {#if jobsStore?.isLoading() && !showFirstReview}
-      <div class="loading-bar" role="status">Loading...</div>
+      <div
+        class="loading-spinner"
+        class:loading-spinner--empty={jobsStore.getJobs().length === 0}
+      >
+        <Spinner label="Loading reviews" />
+      </div>
     {/if}
 
-    <!-- Any list error stops scroll loading, so it always offers Retry. A
-       transport failure has an empty message. -->
+    <!-- Any list error stops scroll loading, so it always offers a retry:
+       in place of the rows when there are none, else below them. -->
     {#if jobsStore && jobsStore.getError() !== null}
-      <div class="error-bar" role="alert">
-        {jobsStore.getError() || "Could not load jobs."}
-        <button
-          type="button"
-          class="list-retry"
-          onclick={() => jobsStore.loadJobs()}
-        >
-          Retry
-        </button>
-      </div>
+      {@const failure = jobsStore.getError()!}
+      <LoadError
+        align={failedEmpty ? "center" : "top"}
+        title="Can't load reviews"
+        code={failure.code}
+        unreachable={failure.unreachable}
+        message={failure.message}
+        onretry={() => jobsStore.loadJobs()}
+      />
     {/if}
 
     {#if showFirstReview}
       <FirstReview />
-    {:else if jobsStore && !jobsStore.isLoading() && jobsStore.getJobs().length === 0}
-      <EmptyState title="No jobs found" />
+    {:else if jobsStore && !jobsStore.isLoading() && jobsStore.getError() === null && jobsStore.getJobs().length === 0}
+      {#if filtered}
+        <EmptyState
+          align="top"
+          role="status"
+          title="No reviews match"
+          description="Adjust the search or clear filters."
+        >
+          <Button
+            label="Clear filters"
+            onclick={() => jobsStore.clearFilters()}
+          />
+        </EmptyState>
+      {:else}
+        <EmptyState align="top" role="status" title="No jobs found" />
+      {/if}
     {/if}
 
     {#if jobsStore && jobsStore.getLoadMoreError() !== null}
@@ -313,6 +362,11 @@
     min-width: 0;
     min-height: 0;
     overflow: auto;
+  }
+
+  .table-wrapper--failed {
+    display: flex;
+    flex-direction: column;
   }
 
   .job-table {
@@ -375,6 +429,19 @@
     color: var(--text-muted);
   }
 
+  .loading-spinner {
+    display: flex;
+    justify-content: center;
+    padding: 12px;
+  }
+
+  .loading-spinner--empty {
+    position: absolute;
+    inset: 0;
+    align-items: center;
+    pointer-events: none;
+  }
+
   .error-bar {
     padding: 12px;
     text-align: center;
@@ -399,6 +466,10 @@
     position: sticky;
     left: 0;
     height: 1px;
+  }
+
+  .list-actions {
+    white-space: nowrap;
   }
 
   .members-retry,

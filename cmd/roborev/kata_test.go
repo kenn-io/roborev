@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 func executeKataCmd(t *testing.T, args ...string) (string, string, error) {
@@ -161,13 +162,22 @@ func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
 			assert.Equal(t, http.MethodPost, r.Method)
 			require.NoError(t, json.UnmarshalRead(r.Body, &got))
 			w.Header().Set("Content-Type", "application/json")
+			replyReason := ""
+			if got.Reason != nil {
+				replyReason = *got.Reason
+			}
+			replyTeammate := "roborev"
+			if got.Teammate != "" {
+				replyTeammate = got.Teammate
+			}
 			_ = json.MarshalWrite(w, daemon.KataCommentResponse{
 				IssueUID:   "I0000000000000000000000001",
 				IssueRef:   "reviews#n001",
 				CommentUID: "C0000000000000000000000009",
 				Author:     "ci-bot",
-				Teammate:   "roborev",
+				Teammate:   replyTeammate,
 				Kind:       got.Kind,
+				Reason:     replyReason,
 				ReplyToUID: "C0000000000000000000000001",
 				Changed:    true,
 			})
@@ -186,11 +196,70 @@ func TestKataCommentSendsTypedReplyAndValidatesFlags(t *testing.T) {
 	assert.Contains(t, stdout, "Posted refute on reviews#n001")
 	assert.Contains(t, stdout, "Author: ci-bot (teammate: roborev)")
 
-	// Reject missing kind flag and multiple kind flags before contacting daemon.
+	// Reject missing kind flag, multiple kind flags, and invalid --reason combinations before contacting daemon.
 	_, _, err = executeKataCmd(t, "comment", "42", "-m", "hello")
 	require.Error(t, err)
 	_, _, err = executeKataCmd(t, "comment", "42", "--confirm", "1", "--refute", "1", "-m", "hello")
 	require.Error(t, err)
+	_, _, err = executeKataCmd(t, "comment", "42", "--confirm", "1", "--reason", "spurious", "-m", evidence)
+	require.Error(t, err)
+	_, _, err = executeKataCmd(t, "comment", "42", "--refute", "1", "--reason", "unknown", "-m", evidence)
+	require.Error(t, err)
+	_, _, err = executeKataCmd(t, "comment", "42", "--refute", "1", "--reason", "", "-m", evidence)
+	require.Error(t, err)
+	_, _, err = executeKataCmd(t, "comment", "42", "--refute", "1", "--reason", "spurious", "-m", "too short")
+	require.Error(t, err)
+
+	// Valid --reason and --teammate on --refute forward both and print them in output.
+	stdout, _, err = executeKataCmd(t, "comment", "42", "--teammate", "facts-codex", "--refute", "1", "--reason", "spurious", "-m", evidence)
+	require.NoError(t, err)
+	require.NotNil(t, got.Reason)
+	assert.Equal(t, "spurious", *got.Reason)
+	assert.Equal(t, "facts-codex", got.Teammate)
+	assert.Contains(t, stdout, "Reason: spurious")
+	assert.Contains(t, stdout, "Author: ci-bot (teammate: facts-codex)")
+
+	// Reject invalid --teammate before contacting daemon.
+	_, _, err = executeKataCmd(t, "comment", "42", "--teammate", "bad teammate!", "--refute", "1", "-m", evidence)
+	require.Error(t, err)
+}
+
+func TestRenderKataDiscussionShowsRefuteReasons(t *testing.T) {
+	var out bytes.Buffer
+	renderKataDiscussion(&out, &generated.KataDiscussionResponse{
+		State: "complete",
+		Roots: []generated.FindingRoot{{
+			Position: 0,
+			State:    "complete",
+			UID:      new("C0000000000000000000000001"),
+			Replies: []generated.FindingReply{
+				{
+					UID:         "C0000000000000000000000002",
+					Author:      "alice",
+					Kind:        new("refute"),
+					Reason:      new("spurious"),
+					ReasonState: new("explicit"),
+					ReplyToUID:  new("C0000000000000000000000001"),
+					Body:        "<!-- roborev-refute:v1 reason=spurious -->\nInternal formatting only, never exposed externally.",
+					Evidence:    new("Internal formatting only, never exposed externally."),
+				},
+				{
+					UID:         "C0000000000000000000000003",
+					Author:      "bob",
+					Kind:        new("refute"),
+					ReasonState: new("invalid"),
+					ReplyToUID:  new("C0000000000000000000000001"),
+					Body:        "<!-- roborev-refute:v2 reason=bad -->\nRaw body kept visible.",
+				},
+			},
+		}},
+	})
+	text := out.String()
+	assert.Contains(t, text, "Kata refute by alice (C0000000000000000000000002) [spurious]")
+	assert.Contains(t, text, "Internal formatting only, never exposed externally.")
+	assert.NotContains(t, text, "roborev-refute:v1")
+	assert.Contains(t, text, "Kata refute by bob (C0000000000000000000000003) [invalid reason]")
+	assert.Contains(t, text, "Raw body kept visible.")
 }
 
 func TestForegroundFixPromptsIncludeKataDiscussionSeparately(t *testing.T) {

@@ -27,6 +27,8 @@ func RunIsolatedMain(m *testing.M) int {
 }
 
 func runIsolatedMain(run func() int) (code int) {
+	clearSharedWriteUmask()
+
 	// Snapshot prod log state BEFORE overriding ROBOREV_DATA_DIR.
 	// Best-effort: if the home directory can't be resolved (e.g. CI
 	// containers with no HOME), skip the barrier rather than aborting.
@@ -161,7 +163,7 @@ func setDataDirEnv(dir string) func() {
 // CLAUDE_CONFIG_DIR replacing ~/.claude) so tests that redirect HOME never
 // resolve paths into a developer's real agent configuration.
 func unsetAgentConfigDirEnv() func() {
-	keys := []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "HERMES_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME", "QWEN_HOME"}
+	keys := []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "HERMES_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"}
 	restores := make([]func(), 0, len(keys))
 	for _, key := range keys {
 		orig, has := os.LookupEnv(key)

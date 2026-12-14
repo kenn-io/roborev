@@ -270,7 +270,7 @@ roborev review --branch --panel none          # Force single-agent review
 |------|-------------|
 | `--all` | Show low-severity and unlikely findings with `--wait` (local reviews always show all findings) |
 | `--wait` | Block until review completes (intended for CI, scripting, and orchestrators; not recommended in interactive agent sessions) |
-| `--quiet` | Only show progress/elapsed time |
+| `-q, --quiet` | Suppress informational output and usage, but still show runtime errors |
 | `--branch [name]` | Review all commits on branch since base (optionally specify branch name) |
 | `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
 | `--agent <name>` | Use a specific agent for review: a built-in (`codex`, `claude-code`, `gemini`, `copilot`, `opencode`, `cursor`, `kiro`, `kilo`, `droid`, `pi`, `grok`, `muse`, `omp`) or a configured ACP agent |
@@ -286,6 +286,10 @@ roborev review --branch --panel none          # Force single-agent review
 | `--repo <path>` | Specify repository path |
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
+
+For compatibility with Git hooks, `review --quiet` exits successfully outside a
+Git repository and skips automatic Git hook installation and upgrades. These
+exceptions do not apply to `--type goal`.
 
 Daemon-backed `review --wait` folds low-severity and unlikely findings unless
 you pass `--all`. The verdict and exit code include the hidden findings.
@@ -1270,9 +1274,11 @@ review's configured threshold.
     quoted finding and review UUID in their stored prompt. Old unbound, stale,
     failed, canceled, malformed and ambiguous assessments do not label findings.
     The latest valid assessment wins. Comments never create labels.
+
 - **Superseded**: Superseded findings remain visible but do not enter the
     labeled denominator. Labeled is confirmed plus refuted; unlabeled is
     separate.
+
 - **Confirmed rate**: Confirmed / labeled, meaning the share of labeled
     rebuttals where the agent stood by its finding. A zero denominator is
     unavailable. `--min-samples` governs only this rate. Fewer than
@@ -1280,19 +1286,45 @@ review's configured threshold.
     preserving every underlying count. This display threshold is adapted from
     [lever's five-example evidence rule](https://github.com/github/lever/blob/f859d0a/automations/precision-review/improver-prompt.md).
     It does not limit reads or agent execution.
+
 - **Review resolution**: Distinct closed failing reviews / distinct failing
     reviews contributing to the cell. Each review counts once per cell. Severity
     cells can overlap: a review with several severities counts in each of its
     cells, so cell counts do not add up to the total. Resolution is not governed
     by `--min-samples`; its percentage is always shown with its closed/failing
     counts. Closure never turns a finding into a confirmed or refuted label.
+
 - **Coverage**: Structured / logical reviews, labeled / total findings,
     `eligible_findings` (structured findings from local standalone reviews
     eligible for rebuttal labeling, without promising every stored session can
-    still be resumed), and rejected rebuttal coverage. Invalid rebuttals include
+    still be resumed), rejected rebuttal coverage (invalid rebuttals include
     failed or canceled assessments, malformed selection headers or assessment
     evidence, and sibling-repo sync drift; unmatched or ambiguous rebuttals are
-    counted separately.
+    counted separately), and Kata reply coverage (`kata`).
+
+- **Refute reasons**: The additive `refute_reasons` block in `total` and each
+    row partitions effective refuted findings into:
+
+    - `false_positive`: the claimed failure cannot happen in the supported path.
+    - `spurious`: the observation is real but has no relevant user consequence.
+    - `risk_accepted`: a real risk remains because fixing it costs more than
+        leaving it (a tradeoff, not technical invalidity).
+    - `unspecified`: unmarked Kata refutes, conflicting Kata refute reasons, and
+        rebuttal refutes. Never inferred as `false_positive`.
+
+    Reason coverage also reports `absent`, `invalid`, and `conflicting` counts.
+    When `[integrations.kata] enabled = true`, local summary and insights reads
+    enrich published failing local reviews from Kata within a shared two-second
+    budget and at most two concurrent reads (without retries). Only direct typed
+    assertions on a verified finding root vote; the newest assertion per author
+    and teammate as of the snapshot cutoff is checked before qualification so an
+    invalid edit cannot revive an older decision or fall back to a local
+    rebuttal. Mixed kinds become unlabeled (`conflicting`), while unanimous
+    refutes with differing or missing reasons remain refuted with `unspecified`
+    reason and `conflicting` coverage. Unavailable, unauthenticated, incomplete,
+    stale, or unmapped Kata reads preserve local rebuttal outcomes; when Kata is
+    disabled or the caller is remote, `kata` is omitted and no Kata requests are
+    made.
 
 Agent and model groups describe the logical parent's configuration, including
 panels that passed through one member's output. Arm groups use experiment ID,
@@ -1995,11 +2027,24 @@ roborev agent hook reset example-session   # Reset one session (or --all)
 If Codex asks for review, run `/hooks` in Codex, then recheck. The MCP check may
 start the configured server, and Codex may update its runtime state.
 
+An app that has obtained the user's consent can run
+`roborev agent setup --agent codex --codex-executable /path/to/codex --approve-new-codex-hooks`.
+This approves only hooks installed by that run. The caller must avoid editing
+hook config while setup runs. If approval fails, the final check reports the
+hook's state and next step. For `untrusted` or `modified`, approve the hook in
+Codex's `/hooks`. For `disabled` or `unknown`, follow the reported next step,
+then review the hook in `/hooks`. A retry treats it as an existing hook. In a
+terminal, setup may offer its usual approval prompt in the same run if its own
+initial snapshot succeeded and the final check finds an enabled, untrusted or
+modified new hook.
+
 ### Setup flags
 
 | Flag | Description |
 |------|-------------|
 | `--agent <name>` | Select `claude` or `codex`; repeat or use a comma-separated list |
+| `--codex-executable <path>` | Use this Codex executable for setup and checks |
+| `--approve-new-codex-hooks` | Approve newly installed Codex hooks after obtaining the user's consent; cannot be combined with `--check` or `--print` |
 | `--mcp[=false]` | Select MCP or CLI mode; omission keeps the installed mode |
 | `--check` | Check readiness without installing |
 | `--json` | Print the readiness report as JSON |
@@ -2010,7 +2055,7 @@ start the configured server, and Codex may update its runtime state.
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `qwen`, `grok`, `zcode`, or `all` for install |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install |
 | `--dry-run` | Report whether each target needs changes without writing (`install`) |
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |
@@ -2107,7 +2152,11 @@ roborev agent check --timeout 30   # Set timeout per agent (seconds)
 | `--timeout <secs>` | Timeout per agent (default: 60) |
 
 Health checks honor configured `*_cmd` overrides, so they test the same binary
-or wrapper that roborev uses for review and agentic jobs.
+or wrapper that roborev uses.
+
+Agents with structured output (Codex, Claude Code, Pi, Grok, Gemini on agy) are
+checked through the JSON Schema mode their reviews use. For those agents the
+check does not exercise the plain prompt path that fix and refine use.
 
 ## Agent Skills
 
@@ -2133,14 +2182,14 @@ roborev kata show 42                              # Read-only view of findings a
 roborev kata show --issue reviews#abc4 --json     # Inspect an explicit Kata issue as JSON
 roborev kata create 42                            # Publish or resume within the 7-day window
 roborev kata comment 42 --confirm 1 -m 'Reproduced on main with TestSessionNil.'
-roborev kata comment 42 --refute c:000001 -m 'Guarded in middleware.go:24 before handler runs.'
+roborev kata comment 42 --refute c:000001 --reason false-positive -m 'Guarded in middleware.go:24 before handler runs.'
 ```
 
 | Subcommand | Description |
 |------------|-------------|
 | `kata show <job\|issue>` | Read-only inspection of issue status, finding roots, and attributed replies (`--issue`, `--json`) |
 | `kata create <job>` | Publish or resume finding comments for an eligible failing review matching a configured `findings` hook (`--json`) |
-| `kata comment <job\|issue>` | Send a typed `--reply`, `--confirm`, `--refute`, or `--supersede` targeting a 1-based finding number, comment UID, or `c:<handle>` (`-m`, `--issue`, `--force`, `--json`) |
+| `kata comment <job\|issue>` | Send a typed `--reply`, `--confirm`, `--refute`, or `--supersede` targeting a 1-based finding number, comment UID, or `c:<handle>` (`-m`, `--reason`, `--teammate`, `--issue`, `--force`, `--json`) |
 
 See:
 [Kata Integration](/docs/integrations/kata/#individual-finding-comments-and-typed-replies)

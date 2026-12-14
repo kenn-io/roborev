@@ -353,3 +353,66 @@ func TestPrintMemberFindingSummary(t *testing.T) {
 	assert.NotContains(text, "Member spend")
 	assert.NotContains(text, "Cost/cited")
 }
+
+func TestPrintFindingSummaryRefuteReasons(t *testing.T) {
+	cmd := summaryCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	reasons := storage.RefuteReasonCounts{FalsePositive: 1, Spurious: 2, RiskAccepted: 3, Unspecified: 4, Absent: 3, Conflicting: 1}
+	f := storage.FindingStats{
+		GroupBy: "severity",
+		Kata:    &storage.FindingKataCoverage{State: "available", Eligible: 10, Mapped: 8, Readable: 8, Labeled: 6, Refutes: 6, ExplicitReasons: 6, Unmapped: 2},
+		Total:   storage.FindingOutcomeCounts{Findings: 10, Labeled: 10, Refuted: 10, RefuteReasons: reasons},
+		Rows:    []storage.FindingStatsRow{{Key: "high", Findings: 10, Labeled: 10, Refuted: 10, RefuteReasons: reasons}},
+	}
+	printFindingSummary(cmd, &f)
+	text := out.String()
+	assert.Contains(t, text, "Kata replies (available): 8/10 mapped, 8/10 readable | labeled: 6 | explicit reasons: 6/6 refutes")
+	assert.Contains(t, text, "Kata evidence: 2 unmapped")
+	assert.Contains(t, text, "Refutes: false-positive: 1 | spurious: 2 | risk-accepted: 3 | unspecified: 4")
+	assert.Contains(t, text, "Refute reason coverage: 3 absent, 1 conflicting")
+	assert.Contains(t, text, "False-positive")
+	assert.Contains(t, text, "Risk-accepted")
+
+	// When Kata reads all time out or turn stale/incomplete, show unavailable
+	// coverage, retain anomaly counts, and explain local rebuttal fallback.
+	out.Reset()
+	printFindingSummary(cmd, &storage.FindingStats{
+		GroupBy: "severity",
+		Kata: &storage.FindingKataCoverage{
+			State: "unavailable", Eligible: 5, Unavailable: 5, Incomplete: 2, Stale: 1,
+		},
+		Total: storage.FindingOutcomeCounts{Findings: 5, Unlabeled: 5},
+		Rows:  []storage.FindingStatsRow{{Key: "high", Findings: 5, Unlabeled: 5}},
+	})
+	unavailText := out.String()
+	assert.Contains(t, unavailText, "Kata replies (unavailable): 0/5 mapped, 0/5 readable | labeled: 0 | explicit reasons: 0/0 refutes")
+	assert.Contains(t, unavailText, "Kata evidence: 5 unavailable, 2 incomplete, 1 stale")
+	assert.Contains(t, unavailText, "Kata replies unavailable; displayed outcomes use local rebuttal assessments only.")
+
+	// Partial Kata coverage notes fallback for affected findings.
+	out.Reset()
+	printFindingSummary(cmd, &storage.FindingStats{
+		GroupBy: "severity",
+		Kata: &storage.FindingKataCoverage{
+			State: "partial", Eligible: 4, Mapped: 2, Readable: 2, Unavailable: 2, Stale: 2,
+		},
+		Total: storage.FindingOutcomeCounts{Findings: 4, Unlabeled: 4},
+		Rows:  []storage.FindingStatsRow{{Key: "medium", Findings: 4, Unlabeled: 4}},
+	})
+	partialText := out.String()
+	assert.Contains(t, partialText, "Kata replies (partial): 2/4 mapped, 2/4 readable")
+	assert.Contains(t, partialText, "Kata evidence: 2 unavailable, 2 stale")
+	assert.Contains(t, partialText, "Some Kata replies were unavailable; affected findings fall back to local rebuttal assessments.")
+
+	// When Kata is disabled (Kata == nil) and no findings are refuted, omit Kata lines and refute columns.
+	out.Reset()
+	printFindingSummary(cmd, &storage.FindingStats{
+		GroupBy: "severity",
+		Total:   storage.FindingOutcomeCounts{Findings: 2, Unlabeled: 2},
+		Rows:    []storage.FindingStatsRow{{Key: "low", Findings: 2, Unlabeled: 2}},
+	})
+	assert.NotContains(t, out.String(), "Refutes:")
+	assert.NotContains(t, out.String(), "False-positive")
+	assert.NotContains(t, out.String(), "Kata replies")
+}

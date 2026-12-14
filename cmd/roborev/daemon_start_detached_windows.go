@@ -33,6 +33,7 @@ func startDetachedDaemon(ctx context.Context, opts detachedDaemonOptions) error 
 	// The daemon outlives the command that starts it, so canceling ctx must
 	// not kill it.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, opts.Args...)
+	cmd.Dir = opts.Dir
 	cmd.Env = opts.Env
 	cmd.Stdout = opts.Stdout
 	cmd.Stderr = opts.Stderr

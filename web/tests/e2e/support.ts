@@ -59,7 +59,7 @@ export async function openReview(page: Page, id: number): Promise<void> {
 
 export async function selectStatus(page: Page, label: string): Promise<void> {
   await page
-    .locator(".kit-filter-dropdown__btn", { hasText: "Status" })
+    .locator(".kit-filter-dropdown__btn", { hasText: "Filter" })
     .click();
   await page.locator(".kit-filter-dropdown__item", { hasText: label }).click();
 }

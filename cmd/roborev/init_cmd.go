@@ -10,6 +10,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 )
@@ -104,9 +105,10 @@ func initCmd() *cobra.Command {
 
 			// 6. Start daemon (or just register if --no-daemon)
 			var initIncomplete bool
+			var registered daemon.RegisterRepoResponse
 			if noDaemon {
 				// Try to register with an already-running daemon, but don't start one
-				if err := registerRepo(root); err != nil {
+				if registered, err = registerRepo(root); err != nil {
 					initIncomplete = true
 					if isTransportError(err) || errors.Is(err, ErrDaemonNotRunning) {
 						fmt.Println("  Daemon not running (use 'roborev daemon start' or systemctl)")
@@ -122,7 +124,7 @@ func initCmd() *cobra.Command {
 				fmt.Println("  Run 'roborev daemon start' to start manually")
 			} else {
 				fmt.Println("  Daemon is running")
-				if err := registerRepo(root); err != nil {
+				if registered, err = registerRepo(root); err != nil {
 					initIncomplete = true
 					fmt.Printf("  Warning: failed to register repo: %v\n", err)
 				} else {
@@ -135,6 +137,12 @@ func initCmd() *cobra.Command {
 			if initIncomplete {
 				fmt.Println("Setup incomplete: repo was not registered with the daemon.")
 				fmt.Println("Start the daemon and run 'roborev init' again, or register manually.")
+			} else if registered.ReviewAgentProblem != "" && registered.ReviewAgent != "" {
+				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", registered.ReviewAgent)
+				fmt.Println("Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.")
+			} else if registered.ReviewAgentProblem != "" {
+				fmt.Printf("Not reviewing yet: %s\n", registered.ReviewAgentProblem)
+				fmt.Println("Once this is fixed, new commits will be reviewed. Run 'roborev doctor' to see why.")
 			} else {
 				fmt.Println("Ready! Every commit will now be automatically reviewed.")
 			}

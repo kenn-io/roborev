@@ -735,6 +735,8 @@ func TestPiJobLogSink(t *testing.T) {
 			{"pi", start + first + withoutUsage},
 			{"omp", start + first + withoutUsage},
 			{"codex", input},
+			{"claude-code", input},
+			{"cursor", input},
 		} {
 			t.Run(tc.agent, func(t *testing.T) {
 				var stored bytes.Buffer

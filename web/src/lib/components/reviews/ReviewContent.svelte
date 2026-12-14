@@ -3,6 +3,7 @@
   import type { Component } from "svelte";
   import { Button } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
+  import CodeText from "./CodeText.svelte";
 
   type RichReviewContentComponent = Component<{
     output: string;
@@ -21,6 +22,15 @@
     selectedJob?.error?.trim() ||
       "The review agent failed before producing output.",
   );
+  // A sign-in error is the daemon's "<agent> isn't signed in. ..." instruction,
+  // then the agent's own output after a Details delimiter.
+  const signInFailure = $derived(
+    /^([^\n]* isn't signed in\.[^\n]*)\n\nDetails: ([\s\S]+)$/.exec(
+      failureReason,
+    ),
+  );
+  const failureSummary = $derived(signInFailure?.[1] ?? failureReason);
+  const failureDetails = $derived(signInFailure?.[2] ?? "");
   const pending = $derived.by(() => {
     if (!stores.roborevReview?.isReviewNotFound()) return false;
     const status = selectedJob?.status;
@@ -100,7 +110,17 @@
 {:else if failed}
   <div class="review-state review-failure" role="alert">
     <strong>Review failed</strong>
-    <p>{failureReason}</p>
+    <p>
+      {#if signInFailure}<CodeText
+          text={failureSummary}
+        />{:else}{failureSummary}{/if}
+    </p>
+    {#if failureDetails}
+      <details>
+        <summary>Details</summary>
+        <pre>{failureDetails}</pre>
+      </details>
+    {/if}
   </div>
 {:else if RichReviewContent}
   <RichReviewContent
@@ -152,6 +172,25 @@
     margin: var(--space-2) 0 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  .review-failure details {
+    margin-top: var(--space-2);
+  }
+
+  .review-failure summary {
+    cursor: pointer;
+    list-style-position: inside;
+  }
+
+  .review-failure pre {
+    max-width: 100%;
+    margin: var(--space-2) auto 0;
+    width: fit-content;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-sm);
   }
 
   .review-state button {

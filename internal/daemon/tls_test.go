@@ -14,11 +14,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/testenv"
@@ -32,7 +35,12 @@ func newTestPKI(t *testing.T) config.DaemonTLSConfig {
 	dir := t.TempDir()
 	writePEM := func(name, blockType string, der []byte) string {
 		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der}), 0o600))
+		data := pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der})
+		if blockType == "PRIVATE KEY" {
+			require.NoError(t, secretref.WriteFile(path, strings.TrimRight(string(data), "\n")))
+		} else {
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+		}
 		return path
 	}
 	now := time.Now()
@@ -168,4 +176,70 @@ func TestCheckTLSFiles(t *testing.T) {
 	notPEM.CAFile = filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(notPEM.CAFile, []byte("not a certificate"), 0o600))
 	require.ErrorContains(t, CheckTLSFiles(notPEM), "contains no PEM certificates")
+}
+
+func TestTLSKeyFilesUnderHome(t *testing.T) {
+	pki := newTestPKI(t)
+	home := filepath.Dir(pki.KeyFile)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	pki.KeyFile = "~/" + filepath.Base(pki.KeyFile)
+	pki.ClientKeyFile = "~/" + filepath.Base(pki.ClientKeyFile)
+
+	require.NoError(t, CheckTLSFiles(pki))
+}
+
+func TestTLSKeyFilesAreRefused(t *testing.T) {
+	check := func(t *testing.T, setting, keyFile, reason string, load func() error) {
+		t.Helper()
+		err := load()
+		require.ErrorContains(t, err, setting+": secretref: file: "+reason)
+		assert.NotContains(t, err.Error(), keyFile)
+	}
+	settings := map[string]func(pki config.DaemonTLSConfig, keyFile string) error{
+		"daemon_tls.key_file": func(pki config.DaemonTLSConfig, keyFile string) error {
+			pki.KeyFile = keyFile
+			return CheckTLSFiles(pki)
+		},
+		"daemon_tls.client_key_file": func(pki config.DaemonTLSConfig, keyFile string) error {
+			pki.ClientKeyFile = keyFile
+			return CheckTLSFiles(pki)
+		},
+		"remote.tls_key_file": func(pki config.DaemonTLSConfig, keyFile string) error {
+			_, err := prepareRemoteStartup(config.RemoteConfig{
+				Enabled: true, ExternalURL: "https://127.0.0.1:7443", Listen: "127.0.0.1:7443",
+				CertFile: pki.CertFile, TLSKeyFile: keyFile,
+				MaxHeaderBytes: 8192, MaxConcurrent: 2,
+				ReadHeaderTimeout: "5s", ReadTimeout: "30s", RequestTimeout: "1m",
+				Keys: []config.RemoteSigningKey{{
+					ID: "reader", SecretEnv: "ROBOREV_TEST_SIGNING_KEY",
+					Grants: []string{"history:read"}, AllRepos: true,
+				}},
+			})
+			return err
+		},
+	}
+	t.Setenv("ROBOREV_TEST_SIGNING_KEY", strings.Repeat("ab", 64))
+	for setting, load := range settings {
+		t.Run(setting+" missing", func(t *testing.T) {
+			if runtime.GOOS == "windows" && setting == "remote.tls_key_file" {
+				t.Skip("remote listener requires POSIX permissions")
+			}
+			pki := newTestPKI(t)
+			keyFile := filepath.Join(filepath.Dir(pki.CAFile), "absent-key.pem")
+			check(t, setting, keyFile, "file is missing", func() error { return load(pki, keyFile) })
+		})
+		t.Run(setting+" world-readable", func(t *testing.T) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs POSIX modes on a file not owned by root")
+			}
+			pki := newTestPKI(t)
+			keyFile := pki.KeyFile
+			if setting == "daemon_tls.client_key_file" {
+				keyFile = pki.ClientKeyFile
+			}
+			require.NoError(t, os.Chmod(keyFile, 0o644))
+			check(t, setting, keyFile, "file must be", func() error { return load(pki, keyFile) })
+		})
+	}
 }

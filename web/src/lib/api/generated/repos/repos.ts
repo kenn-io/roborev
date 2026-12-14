@@ -12,9 +12,9 @@ import type {
   MergeReposOutputBody,
   MoveRepoInputBody,
   RegisterRepoRequest,
+  RegisterRepoResponse,
   RenameRepoInputBody,
   RenameRepoOutputBody,
-  Repo,
   RepoStats,
   ResolveRepoOutputBody,
   ResolveRepoParams,
@@ -281,7 +281,7 @@ export const getRegisterRepoUrl = () => {
 export const registerRepo = async (
   registerRepoRequest: NonReadonly<RegisterRepoRequest>,
   options?: RequestInit,
-): Promise<Repo> => {
+): Promise<RegisterRepoResponse> => {
   const getHeaders = (
     h?: NonNullable<RequestInit["headers"]>,
   ): Record<string, string | readonly string[]> => {
@@ -303,7 +303,7 @@ export const registerRepo = async (
     }
     return headers;
   };
-  return roborevFetch<Repo>(getRegisterRepoUrl(), {
+  return roborevFetch<RegisterRepoResponse>(getRegisterRepoUrl(), {
     ...options,
     method: "POST",
     headers: {

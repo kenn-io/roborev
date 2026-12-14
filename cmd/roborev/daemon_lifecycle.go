@@ -64,14 +64,15 @@ var (
 	startDaemonDetached         = startDetachedDaemon
 	stopDaemonForUpdate         = stopDaemon
 	startUpdatedDaemon          = func(binDir string) error {
-		newBinary := filepath.Join(binDir, "roborev")
-		if runtime.GOOS == "windows" {
-			newBinary += ".exe"
+		workDir, err := daemonWorkingDir()
+		if err != nil {
+			return err
 		}
-		return kitdaemon.StartDetached(context.Background(), kitdaemon.StartDetachedOptions{
-			Executable: newBinary,
+		return startDaemonDetached(context.Background(), detachedDaemonOptions{
+			Executable: updatedRoborevBinary(binDir),
 			Args:       []string{"daemon", "run"},
-			Env:        filterGitEnv(os.Environ()),
+			Dir:        workDir,
+			Env:        daemonSpawnEnv(os.Environ(), workDir),
 		})
 	}
 
@@ -93,11 +94,60 @@ var ErrDaemonNotRunning = fmt.Errorf("daemon not running (no responsive daemon f
 type detachedDaemonOptions struct {
 	Executable      string
 	Args            []string
+	Dir             string
 	Env             []string
 	Stdout          io.Writer
 	Stderr          io.Writer
 	RefuseEphemeral bool
 	Exited          func(error)
+}
+
+// daemonWorkingDir returns an existing absolute directory for a daemon process
+// to run in so it does not hold an open working-directory handle to the
+// caller's repository or worktree (which blocks deletion on Windows).
+func daemonWorkingDir() (string, error) {
+	dataDir := config.DataDir()
+	if !filepath.IsAbs(dataDir) && os.Getenv("ROBOREV_DATA_DIR") == "" {
+		// config.DataDir() falls back to relative ".roborev" only when both
+		// ROBOREV_DATA_DIR and UserHomeDir are unavailable. Avoid changing
+		// cwd into it, which would make the child resolve ".roborev" twice.
+		return "", nil
+	}
+	absDataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve daemon working directory: %w", err)
+	}
+	if err := os.MkdirAll(absDataDir, 0o700); err != nil {
+		return "", fmt.Errorf("create daemon working directory: %w", err)
+	}
+	return absDataDir, nil
+}
+
+// daemonSpawnEnv strips git repo-context variables and resolves a relative
+// ROBOREV_DATA_DIR to absDataDir so a daemon started with cmd.Dir set to
+// absDataDir still resolves config.DataDir() to the same directory.
+func daemonSpawnEnv(env []string, absDataDir string) []string {
+	filtered := filterGitEnv(env)
+	if absDataDir == "" {
+		return filtered
+	}
+	for i, entry := range filtered {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok || !isDataDirEnvKey(key) {
+			continue
+		}
+		if val != "" && !filepath.IsAbs(val) {
+			filtered[i] = key + "=" + absDataDir
+		}
+	}
+	return filtered
+}
+
+func isDataDirEnvKey(key string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(key, "ROBOREV_DATA_DIR")
+	}
+	return key == "ROBOREV_DATA_DIR"
 }
 
 // probeDaemonWithRetry probes ep several times before reporting failure, so
@@ -276,24 +326,31 @@ func isTransportError(err error) bool {
 	return errors.As(urlErr.Err, &netErr)
 }
 
-// registerRepo tells the daemon to persist a repo to the DB so that the
-// CI poller (and other components) can find it after a daemon restart.
-func registerRepo(repoPath string) error {
+// registerRepo registers the checkout with the daemon so the CI poller and
+// other components find it after a restart. The response says whether the
+// checkout's commits can be reviewed; an empty or unreadable body reports no
+// problem. The daemon probes review agents before answering, and several
+// probes can run in turn, so the limit sits well above one probe's deadline.
+func registerRepo(repoPath string) (daemon.RegisterRepoResponse, error) {
+	var out daemon.RegisterRepoResponse
 	body, err := json.Marshal(map[string]string{"repo_path": repoPath})
 	if err != nil {
-		return err
+		return out, err
 	}
 	ep := getDaemonEndpoint()
-	resp, err := ep.APIClient(5*time.Second).RegisterRepoRaw(context.Background(), nil, roborevclient.WithBody(body))
+	resp, err := ep.APIClient(time.Minute).RegisterRepoRaw(context.Background(), nil, roborevclient.WithBody(body))
 	if err != nil {
-		return err // connection error (*url.Error wrapping net.Error)
+		return out, err // connection error (*url.Error wrapping net.Error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(resp.Body)
-		return &registerRepoError{StatusCode: resp.StatusCode, Body: string(msg)}
+		return out, &registerRepoError{StatusCode: resp.StatusCode, Body: string(msg)}
 	}
-	return nil
+	if err := json.UnmarshalRead(resp.Body, &out); err != nil {
+		return daemon.RegisterRepoResponse{}, nil
+	}
+	return out, nil
 }
 
 // ensureDaemon checks if daemon is running, starts it if not.
@@ -521,10 +578,15 @@ func startDaemon() error {
 			if pendingStartPause != nil {
 				args = append(args, fmt.Sprintf("--queue-paused=%t", *pendingStartPause))
 			}
+			workDir, err := daemonWorkingDir()
+			if err != nil {
+				return err
+			}
 			if err := startDaemonDetached(ctx, detachedDaemonOptions{
 				Executable:      exe,
 				Args:            args,
-				Env:             filterGitEnv(os.Environ()),
+				Dir:             workDir,
+				Env:             daemonSpawnEnv(os.Environ(), workDir),
 				Stdout:          stdout,
 				Stderr:          stderr,
 				RefuseEphemeral: os.Getenv("ROBOREV_TEST_ALLOW_AUTOSTART") != "1",

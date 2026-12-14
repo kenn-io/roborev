@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
@@ -548,7 +549,7 @@ type piJobLogSink struct {
 // newPiInvocationLogWriter creates separate compaction state for each output
 // stream.
 func newPiInvocationLogWriter(name string, out io.Writer) io.Writer {
-	if name == "pi" || name == "omp" {
+	if agentname.FormatOf(name) == agentname.FormatPi {
 		return &piJobLogSink{out: out}
 	}
 	return out

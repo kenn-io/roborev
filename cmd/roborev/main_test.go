@@ -666,6 +666,7 @@ func TestInstalledSkillsNeedUpdateForAgentOnlyInstall(t *testing.T) {
 	}{
 		{name: "grok", envKey: "GROK_HOME", dir: "grok", agent: skills.AgentGrok},
 		{name: "qwen", envKey: "QWEN_HOME", dir: "qwen", agent: skills.AgentQwen},
+		{name: "omp", envKey: "PI_CODING_AGENT_DIR", dir: "omp", agent: skills.AgentOmp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tmpHome := t.TempDir()
@@ -1273,4 +1274,20 @@ func TestShortJobRef(t *testing.T) {
 			assert.Equal(t, tt.expected, got)
 		})
 	}
+}
+
+func TestInstalledSkillsNeedUpdateSurfacesUnresolvedOmpProfile(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmpHome, "missing-claude"))
+	t.Setenv("CODEX_HOME", filepath.Join(tmpHome, "missing-codex"))
+	t.Setenv("OMP_PROFILE", "Work")
+	t.Setenv("PATH", t.TempDir())
+
+	// Without omp on PATH or ~/.omp, the stray profile is not omp's problem.
+	assert.False(t, installedSkillsNeedUpdate())
+
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpHome, ".omp"), 0o755))
+	assert.True(t, installedSkillsNeedUpdate())
 }

@@ -96,4 +96,42 @@ describe("ReviewContent", () => {
       "The review agent failed before producing output.",
     );
   });
+
+  it("shows the sign-in instruction and keeps stderr under a collapsed Details", () => {
+    state.output = "";
+    state.notFound = true;
+    state.status = "failed";
+    state.error =
+      "codex isn't signed in. Run `codex login`.\n\nDetails: exit status 1 (parse error: no valid codex --json events) stderr: Error: Not logged in";
+
+    render(ReviewContent);
+
+    const alert = screen.getByRole("alert");
+    const details = alert.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
+    expect(details).toHaveTextContent("Not logged in");
+    expect(details?.querySelector("summary")).toHaveTextContent("Details");
+    const command = screen.getByText("codex login");
+    expect(command.tagName).toBe("CODE");
+    expect(command.closest("p")).toHaveTextContent(
+      "codex isn't signed in. Run codex login.",
+    );
+    expect(alert.querySelector("p")).not.toHaveTextContent("Not logged in");
+  });
+
+  it("keeps an unrelated error that contains the Details delimiter whole", () => {
+    state.output = "";
+    state.notFound = true;
+    state.status = "failed";
+    state.error = "agent: build failed\n\nDetails: exit status 2";
+
+    render(ReviewContent);
+
+    const alert = screen.getByRole("alert");
+    expect(alert.querySelector("details")).toBeNull();
+    expect(alert.querySelector("p")).toHaveTextContent(
+      "agent: build failed Details: exit status 2",
+    );
+  });
 });

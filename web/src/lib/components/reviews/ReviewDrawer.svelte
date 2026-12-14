@@ -1,13 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import {
-    BottomDock,
-    Button,
-    CopyButton,
-    FitStages,
-    IconButton,
-    overlayScrollbars,
-  } from "@kenn-io/kit-ui";
+  import { BottomDock, Button, FitStages, IconButton } from "@kenn-io/kit-ui";
   import BanIcon from "@lucide/svelte/icons/ban";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
   import RefreshIcon from "@lucide/svelte/icons/refresh-cw";
@@ -55,7 +48,6 @@
   const readable = $derived(selectedJob?.readable ?? false);
   let visibleJobId = $state<number>();
   let activity = $state(0);
-  let commandFrame = $state<HTMLDivElement>();
   onMount(() => {
     function returned(): void {
       if (!document.hidden) activity++;
@@ -248,22 +240,6 @@
         {/if}
       </div>
 
-      {#if selectedJob?.command_line}
-        <div class="command-line">
-          <span>Command</span>
-          <div class="command-code-frame" bind:this={commandFrame}>
-            <code {@attach overlayScrollbars({ axis: "x", host: commandFrame })}
-              >{selectedJob.command_line}</code
-            >
-          </div>
-          <CopyButton
-            text={selectedJob.command_line}
-            ariaLabel="Copy command"
-            title="Copy command"
-          />
-        </div>
-      {/if}
-
       {#if panelHeader}
         <div class="panel-line">
           {panelHeader}
@@ -328,10 +304,12 @@
       {@render loadRetry()}
     {/if}
   {:else if activeTab === "prompt"}
-    {#if loadFailure && !stores.roborevReview?.getPrompt()}
+    {@const promptMissing = loadFailure && !stores.roborevReview?.getPrompt()}
+    {#if selectedJob?.command_line || !promptMissing}
+      <PromptViewer command={selectedJob?.command_line} />
+    {/if}
+    {#if promptMissing}
       {@render loadRetry()}
-    {:else}
-      <PromptViewer />
     {/if}
   {/if}
 
@@ -494,30 +472,6 @@
     border: 1px solid var(--border-muted);
     border-radius: var(--radius-sm);
     white-space: nowrap;
-  }
-
-  .command-line {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 4px;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary);
-  }
-
-  .command-code-frame {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    overflow: clip;
-  }
-
-  .command-line code {
-    display: block;
-    width: 100%;
-    overflow-x: auto;
-    white-space: pre;
-    font-family: var(--font-mono);
   }
 
   .panel-line {

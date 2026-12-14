@@ -15,8 +15,12 @@ export interface KataCommentRequest {
   job_id?: number;
   /** Reply kind: reply, confirm, refute, or supersede */
   kind: string;
+  /** Optional refute classification: false-positive, spurious, or risk-accepted */
+  reason?: string;
   /** 1-based finding number, exact comment UID, or exact c:<handle> */
   target: string;
+  /** Optional teammate handle overriding [integrations.kata].teammate */
+  teammate?: string;
   /** Optional working directory for resolving a bare Kata short ID */
   workdir?: string;
 }

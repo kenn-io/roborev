@@ -424,3 +424,21 @@ func TestGoalReviewTimeoutFailsOver(t *testing.T) {
 	require.NoError(t, err)
 	assertTimeoutFailsOver(t, c, claimed, "claude-code", &calls)
 }
+
+func TestGoalReviewSuccessClearsSignInNeeded(t *testing.T) {
+	c := newWorkerTestContext(t, 1)
+	registerGoalReviewPi(t, c.Pool.cfgGetter.Config())
+	agent.MarkSignInNeeded("pi", "pi")
+	t.Cleanup(func() { agent.ClearSignInNeeded("pi") })
+	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Feature\n"}}}
+	_, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, Agent: "pi", GitRef: snapshot.ID(), JobType: storage.JobTypeGoalReview, ReviewType: "goal", Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true})
+	require.NoError(t, err)
+	c.Pool.goalReviewRunner = func(context.Context, agent.Agent, string, goalreview.Snapshot, prompt.SnapshotResult, io.Writer) ([]goalreview.Finding, error) {
+		return nil, nil
+	}
+	claimed, err := c.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	c.Pool.processJob(testWorkerID, claimed)
+	assert.False(t, agent.SignInNeeded("pi"))
+}

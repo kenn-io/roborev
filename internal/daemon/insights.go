@@ -29,13 +29,17 @@ func (s *Server) buildInsightsPrompt(
 		return "", 0, nil
 	}
 
-	measured, err := s.db.GetFindingStats(ctx, storage.SummaryOptions{
+	kataBudgetCtx, cancelKataBudget := context.WithTimeout(ctx, findingKataReadBudget)
+	defer cancelKataBudget()
+	kataProbe := &findingKataProbe{}
+
+	measured, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
 		RepoPath: repoRoot, Branch: branch, Since: since, AsOf: asOf,
 	}, "severity")
 	if err != nil {
 		return "", 0, fmt.Errorf("finding outcomes: %w", err)
 	}
-	prior, err := s.fetchPriorInsights(ctx, repoRoot, branch, since, asOf)
+	prior, err := s.fetchPriorInsightsWithBudget(ctx, kataBudgetCtx, kataProbe, repoRoot, branch, since, asOf)
 	if err != nil {
 		return "", 0, err
 	}
@@ -119,6 +123,16 @@ func (s *Server) fetchInsightsReviews(
 // matching run produced a suggestion, it falls back to the latest matching run.
 func (s *Server) fetchPriorInsights(
 	ctx context.Context, repoRoot, branch string, since, asOf time.Time,
+) (*prompt.InsightsPrior, error) {
+	kataBudgetCtx, cancel := context.WithTimeout(ctx, findingKataReadBudget)
+	defer cancel()
+	return s.fetchPriorInsightsWithBudget(ctx, kataBudgetCtx, &findingKataProbe{}, repoRoot, branch, since, asOf)
+}
+
+func (s *Server) fetchPriorInsightsWithBudget(
+	ctx, kataBudgetCtx context.Context,
+	kataProbe *findingKataProbe,
+	repoRoot, branch string, since, asOf time.Time,
 ) (*prompt.InsightsPrior, error) {
 	repoPath := filepath.ToSlash(repoRoot)
 	jobs, err := s.db.ListJobs(
@@ -204,7 +218,7 @@ func (s *Server) fetchPriorInsights(
 		Suggestion:  chosen.suggestion,
 	}
 	if chosen.scope != nil {
-		baseline, err := s.db.GetFindingStats(ctx, storage.SummaryOptions{
+		baseline, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
 			RepoPath: repoRoot, Branch: chosen.scope.Branch, Since: chosen.scope.Since, AsOf: chosen.scope.AsOf,
 		}, "severity")
 		if err != nil {
@@ -214,7 +228,7 @@ func (s *Server) fetchPriorInsights(
 		prior.Baseline = baseline
 		if !chosen.scope.AsOf.Before(since) && chosen.scope.AsOf.Before(asOf) {
 			postSince := chosen.scope.AsOf.Add(time.Nanosecond)
-			after, err := s.db.GetFindingStats(ctx, storage.SummaryOptions{
+			after, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
 				RepoPath: repoRoot, Branch: chosen.scope.Branch, Since: postSince, AsOf: asOf,
 			}, "severity")
 			if err != nil {

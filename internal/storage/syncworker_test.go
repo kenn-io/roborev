@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -746,4 +747,12 @@ func TestUploadFailureMessage(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "PostgreSQL refused the upload; see daemon log", uploadFailureMessage(&pgconn.PgError{Code: "42703"}))
+}
+
+func TestSyncConnectStopsOnRefusedPasswordFile(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing")
+	worker := NewSyncWorker(nil, config.SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:" + missing + "}@localhost:5432/db"})
+	_, err := worker.connect(time.Second)
+	require.ErrorContains(t, err, "sync.postgres_url: secretref: file: file is missing")
 }

@@ -3,6 +3,7 @@ package prompt
 import (
 	"encoding/json/v2"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,6 +115,41 @@ func TestFormatKataDiscussionEmptyWithoutReplies(t *testing.T) {
 	}
 	analysis := kata.AnalyzeThread(reviewID, 1, issue, comments, false)
 	assert.Empty(t, FormatKataDiscussion(analysis, nil))
+}
+
+func TestFormatKataDiscussionShowsRefuteReasons(t *testing.T) {
+	t.Parallel()
+	reviewID := uuid.New()
+	rootUID := "C0000000000000000000000001"
+	refuteKind := "refute"
+	evidence := strings.Repeat("e", 40)
+	issue := gen.ShowIssueOut{Author: "roborev"}
+	comments := []gen.CommentOut{
+		{
+			UID:    rootUID,
+			Author: "roborev",
+			Body:   kata.BuildFindingCommentBody(reviewID, 0, structuredreview.Finding{Severity: "low", Problem: "P", Fix: "F"}, config.KataFindingsComments),
+		},
+		{
+			UID:        "C0000000000000000000000002",
+			Author:     "alice",
+			ReplyToUID: &rootUID,
+			ReplyKind:  &refuteKind,
+			Body:       "<!-- roborev-refute:v1 reason=spurious -->\n" + evidence,
+		},
+		{
+			UID:        "C0000000000000000000000003",
+			Author:     "bob",
+			ReplyToUID: &rootUID,
+			ReplyKind:  &refuteKind,
+			Body:       "<!-- roborev-refute:v2 reason=bad -->\n" + evidence,
+		},
+	}
+
+	formatted := FormatKataDiscussion(kata.AnalyzeThread(reviewID, 1, issue, comments, false), nil)
+	assert.Contains(t, formatted, "Kata refute by alice [spurious]: \""+evidence+"\"")
+	assert.NotContains(t, formatted, "roborev-refute:v1")
+	assert.Contains(t, formatted, "Kata refute by bob [invalid reason]: \"<!-- roborev-refute:v2 reason=bad -->\\n"+evidence+"\"")
 }
 
 func TestBuilderLookupKataDiscussionCachesAndShortCircuitsOnError(t *testing.T) {

@@ -1,5 +1,11 @@
 <script lang="ts">
-  import { Button, CopyButton, Notice, TextInput } from "@kenn-io/kit-ui";
+  import {
+    Button,
+    CopyButton,
+    CopyCommand,
+    Notice,
+    TextInput,
+  } from "@kenn-io/kit-ui";
   import CheckIcon from "@lucide/svelte/icons/check";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import PlusIcon from "@lucide/svelte/icons/plus";
@@ -8,6 +14,7 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { appPath } from "../../base-path";
   import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
+  import { isTransientFailure } from "../../api/retry-policy";
   import type { WebRepository } from "../../api/generated/models";
   import {
     addWebRepository,
@@ -17,20 +24,76 @@
   } from "../../api/generated/web-ui/web-ui";
   import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
+  import { withPath } from "../../utils/with-path";
+  import type { RepositoryReviewFailure } from "../../stores/roborev/jobs.svelte";
+  import CodeText from "./CodeText.svelte";
 
   const SETUP_POLL_INTERVAL_MS = 5_000;
-  const initCommand = "cd /path/to/repo && roborev init";
   const restartCommand = "roborev daemon restart";
   const setupPrompt =
     "Read https://roborev.io/docs/agent-setup.md and follow it to set up roborev in this repository.";
 
-  function shellQuote(value: string): string {
+  function shellQuote(value: string, anchor = true): string {
+    if (value === "~") return value;
+    if (value.startsWith("~/")) return `~/${shellQuote(value.slice(2), false)}`;
+    // Anchor a relative folder so cd neither reads it as an option, such as
+    // `cd -`, nor looks it up through CDPATH.
+    if (anchor && !/^(?:[/\\]|[A-Za-z]:|\.\/)/.test(value)) {
+      return shellQuote(`./${value}`);
+    }
     if (/^[A-Za-z0-9_./:-]+$/.test(value)) return value;
     return `'${value.replace(/'/g, "'\\''")}'`;
   }
 
-  function repoInitCommand(rootPath: string): string {
-    return `cd ${shellQuote(rootPath)} && roborev init`;
+  // PowerShell treats typographic single quotes like ASCII ones, so double
+  // all of them inside the single-quoted literal.
+  function windowsInitCommand(rootPath: string): string {
+    const quoted = rootPath.replace(/['‘’‚‛]/g, "$&$&");
+    return `Set-Location -LiteralPath '${quoted}'; if ($?) { roborev init }`;
+  }
+
+  type InitCommand = { label?: string; command: string };
+
+  // Windows folders get both shells, since Git Bash users run the POSIX form.
+  // A folder of unknown system gets both too, even when it starts with `/`,
+  // which PowerShell reads as the current drive's root.
+  function repoInitCommands(
+    rootPath: string,
+    unknownSystem = false,
+  ): InitCommand[] {
+    const posix = `cd ${shellQuote(rootPath)} && roborev init`;
+    const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(rootPath);
+    if (!unknownSystem && !windows && rootPath.startsWith("/")) {
+      return [{ command: posix }];
+    }
+    return [
+      { label: "PowerShell", command: windowsInitCommand(rootPath) },
+      { label: windows ? "Git Bash" : "macOS / Linux", command: posix },
+    ];
+  }
+
+  const placeholderInitCommands: InitCommand[] = [
+    { label: "PowerShell", command: windowsInitCommand("C:\\path\\to\\repo") },
+    { label: "macOS / Linux", command: "cd /path/to/repo && roborev init" },
+  ];
+
+  // A daemon-side failure, an expired session, a timeout, a rate limit, a
+  // dropped connection, or a hook the user repairs can clear, so those get
+  // Retry; anything else needs a change first.
+  const retryStatuses = new Set([401, 408, 409, 429]);
+  function failure(
+    cause: unknown,
+    fallback: string,
+    retry: () => void,
+  ): RepositoryReviewFailure {
+    const http = cause instanceof RoborevHTTPError ? cause : undefined;
+    const retryable =
+      (http && (retryStatuses.has(http.status) || http.status >= 500)) ||
+      isTransientFailure(cause);
+    return {
+      message: http?.detail || fallback,
+      retry: retryable ? retry : undefined,
+    };
   }
 
   function repoSubtitle(repo: WebRepository): string {
@@ -47,34 +110,82 @@
   let repositories = $state<WebRepository[] | null>(null);
   let loadError = $state(false);
   let path = $state("");
+  let genericFolder = $state("");
   let adding = $state(false);
-  let addError = $state<string | null>(null);
+  let addError = $state<RepositoryReviewFailure | null>(null);
+  let addErrorPath = "";
   let checkingAgent = $state(false);
+  // A Check again click on a local browser runs until the recheck and the list
+  // load both settle. Background loads clear `checkingAgent`, so this flag,
+  // not that one, keeps the button busy.
+  let clicking = $state(false);
+  let recheckFailed = $state(false);
+  type View = {
+    branch: "ready" | "paused" | "setup";
+    agent: "ok" | "manual" | "automatic";
+    signIn: string;
+    agentName: string;
+  };
+  let frozenView = $state<View | null>(null);
   let request: ReturnType<typeof runtime.runCommand> | undefined;
   let addRequest: ReturnType<typeof runtime.runCommand> | undefined;
   const rowRequests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
   const installingHooks = new SvelteSet<string>();
   const resumingRepos = new SvelteSet<string>();
-  const hookErrors = new SvelteMap<string, string>();
-  const resumeErrors = new SvelteMap<string, string>();
+  const hookErrors = new SvelteMap<string, RepositoryReviewFailure>();
+  const resumeErrors = new SvelteMap<string, RepositoryReviewFailure>();
   const local = $derived(stores.getCapabilities().rerunJob);
+  // On the daemon's own computer, the Add repository box also names this folder.
+  const initFolder = $derived(local ? path.trim() : genericFolder);
+  const genericInitCommands = $derived(
+    initFolder === ""
+      ? placeholderInitCommands
+      : repoInitCommands(initFolder, !local),
+  );
   const manualNoAgent = $derived(
     stores.roborevDaemon?.getReviewAgentsAvailable() === false,
   );
   const automaticNoAgent = $derived(
     stores.roborevDaemon?.getAutomaticReviewAgentsAvailable() === false,
   );
+  // The agent a commit's review runs with, or "" when no single one does.
+  const agentName = $derived(
+    stores.roborevDaemon?.getAutomaticReviewAgent() ?? "",
+  );
+  // Set when a signed-out agent is what keeps automatic reviews from running.
+  const signIn = $derived(
+    stores.roborevDaemon?.getAutomaticReviewAgentSignIn() ?? "",
+  );
   // Agent availability defaults to true until the daemon first reports
   // status, so wait for that report before showing a step as done.
   const statusKnown = $derived(
     stores.roborevDaemon?.getWasEverAvailable() ?? true,
   );
+  // A failed hook install can still write post-commit, so a repository whose
+  // install failed counts as missing its hook, keeping its error and Retry in
+  // view and setup unfinished. The error stays through Retry, hidden while it
+  // runs, so the repository keeps counting as missing.
   const reviewing = $derived(
-    repositories?.filter((repo) => !repo.paused && repo.post_commit_hook) ?? [],
+    repositories?.filter(
+      (repo) =>
+        !repo.paused &&
+        repo.post_commit_hook &&
+        !hookErrors.has(repo.root_path),
+    ) ?? [],
   );
   const missingHook = $derived(
-    repositories?.filter((repo) => !repo.paused && !repo.post_commit_hook) ??
-      [],
+    repositories?.filter(
+      (repo) =>
+        !repo.paused &&
+        (!repo.post_commit_hook || hookErrors.has(repo.root_path)),
+    ) ?? [],
+  );
+  // A Resume whose answer was lost keeps its row, error, and Retry even after
+  // a refresh shows the repository resumed.
+  const paused = $derived(
+    repositories?.filter(
+      (repo) => repo.paused || resumeErrors.has(repo.root_path),
+    ) ?? [],
   );
   // A commit starts a review only when an automatic review agent can run and
   // some unpaused repository has an active post-commit hook.
@@ -88,28 +199,61 @@
       reviewing.length === 0 &&
       missingHook.length === 0,
   );
-  // Each repository's own refusal, so retrying one leaves another's visible.
-  const reviewErrors = new SvelteMap<string, string>();
+  // Setup's lists show while nothing reviews yet, and stay while one of their
+  // rows has an error, so another repository's success doesn't hide it.
+  const showMissingHook = $derived(
+    missingHook.length > 0 &&
+      (reviewing.length === 0 ||
+        missingHook.some((repo) => hookErrors.has(repo.root_path))),
+  );
+  const showPaused = $derived(
+    paused.length > 0 &&
+      ((reviewing.length === 0 && missingHook.length === 0) ||
+        paused.some((repo) => resumeErrors.has(repo.root_path))),
+  );
+  const addFormShown = $derived(
+    local && !ready && !allPaused && repositories?.length === 0,
+  );
+  // A listed repository removes the add form, so an add error moves above the
+  // heading until Retry succeeds. A refresh drops one with no Retry.
+  const strandedAddError = $derived(
+    addError && !addFormShown
+      ? { ...addError, message: withPath(addErrorPath, addError.message) }
+      : null,
+  );
+  const liveView = $derived<View>({
+    branch: ready ? "ready" : allPaused ? "paused" : "setup",
+    agent: !automaticNoAgent ? "ok" : manualNoAgent ? "manual" : "automatic",
+    signIn,
+    agentName,
+  });
+  // The click's own view holds while it runs, so a poll that flips the agent
+  // flags can't unmount the disabled button.
+  const shown = $derived(
+    clicking && frozenView !== null ? frozenView : liveView,
+  );
+  const agentBusy = $derived(clicking || checkingAgent);
+  // Each repository's own failure, kept in the jobs store because this view
+  // unmounts once a queued review fills the list.
+  const reviewErrors = stores.roborevJobs.repositoryReviewFailures;
   let destroyed = false;
 
-  // This view unmounts once a queued review fills the list, so a refusal shown
-  // here, or one that arrives after, goes to the list's error notice.
-  function refuse(rootPath: string, message: string): void {
-    if (destroyed) stores.roborevJobs?.reportError(message);
-    else reviewErrors.set(rootPath, message);
-  }
-
+  // Retry and Review latest commit resend the request ID of an unanswered
+  // request, so a review the daemon queued before its answer was lost isn't
+  // queued twice. Success, a refusal, or Dismiss drops the ID.
   function review(rootPath: string): void {
     if (!stores.roborevJobs.beginRepositoryReview(rootPath)) return;
+    const id =
+      reviewErrors.get(rootPath)?.requestID ?? globalThis.crypto.randomUUID();
     reviewErrors.delete(rootPath);
     runtime.runCommand(
       executeRoborevRequest("review latest commit", () =>
-        reviewWebRepository({ root_path: rootPath }),
+        reviewWebRepository({ root_path: rootPath, request_id: id }),
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
             if (result.queued) stores.roborevJobs?.loadJobs();
-            else refuse(rootPath, result.reason);
+            else reviewErrors.set(rootPath, { message: result.reason });
           }),
         ),
         Effect.ensuring(
@@ -121,22 +265,42 @@
       {
         operation: "review latest commit",
         safeContext: {},
-        onFailure: (failure) => {
-          refuse(
-            rootPath,
-            failure instanceof RoborevHTTPError && failure.detail
-              ? failure.detail
-              : "Could not start the review.",
+        onFailure: (cause) => {
+          const error = failure(cause, "Could not start the review.", () =>
+            review(rootPath),
           );
+          if (!error.retry) {
+            reviewErrors.set(rootPath, error);
+            return;
+          }
+          // Without the daemon's answer, the review may have been queued.
+          const detail =
+            cause instanceof RoborevHTTPError ? cause.detail : undefined;
+          reviewErrors.set(rootPath, {
+            ...error,
+            message: detail || "Could not confirm the review started.",
+            requestID: id,
+          });
         },
       },
     );
   }
 
-  function load(opts: { silent?: boolean } = {}): void {
+  // A refusal with no Retry is fixed outside the page, such as by roborev
+  // init. A refused add clears once any repository is listed, since the typed
+  // folder can't be matched to one; a refused hook install needs its hook.
+  function clearFixedRefusals(loaded: WebRepository[]): void {
+    if (addError && !addError.retry && loaded.length > 0) addError = null;
+    for (const repo of loaded.filter((repo) => repo.post_commit_hook)) {
+      const error = hookErrors.get(repo.root_path);
+      if (error && !error.retry) hookErrors.delete(repo.root_path);
+    }
+  }
+
+  function load(opts: { silent?: boolean } = {}) {
     if (!opts.silent) loadError = false;
     request?.interrupt();
-    request = runtime.runCommand(
+    const started = runtime.runCommand(
       executeRoborevRequest("load repositories", (signal) =>
         getWebRepositories({ signal }),
       ).pipe(
@@ -144,6 +308,7 @@
           Effect.sync(() => {
             repositories = result.repositories;
             loadError = false;
+            clearFixedRefusals(result.repositories);
           }),
         ),
         Effect.ensuring(
@@ -162,6 +327,8 @@
         },
       },
     );
+    request = started;
+    return started;
   }
 
   function refreshExternalState(): void {
@@ -178,13 +345,26 @@
   }
 
   function checkAgain(): void {
-    checkingAgent = true;
-    stores.roborevDaemon?.loadStatus();
-    load({ silent: repositories !== null });
+    const daemon = stores.roborevDaemon;
+    if (!stores.getCapabilities().editSettings) {
+      checkingAgent = true;
+      daemon?.loadStatus();
+      load({ silent: repositories !== null });
+      return;
+    }
+    frozenView = liveView;
+    clicking = true;
+    recheckFailed = false;
+    const recheck = daemon?.recheckAgents() ?? Promise.resolve(true);
+    const list = load({ silent: repositories !== null }).exit;
+    void Promise.allSettled([recheck, list]).then(([result]) => {
+      recheckFailed = result.status === "fulfilled" ? !result.value : true;
+      clicking = false;
+      frozenView = null;
+    });
   }
 
-  function add(): void {
-    const value = path.trim();
+  function add(value = path.trim()): void {
     if (adding || value === "") return;
     adding = true;
     addError = null;
@@ -210,11 +390,11 @@
       {
         operation: "add repository",
         safeContext: {},
-        onFailure: (failure) => {
-          addError =
-            failure instanceof RoborevHTTPError && failure.detail
-              ? failure.detail
-              : "Could not add the repository.";
+        onFailure: (cause) => {
+          addErrorPath = value;
+          addError = failure(cause, "Could not add the repository.", () =>
+            add(value),
+          );
         },
       },
     );
@@ -223,7 +403,6 @@
   function installHook(rootPath: string): void {
     if (installingHooks.has(rootPath) || adding) return;
     installingHooks.add(rootPath);
-    hookErrors.delete(rootPath);
     const req = runtime.runCommand(
       executeRoborevRequest("install post-commit hook", (signal) =>
         addWebRepository({ path: rootPath, exact_root: true }, { signal }),
@@ -247,12 +426,12 @@
       {
         operation: "install post-commit hook",
         safeContext: {},
-        onFailure: (failure) => {
+        onFailure: (cause) => {
           hookErrors.set(
             rootPath,
-            failure instanceof RoborevHTTPError && failure.detail
-              ? failure.detail
-              : "Could not install the post-commit hook.",
+            failure(cause, "Could not install the post-commit hook.", () =>
+              installHook(rootPath),
+            ),
           );
         },
       },
@@ -289,12 +468,12 @@
       {
         operation: "resume repository",
         safeContext: {},
-        onFailure: (failure) => {
+        onFailure: (cause) => {
           resumeErrors.set(
             rootPath,
-            failure instanceof RoborevHTTPError && failure.detail
-              ? failure.detail
-              : "Could not resume reviews.",
+            failure(cause, "Could not resume reviews.", () =>
+              resumeRepository(rootPath),
+            ),
           );
         },
       },
@@ -302,11 +481,15 @@
     rowRequests.add(req);
   }
 
-  // While setup is incomplete or paused, setup often happens outside the
-  // browser (terminal or coding agent). Poll periodically and refetch on focus
-  // so the page updates without a manual reload.
+  // While setup is incomplete or paused, or a hook install was refused with no
+  // Retry, the fix happens outside the browser (terminal or coding agent). Poll
+  // periodically and refetch on focus so the page updates without a manual
+  // reload.
+  const refused = $derived(
+    [...hookErrors.values()].some((error) => !error.retry),
+  );
   $effect(() => {
-    if (ready || repositories === null || !statusKnown) return;
+    if ((ready && !refused) || repositories === null || !statusKnown) return;
     const onFocus = () => refreshExternalState();
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") refreshExternalState();
@@ -326,16 +509,94 @@
   load();
   onDestroy(() => {
     destroyed = true;
-    if (reviewErrors.size > 0) {
-      stores.roborevJobs?.reportError([...reviewErrors.values()].join(" "));
-    }
     request?.interrupt();
     addRequest?.interrupt();
     for (const req of rowRequests) req.interrupt();
   });
 </script>
 
+{#snippet actionNotice(error: RepositoryReviewFailure)}
+  <Notice
+    tone="error"
+    variant="inline"
+    message={error.message}
+    actionLabel="Retry"
+    onaction={error.retry}
+  />
+{/snippet}
+
+{#snippet checkAgainButton()}
+  <Button
+    size="sm"
+    tone="neutral"
+    surface="outline"
+    label={agentBusy ? "Checking..." : "Check again"}
+    disabled={agentBusy}
+    onclick={checkAgain}
+  />
+{/snippet}
+
+{#snippet settingsAndCheckAgain()}
+  <div class="command-row">
+    <a href={appPath("/settings#agents")}>Agent settings</a>
+    {@render checkAgainButton()}
+  </div>
+{/snippet}
+
+{#snippet strandedAdd()}
+  {#if strandedAddError}
+    {@render actionNotice(strandedAddError)}
+  {/if}
+{/snippet}
+
+{#snippet genericInit()}
+  {#if !local}
+    <TextInput
+      ariaLabel="Repository folder"
+      placeholder="Repository folder"
+      value={genericFolder}
+      oninput={(value) => (genericFolder = value)}
+    />
+  {/if}
+  {@render initCommands(genericInitCommands, "Copy command")}
+{/snippet}
+
+{#snippet initCommands(options: InitCommand[], ariaLabel: string)}
+  {#each options as option (option.command)}
+    <div class="shell-command">
+      {#if option.label}<span class="hint">{option.label}</span>{/if}
+      <span class="command"
+        ><code>{option.command}</code><CopyButton
+          text={option.command}
+          ariaLabel={option.label
+            ? `${ariaLabel} (${option.label})`
+            : ariaLabel}
+          title="Copy command"
+        /></span
+      >
+    </div>
+  {/each}
+{/snippet}
+
+{#snippet checkError()}
+  {#if recheckFailed}
+    <Notice
+      tone="error"
+      variant="inline"
+      message="Couldn't check for agents. Try again."
+    />
+  {/if}
+{/snippet}
+
 <div class="first-review">
+  <!-- A failed review start keeps its error and Retry whichever state the
+       page moves to, until Retry clears it. -->
+  {#each [...reviewErrors] as [rootPath, error] (rootPath)}
+    {@render actionNotice({
+      ...error,
+      message: withPath(rootPath, error.message),
+    })}
+  {/each}
   {#if loadError}
     <Notice
       tone="error"
@@ -346,16 +607,14 @@
     />
   {:else if repositories === null || !statusKnown}
     <div class="loading" role="status">Loading...</div>
-  {:else if ready}
+  {:else if shown.branch === "ready"}
+    {@render strandedAdd()}
     <h2>No reviews yet</h2>
     <p class="description">
       {#if manualNoAgent}New commits are reviewed as you make them. Manual
         reviews can't run with the current agent settings.{:else}New commits are
         reviewed as you make them.{/if}
     </p>
-    {#each [...reviewErrors] as [rootPath, message] (rootPath)}
-      <Notice tone="error" variant="inline" {message} />
-    {/each}
     <ul class="repositories">
       {#each repositories as repo (repo.root_path)}
         {@const busy = stores.roborevJobs.isRepositoryReviewPending(
@@ -364,7 +623,8 @@
         {@const installing = installingHooks.has(repo.root_path)}
         {@const resuming = resumingRepos.has(repo.root_path)}
         {@const rowError =
-          hookErrors.get(repo.root_path) ?? resumeErrors.get(repo.root_path)}
+          (installing ? undefined : hookErrors.get(repo.root_path)) ??
+          resumeErrors.get(repo.root_path)}
         {@const subtitle = repoSubtitle(repo)}
         <li class="repo-item">
           <div class="row">
@@ -418,15 +678,12 @@
           </div>
           {#if rowError}
             <div class="row-feedback">
-              <Notice tone="error" variant="inline" message={rowError} />
+              {@render actionNotice(rowError)}
               {#if hookErrors.has(repo.root_path)}
-                <span class="command"
-                  ><code>{repoInitCommand(repo.root_path)}</code><CopyButton
-                    text={repoInitCommand(repo.root_path)}
-                    ariaLabel={`Copy init command for ${repo.name}`}
-                    title="Copy command"
-                  /></span
-                >
+                {@render initCommands(
+                  repoInitCommands(repo.root_path),
+                  `Copy init command for ${repo.name}`,
+                )}
               {/if}
             </div>
           {/if}
@@ -446,13 +703,7 @@
         To review the latest commit, run this in the repository on the computer
         hosting this page:
       </p>
-      <span class="command"
-        ><code>roborev review</code><CopyButton
-          text="roborev review"
-          ariaLabel="Copy command"
-          title="Copy command"
-        /></span
-      >
+      <CopyCommand class="review-command" command="roborev review" />
     {/if}
     <nav class="docs" aria-label="Documentation">
       <a
@@ -461,7 +712,8 @@
         rel="noopener">Quick start <span aria-hidden="true">↗</span></a
       >
     </nav>
-  {:else if allPaused}
+  {:else if shown.branch === "paused"}
+    {@render strandedAdd()}
     <h2>Reviews paused</h2>
     <p class="description">
       {#if local}Automatic reviews are paused in every repository.{:else}Automatic
@@ -480,7 +732,7 @@
               <span class="name">{repo.name}</span>
               <span class="path" title={subtitle}>{subtitle}</span>
             </div>
-            {#if local}
+            {#if local && repo.paused}
               <Button
                 size="sm"
                 tone={repositories.length === 1 ? "info" : "neutral"}
@@ -494,7 +746,7 @@
           </div>
           {#if resumeError}
             <div class="row-feedback">
-              <Notice tone="error" variant="inline" message={resumeError} />
+              {@render actionNotice(resumeError)}
             </div>
           {/if}
         </li>
@@ -508,29 +760,50 @@
       >
     </nav>
   {:else}
+    {@render strandedAdd()}
     <h2>Set up automatic reviews</h2>
     <p class="description">
       Roborev has an AI coding agent review each commit in the background.
     </p>
     <ol class="steps">
       <li class="step" aria-label="Review agent">
-        <span class="marker" class:done={!automaticNoAgent} aria-hidden="true"
-          >{#if automaticNoAgent}1{:else}<CheckIcon
+        <span
+          class="marker"
+          class:done={shown.agent === "ok"}
+          aria-hidden="true"
+          >{#if shown.agent !== "ok"}1{:else}<CheckIcon
               size={14}
               aria-hidden="true"
             />{/if}</span
         >
         <div class="step-body">
           <div class="step-head">
-            <span class="step-title">Review agent</span>
-            {#if automaticNoAgent}
+            <span class="step-heading">
+              <span class="step-title">Review agent</span>
+              {#if shown.agentName}<code class="agent-name"
+                  >{shown.agentName}</code
+                >{/if}
+            </span>
+            {#if shown.agent !== "ok"}
               <span class="state warning"
-                >{manualNoAgent ? "No review agent" : "Unavailable"}</span
+                >{shown.signIn
+                  ? "Sign-in needed"
+                  : shown.agent === "manual"
+                    ? "No review agent"
+                    : "Unavailable"}</span
               >
             {/if}
           </div>
-          {#if automaticNoAgent}
-            {#if manualNoAgent}
+          {#if shown.agent !== "ok"}
+            {#if shown.signIn}
+              <p class="hint"><CodeText text={shown.signIn} /></p>
+              <p class="subhint">
+                After you sign in, click Check again. A warning left by a failed
+                review clears on the agent's next successful run.
+              </p>
+              {@render settingsAndCheckAgain()}
+              {@render checkError()}
+            {:else if shown.agent === "manual"}
               <p class="hint">
                 Install one, then sign in to it once in a terminal.
               </p>
@@ -556,9 +829,27 @@
                 <a href={appPath("/settings#agents")}>Agent settings</a>
               </div>
               <div class="agent-refresh">
-                <span class="subhint"
-                  >After installing, restart the daemon:</span
+                <span class="subhint">After installing, click Check again.</span
                 >
+                <div class="command-row">
+                  {@render checkAgainButton()}
+                </div>
+                {@render checkError()}
+              </div>
+            {:else}
+              <p class="hint">
+                Automatic reviews can't run with the current agent settings.
+              </p>
+              {@render settingsAndCheckAgain()}
+              {@render checkError()}
+            {/if}
+            <details>
+              <summary>Still not working?</summary>
+              {#if shown.agent === "manual" && !shown.signIn}
+                <p>
+                  If Check again still shows no agent, restart RoboRev from a
+                  terminal where the agent runs:
+                </p>
                 <div class="command-row">
                   <span class="command"
                     ><code>{restartCommand}</code><CopyButton
@@ -567,36 +858,8 @@
                       title="Copy command"
                     /></span
                   >
-                  <Button
-                    size="sm"
-                    tone="neutral"
-                    surface="outline"
-                    label={checkingAgent ? "Checking..." : "Check again"}
-                    busy={checkingAgent}
-                    disabled={checkingAgent}
-                    onclick={checkAgain}
-                  />
                 </div>
-              </div>
-            {:else}
-              <p class="hint">
-                Automatic reviews can't run with the current agent settings.
-              </p>
-              <div class="command-row">
-                <a href={appPath("/settings#agents")}>Agent settings</a>
-                <Button
-                  size="sm"
-                  tone="neutral"
-                  surface="outline"
-                  label={checkingAgent ? "Checking..." : "Check again"}
-                  busy={checkingAgent}
-                  disabled={checkingAgent}
-                  onclick={checkAgain}
-                />
-              </div>
-            {/if}
-            <details>
-              <summary>Still not working?</summary>
+              {/if}
               <p>
                 To make Claude Code the global default, run
                 <code>roborev config set review_agent claude-code --global</code
@@ -641,7 +904,7 @@
                   disabled={adding}
                   invalid={addError !== null}
                   block
-                  oninput={(value) => (path = value)}
+                  oninput={(value) => ((path = value), (addError = null))}
                 />
                 <Button
                   label="Add repository"
@@ -653,92 +916,24 @@
                 />
               </form>
               {#if addError}
-                <Notice tone="error" variant="inline" message={addError} />
+                {@render actionNotice(addError)}
               {/if}
             {/if}
-            <p class="hint">
+            <p class="hint" class:or-run={local}>
               {local
                 ? "Or run:"
                 : "Run this on the computer hosting this page:"}
             </p>
-            <span class="command"
-              ><code>{initCommand}</code><CopyButton
-                text={initCommand}
-                ariaLabel="Copy command"
-                title="Copy command"
-              /></span
-            >
-          {:else if reviewing.length === 0 && missingHook.length > 0}
-            <ul class="inline-repos">
-              {#each missingHook as repo (repo.root_path)}
-                {@const installing = installingHooks.has(repo.root_path)}
-                {@const hookError = hookErrors.get(repo.root_path)}
-                {@const cmd = repoInitCommand(repo.root_path)}
-                <li class="inline-repo">
-                  <div class="inline-repo-row">
-                    <div class="details">
-                      <span class="name">{repo.name}</span>
-                      <span class="path" title={repo.root_path}
-                        >{repo.root_path}</span
-                      >
-                    </div>
-                    {#if local}
-                      <Button
-                        size="sm"
-                        tone="neutral"
-                        surface="outline"
-                        label={installing ? "Installing..." : "Install hook"}
-                        busy={installing}
-                        disabled={installing || adding}
-                        onclick={() => installHook(repo.root_path)}
-                      />
-                    {/if}
-                  </div>
-                  {#if hookError}
-                    <Notice tone="error" variant="inline" message={hookError} />
-                    <span class="command"
-                      ><code>{cmd}</code><CopyButton
-                        text={cmd}
-                        ariaLabel={`Copy init command for ${repo.name}`}
-                        title="Copy command"
-                      /></span
-                    >
-                  {:else if !local}
-                    <span class="command"
-                      ><code>{cmd}</code><CopyButton
-                        text={cmd}
-                        ariaLabel={`Copy init command for ${repo.name}`}
-                        title="Copy command"
-                      /></span
-                    >
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-            {#if local}
-              <p class="hint">Or run in the repository:</p>
-              {@const fallbackCmd =
-                missingHook.length === 1
-                  ? repoInitCommand(missingHook[0].root_path)
-                  : initCommand}
-              <span class="command"
-                ><code>{fallbackCmd}</code><CopyButton
-                  text={fallbackCmd}
-                  ariaLabel="Copy command"
-                  title="Copy command"
-                /></span
-              >
-            {:else}
-              <p class="hint">
-                Run the command above on the computer hosting this page.
-              </p>
-            {/if}
-          {:else if reviewing.length === 0}
-            {#if local}
+            {@render genericInit()}
+          {:else}
+            {#if showMissingHook}
               <ul class="inline-repos">
-                {#each repositories as repo (repo.root_path)}
-                  {@const resuming = resumingRepos.has(repo.root_path)}
-                  {@const resumeError = resumeErrors.get(repo.root_path)}
+                {#each missingHook as repo (repo.root_path)}
+                  {@const installing = installingHooks.has(repo.root_path)}
+                  {@const hookError = installing
+                    ? undefined
+                    : hookErrors.get(repo.root_path)}
+                  {@const cmds = repoInitCommands(repo.root_path)}
                   <li class="inline-repo">
                     <div class="inline-repo-row">
                       <div class="details">
@@ -747,31 +942,72 @@
                           >{repo.root_path}</span
                         >
                       </div>
-                      <Button
-                        size="sm"
-                        tone="neutral"
-                        surface="outline"
-                        label={resuming ? "Resuming..." : "Resume"}
-                        busy={resuming}
-                        disabled={resuming || adding}
-                        onclick={() => resumeRepository(repo.root_path)}
-                      />
+                      {#if local}
+                        <Button
+                          size="sm"
+                          tone="neutral"
+                          surface="outline"
+                          label={installing ? "Installing..." : "Install hook"}
+                          busy={installing}
+                          disabled={installing || adding}
+                          onclick={() => installHook(repo.root_path)}
+                        />
+                      {/if}
                     </div>
-                    {#if resumeError}
-                      <Notice
-                        tone="error"
-                        variant="inline"
-                        message={resumeError}
-                      />
+                    {#if hookError}
+                      {@render actionNotice(hookError)}
                     {/if}
+                    {@render initCommands(
+                      cmds,
+                      `Copy init command for ${repo.name}`,
+                    )}
                   </li>
                 {/each}
               </ul>
-            {:else}
-              <p class="hint">
-                Reviews are paused in every repository. Resume one in Roborev's
-                settings on the computer hosting this page.
-              </p>
+              {#if !local}
+                <p class="hint">
+                  Run the command above on the computer hosting this page.
+                </p>
+              {/if}
+            {/if}
+            {#if showPaused}
+              {#if local}
+                <ul class="inline-repos">
+                  {#each paused as repo (repo.root_path)}
+                    {@const resuming = resumingRepos.has(repo.root_path)}
+                    {@const resumeError = resumeErrors.get(repo.root_path)}
+                    <li class="inline-repo">
+                      <div class="inline-repo-row">
+                        <div class="details">
+                          <span class="name">{repo.name}</span>
+                          <span class="path" title={repo.root_path}
+                            >{repo.root_path}</span
+                          >
+                        </div>
+                        {#if repo.paused}
+                          <Button
+                            size="sm"
+                            tone="neutral"
+                            surface="outline"
+                            label={resuming ? "Resuming..." : "Resume"}
+                            busy={resuming}
+                            disabled={resuming || adding}
+                            onclick={() => resumeRepository(repo.root_path)}
+                          />
+                        {/if}
+                      </div>
+                      {#if resumeError}
+                        {@render actionNotice(resumeError)}
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <p class="hint">
+                  Reviews are paused in every repository. Resume one in
+                  Roborev's settings on the computer hosting this page.
+                </p>
+              {/if}
             {/if}
           {/if}
         </div>
@@ -963,6 +1199,18 @@
     gap: var(--space-4);
     min-height: 22px;
   }
+  .step-heading {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-4);
+    min-width: 0;
+  }
+  .agent-name {
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+  }
   .state {
     color: var(--text-muted);
     font-size: var(--font-size-xs);
@@ -1043,10 +1291,19 @@
   .command code {
     overflow-wrap: anywhere;
   }
-  .agent-prompt {
+  .first-review :global(.review-command) {
+    font-size: var(--font-size-sm);
+  }
+  .agent-prompt,
+  .shell-command {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+  }
+  /* "Or run:" introduces the commands, so it sits closer to them than they do
+     to each other. */
+  .or-run {
+    margin-bottom: calc(var(--space-3) * -1);
   }
   .prompt-command code {
     font-family: var(--font-sans);

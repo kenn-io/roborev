@@ -3,8 +3,6 @@
  */
 
 export interface Repo {
-  /** A URL to the JSON Schema for this object. */
-  readonly $schema?: string;
   created_at: string;
   id: number;
   identity?: string;

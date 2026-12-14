@@ -524,7 +524,7 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 
 // ListRepos returns all repos in the database
 func (db *DB) ListRepos() ([]Repo, error) {
-	rows, err := db.Query(`SELECT id, root_path, name, created_at FROM repos ORDER BY name`)
+	rows, err := db.Query(`SELECT id, root_path, name, COALESCE(identity, ''), created_at FROM repos ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -534,7 +534,7 @@ func (db *DB) ListRepos() ([]Repo, error) {
 	for rows.Next() {
 		var r Repo
 		var createdAt string
-		if err := rows.Scan(&r.ID, &r.RootPath, &r.Name, &createdAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.RootPath, &r.Name, &r.Identity, &createdAt); err != nil {
 			return nil, err
 		}
 		r.CreatedAt = parseSQLiteTime(createdAt)

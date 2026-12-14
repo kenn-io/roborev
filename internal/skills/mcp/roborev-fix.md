@@ -15,8 +15,11 @@ If a required MCP tool is unavailable, report the connection error and stop.
    each candidate with `roborev_get_review` and `roborev_list_comments`.
 3. MCP verdicts are `pass`, `fail`, or empty. Skip passing or unfinished reviews.
    If an explicitly supplied review is closed, ask before proceeding. Respect
-   developer feedback in comments. Keep the original candidate job IDs separate
-   from jobs created later by commit hooks.
+   developer feedback in comments. If the review was published to Kata, run the
+   read-only CLI command `roborev kata --from-skill show <job>` before triage
+   to read any confirmed, refuted, or contested finding replies (no MCP tool
+   exposes Kata discussions). Keep the original candidate job IDs separate from
+   jobs created later by commit hooks.
 4. Triage each finding before editing. The reviewer does not weigh what a fix
    costs, and its suggested fix is usually the largest option. Check the claim
    against the current code and reachable behavior, then judge proportion: who

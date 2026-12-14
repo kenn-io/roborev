@@ -77,6 +77,7 @@ func TestRefineStallLoop(t *testing.T) {
 		{name: "final batch hook range passes with distinct since base", hookMode: "batch", rounds: 3, stop: true, recovery: "branch", recoveredReset: "pass", resetJob: 10, wantCalls: 3},
 		{name: "final batch hook range stalls with distinct since base", hookMode: "batch", severityOnly: true, rounds: 3, stop: true, recovery: "branch", wantCalls: 3, wantSignals: 1, wantError: "stalled"},
 		{name: "final quiet-period hook range passes with distinct since base", hookMode: "quiet", rounds: 3, stop: true, recovery: "branch", recoveredReset: "pass", resetJob: 10, wantCalls: 3},
+		{name: "final first-failed-review hook range passes with distinct since base", hookMode: "firstfailed", rounds: 3, stop: true, recovery: "branch", recoveredReset: "pass", resetJob: 10, wantCalls: 3},
 		{name: "final quiet-period hook range stalls with distinct since base", hookMode: "quiet", severityOnly: true, rounds: 3, stop: true, recovery: "branch", wantCalls: 3, wantSignals: 1, wantError: "stalled"},
 		{name: "final partial batch pass keeps older unresolved failure", hookMode: "batch", batchCheckpointAfterOther: true, otherFailed: true, keepOtherFailed: true, rounds: 3, stop: true, recovery: "branch", recoveredReset: "pass", resetJob: 10, wantCalls: 3, wantError: "max iterations"},
 		{name: "failed re-review resets", rounds: 4, reviewFailure: true, wantCalls: 4, wantError: "max iterations"},
@@ -97,6 +98,9 @@ func TestRefineStallLoop(t *testing.T) {
 					"branch": "post_commit_review = \"branch\"\n",
 					"batch":  "post_commit_batch_size = 2\n",
 					"quiet":  "post_commit_quiet_period = \"5m\"\n",
+					// The setting turns batching off, but the checkpoint a
+					// batch left before it landed still needs the lookup.
+					"firstfailed": "post_commit_batch_size = 2\n[agent_hook]\nact_on_first_failed_review = true\n",
 				}[tc.hookMode]
 				writeRoborevConfig(t, repo, config)
 				repo.Run("add", ".roborev.toml")

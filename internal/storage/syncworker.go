@@ -684,7 +684,10 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 	}
 	w.mu.Unlock()
 
-	url := w.cfg.PostgresURLExpanded()
+	url, err := w.cfg.PostgresURLExpanded()
+	if err != nil {
+		return false, err
+	}
 	if url == "" {
 		return false, fmt.Errorf("postgres_url not configured")
 	}

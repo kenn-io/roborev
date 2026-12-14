@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"sort"
+
+	"go.kenn.io/roborev/internal/agentname"
 )
 
 // claudeModelUsage is one model's entry in a Claude result event's modelUsage
@@ -58,7 +60,8 @@ func sumClaudeModels(models map[string]claudeModelUsage) (Usage, bool) {
 // summed. The per-model objects are preferred over the top-level usage object
 // because they also count requests the CLI makes outside the main turn.
 func ParseSchemaUsage(agentName string, r io.Reader) (*Usage, error) {
-	if agentName != "pi" && agentName != "omp" && agentName != "claude-code" {
+	schema := agentname.UsageSchemaOf(agentName)
+	if schema != agentname.UsageSchemaPi && schema != agentname.UsageSchemaClaude {
 		return nil, nil
 	}
 	reader := bufio.NewReader(r)
@@ -96,8 +99,8 @@ func ParseSchemaUsage(agentName string, r io.Reader) (*Usage, error) {
 			ModelUsageSinceLast map[string]claudeModelUsage `json:"model_usage_since_last_result"`
 		}
 		if json.Unmarshal(line, &event) == nil {
-			switch agentName {
-			case "pi", "omp":
+			switch schema {
+			case agentname.UsageSchemaPi:
 				if event.Type == "session" {
 					threadID = event.ID
 				}
@@ -115,7 +118,7 @@ func ParseSchemaUsage(agentName string, r io.Reader) (*Usage, error) {
 						usage.HasCost = true
 					}
 				}
-			case "claude-code":
+			case agentname.UsageSchemaClaude:
 				if event.SessionID != "" {
 					threadID = event.SessionID
 				}

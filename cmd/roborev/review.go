@@ -454,7 +454,7 @@ Examples:
 	cmd.Flags().StringVar(&model, "model", "", "model for agent (format varies: opencode uses provider/model, others use model name)")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level: legacy presets fast, standard, thorough (default), maximum; exact tiers low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&fast, "fast", false, "shorthand for --reasoning fast")
-	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress informational output and the usage block; runtime errors are still printed")
+	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress informational output and usage, but show runtime errors; except with --type goal, exit successfully outside a Git repository and skip automatic Git hook installation and upgrades")
 	cmd.Flags().BoolVar(&dirty, "dirty", false, "review uncommitted changes instead of a commit")
 	cmd.Flags().BoolVar(&all, "all", false, "list low-severity and unlikely findings instead of folding them")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for review to complete and show result")

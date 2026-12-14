@@ -5,7 +5,10 @@ import {
   roborevJobOutputStream,
   RoborevStreamError,
 } from "../../api/client";
-import { reconnectSchedule } from "../../api/retry-policy";
+import {
+  reconnectSchedule,
+  transientRetrySchedule,
+} from "../../api/retry-policy";
 import type { RoborevLogLinePayload } from "../../api/schemas";
 import { makeRoborevOwner, RoborevWorkflow } from "./workflow";
 
@@ -29,12 +32,47 @@ function logLineFromPayload(payload: RoborevLogLinePayload): LogLine {
   };
 }
 
+// Signing in can take longer than a few retries; keep waiting for it.
+const awaitsSignIn = (failure: unknown) =>
+  failure instanceof RoborevStreamError && failure.httpStatus === 401;
+
+const isRetryableLoad = (failure: unknown) =>
+  failure instanceof RoborevStreamError &&
+  failure.retryable &&
+  !awaitsSignIn(failure);
+
+const loadSnapshotWithRetry = (
+  baseUrl: string,
+  jobId: number,
+  setLines: (next: LogLine[]) => void,
+) =>
+  loadRoborevJobOutput(baseUrl, jobId).pipe(
+    Effect.tap((snapshot) =>
+      Effect.sync(() =>
+        setLines((snapshot.lines ?? []).map(logLineFromPayload)),
+      ),
+    ),
+    Effect.retry({ schedule: transientRetrySchedule, while: isRetryableLoad }),
+    Effect.retry({ schedule: reconnectSchedule, while: awaitsSignIn }),
+  );
+
+const LOG_LOAD_FAILED = "Could not load the review log.";
+
 export function createLogStore(opts: LogStoreOptions) {
   let lines = $state.raw<LogLine[]>([]);
   let streaming = $state(false);
   let followMode = $state(true);
   let connectedJobId = $state<number | undefined>(undefined);
   let activeLogOwner: string | undefined;
+
+  const setOwnedLines = (logOwner: string) => (next: LogLine[]) => {
+    if (activeLogOwner === logOwner) lines = next;
+  };
+
+  const reportOwnedFailure = (logOwner: string) => () =>
+    Effect.sync(() => {
+      if (activeLogOwner === logOwner) opts.onError?.(LOG_LOAD_FAILED);
+    });
 
   const startStreamingEffect = (
     jobId: number,
@@ -89,15 +127,11 @@ export function createLogStore(opts: LogStoreOptions) {
             failure.status !== "queued" &&
             lines.length > 0,
           (failure) =>
-            loadRoborevJobOutput(opts.baseUrl, jobId).pipe(
-              Effect.tap((snapshot) =>
-                Effect.sync(() => {
-                  if (activeLogOwner !== logOwner) return;
-                  lines = (snapshot.lines ?? []).map(logLineFromPayload);
-                }),
-              ),
-              Effect.andThen(Effect.fail(failure)),
-            ),
+            loadSnapshotWithRetry(
+              opts.baseUrl,
+              jobId,
+              setOwnedLines(logOwner),
+            ).pipe(Effect.andThen(Effect.fail(failure))),
         ),
       );
       yield* workflow.log(
@@ -120,21 +154,9 @@ export function createLogStore(opts: LogStoreOptions) {
               failure instanceof RoborevStreamError && failure.retryable,
           }),
           Effect.andThen(
-            loadRoborevJobOutput(opts.baseUrl, jobId).pipe(
-              Effect.tap((snapshot) =>
-                Effect.sync(() => {
-                  if (activeLogOwner !== logOwner) return;
-                  lines = (snapshot.lines ?? []).map(logLineFromPayload);
-                }),
-              ),
-            ),
+            loadSnapshotWithRetry(opts.baseUrl, jobId, setOwnedLines(logOwner)),
           ),
-          Effect.catch((failure) =>
-            Effect.sync(() => {
-              if (activeLogOwner !== logOwner) return;
-              opts.onError?.(failure.message);
-            }),
-          ),
+          Effect.catch(reportOwnedFailure(logOwner)),
           Effect.ensuring(
             Effect.sync(() => {
               if (activeLogOwner !== logOwner) return;
@@ -204,20 +226,11 @@ export function createLogStore(opts: LogStoreOptions) {
       yield* workflow.log(
         logOwner,
         jobId,
-        loadRoborevJobOutput(opts.baseUrl, jobId).pipe(
-          Effect.tap((snapshot) =>
-            Effect.sync(() => {
-              if (activeLogOwner !== logOwner) return;
-              lines = (snapshot.lines ?? []).map(logLineFromPayload);
-            }),
-          ),
-          Effect.catch((failure) =>
-            Effect.sync(() => {
-              if (activeLogOwner !== logOwner) return;
-              opts.onError?.(failure.message);
-            }),
-          ),
-        ),
+        loadSnapshotWithRetry(
+          opts.baseUrl,
+          jobId,
+          setOwnedLines(logOwner),
+        ).pipe(Effect.catch(reportOwnedFailure(logOwner))),
       );
     });
 

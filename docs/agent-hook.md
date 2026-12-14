@@ -10,8 +10,7 @@ reviews, and reminds the active agent to fix them before the session goes cold.
 Run `roborev agent setup [--mcp]` to connect Claude Code and Codex. If Codex
 asks for review, run `/hooks` in Codex, then `roborev agent setup --check`.
 
-The integration supports every profile in
-[`go.kenn.io/kit/agenthook`](https://pkg.go.dev/go.kenn.io/kit/agenthook):
+The integration supports these harnesses:
 
 - Claude Code
 - Codex
@@ -20,7 +19,16 @@ The integration supports every profile in
 - Factory Droid
 - Gemini CLI
 - Hermes Agent
+- omp (oh-my-pi)
 - Qwen Code
+- Grok Build
+- ZCode
+
+Nine of them use profiles from
+[`go.kenn.io/kit/agenthook`](https://pkg.go.dev/go.kenn.io/kit/agenthook); Grok
+Build and ZCode are implemented in roborev. Roborev does not install the other
+kit profiles: Antigravity (`agy`) has no post-tool event, OpenCode and Pi have
+no tool events, and Muse is unvalidated.
 
 Kit owns each harness's native config format, event names, command quoting,
 payload normalization, and response encoding. Roborev owns only installed-agent
@@ -143,6 +151,68 @@ preamble. A reminder separates the preamble, instruction, and trigger facts with
 blank lines. When it starts a fix session, roborev adds the completion command
 after those facts.
 
+### Repository review flow
+
+A repository can add its own DOT flow to reminders that use the built-in
+instruction, telling the fixing agent which sources each reviewer checks and
+what it may change. Set `review_flow` under `[agent_hook]` in `.roborev.toml`:
+
+```toml
+[agent_hook]
+review_flow = '''
+digraph {
+  finding -> "Cites a file in exhibits/?";
+  "Cites a file in exhibits/?" -> "Correct the draft. Never edit exhibits/." [label="yes"];
+  "Cites a file in exhibits/?" -> "Triage as usual" [label="no"];
+}
+'''
+```
+
+Roborev trims surrounding whitespace and passes the text through as written
+without checking DOT syntax (run `dot -Tnull` locally if Graphviz is installed).
+
+- Stop, commit, failed-review, deferred, and injected reminders append the flow
+    after their trigger facts to refine the disposition step. Fix-session
+    continuations do not repeat it, and a custom `instruction` omits it.
+- Reminders read `.roborev.toml` from the default branch, falling back to the
+    working tree only when no default branch resolves or it has no
+    `.roborev.toml`. Errors reading or parsing the default branch config omit
+    the flow without falling back to disk.
+- Reminders still require
+    [repository review guidelines](#review-guidelines-are-required).
+    `roborev doctor` notes the loaded flow source in its guidelines check.
+
+### Acting on the first failed review
+
+A repository can ask the hook to hand back its first failed review in the same
+turn. Set `act_on_first_failed_review` under `[agent_hook]` in `.roborev.toml`:
+
+```toml
+[agent_hook]
+act_on_first_failed_review = true
+```
+
+- Set it on the default branch to take effect. It is read like `review_flow`.
+- The failed-review threshold becomes 1 for the repository. A user threshold of
+    0 stays disabled.
+- When the agent stops, the hook waits, for at most 3 minutes, while reviews of
+    the agent's own commits are queued or running. Single-commit and range
+    reviews both count. A review that covers none of the agent's commits that
+    the checkout still has holds nothing.
+- The first review that fails to run or is canceled ends the wait, as does the
+    limit, and the agent stops as it does without the setting.
+- The repository reviews every commit at once, so the setting overrides
+    `post_commit_batch_size` and `post_commit_quiet_period` for it from its next
+    commit, even when repository review guidelines are absent. An excluded
+    branch or a paused repository still gets no review, so nothing is waited on
+    there. A quiet-period review already waiting when the setting lands still
+    arrives after the agent stops.
+- Reinstall hooks (`roborev agent-hook install`) to raise the Stop timeout to
+    210 seconds. This covers every agent except Grok and ZCode, which keep their
+    Stop timeouts (10 and 30 seconds), so their wait ends at that timeout.
+- Repositories without the setting keep the user's thresholds, batching, and the
+    hook's 5-second request.
+
 ### Coordinating hook-triggered fixes
 
 Agent Hook allows one active fix session for each physical worktree. The daemon
@@ -201,9 +271,10 @@ roborev agent hook install
 
 An agent is detected when its executable is on `PATH` or its config directory
 already exists. The executable candidates are `claude`, `codex`, `copilot`,
-`agent` (Cursor), `droid`, `gemini`, `hermes`, `qwen`, `grok`, and `zcode`.
+`agent` (Cursor), `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, and
+`zcode`.
 
-Select one profile or deliberately install all ten integrations (the eight kit
+Select one profile or deliberately install all eleven integrations (the nine kit
 profiles plus Grok Build and ZCode):
 
 ```bash
@@ -322,9 +393,11 @@ roborev agent hook dump --agent qwen
 roborev agent hook dump --agent hermes
 ```
 
-JSON-backed harnesses produce JSON. Hermes produces YAML. Use `--config` to
-merge an existing file into the plan. Binary-resolution diagnostics stay on
-stderr so stdout remains safe to pipe into declarative configuration tooling.
+`dump` accepts exactly the profiles `install` accepts and refuses the rest.
+JSON-backed harnesses produce JSON. Hermes produces YAML. omp produces a
+JavaScript module. Use `--config` to merge an existing file into the plan.
+Binary-resolution diagnostics stay on stderr so stdout remains safe to pipe into
+declarative configuration tooling.
 
 ## Runtime Model
 
@@ -388,6 +461,27 @@ without losing their original queue position. Failed-review reminders are
 rechecked before delivery and discarded if the reviews have been resolved.
 Commit reminders receive the same recheck, so no queued reminder is delivered
 after its failed reviews are resolved.
+
+### omp
+
+omp loads the hook as an extension at `<agent dir>/extensions/agenthook-omp.js`,
+where the agent directory is `~/.omp/agent` unless `OMP_PROFILE`, `PI_PROFILE`,
+`PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR` select another one. Skills and MCP
+configuration use the same directory.
+
+- The extension runs only in omp's interactive terminal UI, for the main agent.
+    Print-mode runs, RPC runs, and subagents never fire it, so reviews that
+    roborev launches with omp get no reminders.
+- omp starts the hook without a shell, so `--binary` must name an executable on
+    omp's own `PATH` or an absolute path. `--command` is rejected for omp.
+- omp reports the same session ID from several terminals that share a session,
+    so those terminals share reminder counters.
+- The hook needs omp 19.2.1 or later.
+- Hook auto-detection finds omp by the `omp` executable or an existing
+    `<agent dir>/extensions` directory. Skills and MCP installation need only
+    `<agent dir>` itself to exist. When only `PI_CODING_AGENT_DIR` selects the
+    directory, auto-detection ignores it and needs the `omp` executable on
+    `PATH`; `--agent omp` still uses that directory.
 
 ### Cursor
 

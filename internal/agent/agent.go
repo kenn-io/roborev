@@ -160,6 +160,14 @@ type SessionAgent interface {
 	WithSessionID(sessionID string) Agent
 }
 
+// SessionResumeChecker is implemented by session agents that can tell, before
+// running, whether a session can be resumed in a directory. CheckSessionResume
+// returns nil when it can and otherwise the reason it cannot. It works on an
+// agent not bound to a session because the session id is an argument.
+type SessionResumeChecker interface {
+	CheckSessionResume(sessionID, dir string) error
+}
+
 // SupportsSessionResume reports whether the registered agent can consume a
 // prior session ID. Unknown agents are not resumable.
 func SupportsSessionResume(name string) bool {
@@ -352,7 +360,7 @@ func GetAvailable(preferred string, backups ...string) (Agent, error) {
 	}
 
 	if len(available) == 0 {
-		return nil, fmt.Errorf("no agents available (install one of: %s)\nYou may need to run 'roborev daemon restart' from a shell that has access to your agents", strings.Join(installHintAgentNames(), ", "))
+		return nil, fmt.Errorf("no agents available (install one of: %s)\nAfter installing an agent, retry; if it still isn't found, run 'roborev daemon restart' from a shell where it runs", strings.Join(installHintAgentNames(), ", "))
 	}
 
 	a, _ := Get(available[0])
@@ -424,17 +432,11 @@ func applyResolvedCommand(a Agent) Agent {
 	if command == "" || command == ca.CommandName() {
 		return a
 	}
-	spec, ok := agentSpecsByName[resolveAlias(a.Name())]
-	if !ok || spec.CloneWithCommand == nil {
+	cloner, ok := a.(commandCloner)
+	if !ok {
 		return a
 	}
-	resolved := spec.CloneWithCommand(a, command)
-	if gemini, ok := resolved.(*GeminiAgent); ok {
-		clone := *gemini
-		clone.CommandAuto = true
-		return &clone
-	}
-	return resolved
+	return cloner.WithCommand(command)
 }
 
 // syncWriter wraps an io.Writer with mutex protection for concurrent writes.

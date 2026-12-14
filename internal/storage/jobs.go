@@ -124,6 +124,9 @@ type EnqueueOpts struct {
 	NonVoting             bool                       // Advisory member: stored and labeled, excluded from synthesis and verdict
 	ClaimBlocked          bool                       // Local-only gate: ClaimJob must not claim while set
 	Experiment            *ExperimentAssignmentInput // Standalone assignment, or panel assignment when set on synthesis
+	// Receipt records that this request ID queued the job, in the same
+	// transaction. A second save of the same ID fails and rolls back its job.
+	Receipt *PanelEnqueueRequest
 }
 
 // execer is satisfied by *DB (it embeds *sql.DB), *sql.Conn, and *sql.Tx.
@@ -152,6 +155,13 @@ func (db *DB) EnqueueJob(opts EnqueueOpts) (*ReviewJob, error) {
 	}
 	if opts.Experiment != nil {
 		if err := insertExperimentAssignmentTx(ctx, tx, ReviewUnitJob, uid, opts.Experiment, machineID, now); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Receipt != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO panel_enqueue_requests
+ (request_id, request_hash, result_job_id, panel_run_uuid) VALUES (?, ?, ?, ?)`,
+			opts.Receipt.ID, opts.Receipt.Hash, job.ID, uuid.Nil()); err != nil {
 			return nil, err
 		}
 	}
@@ -2181,6 +2191,10 @@ const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '
 
 type listJobsOptions struct {
 	gitRef             string
+	gitRefsOrRanges    bool
+	activeOrJobIDs     []int64
+	activeOrJobIDsSet  bool
+	gitRefs            []string
 	search             string
 	branch             string
 	branchEmpty        bool
@@ -2204,6 +2218,7 @@ type listJobsOptions struct {
 	panelRun           uuid.UUID
 	excludePanelRole   string
 	omitPrompt         bool
+	omitActivePrompt   bool
 	includeFindings    bool
 	failedReviewsSince *time.Time
 	failedReviewsAsOf  time.Time
@@ -2233,6 +2248,30 @@ func WithFailedReviewsInWindow(since, asOf time.Time) ListJobsOption {
 // WithGitRef filters jobs by git ref.
 func WithGitRef(ref string) ListJobsOption {
 	return func(o *listJobsOptions) { o.gitRef = ref }
+}
+
+// WithActiveOrJobIDs selects active jobs, previously observed jobs, and the
+// newest code review of each requested ref or range, so a review canceled or
+// failed before the caller first looked still shows.
+func WithActiveOrJobIDs(ids []int64) ListJobsOption {
+	return func(o *listJobsOptions) {
+		o.activeOrJobIDsSet = true
+		o.activeOrJobIDs = ids
+	}
+}
+
+// WithGitRefsOrRanges selects jobs whose git ref is one of refs or a range
+// ref (a..b or a...b), in any status. Empty refs are skipped; with no refs it
+// matches range refs only.
+func WithGitRefsOrRanges(refs ...string) ListJobsOption {
+	return func(o *listJobsOptions) {
+		o.gitRefsOrRanges = true
+		for _, ref := range refs {
+			if ref != "" {
+				o.gitRefs = append(o.gitRefs, ref)
+			}
+		}
+	}
 }
 
 // WithSearch matches jobs whose git ref, or the head of a range ref, starts
@@ -2324,6 +2363,12 @@ func WithOpenFailedReviews() ListJobsOption {
 // the TUI prompt view renders it straight from list rows.
 func WithoutPrompt() ListJobsOption {
 	return func(o *listJobsOptions) { o.omitPrompt = true }
+}
+
+// WithoutAnyPrompt is WithoutPrompt for callers that never render prompts, so
+// queued and running jobs skip the prompt column too.
+func WithoutAnyPrompt() ListJobsOption {
+	return func(o *listJobsOptions) { o.omitPrompt, o.omitActivePrompt = true, true }
 }
 
 // WithJobTotals includes total jobs and distinct repositories in aggregate stats.
@@ -2503,6 +2548,47 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "j.git_ref = ?")
 		args = append(args, o.gitRef)
 	}
+	if o.activeOrJobIDsSet {
+		clause := "j.status IN ('queued', 'running')"
+		refs := "j.git_ref LIKE '%..%'"
+		if len(o.gitRefs) > 0 {
+			placeholders := make([]string, len(o.gitRefs))
+			for i, ref := range o.gitRefs {
+				placeholders[i] = "?"
+				args = append(args, ref)
+			}
+			refs += " OR j.git_ref IN (" + strings.Join(placeholders, ",") + ")"
+		}
+		// The ref index avoids scanning the whole repository for every range.
+		clause += " OR ((" + refs + `)
+				AND j.id = (SELECT MAX(l.id) FROM review_jobs l INDEXED BY idx_review_jobs_git_ref
+					WHERE l.repo_id = j.repo_id AND l.git_ref = j.git_ref
+						AND COALESCE(l.branch, '') = COALESCE(j.branch, '')
+						AND COALESCE(l.panel_role, '') != 'member'
+						AND COALESCE(l.review_type, '') != 'design'
+						AND COALESCE(l.job_type, '') IN ('', 'review', 'range', 'dirty', 'compact', 'synthesis')))`
+		if len(o.activeOrJobIDs) > 0 {
+			placeholders := make([]string, len(o.activeOrJobIDs))
+			for i, id := range o.activeOrJobIDs {
+				placeholders[i] = "?"
+				args = append(args, id)
+			}
+			clause += " OR j.id IN (" + strings.Join(placeholders, ",") + ")"
+		}
+		conditions = append(conditions, "("+clause+")")
+	}
+	if o.gitRefsOrRanges {
+		clause := "j.git_ref LIKE '%..%'"
+		if len(o.gitRefs) > 0 {
+			placeholders := make([]string, len(o.gitRefs))
+			for i, ref := range o.gitRefs {
+				placeholders[i] = "?"
+				args = append(args, ref)
+			}
+			clause = "j.git_ref IN (" + strings.Join(placeholders, ",") + ") OR " + clause
+		}
+		conditions = append(conditions, "("+clause+")")
+	}
 	if o.search != "" {
 		escaped := escapeLike(o.search)
 		clause := `(j.git_ref LIKE ? ESCAPE '!' OR j.git_ref LIKE ? ESCAPE '!'
@@ -2641,7 +2727,9 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 	// large TEXT payload. Queued/running rows keep their prompt: the active
 	// set is small and the TUI prompt view reads it straight from list rows.
 	promptExpr := jobPromptExpr
-	if options.omitPrompt {
+	if options.omitActivePrompt {
+		promptExpr = "''"
+	} else if options.omitPrompt {
 		promptExpr = "CASE WHEN j.status IN ('queued', 'running') THEN " + jobPromptExpr + " ELSE '' END"
 	}
 	structuredOutputExpr := "''"

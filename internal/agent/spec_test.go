@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 func TestAgentSpecsResolveAliasesAndCanonicalNames(t *testing.T) {
@@ -20,6 +21,43 @@ func TestAgentSpecsResolveAliasesAndCanonicalNames(t *testing.T) {
 		assert.Equal(t, spec.Name, resolveAlias(spec.Name), "canonical name should resolve to itself: %s", spec.Name)
 		for _, alias := range spec.Aliases {
 			assert.Equal(t, spec.Name, resolveAlias(alias), "alias %s should resolve to %s", alias, spec.Name)
+		}
+	}
+}
+
+// If a new agent spec is added without deciding its stream format, its job
+// log renders as plain text and its usage is silently never read.
+func TestAgentSpecsHaveStreamFormatDecisions(t *testing.T) {
+	t.Parallel()
+
+	type decision struct {
+		format agentname.Format
+		usage  agentname.UsageSchema
+	}
+	decisions := map[string]decision{
+		"claude-code": {agentname.FormatClaude, agentname.UsageSchemaClaude},
+		"cursor":      {agentname.FormatClaude, agentname.UsageSchemaNone},
+		"gemini":      {agentname.FormatGemini, agentname.UsageSchemaNone},
+		"codex":       {agentname.FormatCodex, agentname.UsageSchemaCodex},
+		"opencode":    {agentname.FormatOpenCode, agentname.UsageSchemaNone},
+		"kilo":        {agentname.FormatOpenCode, agentname.UsageSchemaNone},
+		"pi":          {agentname.FormatPi, agentname.UsageSchemaPi},
+		"omp":         {agentname.FormatPi, agentname.UsageSchemaPi},
+		"grok":        {agentname.FormatGrok, agentname.UsageSchemaNone},
+		"copilot":     {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"kiro":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"droid":       {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"muse":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"acp":         {agentname.FormatLiteral, agentname.UsageSchemaNone},
+		"test":        {agentname.FormatLiteral, agentname.UsageSchemaNone},
+	}
+	for _, spec := range allAgentSpecs {
+		want, decided := decisions[spec.Name]
+		require.True(t, decided, "agent spec %s needs a stream format and usage schema decision", spec.Name)
+		assert.Equal(t, want.format != agentname.FormatLiteral, streamfmt.AgentUsesJSONL(spec.Name), spec.Name)
+		for _, name := range append([]string{spec.Name}, spec.Aliases...) {
+			assert.Equal(t, want.format, agentname.FormatOf(name), name)
+			assert.Equal(t, want.usage, agentname.UsageSchemaOf(name), name)
 		}
 	}
 }

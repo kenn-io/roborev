@@ -3,6 +3,7 @@
  */
 import type { CostAggregate } from "./costAggregate";
 import type { FindingStatsRowRateState } from "./findingStatsRowRateState";
+import type { RefuteReasonCounts } from "./refuteReasonCounts";
 
 export interface FindingStatsRow {
   closed_reviews: number;
@@ -17,6 +18,7 @@ export interface FindingStatsRow {
   key: string;
   labeled: number;
   rate_state: FindingStatsRowRateState;
+  refute_reasons: RefuteReasonCounts;
   refuted: number;
   /** @nullable */
   resolution_rate: number | null;
