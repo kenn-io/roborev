@@ -68,6 +68,7 @@ const (
 // Job source values identify daemon-created automation rows.
 const (
 	JobSourceScheduled    = "scheduled"
+	JobSourceGoalEvidence = "goal_evidence"
 	JobSourceRebuttal     = "rebuttal"
 	JobSourceAutoDesign   = "auto_design"
 	JobSourceCI           = "ci"

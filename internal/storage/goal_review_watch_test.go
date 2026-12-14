@@ -24,6 +24,7 @@ func TestLatestCompletedGoalReviewScopesCheckoutAndExcludesCandidates(t *testing
 		{ref: "latest", complete: true},
 		{ref: "linked", worktree: linked, complete: true},
 		{ref: "candidate", source: "goal_gate", complete: true},
+		{ref: "evidence", source: JobSourceGoalEvidence, complete: true},
 		{ref: "pending"},
 	} {
 		job, err := db.EnqueueJob(EnqueueOpts{

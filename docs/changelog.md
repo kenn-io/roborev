@@ -16,6 +16,9 @@ All notable changes to roborev, grouped by minor release.
 
 **New features**
 
+- Goal reviews can preview and include a selected prior Kata finding thread in
+    their frozen evidence. See [goal reviews](/docs/integrations/goal-review/).
+
 - omp runs [custom review types](/docs/advanced/custom-review-types/) and can be
     `classify_agent`. roborev passes its review schema with omp's
     `--output-schema`, which also returns built-in reviews and rebuttal

@@ -357,6 +357,7 @@ func matchBranch(patterns []string, branch string) bool {
 var HookSources = []string{
 	storage.JobSourceCI, storage.JobSourceCIBranch, storage.JobSourcePostCommit,
 	storage.JobSourceAutoDesign, storage.JobSourceReviewPrompt, storage.JobSourceScheduled,
+	storage.JobSourceGoalEvidence,
 }
 
 // matchSource reports whether an event's job source satisfies a hook's sources

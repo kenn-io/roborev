@@ -44,6 +44,9 @@ type EnqueueRequest struct {
 	HoldSynthesis     bool                    `json:"hold_synthesis,omitempty"`      // Wait for an explicit synthesis request; requires a named foreground panel
 	Source            string                  `json:"source,omitempty"`              // Provenance, e.g. "post_commit" (empty = foreground)
 
+	KataFinding           *string `json:"kata_finding,omitempty"`
+	KataFindingSnapshotID string  `json:"kata_finding_snapshot_id,omitempty"`
+
 	// Receipt is saved with the queued jobs so a retried request queues once.
 	Receipt *storage.PanelEnqueueRequest `json:"-"`
 }

@@ -32,11 +32,33 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 			return err
 		}
 		ep := getDaemonEndpoint()
-		data, err := json.Marshal(daemon.EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Agent: options.Agent, Model: options.Model, Provider: options.Provider, Reasoning: options.Reasoning, SpecFile: spec, PlanFile: plan})
+		req := daemon.EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Agent: options.Agent, Model: options.Model, Provider: options.Provider, Reasoning: options.Reasoning, SpecFile: spec, PlanFile: plan}
+		finding := cmd.Flags().Lookup("kata-finding")
+		if finding != nil && finding.Changed {
+			selector := finding.Value.String()
+			if _, _, err := goalreview.ParseFindingRef(selector); err != nil {
+				return err
+			}
+			req.KataFinding = &selector
+			snapshotID, err := previewGoalFinding(cmd, ep, req)
+			if err != nil {
+				return err
+			}
+			if flag := cmd.Flags().Lookup("kata-finding-preview"); flag != nil && flag.Value.String() == "true" {
+				return nil
+			}
+			req.KataFindingSnapshotID = snapshotID
+		}
+		data, err := json.Marshal(req)
 		if err != nil {
 			return err
 		}
-		resp, err := ep.APIClient(0).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(data))
+		var resp *http.Response
+		if req.KataFinding != nil {
+			resp, err = ep.APIClient(0).SubmitGoalFindingRaw(cmd.Context(), nil, roborevclient.WithBody(data))
+		} else {
+			resp, err = ep.APIClient(0).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(data))
+		}
 		if err != nil {
 			return err
 		}
