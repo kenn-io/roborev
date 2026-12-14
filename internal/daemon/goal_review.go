@@ -200,7 +200,11 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 	}
 	a, err := resolveReviewJobAgent(job, cfg)
 	if err != nil {
-		fail(err)
+		if isAttachmentGoalJob(job) && job.BackupAgent != "" {
+			wp.failoverOrFailNonRetryableAgentContext(ctx, workerID, job, job.Agent, err.Error())
+		} else {
+			fail(err)
+		}
 		return
 	}
 	a = a.WithReasoning(agent.ParseReasoningLevel(job.Reasoning)).WithModel(job.Model)
