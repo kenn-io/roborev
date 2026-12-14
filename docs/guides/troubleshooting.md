@@ -52,17 +52,13 @@ checks.
 
 If an installed review agent CLI is not signed in, roborev fails the review
 immediately (or moves to a configured backup agent) and prints the login command
-(`codex login`, `claude auth login`, `agy login`, or generic CLI guidance) with
-the agent's raw output under **Details**. `roborev doctor` and browser Settings
-mark the agent `sign-in needed`, and `roborev daemon status` degrades the
-`agents` health component when no usable backup agent can take over. Recorded
-sign-in failures stay in daemon memory until the agent's next successful review
-(or a daemon restart). A signed-out Codex is also detected before the first
-review, and that preflight result refreshes on later checks.
+(`codex login`, `claude auth login`, `agy login`, or generic CLI guidance).
+`roborev doctor` marks the agent `sign-in needed`, and `roborev daemon status`
+degrades the `agents` health component when no usable backup can take over.
 
-After signing in—or after switching to another configured agent—rerunning an
-ordinary review that failed with a sign-in error uses the repository's current
-agent (or backup) instead of repeating the signed-out agent.
+Run the printed login command—or switch to another configured agent—and rerun
+the failed review. Rerunning an ordinary sign-in failure uses the repository's
+current agent (or backup).
 
 ## Missing or unstructured reviews after upgrade
 
@@ -178,11 +174,8 @@ Only one daemon can own these log files in a data directory, even when `--db`
 selects different databases. A second manual startup exits before changing the
 running daemon's logs. Starting roborev as a systemd user service takes over a
 manually started daemon using the same data directory, stopping it after its
-running reviews finish. The daemon runs with its working directory set to its
-data directory (`~/.roborev` or `$ROBOREV_DATA_DIR`) rather than the caller's
-checkout, so linked git worktrees on Windows can be removed while the daemon is
-running. Use a separate `ROBOREV_DATA_DIR` for each daemon when running multiple
-instances.
+running reviews finish. Use a separate `ROBOREV_DATA_DIR` for each daemon when
+running multiple instances.
 
 ### CI repository discovery and polling failures
 
@@ -204,14 +197,13 @@ pause lasts one minute. Requests during the pause fail with
 `rate limit cooldown` without contacting GitHub.
 
 Retry messages appear in `daemon.log`, including transient failures that
-recover. Failed GitHub reads also log how far the exchange got (headers time,
-bytes read, and `timeout` or other error). If all attempts fail, CI health and
-`errors.log` retain the failed operation and a safe category, such as
-`list pull requests: timeout` or `list organization repositories: HTTP 503`.
-Provider response text and credentials are excluded from these summaries. Other
-failure details remain in the daemon log. The next successful poll clears the
-current failure and preserves error history; discovery continues to use
-previously known repositories when available.
+recover. If all attempts fail, CI health and `errors.log` retain the failed
+operation and a safe category, such as `list pull requests: timeout` or
+`list organization repositories: HTTP 503`. Provider response text and
+credentials are excluded from these summaries. Other failure details remain in
+the daemon log. The next successful poll clears the current failure and
+preserves error history; discovery continues to use previously known
+repositories when available.
 
 A failed lookup retries after 15 minutes, then 30, then hourly, so a token or
 access fix appears on the first poll after that window.

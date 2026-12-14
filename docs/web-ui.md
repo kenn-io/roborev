@@ -63,51 +63,39 @@ made with `make build`.
 
 ## Reviews Workspace
 
-When no manual review agent can run, the status bar reads **No review agent**,
-or shows the sign-in instruction (such as `codex login` or `claude auth login`)
-when the configured agent is installed but signed out and no signed-in backup
-agent can take over. A signed-out Codex is detected before the first review;
-other agents show sign-in status after a sign-in failure. Local sessions also
-offer **Check again**, which scans standard user tool folders and refreshes
-`PATH` from your interactive login shell on macOS and Linux (or your user `PATH`
-on Windows) so newly installed agents work without a daemon restart. Until the
-first review exists, the Reviews page shows **Set up automatic reviews** while
-either step is missing: an automatic review agent, or an unpaused repository
-with an active post-commit hook. On the daemon host, typing a path in the single
-repository box both adds the repository and fills in copyable `roborev init`
-commands (generating both PowerShell and Git Bash commands for Windows paths);
-anyone can copy `roborev init` or a setup prompt for their coding agent. When an
-agent is ready but every repository is paused, the page shows **Reviews paused**
-so local users can resume one directly. Once both steps are done, local users
-can select **Review latest commit** beside each watched repository when a manual
-review agent is available.
+When no manual review agent can run, the status reads **No review agent**. Until
+the first review exists, the Reviews page shows **Set up automatic reviews**
+while either step is missing: an automatic review agent, or an unpaused
+repository with an active post-commit hook. Local users can add a repository by
+its full path or install a missing post-commit hook there; anyone can copy
+`roborev init` or a setup prompt for their coding agent. When an agent is ready
+but every repository is paused, the page shows **Reviews paused** so local users
+can resume one directly. Once both steps are done, local users can select
+**Review latest commit** beside each watched repository when a manual review
+agent is available.
 
 When adding a repository, installing a hook, resuming a repository, or starting
 a review fails, the error stays beside it. Errors that can clear on their own,
 such as a daemon error, an expired session, a timeout, or a dropped connection,
-offer **Retry**, as does a hook that needs repair once you fix it. Repositories
-whose Git hooks folder lives outside `.git` (such as Husky or another
-`core.hooksPath`) do not offer **Retry** and instead tell you to run
-`roborev init` in that checkout. Other errors stay until you change what they
-name. If the connection drops before the daemon answers **Review latest
-commit**, the page says it could not confirm the review started, and **Retry**
-does not queue the same review twice. A review error stays above the queue after
-the first review fills it, with **Retry** where it can help and **Dismiss** to
-clear it.
+offer **Retry**, as does a hook that needs repair once you fix it. Other errors
+stay until you change what they name. If the connection drops before the daemon
+answers **Review latest commit**, the page says it could not confirm the review
+started, and **Retry** does not queue the same review twice. A review error
+stays above the queue after the first review fills it, with **Retry** where it
+can help and **Dismiss** to clear it.
 
-The Reviews workspace follows the daemon's queue in real time, pausing automatic
-status polls while the browser tab is hidden and keeping an open review on
-screen while late token costs backfill. Use the repository and branch picker,
-**Filter** menu (status), search box, and closed-review toggle to narrow the
-list. When your filters or search leave the list empty, select **Clear filters**
-to reset them; **Hide closed** stays as you set it. A bar along the bottom shows
-the daemon connection and job counts. Inside a host app's tab, the roborev logo
-is left out and the repository picker takes its place. Hiding closed reviews
-also hides failed and canceled jobs, because they have no review to resolve;
-select **Failed** or **Canceled** in the **Filter** menu to list them anyway.
-The Closed column shows `yes` for a closed review, `no` for an open review, and
-`--` when no closed state is available. Panel member rows show `--` because the
-synthesis row owns the panel's closed state.
+The Reviews workspace follows the daemon's queue in real time. Use the
+repository and branch picker, **Filter** menu (status), search box, and
+closed-review toggle to narrow the list. When your filters or search leave the
+list empty, select **Clear filters** to reset them; **Hide closed** stays as you
+set it. A bar along the bottom shows the daemon connection and job counts.
+Inside a host app's tab, the roborev logo is left out and the repository picker
+takes its place. Hiding closed reviews also hides failed and canceled jobs,
+because they have no review to resolve; select **Failed** or **Canceled** in the
+**Filter** menu to list them anyway. The Closed column shows `yes` for a closed
+review, `no` for an open review, and `--` when no closed state is available.
+Panel member rows show `--` because the synthesis row owns the panel's closed
+state.
 
 If loading branches or a review fails, use **Retry** in the affected view. If
 the page cannot reach the daemon at all, or the list of reviews fails to load,
@@ -161,9 +149,7 @@ provides:
 - rendered review output and existing comments;
 - the persisted agent log and the exact stored prompt;
 - close or reopen, rerun, and eligible cancellation actions; and
-- review-output copying and a comment form (unposted comment drafts persist per
-    job across tabs, closing the drawer, switching jobs, and page reloads while
-    browser storage is available).
+- review-output copying and a comment form.
 
 Mermaid diagrams in review output support pan and zoom. Resizing the review pane
 preserves the current view of the diagram.
@@ -176,10 +162,7 @@ same action labeled "Copy release notes as Markdown".
 
 When a review agent fails before producing output, the **Review** tab shows the
 recorded failure reason so the problem can be diagnosed without leaving the
-browser application. When the failure is a signed-out agent CLI, the tab shows
-the login command formatted as code with the raw agent output collapsed under
-**Details**; after you switch agents, **Rerun** runs the repository's current
-agent (or backup) instead of the signed-out agent.
+browser application.
 
 Available actions depend on both the job and the browser session. For example, a
 running review can be canceled but has no completed output to close, while
@@ -197,7 +180,7 @@ The most common keyboard controls are:
 | `a` | Close or reopen the open review |
 | `c` | Focus its comment field |
 | `l` / `p` | Show its log or prompt |
-| `y` | Copy its review output (falls back when the browser blocks the Clipboard API) |
+| `y` | Copy its review output |
 | `Esc` | Close the detail drawer |
 | `?` | Show all keyboard shortcuts, with a search box |
 
@@ -289,9 +272,7 @@ file (`~/.roborev/config.toml`, or the file passed to
 
 - **Agents** picks the agent, model, and reasoning level for reviews, fixes, and
     analysis, and one backup agent used when the main agent fails or runs out of
-    quota. Signed-out agents are marked `(sign-in needed)` in the picker, and
-    local sessions can click **Check again** to rescan tool folders and shell
-    `PATH`. Choosing **Default** clears that setting. Review and fix agents or
+    quota. Choosing **Default** clears that setting. Review and fix agents or
     models set for one reasoning level, and review and fix backup agents or
     models, are listed under **Overrides**, where **Clear** removes one.
 - **Reviews** sets the review instructions, the files to skip, the lowest
