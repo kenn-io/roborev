@@ -114,6 +114,7 @@ function settings(
   return {
     revision: "test-revision",
     review: { agent: reviewAgent, model: "gpt-test", reasoning: "high" },
+    default_agent: "codex",
     agents: [
       { name: "codex", available: true, sign_in_needed: true },
       { name: "claude-code", available: true, ...offered },
@@ -1554,6 +1555,7 @@ describe("first review", () => {
       offered: "codex",
       current: {
         ...settings(""),
+        default_agent: "claude",
         agents: [
           { name: "codex", available: true },
           { name: "claude-code", available: true, sign_in_needed: true },
@@ -1625,6 +1627,7 @@ describe("first review", () => {
   // One reasoning level still names the signed-out agent.
   const levelNames = (agent: string, from = agent) => ({
     ...settings(""),
+    default_agent: from,
     agents: ["codex", "claude-code"].map((name) => ({
       name,
       available: true,

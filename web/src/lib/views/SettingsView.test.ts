@@ -55,6 +55,7 @@ function makeSettings(): WebSettings {
       reserve_floor_cents: 100,
       agent_costs: { codex: 12, "acp.reviewer": 5 },
     },
+    default_agent: "codex",
     pinned_max_workers: 0,
     agents: [
       { name: "codex", available: true },

@@ -85,9 +85,10 @@ afterEach(() => {
 const codexSignIn = "codex isn't signed in. Run `codex login`.";
 const switchError = "Couldn't switch the review agent. Try again.";
 
-function settings(reviewAgent = "codex") {
+function settings(reviewAgent = "codex", defaultAgent = "codex") {
   return {
     review: { agent: reviewAgent, model: "", reasoning: "" },
+    default_agent: defaultAgent,
     agents: [
       { name: "codex", available: true, sign_in_needed: true },
       { name: "claude-code", available: true },
@@ -270,10 +271,22 @@ describe("ReviewContent", () => {
     expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
   });
 
+  // The daemon names no automatic agent when watched repositories differ.
+  it.each(["codex", ""])(
+    "offers to switch when reviews inherit the default agent %j",
+    async (defaultAgent) => {
+      failOnSignIn();
+      state.getSettings.mockResolvedValue(settings("", defaultAgent));
+      state.automaticAgent = "";
+      render(ReviewContent);
+
+      expect(await offerButton()).toBeEnabled();
+    },
+  );
+
   it("has no switch button when the inherited default is a third agent", async () => {
     failOnSignIn();
-    state.getSettings.mockResolvedValue(settings(""));
-    state.automaticAgent = "gemini";
+    state.getSettings.mockResolvedValue(settings("", "gemini"));
     render(ReviewContent);
     await new Promise((resolve) => setTimeout(resolve));
 
@@ -285,7 +298,7 @@ describe("ReviewContent", () => {
     state.getSettings.mockResolvedValue(settings(""));
     render(ReviewContent);
     const button = await offerButton();
-    state.automaticAgent = "gemini";
+    state.getSettings.mockResolvedValue(settings("", "gemini"));
 
     await fireEvent.click(button);
 

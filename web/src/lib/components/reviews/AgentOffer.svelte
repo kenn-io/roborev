@@ -50,9 +50,12 @@
     return name === "claude" ? "claude-code" : name;
   }
 
-  // The configured default agent, else the one automatic reviews inherit.
-  function currentAgent(settings: WebSettings, automatic: string): string {
-    return agentName(settings.review.agent || automatic);
+  // The agent the global settings give reviews. Per-repository settings don't
+  // count, since a switch doesn't change them.
+  function currentAgent(settings: WebSettings): string {
+    return agentName(
+      settings.review.agent || settings.default_agent || "codex",
+    );
   }
 
   // Whether the settings let `agent` stand in for `from`, which is still signed
@@ -81,15 +84,13 @@
     const at = signIn;
     const from = signedOut;
     const agent = offered;
-    const automatic = stores.roborevDaemon?.getAutomaticReviewAgent() ?? "";
     if (!agent || rechecking || !stores.getCapabilities().editSettings) return;
     const request = runtime.runCommand(
       readSettings.pipe(
         Effect.tap((settings) =>
           Effect.sync(() => {
             offeredFor =
-              canOffer(settings, agent, from) &&
-              currentAgent(settings, automatic) === from
+              canOffer(settings, agent, from) && currentAgent(settings) === from
                 ? at
                 : "";
           }),
@@ -116,10 +117,7 @@
     runtime.runCommand(
       readSettings.pipe(
         Effect.flatMap((settings) => {
-          const current = currentAgent(
-            settings,
-            stores.roborevDaemon?.getAutomaticReviewAgent() ?? "",
-          );
+          const current = currentAgent(settings);
           const allowed = canOffer(settings, agent, from);
           if (allowed && current === agent) return switched;
           if (!allowed || current !== from) {
@@ -137,6 +135,7 @@
           };
           // The update takes no read-only fields.
           delete update.agents;
+          delete update.default_agent;
           delete update.pinned_max_workers;
           return executeRoborevRequest("switch review agent", (signal) =>
             putWebSettings(update, { signal }),
