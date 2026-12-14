@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,11 +14,8 @@ import (
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
-
-type failingFindingWriter struct{}
-
-func (failingFindingWriter) Write([]byte) (int, error) { return 0, errors.New("output failed") }
 
 func TestPreviewGoalFinding(t *testing.T) {
 	thread := goalreview.FindingThread{Ref: "reviews#abc", Finding: 1, Root: kata.FindingRoot{Body: "escape \x1b delete \x7f control \u0085 bidi \u202e"}}
@@ -34,7 +30,7 @@ func TestPreviewGoalFinding(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	cmd.SetOut(&out)
-	id, err := previewGoalFinding(cmd, ep, daemon.EnqueueRequest{})
+	id, err := previewGoalFinding(cmd, ep, daemon.EnqueueRequest{}, false)
 	require.NoError(t, err)
 	assert.Equal(t, "digest", id)
 	assert.Contains(t, out.String(), `\u001b`)
@@ -44,9 +40,13 @@ func TestPreviewGoalFinding(t *testing.T) {
 	var decoded goalreview.FindingThread
 	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
 	assert.Equal(t, thread, decoded)
-	cmd.SetOut(failingFindingWriter{})
-	_, err = previewGoalFinding(cmd, ep, daemon.EnqueueRequest{})
-	require.ErrorContains(t, err, "output failed")
+	out.Reset()
+	_, err = previewGoalFinding(cmd, ep, daemon.EnqueueRequest{}, true)
+	require.NoError(t, err)
+	assert.Empty(t, out.String())
+	cmd.SetOut(failingCLISearchWriter{})
+	_, err = previewGoalFinding(cmd, ep, daemon.EnqueueRequest{}, false)
+	require.ErrorContains(t, err, "output unavailable")
 }
 
 func TestGoalFindingBoundSubmission(t *testing.T) {
@@ -77,6 +77,12 @@ func TestGoalFindingBoundSubmission(t *testing.T) {
 	cmd.Flags().Bool("kata-finding-preview", false, "")
 	require.NoError(t, cmd.Flags().Set("kata-finding", "reviews#abc/1"))
 	require.NoError(t, runGoalReview(cmd, t.TempDir(), goalreview.AgentOptions{}, false, false, false, false, nil, nil))
+	assert.Equal(t, []string{"/api/goal-finding/preview", "/api/goal-finding/submit"}, requests)
+	requests = nil
+	var quietOut bytes.Buffer
+	cmd.SetOut(&quietOut)
+	require.NoError(t, runGoalReview(cmd, t.TempDir(), goalreview.AgentOptions{}, false, false, true, false, nil, nil))
+	assert.Empty(t, quietOut.String())
 	assert.Equal(t, []string{"/api/goal-finding/preview", "/api/goal-finding/submit"}, requests)
 	requests = nil
 	require.NoError(t, cmd.Flags().Set("kata-finding-preview", "true"))
@@ -117,4 +123,20 @@ func TestGoalFindingOldDaemonDoesNotSubmit(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("kata-finding", "reviews#abc/1"))
 	require.ErrorContains(t, runGoalReview(cmd, t.TempDir(), goalreview.AgentOptions{}, false, false, false, false, nil, nil), "preview failed")
 	assert.Equal(t, []string{"/api/goal-finding/preview"}, requests)
+}
+
+func TestGoalFindingQuietAndDisabledPreview(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	for _, args := range [][]string{
+		{"--repo", repo.Path(), "--type", "goal", "--kata-finding", "reviews#abc/1", "--quiet", "--kata-finding-preview"},
+	} {
+		cmd := reviewCmd()
+		cmd.SetArgs(args)
+		require.ErrorContains(t, cmd.Execute(), "does not support --quiet")
+	}
+	cmd := reviewCmd()
+	cmd.SetArgs([]string{"--repo", repo.Path(), "--type", "goal", "--local", "--kata-finding-preview=false", "--agent", "not-a-real-agent"})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "--kata-finding-preview")
 }

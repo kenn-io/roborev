@@ -122,10 +122,11 @@ the review agent as untrusted evidence and stored with the prompt. Anyone with
 access to stored job prompts can read it.
 
 Roborev prints the selected thread before enqueueing. Add
-`--kata-finding-preview` to print it without creating a job. If artifacts or the
-thread change before submission, enqueue fails with a conflict; rerun the
-command to preview the new snapshot. These options require a daemon that
-supports finding previews.
+`--kata-finding-preview` to print it without creating a job. If the snapshot
+captured for submission differs from the preview, enqueue fails with a conflict;
+rerun the command to preview the new snapshot. These options require a daemon
+that supports finding previews. `--quiet` suppresses the thread output while
+retaining the digest check; it cannot be combined with `--kata-finding-preview`.
 
 ## Select the artifacts
 
@@ -249,6 +250,11 @@ do not automatically publish goal findings. To publish explicitly, enable
 `findings = "comments"` or `"summary"` and matching `branches` and `sources`,
 then run `roborev kata create <goal-job-id>`. A review with `--kata-finding` has
 source `goal_evidence`; include it in a hook's `sources` filter if configured.
+This hook also auto-publishes matching failing code reviews. Publishing a goal
+review started without `--kata-finding` requires a hook with no `sources` filter.
+To publish only `--kata-finding` reviews on request, use
+`sources = ["goal_evidence"]`.
+
 Publication does not change the verdict or close an issue. Publication can
 change the watched Kata graph.
 

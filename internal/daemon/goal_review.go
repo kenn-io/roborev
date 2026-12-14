@@ -49,12 +49,19 @@ func (s *Server) enqueueGoalGateReview(ctx context.Context, root string, snapsho
 	return s.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Source: "goal_gate"}, root, snapshot)
 }
 
+func validateGoalReviewRequest(req *EnqueueRequest) error {
+	if req.RepoPath == "" || req.CustomPrompt != "" || req.Agentic || req.GitRef != "" || req.CommitSHA != "" || req.Branch != "" || req.Since != "" || req.Panel != "" || req.DiffContent != "" || len(req.DirtyFiles) > 0 || req.MinSeverity != "" || req.OutputPrefix != "" || (req.JobType != "" && req.JobType != storage.JobTypeGoalReview) {
+		return fmt.Errorf("goal review requires repo_path and rejects commit selectors, panels, custom prompts and agentic inputs")
+	}
+	return nil
+}
+
 func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueRequest, configRoot string, captured *goalreview.Snapshot) (*RawJSONOutput, error) {
 	bad := func(err error) (*RawJSONOutput, error) {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
-	if req.RepoPath == "" || req.CustomPrompt != "" || req.Agentic || req.GitRef != "" || req.CommitSHA != "" || req.Branch != "" || req.Since != "" || req.Panel != "" || req.DiffContent != "" || len(req.DirtyFiles) > 0 || req.MinSeverity != "" || req.OutputPrefix != "" || (req.JobType != "" && req.JobType != storage.JobTypeGoalReview) {
-		return bad(fmt.Errorf("goal review requires repo_path and rejects commit selectors, panels, custom prompts and agentic inputs"))
+	if err := validateGoalReviewRequest(&req); err != nil {
+		return bad(err)
 	}
 	root, err := gitrepo.Root(ctx, req.RepoPath)
 	if err != nil {
@@ -108,7 +115,9 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	}
 	job.RepoPath = repo.RootPath
 	job.RepoName = repo.Name
-	s.broadcaster.Broadcast(Event{Type: "goal_review.enqueued", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: repo.RootPath, RepoName: repo.Name, SHA: job.GitRef, Branch: job.Branch, Agent: job.Agent, WorktreePath: worktree})
+	event := eventForJob("goal_review.enqueued", job, job.ID)
+	event.WorktreePath = worktree
+	s.broadcaster.Broadcast(event)
 	s.workerPool.wake()
 	return rawJSONOutput(http.StatusCreated, EnqueueCreatedResponse{ReviewJob: job, UUID: *job.UUID})
 }
@@ -173,7 +182,9 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 		fail(err)
 		return
 	}
-	event := Event{Type: "goal_review.started", TS: time.Now(), JobID: job.ID, JobUUID: job.UUID, Repo: job.RepoPath, RepoName: job.RepoName, SHA: job.GitRef, Branch: job.Branch, Agent: a.Name(), WorktreePath: job.WorktreePath}
+	event := eventForJob("goal_review.started", job, job.ID)
+	event.Agent = a.Name()
+	event.WorktreePath = job.WorktreePath
 	wp.broadcaster.Broadcast(event)
 	wp.markAgentInvoked(workerID, job, a)
 	runner := wp.goalReviewRunner

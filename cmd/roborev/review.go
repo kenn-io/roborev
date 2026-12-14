@@ -70,6 +70,7 @@ func reviewCmd() *cobra.Command {
 		specFile    string
 		planFile    string
 	)
+	var findingPreview bool
 
 	cmd := &cobra.Command{
 		Use:   "review [commit | start end]",
@@ -130,6 +131,10 @@ Examples:
 				return withHint(invalidValue(fmt.Errorf("not a git repository: %w", err)), "change into a git repository, or pass --repo <path>; then run 'roborev init' for setup")
 			}
 
+			if quiet && findingPreview {
+				return usageErr(cmd, fmt.Errorf("--kata-finding-preview does not support --quiet"))
+			}
+
 			if reviewType == config.ReviewTypeGoal {
 				if len(args) != 0 {
 					return usageErr(cmd, fmt.Errorf("goal review takes no commit arguments"))
@@ -139,7 +144,7 @@ Examples:
 						return usageErr(cmd, fmt.Errorf("goal review does not support --%s", name))
 					}
 				}
-				if err := validateGoalFindingFlags(true, local, cmd.Flags().Changed("kata-finding"), cmd.Flags().Changed("kata-finding-preview")); err != nil {
+				if err := validateGoalFindingFlags(true, local, cmd.Flags().Changed("kata-finding"), findingPreview); err != nil {
 					return usageErr(cmd, err)
 				}
 				var spec, plan *string
@@ -151,7 +156,7 @@ Examples:
 				}
 				return runGoalReview(cmd, root, goalreview.AgentOptions{Agent: agent, Model: model, Provider: provider, Reasoning: reasoning}, local, wait, quiet, all, spec, plan)
 			}
-			if err := validateGoalFindingFlags(false, local, cmd.Flags().Changed("kata-finding"), cmd.Flags().Changed("kata-finding-preview")); err != nil {
+			if err := validateGoalFindingFlags(false, local, cmd.Flags().Changed("kata-finding"), findingPreview); err != nil {
 				return usageErr(cmd, err)
 			}
 			if cmd.Flags().Changed("spec") || cmd.Flags().Changed("plan") {
@@ -473,7 +478,7 @@ Examples:
 	cmd.Flags().StringVar(&specFile, "spec", "", "Superpowers design spec for --type goal")
 	cmd.Flags().StringVar(&planFile, "plan", "", "Superpowers implementation plan for --type goal")
 	cmd.Flags().String("kata-finding", "", "include a prior Kata finding thread (project#issue/n) in a goal review")
-	cmd.Flags().Bool("kata-finding-preview", false, "show the selected thread without enqueuing")
+	cmd.Flags().BoolVar(&findingPreview, "kata-finding-preview", false, "show the selected thread without enqueuing")
 	cmd.Flags().StringVar(&provider, "provider", "", "provider for pi agent (e.g. anthropic, openai)")
 	cmd.Flags().StringVar(&minSeverity, "min-severity", "", "minimum severity threshold: critical, high, medium, low")
 	cmd.Flags().StringVar(&panel, "panel", "", "review panel to fan out to (config panel name; 'none' forces single-agent)")

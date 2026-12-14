@@ -218,3 +218,18 @@ func TestAnalyzeThreadAnomaliesAndBodyLimit(t *testing.T) {
 		assert.Contains(t, body, "Finding 1 from a roborev review.")
 	})
 }
+
+func TestAmbiguousFindingMarker(t *testing.T) {
+	issue := gen.ShowIssueOut{Author: "author"}
+	marker := "<!-- roborev:v1 review=12345678-1234-1234-1234-123456789abc n=0 -->"
+	other := "<!-- roborev:v1 review=12345678-1234-1234-1234-123456789abc n=1 -->"
+	comments := []gen.CommentOut{{Author: "author", Body: marker + other}}
+	assert.True(t, AmbiguousFindingMarker(issue, comments, 0))
+	assert.True(t, AmbiguousFindingMarker(issue, comments, 1))
+	assert.False(t, AmbiguousFindingMarker(issue, comments, 2))
+	comments[0].Author = "reviewer"
+	assert.False(t, AmbiguousFindingMarker(issue, comments, 0))
+	comments[0].Author = "author"
+	comments[0].Body = "ordinary discussion"
+	assert.False(t, AmbiguousFindingMarker(issue, comments, 0))
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -28,7 +29,7 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	claimed, err := server.db.ClaimJob("worker")
 	require.NoError(t, err)
 	require.Equal(t, original.ID, claimed.ID)
-	doc := goalreview.Document([]goalreview.Finding{{Severity: "high", Message: "Missing checkpoint", Fix: "Add checkpoint", Location: goalreview.Location{File: "docs/superpowers/specs/feature-design.md", Line: 1}}})
+	doc := goalreview.Document([]goalreview.Finding{{Severity: "high", Message: "Missing checkpoint", Fix: "Add checkpoint", Location: goalreview.Location{File: "docs/superpowers/specs/feature-design.md", Line: 1}}, {Severity: "medium", Message: "Sibling finding", Fix: "Sibling remedy", Location: goalreview.Location{File: "docs/superpowers/specs/feature-design.md", Line: 2}}})
 	raw, err := doc.MarshalJSON()
 	require.NoError(t, err)
 	require.NoError(t, server.db.CompleteJobResult(original.ID, "pi", storage.ReviewCompletion{Output: doc.Markdown(""), Verdict: storage.VerdictFromPassed(false), StructuredOutput: raw}))
@@ -41,7 +42,7 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	code, again := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: original.ID})
 	require.Equal(t, http.StatusOK, code)
-	require.Len(t, again.Roots, 1)
+	require.Len(t, again.Roots, 2)
 	assert.Equal(t, published.IssueUID, again.IssueUID)
 	code, _ = doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{JobID: original.ID, Target: "1", Kind: "refute", Body: "A concrete counterexample demonstrates that this checkpoint is already required."})
 	require.Equal(t, http.StatusOK, code)
@@ -66,6 +67,7 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	assert.Empty(t, original.Source)
 	assert.Equal(t, storage.JobSourceGoalEvidence, job.Source)
 	assert.Contains(t, job.Prompt, "counterexample")
+	assert.NotContains(t, job.Prompt, "Sibling finding")
 	assert.NotContains(t, original.Prompt, "counterexample")
 	previous := preview.SnapshotID
 	for _, kind := range []string{"confirm", "supersede"} {
@@ -79,10 +81,10 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	}
 	issue := fake.FindByUID(published.IssueUID)
 	require.NotNil(t, issue)
-	require.GreaterOrEqual(t, len(issue.Comments), 2)
+	require.GreaterOrEqual(t, len(issue.Comments), 3)
 	edited := time.Unix(100, 0)
-	issue.Comments[1].Body = "Edited synthetic counterexample"
-	issue.Comments[1].EditedAt = &edited
+	issue.Comments[2].Body = "Edited synthetic counterexample"
+	issue.Comments[2].EditedAt = &edited
 	code, next := doDaemonJSON[KataFindingPreviewResponse](t, server, http.MethodPost, "/api/goal-finding/preview", req)
 	require.Equal(t, http.StatusOK, code)
 	assert.NotEqual(t, previous, next.SnapshotID)
@@ -98,16 +100,40 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	claimed, err = server.db.ClaimJob("worker")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, server.db.CompleteJobResult(job.ID, "pi", storage.ReviewCompletion{Output: doc.Markdown(""), Verdict: storage.VerdictFromPassed(false), StructuredOutput: raw}))
+
+	var agentPrompts []string
+	server.workerPool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, captured goalreview.Snapshot, prepared prompt.SnapshotResult) ([]goalreview.Finding, error) {
+		assert.Equal(t, preview.SnapshotID, captured.ID())
+		agentPrompts = append(agentPrompts, prepared.Prompt)
+		return []goalreview.Finding{{Severity: "high", Message: "Synthetic finding", Fix: "Synthetic remedy", Location: goalreview.Location{File: "spec.md", Line: 1}}}, nil
+	})
+	subscriber, events := server.broadcaster.Subscribe("")
+	defer server.broadcaster.Unsubscribe(subscriber)
+	server.workerPool.processGoalReview(t.Context(), "worker", claimed, server.configWatcher.Config())
+	require.Len(t, agentPrompts, 1)
+	assert.Contains(t, agentPrompts[0], "counterexample")
+	assert.NotContains(t, agentPrompts[0], "Edited synthetic")
+	assert.NotContains(t, agentPrompts[0], "Sibling finding")
+	for range 2 {
+		event := <-events
+		assert.Equal(t, storage.JobSourceGoalEvidence, event.Source)
+	}
+
 	code, _ = doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: job.ID})
 	assert.Equal(t, http.StatusOK, code)
-	require.NoError(t, server.db.ReenqueueJob(original.ID, storage.ReenqueueOpts{}))
-	replay, err := server.db.GetJobByID(original.ID)
+	require.NoError(t, server.db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	replay, err := server.db.GetJobByID(job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, original.Prompt, replay.Prompt)
+	assert.Equal(t, job.Prompt, replay.Prompt)
 	replaySnapshot, err := goalreview.ParseSnapshot(replay.Prompt)
 	require.NoError(t, err)
 	assert.Equal(t, replay.GitRef, replaySnapshot.ID())
+	claimed, err = server.db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	server.workerPool.processGoalReview(t.Context(), "worker", claimed, server.configWatcher.Config())
+	require.Len(t, agentPrompts, 2)
+	assert.Equal(t, agentPrompts[0], agentPrompts[1])
 
 }
 
@@ -196,4 +222,27 @@ func TestGoalFindingDoesNotMatchWatcher(t *testing.T) {
 		assert.False(t, goalJobMatches(storage.ReviewJob{RepoPath: root, Source: source}, root))
 	}
 	assert.True(t, goalJobMatches(storage.ReviewJob{RepoPath: root}, root))
+}
+
+func TestGoalFindingRejectsUnknownAndAnalysisFields(t *testing.T) {
+	server, _ := kataAPIServer(t)
+	for _, path := range []string{"/api/goal-finding/preview", "/api/goal-finding/submit"} {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"repo_path":".","review_type":"goal","kata_finding":"reviews#abc/1","spec_flie":"wrong.md"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		selector := "reviews#abc/1"
+		for _, input := range []EnqueueRequest{
+			{RepoPath: ".", ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest", AnalysisType: "security"},
+			{RepoPath: ".", ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest", AnalysisFiles: []string{"file.go"}},
+			{RepoPath: ".", ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest", AnalysisCommitSHA: "abc"},
+		} {
+			if path == "/api/goal-finding/preview" {
+				input.KataFindingSnapshotID = ""
+			}
+			code, _ := doDaemonJSON[ErrorResponse](t, server, http.MethodPost, path, input)
+			assert.Equal(t, http.StatusBadRequest, code)
+		}
+	}
 }

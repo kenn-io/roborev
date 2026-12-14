@@ -171,9 +171,11 @@ type = "kata"
 | `auto_design` | Design reviews that roborev added automatically |
 | `review_prompt` | Reviews that automation queued with a [supplied review prompt](/docs/automation/supplied-review-prompts/) |
 | `scheduled` | Scheduled analysis jobs |
+| `goal_evidence` | Goal reviews with a selected Kata finding thread |
 
-Reviews you start yourself, such as `roborev review`, have no source. A hook
-with a non-empty `sources` list never runs for them.
+Most reviews you start yourself, such as `roborev review`, have no source. A
+hook with a non-empty `sources` list never runs for those reviews. Goal reviews
+with `--kata-finding` use the `goal_evidence` source.
 
 ## Template Variables
 

@@ -31,6 +31,9 @@ func TestFindingThreadSnapshot(t *testing.T) {
 	assert.Contains(t, BuildPrompt(snapshot.WithFindingThread(thread)), "truncated comment list")
 	_, err = NewFindingThread("reviews#abc", "issue", 3, analysis)
 	require.Error(t, err)
+	analysis.Truncated = true
+	_, err = NewFindingThread("reviews#abc", "issue", 3, analysis)
+	require.ErrorContains(t, err, "truncated")
 	analysis.Roots[0].State = "ambiguous"
 	_, err = NewFindingThread("reviews#abc", "issue", 1, analysis)
 	require.Error(t, err)
