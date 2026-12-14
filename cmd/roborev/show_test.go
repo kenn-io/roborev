@@ -967,10 +967,7 @@ func TestShowAndWaitUseRepositoryForSharedCommit(t *testing.T) {
 	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
 		t.Setenv(name, "")
 	}
-	bin := filepath.Join(fixture, "bin")
-	require.NoError(t, os.Mkdir(bin, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "agentsview"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(testutil.MockExecutable(t, "agentsview", 1))
 
 	a := newTestGitRepo(t)
 	sha := a.CommitFile("shared.txt", "shared", "shared")
