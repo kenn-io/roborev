@@ -49,12 +49,12 @@ func CaptureAttachments(ctx context.Context, client AttachmentClient, issue, spe
 		snapshot.Artifacts = append(snapshot.Artifacts, Artifact{Kind: role, Path: ref.Name + "@" + ref.Version, Content: string(data), Attachment: ref})
 	}
 	if len(refs) == 2 {
-		if refs[0].Name == refs[1].Name {
-			return Snapshot{}, fmt.Errorf("spec and plan names must differ")
-		}
 		ref, err := specReference(snapshot.Artifacts[1].Content)
 		if err != nil {
 			return Snapshot{}, err
+		}
+		if refs[0].Name == refs[1].Name && (ref != "" || refs[0].Version == refs[1].Version) {
+			return Snapshot{}, fmt.Errorf("spec and plan names are ambiguous")
 		}
 		designated := isDesignatedSpecPath(ref) && ref == "docs/superpowers/specs/"+refs[0].Name
 		if ref != "" && ref != refs[0].Name && !designated {

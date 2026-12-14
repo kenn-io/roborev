@@ -132,3 +132,29 @@ func TestAttachmentFindingProvenance(t *testing.T) {
 	assert.Contains(t, RenderWithSnapshot(nil, snapshot), "feature-design.md@v1")
 	assert.Equal(t, "Goal review complete.", Document(findings).Summary)
 }
+
+func TestAttachmentSameNameAmbiguity(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		planVersion string
+		planContent string
+		valid       bool
+	}{
+		{"distinct versions without reference", "v2", "plan", true},
+		{"distinct versions with reference", "v2", "Spec: spec.md\nplan", false},
+		{"same version without reference", "v1", "plan", false},
+		{"same version with reference", "v1", "Spec: spec.md\nplan", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &attachmentFixture{refs: map[string]kata.Attachment{"s": {ID: "s", Name: "spec.md", Version: "v1", Project: "example"}, "p": {ID: "p", Name: "spec.md", Version: tc.planVersion, Project: "example"}}, content: map[string][]byte{"s": []byte("spec"), "p": []byte(tc.planContent)}}
+			snapshot, err := CaptureAttachments(t.Context(), f, "issue", "s", "p")
+			if tc.valid {
+				require.NoError(t, err)
+				require.Len(t, snapshot.Artifacts, 2)
+				assert.NotEqual(t, snapshot.Artifacts[0].Path, snapshot.Artifacts[1].Path)
+			} else {
+				require.ErrorContains(t, err, "ambiguous")
+			}
+		})
+	}
+}
