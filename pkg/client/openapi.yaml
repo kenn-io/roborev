@@ -1411,6 +1411,13 @@ components:
     EnqueueCreatedResponse:
       additionalProperties: false
       properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/EnqueueCreatedResponse.json
+          format: uri
+          readOnly: true
+          type: string
         agent:
           type: string
         agentic:
@@ -1615,6 +1622,10 @@ components:
         hold_synthesis:
           type: boolean
         job_type:
+          type: string
+        kata_finding:
+          type: string
+        kata_finding_snapshot_id:
           type: string
         min_severity:
           type: string
@@ -3192,6 +3203,26 @@ components:
         - closed_reviews
         - resolution_rate
       type: object
+    FindingThread:
+      additionalProperties: false
+      properties:
+        finding:
+          format: int64
+          type: integer
+        issue_uid:
+          type: string
+        ref:
+          type: string
+        root:
+          $ref: "#/components/schemas/FindingRoot"
+        truncated:
+          type: boolean
+      required:
+        - ref
+        - issue_uid
+        - finding
+        - root
+      type: object
     FixJobRequest:
       additionalProperties: false
       properties:
@@ -3605,6 +3636,24 @@ components:
       required:
         - state
         - roots
+      type: object
+    KataFindingPreviewResponse:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/KataFindingPreviewResponse.json
+          format: uri
+          readOnly: true
+          type: string
+        finding:
+          $ref: "#/components/schemas/FindingThread"
+        snapshot_id:
+          type: string
+      required:
+        - snapshot_id
+        - finding
       type: object
     KataPublishRequest:
       additionalProperties: false
@@ -7673,6 +7722,79 @@ paths:
       summary: Export completed reviews
       tags:
         - reviews
+  /api/goal-finding/preview:
+    post:
+      operationId: preview-goal-finding
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnqueueRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KataFindingPreviewResponse"
+          description: HTTP 200 response
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: HTTP 400 response
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: HTTP 403 response
+      summary: Preview a goal review finding thread
+      tags:
+        - jobs
+  /api/goal-finding/submit:
+    post:
+      operationId: submit-goal-finding
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnqueueRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: {}
+          description: OK
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnqueueCreatedResponse"
+          description: HTTP 201 response
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: HTTP 400 response
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: HTTP 403 response
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: HTTP 409 response
+      summary: Enqueue a goal review with a previewed finding thread
+      tags:
+        - jobs
   /api/goal-review:
     post:
       operationId: goal-review

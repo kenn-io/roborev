@@ -1,0 +1,120 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/goalreview"
+	"go.kenn.io/roborev/internal/kata"
+	"go.kenn.io/roborev/internal/storage"
+)
+
+type failingFindingWriter struct{}
+
+func (failingFindingWriter) Write([]byte) (int, error) { return 0, errors.New("output failed") }
+
+func TestPreviewGoalFinding(t *testing.T) {
+	thread := goalreview.FindingThread{Ref: "reviews#abc", Finding: 1, Root: kata.FindingRoot{Body: "escape \x1b delete \x7f control \u0085 bidi \u202e"}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/goal-finding/preview", r.URL.Path)
+		assert.NoError(t, json.NewEncoder(w).Encode(daemon.KataFindingPreviewResponse{SnapshotID: "digest", Finding: thread}))
+	}))
+	t.Cleanup(server.Close)
+	ep, err := daemon.ParseEndpoint(server.URL)
+	require.NoError(t, err)
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetOut(&out)
+	id, err := previewGoalFinding(cmd, ep, daemon.EnqueueRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, "digest", id)
+	assert.Contains(t, out.String(), `\u001b`)
+	assert.Contains(t, out.String(), `\u007f`)
+	assert.Contains(t, out.String(), `\u0085`)
+	assert.Contains(t, out.String(), `\u202e`)
+	var decoded goalreview.FindingThread
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	assert.Equal(t, thread, decoded)
+	cmd.SetOut(failingFindingWriter{})
+	_, err = previewGoalFinding(cmd, ep, daemon.EnqueueRequest{})
+	require.ErrorContains(t, err, "output failed")
+}
+
+func TestGoalFindingBoundSubmission(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ping" {
+			newMockRefineState().handlePing(w, r)
+			return
+		}
+		requests = append(requests, r.URL.Path)
+		var req daemon.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		assert.NotNil(t, req.KataFinding)
+		if r.URL.Path == "/api/goal-finding/preview" {
+			respondJSON(w, http.StatusOK, daemon.KataFindingPreviewResponse{SnapshotID: "snapshot", Finding: goalreview.FindingThread{Ref: "reviews#abc", Finding: 1}})
+		} else {
+			assert.Equal(t, "/api/goal-finding/submit", r.URL.Path)
+			assert.Equal(t, "snapshot", req.KataFindingSnapshotID)
+			respondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 7})
+		}
+	}))
+	t.Cleanup(server.Close)
+	patchServerAddr(t, server.URL)
+	cmd, _ := newTestCmd(t)
+	cmd.SetContext(t.Context())
+	cmd.Flags().String("kata-finding", "", "")
+	cmd.Flags().Bool("kata-finding-preview", false, "")
+	require.NoError(t, cmd.Flags().Set("kata-finding", "reviews#abc/1"))
+	require.NoError(t, runGoalReview(cmd, t.TempDir(), goalreview.AgentOptions{}, false, false, false, false, nil, nil))
+	assert.Equal(t, []string{"/api/goal-finding/preview", "/api/goal-finding/submit"}, requests)
+	requests = nil
+	require.NoError(t, cmd.Flags().Set("kata-finding-preview", "true"))
+	require.NoError(t, runGoalReview(cmd, t.TempDir(), goalreview.AgentOptions{}, false, false, false, false, nil, nil))
+	assert.Equal(t, []string{"/api/goal-finding/preview"}, requests)
+}
+
+func TestGoalFindingFlagValidation(t *testing.T) {
+	for _, tc := range []struct {
+		goal, local, finding, preview bool
+		want                          string
+	}{
+		{false, false, true, false, "--type goal"},
+		{true, true, true, false, "--local"},
+		{true, false, false, true, "requires --kata-finding"},
+	} {
+		require.ErrorContains(t, validateGoalFindingFlags(tc.goal, tc.local, tc.finding, tc.preview), tc.want)
+	}
+	require.NoError(t, validateGoalFindingFlags(true, false, true, true))
+}
+
+func TestGoalFindingOldDaemonDoesNotSubmit(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ping" {
+			newMockRefineState().handlePing(w, r)
+			return
+		}
+		requests = append(requests, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	patchServerAddr(t, server.URL)
+	cmd, _ := newTestCmd(t)
+	cmd.SetContext(t.Context())
+	cmd.Flags().String("kata-finding", "", "")
+	require.NoError(t, cmd.Flags().Set("kata-finding", "reviews#abc/1"))
+	require.ErrorContains(t, runGoalReview(cmd, t.TempDir(), goalreview.AgentOptions{}, false, false, false, false, nil, nil), "preview failed")
+	assert.Equal(t, []string{"/api/goal-finding/preview"}, requests)
+}
