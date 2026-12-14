@@ -69,10 +69,10 @@ fi
 
 # --- Step 2: Build Docker image ---
 if [[ "$SKIP_BUILD" == false ]]; then
-    ROBOREV_VERSION="${ROBOREV_SCREENSHOT_VERSION:-$(cd "$REPO" && git tag --sort=-v:refname | grep -E '^v[0-9]+\.' | head -1 || echo "dev")}"
-    echo "==> Building Docker image: $IMAGE_NAME (version: $ROBOREV_VERSION)"
+    # The screenshots show the build's version. Keep the Dockerfile's fixed
+    # "dev" so they change only when a view changes, not at each release.
+    echo "==> Building Docker image: $IMAGE_NAME"
     DOCKER_BUILDKIT=1 docker build \
-        --build-arg "VERSION=$ROBOREV_VERSION" \
         -t "$IMAGE_NAME" \
         -f "$SCRIPT_DIR/Dockerfile" "$REPO"
     echo ""
