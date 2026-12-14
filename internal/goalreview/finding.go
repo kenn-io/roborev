@@ -19,13 +19,13 @@ type FindingThread struct {
 }
 
 func ParseFindingRef(s string) (string, int, error) {
-	ref, number, ok := strings.Cut(s, "/")
-	project, issue, qualified := strings.Cut(ref, "#")
+	project, rest, qualified := strings.Cut(s, "#")
+	issue, number, ok := strings.Cut(rest, "/")
 	n, err := strconv.Atoi(number)
-	if !ok || !qualified || project == "" || issue == "" || strings.ContainsAny(project+issue, "#/ \t\n\r") || err != nil || n < 1 || strconv.Itoa(n) != number {
+	if !ok || !qualified || strings.TrimSpace(project) == "" || issue == "" || strings.ContainsAny(issue, "#/ \t\n\r") || err != nil || n < 1 || strconv.Itoa(n) != number {
 		return "", 0, fmt.Errorf("finding selector must be project#issue/n")
 	}
-	return ref, n, nil
+	return project + "#" + issue, n, nil
 }
 
 func NewFindingThread(ref, uid string, n int, a kata.ThreadAnalysis) (FindingThread, error) {
