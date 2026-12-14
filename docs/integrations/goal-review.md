@@ -37,14 +37,16 @@ roborev review --type goal --attachment-issue project#abc4 \
   --spec-attachment FULL_SPEC_ID --plan-attachment FULL_PLAN_ID
 ```
 
-The command prints the selected versions, issue graph count, reviewer, storage
-and routing details, and a confirmation digest. It exits unsuccessfully without
-queueing. Repeat it with `--confirm-attachments DIGEST` to queue the same
-preview. If the preview changes, inspect the new digest before confirming. The
-attachment options cannot be combined with `--local`, `--spec`, or `--plan`.
-Each attachment download, including its body, must finish within Kata’s
-five-second request budget or the command fails before queueing. This deadline
-prevents a stalled server from hanging the review.
+The command prints the selected versions, snapshot ID, issue graph count,
+reviewer, storage and routing details, and a confirmation digest. It exits
+unsuccessfully without queueing. Repeat it with `--confirm-attachments DIGEST`
+to queue the same preview. Edits to any open issue invalidate confirmation and
+change the snapshot ID. If the preview changes, inspect the new digest before
+confirming. The attachment options cannot be combined with `--local`, `--spec`,
+or `--plan`. Each attachment download, including its body, must finish within 75
+minutes, matching Kata’s streaming transfer deadline at `kenn-io/kata@89bf5e69`
+(`internal/federationsigning/attachment_transfer.go:24` and
+`internal/daemon/federation_signing.go:139`).
 
 Budget routing does not substitute a different reviewer for these confirmed
 jobs. The daemon stores the frozen documents and open issues in its review
@@ -140,10 +142,12 @@ Goal review takes no commit arguments. Commit selectors, dirty/branch reviews,
 panels, and minimum-severity filtering are unsupported. `--spec` and `--plan`
 are available only with `--type goal`. Queued results appear in the existing
 show, list, and wait commands. Retry and rerun retain the original documents and
-graph, even if the files have changed or disappeared. After editing intent,
-enqueue a new review to capture the new evidence. Goal reviews cannot be used as
-parents or candidates in the code-fix workflow; address their findings in the
-spec, plan, or Kata authoring workflow.
+graph, even if the files have changed or disappeared. A rerun without an
+explicit `--model` resolves its model from current configuration again, without
+a new attachment preview. After editing intent, enqueue a new review to capture
+the new evidence. Goal reviews cannot be used as parents or candidates in the
+code-fix workflow; address their findings in the spec, plan, or Kata authoring
+workflow.
 
 ## Select the artifacts
 

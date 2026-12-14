@@ -1,11 +1,15 @@
 package kata
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,4 +109,81 @@ func TestAttachmentDownloadPreservesKataError(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound)
 	assert.Equal(t, "version_pruned", ErrorCode(err))
 	require.ErrorContains(t, err, "version is gone")
+}
+
+func TestAttachmentMetadataMarkdownAndMissingChecksum(t *testing.T) {
+	id := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	meta := map[string]any{"name": "SPEC.MD", "docbank_version": "6f1c2e8a-2222-4222-8222-222222222222", "size": 3, "sha256": strings.Repeat("a", 64)}
+	metadata := map[string]any{"attachment." + id: meta}
+	ref, err := decodeAttachment(metadata, "issue", "abcd", "project", id)
+	require.NoError(t, err)
+	assert.Equal(t, "SPEC.MD", ref.Name)
+	delete(meta, "sha256")
+	_, err = decodeAttachment(metadata, "issue", "abcd", "project", id)
+	require.ErrorIs(t, err, ErrInvalidResponse)
+	require.ErrorContains(t, err, "upgrade Kata")
+	require.ErrorContains(t, err, "reattach")
+}
+
+type delayedAttachmentBody struct {
+	ctx   context.Context
+	delay time.Duration
+	done  bool
+}
+
+func (b *delayedAttachmentBody) Read(p []byte) (int, error) {
+	if b.done {
+		return 0, io.EOF
+	}
+	select {
+	case <-time.After(b.delay):
+		b.done = true
+		return copy(p, "abc"), nil
+	case <-b.ctx.Done():
+		return 0, b.ctx.Err()
+	}
+}
+
+func (*delayedAttachmentBody) Close() error { return nil }
+
+func TestAttachmentTransferDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		timeout       time.Duration
+		callerTimeout time.Duration
+		delay         time.Duration
+		attachment    bool
+		wantSuccess   bool
+	}{
+		{"default attachment", 0, 0, 6 * time.Second, true, true},
+		{"transfer deadline", 0, 0, 76 * time.Minute, true, false},
+		{"explicit attachment", 2 * time.Second, 0, 6 * time.Second, true, false},
+		{"caller deadline", 0, 2 * time.Second, 6 * time.Second, true, false},
+		{"default JSON", 0, 0, 6 * time.Second, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &delayedAttachmentBody{ctx: r.Context(), delay: tc.delay}}, nil
+				})}
+				tr := transportFor(t, "https://kata.example.com", "key", func(o *transportOptions) { o.HTTPClient = client; o.Timeout = tc.timeout })
+				ctx := t.Context()
+				if tc.callerTimeout > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.callerTimeout)
+					defer cancel()
+				}
+				resp, err := tr.send(ctx, http.MethodGet, "/content", nil, nil, nil, tc.attachment, http.StatusOK)
+				require.NoError(t, err)
+				defer func() { _ = resp.Body.Close() }()
+				data, err := io.ReadAll(resp.Body)
+				if tc.wantSuccess {
+					require.NoError(t, err)
+					assert.Equal(t, "abc", string(data))
+				} else {
+					require.Error(t, err)
+				}
+			})
+		})
+	}
 }

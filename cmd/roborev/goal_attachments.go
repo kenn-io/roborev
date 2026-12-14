@@ -64,7 +64,7 @@ func printGoalAttachments(cmd *cobra.Command, result daemon.GoalAttachmentsRespo
 	if len(p.Artifacts) > 0 {
 		uid = p.Artifacts[0].Attachment.IssueUID
 	}
-	cmd.Printf("Kata issue: %s#%s (%s), %d open issues included\n", safe(p.Project), safe(p.Issue), safe(uid), p.OpenIssues)
+	cmd.Printf("Kata issue: %s#%s (%s), %d open issues included\nSnapshot ID: %s\nEdits to any open issue invalidate this confirmation.\n", safe(p.Project), safe(p.Issue), safe(uid), p.OpenIssues, safe(p.SnapshotID))
 	for _, item := range p.Artifacts {
 		a := item.Attachment
 		origin := a.Origin

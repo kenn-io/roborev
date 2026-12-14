@@ -99,7 +99,13 @@ func decodeAttachment(metadata map[string]any, issueUID, shortID, project, id st
 		SHA256  string `json:"sha256"`
 		Size    *int64 `json:"size"`
 	}
-	if err := json.Unmarshal(data, &meta); err != nil || meta.Size == nil || *meta.Size < 0 || *meta.Size > maxReviewAttachmentBytes || !attachmentHashPattern.MatchString(meta.SHA256) {
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return Attachment{}, fmt.Errorf("%w: invalid attachment metadata", ErrInvalidResponse)
+	}
+	if meta.SHA256 == "" {
+		return Attachment{}, fmt.Errorf("%w: attachment checksum missing; upgrade Kata to a version that saves attachment SHA-256 checksums and reattach the file", ErrInvalidResponse)
+	}
+	if meta.Size == nil || *meta.Size < 0 || *meta.Size > maxReviewAttachmentBytes || !attachmentHashPattern.MatchString(meta.SHA256) {
 		return Attachment{}, fmt.Errorf("%w: invalid attachment size or checksum", ErrInvalidResponse)
 	}
 	version, err := uuid.Parse(meta.Version) //nolint:forbidigo // Kata metadata is a foreign JSON text boundary.
@@ -109,7 +115,7 @@ func decodeAttachment(metadata map[string]any, issueUID, shortID, project, id st
 	if meta.Origin != "" && !attachmentIDPattern.MatchString(meta.Origin) {
 		return Attachment{}, fmt.Errorf("%w: invalid attachment origin", ErrInvalidResponse)
 	}
-	if !utf8.ValidString(meta.Name) || meta.Name == "" || path.Base(meta.Name) != meta.Name || strings.ContainsAny(meta.Name, `\\/`) || strings.ContainsFunc(meta.Name, unicode.IsControl) || !strings.HasSuffix(meta.Name, ".md") {
+	if !utf8.ValidString(meta.Name) || meta.Name == "" || path.Base(meta.Name) != meta.Name || strings.ContainsAny(meta.Name, `\\/`) || strings.ContainsFunc(meta.Name, unicode.IsControl) || !strings.EqualFold(path.Ext(meta.Name), ".md") {
 		return Attachment{}, fmt.Errorf("%w: attachment name must be a Markdown basename", ErrInvalidResponse)
 	}
 	if err := validatePathSegment(issueUID); err != nil {
@@ -119,8 +125,8 @@ func decodeAttachment(metadata map[string]any, issueUID, shortID, project, id st
 }
 
 // ReadAttachment fetches precisely the declared length and verifies its checksum.
-// The complete download must finish within the five-second Kata request budget
-// so a stalled server cannot hang the review; failure occurs before queueing.
+// The default complete-download deadline matches Kata’s 75-minute streaming
+// transfer budget; caller cancellation and an explicit timeout still apply.
 func (c *APIClient) ReadAttachment(ctx context.Context, a Attachment) ([]byte, error) {
 	if a.Size < 0 || a.Size > maxReviewAttachmentBytes || !attachmentIDPattern.MatchString(a.ID) || validatePathSegment(a.IssueUID) != nil {
 		return nil, ErrInvalidResponse
@@ -137,7 +143,11 @@ func (c *APIClient) ReadAttachment(ctx context.Context, a Attachment) ([]byte, e
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return readAttachmentContent(resp.Body, a)
+	data, err := readAttachmentContent(resp.Body, a)
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return data, err
 }
 
 func readAttachmentContent(body io.Reader, a Attachment) ([]byte, error) {
