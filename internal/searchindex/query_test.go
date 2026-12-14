@@ -447,3 +447,33 @@ func TestSearchLexicalBoundsIdentifiersAndKeepsMembersPastTheWindow(t *testing.T
 		})
 	}
 }
+
+func TestSearchLexicalIdentifierGroupGate(t *testing.T) {
+	index := openQueryTestIndex(t)
+	docs := []searchdoc.Document{
+		queryTestDocument(1, "older", "older review", queryDocOptions{}),
+		queryTestDocument(2, "panel", "identifier review", queryDocOptions{}),
+		queryTestDocument(3, "panel", "main in prose", queryDocOptions{branch: "feature"}),
+		queryTestDocument(4, "newer", "newer review", queryDocOptions{}),
+		queryTestDocument(5, "prose", strings.Repeat("main ", 30), queryDocOptions{branch: "feature"}),
+	}
+	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
+	require.NoError(t, err)
+
+	groups, err := index.SearchLexical(t.Context(), "main", SearchFilters{}, 2)
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+	assert.Equal(t, []string{"newer", "panel"}, []string{groups[0].Key, groups[1].Key})
+	require.Len(t, groups[1].Members, 2)
+	assert.Equal(t, docs[1].DocKey, groups[1].Members[0].DocKey)
+	assert.True(t, groups[1].Members[0].Identifier)
+	assert.Equal(t, docs[1].Content, groups[1].Members[0].Excerpt)
+	assert.Equal(t, docs[2].DocKey, groups[1].Members[1].DocKey)
+	assert.True(t, groups[1].Members[1].Lexical)
+	assert.Contains(t, groups[1].Members[1].Excerpt, "\ue000main\ue001")
+
+	groups, err = index.SearchLexical(t.Context(), "main", SearchFilters{}, 4)
+	require.NoError(t, err)
+	require.Len(t, groups, 4)
+	assert.Equal(t, []string{"newer", "panel", "older", "prose"}, []string{groups[0].Key, groups[1].Key, groups[2].Key, groups[3].Key})
+}
