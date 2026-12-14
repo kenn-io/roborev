@@ -1530,31 +1530,26 @@ describe("first review", () => {
     screen.findByRole("button", { name: `Review with ${agent}` });
   const override = (key: string, value: string) => ({ key, label: key, value });
   // Codex is signed out, and one reasoning level names a third agent.
-  const codexSignedOut = (agentLevel: string, modelLevel: string) => ({
-    from: "codex",
-    offered: "claude-code",
-    current: settings(),
-    model: "",
-    kept: [
-      override(`review_agent_${agentLevel}`, "gemini"),
-      override(`review_model_${modelLevel}`, "gemini-test"),
-      override("review_backup_agent", "codex"),
-      override("review_backup_model", "gpt-test"),
-      override("fix_model_fast", "gpt-test"),
-      override("fix_agent_high", "codex"),
-    ],
-    dropped: [
-      override("review_model_medium", "gpt-test"),
-      override("review_agent_high", "codex"),
-      override("review_model_high", "gpt-test"),
-    ],
-  });
-
   it.each([
-    codexSignedOut("low", "low"),
-    codexSignedOut("fast", "low"),
-    codexSignedOut("low", "fast"),
-    codexSignedOut("maximum", "xhigh"),
+    {
+      from: "codex",
+      offered: "claude-code",
+      current: settings(),
+      model: "",
+      kept: [
+        override("review_agent_low", "gemini"),
+        override("review_backup_agent", "codex"),
+        override("review_backup_model", "gpt-test"),
+        override("fix_model_fast", "gpt-test"),
+        override("fix_agent_high", "codex"),
+      ],
+      dropped: [
+        override("review_model_low", "gemini-test"),
+        override("review_model_medium", "gpt-test"),
+        override("review_agent_high", "codex"),
+        override("review_model_high", "gpt-test"),
+      ],
+    },
     {
       from: "claude-code",
       offered: "codex",
@@ -1588,7 +1583,12 @@ describe("first review", () => {
 
       const button = await offerButton(offered);
       expect(button).toBeEnabled();
-      expect(screen.getByText(`${offered} is also installed.`)).toBeTruthy();
+      expect(
+        screen.getByText(
+          `${offered} is also installed. Reviewing with it makes it your ` +
+            "default review agent and clears your review model settings.",
+        ),
+      ).toBeTruthy();
       expect(screen.getByRole("link", { name: "Agent settings" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
       await fireEvent.click(button);

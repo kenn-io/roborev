@@ -212,7 +212,10 @@ describe("ReviewContent", () => {
 
     const button = await offerButton();
     expect(
-      screen.getByText("claude-code is also installed."),
+      screen.getByText(
+        "claude-code is also installed. Reviewing with it makes it your " +
+          "default review agent and clears your review model settings.",
+      ),
     ).toBeInTheDocument();
     await fireEvent.click(button);
 
