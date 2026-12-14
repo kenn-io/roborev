@@ -180,7 +180,7 @@ func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
 	assert.Equal(t, member.ID, out.Panel.Members[0].JobID)
 	require.Len(t, out.Hints, 1)
 	assert.Equal(t, "review_open", out.Hints[0].Code)
-	assert.Equal(t, fmt.Sprintf("review %d is a panel member; its combined review %d is open. After the findings are fixed or answered, record what changed and close review %d", member.ID, synthesis.ID, synthesis.ID), out.Hints[0].Message)
+	assert.Equal(t, fmt.Sprintf("review %d is a panel member; its combined review %d is open and can hold findings from other reviewers. Read review %d, and after all its findings are fixed or answered, record what changed and close it", member.ID, synthesis.ID, synthesis.ID), out.Hints[0].Message)
 
 	// Run the suggested commands exactly as the hint prints them.
 	for command := range strings.SplitSeq(strings.ReplaceAll(out.Hints[0].Next, `"<what changed>"`, "fixed"), " && ") {

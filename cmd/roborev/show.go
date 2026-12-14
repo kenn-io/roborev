@@ -54,7 +54,7 @@ func openReviewHint(review storage.Review, synthesis *storage.ReviewJob, command
 		return nil
 	}
 	return closeReviewHint(synthesis.ID,
-		fmt.Sprintf("review %d is a panel member; its combined review %d is open. After the findings are fixed or answered, record what changed and close review %d", review.JobID, synthesis.ID, synthesis.ID),
+		fmt.Sprintf("review %d is a panel member; its combined review %d is open and can hold findings from other reviewers. Read review %d, and after all its findings are fixed or answered, record what changed and close it", review.JobID, synthesis.ID, synthesis.ID),
 		command)
 }
 
