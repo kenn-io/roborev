@@ -40,8 +40,9 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
       -o /out/roborev ./cmd/roborev
 
 # Not Alpine: internal/proctrack uses purego, which links the binary against
-# glibc's loader even with CGO_ENABLED=0. Match the build stage's Debian.
-FROM debian:bookworm-slim
+# glibc's loader even with CGO_ENABLED=0. Match the build stage's Debian 12
+# (bookworm) release.
+FROM debian:12.15-slim
 
 # The daemon runs git for every review. tini runs as PID 1 and reaps agent
 # subprocesses that outlive their parent; roborev reaps only the processes it
