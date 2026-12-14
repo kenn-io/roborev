@@ -29,6 +29,19 @@ path, size, and modification time before reusing cached CLI capabilities. When
 an upgrade changes any of these, the next capability check refreshes the
 supported flags without a daemon restart.
 
+On Windows, when Claude Code is installed globally with
+`npm install -g @anthropic-ai/claude-code`, roborev invokes the underlying
+`claude.exe` directly for the default `claude` command instead of npm's
+`claude.cmd` wrapper so `cmd.exe` does not truncate multi-line JSON schemas.
+Custom wrappers are left unchanged.
+
+When a review agent CLI is not signed in, the job fails immediately (or moves to
+the configured backup agent) with the login command (`codex login`,
+`claude auth login`, `agy login`, or generic CLI guidance) and marks the agent
+`sign-in needed` in `roborev daemon status`, `roborev doctor`, and browser
+Settings until its next successful review. A signed-out Codex is detected before
+the first review.
+
 ## Auto-Detection
 
 roborev auto-detects installed agents and falls back in this order:
@@ -304,6 +317,10 @@ the same way Claude Code and Grok do, so the Gemini agent can run
 types and cannot run custom ones. `roborev config validate` reports a custom
 type, panel member, or CI review that would resolve to it. A Gemini backup agent
 that is not installed counts as `agy` when `gemini_cmd` names `agy`.
+
+During read-only Antigravity reviews (and agentic runs in planning mode) over
+both the `agy` CLI and ACP, roborev informs Antigravity that shell commands and
+edits may be refused so it returns a verdict instead of exiting without one.
 
 ## Pi Structured Output
 

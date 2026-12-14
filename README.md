@@ -88,8 +88,8 @@ You can also choose the exact binary path with
 - **Auto-Fix** - `roborev fix` feeds review findings to an agent that
   applies fixes and commits. `roborev refine` iterates until reviews pass.
 - **Agent Hook** - Optional hooks for Claude Code, Codex, Copilot CLI, Cursor,
-  Factory Droid, Gemini CLI, Hermes, omp, and Qwen bring open findings back into the
-  active agent session.
+  Factory Droid, Gemini CLI, Hermes, omp, Qwen, Grok Build, and ZCode bring
+  open findings back into the active agent session.
 - **Custom Reviews** - Write your own rubrics and run them as review panels,
   for code or for documents such as legal drafts. `/roborev-setup-review`
   interviews you and writes the setup. Reviewers can read PDFs that a commit
@@ -275,7 +275,7 @@ leaving Markdown tables unchanged. Use `make check-renovate-config` to validate
 | `roborev refine` | Auto-fix loop: fix, re-review, repeat |
 | `roborev analyze <type>` | Run code analysis with optional auto-fix |
 | `roborev agent hook install` | Install hooks for detected coding agents |
-| `roborev agent hook install --agent all` | Install all ten supported integrations |
+| `roborev agent hook install --agent all` | Install all eleven supported integrations |
 | `roborev agent hook snooze` | Silence Agent Hook reminders in the current worktree and branch |
 | `roborev agent hook snooze off` | Resume Agent Hook reminders in the current worktree and branch |
 | `roborev job compact` | Verify and consolidate open review findings |
@@ -402,6 +402,7 @@ max_chars = 50000  # cap on kata context bytes in the prompt
 [[hooks]]
 event = "review.*"
 type = "kata"
+# findings = "comments"      # or "summary": publish one comment per finding (requires [integrations.kata])
 # branches = ["main"]        # only file katas for reviews on these branches; default all
 # project  = "myproj"        # defaults to the .kata.toml binding
 # labels   = ["from-review"]
@@ -421,9 +422,12 @@ branch name cannot satisfy a protected-branch filter. By default the `kata`
 CLI must be on `PATH`; it is not needed for hooks and context when
 `[integrations.kata]` connects roborev to Kata's API. When the CLI is absent or
 the repo is unbound, prompt context is silently skipped. Other failures are
-logged by the prompt builder and the configured hook. See the
+logged by the prompt builder and the configured hook. With
+`[integrations.kata]` enabled, set `findings = "comments"` (or `"summary"`) to
+publish one Kata comment per structured finding and use `roborev kata show`,
+`create`, and `comment` to inspect and reply to findings. See the
 [Kata integration guide](docs/integrations/kata.md#explicit-api-connection)
-for the API connection.
+for details.
 
 ### Environment Variables
 

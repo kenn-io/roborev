@@ -76,7 +76,9 @@ branch.
 Choosing another agent with `R` uses its configured model and provider defaults
 instead of the original request's explicit overrides. The job keeps the original
 request for reference. The rerun reuses the job and replaces its previous
-review.
+review. Pressing `r` on an ordinary review that failed because its agent was not
+signed in also switches to the repository's currently configured agent (or
+backup).
 
 Panel reviews appear as one synthesis parent row by default. The parent row
 shows live progress while member reviewers run and a compact member summary
@@ -260,7 +262,9 @@ view when the terminal fits.
 ## Column Customization
 
 Press `o` in the queue or tasks view to open the column options modal. From
-there you can reorder columns or toggle their visibility.
+there you can reorder columns, toggle their visibility, or enable the Tasks
+workflow. On short terminals, the modal scrolls while keeping the selected row
+and help row visible, and mouse clicks follow the scrolled rows.
 
 Custom column order is saved to `column_order` (queue) and `task_column_order`
 (tasks) in `~/.roborev/config.toml`. Hidden columns are saved to

@@ -56,7 +56,8 @@ roborev init
 
 This installs a post-commit hook and starts the roborev daemon. From now on,
 every commit in this repo is automatically reviewed by an AI agent in the
-background.
+background. If no review agent can run yet, `roborev init` still registers the
+repository and prints `Not reviewing yet` with a pointer to `roborev doctor`.
 
 !!! note
 

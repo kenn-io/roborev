@@ -9,18 +9,141 @@ All notable changes to roborev, grouped by minor release.
 
 **Upgrade notes**
 
+- Back up the database before upgrading. This release adds SQLite migration 27
+    (local Kata publication state on `reviews`). Releases 0.72.0 through 0.78.x
+    refuse to open the upgraded database, and releases before 0.72.0 do not
+    check the schema version and may try to use it. Stop the daemon with
+    `roborev daemon stop` and back up its data directory (`~/.roborev` or
+    `$ROBOREV_DATA_DIR`) first; to roll back, restore that backup before running
+    an older release.
 - omp reviews, rebuttals, and classification now need omp 19.5.1 or later;
     upgrade omp before upgrading roborev. Planning and other read-only runs
     still need omp 19.2.0 or later. `roborev fix` and the fix step of
     `roborev refine` have no minimum; refine's reviews need 19.5.1.
+- Tighten permissions on secret files before upgrading. roborev now refuses
+    secret files you own (`agentsview.token_file`, `web.auth_token_file`,
+    `integrations.kata.api_key_file`, `ci.github_app_private_key`, `${file:...}`
+    references in `sync.postgres_url`, `daemon_tls.key_file`,
+    `daemon_tls.client_key_file`, `remote.tls_key_file`, and request-signing
+    `secret_file`) when other users can read them or when a parent directory is
+    writable by group or others (run `chmod 600` on macOS and Linux, or set a
+    protected ACL with `icacls` on Windows). Root-owned files not writable by
+    group or others still load, except request-signing `secret_file`, which must
+    be owner-only whoever owns it. Errors name the setting without exposing the
+    path or secret. A GitHub App key that fails to load no longer falls back to
+    your personal GitHub token. See
+    [Secret Files](/docs/configuration/#secret-files) and
+    [Request Signing](/docs/advanced/request-signing/).
+- Claude Code and Codex MCP setup (`roborev mcp install`,
+    `roborev agent setup   --mcp`, and `roborev agent hook install --mcp`) now
+    refuses to overwrite an existing `roborev` entry whose launch settings
+    differ from the recorded or new installation (save any custom settings,
+    remove the entry, and rerun the command), and refuses any shared MCP entry
+    marked with `_managedBy`. See
+    [Install for coding agents](/docs/integrations/mcp/#install-for-coding-agents).
+- Source builds now require Go 1.27.5 or newer, picking up Go 1.27.5 standard
+    library security fixes, and `golang.org/x/net` is updated to v0.64.0 for
+    [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and
+    [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052).
 
 **New features**
 
+- Publish one Kata comment per structured review finding, send typed replies,
+    and feed those replies into later fixes and reviews. With
+    `[integrations.kata] enabled = true` and a Kata server on API schema 0.28.0
+    or newer, set `findings = "comments"` (or `"summary"` to withhold finding,
+    path, repository, commit, and error details) on a `type = "kata"` hook for
+    failing local reviews (including panel synthesis). Inspect, publish or
+    resume, and reply with `roborev kata show`, `roborev kata create`, and
+    `roborev kata comment` (`--reply`, `--confirm`, `--refute`, `--supersede`,
+    `--teammate`, `--force`). Tag `--refute` replies with `--reason`
+    (`false-positive`, `spurious`, or `risk-accepted`), which
+    `roborev report summary --findings` and `roborev report insights` count
+    across outcomes (degrading to `unavailable` if Kata is offline). Subsequent
+    `roborev fix`, `--plan`, background fixes, `roborev refine`, and local
+    reviews include current Kata replies as attributed untrusted evidence. See
+    [Individual finding comments and typed replies](/docs/integrations/kata/#individual-finding-comments-and-typed-replies)
+    and [Kata Finding Discussions](/docs/commands/#kata-finding-discussions).
 - omp runs [custom review types](/docs/advanced/custom-review-types/) and can be
     `classify_agent`. roborev passes its review schema with omp's
     `--output-schema`, which also returns built-in reviews and rebuttal
     assessments as schema-checked JSON. See
     [omp Structured Output](/docs/agents/#omp-structured-output).
+- Install roborev's agent hook for [omp](https://github.com/can1357/oh-my-pi)
+    (oh-my-pi) with `roborev agent hook install --agent omp`. The hook runs in
+    omp's interactive terminal UI for the main agent (omp 19.2.1 or later);
+    `--command` is not supported for omp. `roborev agent hook dump` now refuses
+    the same agents `install` refuses. `roborev agent skills install` and
+    `roborev mcp install` also include omp when `~/.omp/agent` exists, or the
+    directory chosen by `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, or
+    `PI_CODING_AGENT_DIR`. An invalid omp profile name is reported instead of
+    falling back to `~/.omp/agent`, unless omp is absent (no `omp` on `PATH` and
+    no `~/.omp`). `roborev agent skills install` and `update` keep going past a
+    failing agent and exit non-zero at the end. Auto-detection does not take a
+    directory set only by `PI_CODING_AGENT_DIR` as proof of omp; it needs the
+    `omp` executable on `PATH`. See [omp](/docs/agent-hook/#omp).
+- Check omp session resumability before starting a rebuttal or fix: if a stored
+    session is missing from omp's default session store or was recorded in
+    another checkout, `roborev` refuses the rebuttal with HTTP 400 before saving
+    your explanation, `roborev fix --resume` warns once and starts a fresh
+    session, and non-rebuttal jobs clear the unresumable session before running.
+    See [omp](/docs/agents/#omp).
+- Act on the first failed review in the same coding-agent turn by setting
+    `[agent_hook] act_on_first_failed_review = true` on the default branch in
+    `.roborev.toml`. The repository reviews each of the agent's commits
+    immediately (overriding `post_commit_batch_size` and
+    `post_commit_quiet_period`) and holds `Stop` for up to 3 minutes until those
+    reviews finish, handing back the first failure. Reinstall hooks to raise the
+    Stop timeout to 210 seconds (Grok and ZCode keep their own timeouts). See
+    [Acting on the first failed review](/docs/agent-hook/#acting-on-the-first-failed-review).
+- Add an optional repository DOT flow to Agent Hook reminders with
+    `[agent_hook] review_flow` in `.roborev.toml` to tell the fixing agent which
+    sources each reviewer checks and what it may change (`roborev doctor`
+    reports the loaded flow source or load error). The bundled `roborev-fix`
+    skill also checks published Kata replies with `roborev kata show <job>`
+    before triage. See
+    [Repository review flow](/docs/agent-hook/#repository-review-flow).
+- Approve newly installed Codex hooks during consented background setup with
+    `roborev agent setup --agent codex --codex-executable <path>   --approve-new-codex-hooks`,
+    without opening `/hooks` in Codex. See
+    [Setup flags](/docs/commands/#setup-flags).
+- Set `[tui] layout` to `split` or `stacked` in `~/.roborev/config.toml` so
+    `roborev tui` starts in your preferred layout while keeping `L`
+    session-only. See
+    [Split-Screen Review](/docs/integrations/tui/#split-screen-review).
+- Browser UI navigation and error recovery: Settings opens from a top-right gear
+    icon with a **Discard** / **Save** bar that appears only after edits;
+    filtering uses a labeled **Filter** button; empty searches offer **Clear
+    filters** (keeping **Hide closed**); failed loads show the error code with
+    **Try again** and **Copy details** while keeping rows on screen; the
+    shortcuts overlay (`?`) adds a search box; daemon status moves to a bottom
+    bar; and host-app tabs hide the logo to show the repository picker.
+    **Settings > Repositories** also warns inline when an unpaused repository's
+    post-commit hook is missing and advises running `roborev init`. See
+    [Browser UI](/docs/web-ui/).
+- Reuse Kata rubric attachments atomically with Kata CLI v0.24.0 or later (and
+    Kata daemon API 0.47.0 or later) so concurrent daemons archiving the same
+    rubric no longer add duplicate references to an issue. See
+    [Archiving custom rubrics](/docs/integrations/kata/#archiving-custom-rubrics).
+
+**Improvements**
+
+- Idle `/api/status` polls now reuse working manual and automatic agent checks
+    for 2 minutes instead of scanning every watched checkout every 30 seconds
+    (refreshing on config reload, sign-in state changes, or repository changes),
+    and hidden browser tabs pause automatic status polls until visible. See
+    [Agent health](/docs/advanced/streaming/#agent-health).
+- Lexical review history search skips prose scoring once exact matches fill the
+    result page, speeding up searches for common exact terms such as branch
+    names by about 2.5x on large histories.
+- Failed GitHub API reads now log how far the exchange got (headers latency,
+    bytes read, and `timeout` instead of mislabeling client deadline
+    cancellations as `invalid response`).
+- Browser UI review comment drafts now persist per job across tabs, closing the
+    drawer, switching jobs, and page reloads; the **Prompt** tab shows the
+    recorded agent command in a wrapping copy box above the prompt; and
+    plain-text error buttons align with labeled buttons. See
+    [Browser UI](/docs/web-ui/#reviews-workspace).
 
 **Bug fixes**
 
@@ -31,18 +154,101 @@ All notable changes to roborev, grouped by minor release.
     cannot restart safely, they stop before shutdown and print the
     `systemctl --user restart` command to run, or the lookup error when
     `roborev.service` cannot be read.
+- Automatic daemon recovery on Linux now treats a daemon that runs as a wrapper
+    child of a user service other than roborev's, such as a terminal server or
+    an agent harness, like a daemon outside any service. It no longer prints a
+    skipped message or advises restarting that service. Takeover at daemon start
+    follows the same rule. If the other service cannot be read, recovery still
+    reports it.
+- Auto-started daemons and `roborev daemon run` now run with the resolved data
+    directory (`~/.roborev` or `$ROBOREV_DATA_DIR`) as their working directory
+    instead of the caller's checkout, so deleting linked git worktrees on
+    Windows succeeds while the daemon is running.
+- When a review agent CLI isn't signed in, reviews now fail immediately (or move
+    to a backup agent) with the login command (`codex login`,
+    `claude auth login`, `agy login`, or generic CLI sign-in guidance) and raw
+    output collapsed under Details, instead of retrying raw exit errors.
+    `roborev daemon status`, `roborev doctor`, and browser Settings mark the
+    agent `sign-in needed` until its next successful review; the browser header
+    and setup card ask you to sign in instead of install; and a signed-out Codex
+    is detected before the first review. Rerunning an ordinary review that
+    failed with a sign-in error now uses the repository's currently configured
+    agent (or backup) instead of repeating the signed-out agent. See
+    [Browser UI](/docs/web-ui/#reviews-workspace) and
+    [Troubleshooting](/docs/guides/troubleshooting/#review-agent-not-signed-in).
+- The daemon now searches standard user tool folders even when they did not
+    exist at startup (including Codex, npm, and Node.js folders on Windows), and
+    **Check again** in the browser UI re-reads `PATH` from your interactive
+    login shell on macOS and Linux (or your user `PATH` on Windows), so newly
+    installed review agents work without restarting the daemon. See
+    [Troubleshooting](/docs/guides/troubleshooting/#start-with-roborev-doctor).
+- `roborev init` now registers the repository and prints `Not reviewing yet`
+    with a pointer to `roborev doctor` when no review agent can run, instead of
+    promising that every commit will be reviewed.
+- Local review panels now fail (and are not auto-closed) when a required member
+    fails, is canceled, or hits its `timeout`, matching CI commit-status rules,
+    and list each reviewer's outcome in the summary. Set `allow_failure = true`
+    on members that should not block a panel. See
+    [Subagent Review Panels](/docs/advanced/subagent-review-panels/).
+- Rendered reviews now show only roborev's pass or fail verdict rather than a
+    contradictory `Agent assessment: Fail` line (keeping the agent's assessment
+    only when it could not review the change).
+- `roborev check-agents` now checks agents with structured output (Codex, Claude
+    Code, Pi, omp, Grok, Gemini on agy) through the JSON Schema mode their
+    reviews use, so it reports an install whose schema mode fails, such as `agy`
+    older than 1.1.8 or a Pi that cannot load its schema extension, instead of
+    passing it.
+- Read-only Antigravity reviews (and agentic runs in planning mode) over both
+    `agy` CLI and ACP now tell Antigravity that shell commands and edits may be
+    refused, so runs return a verdict instead of exiting without one.
+- ACP reviews (such as Codex over ACP) no longer fail with JSON parse errors
+    when the agent writes commentary and runs tools before its JSON review.
+- On Windows, when Claude Code is installed globally with
+    `npm install -g @anthropic-ai/claude-code`, roborev invokes the underlying
+    `claude.exe` directly for the default `claude` command instead of npm's
+    `claude.cmd` wrapper, preventing `cmd.exe` from truncating multi-line JSON
+    schemas.
+- Updated `kit` so Windows post-commit hooks running with the Administrators
+    group enabled can find a daemon started from an elevated terminal.
 - Setup errors on the browser **Reviews** page now stay in view and offer
     **Retry** when trying again can work, such as after a timeout, a dropped
-    connection, or a repaired hook. Before, they had no Retry, and a review
-    error disappeared once the queue replaced the setup page; it now stays above
-    the queue with **Retry** and **Dismiss**. Retrying a review whose answer was
-    lost does not queue it twice. See
-    [Browser UI](/docs/web-ui/#reviews-workspace).
-- `roborev check-agents` now checks agents with structured output (Codex, Claude
-    Code, Pi, Grok, Gemini on agy) through the JSON Schema mode their reviews
-    use, so it reports an install whose schema mode fails, such as `agy` older
-    than 1.1.8 or a Pi that cannot load its schema extension, instead of passing
-    it.
+    connection, or a repaired hook, while repositories with hooks outside `.git`
+    (such as Husky or `core.hooksPath`) drop Retry and tell you to run
+    `roborev init`. A review error stays above the queue with **Retry** and
+    **Dismiss**, and retrying a review whose answer was lost does not queue it
+    twice. First-run setup now shows one folder box on the daemon host,
+    generates PowerShell and Git Bash commands for Windows paths, shows each
+    `roborev init` command once, and avoids repeating Windows repository paths
+    in review errors. See [Browser UI](/docs/web-ui/#reviews-workspace).
+- In the browser UI, pressing `y` now falls back when the browser blocks the
+    Clipboard API, a corrupt saved job-filter value falls back to its default
+    without clearing other filters, and an open review stays on screen while
+    late token costs backfill (`review.updated` events merge in a separate
+    buffer slot so backfills cannot evict lifecycle events like
+    `review.completed`; merged updates may arrive out of order with lifecycle
+    events). See [Event Types](/docs/advanced/streaming/#event-types).
+- Pressing `y` in `roborev tui` on Linux without `wl-clipboard`, `xclip`, or
+    `xsel` now copies through the terminal clipboard (OSC52) and shows status
+    feedback on the title row in compact queue layouts. Pressing `F` or `T` when
+    background tasks are off now points to the Tasks workflow switch in the
+    options menu (`o`), and the options menu scrolls on short terminals while
+    keeping clicks aligned. See
+    [Copying Reviews](/docs/integrations/tui/#copying-reviews) and
+    [Background Tasks](/docs/integrations/tui/#background-tasks).
+- `roborev job list` now rejects unknown `--status` values (including
+    comma-separated lists) with exit code `4`, and rejects repeated `--status`
+    flags or stray positional arguments with exit code `2`, instead of returning
+    `[]` with exit `0`. `GET /api/jobs` returns HTTP `400` for unknown statuses.
+    See [Viewing Reviews](/docs/commands/#viewing-reviews).
+- `roborev job show` now reports skipped reviews (and returns `status: skipped`
+    with `skip_reason` in `--json`) when looked up by commit or `HEAD`, not only
+    by `--job <id>`, and MCP `roborev_list_jobs` and `roborev_get_review` now
+    include `skip_reason`. Looking up a job with no review by ID in
+    `roborev job show --job <id>` now reports whether the job is `queued`,
+    `running` (with a `roborev job wait` hint), `canceled`, `failed` (with its
+    error), or `not found`, instead of printing `no review found`. See
+    [Viewing Reviews](/docs/commands/#viewing-reviews) and
+    [MCP Tools](/docs/integrations/mcp/#tools).
 
 ## 0.78.0
 
@@ -85,27 +291,11 @@ server, and compare experiment arms with `roborev report experiment`.
     **Review latest commit** action for local users, and shows **No review
     agent** when no manual review agent can run. See
     [Browser UI](/docs/web-ui/#settings).
-- Install roborev's agent hook for [omp](https://github.com/can1357/oh-my-pi)
-    (oh-my-pi) with `roborev agent hook install --agent omp`. The hook runs in
-    omp's interactive terminal UI for the main agent; `--command` is not
-    supported for omp. `roborev agent hook dump` now refuses the same agents
-    `install` refuses. `roborev agent skills install` and `roborev mcp install`
-    also include omp when `~/.omp/agent` exists, or the directory chosen by
-    `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, or `PI_CODING_AGENT_DIR`. An
-    invalid omp profile name is reported instead of falling back to
-    `~/.omp/agent`, unless omp is absent (no `omp` on `PATH` and no `~/.omp`).
-    `roborev agent skills install` and `update` keep going past a failing agent
-    and exit non-zero at the end. Auto-detection does not take a directory set
-    only by `PI_CODING_AGENT_DIR` as proof of omp; it needs the `omp` executable
-    on `PATH`. See [omp](/docs/agent-hook/#omp).
 - Review with [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi), a fork of
     Pi, using `--agent omp`. Reviews and planning allow only omp's `read`,
     `grep`, and `glob` tools and need omp 19.2.0 or later. omp can't review
     untrusted checkouts. omp resumes sessions for branch session reuse,
-    `roborev fix`, and rebuttals, but not sessions recorded in another checkout
-    or outside omp's default session store: such a rebuttal is refused before
-    your explanation is saved, and `roborev fix --resume` warns and starts a
-    fresh session. See [omp](/docs/agents/#omp).
+    `roborev fix`, and rebuttals. See [omp](/docs/agents/#omp).
 - Include linked coding-agent sessions and, with AgentsView v0.48.0 or later,
     prompt excerpts in local commit and range reviews with global
     `[session_context] mode = "on"`. Repositories can opt out with
@@ -130,10 +320,6 @@ server, and compare experiment arms with `roborev report experiment`.
     (`$roborev-kata-swarm` in Codex) to confirm or refute review findings with
     independent evidence. See
     [Confirm or refute findings with a swarm](/docs/integrations/kata/#confirm-or-refute-findings-with-a-swarm).
-- Add an optional repository DOT flow to Agent Hook reminders with
-    `[agent_hook] review_flow` in `.roborev.toml` to tell the fixing agent which
-    sources each reviewer checks and what it may change. See
-    [Repository review flow](/docs/agent-hook/#repository-review-flow).
 - Inspect confirmed and refuted finding outcomes, label coverage, and retained
     spend with `roborev report summary --findings`, grouped by `severity`,
     `review-type`, `agent`, `model`, `arm`, or `member` (voting panel-member
@@ -190,12 +376,6 @@ server, and compare experiment arms with `roborev report experiment`.
 
 **Bug fixes**
 
-- Automatic daemon recovery on Linux now treats a daemon that runs as a wrapper
-    child of a user service other than roborev's, such as a terminal server or
-    an agent harness, like a daemon outside any service. It no longer prints a
-    skipped message or advises restarting that service. Takeover at daemon start
-    follows the same rule. If the other service cannot be read, recovery still
-    reports it.
 - Post-commit hooks no longer block `git commit` to wait for running reviews
     when a newer `roborev` binary is installed at the same path; the hook leaves
     the busy daemon running, queues the commit with it, and tells you to run

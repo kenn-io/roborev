@@ -285,7 +285,9 @@ The `github_app_private_key` field accepts:
 App auth requires `github_app_id`, `github_app_private_key`, and at least one
 installation ID (either `github_app_installation_id` or entries in
 `github_app_installations`). If none are configured, the poller falls back to
-your personal `gh` auth.
+your personal `gh` auth. If App auth is configured but its private key fails to
+load, the poller does not fall back to your personal GitHub token and retries
+the App on its next start.
 
 For GitHub Enterprise Server, set `github_api_url` to the instance's REST API
 base URL, including `/api/v3`. The poller uses this URL for GitHub App token
