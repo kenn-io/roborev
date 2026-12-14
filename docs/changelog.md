@@ -5,7 +5,13 @@ description: Release history for roborev
 
 All notable changes to roborev, grouped by minor release.
 
-## Unreleased
+## 0.79.0
+
+<small>2026-12-14</small>
+
+Publish review findings as individual Kata comments and reply to them, run omp
+reviews with custom review types and checked JSON output, and let a coding agent
+act on the first failed review in the same turn.
 
 **Upgrade notes**
 
