@@ -613,7 +613,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		// Only search for a new failed review if we don't have one to work on
 		// (either first iteration, or previous fix passed).
 		if currentFailedReview == nil {
-			currentFailedReview, err = findFailedReviewForBranch(ctx, client, reviewCommits, skippedReviews)
+			currentFailedReview, err = findFailedReviewForBranch(ctx, client, repoPath, reviewCommits, skippedReviews)
 			if err != nil {
 				return fmt.Errorf("error finding reviews: %w", err)
 			}
@@ -687,7 +687,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					// A completed range review is no longer a pending job. Read it
 					// after the pending lookup so a result completed between the two
 					// queries is recovered before the iteration limit or another enqueue.
-					review, err = client.GetReviewBySHA(ctx, rangeRef)
+					review, err = client.GetReviewBySHA(ctx, repoPath, rangeRef)
 					if err != nil {
 						return fmt.Errorf("fetch pending branch review: %w", err)
 					}
@@ -1406,10 +1406,10 @@ func resolveAllowUnsafeAgents(flag bool, flagChanged bool, cfg *config.Config) b
 // Iterates oldest to newest so earlier commits are fixed before later ones.
 // Passing reviews are closed automatically.
 // Reviews in the skip set are ignored (used for reviews we've given up on this run).
-func findFailedReviewForBranch(ctx context.Context, client daemon.Client, commits []string, skip map[int64]bool) (*storage.Review, error) {
+func findFailedReviewForBranch(ctx context.Context, client daemon.Client, repoPath string, commits []string, skip map[int64]bool) (*storage.Review, error) {
 	// Iterate oldest to newest (commits are in chronological order)
 	for _, sha := range commits {
-		review, err := client.GetReviewBySHA(ctx, sha)
+		review, err := client.GetReviewBySHA(ctx, repoPath, sha)
 		if err != nil {
 			return nil, fmt.Errorf("fetching review for %s: %w", gitrepo.ShortSHA(sha), err)
 		}
@@ -1466,7 +1466,7 @@ func findPendingJobForBranch(ctx context.Context, client daemon.Client, repoPath
 // replace the pending fix's stall chain. The SHA lookup catches completed
 // results; the job lookup covers queued, running, and completed reviews.
 func resolvePendingReviewRef(ctx context.Context, client daemon.Client, repoPath, gitRef string) (*storage.Review, *storage.ReviewJob, error) {
-	review, err := client.GetReviewBySHA(ctx, gitRef)
+	review, err := client.GetReviewBySHA(ctx, repoPath, gitRef)
 	if err != nil {
 		return nil, nil, err
 	}

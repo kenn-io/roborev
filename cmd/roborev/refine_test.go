@@ -35,7 +35,8 @@ type mockDaemonClient struct {
 	addedComments   []addedComment
 	enqueuedReviews []enqueuedReview
 
-	nextReviewID int64
+	nextReviewID            int64
+	getReviewBySHARepoPaths []string
 
 	markClosedErr     error
 	getReviewBySHAErr error
@@ -61,10 +62,11 @@ func newMockDaemonClient() *mockDaemonClient {
 	}
 }
 
-func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, sha string) (*storage.Review, error) {
+func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, repoPath, sha string) (*storage.Review, error) {
 	if m.getReviewBySHAErr != nil {
 		return nil, m.getReviewBySHAErr
 	}
+	m.getReviewBySHARepoPaths = append(m.getReviewBySHARepoPaths, repoPath)
 	review, ok := m.reviews[sha]
 	if !ok {
 		return nil, nil
@@ -415,7 +417,7 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			client := newMockDaemonClient()
 			tt.setup(client)
 
-			found, err := findFailedReviewForBranch(t.Context(), client, tt.commits, tt.skip)
+			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
 
 			if len(tt.wantErrs) > 0 {
 				require.Error(t, err)
@@ -449,6 +451,16 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFindFailedReviewForBranchScopesSHAByRepo(t *testing.T) {
+	client := newMockDaemonClient().WithReview("commit1", 100, "Verdict: FAIL\n\nBug found.", false)
+	repoPath := t.TempDir()
+
+	found, err := findFailedReviewForBranch(t.Context(), client, repoPath, []string{"commit1"}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	assert.Equal(t, []string{repoPath}, client.getReviewBySHARepoPaths)
 }
 
 func TestFindPendingJobForBranch(t *testing.T) {

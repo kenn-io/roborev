@@ -774,10 +774,10 @@ func TestShowNumericRefFallback(t *testing.T) {
 		wantCalls  []string
 	}{
 		{name: "commit review takes precedence", args: []string{"12345"}, refStatus: http.StatusOK, wantOutput: "commit review", wantCalls: []string{"sha"}},
-		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "job"}},
-		{name: "missing both reports job state", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "job 12345 has no review: it failed", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}},
+		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "alias", "job"}},
+		{name: "missing both reports job state", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "job 12345 has no review: it failed", wantNote: true, wantCalls: []string{"sha", "alias", "job", "prompt"}},
 		{name: "server error does not retry", args: []string{"12345"}, refStatus: http.StatusInternalServerError, wantError: "500", wantCalls: []string{"sha"}},
-		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "job", "prompt"}},
+		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "alias", "job", "prompt"}},
 		{name: "explicit job skips ref", args: []string{"--job", "12345"}, jobStatus: http.StatusOK, wantOutput: "job review", wantCalls: []string{"job"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -822,9 +822,16 @@ func TestShowNumericRefFallback(t *testing.T) {
 						}
 					}
 				case "/api/jobs":
-					record("prompt")
-					assert.Equal(t, "12345", r.URL.Query().Get("id"))
-					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}}})
+					if r.URL.Query().Has("git_ref") {
+						record("alias")
+						assert.Equal(t, sha, r.URL.Query().Get("git_ref"))
+						assert.False(t, r.URL.Query().Has("id"))
+						_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{}})
+					} else {
+						record("prompt")
+						assert.Equal(t, "12345", r.URL.Query().Get("id"))
+						_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}}})
+					}
 				}
 			}))
 			cmd := showCmd()
@@ -1025,6 +1032,7 @@ func TestShowFallsBackToNormalizedRepoLookupAfterMove(t *testing.T) {
 
 	source := newTestGitRepo(t)
 	sha := source.CommitFile("shared.txt", "shared", "shared")
+	source.Run("tag", "1")
 	clone := filepath.Join(t.TempDir(), "clone")
 	output, err := exec.CommandContext(t.Context(), "git", "clone", "--no-hardlinks", source.Dir, clone).CombinedOutput()
 	require.NoError(t, err, "%s", output)
@@ -1037,7 +1045,10 @@ func TestShowFallsBackToNormalizedRepoLookupAfterMove(t *testing.T) {
 	require.NoError(t, err)
 	repo, err := db.GetOrCreateRepo(resolvedClone)
 	require.NoError(t, err)
-	testutil.CreateCompletedReview(t, db, repo.ID, sha, "test", "No issues found. review after move")
+	otherRepo, err := db.GetOrCreateRepo(source.Dir)
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, otherRepo.ID, sha, "test", "No issues found. review from other clone")
+	localJob := testutil.CreateCompletedReview(t, db, repo.ID, sha, "test", "No issues found. review after move")
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
 	daemonFromHandler(t, server.Handler())
@@ -1050,5 +1061,47 @@ func TestShowFallsBackToNormalizedRepoLookupAfterMove(t *testing.T) {
 	shown := runShowCmd(t, "HEAD", "--json")
 	var review storage.Review
 	require.NoError(t, json.Unmarshal([]byte(shown), &review))
+	assert.Equal(t, localJob.ID, review.JobID)
 	assert.Contains(t, review.Output, "review after move")
+
+	shown = runShowCmd(t, "1", "--json")
+	require.NoError(t, json.Unmarshal([]byte(shown), &review))
+	assert.Equal(t, localJob.ID, review.JobID)
+}
+
+func TestFindJobForCommitMatchingSearchesAllAliasCandidates(t *testing.T) {
+	repoPath := t.TempDir()
+	sha := strings.Repeat("a", 40)
+	var calls int
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/jobs", r.URL.Path)
+		calls++
+		if r.URL.Query().Get("repo") != "" {
+			assert.Equal(t, "0", r.URL.Query().Get("limit"))
+			assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{}})
+			return
+		}
+
+		assert.Equal(t, "0", r.URL.Query().Get("limit"))
+		assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
+		jobs := make([]storage.ReviewJob, 101)
+		for i := range jobs {
+			jobs[i] = storage.ReviewJob{
+				ID:       int64(i + 1),
+				GitRef:   sha,
+				RepoPath: filepath.Join(filepath.Dir(repoPath), fmt.Sprintf("other-%d", i)),
+				JobType:  storage.JobTypeReview,
+				Status:   storage.JobStatusDone,
+			}
+		}
+		jobs[len(jobs)-1].RepoPath = repoPath
+		_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
+	}))
+
+	job, err := findJobForCommitMatching(t.Context(), repoPath, sha, isCommitReviewLookupJob)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	assert.Equal(t, int64(101), job.ID)
+	assert.Equal(t, 2, calls)
 }

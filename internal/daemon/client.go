@@ -27,8 +27,9 @@ import (
 // Client provides an interface for interacting with the roborev daemon.
 // This abstraction allows for easy mocking in tests.
 type Client interface {
-	// GetReviewBySHA retrieves a review by commit SHA
-	GetReviewBySHA(ctx context.Context, sha string) (*storage.Review, error)
+	// GetReviewBySHA retrieves a review by commit SHA scoped to repoPath.
+	// Remote endpoints ignore repoPath to avoid receiving local paths.
+	GetReviewBySHA(ctx context.Context, repoPath, sha string) (*storage.Review, error)
 
 	// GetReviewByJobID retrieves a review by job ID
 	GetReviewByJobID(ctx context.Context, jobID int64) (*storage.Review, error)
@@ -150,6 +151,7 @@ type HTTPClient struct {
 	baseURL      string
 	httpClient   *http.Client
 	pollInterval time.Duration
+	remote       bool
 }
 
 // NewHTTPClient creates a new HTTP daemon client
@@ -158,6 +160,7 @@ func NewHTTPClient(ep DaemonEndpoint) *HTTPClient {
 		baseURL:      ep.BaseURL(),
 		httpClient:   ep.HTTPClient(10 * time.Second),
 		pollInterval: DefaultPollInterval,
+		remote:       ep.IsRemote(),
 	}
 }
 
@@ -203,8 +206,16 @@ func (c *HTTPClient) getReview(ctx context.Context, query *generated.GetReviewQu
 	return &review, nil
 }
 
-func (c *HTTPClient) GetReviewBySHA(ctx context.Context, sha string) (*storage.Review, error) {
-	return c.getReview(ctx, &generated.GetReviewQuery{Sha: &sha})
+func (c *HTTPClient) GetReviewBySHA(ctx context.Context, repoPath, sha string) (*storage.Review, error) {
+	query := &generated.GetReviewQuery{Sha: &sha}
+	if !c.remote && repoPath != "" {
+		repo := repoPath
+		if mainRoot, err := gitrepo.MainRoot(ctx, repo); err == nil {
+			repo = mainRoot
+		}
+		query.Repo = &repo
+	}
+	return c.getReview(ctx, query)
 }
 
 func (c *HTTPClient) GetReviewByJobID(ctx context.Context, jobID int64) (*storage.Review, error) {
@@ -364,7 +375,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 	}
 
 	// Query by git_ref and repo to avoid matching jobs from different repos
-	resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(1))}})
+	resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(1))}})
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +399,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 	// Fallback: if repo filter yielded no results, try git_ref only.
 	// This handles worktrees where daemon stores the main repo root path
 	// but the caller uses the worktree path.
-	fallbackResp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	fallbackResp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), GitRef: &sha, Limit: new(int64(0))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}

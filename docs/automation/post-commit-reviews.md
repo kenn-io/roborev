@@ -35,8 +35,8 @@ roborev job show HEAD     # print the latest commit's review in the terminal
 
 Commit refs in `roborev job show` and `roborev job wait` find reviews for the
 current repository. Linked worktrees share their main repository's review
-history. To select a job explicitly across repositories registered with the
-same daemon, use `--job` with its job ID.
+history. To select a job explicitly across repositories registered with the same
+daemon, use `--job` with its job ID.
 
 ### Batch small commits
 

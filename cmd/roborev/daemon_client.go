@@ -173,7 +173,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 
 	// Query by git_ref and repo to avoid matching jobs from different repos.
 	// Fetch every match: newer fix and task jobs can share the ref.
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(0))}})
+	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(0))}})
 	if err != nil {
 		return nil, err
 	}
@@ -198,10 +198,8 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 
 	// Fallback: if repo filter yielded no results, try git_ref only
 	// This handles cases where daemon stores paths differently
-	// Fetch jobs and filter client-side to avoid cross-repo mismatch
-	// Use high limit since we're filtering client-side; in practice same SHA
-	// across many repos is rare
-	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	// Fetch every matching job and filter client-side to avoid cross-repo mismatch.
+	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), GitRef: &sha, Limit: new(int64(0))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}

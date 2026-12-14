@@ -259,23 +259,8 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
-			if resp.StatusCode == http.StatusNotFound && numericRefJobID > 0 {
-				resp.Body.Close()
-				// Say which lookup missed, so a reader of the job review (or of
-				// the job error below) knows the commit was tried first.
-				fmt.Fprintf(cmd.ErrOrStderr(), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
-				query.Del("sha")
-				query.Del("repo")
-				query.Set("job_id", numericRefArg)
-				displayRef = "job " + numericRefArg
-				jobIDForPromptFallback = numericRefJobID
-				resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
-				if err != nil {
-					return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
-				}
-			}
 			if resp.StatusCode == http.StatusNotFound && skippedCommitSHA != "" &&
-				numericRefJobID == 0 && !ep.IsRemote() {
+				!ep.IsRemote() {
 				// A repo can be reached through a path alias after it was moved.
 				// If the daemon cannot resolve the exact repo registration, use
 				// the existing normalized repo-scoped job lookup before reporting
@@ -294,6 +279,21 @@ Examples:
 							return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
 						}
 					}
+				}
+			}
+			if resp.StatusCode == http.StatusNotFound && numericRefJobID > 0 {
+				resp.Body.Close()
+				// Say which lookup missed, so a reader of the job review (or of
+				// the job error below) knows the commit was tried first.
+				fmt.Fprintf(cmd.ErrOrStderr(), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
+				query.Del("sha")
+				query.Del("repo")
+				query.Set("job_id", numericRefArg)
+				displayRef = "job " + numericRefArg
+				jobIDForPromptFallback = numericRefJobID
+				resp, err = newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
+				if err != nil {
+					return fmt.Errorf("failed to connect to daemon while looking up %s", displayRef)
 				}
 			}
 			defer resp.Body.Close()

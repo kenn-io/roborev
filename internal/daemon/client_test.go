@@ -76,6 +76,32 @@ func writeTestJSON(t *testing.T, w http.ResponseWriter, v any) {
 	require.NoError(t, json.NewEncoder(w).Encode(v), "encode response")
 }
 
+func TestHTTPClientGetReviewBySHAScopesLocalRepo(t *testing.T) {
+	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		assertRequest(t, r, http.MethodGet, "/api/review")
+		assertQuery(t, r, "sha", "abc123")
+		assertQuery(t, r, "repo", "/tmp/repo")
+		writeTestJSON(t, w, storage.Review{JobID: 1})
+	})
+
+	_, err := client.GetReviewBySHA(t.Context(), "/tmp/repo", "abc123")
+	require.NoError(t, err)
+}
+
+func TestHTTPClientGetReviewBySHADoesNotSendLocalRepoToRemote(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertRequest(t, r, http.MethodGet, "/api/review")
+		assertQuery(t, r, "sha", "abc123")
+		assertQuery(t, r, "repo", "")
+		writeTestJSON(t, w, storage.Review{JobID: 1})
+	}))
+	t.Cleanup(server.Close)
+	client := &HTTPClient{baseURL: server.URL, httpClient: server.Client(), remote: true}
+
+	_, err := client.GetReviewBySHA(t.Context(), "/private/repo", "abc123")
+	require.NoError(t, err)
+}
+
 func TestHTTPClientAddComment(t *testing.T) {
 	assert := assert.New(t)
 
@@ -340,6 +366,7 @@ func TestFindJobForCommit(t *testing.T) {
 			handler := tc.setupMock(t)
 			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal("true", r.URL.Query().Get("omit_stats"))
+				assert.Equal("true", r.URL.Query().Get("omit_prompt"))
 				handler(t, w, r)
 			})
 			job, err := client.FindJobForCommit(t.Context(), tc.queryRepo, sha)

@@ -256,7 +256,7 @@ func TestFindJobForCommit(t *testing.T) {
 					},
 					{
 						Jobs:          []storage.ReviewJob{},
-						ExpectedQuery: map[string]string{"git_ref": "notfound", "limit": "100"},
+						ExpectedQuery: map[string]string{"git_ref": "notfound", "limit": "0"},
 					},
 				}
 			},
@@ -277,7 +277,7 @@ func TestFindJobForCommit(t *testing.T) {
 							{ID: 1, GitRef: "abc123", RepoPath: "/other/repo"},
 							{ID: 2, GitRef: "abc123", RepoPath: "/another/repo"},
 						},
-						ExpectedQuery: map[string]string{"git_ref": "abc123", "limit": "100"},
+						ExpectedQuery: map[string]string{"git_ref": "abc123", "limit": "0"},
 					},
 				}
 			},
@@ -301,7 +301,7 @@ func TestFindJobForCommit(t *testing.T) {
 						Jobs: []storage.ReviewJob{
 							{ID: 1, GitRef: "abc123", RepoPath: repoPath},
 						},
-						ExpectedQuery: map[string]string{"git_ref": "abc123", "limit": "100"},
+						ExpectedQuery: map[string]string{"git_ref": "abc123", "limit": "0"},
 					},
 				}
 			},
@@ -347,7 +347,7 @@ func TestFindJobForCommit(t *testing.T) {
 							{ID: 2, GitRef: "abc123", RepoPath: "relative/path"},
 							{ID: 3, GitRef: "abc123", RepoPath: repoDir},
 						},
-						ExpectedQuery: map[string]string{"git_ref": "abc123", "limit": "100"},
+						ExpectedQuery: map[string]string{"git_ref": "abc123", "limit": "0"},
 					},
 				}
 			},
@@ -371,6 +371,7 @@ func TestFindJobForCommit(t *testing.T) {
 
 			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "true", r.URL.Query().Get("omit_stats"))
+				assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
 				handler(w, r)
 			}))
 
