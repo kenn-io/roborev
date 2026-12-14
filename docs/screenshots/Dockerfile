@@ -13,9 +13,9 @@ COPY web web
 COPY packages packages
 RUN bun run web:build
 
-FROM golang:1.27.5-alpine AS builder
-
-RUN apk add --no-cache git
+# Match the bookworm runtime stage: internal/proctrack uses purego, which links
+# the binary against the builder's libc loader even with CGO_ENABLED=0.
+FROM golang:1.27.5-bookworm AS builder
 
 WORKDIR /src
 

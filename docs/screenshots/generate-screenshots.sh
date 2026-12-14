@@ -193,12 +193,42 @@ capture "cli-repo-list"
 # =====================
 echo "==> Browser screenshots"
 
+# Run a second daemon against an empty data directory so Playwright can capture
+# the first-run "Set up automatic reviews" screen alongside the populated views.
+SETUP_DATA_DIR=/tmp/roborev-setup-data
+rm -rf "$SETUP_DATA_DIR"
+mkdir -p "$SETUP_DATA_DIR"
+ROBOREV_DATA_DIR="$SETUP_DATA_DIR" roborev config set server_addr "127.0.0.1:7375" --global
+ROBOREV_DATA_DIR="$SETUP_DATA_DIR" roborev config set web.listen "127.0.0.1:7376" --global
+PATH="$STAND_INS:$PATH" ROBOREV_DATA_DIR="$SETUP_DATA_DIR" \
+    roborev daemon run >/tmp/roborev-setup-daemon.log 2>&1 &
+SETUP_DAEMON_PID=$!
+trap 'kill "$SETUP_DAEMON_PID" 2>/dev/null || true' EXIT
+
+setup_daemon_ready=false
+for _ in $(seq 1 60); do
+    status_out=$(ROBOREV_DATA_DIR="$SETUP_DATA_DIR" roborev daemon status 2>&1 || true)
+    if printf '%s' "$status_out" | grep -q 'Daemon:.*running'; then
+        setup_daemon_ready=true
+        break
+    fi
+    sleep 0.5
+done
+if [[ "$setup_daemon_ready" != "true" ]]; then
+    echo "ERROR: setup daemon did not become ready within 30s"
+    cat /tmp/roborev-setup-daemon.log 2>/dev/null || true
+    exit 1
+fi
+
 ROBOREV_SCREENSHOT_ORIGIN="http://127.0.0.1:7374" \
+ROBOREV_SCREENSHOT_SETUP_ORIGIN="http://127.0.0.1:7376" \
 SCREENSHOT_DIR="$OUTPUT_DIR" \
 npx playwright test --config /screenshots/playwright.config.ts --reporter=list
-CAPTURED=$((CAPTURED + 2))
+CAPTURED=$((CAPTURED + 3))
 
 # Cleanup
+kill "$SETUP_DAEMON_PID" 2>/dev/null || true
+wait "$SETUP_DAEMON_PID" 2>/dev/null || true
 tmux kill-session -t "$SESSION" 2>/dev/null || true
 
 echo ""

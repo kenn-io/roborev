@@ -38,7 +38,8 @@ zsh, use `~/.zshrc` or `~/.zprofile`; for bash, use `~/.bash_profile`, or
 `~/.profile` when `~/.bash_profile` doesn't exist; for fish, use
 `~/.config/fish/config.fish`. The daemon runs your interactive login shell
 (`-l -i`), using `SHELL` or your account's shell when `SHELL` is unset or
-unusable. Check again also applies the login shell's directory order, but keeps
+unusable. On Windows, Check again also picks up folders added to your user
+`PATH`. Check again also applies the login shell's directory order, but keeps
 directories already in the daemon's `PATH` if the shell no longer lists them. To
 remove those directories, or when using only the CLI, run
 `roborev daemon restart` from a shell where the agent works. You can also set
@@ -46,6 +47,18 @@ the agent's `*_cmd` config key to an absolute path.
 
 See [Diagnosing Setup](/docs/commands/#diagnosing-setup) for the full list of
 checks.
+
+### Review agent not signed in
+
+If an installed review agent CLI is not signed in, roborev fails the review
+immediately (or moves to a configured backup agent) and prints the login command
+(`codex login`, `claude auth login`, `agy login`, or generic CLI guidance).
+`roborev doctor` marks the agent `sign-in needed`, and `roborev daemon status`
+degrades the `agents` health component when no usable backup can take over.
+
+Run the printed login command—or switch to another configured agent—and rerun
+the failed review. Rerunning an ordinary sign-in failure uses the repository's
+current agent (or backup).
 
 ## Missing or unstructured reviews after upgrade
 

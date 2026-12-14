@@ -35,7 +35,9 @@ other than `$HOME`; the private terms file default moves with it. The output is 
 Terminal captures use tmux and Freeze. The browser captures use Playwright with
 a 1440 x 900 dark-mode Chromium viewport: `web-ui.png` opens the newest visible
 failing review so the image shows both the review queue and its detail drawer,
-and `web-analytics.png` captures the Analytics workspace.
+`web-analytics.png` captures the Analytics workspace, and `web-setup.png`
+captures the first-run "Set up automatic reviews" screen against a clean daemon
+with no registered repositories.
 
 To replace the local orphan asset branch after inspecting every generated
 image:

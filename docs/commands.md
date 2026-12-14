@@ -2034,7 +2034,7 @@ roborev agent setup --mcp               # Also register MCP
 roborev agent setup --check             # Check readiness
 roborev agent setup --print             # Print Claude and Codex MCP commands
 roborev agent hook install              # Install profiles for detected agents
-roborev agent hook install --agent all  # Install all ten integrations
+roborev agent hook install --agent all  # Install all eleven integrations
 roborev agent hook install --agent hermes --config ~/.hermes/config.yaml
 roborev agent hook install --binary ~/.local/bin/roborev
 roborev agent hook dump --agent qwen    # Native JSON config on stdout
@@ -2106,10 +2106,10 @@ and daemon. Doctor reports the daemon's state before and after those checks.
 |------|--------------------|
 | Configuration | Global and repo config load and validate; unknown (usually misspelled) keys; `.roborev.toml` on the default branch parses |
 | Daemon | Running, same version as the CLI, queue not paused, healthy components, recent daemon errors |
-| Agents | Agents the daemon can run; agents found in your shell but not on the daemon's `PATH`; what runs post-commit and manual reviews (the selected review panel's members and synthesis agent, planned by the same code that queues a review, including a review experiment's experimental arm, or the single review agent and its backup); every agent named in config or an experiment's experimental arm. The daemon resolves each agent itself |
+| Agents | Agents the daemon can run; agents found in your shell but not on the daemon's `PATH`; agents that need sign-in (`sign-in needed`); what runs post-commit and manual reviews (the selected review panel's members and synthesis agent, planned by the same code that queues a review, including a review experiment's experimental arm, or the single review agent and its backup); every agent named in config or an experiment's experimental arm. The daemon resolves each agent itself |
 | Recent failures | Failed jobs queued in the last 7 days, grouped by agent; post-commit hook runs that failed to queue a review. If the hook log records skips but no queued reviews, doctor reports the most recent skip as information |
 | Repository | Registered with the daemon; git hooks installed and current; `snapshot_dir` usable |
-| Review guidelines | `review_guidelines` or `REVIEW.md` exist; when security reviews are enabled, the guidelines describe security or a threat model |
+| Review guidelines | `review_guidelines` or `REVIEW.md` exist; when security reviews are enabled, the guidelines describe security or a threat model; loaded `[agent_hook] review_flow` source or load error |
 | Integrations | `[[hooks]]` entries that can never fire or whose `kata` or `bd` CLI is missing from the daemon's `PATH` (a `kata` hook does not need the CLI when the Kata API connection is on), `integrations.kata` for the daemon's Kata API connection (its state, the project a hook files into for this repo, and the server version), `[sync]` problems, CI poller settings and per-PR CI run bursts, and `integrations.kata_rubrics` for the daemon's rubric archiving setup |
 
 Each check reports `ok`, `info`, `warn`, or `fail`. The command exits `1` when
@@ -2174,8 +2174,8 @@ roborev agent check --timeout 30   # Set timeout per agent (seconds)
 Health checks honor configured `*_cmd` overrides, so they test the same binary
 or wrapper that roborev uses.
 
-Agents with structured output (Codex, Claude Code, Pi, Grok, Gemini on agy) are
-checked through the JSON Schema mode their reviews use. For those agents the
+Agents with structured output (Codex, Claude Code, Pi, omp, Grok, Gemini on agy)
+are checked through the JSON Schema mode their reviews use. For those agents the
 check does not exercise the plain prompt path that fix and refine use.
 
 ## Agent Skills

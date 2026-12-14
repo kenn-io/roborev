@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { findFirstFailingJob } from "./review-selection";
 
 const outputDir = process.env.SCREENSHOT_DIR ?? "/output";
+const setupOrigin = process.env.ROBOREV_SCREENSHOT_SETUP_ORIGIN;
 
 // Relative times such as "3d ago" are measured from this instant when set, so
 // a corpus renders the same way on every capture date.
@@ -71,6 +72,43 @@ test("analytics workspace", async ({ page }) => {
 
   await page.screenshot({
     path: join(outputDir, "web-analytics.png"),
+    type: "png",
+    animations: "disabled",
+  });
+});
+
+test("first-run setup workspace", async ({ page }) => {
+  if (!setupOrigin) {
+    throw new Error("ROBOREV_SCREENSHOT_SETUP_ORIGIN is required");
+  }
+  if (screenshotNow) {
+    await page.clock.setFixedTime(new Date(screenshotNow));
+  }
+  const firstStatus = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/status",
+  );
+  await page.goto(`${setupOrigin}/reviews`);
+  const status = await (await firstStatus).json();
+  expect(
+    status.review_agents_available,
+    "setup daemon reports no manual review agent",
+  ).toBe(true);
+  expect(
+    status.automatic_review_agents_available,
+    "setup daemon reports no automatic review agent",
+  ).toBe(true);
+
+  await expect(
+    page.getByRole("heading", { name: "Set up automatic reviews" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Add repository" }),
+  ).toBeVisible();
+  await page.waitForTimeout(750);
+  await expect(page.getByTitle("Connected", { exact: true })).toBeVisible();
+
+  await page.screenshot({
+    path: join(outputDir, "web-setup.png"),
     type: "png",
     animations: "disabled",
   });
