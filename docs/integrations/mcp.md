@@ -55,6 +55,10 @@ are replaced atomically, preserving existing permissions and symlink targets.
 Avoid editing the same configuration concurrently during installation.
 `--dry-run` prints the merged configuration without writing it.
 
+If another tool marks the `roborev` entry with `_managedBy`, the installer
+leaves it in place and reports the manager. Update or remove the entry through
+that tool before retrying. This also applies to `agent hook install --mcp`.
+
 For Claude Code and Codex, updating the `roborev` entry keeps custom settings
 such as environment variables, unless you switch between stdio and HTTP. For
 other agents, the installer replaces the whole entry.

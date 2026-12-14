@@ -128,6 +128,38 @@ func TestInstallKeepsServerItDidNotWrite(t *testing.T) {
 	assert.Equal(t, initial, actual)
 }
 
+func TestInstallLeavesManagedMCPServerAlone(t *testing.T) {
+	for _, agent := range skills.Agents() {
+		t.Run(string(agent), func(t *testing.T) {
+			initial := `{"mcpServers":{"roborev":{"command":"wrapper","_managedBy":"manager:private-id"}}}`
+			switch agent {
+			case skills.AgentCodex, skills.AgentGrok:
+				initial = "[mcp_servers.roborev]\ncommand = 'wrapper'\n_managedBy = 'manager:private-id'\n"
+			case skills.AgentHermes:
+				initial = "mcp_servers:\n  roborev:\n    command: wrapper\n    _managedBy: 'manager:private-id'\n"
+			case skills.AgentZcode:
+				initial = `{"mcp":{"servers":{"roborev":{"command":"wrapper","_managedBy":"manager:private-id"}}}}`
+			}
+			dir := t.TempDir()
+			opts := Options{Agent: agent, ConfigDir: dir}
+			path, err := ConfigPath(opts)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+			for _, dryRun := range []bool{true, false} {
+				opts.DryRun = dryRun
+				_, err := Install(opts)
+				require.ErrorIs(t, err, agentmcp.ErrForeignServer)
+				require.ErrorContains(t, err, `managed by "manager"`)
+				assert.NotContains(t, err.Error(), "private-id")
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, initial, string(got))
+			}
+		})
+	}
+}
+
 func TestInstallWhitespaceOnlyConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcp.json")
 	require.NoError(t, os.WriteFile(path, []byte(" \n\t"), 0o600))
