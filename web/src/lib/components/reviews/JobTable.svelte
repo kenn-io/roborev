@@ -71,25 +71,11 @@
       ),
   );
 
-  const hidingClosed = $derived(
-    jobsStore !== undefined &&
-      jobsStore.getFilterHideClosed() &&
-      jobsStore.getStats().closed +
-        jobsStore.getStats().failed +
-        jobsStore.getStats().canceled >
-        0,
-  );
-
   // A list emptied by a filter keeps the filter message; only a scope with no
   // reviews at all offers the first one. Once shown, keep it mounted across background job
   // reloads so a stream reconnect does not wipe a typed repository path.
   const eligibleForFirstReview = $derived(
-    jobsStore !== undefined &&
-      jobsStore.hasLoadedJobs() &&
-      jobsStore.getError() === null &&
-      jobsStore.getJobs().length === 0 &&
-      !filtered &&
-      !hidingClosed,
+    jobsStore?.isFirstReviewEligible() ?? false,
   );
   let wasShowingFirstReview = false;
   const showFirstReview = $derived.by(() => {

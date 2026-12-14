@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -125,7 +128,12 @@ type agentHealthCache struct {
 	// global agent can run.
 	repos func(ctx context.Context) ([]watchedRepo, error)
 
+	probePATH func(context.Context) (string, error)
+	waiters   []chan agentRecheckResult // callers of the recheck in flight; guarded by mu
+
 	mu            sync.Mutex
+	started       uint64
+	stored        uint64
 	latest        storage.ComponentHealth
 	availability  agentAvailability
 	checked       bool
@@ -145,7 +153,7 @@ type agentHealthCache struct {
 
 func newAgentHealthCache() *agentHealthCache {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth}
+	return &agentHealthCache{ctx: ctx, cancel: cancel, run: reviewAgentHealth, probePATH: procutil.LoginShellPATH}
 }
 
 // refreshLocked starts a background check unless one is running or the cache is
@@ -163,33 +171,11 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 	c.running = done
 	epoch := agent.SignInEpoch()
 	c.runEpoch = epoch
+	c.started++
+	seq := c.started
 	c.wg.Go(func() {
 		defer close(done)
-		ctx := withCodexProbe(c.ctx)
-		health, availability := c.run(ctx, cfg)
-		var repoErr error
-		if c.repos != nil {
-			var repos []watchedRepo
-			repos, repoErr = c.repos(c.ctx)
-			if repoErr == nil && len(repos) > 0 {
-				problems := slices.DeleteFunc(slices.Clone(availability.problems), func(p string) bool {
-					return strings.Contains(p, signInNeededMarker)
-				})
-				availability = repoReviewAvailability(ctx, cfg, repos, availability)
-				for _, problem := range availability.problems {
-					if !slices.Contains(problems, problem) {
-						problems = append(problems, problem)
-					}
-				}
-				for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
-					if instruction != "" && !slices.Contains(problems, signInNeededMarker+instruction) {
-						problems = append(problems, signInNeededMarker+instruction)
-					}
-				}
-				health.Healthy = len(problems) == 0
-				health.Message = agentHealthMessage(problems)
-			}
-		}
+		health, availability, repoErr := c.check(c.ctx, cfg)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.refreshing = false
@@ -202,15 +188,7 @@ func (c *agentHealthCache) refreshLocked(cfg *config.Config) {
 			}
 			return
 		}
-		first := !c.checked
-		c.latest, c.availability, c.checked, c.epoch = health, availability, true, epoch
-		c.checkedConfig = nil
-		if repoErr == nil && availability.manual && availability.automatic {
-			c.checkedConfig, c.checkedAt = cfg, time.Now()
-		}
-		if first && c.onFirst != nil {
-			c.onFirst(health)
-		}
+		c.storeLocked(seq, cfg, epoch, health, availability, repoErr)
 		if c.dirty {
 			nextCfg := c.dirtyCfg
 			c.dirty = false
@@ -323,7 +301,128 @@ func (c *agentHealthCache) wait() { c.wg.Wait() }
 // waits for it. A probe in progress ends at its own deadline.
 func (c *agentHealthCache) stop() {
 	c.cancel()
+	// Wait for a start that already passed its context check to register its work.
+	c.mu.Lock()
+	c.dirty = false
+	c.dirtyCfg = nil
+	c.mu.Unlock()
 	c.wg.Wait()
+}
+
+// check runs the global and repository availability checks.
+func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability, error) {
+	ctx = withCodexProbe(ctx)
+	health, availability := c.run(ctx, cfg)
+	var repoErr error
+	if c.repos != nil {
+		var repos []watchedRepo
+		repos, repoErr = c.repos(ctx)
+		if repoErr == nil && len(repos) > 0 {
+			problems := slices.DeleteFunc(slices.Clone(availability.problems), func(p string) bool {
+				return strings.Contains(p, signInNeededMarker)
+			})
+			availability = repoReviewAvailability(ctx, cfg, repos, availability)
+			for _, problem := range availability.problems {
+				if !slices.Contains(problems, problem) {
+					problems = append(problems, problem)
+				}
+			}
+			for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
+				if instruction != "" && !slices.Contains(problems, signInNeededMarker+instruction) {
+					problems = append(problems, signInNeededMarker+instruction)
+				}
+			}
+			health.Healthy = len(problems) == 0
+			health.Message = agentHealthMessage(problems)
+		}
+	}
+	return health, availability, repoErr
+}
+
+// storeLocked keeps the result of the most recently started check.
+func (c *agentHealthCache) storeLocked(seq uint64, cfg *config.Config, epoch uint64, health storage.ComponentHealth, availability agentAvailability, repoErr error) {
+	if seq <= c.stored {
+		return
+	}
+	first := !c.checked
+	c.latest, c.availability, c.checked, c.epoch, c.stored = health, availability, true, epoch, seq
+	c.checkedConfig = nil
+	if repoErr == nil && availability.manual && availability.automatic {
+		c.checkedConfig, c.checkedAt = cfg, time.Now()
+	}
+	if first && c.onFirst != nil {
+		c.onFirst(health)
+	}
+}
+
+func (c *agentHealthCache) discoverPATH(ctx context.Context) error {
+	path, err := c.probePATH(ctx)
+	if err != nil {
+		return err
+	}
+	previous := os.Getenv("PATH")
+	previousDirs := filepath.SplitList(previous)
+	loginPath, _ := procutil.AppendPathDirs("", filepath.SplitList(path))
+	merged, _ := procutil.AppendPathDirs(loginPath, previousDirs)
+	if merged != previous {
+		_, added := procutil.AppendPathDirs(previous, filepath.SplitList(path))
+		if err := os.Setenv("PATH", merged); err == nil {
+			log.Printf("Updated PATH from login shell (new directories: %v)", added)
+		}
+	}
+	return nil
+}
+
+type agentRecheckResult struct {
+	availability agentAvailability
+	probeErr     error
+}
+
+// startRecheck joins the check in flight or starts one, and returns a channel
+// that receives its result. The check remains active after a caller times out.
+func (c *agentHealthCache) startRecheck(getConfig func() *config.Config) (<-chan agentRecheckResult, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return nil, false
+	}
+	result := make(chan agentRecheckResult, 1)
+	c.waiters = append(c.waiters, result)
+	if len(c.waiters) == 1 {
+		c.wg.Go(func() { c.finishRecheck(c.recheck(getConfig)) })
+	}
+	return result, true
+}
+
+func (c *agentHealthCache) recheck(getConfig func() *config.Config) (agentRecheckResult, bool) {
+	probeErr := c.discoverPATH(c.ctx)
+	c.mu.Lock()
+	c.started++
+	seq := c.started
+	epoch := agent.SignInEpoch()
+	cfg := getConfig()
+	c.mu.Unlock()
+	health, availability, repoErr := c.check(c.ctx, cfg)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return agentRecheckResult{}, false
+	}
+	c.storeLocked(seq, cfg, epoch, health, availability, repoErr)
+	return agentRecheckResult{availability: availability, probeErr: probeErr}, true
+}
+
+// finishRecheck hands the result to every caller that joined the check.
+func (c *agentHealthCache) finishRecheck(result agentRecheckResult, ok bool) {
+	c.mu.Lock()
+	waiters := c.waiters
+	c.waiters = nil
+	c.mu.Unlock()
+	for _, w := range waiters {
+		if ok {
+			w <- result
+		}
+	}
 }
 
 // repoReviewAvailability reports whether manual and automatic reviews can run

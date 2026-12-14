@@ -81,6 +81,7 @@ type Server struct {
 	searchSubscriberID      int
 	searchWG                sync.WaitGroup
 	agentHealth             *agentHealthCache
+	recheckBudget           time.Duration
 	searchStopped           bool
 	httpServer              *http.Server
 	remoteServer            *http.Server
@@ -244,6 +245,7 @@ func newServerWithLogs(
 		goalGate:           newGoalGate(),
 		hookBinary:         daemonHookBinary,
 		agentHealth:        newAgentHealthCache(),
+		recheckBudget:      15 * time.Second,
 		daemonTLS:          cfg.DaemonTLS,
 		db:                 db,
 		appOpened:          telemetry.AppOpenedLimiter{Database: db},
