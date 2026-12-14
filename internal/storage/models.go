@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json/v2"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -43,6 +44,19 @@ const (
 	JobStatusRebased  JobStatus = "rebased"
 	JobStatusSkipped  JobStatus = "skipped"
 )
+
+// JobStatusNames returns every job status in lifecycle order.
+func JobStatusNames() []string {
+	return []string{
+		string(JobStatusQueued), string(JobStatusRunning), string(JobStatusDone), string(JobStatusFailed),
+		string(JobStatusCanceled), string(JobStatusApplied), string(JobStatusRebased), string(JobStatusSkipped),
+	}
+}
+
+// Valid reports whether s is a known job status.
+func (s JobStatus) Valid() bool {
+	return slices.Contains(JobStatusNames(), string(s))
+}
 
 // JobType classifies what kind of work a review job represents.
 const (

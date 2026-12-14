@@ -67,6 +67,8 @@ func TestCLIUsageRecovery(t *testing.T) {
 		{[]string{"list", "--bogus"}, 2, "roborev list --help"},
 		{[]string{"completion", "bash", "extra"}, 2, "roborev completion bash --help"},
 		{[]string{"list", "--limit", "many"}, 2, "roborev list --help"},
+		{[]string{"job", "list", "queued"}, 2, "roborev job list --help"},
+		{[]string{"job", "list", "--status", "queued", "--status", "running"}, 2, "roborev job list --help"},
 		{[]string{"config", "set", "foo"}, 2, "roborev config set --help"},
 		{[]string{"signing-init"}, 2, "roborev signing-init --help"},
 		{[]string{"snooze", "off", "--duration", "1h"}, 2, "roborev snooze --help"},
@@ -202,6 +204,8 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 		hint string
 	}{
 		{[]string{"list", "--server", "invalid"}, 4, "roborev list --help"},
+		{[]string{"job", "list", "--status", "cancelled"}, 4, "roborev job list --help"},
+		{[]string{"job", "list", "--status", "queued,running"}, 4, "roborev job list --help"},
 		{[]string{"cancel", "abc"}, 4, "roborev list"},
 		{[]string{"fix", "abc"}, 4, "roborev fix --help"},
 		{[]string{"fix", "42abc"}, 4, "roborev fix --help"},
@@ -325,6 +329,39 @@ func TestCLIJSONErrorsAcrossCommands(t *testing.T) {
 			details, ok := envelope["error"].(map[string]any)
 			require.True(t, ok)
 			assert.Contains(t, details, "hint")
+		})
+	}
+}
+
+func TestCLIJobListStatusErrorsJSON(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	testenv.SetDataDir(t)
+	for _, tc := range []struct {
+		args []string
+		code int
+		kind string
+	}{
+		{[]string{"job", "list", "--json", "--status", "cancelled"}, 4, "validation"},
+		{[]string{"job", "list", "--json", "--status", "queued", "--status", "running"}, 2, "usage"},
+		{[]string{"job", "list", "--json", "queued"}, 2, "usage"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			root := newRootCmd()
+			var out, stderr strings.Builder
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			stdout := captureStdout(t, func() { assert.Equal(t, tc.code, executeCLI(root, tc.args)) })
+			assert.Empty(t, stdout)
+			assert.Empty(t, out.String())
+			var envelope struct {
+				Error struct {
+					Code     string `json:"code"`
+					ExitCode int    `json:"exit_code"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stderr.String()), &envelope), stderr.String())
+			assert.Equal(t, tc.kind, envelope.Error.Code)
+			assert.Equal(t, tc.code, envelope.Error.ExitCode)
 		})
 	}
 }
