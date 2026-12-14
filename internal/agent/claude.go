@@ -279,9 +279,9 @@ const claudeLargeFileNote = "When you must read a whole file, such as a task pro
 // Review prompts invite checking the repository, and without it the model
 // reaches for git through a shell that --tools removed.
 func claudeToolNote(tools []string) string {
-	return "Your only tools are " + strings.Join(tools, ", ") + ". " +
+	return "Your only tools for inspecting the repository are " + strings.Join(tools, ", ") + ". " +
 		"There is no shell, so do not try to run git or other commands; " +
-		"inspect the repository with these tools. " + claudeLargeFileNote
+		"use these tools instead. " + claudeLargeFileNote
 }
 
 // claudeUntrustedCheckoutArgs load only user settings and no MCP servers.
