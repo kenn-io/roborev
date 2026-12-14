@@ -62,12 +62,12 @@ func TestAuthCLIJobLookup(t *testing.T) {
 	serverAddr = strings.TrimPrefix(server.URL, "http://")
 	parsedServerEndpoint = nil
 	t.Cleanup(func() { serverAddr = oldAddr; parsedServerEndpoint = oldEndpoint })
-	job, err := findJobForCommit(t.TempDir(), "abc123")
+	job, err := findJobForCommit(t.Context(), t.TempDir(), "abc123")
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	assert.EqualValues(t, 23, job.ID)
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"`), 0o600))
-	_, err = findJobForCommit(t.TempDir(), "abc123")
+	_, err = findJobForCommit(t.Context(), t.TempDir(), "abc123")
 	require.ErrorContains(t, err, "401 Unauthorized")
 }
 
