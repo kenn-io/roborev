@@ -45,7 +45,11 @@ func TestParseFindingRef(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "reviews#abc", ref)
 	assert.Equal(t, 2, n)
-	for _, input := range []string{"abc/1", "#abc/1", "reviews#/1", "reviews#abc/0", "reviews#abc/-1", "reviews#abc/01", "reviews#abc/1/2"} {
+	ref, n, err = ParseFindingRef("my team/app#abc/1")
+	require.NoError(t, err)
+	assert.Equal(t, "my team/app#abc", ref)
+	assert.Equal(t, 1, n)
+	for _, input := range []string{"abc/1", "#abc/1", "  \t#abc/1", "reviews#/1", "reviews#abc#def/1", "reviews#abc/0", "reviews#abc/-1", "reviews#abc/01", "reviews#abc/1/2"} {
 		_, _, err := ParseFindingRef(input)
 		assert.Error(t, err, input)
 	}
