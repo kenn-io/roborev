@@ -342,6 +342,8 @@ func TestGoalPendingReturnsFrozenSnapshotWatchID(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: registered.ID, Agent: "pi", GitRef: snapshot.ID(), ReviewType: "goal", JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Source: storage.JobSourceGoalEvidence})
+	require.NoError(t, err)
 	pending, err := server.goalPending(repo.Path(), []string{"goal"})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []pendingGoal{{hash: snapshot.WatchID([]string{"goal"})}, {hash: snapshot.WatchID([]string{"goal"}), id: automatic.ID}}, pending)

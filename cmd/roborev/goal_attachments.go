@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/goalreview"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -49,6 +50,9 @@ func runGoalAttachments(cmd *cobra.Command, root string, options goalreview.Agen
 		}
 		return nil
 	}
+	if confirm != "" {
+		cmd.Println("The confirmation digest no longer matches this preview. Review the new preview before confirming.")
+	}
 	printGoalAttachments(cmd, result)
 	return silenceIfExit(cmd, &exitError{code: 1})
 }
@@ -63,13 +67,33 @@ func printGoalAttachments(cmd *cobra.Command, result daemon.GoalAttachmentsRespo
 	cmd.Printf("Kata issue: %s#%s (%s), %d open issues included\n", safe(p.Project), safe(p.Issue), safe(uid), p.OpenIssues)
 	for _, item := range p.Artifacts {
 		a := item.Attachment
-		cmd.Printf("%s  %s  %d bytes\n      attachment %s  version %s  origin %s\n      sha256 %s\n", safe(item.Kind), safe(a.Name), a.Size, safe(a.ID), safe(a.Version), safe(a.Origin), safe(a.SHA256))
+		origin := a.Origin
+		if origin == "" {
+			origin = "none"
+		}
+		cmd.Printf("%s  %s  %d bytes\n      attachment %s  version %s  origin %s\n      sha256 %s\n", safe(item.Kind), safe(a.Name), a.Size, safe(a.ID), safe(a.Version), safe(origin), safe(a.SHA256))
 	}
 
-	cmd.Printf("Sent to: %s (%s); provider: %s; reasoning: %s; backup: %s (%s)\n", safe(p.Agent), safe(p.Model), safe(p.Provider), safe(p.Reasoning), safe(p.BackupAgent), safe(p.BackupModel))
-	if p.BudgetRouting {
-		cmd.Println("Budget routing may choose another goal reviewer.")
+	model, provider, backup, backupModel := p.Model, p.Provider, p.BackupAgent, p.BackupModel
+	if model == "" {
+		model = "agent-configured default (chosen at execution)"
 	}
+	if provider == "" {
+		provider = "agent-configured default (chosen at execution)"
+	}
+	if backup == "" {
+		backup = "none"
+	}
+	if backupModel == "" {
+		backupModel = "agent-configured default (chosen at execution)"
+	}
+	cmd.Printf("Sent to: %s (%s); provider: %s; reasoning: %s; backup: %s", safe(p.Agent), safe(model), safe(provider), safe(p.Reasoning), safe(backup))
+	if p.BackupAgent != "" {
+		cmd.Printf(" (%s)", safe(backupModel))
+	}
+	cmd.Println()
+	cmd.Println("Budget routing: disabled for this review")
+
 	cmd.Printf("Stored in: this daemon's review database; PostgreSQL sync: %t\nLarge prompts may also be written under %s.\nThe stored prompt keeps these documents and the open issues after the attachment is removed.\n\nNot submitted. To submit this preview, add --confirm-attachments %s\n", p.Sync, safe(p.SnapshotDir), safe(result.Digest))
 }
 

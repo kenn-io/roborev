@@ -29,7 +29,8 @@ so. Each attachment must be a nonempty UTF-8 Markdown file no larger than 256
 MiB. This review ceiling matches Kata's upload ceiling at
 `kenn-io/kata@89bf5e69` (`internal/daemon/docbank_upload.go:24` and
 `internal/federationsigning/attachment_transfer.go:22`); it is not a Kata GET
-limit. A plan's `Spec:` reference, if present, must equal the spec's filename.
+limit. A plan's `Spec:` reference, if present, must equal the spec's filename or
+its exact designated `docs/superpowers/specs/` path for a `-design.md` spec.
 
 ```bash
 roborev review --type goal --attachment-issue project#abc4 \
@@ -41,12 +42,16 @@ and routing details, and a confirmation digest. It exits unsuccessfully without
 queueing. Repeat it with `--confirm-attachments DIGEST` to queue the same
 preview. If the preview changes, inspect the new digest before confirming. The
 attachment options cannot be combined with `--local`, `--spec`, or `--plan`.
+Each attachment download, including its body, must finish within Kata’s
+five-second request budget or the command fails before queueing. This deadline
+prevents a stalled server from hanging the review.
 
-The daemon stores the frozen documents and open issues in its review database,
-which may be synchronized to PostgreSQL. It sends them to the reviewer; large
-prompts may also be written temporarily under the configured `snapshot_dir`. The
-stored prompt retains the content even if the attachment is later removed.
-Finding locations identify the filename and version.
+Budget routing does not substitute a different reviewer for these confirmed
+jobs. The daemon stores the frozen documents and open issues in its review
+database, which may be synchronized to PostgreSQL. It sends them to the
+reviewer; large prompts may also be written temporarily under the configured
+`snapshot_dir`. The stored prompt retains the content even if the attachment is
+later removed. Finding locations identify the filename and version.
 
 ## Let an agent run the engineering loop
 
@@ -251,9 +256,9 @@ plan findings cannot be discarded by the semantic reviewer.
 
 Queued goal reviews retain structured findings and severity counts, stream agent
 output, and record reported token usage and cost. Missing cost telemetry remains
-unknown. Goal jobs participate in daily budget routing, restricted to supported
-goal reviewers. The existing soft-budget and retained-attempt accounting rules
-apply.
+unknown. Checkout goal jobs participate in daily budget routing, restricted to
+supported goal reviewers. Confirmed attachment reviews keep their chosen
+reviewer. The existing soft-budget and retained-attempt accounting rules apply.
 
 Goal jobs emit `goal_review.*` events. Custom command hooks can subscribe to
 these events explicitly. Existing `review.*` hooks and built-in Kata/Beads hooks

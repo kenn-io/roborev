@@ -8,7 +8,6 @@ export interface GoalAttachmentsPreview {
   artifacts: GoalAttachmentPreview[];
   backup_agent: string;
   backup_model: string;
-  budget_routing: boolean;
   issue: string;
   model: string;
   open_issues: number;

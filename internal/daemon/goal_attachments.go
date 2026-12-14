@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	gitrepo "go.kenn.io/kit/git/repo"
+
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/goalreview"
 	"go.kenn.io/roborev/internal/kata"
@@ -32,34 +34,38 @@ type GoalAttachmentPreview struct {
 	Attachment kata.Attachment `json:"attachment"`
 }
 type GoalAttachmentsPreview struct {
-	SnapshotID    string                  `json:"snapshot_id"`
-	Project       string                  `json:"project"`
-	Issue         string                  `json:"issue"`
-	Artifacts     []GoalAttachmentPreview `json:"artifacts"`
-	OpenIssues    int                     `json:"open_issues"`
-	Agent         string                  `json:"agent"`
-	Model         string                  `json:"model"`
-	Provider      string                  `json:"provider"`
-	Reasoning     string                  `json:"reasoning"`
-	BackupAgent   string                  `json:"backup_agent"`
-	BackupModel   string                  `json:"backup_model"`
-	BudgetRouting bool                    `json:"budget_routing"`
-	SnapshotDir   string                  `json:"snapshot_dir"`
-	Sync          bool                    `json:"sync"`
+	SnapshotID  string                  `json:"snapshot_id"`
+	Project     string                  `json:"project"`
+	Issue       string                  `json:"issue"`
+	Artifacts   []GoalAttachmentPreview `json:"artifacts"`
+	OpenIssues  int                     `json:"open_issues"`
+	Agent       string                  `json:"agent"`
+	Model       string                  `json:"model"`
+	Provider    string                  `json:"provider"`
+	Reasoning   string                  `json:"reasoning"`
+	BackupAgent string                  `json:"backup_agent"`
+	BackupModel string                  `json:"backup_model"`
+	SnapshotDir string                  `json:"snapshot_dir"`
+	Sync        bool                    `json:"sync"`
 }
 type GoalAttachmentsResponse struct {
 	Digest  string                 `json:"digest"`
 	Preview GoalAttachmentsPreview `json:"preview"`
 	Job     *storage.ReviewJob     `json:"job,omitempty"`
 }
-type GoalAttachmentsInput struct{ Body GoalAttachmentsRequest }
-type GoalAttachmentsOutput struct{ Body GoalAttachmentsResponse }
+type (
+	GoalAttachmentsInput  struct{ Body GoalAttachmentsRequest }
+	GoalAttachmentsOutput struct{ Body GoalAttachmentsResponse }
+)
 
 func (s *Server) humaGoalAttachments(ctx context.Context, input *GoalAttachmentsInput) (*GoalAttachmentsOutput, error) {
 	if err := requireLocalKataCaller(ctx); err != nil {
 		return nil, err
 	}
 	req := input.Body
+	if strings.TrimSpace(req.RepoPath) == "" {
+		return nil, huma.Error400BadRequest("repo_path is required")
+	}
 	root, err := gitrepo.Root(ctx, req.RepoPath)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -72,7 +78,7 @@ func (s *Server) humaGoalAttachments(ctx context.Context, input *GoalAttachments
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	enq := EnqueueRequest{RepoPath: root, Source: "goal_attachment", ReviewType: config.ReviewTypeGoal, Agent: req.Agent, Model: req.Model, Provider: req.Provider, Reasoning: req.Reasoning}
+	enq := EnqueueRequest{RepoPath: root, Source: storage.JobSourceGoalEvidence, ReviewType: config.ReviewTypeGoal, Agent: req.Agent, Model: req.Model, Provider: req.Provider, Reasoning: req.Reasoning}
 	settings, err := s.resolveGoalReviewSettings(root, enq, true)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -86,7 +92,7 @@ func (s *Server) humaGoalAttachments(ctx context.Context, input *GoalAttachments
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	cfg := s.configWatcher.Config()
-	p := GoalAttachmentsPreview{SnapshotID: snapshot.ID(), Project: snapshot.Project, OpenIssues: len(snapshot.Issues), Agent: settings.Agent, Model: settings.Model, Provider: settings.Provider, Reasoning: settings.Reasoning, BackupAgent: settings.BackupAgent, BackupModel: settings.BackupModel, BudgetRouting: cfg.Budget.Enabled, SnapshotDir: dir, Sync: cfg.Sync.Enabled}
+	p := GoalAttachmentsPreview{SnapshotID: snapshot.ID(), Project: snapshot.Project, OpenIssues: len(snapshot.Issues), Agent: settings.Agent, Model: settings.Model, Provider: settings.Provider, Reasoning: settings.Reasoning, BackupAgent: settings.BackupAgent, BackupModel: settings.BackupModel, SnapshotDir: dir, Sync: cfg.Sync.Enabled}
 	for _, kind := range []string{"spec", "plan"} {
 		for _, a := range snapshot.Artifacts {
 			if a.Kind == kind {

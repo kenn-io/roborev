@@ -210,14 +210,19 @@ func (t *transport) send(ctx context.Context, method, path string, query url.Val
 	}
 	if !slices.Contains(success, resp.StatusCode) {
 		defer func() { _ = resp.Body.Close() }()
+		response := resp
 		if attachment {
-			class := classifyStatus(resp.StatusCode)
-			if resp.StatusCode == http.StatusGone {
-				class = ErrNotFound
-			}
-			return nil, &APIError{Status: resp.StatusCode, Class: class}
+			bounded := *resp
+			bounded.Body = io.NopCloser(io.LimitReader(resp.Body, maxReviewAttachmentBytes+1))
+			response = &bounded
 		}
-		apiErr := readAPIError(resp)
+		apiErr := readAPIError(response)
+		if attachment && resp.StatusCode == http.StatusGone {
+			if detail, ok := AsAPIError(apiErr); ok {
+				detail.Class = ErrNotFound
+			}
+		}
+
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
