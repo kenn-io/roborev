@@ -152,6 +152,11 @@ selection. Remote history is read-only and omits this hint.
 jobs. Queued and running jobs keep their prompts. Read a stored prompt with
 `roborev job show --prompt --job <id>`, including failed and canceled jobs.
 
+When a job has no review, `job show` exits 1 with an error that gives the job's
+state. A queued or running job's hint points to `roborev job wait --job <id>`. A
+canceled job says so, and a failed job includes its failure reason. A job ID the
+daemon does not know reports `job <id> not found`.
+
 Errors go to stderr and include an actionable recovery hint. Commands supporting
 `--json` emit a JSON error envelope with `error.code`, `error.message`,
 `error.hint`, and `error.exit_code`. `search --agent` uses a separate `Hint:`

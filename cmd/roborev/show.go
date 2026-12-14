@@ -260,21 +260,34 @@ Examples:
 			}
 			defer resp.Body.Close()
 
+			command := "roborev"
+			if serverAddr != "" {
+				command += " --server " + daemon.ShellEscape(ep.ConfigAddr())
+			}
+
 			var review storage.Review
 			skipped := false
 			if resp.StatusCode == http.StatusNotFound {
-				// Active, failed, and canceled jobs can have stored prompts
-				// without a review row. Use the job for prompt requests.
-				fallback := showPrompt && jobIDForPromptFallback >= 0 &&
-					fetchJobPromptReview(client, addr, jobIDForPromptFallback, &review)
-				// A skipped job has no review because no agent ran. Report
-				// the skip rather than a missing review.
-				if !showPrompt && jobIDForPromptFallback >= 0 {
-					skipped = fetchSkippedJobReview(client, addr, jobIDForPromptFallback, &review)
-					fallback = skipped
-				}
-				if !fallback {
+				if jobIDForPromptFallback < 0 {
 					return fmt.Errorf("no review found for %s", displayRef)
+				}
+				job, found, err := lookupJob(ctx, client, addr, jobIDForPromptFallback)
+				switch {
+				case err != nil:
+					return fmt.Errorf("no review found for %s (job lookup failed: %w)", displayRef, err)
+				case !found:
+					return fmt.Errorf("job %d not found", jobIDForPromptFallback)
+				case showPrompt && jobHasStoredPrompt(job):
+					// Active, failed, and canceled jobs can have stored
+					// prompts without a review row.
+					review = storage.Review{JobID: job.ID, Agent: job.Agent, Prompt: job.Prompt, Job: job}
+				case !showPrompt && job.Status == storage.JobStatusSkipped:
+					// A skipped job has no review because no agent ran.
+					// Report the skip rather than a missing review.
+					review = storage.Review{JobID: job.ID, Agent: job.Agent, Job: job}
+					skipped = true
+				default:
+					return jobWithoutReviewError(job, command)
 				}
 			} else if resp.StatusCode != http.StatusOK {
 				body, _ := io.ReadAll(resp.Body)
@@ -286,10 +299,6 @@ Examples:
 			var hint *cliHint
 			// Remote history is read-only, so it cannot run the suggested writes.
 			if !showPrompt && !ep.IsRemote() {
-				command := "roborev"
-				if serverAddr != "" {
-					command += " --server " + daemon.ShellEscape(ep.ConfigAddr())
-				}
 				hint = openReviewHint(review, command)
 			}
 
@@ -401,66 +410,61 @@ Examples:
 	return cmd
 }
 
-// fetchSkippedJobReview populates out with a skipped job, which has no review
-// because no agent ran. It reports false for any other job or lookup failure.
-func fetchSkippedJobReview(client *http.Client, addr string, jobID int64, out *storage.Review) bool {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(context.Background(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
+// lookupJob loads one job by ID. found is false when the daemon has no job with
+// that ID.
+func lookupJob(ctx context.Context, client *http.Client, addr string, jobID int64) (job *storage.ReviewJob, found bool, err error) {
+	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
 	if err != nil {
-		return false
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		body, _ := io.ReadAll(resp.Body)
+		return nil, false, fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	var result struct {
 		Jobs []storage.ReviewJob `json:"jobs"`
 	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil || len(result.Jobs) == 0 ||
-		result.Jobs[0].Status != storage.JobStatusSkipped {
-		return false
+	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
+		return nil, false, fmt.Errorf("parse job: %w", err)
 	}
-	job := result.Jobs[0]
-	*out = storage.Review{JobID: job.ID, Agent: job.Agent, Job: &job}
-	return true
+	if len(result.Jobs) == 0 {
+		return nil, false, nil
+	}
+	return &result.Jobs[0], true, nil
 }
 
-// fetchJobPromptReview populates out from an active, failed, or canceled
-// job's stored prompt when no review exists. It leaves out untouched when
-// the job is missing, has no prompt, or has an unsupported status.
-func fetchJobPromptReview(client *http.Client, addr string, jobID int64, out *storage.Review) bool {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(context.Background(), &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{ID: &jobID}})
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil || len(result.Jobs) == 0 {
-		return false
-	}
-
-	job := result.Jobs[0]
+// jobHasStoredPrompt reports whether show --prompt can print a job's stored
+// prompt when the job has no review.
+func jobHasStoredPrompt(job *storage.ReviewJob) bool {
 	if job.Prompt == "" {
 		return false
 	}
-	if job.Status != storage.JobStatusQueued && job.Status != storage.JobStatusRunning &&
-		job.Status != storage.JobStatusFailed && job.Status != storage.JobStatusCanceled {
-		return false
+	switch job.Status {
+	case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusFailed, storage.JobStatusCanceled:
+		return true
 	}
+	return false
+}
 
-	jobCopy := job
-	*out = storage.Review{
-		JobID:  job.ID,
-		Agent:  job.Agent,
-		Prompt: job.Prompt,
-		Job:    &jobCopy,
+// jobWithoutReviewError explains why a job has no review. Active jobs point to
+// job wait; finished jobs say how they ended.
+func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
+	switch job.Status {
+	case storage.JobStatusQueued, storage.JobStatusRunning:
+		return withHint(fmt.Errorf("job %d has no review yet: it is %s", job.ID, job.Status),
+			fmt.Sprintf("wait for the review: %s job wait --job %d", command, job.ID))
+	case storage.JobStatusCanceled:
+		return fmt.Errorf("job %d has no review: it was canceled", job.ID)
+	case storage.JobStatusFailed:
+		if job.Error != "" {
+			return fmt.Errorf("job %d has no review: it failed: %s", job.ID, job.Error)
+		}
+		return fmt.Errorf("job %d has no review: it failed", job.ID)
+	case storage.JobStatusSkipped:
+		return fmt.Errorf("job %d has no review: it was skipped: %s", job.ID, job.SkipReason)
 	}
-	return true
+	return fmt.Errorf("job %d has no review (status %s)", job.ID, job.Status)
 }
 
 // fetchPanelMembers loads a panel run's member rows (ordered by member index)
