@@ -27,7 +27,7 @@ func listCmd() *cobra.Command {
 		allBranches   bool
 		repoPath      string
 		limit         int
-		status        string
+		statuses      []string
 		analysisType  string
 		analysisFiles []string
 		jsonOutput    bool
@@ -38,6 +38,7 @@ func listCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List review jobs",
+		Args:  cobra.NoArgs,
 		Long: `List review jobs with optional filtering.
 
 By default, lists jobs for the current repo and branch.
@@ -54,6 +55,18 @@ Examples:
   roborev list --closed               # Only closed reviews
   roborev list --limit 5              # Show at most 5 jobs`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(statuses) > 1 {
+				return usageErr(cmd, fmt.Errorf("--status may only be specified once"))
+			}
+			if len(statuses) == 1 {
+				switch storage.JobStatus(statuses[0]) {
+				case storage.JobStatusQueued, storage.JobStatusRunning, storage.JobStatusDone,
+					storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusApplied,
+					storage.JobStatusRebased, storage.JobStatusSkipped:
+				default:
+					return validationErr(cmd, fmt.Errorf("invalid --status %q; choose queued, running, done, failed, canceled, applied, rebased, or skipped", statuses[0]))
+				}
+			}
 			if branch != "" && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
 			}
@@ -113,8 +126,8 @@ Examples:
 				params.Branch = new(branch)
 				params.BranchIncludeEmpty = new(generated.ListJobsQueryBranchIncludeEmpty("true"))
 			}
-			if status != "" {
-				params.Status = new(status)
+			if len(statuses) == 1 {
+				params.Status = &statuses[0]
 			}
 			if analysisType != "" {
 				params.AnalysisType = new(analysisType)
@@ -222,7 +235,7 @@ Examples:
 	cmd.Flags().BoolVar(&allBranches, "all-branches", false, "include jobs from all branches")
 	cmd.Flags().StringVar(&repoPath, "repo", "", "filter by repo path (default: current repo)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "max number of jobs to return")
-	cmd.Flags().StringVar(&status, "status", "", "filter by status (queued, running, done, failed)")
+	cmd.Flags().StringArrayVar(&statuses, "status", nil, "filter by one status (queued, running, done, failed, canceled, applied, rebased, skipped)")
 	cmd.Flags().StringVar(&analysisType, "analysis-type", "", "filter by recorded analysis type")
 	cmd.Flags().StringArrayVar(&analysisFiles, "file", nil, "filter by recorded repository-relative analysis file")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output as JSON")
