@@ -65,13 +65,19 @@ func TestValidateAttachmentOptions(t *testing.T) {
 func TestGoalAttachmentsPreviewStaleAndConfirm(t *testing.T) {
 	endpoint := updateTestEndpoint(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req daemon.GoalAttachmentsRequest
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		assert.Equal(t, "issue", req.Issue)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Issue != "issue" {
+			http.Error(w, "unexpected issue", http.StatusBadRequest)
+			return
+		}
 		result := daemon.GoalAttachmentsResponse{Digest: "current-digest", Preview: daemon.GoalAttachmentsPreview{Project: "project", Issue: "issue"}}
 		if req.ConfirmDigest == result.Digest {
 			result.Job = &storage.ReviewJob{ID: 42, Agent: "pi", GitRef: "abcdef123456"}
 		}
-		require.NoError(t, json.NewEncoder(w).Encode(result))
+		_ = json.NewEncoder(w).Encode(result)
 	}))
 	for _, tc := range []struct {
 		name, confirm, output string
@@ -85,6 +91,7 @@ func TestGoalAttachmentsPreviewStaleAndConfirm(t *testing.T) {
 			var output bytes.Buffer
 			cmd := &cobra.Command{}
 			cmd.SetOut(&output)
+			cmd.SetContext(t.Context())
 			err := runGoalAttachmentsWithEndpoint(cmd, endpoint, "/synthetic", goalreview.AgentOptions{}, "issue", "spec", "", tc.confirm, false, false, false)
 			if tc.wantExit {
 				var exit *exitError
