@@ -141,6 +141,19 @@ wheels = [
 ]
 
 [[package]]
+name = "mdformat-footnote"
+version = "0.1.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mdformat" },
+    { name = "mdit-py-plugins" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3f/c0/0fe461e3c53eb72b35b642add6c3eaf1f90e43a574a18633955f9e89791d/mdformat_footnote-0.1.3.tar.gz", hash = "sha256:70617e61af87f59d7dea93a392c5093089a6d4551126fa18025c6fddb18bf742", size = 6430, upload-time = "2026-01-30T14:13:05.983Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7e/ac/60d47237a0e37fe991cbf311f10f096a28cfdbbe25d1932dadf8e9abdac8/mdformat_footnote-0.1.3-py3-none-any.whl", hash = "sha256:3033184237cbaf2a71cc02a4c37f043a97c1f16d3ed6939bc104964e77aad0b3", size = 7767, upload-time = "2026-01-30T14:13:04.944Z" },
+]
+
+[[package]]
 name = "mdformat-front-matters"
 version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -172,17 +185,19 @@ wheels = [
 
 [[package]]
 name = "mdformat-mkdocs"
-version = "5.3.0"
+version = "6.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mdformat" },
+    { name = "mdformat-footnote" },
+    { name = "mdformat-front-matters" },
     { name = "mdformat-gfm" },
     { name = "mdit-py-plugins" },
     { name = "more-itertools" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2e/8c/ca9c13017fcb224e9a0c17c214279eb7273318d1890cd0adc80a3c30e443/mdformat_mkdocs-5.3.0.tar.gz", hash = "sha256:9ae35940cfc1d350c41dda717963c90c669937fbbe3be32412a2b975e4bf891d", size = 33319, upload-time = "2026-08-02T18:38:07.954Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/01/99831c4cfa409043a319627126bb9c2eeadc96be3bb832189d4eadcd8814/mdformat_mkdocs-6.0.2.tar.gz", hash = "sha256:3714f215d6fe4051a93b1d3cdfc6463ca4d05cfa52688c6d39a864b96d6a6726", size = 40942, upload-time = "2026-12-02T15:27:35.588Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c0/71/1e1a81c7ed1629ac41f5b3d7dd7bc93c91e106398a88f0e2949c39e04b8e/mdformat_mkdocs-5.3.0-py3-none-any.whl", hash = "sha256:46938724df5892f517130a42d5652276f9a40e80ad0bae4a2af6bde71b53f861", size = 43928, upload-time = "2026-08-02T18:38:06.347Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/d1/cd09bbf430e5effdca29cdd8d27b5dee0e79c204f92b2d83d2de0cec17eb/mdformat_mkdocs-6.0.2-py3-none-any.whl", hash = "sha256:ebd4b16fa3edf73507b2f2fa7ff8f20c3ef439db597591948439511ebdfda6ba", size = 46856, upload-time = "2026-12-02T15:27:34.213Z" },
 ]
 
 [[package]]
@@ -314,7 +329,7 @@ requires-dist = [{ name = "zensical", specifier = "==0.0.74" }]
 dev = [
     { name = "mdformat", specifier = "==1.0.0" },
     { name = "mdformat-front-matters", specifier = "==2.0.0" },
-    { name = "mdformat-mkdocs", specifier = "==5.3.0" },
+    { name = "mdformat-mkdocs", specifier = "==6.0.2" },
 ]
 
 [[package]]
