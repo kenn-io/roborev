@@ -1329,7 +1329,9 @@ A commit or range review whose changed files are all excluded is skipped with a
 "nothing to review" reason, without a verdict, because no reviewer saw any code.
 This applies to local, daemon, and CI reviews; the CI poller publishes "Review
 skipped: nothing to review" on the pull request. Changed lockfiles still count,
-since the prompt lists them.
+since the prompt lists them. `roborev job show` reports the skip and its reason
+whether you look it up by job ID or by commit, and MCP job rows include it as
+`skip_reason`.
 
 !!! note
 

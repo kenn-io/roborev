@@ -180,6 +180,9 @@ Examples:
 			// review row yet) can fall back to the job's stored prompt for
 			// jobs without reviews. -1 means "not applicable" (SHA lookups).
 			jobIDForPromptFallback := int64(-1)
+			// skippedCommitSHA carries the commit of a SHA lookup, so a 404
+			// can report that the commit's latest review job was skipped.
+			var skippedCommitSHA string
 			var numericRefJobID int64
 			var numericRefArg string
 
@@ -198,6 +201,7 @@ Examples:
 				}
 				query.Set("sha", sha)
 				displayRef = gitrepo.ShortSHA(sha)
+				skippedCommitSHA = sha
 			} else {
 				arg := args[0]
 				var isJobID bool
@@ -233,6 +237,7 @@ Examples:
 					}
 					query.Set("sha", sha)
 					displayRef = gitrepo.ShortSHA(sha)
+					skippedCommitSHA = sha
 					if id, err := strconv.ParseInt(arg, 10, 64); resolvedSHA != "" && err == nil && id > 0 {
 						numericRefJobID = id
 						numericRefArg = arg
@@ -269,8 +274,13 @@ Examples:
 					fetchJobPromptReview(client, addr, jobIDForPromptFallback, &review)
 				// A skipped job has no review because no agent ran. Report
 				// the skip rather than a missing review.
-				if !showPrompt && jobIDForPromptFallback >= 0 {
-					skipped = fetchSkippedJobReview(client, addr, jobIDForPromptFallback, &review)
+				if !showPrompt {
+					switch {
+					case jobIDForPromptFallback >= 0:
+						skipped = fetchSkippedJobReview(client, addr, jobIDForPromptFallback, &review)
+					case skippedCommitSHA != "":
+						skipped = fetchSkippedCommitReview(ctx, skippedCommitSHA, &review)
+					}
 					fallback = skipped
 				}
 				if !fallback {
@@ -422,6 +432,39 @@ func fetchSkippedJobReview(client *http.Client, addr string, jobID int64, out *s
 	job := result.Jobs[0]
 	*out = storage.Review{JobID: job.ID, Agent: job.Agent, Job: &job}
 	return true
+}
+
+// fetchSkippedCommitReview populates out with the latest review job for sha in
+// the current repo when that job was skipped. The daemon's commit lookup picks
+// the same job and returns 404 because a skipped job has no review row.
+func fetchSkippedCommitReview(ctx context.Context, sha string, out *storage.Review) bool {
+	repoRoot, _ := gitrepo.MainRoot(ctx, ".")
+	if repoRoot == "" {
+		repoRoot, _ = gitrepo.Root(ctx, ".")
+	}
+	if repoRoot == "" {
+		return false
+	}
+	job, err := findJobForCommitMatching(ctx, repoRoot, sha, isCommitReviewLookupJob)
+	if err != nil || job == nil || job.Status != storage.JobStatusSkipped {
+		return false
+	}
+	*out = storage.Review{JobID: job.ID, Agent: job.Agent, Job: job}
+	return true
+}
+
+// isCommitReviewLookupJob matches the jobs the daemon considers when it looks
+// up a review by commit SHA (storage.DB.GetReviewByCommitSHA).
+func isCommitReviewLookupJob(job storage.ReviewJob) bool {
+	if job.PanelRole == storage.PanelRoleMember {
+		return false
+	}
+	switch job.JobType {
+	case storage.JobTypeReview, storage.JobTypeRange, storage.JobTypeDirty,
+		storage.JobTypeSynthesis, storage.JobTypeCompact:
+		return true
+	}
+	return false
 }
 
 // fetchJobPromptReview populates out from an active, failed, or canceled

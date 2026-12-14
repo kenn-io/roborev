@@ -377,6 +377,12 @@ roborev job log 42             # View job log
 | `--analysis-type <name>` | Filter by the recorded `roborev analyze` type |
 | `--file <path>` | Filter by an exact recorded repository-relative file path; repeatable |
 
+When the latest review of a commit was skipped, for example because every
+changed file is excluded, `roborev job show` prints the skip reason instead of
+reporting no review. This works for a job ID, a commit, or no argument (HEAD).
+`--json` returns the job with `status` `skipped`, its `skip_reason`, and no
+verdict.
+
 `roborev job list` filters to the current branch by default. Use
 `--all-branches` to omit the branch filter. `--all-branches` and `--branch`
 cannot be combined.
