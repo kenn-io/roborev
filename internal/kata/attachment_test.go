@@ -61,7 +61,7 @@ func TestResolveAttachmentAndRead(t *testing.T) {
 	require.Error(t, err)
 	assert.Len(t, f.AllRequests(), requests)
 	_, err = c.ResolveAttachments(t.Context(), "abcd", []string{id[:10]})
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrRequestRejected)
 	issue.Out.Metadata["attachment."+id] = map[string]any{"name": "spec.md", "docbank_version": "6f1c2e8a-2222-4222-8222-222222222222", "size": maxReviewAttachmentBytes + 1, "sha256": hex.EncodeToString(sum[:])}
 	_, err = c.ResolveAttachments(t.Context(), "abcd", []string{id})
 	require.Error(t, err)
