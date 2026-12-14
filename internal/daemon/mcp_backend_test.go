@@ -216,13 +216,13 @@ func TestMCPEndpointGivesPanelMemberItsOwnSynthesisParent(t *testing.T) {
 		require.False(t, result.IsError, "%v", result.Content)
 		var out struct {
 			Job struct {
-				PanelRole      string `json:"panel_role"`
-				SynthesisJobID int64  `json:"synthesis_job_id"`
+				PanelRole string `json:"panel_role"`
 			} `json:"job"`
+			SynthesisJobID int64 `json:"synthesis_job_id"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
 		assert.Equal(t, storage.PanelRoleMember, out.Job.PanelRole)
-		assert.Equal(t, run.synthesis, out.Job.SynthesisJobID, "member %d", run.member)
+		assert.Equal(t, run.synthesis, out.SynthesisJobID, "member %d", run.member)
 	}
 }
 

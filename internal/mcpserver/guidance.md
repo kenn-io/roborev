@@ -78,7 +78,7 @@ what changed or why a finding is invalid. After the comment succeeds and all
 findings are resolved or invalid, call `roborev_close_review` with `job_id`.
 Read back the review and comments to verify. For panels, use the synthesis
 parent; `job.panel_role` identifies members, and a member's review gives its
-parent in `job.synthesis_job_id`.
+parent in `synthesis_job_id`.
 
 Use `roborev_snooze` with `repo_path`, `worktree_path`, `branch`, and `enabled`.
 When enabling, supply a future RFC3339 `snoozed_until`. Disabling resumes

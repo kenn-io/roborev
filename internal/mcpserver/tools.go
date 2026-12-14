@@ -101,9 +101,6 @@ type jobRow struct {
 	StartedAt     *time.Time             `json:"started_at,omitempty"`
 	FinishedAt    *time.Time             `json:"finished_at,omitempty"`
 	ParentJobID   *int64                 `json:"parent_job_id,omitempty"`
-	// SynthesisJobID is set on a panel member's review detail: the
-	// synthesis parent to comment on and close instead of the member.
-	SynthesisJobID *int64 `json:"synthesis_job_id,omitempty"`
 }
 
 type listJobsOutput struct {
@@ -128,6 +125,9 @@ type reviewOutput struct {
 	CreatedAt     time.Time              `json:"created_at"`
 	Output        string                 `json:"output"`
 	Job           *jobRow                `json:"job,omitempty"`
+	// SynthesisJobID is set for a panel member: the synthesis parent to
+	// comment on and close instead of the member.
+	SynthesisJobID *int64 `json:"synthesis_job_id,omitempty"`
 }
 
 type commentRow struct {
@@ -205,9 +205,8 @@ func (s *Server) registerTools() {
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.listJobs))
 	mcp.AddTool(s.mcp, &mcp.Tool{
-		Name: "roborev_get_review",
-		Description: "Return the full review output, verdict, and finding counts for a job id " +
-			"or the latest review of a commit SHA.",
+		Name:        "roborev_get_review",
+		Description: "Return a review's full output, verdict, and finding counts by job id or commit SHA.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -440,7 +439,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 	if review.Job != nil {
 		row := newJobRow(review.Job)
 		if review.Job.PanelRole == storage.PanelRoleMember && review.Job.PanelRunUUID != nil {
-			row.SynthesisJobID, err = s.panelSynthesisJobID(ctx, *review.Job.PanelRunUUID)
+			out.SynthesisJobID, err = s.panelSynthesisJobID(ctx, *review.Job.PanelRunUUID)
 			if err != nil {
 				return reviewOutput{}, err
 			}
