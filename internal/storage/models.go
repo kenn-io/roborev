@@ -289,6 +289,21 @@ func (j ReviewJob) IsReadableReview() bool {
 	return j.IsReviewJob() || j.IsSynthesisJob() || j.JobType == JobTypeCompact
 }
 
+// IsCommitReviewJob reports whether this job is considered by commit-SHA
+// review lookup. Panel members are excluded because their synthesis parent is
+// the canonical review for the commit.
+func (j ReviewJob) IsCommitReviewJob() bool {
+	if j.PanelRole == PanelRoleMember {
+		return false
+	}
+	switch j.JobType {
+	case JobTypeReview, JobTypeRange, JobTypeDirty, JobTypeSynthesis, JobTypeCompact:
+		return true
+	default:
+		return false
+	}
+}
+
 // IsGoalReviewJob reports whether this job reviews intent artifacts and Kata.
 func (j ReviewJob) IsGoalReviewJob() bool {
 	return j.JobType == JobTypeGoalReview

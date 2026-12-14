@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -774,10 +775,10 @@ func TestShowNumericRefFallback(t *testing.T) {
 		wantCalls  []string
 	}{
 		{name: "commit review takes precedence", args: []string{"12345"}, refStatus: http.StatusOK, wantOutput: "commit review", wantCalls: []string{"sha"}},
-		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "alias", "job"}},
-		{name: "missing both reports job state", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "job 12345 has no review: it failed", wantNote: true, wantCalls: []string{"sha", "alias", "job", "prompt"}},
+		{name: "missing commit review retries job", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusOK, wantOutput: "job review", wantNote: true, wantCalls: []string{"sha", "scoped", "alias", "job"}},
+		{name: "missing both reports job state", args: []string{"12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantError: "job 12345 has no review: it failed", wantNote: true, wantCalls: []string{"sha", "scoped", "alias", "job", "prompt"}},
 		{name: "server error does not retry", args: []string{"12345"}, refStatus: http.StatusInternalServerError, wantError: "500", wantCalls: []string{"sha"}},
-		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "alias", "job", "prompt"}},
+		{name: "prompt falls back to stored job", args: []string{"--prompt", "12345"}, refStatus: http.StatusNotFound, jobStatus: http.StatusNotFound, wantOutput: "stored prompt", wantNote: true, wantCalls: []string{"sha", "scoped", "alias", "job", "prompt"}},
 		{name: "explicit job skips ref", args: []string{"--job", "12345"}, jobStatus: http.StatusOK, wantOutput: "job review", wantCalls: []string{"job"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -823,7 +824,11 @@ func TestShowNumericRefFallback(t *testing.T) {
 					}
 				case "/api/jobs":
 					if r.URL.Query().Has("git_ref") {
-						record("alias")
+						if r.URL.Query().Has("repo") {
+							record("scoped")
+						} else {
+							record("alias")
+						}
 						assert.Equal(t, sha, r.URL.Query().Get("git_ref"))
 						assert.False(t, r.URL.Query().Has("id"))
 						_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{}})
@@ -1072,10 +1077,10 @@ func TestShowFallsBackToNormalizedRepoLookupAfterMove(t *testing.T) {
 func TestFindJobForCommitMatchingSearchesAllAliasCandidates(t *testing.T) {
 	repoPath := t.TempDir()
 	sha := strings.Repeat("a", 40)
-	var calls int
+	var calls atomic.Int32
 	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/jobs", r.URL.Path)
-		calls++
+		calls.Add(1)
 		if r.URL.Query().Get("repo") != "" {
 			assert.Equal(t, "0", r.URL.Query().Get("limit"))
 			assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
@@ -1103,5 +1108,5 @@ func TestFindJobForCommitMatchingSearchesAllAliasCandidates(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, job)
 	assert.Equal(t, int64(101), job.ID)
-	assert.Equal(t, 2, calls)
+	assert.Equal(t, int32(2), calls.Load())
 }

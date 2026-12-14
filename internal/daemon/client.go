@@ -215,7 +215,30 @@ func (c *HTTPClient) GetReviewBySHA(ctx context.Context, repoPath, sha string) (
 		}
 		query.Repo = &repo
 	}
-	return c.getReview(ctx, query)
+	review, err := c.getReview(ctx, query)
+	if err != nil || review != nil || c.remote || repoPath == "" {
+		return review, err
+	}
+
+	// A repository can be reached through an old path after it was moved. The
+	// direct SHA lookup cannot resolve that alias, so recover the newest
+	// repository-scoped review job and read it by its global ID. Keep queued and
+	// running jobs as a miss: returning an older completed review would hide the
+	// current pending attempt.
+	jobs, err := c.listJobsForCommit(ctx, repoPath, sha)
+	if err != nil {
+		return nil, err
+	}
+	for _, job := range jobs {
+		if !job.IsCommitReviewJob() {
+			continue
+		}
+		if job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning {
+			return nil, nil
+		}
+		return c.GetReviewByJobID(ctx, job.ID)
+	}
+	return nil, nil
 }
 
 func (c *HTTPClient) GetReviewByJobID(ctx context.Context, jobID int64) (*storage.Review, error) {
@@ -360,79 +383,102 @@ func (c *HTTPClient) WaitForReview(ctx context.Context, jobID int64) (*storage.R
 }
 
 func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
-	// Normalize repo path to main repo root to handle worktrees consistently.
-	// The daemon stores jobs using the main repo root, so we need to match that.
-	normalizedRepo := repoPath
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-		normalizedRepo = mainRoot
+	jobs, err := c.listJobsForCommit(ctx, repoPath, sha)
+	if err != nil || len(jobs) == 0 {
+		return nil, err
 	}
-	// Also resolve symlinks and make absolute
-	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {
-		normalizedRepo = resolved
-	}
-	if abs, err := filepath.Abs(normalizedRepo); err == nil {
-		normalizedRepo = abs
+	return &jobs[0], nil
+}
+
+// listJobsForCommit returns jobs for sha in newest-first order. The exact repo
+// query is preferred; the unscoped fallback is filtered by normalized paths so
+// a moved repository can recover without leaking another clone's jobs.
+func (c *HTTPClient) listJobsForCommit(ctx context.Context, repoPath, sha string) ([]storage.ReviewJob, error) {
+	normalizedRepo := normalizeRepoPath(ctx, repoPath)
+	query := func(repo []string) *generated.ListJobsQuery {
+		limit := int64(0)
+		return &generated.ListJobsQuery{
+			OmitStats:  new(generated.ListJobsQueryOmitStatsTrue),
+			OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue),
+			GitRef:     &sha,
+			Repo:       repo,
+			Limit:      &limit,
+		}
 	}
 
-	// Query by git_ref and repo to avoid matching jobs from different repos
-	resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(1))}})
+	list := func(q *generated.ListJobsQuery, fallback bool) ([]storage.ReviewJob, error) {
+		resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: q})
+		if err != nil {
+			if fallback {
+				return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
+			}
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			if fallback {
+				return nil, fmt.Errorf("fallback query for %s: server returned %s", sha, resp.Status)
+			}
+			return nil, fmt.Errorf("query for %s: server returned %s", sha, resp.Status)
+		}
+		var result struct {
+			Jobs []storage.ReviewJob `json:"jobs"`
+		}
+		if err := json.UnmarshalRead(resp.Body, &result); err != nil {
+			if fallback {
+				return nil, fmt.Errorf("fallback query for %s: decode error: %w", sha, err)
+			}
+			return nil, fmt.Errorf("query for %s: decode error: %w", sha, err)
+		}
+		return result.Jobs, nil
+	}
+
+	jobs, err := list(query([]string{normalizedRepo}), false)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query for %s: server returned %s", sha, resp.Status)
+	if len(jobs) > 0 {
+		return jobs, nil
 	}
 
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("query for %s: decode error: %w", sha, err)
-	}
-
-	if len(result.Jobs) > 0 {
-		return &result.Jobs[0], nil
-	}
-
-	// Fallback: if repo filter yielded no results, try git_ref only.
-	// This handles worktrees where daemon stores the main repo root path
-	// but the caller uses the worktree path.
-	fallbackResp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), GitRef: &sha, Limit: new(int64(0))}})
+	jobs, err = list(query(nil), true)
 	if err != nil {
-		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
+		return nil, err
 	}
-	defer fallbackResp.Body.Close()
-
-	if fallbackResp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fallback query for %s: server returned %s", sha, fallbackResp.Status)
-	}
-
-	var fallbackResult struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(fallbackResp.Body, &fallbackResult); err != nil {
-		return nil, fmt.Errorf("fallback query for %s: decode error: %w", sha, err)
-	}
-
-	// Filter client-side: find a job whose repo path matches when normalized
-	for i := range fallbackResult.Jobs {
-		job := &fallbackResult.Jobs[i]
-		jobRepo := job.RepoPath
-		// Skip empty or relative paths to avoid false matches
-		if jobRepo == "" || !filepath.IsAbs(jobRepo) {
-			continue
-		}
-		if resolved, err := pathresolve.EvalSymlinks(jobRepo); err == nil {
-			jobRepo = resolved
-		}
-		if jobRepo == normalizedRepo {
-			return job, nil
+	filtered := jobs[:0]
+	for _, job := range jobs {
+		if sameNormalizedRepo(job.RepoPath, normalizedRepo) {
+			filtered = append(filtered, job)
 		}
 	}
+	return filtered, nil
+}
 
-	return nil, nil
+func normalizeRepoPath(ctx context.Context, repoPath string) string {
+	normalized := repoPath
+	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
+		normalized = mainRoot
+	}
+	if resolved, err := pathresolve.EvalSymlinks(normalized); err == nil {
+		normalized = resolved
+	}
+	if abs, err := filepath.Abs(normalized); err == nil {
+		normalized = abs
+	}
+	return normalized
+}
+
+func sameNormalizedRepo(jobRepo, normalizedRepo string) bool {
+	if jobRepo == "" || !filepath.IsAbs(jobRepo) {
+		return false
+	}
+	if resolved, err := pathresolve.EvalSymlinks(jobRepo); err == nil {
+		jobRepo = resolved
+	}
+	if abs, err := filepath.Abs(jobRepo); err == nil {
+		jobRepo = abs
+	}
+	return jobRepo == normalizedRepo
 }
 
 func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error) {

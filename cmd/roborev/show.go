@@ -473,15 +473,7 @@ func fetchSkippedCommitReview(ctx context.Context, sha string, out *storage.Revi
 // isCommitReviewLookupJob matches the jobs the daemon considers when it looks
 // up a review by commit SHA (storage.DB.GetReviewByCommitSHA).
 func isCommitReviewLookupJob(job storage.ReviewJob) bool {
-	if job.PanelRole == storage.PanelRoleMember {
-		return false
-	}
-	switch job.JobType {
-	case storage.JobTypeReview, storage.JobTypeRange, storage.JobTypeDirty,
-		storage.JobTypeSynthesis, storage.JobTypeCompact:
-		return true
-	}
-	return false
+	return job.IsCommitReviewJob()
 }
 
 // jobHasStoredPrompt reports whether show --prompt can print a job's stored

@@ -102,6 +102,95 @@ func TestHTTPClientGetReviewBySHADoesNotSendLocalRepoToRemote(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestHTTPClientGetReviewBySHAFallsBackToMovedRepoJob(t *testing.T) {
+	repoPath := t.TempDir()
+	const sha = "abc123"
+	var calls []string
+	var callsMu sync.Mutex
+	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/review":
+			if r.URL.Query().Has("job_id") {
+				assert.Equal(t, "42", r.URL.Query().Get("job_id"))
+				writeTestJSON(t, w, storage.Review{JobID: 42, Output: "moved review"})
+				return
+			}
+			assert.Equal(t, sha, r.URL.Query().Get("sha"))
+			assert.Equal(t, repoPath, r.URL.Query().Get("repo"))
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/jobs":
+			assert.Equal(t, "0", r.URL.Query().Get("limit"))
+			assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
+			if r.URL.Query().Has("repo") {
+				callsMu.Lock()
+				calls = append(calls, "scoped")
+				callsMu.Unlock()
+				writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{}})
+				return
+			}
+			callsMu.Lock()
+			calls = append(calls, "fallback")
+			callsMu.Unlock()
+			writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{
+				ID: 42, GitRef: sha, RepoPath: repoPath, JobType: storage.JobTypeReview, Status: storage.JobStatusDone,
+			}}})
+		default:
+			assert.Fail(t, "unexpected request", r.URL.Path)
+		}
+	})
+
+	review, err := client.GetReviewBySHA(t.Context(), repoPath, sha)
+	require.NoError(t, err)
+	require.NotNil(t, review)
+	assert.Equal(t, int64(42), review.JobID)
+	callsMu.Lock()
+	defer callsMu.Unlock()
+	assert.Equal(t, []string{"scoped", "fallback"}, calls)
+}
+
+func TestHTTPClientGetReviewBySHADoesNotUsePendingMovedRepoJob(t *testing.T) {
+	repoPath := t.TempDir()
+	const sha = "abc123"
+	client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/review":
+			assert.False(t, r.URL.Query().Has("job_id"), "pending fallback must not fetch a review")
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/jobs":
+			assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
+			if r.URL.Query().Has("repo") {
+				writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{}})
+				return
+			}
+			writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{{
+				ID: 42, GitRef: sha, RepoPath: repoPath, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning,
+			}}})
+		default:
+			assert.Fail(t, "unexpected request", r.URL.Path)
+		}
+	})
+
+	review, err := client.GetReviewBySHA(t.Context(), repoPath, sha)
+	require.NoError(t, err)
+	assert.Nil(t, review)
+}
+
+func TestHTTPClientGetReviewBySHADoesNotFallbackForRemote(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.Equal(t, "/api/review", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+	client := &HTTPClient{baseURL: server.URL, httpClient: server.Client(), remote: true}
+
+	review, err := client.GetReviewBySHA(t.Context(), "/private/repo", "abc123")
+	require.NoError(t, err)
+	assert.Nil(t, review)
+	assert.Equal(t, int32(1), requests.Load())
+}
+
 func TestHTTPClientAddComment(t *testing.T) {
 	assert := assert.New(t)
 
