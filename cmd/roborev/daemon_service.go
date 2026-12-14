@@ -334,6 +334,10 @@ func recoverDaemonWithSnapshot(info *daemon.RuntimeInfo, probeErr error, snapsho
 		}
 		release()
 		release = nil
+		if unit, managed := managedDaemon(); managed {
+			// The stopped daemon ran outside the service; let the service replace it.
+			return awaitManagedDaemon(unit, managedDaemonWait)
+		}
 		return startDaemonForEnsure()
 	}
 	fail := func(err error) error { return &managedRecoveryError{owner.unit, err} }

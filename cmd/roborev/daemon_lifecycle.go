@@ -477,8 +477,74 @@ func ensureDaemonWith(keepBusy bool) (err error) {
 		return recoverDaemonWithSnapshot(info, kitdaemon.ErrDaemonUnreachable, owner, err)
 	}
 
+	if service, managed := managedDaemon(); managed {
+		wait := managedDaemonWait
+		if keepBusy {
+			wait = 0 // git hooks: never hold up the commit
+		}
+		return awaitManagedDaemon(service, wait)
+	}
 	// Start daemon in background
 	return startDaemonForEnsure()
+}
+
+// managedDaemonWait bounds how long a CLI call waits for a service-managed
+// daemon. Measured: a launchd job's daemon (fresh data dir, Apple silicon
+// Mac) answered 1.2s after launch. 10s leaves room for a slower start while
+// capping how long a call can sit out a launchd ThrottleInterval (default
+// 10s, often set higher), during which the job cannot start.
+var managedDaemonWait = 10 * time.Second
+
+var errManagedDaemonDown = errors.New("daemon is managed externally (daemon_managed or ROBOREV_NO_AUTOSTART) and is not running")
+
+// managedDaemon reports whether a service manager owns the daemon, and the
+// service unit to start when it is down.
+func managedDaemon() (service string, managed bool) {
+	if cfg, err := config.LoadGlobal(); err == nil {
+		service, managed = cfg.DaemonServiceUnit, cfg.DaemonManaged
+	}
+	return service, managed || os.Getenv("ROBOREV_NO_AUTOSTART") == "1"
+}
+
+// awaitManagedDaemon starts the service unit and waits for its daemon,
+// instead of spawning one that would inherit this caller's environment.
+// launchctl kickstart blocks while a job is throttled, so the start shares
+// the wait's deadline.
+func awaitManagedDaemon(service string, wait time.Duration) error {
+	unit := service
+	// A bare launchd label names the job in the user's GUI domain.
+	if runtime.GOOS == "darwin" && service != "" && !strings.Contains(service, "/") {
+		unit = fmt.Sprintf("gui/%d/%s", os.Getuid(), service)
+	}
+	if pendingStartPause != nil && *pendingStartPause {
+		// The service starts its daemon unpaused, so its workers could claim
+		// queued jobs before the pause request lands.
+		hint := "start it through its service manager, then retry roborev pause"
+		if unit != "" {
+			hint = "run " + serviceStartCommand + " " + unit + ", then retry roborev pause"
+		}
+		return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
+	}
+	// ensureDaemon callers pass no context yet; the wait is bounded here.
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if unit != "" && wait > 0 {
+		_ = startDaemonService(ctx, unit)
+	}
+	for {
+		if _, err := getAnyRunningDaemon(); err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	hint := "start it through its service manager"
+	if unit != "" {
+		hint = "run " + serviceStartCommand + " " + unit
+	}
+	return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
 }
 
 func liveDaemonRuntimes() ([]*daemon.RuntimeInfo, error) {
