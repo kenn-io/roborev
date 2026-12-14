@@ -169,6 +169,9 @@ func (a *GeminiAgent) StructuredReviewSupported() bool {
 // reply and return it as the result.
 func (a *GeminiAgent) review(ctx context.Context, repoPath, prompt string, schema jsontext.Value, output io.Writer) (string, error) {
 	agenticMode := effectiveAgentic(ctx, a.Agentic)
+	if a.usesAntigravity() && !agenticMode {
+		prompt += "\n\n" + readOnlyReviewNotice
+	}
 	capabilities := a.capabilities(ctx)
 	if a.usesAntigravity() && a.ModelExplicit && !capabilities.model {
 		return "", fmt.Errorf("antigravity CLI before %s ignores --model in print mode; upgrade agy or remove the model override", antigravityModelVersion)
