@@ -1301,7 +1301,7 @@ func resolveRerunOpts(
 	}
 
 	backupAgent := resolution.BackupAgent
-	if strings.TrimSpace(job.BackupAgent) != "" {
+	if isAttachmentGoalJob(job) || strings.TrimSpace(job.BackupAgent) != "" {
 		backupAgent = job.BackupAgent
 	}
 	if err := validateRerunAgent(resolutionPath, job.Agent, backupAgent, cfg); err != nil {
@@ -1318,7 +1318,7 @@ func resolveRerunOpts(
 		provider = strings.TrimSpace(job.Provider)
 		model = strings.TrimSpace(job.Model)
 	}
-	if requested != "" {
+	if requested != "" || (rerunAgent == "" && isAttachmentGoalJob(job)) {
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 

@@ -126,9 +126,10 @@ func TestAttachmentMetadataMarkdownAndMissingChecksum(t *testing.T) {
 }
 
 type delayedAttachmentBody struct {
-	ctx   context.Context
-	delay time.Duration
-	done  bool
+	doneCh <-chan struct{}
+	err    func() error
+	delay  time.Duration
+	done   bool
 }
 
 func (b *delayedAttachmentBody) Read(p []byte) (int, error) {
@@ -139,8 +140,8 @@ func (b *delayedAttachmentBody) Read(p []byte) (int, error) {
 	case <-time.After(b.delay):
 		b.done = true
 		return copy(p, "abc"), nil
-	case <-b.ctx.Done():
-		return 0, b.ctx.Err()
+	case <-b.doneCh:
+		return 0, b.err()
 	}
 }
 
@@ -164,7 +165,7 @@ func TestAttachmentTransferDeadline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &delayedAttachmentBody{ctx: r.Context(), delay: tc.delay}}, nil
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &delayedAttachmentBody{doneCh: r.Context().Done(), err: r.Context().Err, delay: tc.delay}}, nil
 				})}
 				tr := transportFor(t, "https://kata.example.com", "key", func(o *transportOptions) { o.HTTPClient = client; o.Timeout = tc.timeout })
 				ctx := t.Context()

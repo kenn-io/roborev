@@ -19,7 +19,10 @@ func runGoalAttachments(cmd *cobra.Command, root string, options goalreview.Agen
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
-	ep := getDaemonEndpoint()
+	return runGoalAttachmentsWithEndpoint(cmd, getDaemonEndpoint(), root, options, issue, spec, plan, confirm, wait, quiet, all)
+}
+
+func runGoalAttachmentsWithEndpoint(cmd *cobra.Command, ep daemon.DaemonEndpoint, root string, options goalreview.AgentOptions, issue, spec, plan, confirm string, wait, quiet, all bool) error {
 	req := daemon.GoalAttachmentsRequest{RepoPath: root, Issue: issue, Spec: spec, Plan: plan, ConfirmDigest: confirm, Agent: options.Agent, Model: options.Model, Provider: options.Provider, Reasoning: options.Reasoning}
 	data, err := json.Marshal(req)
 	if err != nil {

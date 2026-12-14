@@ -142,12 +142,12 @@ Goal review takes no commit arguments. Commit selectors, dirty/branch reviews,
 panels, and minimum-severity filtering are unsupported. `--spec` and `--plan`
 are available only with `--type goal`. Queued results appear in the existing
 show, list, and wait commands. Retry and rerun retain the original documents and
-graph, even if the files have changed or disappeared. A rerun without an
-explicit `--model` resolves its model from current configuration again, without
-a new attachment preview. After editing intent, enqueue a new review to capture
-the new evidence. Goal reviews cannot be used as parents or candidates in the
-code-fix workflow; address their findings in the spec, plan, or Kata authoring
-workflow.
+graph, even if the files have changed or disappeared. An attachment rerun with
+no agent change keeps its stored model. Other reruns without an explicit model
+resolve their model from current configuration without a new preview. After
+editing intent, enqueue a new review to capture the new evidence. Goal reviews
+cannot be used as parents or candidates in the code-fix workflow; address their
+findings in the spec, plan, or Kata authoring workflow.
 
 ## Select the artifacts
 
