@@ -71,6 +71,7 @@ func (a *ClaudeAgent) buildStrictArgs(includeEffort bool) []string {
 		"--strict-mcp-config", "--mcp-config", a.strictMCP.ConfigPath,
 		"--permission-mode", "dontAsk", "--permission-prompts", "none",
 		"--no-session-persistence", "--disable-slash-commands",
+		"--append-system-prompt", claudeToolNote(a.strictAllowedTools()),
 	}
 	if a.strictSettingsPath != "" {
 		// Only the credential and provider keys copied from user settings.
