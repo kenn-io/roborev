@@ -428,7 +428,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 	}
 	review, err := s.backend.GetReview(ctx, ref)
 	if errorCode(err) == ErrorCodeNotFound {
-		job, lookupErr := s.resolveJob(ctx, ref)
+		job, lookupErr := s.resolveJob(ctx, ref, isCanonicalReviewJob)
 		if lookupErr != nil {
 			return reviewOutput{}, lookupErr
 		}
@@ -666,7 +666,7 @@ func privateSearchError(err error) error {
 // its comments. Backend failures propagate; only a missing job falls back to
 // the direct lookup, where legacy commit comments may still exist.
 func (s *Server) allComments(ctx context.Context, ref ReviewRef) ([]storage.Response, error) {
-	job, err := s.resolveJob(ctx, ref)
+	job, err := s.resolveJob(ctx, ref, isCommentReviewJob)
 	if err != nil {
 		return nil, err
 	}
@@ -692,11 +692,9 @@ func (s *Server) allComments(ctx context.Context, ref ReviewRef) ([]storage.Resp
 }
 
 // resolveJob finds the job a review reference points at: the job itself by
-// ID, or the newest canonical review job for a commit SHA. Fix, task, and
-// panel member jobs can share a reviewed SHA and are skipped, matching the
-// storage layer's SHA review lookup. It returns nil without error when no
-// job matches.
-func (s *Server) resolveJob(ctx context.Context, ref ReviewRef) (*storage.ReviewJob, error) {
+// ID, or the newest job matching the selection rule for a commit SHA.
+// It returns nil without error when no job matches.
+func (s *Server) resolveJob(ctx context.Context, ref ReviewRef, matches func(*storage.ReviewJob) bool) (*storage.ReviewJob, error) {
 	if ref.JobID > 0 {
 		page, err := s.backend.ListJobs(ctx, JobsQuery{ID: ref.JobID, Limit: 1})
 		if err != nil {
@@ -714,7 +712,7 @@ func (s *Server) resolveJob(ctx context.Context, ref ReviewRef) (*storage.Review
 			return nil, err
 		}
 		for i := range page.Jobs {
-			if isCanonicalReviewJob(&page.Jobs[i]) {
+			if matches(&page.Jobs[i]) {
 				return &page.Jobs[i], nil
 			}
 		}
@@ -723,6 +721,10 @@ func (s *Server) resolveJob(ctx context.Context, ref ReviewRef) (*storage.Review
 		}
 		query.Cursor = page.NextCursor
 	}
+}
+
+func isCommentReviewJob(job *storage.ReviewJob) bool {
+	return job.PanelRole != storage.PanelRoleMember && job.IsReadableReview()
 }
 
 // isCanonicalReviewJob matches GetReviewByCommitSHA's job type and panel filters.
