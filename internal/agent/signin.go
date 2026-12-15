@@ -70,7 +70,9 @@ func SignInMessageForModel(name, model string) string {
 	key := signInKey(name, model)
 	command, ok := signedOut.Load(key)
 	if !ok && key.baseURL == "" {
-		command, _ = probedSignOut.Load(key.name)
+		if result, ok := probedSignOut.Load(key.name); ok {
+			command = result.(signInProbeResult).command
+		}
 	}
 	c, _ := command.(string)
 	return signInMessage(name, c)
@@ -162,9 +164,18 @@ func PreflightSignInNeeded() bool {
 
 // SetProbedSignOut records a preflight result without changing a failed run.
 func SetProbedSignOut(name, command string, missing bool) {
+	setProbedSignOut(name, command, command, missing)
+}
+
+type signInProbeResult struct {
+	command    string
+	executable string
+}
+
+func setProbedSignOut(name, command, executable string, missing bool) {
 	key := CanonicalName(name)
 	if missing {
-		probedSignOut.Store(key, command)
+		probedSignOut.Store(key, signInProbeResult{command, executable})
 	} else {
 		probedSignOut.Delete(key)
 	}
@@ -183,6 +194,14 @@ func ProbeSignInForeground(ctx context.Context, a Agent) bool {
 // ProbeSignIn checks supported agents without starting a review. It reports
 // whether a probe was attempted.
 func ProbeSignIn(ctx context.Context, a Agent) bool {
+	if ca, ok := a.(CommandAgent); ok {
+		key := CanonicalName(a.Name())
+		if result, ok := probedSignOut.Load(key); ok && result.(signInProbeResult).executable != ca.CommandName() {
+			if probedSignOut.CompareAndDelete(key, result) {
+				signInEpoch.Add(1)
+			}
+		}
+	}
 	p, ok := a.(interface {
 		signInProbe() ([]string, []string, bool)
 	})
@@ -211,7 +230,7 @@ func ProbeSignIn(ctx context.Context, a Agent) bool {
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
-		SetProbedSignOut(a.Name(), Executable(a), true)
+		setProbedSignOut(a.Name(), Executable(a), a.(CommandAgent).CommandName(), true)
 	}
 	return true
 }

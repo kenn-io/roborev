@@ -407,6 +407,25 @@ synthesis_instructions = %q
 	}
 }
 
+func TestDoctorSynthesisRejectsSameAgentBackup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	agent.MarkSignInNeeded("claude-code", "claude", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
+	ctx := withSignInProbe(t.Context())
+	d := doctorSynthesis(ctx, "", "claude-code", "", "claude", "model@http://127.0.0.1:1234", cfg)
+	assert.False(t, d.Available)
+	assert.Contains(t, d.Error, "isn't signed in")
+
+	d = doctorSynthesis(withSignInProbe(t.Context()), "", "claude-code", "", "test", "", cfg)
+	assert.True(t, d.Available)
+}
+
 // With the connection on, the daemon files through the API, so a kata hook
 // does not need the kata CLI on its PATH.
 func TestDoctorAgentsSkipsTheKataCLIWhenTheConnectionIsOn(t *testing.T) {

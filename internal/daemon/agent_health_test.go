@@ -1059,7 +1059,8 @@ func TestClaudeProxySkipsProbe(t *testing.T) {
 	cfg.ClaudeCodeCmd = path
 	t.Cleanup(func() { agent.SetProbedSignOut("claude-code", "", false); agent.ClearSignInNeeded("claude-code", "") })
 	ctx := withSignInProbe(t.Context())
-	agent.SetProbedSignOut("claude-code", "claude", true)
+	agent.ProbeSignIn(t.Context(), agent.NewClaudeAgent(path))
+	require.NoError(t, os.Remove(count))
 	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", "model@http://127.0.0.1:1234"})
 	assert.True(t, agent.SignInNeeded("claude-code"))
 	assert.NoFileExists(t, count)

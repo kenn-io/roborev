@@ -127,11 +127,22 @@ echo unrelated; exit 1
 	})
 
 	t.Run("unsupported gemini", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "gemini")
+		dir := t.TempDir()
+		agy := filepath.Join(dir, "agy")
+		path := filepath.Join(dir, "gemini")
+		require.NoError(t, os.WriteFile(agy, []byte("#!/bin/sh\necho 'not signed in'; exit 1\n"), 0o755))
 		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
 		ClearSignInNeeded("gemini", "")
 		t.Cleanup(func() { ClearSignInNeeded("gemini", "") })
+		ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+		require.True(t, SignInNeeded("gemini"))
 		ProbeSignIn(t.Context(), NewGeminiAgent(path))
+		assert.False(t, SignInNeeded("gemini"))
+		ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+		MarkSignInNeeded("gemini", "gemini", "")
+		ProbeSignIn(t.Context(), NewGeminiAgent(path))
+		assert.True(t, SignInNeeded("gemini"))
+		ClearSignInNeeded("gemini", "")
 		assert.False(t, SignInNeeded("gemini"))
 	})
 }
@@ -166,7 +177,7 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	cancel()
 	<-done
 	assert.False(t, SignInNeeded("claude-code"))
-	SetProbedSignOut("claude-code", "claude", true)
+	setProbedSignOut("claude-code", "claude", path, true)
 	assert.True(t, SignInNeeded("claude-code"))
 	require.NoError(t, os.Remove(path))
 	ProbeSignIn(t.Context(), a)

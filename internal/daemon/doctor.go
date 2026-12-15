@@ -290,7 +290,7 @@ func doctorSynthesis(ctx context.Context, repo, name, model, backup, backupModel
 			model = backupModel
 			probeSignInIfRelevant(ctx, synthRepoCfg, cfg, signInProbeTarget{a.Name(), backupModel})
 		}
-		if agent.SignInNeededForModel(a.Name(), model) && !backupCanRun(ctx, synthRepoCfg, backup, backupModel, cfg) {
+		if agent.SignInNeededForModel(a.Name(), model) && (agent.CanonicalName(a.Name()) == agent.CanonicalName(backup) || !backupCanRun(ctx, synthRepoCfg, backup, backupModel, cfg)) {
 			d.Available = false
 			d.Error = signInNeededMarker + agent.SignInMessageForModel(a.Name(), model)
 		}
