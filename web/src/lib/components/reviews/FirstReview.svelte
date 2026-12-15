@@ -810,10 +810,7 @@
             {#if shown.signIn}
               <p class="hint"><CodeText text={shown.signIn} /></p>
               <p class="subhint">
-                If it isn't signed in, sign in, then click Check again. For
-                Claude Code, and for Gemini through agy, that clears a warning
-                left by a failed review; for other agents, it clears on their
-                next successful run.
+                Click Check again to retry.
               </p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}
