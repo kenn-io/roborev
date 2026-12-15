@@ -1068,6 +1068,29 @@ describe("first review", () => {
     expect(commands()).toEqual(placeholders);
   });
 
+  it("guides an empty repository until its first commit", async () => {
+    state.repos = [{ ...defaultRepos()[0], head_sha: "", head_subject: "" }];
+    render(FirstReview);
+    expect(
+      await screen.findByText(
+        "Make the first commit in this repository before starting a review.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
+
+    state.repos = defaultRepos();
+    await fireEvent.focus(window);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    );
+    expect(state.review).toHaveBeenCalledWith({
+      root_path: "/project",
+      request_id: expect.any(String),
+    });
+  });
+
   it("starts a review of the latest commit", async () => {
     render(FirstReview);
     await screen.findByText("project");
@@ -1135,6 +1158,7 @@ describe("first review", () => {
           root_path: "/other",
           paused: false,
           post_commit_hook: true,
+          head_sha: "def123456789",
         },
       ];
       const accepted = Promise.withResolvers<{

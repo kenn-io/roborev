@@ -481,7 +481,7 @@
     rowRequests.add(req);
   }
 
-  // While setup is incomplete or paused, or a hook install was refused with no
+  // While setup is incomplete or paused, a repository has no commit, or a hook install was refused with no
   // Retry, the fix happens outside the browser (terminal or coding agent). Poll
   // periodically and refetch on focus so the page updates without a manual
   // reload.
@@ -489,7 +489,9 @@
     [...hookErrors.values()].some((error) => !error.retry),
   );
   $effect(() => {
-    if ((ready && !refused) || repositories === null || !statusKnown) return;
+    if (repositories === null || !statusKnown) return;
+    if (ready && !refused && repositories.every((repo) => repo.head_sha))
+      return;
     const onFocus = () => refreshExternalState();
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") refreshExternalState();
@@ -639,6 +641,12 @@
                 {/if}
               </div>
               <span class="path" title={subtitle}>{subtitle}</span>
+              {#if !repo.head_sha}
+                <span class="commit-guidance"
+                  >Make the first commit in this repository before starting a
+                  review.</span
+                >
+              {/if}
             </div>
             {#if local}
               <div class="row-actions">
@@ -663,7 +671,7 @@
                     onclick={() => installHook(repo.root_path)}
                   />
                 {/if}
-                {#if !manualNoAgent}
+                {#if !manualNoAgent && repo.head_sha}
                   <Button
                     size="sm"
                     tone={repositories.length === 1 ? "info" : "neutral"}
@@ -1144,6 +1152,10 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .commit-guidance {
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
   }
   .badge {
     flex-shrink: 0;
