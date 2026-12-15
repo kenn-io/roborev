@@ -20,10 +20,12 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// signInNeededMarker precedes the sign-in instruction that ends every health
-// problem caused by a signed-out agent.
-const signInNeededMarker = "(sign-in needed) "
-const inconclusiveSignInPrefix = "Roborev could not check whether "
+const (
+	// signInNeededMarker precedes the sign-in instruction that ends every health
+	// problem caused by a signed-out agent.
+	signInNeededMarker       = "(sign-in needed) "
+	inconclusiveSignInPrefix = "Roborev could not check whether "
+)
 
 // SignInUnchecked reports whether a sign-in instruction or health problem says
 // the check couldn't finish, as opposed to the agent being signed out.
