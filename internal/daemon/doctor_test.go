@@ -283,6 +283,72 @@ members = ["only"]
 	assert.NotContains(t, panels[0].Error, "sign-in needed")
 }
 
+func TestDoctorPanelInconclusiveSignedOutAgentWithBackup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "agy")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho unexpected; exit 1\n"), 0o755))
+	t.Setenv("PATH", t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.GeminiCmd = path
+	t.Cleanup(func() {
+		agent.ClearSignInNeeded("gemini", "")
+	})
+	for _, tc := range []struct {
+		name, members, synthesis string
+		signedOut, backupOut     bool
+		wantError                string
+	}{
+		{"member backup works", `["primary"]`, "", true, false, ""},
+		{"member backup missing", `["primary"]`, "", true, true, "sign-in needed"},
+		{"member sign-in unknown", `["primary"]`, "", false, false, "could not check"},
+		{"synthesis backup works", `["one", "two"]`, "synthesis_agent = \"gemini\"", true, false, ""},
+		{"synthesis backup missing", `["one", "two"]`, "synthesis_agent = \"gemini\"", true, true, "sign-in needed"},
+		{"synthesis sign-in unknown", `["one", "two"]`, "synthesis_agent = \"gemini\"", false, false, "could not check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent.ClearSignInNeeded("gemini", "")
+			if tc.signedOut {
+				agent.MarkSignInNeeded("gemini", "agy", "")
+			}
+			backup := "test"
+			if tc.backupOut {
+				backup = "codex"
+			}
+			repo := t.TempDir()
+			contents := fmt.Sprintf(`
+review_backup_agent = %q
+[review.subagents.primary]
+agent = "gemini"
+[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = "test"
+[review.panels.panel]
+members = %s
+%s
+synthesis_backup_agent = %q
+`, backup, tc.members, tc.synthesis, backup)
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(contents), 0o600))
+			repoCfg, _, err := config.LoadRepoConfigWithRaw(repo)
+			require.NoError(t, err)
+			p := planDoctorPanel(withSignInProbe(t.Context()), repo, "panel", repoCfg, cfg)
+			problem := p.Error
+			if tc.synthesis != "" {
+				assert.Empty(t, p.Error)
+				problem = p.Synthesis.Error
+				assert.Equal(t, tc.wantError == "", p.Synthesis.Available)
+			}
+			if tc.wantError == "" {
+				assert.Empty(t, problem)
+			} else {
+				assert.Contains(t, problem, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestResolveDoctorPanelsClaudeProxy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
