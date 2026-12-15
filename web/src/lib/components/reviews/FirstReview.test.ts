@@ -230,6 +230,18 @@ describe("first review", () => {
     expect(agent.getByText("1")).toBeTruthy();
   });
 
+  it("holds a hooked repository's readiness while the first agent check runs", async () => {
+    state.checking = true;
+    state.repos = defaultRepos();
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    expect(step("Review agent").getByText("Checking...")).toBeTruthy();
+    expect(screen.queryByText("No reviews yet")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
+  });
+
   it("asks for an agent when none can run, even with a repository", async () => {
     state.manualAvailable = false;
     state.automaticAvailable = false;

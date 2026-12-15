@@ -195,7 +195,11 @@
   );
   // A commit starts a review only when an automatic review agent can run and
   // some unpaused repository has an active post-commit hook.
-  const ready = $derived(!automaticNoAgent && reviewing.length > 0);
+  // Reviews wait for the first agent check, so a hooked repository isn't
+  // called ready before the agent is known to work.
+  const ready = $derived(
+    !agentsChecking && !automaticNoAgent && reviewing.length > 0,
+  );
   // Every registered repository is paused, while an automatic review agent is
   // already ready; show a paused state rather than first-run setup.
   const allPaused = $derived(

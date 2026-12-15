@@ -12,6 +12,8 @@ import type { AppRuntime } from "../../runtime/runtime";
 
 const UNAVAILABLE_POLL_INTERVAL_MS = 1_000;
 const AVAILABLE_POLL_INTERVAL_MS = 30_000;
+// A pending first agent check settles within seconds, so keep asking.
+const CHECKING_POLL_INTERVAL_MS = UNAVAILABLE_POLL_INTERVAL_MS;
 const STATUS_TIMEOUT = "5 seconds";
 
 export interface DaemonStoreOptions {
@@ -137,7 +139,11 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     Schedule.addDelay(() =>
       Effect.succeed(
         Duration.millis(
-          available ? AVAILABLE_POLL_INTERVAL_MS : UNAVAILABLE_POLL_INTERVAL_MS,
+          !available
+            ? UNAVAILABLE_POLL_INTERVAL_MS
+            : reviewAgentsChecking
+              ? CHECKING_POLL_INTERVAL_MS
+              : AVAILABLE_POLL_INTERVAL_MS,
         ),
       ),
     ),

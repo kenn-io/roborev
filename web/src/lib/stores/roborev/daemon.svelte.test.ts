@@ -209,6 +209,46 @@ describe("native daemon store", () => {
     }),
   );
 
+  it.effect("refreshes after one second while the first agent check runs", () =>
+    Effect.gen(function* () {
+      const status = (checking: boolean) => ({
+        review_agents_available: !checking,
+        automatic_review_agents_available: !checking,
+        review_agents_checking: checking,
+        queued_jobs: 0,
+        running_jobs: 0,
+        completed_jobs: 0,
+        failed_jobs: 0,
+        canceled_jobs: 0,
+        active_workers: 0,
+        max_workers: 1,
+      });
+      const get = vi
+        .fn()
+        .mockResolvedValueOnce(status(true))
+        .mockResolvedValue(status(false));
+      const testRuntime = makeTestAppRuntime();
+      const store = createDaemonStore({
+        getStatus: get,
+        runtime: testRuntime,
+      });
+      const polling = yield* Effect.forkChild(store.pollingEffect);
+
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(store.getReviewAgentsChecking()).toBe(true)),
+      );
+      expect(get).toHaveBeenCalledTimes(1);
+      yield* TestClock.adjust("1 second");
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(store.getReviewAgentsChecking()).toBe(false)),
+      );
+      expect(get).toHaveBeenCalledTimes(2);
+
+      yield* Fiber.interrupt(polling);
+      yield* testRuntime.disposeEffect;
+    }),
+  );
+
   describe("recheckAgents", () => {
     const status = (agents: boolean) => ({
       review_agents_available: agents,
