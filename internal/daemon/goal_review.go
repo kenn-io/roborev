@@ -232,7 +232,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 			return
 		}
 		completed = true
-		agent.ClearSignInNeeded(a.Name())
+		agent.ClearSignInNeeded(a.Name(), job.Model)
 		verdict := storage.ParseVerdict(output)
 		wp.autoClosePassingReview(workerID, job, verdict)
 		event.Type = "goal_review.completed"

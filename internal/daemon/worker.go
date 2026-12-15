@@ -2108,7 +2108,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
-				agent.ClearSignInNeeded(agentName)
+				agent.ClearSignInNeeded(agentName, job.Model)
 			}
 		}
 
@@ -2376,6 +2376,13 @@ func (wp *WorkerPool) failOrRetryAgentContext(
 	})
 }
 
+func selectedSignInModel(job *storage.ReviewJob, name string) string {
+	if job.JobType == storage.JobTypeSynthesis {
+		return synthesisSelectedModel(job, name)
+	}
+	return job.Model
+}
+
 // failOrRetryAgentExecutionContext preserves the typed category attached by an
 // agent adapter until existing provider-limit classification has run. Unknown
 // pre-protocol failures skip same-agent retries and use the non-retryable
@@ -2411,7 +2418,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
 		// Retrying cannot help until the person signs in.
-		agent.MarkSignInNeeded(agentName, executable)
+		agent.MarkSignInNeeded(agentName, executable, selectedSignInModel(job, agentName))
 		wp.failoverOrFailNonRetryableAgentContext(
 			ctx, workerID, job, agentName, agent.SignInErrorText(agentName, executable, errorMsg),
 		)
