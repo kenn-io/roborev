@@ -11,5 +11,7 @@
   code {
     font-family: var(--font-mono);
     font-size: 0.95em;
+    /* A command stays whole; it moves to the next line instead of splitting. */
+    white-space: nowrap;
   }
 </style>

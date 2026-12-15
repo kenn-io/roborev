@@ -17,6 +17,7 @@ type DaemonStoreStub = {
   getReviewAgentsAvailable: () => boolean;
   getReviewAgentSignIn: () => string;
   getAutomaticReviewAgentsAvailable: () => boolean;
+  getAutomaticReviewAgentSignIn?: () => string;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -106,6 +107,26 @@ describe("DaemonStatus", () => {
     expect(indicator).toHaveTextContent(text);
     expect(indicator).toHaveClass("no-agent");
   });
+
+  it.each([
+    { firstReview: true, shown: "Sign-in needed" },
+    { firstReview: false, shown: "isn't signed in. Run claude auth login." },
+  ])(
+    "shortens the sign-in label only when the first-review page repeats it: $firstReview",
+    ({ firstReview, shown }) => {
+      const signIn = "claude-code isn't signed in. Run `claude auth login`.";
+      state.firstReview = firstReview;
+      state.daemon = {
+        ...createDaemonStore("v1"),
+        getReviewAgentsAvailable: () => false,
+        getAutomaticReviewAgentsAvailable: () => false,
+        getReviewAgentSignIn: () => signIn,
+        getAutomaticReviewAgentSignIn: () => signIn,
+      };
+      render(DaemonStatus);
+      expect(screen.getByTitle("Sign-in needed")).toHaveTextContent(shown);
+    },
+  );
 
   it("does not prepend another v when the daemon version already has one", () => {
     render(DaemonStatus);
