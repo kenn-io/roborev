@@ -4837,13 +4837,21 @@ func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.Re
 }
 
 func TestProxySignInFailureUpdatesAgentHealth(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
 	const model = "model@http://127.0.0.1:1234"
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", model) })
+	agent.ClearSignInNeeded("claude-code", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", ""); agent.ClearSignInNeeded("claude-code", model) })
 	tc := newWorkerTestContext(t, 1)
-	job := tc.createAndClaimJobWithAgent(t, "proxy-sign-in", testWorkerID, "claude-code")
-	job.RepoPath = tc.TmpDir
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in' >&2\nexit 1\n"), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	tc.Pool.cfgGetter = NewStaticConfig(cfg)
+	job := tc.createAndClaimJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), testWorkerID, "claude-code")
 	job.Model = model
-	tc.Pool.failOrRetryAgentExecutionContext(t.Context(), testWorkerID, job, "claude-code", "claude", job.Model, errors.New("Not logged in"))
+	tc.Pool.processJob(testWorkerID, job)
 	assert.True(t, agent.SignInNeededForModel("claude-code", model))
 	assert.False(t, agent.SignInNeededForModel("claude-code", ""))
 }

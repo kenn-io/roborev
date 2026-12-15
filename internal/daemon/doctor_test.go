@@ -269,7 +269,7 @@ func TestDoctorPanelInconclusiveSignedOutAgentWithBackup(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name, members, synthesis string
-		signedOut, backupOut     bool
+		signedOut, backupMissing bool
 		wantError                string
 	}{
 		{"member backup works", `["primary"]`, "", true, false, ""},
@@ -285,7 +285,7 @@ func TestDoctorPanelInconclusiveSignedOutAgentWithBackup(t *testing.T) {
 				agent.MarkSignInNeeded("gemini", "agy", "")
 			}
 			backup := "test"
-			if tc.backupOut {
+			if tc.backupMissing {
 				backup = "codex"
 			}
 			repo := t.TempDir()
@@ -326,7 +326,7 @@ func TestResolveDoctorPanelsClaudeProxy(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	path := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'not signed in'; exit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })

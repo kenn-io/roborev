@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -56,7 +57,7 @@ func TestSignInMessageFollowsTheExecutable(t *testing.T) {
 	}
 }
 
-func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
+func TestSignInEpochChangesOnlyWhenStateChanges(t *testing.T) {
 	before := SignInEpoch()
 	ClearSignInNeeded("codex", "")
 	assert.Equal(t, before, SignInEpoch())
@@ -74,12 +75,9 @@ func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 
 	assert.False(t, SignInNeeded("codex"))
 	assert.NotEqual(t, before, SignInEpoch())
-}
-
-func TestProbedSignOutChangesEpoch(t *testing.T) {
 	ClearSignInNeeded("claude-code", "")
 	t.Cleanup(func() { ClearSignInNeeded("claude-code", "") })
-	before := SignInEpoch()
+	before = SignInEpoch()
 	SetProbedSignOut("claude-code", "claude", true)
 	assert.Greater(t, SignInEpoch(), before)
 	before = SignInEpoch()
@@ -194,18 +192,29 @@ func TestProbeSignInOlderClaude(t *testing.T) {
 	a := NewClaudeAgent(path)
 	t.Cleanup(func() { ClearSignInNeeded("claude-code", "") })
 	write := func(script string) { require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755)) }
-	write("echo \"error: unknown option '--text'\" >&2; exit 1\n")
-	assert.Equal(t, ProbeUnsupported, ProbeSignIn(t.Context(), a))
-	MarkSignInNeeded("claude-code", "claude", "")
-	assert.Equal(t, ProbeUnsupported, ProbeSignIn(t.Context(), a))
-	assert.True(t, SignInNeeded("claude-code"))
-	write("echo \"error: unknown option '--text'\" >&2; exit 2\n")
-	assert.Equal(t, ProbeInconclusive, ProbeSignIn(t.Context(), a))
-	write("echo \"error: unknown option '--other'\" >&2; exit 1\n")
-	assert.Equal(t, ProbeInconclusive, ProbeSignIn(t.Context(), a))
+	for _, tc := range []struct {
+		name, script string
+		want         ProbeResult
+	}{
+		{"unsupported", "echo \"error: unknown option '--text'\" >&2; exit 1\n", ProbeUnsupported},
+		{"different exit code", "echo \"error: unknown option '--text'\" >&2; exit 2\n", ProbeInconclusive},
+		{"different option", "echo \"error: unknown option '--other'\" >&2; exit 1\n", ProbeInconclusive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, signedOut := range []bool{false, true} {
+				ClearSignInNeeded("claude-code", "")
+				if signedOut {
+					MarkSignInNeeded("claude-code", "claude", "")
+				}
+				write(tc.script)
+				assert.Equal(t, tc.want, ProbeSignIn(t.Context(), a))
+				assert.Equal(t, signedOut, SignInNeeded("claude-code"))
+			}
+		})
+	}
 }
 
-func TestProbeSignInExecutableChangesToUnsupportedGemini(t *testing.T) {
+func TestProbeSignInExecutableChangeClearsStaleProbe(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
@@ -215,16 +224,27 @@ func TestProbeSignInExecutableChangesToUnsupportedGemini(t *testing.T) {
 	require.NoError(t, os.WriteFile(agy, []byte("#!/bin/sh\necho 'not signed in'; exit 1\n"), 0o755))
 	started := filepath.Join(dir, "gemini-started")
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\necho 'Not logged in'; exit 1\n"), 0o755))
-	ClearSignInNeeded("gemini", "")
 	t.Cleanup(func() { ClearSignInNeeded("gemini", "") })
-	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
-	require.True(t, SignInNeeded("gemini"))
-	ProbeSignIn(t.Context(), NewGeminiAgent(path))
-	assert.False(t, SignInNeeded("gemini"))
-	MarkSignInNeeded("gemini", "gemini", "")
-	ProbeSignIn(t.Context(), NewGeminiAgent(path))
-	assert.True(t, SignInNeeded("gemini"))
-	assert.NoFileExists(t, started)
+	for _, tc := range []struct {
+		name         string
+		probed, want bool
+	}{
+		{"stale probe is cleared", true, false},
+		{"review failure remains", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ClearSignInNeeded("gemini", "")
+			if tc.probed {
+				ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+			} else {
+				MarkSignInNeeded("gemini", "gemini", "")
+			}
+			require.True(t, SignInNeeded("gemini"))
+			assert.Equal(t, ProbeUnsupported, ProbeSignIn(t.Context(), NewGeminiAgent(path)))
+			assert.Equal(t, tc.want, SignInNeeded("gemini"))
+			assert.NoFileExists(t, started)
+		})
+	}
 }
 
 func TestSuccessfulProbeClearsNativeReviewFailure(t *testing.T) {
@@ -246,37 +266,50 @@ func TestSuccessfulProbeClearsNativeReviewFailure(t *testing.T) {
 	assert.True(t, SignInNeededForModel("claude-code", proxy))
 }
 
-func TestProbeSignInOutlastsVersionProbeDeadline(t *testing.T) {
+func TestSignInProbeDeadlines(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
 	prev := identityProbeTimeout
-	identityProbeTimeout = 50 * time.Millisecond
+	identityProbeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { identityProbeTimeout = prev; ClearSignInNeeded("claude-code", "") })
-	path := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nsleep 0.3; echo 'Not logged in'; exit 1\n"), 0o755))
-
-	ProbeSignIn(t.Context(), NewClaudeAgent(path))
-
-	assert.True(t, SignInNeeded("claude-code"), "a slow CLI start still reports the sign-out")
-}
-
-func TestForegroundSignInProbeStopsSlowAgent(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
+	for _, foreground := range []bool{false, true} {
+		name := "background"
+		if foreground {
+			name = "foreground"
+		}
+		t.Run(name, func(t *testing.T) {
+			ClearSignInNeeded("claude-code", "")
+			dir := t.TempDir()
+			path, started, release := filepath.Join(dir, "claude"), filepath.Join(dir, "started"), filepath.Join(dir, "release")
+			require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nread line < '"+release+"'\necho 'Not logged in'\nexit 1\n"), 0o755))
+			require.NoError(t, exec.Command("mkfifo", release).Run())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan ProbeResult, 1)
+			go func() {
+				if foreground {
+					done <- ProbeSignInForeground(ctx, NewClaudeAgent(path))
+				} else {
+					done <- ProbeSignIn(ctx, NewClaudeAgent(path))
+				}
+			}()
+			// The subprocess must start before we wait for the foreground deadline.
+			require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 5*time.Second, 10*time.Millisecond)
+			if foreground {
+				assert.Equal(t, ProbeInconclusive, <-done)
+				assert.False(t, SignInNeeded("claude-code"))
+			} else {
+				// A foreground probe establishes when its deadline has passed.
+				assert.Equal(t, ProbeInconclusive, ProbeSignInForeground(t.Context(), NewClaudeAgent(path)))
+				writeCtx, stopWrite := context.WithTimeout(t.Context(), 5*time.Second)
+				defer stopWrite()
+				require.NoError(t, exec.CommandContext(writeCtx, "sh", "-c", `printf "continue\n" > "$1"`, "sh", release).Run())
+				assert.Equal(t, ProbeComplete, <-done)
+				assert.True(t, SignInNeeded("claude-code"))
+			}
+		})
 	}
-	prev := identityProbeTimeout
-	identityProbeTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { identityProbeTimeout = prev; ClearSignInNeeded("claude-code", "") })
-	path := filepath.Join(t.TempDir(), "claude")
-	survived := filepath.Join(t.TempDir(), "survived")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nsleep 1\ntouch '"+survived+"'\n"), 0o755))
-	ClearSignInNeeded("claude-code", "")
-
-	ProbeSignInForeground(t.Context(), NewClaudeAgent(path))
-
-	assert.NoFileExists(t, survived)
-	assert.False(t, SignInNeeded("claude-code"))
 }
 
 func TestProxySignInFailureRemainsVisible(t *testing.T) {

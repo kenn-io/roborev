@@ -1014,7 +1014,7 @@ done
 	assert.NotEmpty(t, cache.availability.automaticSignIn)
 }
 
-func TestAgentHealthClaudeSignInProbePassesModelToSingleReviewAgentError(t *testing.T) {
+func TestClaudeSignInHealthAndModelScopedReviewReadiness(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
@@ -1055,16 +1055,39 @@ func TestReviewAgentInconclusiveProbe(t *testing.T) {
 }
 
 func TestBackgroundSignInProbeUsesBackgroundContext(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	path, started, release := filepath.Join(dir, "claude"), filepath.Join(dir, "started"), filepath.Join(dir, "release")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nread line < '"+release+"'\necho 'Not logged in'\nexit 1\n"), 0o755))
+	require.NoError(t, exec.Command("mkfifo", release).Run())
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "claude-code"
+	cfg.ClaudeCodeCmd = path
+	agent.ClearSignInNeeded("claude-code", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
 	cache := newAgentHealthCache()
 	t.Cleanup(cache.stop)
-	cache.run = func(ctx context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
-		state, ok := ctx.Value(signInProbeKey{}).(*signInProbeState)
-		require.True(t, ok)
-		assert.True(t, state.background)
-		return storage.ComponentHealth{}, agentAvailability{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan storage.ComponentHealth, 1)
+	go func() { health, _, _ := cache.check(ctx, cfg); done <- health }()
+	// Wait for the external process before running a foreground check to its deadline.
+	require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 5*time.Second, 10*time.Millisecond)
+	_, err := singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
+	require.ErrorContains(t, err, "could not check")
+	select {
+	case <-done:
+		t.Fatal("background check ended at the foreground deadline")
+	default:
 	}
-	_, _, err := cache.check(t.Context(), config.DefaultConfig())
-	require.NoError(t, err)
+	writeCtx, stopWrite := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopWrite()
+	require.NoError(t, exec.CommandContext(writeCtx, "sh", "-c", `printf "continue\n" > "$1"`, "sh", release).Run())
+	health := <-done
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, "isn't signed in")
 }
 
 func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {
