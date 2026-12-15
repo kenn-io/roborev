@@ -52,14 +52,8 @@ func Diagnose(repoCfg *config.RepoConfig, name string, cfg *config.Config) Diagn
 		return d
 	}
 	d.Available = true
-	var model string
-	if reasoning, err := config.ResolveReviewReasoningFromConfig("", repoCfg, cfg); err == nil {
-		if resolution, err := ResolveWorkflowConfigFromConfig("", repoCfg, cfg, "review", reasoning); err == nil {
-			model = resolution.ModelForSelectedAgent(d.Name, "")
-		}
-	}
-	if d.SignInNeeded = SignInNeeded(d.Name, model); d.SignInNeeded {
-		d.Error = SignInMessage(d.Name, model)
+	if d.SignInNeeded = SignInNeeded(d.Name); d.SignInNeeded {
+		d.Error = SignInMessage(d.Name)
 	}
 	if ca, ok := a.(CommandAgent); ok {
 		d.Command = ca.CommandName()

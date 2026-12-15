@@ -1033,33 +1033,51 @@ func TestAgentHealthClaudeSignInProbe(t *testing.T) {
 	assert.Empty(t, availability.automaticSignIn)
 }
 
-func TestAgentHealthClaudeSignInPerRepository(t *testing.T) {
+func TestClaudeProxySkipsProbeUntilNativeConfig(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
 	path := filepath.Join(t.TempDir(), "claude")
-	script := "#!/bin/sh\nif [ -n \"$ANTHROPIC_BASE_URL\" ]; then exit 0; fi\necho 'Not logged in'; exit 1\n"
+	count := filepath.Join(t.TempDir(), "probes")
+	script := "#!/bin/sh\necho probe >> '" + count + "'\necho 'Not logged in'; exit 1\n"
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	cfg := config.DefaultConfig()
-	cfg.DefaultAgent = "claude-code"
 	cfg.ClaudeCodeCmd = path
-	proxy := "model@http://127.0.0.1:1234"
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code"); agent.ClearSignInNeeded("claude-code", proxy) })
-	nativeRepo := &config.RepoConfig{Model: "native"}
-	proxyRepo := &config.RepoConfig{Model: proxy}
-	for _, repos := range [][]*config.RepoConfig{{proxyRepo, nativeRepo}, {nativeRepo, proxyRepo}} {
-		agent.ClearSignInNeeded("claude-code")
-		agent.ClearSignInNeeded("claude-code", proxy)
-		ctx := withSignInProbe(t.Context())
-		for _, repo := range repos {
-			_, err := singleReviewAgentError(ctx, repo, cfg)
-			if repo == nativeRepo {
-				assert.ErrorContains(t, err, "isn't signed in")
-			} else {
-				assert.NoError(t, err)
-			}
-		}
-		assert.True(t, agent.Diagnose(nativeRepo, "claude-code", cfg).SignInNeeded)
-		assert.False(t, agent.Diagnose(proxyRepo, "claude-code", cfg).SignInNeeded)
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	ctx := withSignInProbe(t.Context())
+	agent.SetProbedSignOut("claude-code", "claude", true)
+	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", "model@http://127.0.0.1:1234"})
+	assert.True(t, agent.SignInNeeded("claude-code"))
+	assert.NoFileExists(t, count)
+	agent.ClearSignInNeeded("claude-code")
+	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", "native"})
+	assert.True(t, agent.SignInNeeded("claude-code"))
+	data, err := os.ReadFile(count)
+	require.NoError(t, err)
+	assert.Equal(t, "probe\n", string(data))
+}
+
+func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
 	}
+	path := filepath.Join(t.TempDir(), "claude")
+	count := filepath.Join(t.TempDir(), "probes")
+	script := "#!/bin/sh\necho probe >> '" + count + "'\necho 'Not logged in'; exit 1\n"
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "test"
+	cfg.DefaultBackupAgent = "claude-code"
+	cfg.ClaudeCodeCmd = path
+	t.Cleanup(func() { agent.ClearSignInNeeded("test"); agent.ClearSignInNeeded("claude-code") })
+	_, err := singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
+	require.NoError(t, err)
+	assert.NoFileExists(t, count)
+	agent.MarkSignInNeeded("test", "")
+	_, err = singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
+	assert.ErrorContains(t, err, "isn't signed in")
+	assert.True(t, agent.SignInNeeded("claude-code"))
+	data, err := os.ReadFile(count)
+	require.NoError(t, err)
+	assert.Equal(t, "probe\n", string(data))
 }

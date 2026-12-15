@@ -159,21 +159,3 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	ProbeSignIn(t.Context(), a)
 	assert.False(t, SignInNeeded("claude-code"))
 }
-
-func TestSignInStateUsesProxyURL(t *testing.T) {
-	proxy := "model@http://127.0.0.1:1234"
-	otherProxy := "model@http://127.0.0.1:5678"
-	t.Cleanup(func() {
-		ClearSignInNeeded("claude-code")
-		ClearSignInNeeded("claude-code", proxy)
-		ClearSignInNeeded("claude-code", otherProxy)
-	})
-	MarkSignInNeeded("claude", "claude", proxy)
-	assert.True(t, SignInNeeded("claude-code", "another@http://127.0.0.1:1234"))
-	assert.False(t, SignInNeeded("claude-code"))
-	assert.False(t, SignInNeeded("claude-code", otherProxy))
-	MarkSignInNeeded("claude-code", "claude")
-	ClearSignInNeeded("claude-code", proxy)
-	assert.True(t, SignInNeeded("claude-code"))
-	assert.False(t, SignInNeeded("claude-code", proxy))
-}

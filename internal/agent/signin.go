@@ -19,32 +19,13 @@ var signInErrorPattern = regexp.MustCompile(
 		`please set an auth method`,
 )
 
-// Sign-in state maps each agent and proxy URL to the reporting executable.
+// signedOut maps a canonical agent name to the executable that reported the
+// failure, which is "" when it is unknown.
 var (
 	signedOut     sync.Map
 	probedSignOut sync.Map
 	signInEpoch   atomic.Uint64
 )
-
-// SignInKey identifies the credentials used by a review configuration.
-type SignInKey struct{ Name, ProxyURL string }
-
-// SignInConfigKey selects the credentials shared by a model and agent.
-func SignInConfigKey(name, model string) SignInKey {
-	name = CanonicalName(strings.TrimSpace(name))
-	var proxy string
-	if name == "claude-code" {
-		_, proxy, _ = parseModel(model)
-	}
-	return SignInKey{name, proxy}
-}
-
-func signInKey(name string, model []string) SignInKey {
-	if len(model) > 0 {
-		return SignInConfigKey(name, model[0])
-	}
-	return SignInConfigKey(name, "")
-}
 
 // SignInEpoch counts changes to which agents are signed out, so a cached
 // health result can tell that it predates one.
@@ -80,8 +61,8 @@ func signInMessage(name, command string) string {
 }
 
 // SignInMessage reports the instruction for a failed run or preflight check.
-func SignInMessage(name string, model ...string) string {
-	key := signInKey(name, model)
+func SignInMessage(name string) string {
+	key := CanonicalName(name)
 	command, ok := signedOut.Load(key)
 	if !ok {
 		command, _ = probedSignOut.Load(key)
@@ -117,14 +98,14 @@ func IsSignInFailure(stored string) bool {
 
 // MarkSignInNeeded records that name failed with a sign-in error from the
 // executable command. It stays recorded until a run by that agent succeeds.
-func MarkSignInNeeded(name, command string, model ...string) {
-	signedOut.Store(signInKey(name, model), command)
+func MarkSignInNeeded(name, command string) {
+	signedOut.Store(CanonicalName(name), command)
 	signInEpoch.Add(1)
 }
 
 // ClearSignInNeeded forgets a sign-in failure after a successful run.
-func ClearSignInNeeded(name string, model ...string) {
-	key := signInKey(name, model)
+func ClearSignInNeeded(name string) {
+	key := CanonicalName(name)
 	_, failed := signedOut.LoadAndDelete(key)
 	_, probed := probedSignOut.LoadAndDelete(key)
 	if failed || probed {
@@ -133,8 +114,8 @@ func ClearSignInNeeded(name string, model ...string) {
 }
 
 // SignInNeeded reports a failed run or preflight check that needs sign-in.
-func SignInNeeded(name string, model ...string) bool {
-	key := signInKey(name, model)
+func SignInNeeded(name string) bool {
+	key := CanonicalName(name)
 	_, ok := signedOut.Load(key)
 	if ok {
 		return true
@@ -151,8 +132,8 @@ func PreflightSignInNeeded() bool {
 }
 
 // SetProbedSignOut records a preflight result without changing a failed run.
-func SetProbedSignOut(name, command string, missing bool, model ...string) {
-	key := signInKey(name, model)
+func SetProbedSignOut(name, command string, missing bool) {
+	key := CanonicalName(name)
 	if missing {
 		probedSignOut.Store(key, command)
 	} else {
@@ -160,17 +141,18 @@ func SetProbedSignOut(name, command string, missing bool, model ...string) {
 	}
 }
 
-// ProbeSignIn checks supported agents without starting a review.
-func ProbeSignIn(ctx context.Context, a Agent, model ...string) {
+// ProbeSignIn checks supported agents without starting a review. It reports
+// whether a probe was attempted.
+func ProbeSignIn(ctx context.Context, a Agent) bool {
 	p, ok := a.(interface {
 		signInProbe() ([]string, []string, bool)
 	})
 	if !ok {
-		return
+		return false
 	}
 	args, env, ok := p.signInProbe()
 	if !ok {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
 	defer cancel()
@@ -182,14 +164,15 @@ func ProbeSignIn(ctx context.Context, a Agent, model ...string) {
 	cmd.Stdout, cmd.Stderr = output, output
 	err := cmd.Run()
 	if ctx.Err() != nil || output.truncated {
-		return
+		return true
 	}
 	if err == nil {
-		SetProbedSignOut(a.Name(), "", false, model...)
-		return
+		SetProbedSignOut(a.Name(), "", false)
+		return true
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
-		SetProbedSignOut(a.Name(), Executable(a), true, model...)
+		SetProbedSignOut(a.Name(), Executable(a), true)
 	}
+	return true
 }

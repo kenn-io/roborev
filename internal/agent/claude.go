@@ -119,7 +119,7 @@ func (a *ClaudeAgent) CommandName() string {
 
 func (a *ClaudeAgent) signInProbe() ([]string, []string, bool) {
 	model, baseURL, err := parseModel(a.Model)
-	if err != nil {
+	if err != nil || baseURL != "" {
 		return nil, nil, false
 	}
 	env, err := buildClaudeEnv(os.Environ(), model, baseURL)

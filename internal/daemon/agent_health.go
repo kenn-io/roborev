@@ -67,7 +67,7 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 
 type signInProbeKey struct{}
 
-type signInProbeState struct{ done map[agent.SignInKey]bool }
+type signInProbeState struct{ done map[string]bool }
 
 type signInProbeTarget struct{ name, model string }
 
@@ -75,7 +75,7 @@ func withSignInProbe(ctx context.Context) context.Context {
 	if ctx.Value(signInProbeKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(ctx, signInProbeKey{}, &signInProbeState{done: make(map[agent.SignInKey]bool)})
+	return context.WithValue(ctx, signInProbeKey{}, &signInProbeState{done: make(map[string]bool)})
 }
 
 func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg *config.Config, targets ...signInProbeTarget) {
@@ -85,18 +85,17 @@ func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg 
 	}
 	for _, target := range targets {
 		name := agent.CanonicalName(strings.TrimSpace(target.name))
-		key := agent.SignInConfigKey(name, target.model)
-		if name == "" || state.done[key] {
+		if name == "" || state.done[name] {
 			continue
 		}
-		state.done[key] = true
 		if name == "codex" {
+			state.done[name] = true
 			agent.ProbeCodexLogin(ctx, cfg)
 			continue
 		}
 		a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
 		if err == nil {
-			agent.ProbeSignIn(ctx, a.WithModel(target.model), target.model)
+			state.done[name] = agent.ProbeSignIn(ctx, a.WithModel(target.model))
 		}
 	}
 }
@@ -726,7 +725,6 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 	if err != nil {
 		return "", err
 	}
-	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{resolution.PreferredAgent, resolution.ModelForSelectedAgent(resolution.PreferredAgent, "")}, signInProbeTarget{resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, "")})
 	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
@@ -734,20 +732,25 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 		return resolution.PreferredAgent, err
 	}
 	model := resolution.ModelForSelectedAgent(a.Name(), "")
-	if agent.SignInNeeded(a.Name(), model) {
-		if backupCanRun(repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
+	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{a.Name(), model})
+	if agent.SignInNeeded(a.Name()) {
+		if backupCanRun(ctx, repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
 			return agent.CanonicalName(strings.TrimSpace(resolution.BackupAgent)), nil
 		}
-		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessage(a.Name(), model))
+		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
 	}
 	return a.Name(), nil
 }
 
 // backupCanRun reports whether the configured backup is installed and signed
 // in, so it can take over from a signed-out agent.
-func backupCanRun(repoCfg *config.RepoConfig, name, model string, cfg *config.Config) bool {
+func backupCanRun(ctx context.Context, repoCfg *config.RepoConfig, name, model string, cfg *config.Config) bool {
 	backup, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
-	return err == nil && !agent.SignInNeeded(backup.Name(), model)
+	if err != nil {
+		return false
+	}
+	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{backup.Name(), model})
+	return !agent.SignInNeeded(backup.Name())
 }
 
 func firstLine(s string) string {

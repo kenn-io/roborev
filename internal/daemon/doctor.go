@@ -246,10 +246,10 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		return p
 	}
 	for _, o := range plan.memberOpts {
-		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
+		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model})
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
-		if agent.SignInNeeded(o.Agent, o.Model) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
-			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent, o.Model))
+		if agent.SignInNeeded(o.Agent) && !backupCanRun(ctx, repoCfg, o.BackupAgent, o.BackupModel, cfg) {
+			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
 			return p
 		}
 	}
@@ -269,13 +269,13 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			return p
 		}
 	}
-	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel})
-	p.Synthesis = doctorSynthesis(ctx, repo, plan.synthOpts.Agent, plan.synthOpts.Model, plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel, cfg)
+	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model})
+	p.Synthesis = doctorSynthesis(ctx, repo, plan.synthOpts.Agent, plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel, cfg)
 	return p
 }
 
 // doctorSynthesis resolves the synthesis agent the way the worker does.
-func doctorSynthesis(ctx context.Context, repo, name, model, backup, backupModel string, cfg *config.Config) agent.Diagnosis {
+func doctorSynthesis(ctx context.Context, repo, name, backup, backupModel string, cfg *config.Config) agent.Diagnosis {
 	d := agent.Diagnosis{Name: name}
 	var synthRepoCfg *config.RepoConfig
 	if strings.TrimSpace(repo) != "" {
@@ -285,12 +285,12 @@ func doctorSynthesis(ctx context.Context, repo, name, model, backup, backupModel
 		d.Error = err.Error()
 	} else {
 		d.Available = true
-		if agent.CanonicalName(a.Name()) != agent.CanonicalName(name) && agent.CanonicalName(a.Name()) == agent.CanonicalName(backup) {
-			model = backupModel
+		if agent.CanonicalName(a.Name()) != agent.CanonicalName(name) {
+			probeSignInIfRelevant(ctx, synthRepoCfg, cfg, signInProbeTarget{a.Name(), backupModel})
 		}
-		if agent.SignInNeeded(a.Name(), model) && !backupCanRun(synthRepoCfg, backup, backupModel, cfg) {
+		if agent.SignInNeeded(a.Name()) && !backupCanRun(ctx, synthRepoCfg, backup, backupModel, cfg) {
 			d.Available = false
-			d.Error = signInNeededMarker + agent.SignInMessage(a.Name(), model)
+			d.Error = signInNeededMarker + agent.SignInMessage(a.Name())
 		}
 		if ca, ok := a.(agent.CommandAgent); ok {
 			d.Command = ca.CommandName()
