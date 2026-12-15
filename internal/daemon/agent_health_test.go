@@ -1061,7 +1061,7 @@ func TestBackgroundSignInProbeUsesBackgroundContext(t *testing.T) {
 	dir := t.TempDir()
 	path, started, release := filepath.Join(dir, "claude"), filepath.Join(dir, "started"), filepath.Join(dir, "release")
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nread line < '"+release+"'\necho 'Not logged in'\nexit 1\n"), 0o755))
-	require.NoError(t, exec.Command("mkfifo", release).Run())
+	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", release).Run())
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "claude-code"
 	cfg.ClaudeCodeCmd = path
