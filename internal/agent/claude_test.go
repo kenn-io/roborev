@@ -97,6 +97,13 @@ func TestClaudeBuildArgs(t *testing.T) {
 		assertArgsContainContiguous(t, args, []string{"--disallowedTools", "mcp__*"})
 
 		assertArgsContainContiguous(t, args, []string{"--allowedTools", "Read,Glob,Grep"})
+		assertArgsContainContiguous(t, args, []string{
+			"--append-system-prompt",
+			"Your only tools for inspecting the repository are Read, Glob, Grep. " +
+				"There is no shell, so do not try to run git or other commands; use these tools instead. " +
+				"When you must read a whole file, such as a task prompt file, call Read with allow_large: true. " +
+				"If the result is cut short, read the remaining lines with offset.",
+		})
 	})
 
 	t.Run("AgenticMode", func(t *testing.T) {
@@ -110,6 +117,8 @@ func TestClaudeBuildArgs(t *testing.T) {
 		assertTools(t, args,
 			[]string{"Edit", "Write", "Bash"},
 			nil)
+		// Bash is loaded, so the note covers only large files.
+		assertArgsContainContiguous(t, args, []string{"--append-system-prompt", claudeLargeFileNote})
 	})
 
 	t.Run("ResumeSession", func(t *testing.T) {
@@ -130,7 +139,28 @@ func TestClaudePlanningCommandLine(t *testing.T) {
 	a := NewClaudeAgent("claude").WithAgentic(true).WithReasoning(ReasoningThorough).(*ClaudeAgent)
 	a.SessionID = "implementation-session"
 
-	assert.Equal(t, "claude -p --verbose --output-format stream-json --effort high --allowedTools Read,Glob,Grep --tools Read,Glob,Grep --disallowedTools mcp__* --permission-mode plan", a.PlanningCommandLine())
+	assert.Equal(t, "claude -p --verbose --output-format stream-json --effort high --allowedTools Read,Glob,Grep --tools Read,Glob,Grep --disallowedTools 'mcp__*' --append-system-prompt '"+claudeToolNote(claudeReadOnlyTools)+"' --permission-mode plan", a.PlanningCommandLine())
+}
+
+// TestClaudeCommandLinePastesIntoShell checks that a POSIX shell splits the
+// displayed command back into the exact words roborev runs, as when a user
+// copies it from the browser UI.
+func TestClaudeCommandLinePastesIntoShell(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no POSIX shell")
+	}
+	shellWords := func(commandLine string) []string {
+		t.Helper()
+		out, err := exec.CommandContext(t.Context(), sh, "-c", `set -- `+commandLine+`; printf '%s\0' "$@"`).Output()
+		require.NoError(t, err)
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	}
+
+	a := NewClaudeAgent("/opt/it's claude/claude").WithModel("opus").(*ClaudeAgent)
+	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildArgs(false, true)), shellWords(a.commandLine(false)))
+	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildArgs(true, true)), shellWords(a.commandLine(true)))
+	assert.Equal(t, slices.Concat([]string{a.Command}, a.buildPlanningArgs(true)), shellWords(a.PlanningCommandLine()))
 }
 
 func TestParseModel(t *testing.T) {

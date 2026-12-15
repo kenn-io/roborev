@@ -79,6 +79,9 @@ func TestClaudeStrictReviewRunsLockedDownSession(t *testing.T) {
 		"--strict-mcp-config", "--mcp-config", mcpConfig,
 		"--permission-mode", "dontAsk", "--permission-prompts", "none",
 		"--no-session-persistence", "--disable-slash-commands",
+		"--append-system-prompt", "Your only tools for inspecting the repository are Glob, Grep, Read, mcp__sources__read. " +
+			"There is no shell, so do not try to run git or other commands; use these tools instead. " +
+			claudeLargeFileNote,
 		"--settings", settings,
 		"--model", "opus", "--effort", "high",
 		"--json-schema", `{"type":"object"}`,

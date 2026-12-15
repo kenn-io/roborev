@@ -119,7 +119,7 @@ func (a *ClaudeAgent) CommandName() string {
 
 func (a *ClaudeAgent) CommandLine() string {
 	if a.strictPolicy != nil {
-		return a.Command + " " + strings.Join(a.buildStrictArgs(true), " ")
+		return shellCommandLine(a.Command, a.buildStrictArgs(true))
 	}
 	agenticMode := a.Agentic || AllowUnsafeAgents()
 	return a.commandLine(agenticMode)
@@ -127,12 +127,26 @@ func (a *ClaudeAgent) CommandLine() string {
 
 // PlanningCommandLine returns Claude's representative read-only planning command.
 func (a *ClaudeAgent) PlanningCommandLine() string {
-	return a.Command + " " + strings.Join(a.clone(withClonedSessionID("")).buildPlanningArgs(true), " ")
+	return shellCommandLine(a.Command, a.clone(withClonedSessionID("")).buildPlanningArgs(true))
 }
 
 func (a *ClaudeAgent) commandLine(agenticMode bool) string {
-	args := a.buildArgs(agenticMode, true)
-	return a.Command + " " + strings.Join(args, " ")
+	return shellCommandLine(a.Command, a.buildArgs(agenticMode, true))
+}
+
+// shellCommandLine joins command and args for display, single-quoting each
+// word a POSIX shell would split or expand. The browser UI copies the result
+// to paste into a shell, and the system prompt note has spaces and a ';'.
+func shellCommandLine(command string, args []string) string {
+	words := make([]string, 0, len(args)+1)
+	for _, w := range append([]string{command}, args...) {
+		if w != "" && strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./,:=@%+") == "" {
+			words = append(words, w)
+			continue
+		}
+		words = append(words, "'"+strings.ReplaceAll(w, "'", `'\''`)+"'")
+	}
+	return strings.Join(words, " ")
 }
 
 // parseModel splits a model spec of the form "<model>@<base_url>" into its
@@ -253,11 +267,35 @@ func (a *ClaudeAgent) buildArgs(agenticMode, includeEffort bool) []string {
 		// Agentic mode: Claude can use tools and make file changes
 		args = append(args, claudeDangerousFlag)
 		args = append(args, "--allowedTools", "Edit,MultiEdit,Write,Read,Glob,Grep,Bash")
+		args = append(args, "--append-system-prompt", claudeLargeFileNote)
 	} else {
 		// Preapproval alone leaves other tools loaded. Limit built-ins and MCP tools.
-		args = append(args, "--allowedTools", "Read,Glob,Grep", "--tools", "Read,Glob,Grep", "--disallowedTools", "mcp__*")
+		tools := strings.Join(claudeReadOnlyTools, ",")
+		args = append(args, "--allowedTools", tools, "--tools", tools, "--disallowedTools", "mcp__*")
+		args = append(args, "--append-system-prompt", claudeToolNote(claudeReadOnlyTools))
 	}
 	return args
+}
+
+// claudeReadOnlyTools are the only tools a non-agentic Claude session loads.
+var claudeReadOnlyTools = []string{"Read", "Glob", "Grep"}
+
+// claudeLargeFileNote tells Claude how to read all of a file, such as the
+// prompt file prompt.Builder.Prepare hands off. Read refuses a large file
+// without allow_large, and with it still stops at what fits the model's
+// context. Keep it on one line: cmd.exe cuts multi-line arguments (see
+// npmClaudeExe).
+const claudeLargeFileNote = "When you must read a whole file, such as a task prompt file, " +
+	"call Read with allow_large: true. If the result is cut short, " +
+	"read the remaining lines with offset."
+
+// claudeToolNote is the system prompt note for a session limited to tools.
+// Review prompts invite checking the repository, and without it the model
+// reaches for git through a shell that --tools removed.
+func claudeToolNote(tools []string) string {
+	return "Your only tools for inspecting the repository are " + strings.Join(tools, ", ") + ". " +
+		"There is no shell, so do not try to run git or other commands; " +
+		"use these tools instead. " + claudeLargeFileNote
 }
 
 // claudeUntrustedCheckoutArgs load only user settings and no MCP servers.
