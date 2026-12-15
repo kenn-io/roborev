@@ -9,13 +9,6 @@ import (
 	"go.kenn.io/kit/pathenv"
 )
 
-func TestLoginShellPATHKeepsInheritedFirst(t *testing.T) {
-	t.Setenv("PATH", `C:\inherited-first`)
-	path, err := LoginShellPATH(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, `C:\inherited-first`, filepath.SplitList(path)[0])
-}
-
 func TestLoginShellPATHRefreshesSystemPath(t *testing.T) {
 	t.Setenv("PATH", `C:\inherited-first`)
 	require.NoError(t, pathenv.RefreshPath())
@@ -25,5 +18,6 @@ func TestLoginShellPATHRefreshesSystemPath(t *testing.T) {
 
 	path, err := LoginShellPATH(t.Context())
 	require.NoError(t, err)
+	require.Equal(t, `C:\inherited-first`, filepath.SplitList(path)[0])
 	require.Equal(t, want, filepath.SplitList(path))
 }

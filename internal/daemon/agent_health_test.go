@@ -26,8 +26,7 @@ import (
 )
 
 func TestDiscoverPATHLogsDirectoriesAddedByProbe(t *testing.T) {
-	initial := t.TempDir()
-	added := t.TempDir()
+	initial, added, concurrent := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("PATH", initial)
 	var output bytes.Buffer
 	logger := log.Default()
@@ -37,22 +36,12 @@ func TestDiscoverPATHLogsDirectoriesAddedByProbe(t *testing.T) {
 
 	cache := &agentHealthCache{probePATH: func(context.Context) (string, error) {
 		path := initial + string(os.PathListSeparator) + added
-		require.NoError(t, os.Setenv("PATH", path))
-		return path, nil
-	}}
-	require.NoError(t, cache.discoverPATH(t.Context()))
-	assert.Contains(t, output.String(), added)
-}
-
-func TestDiscoverPATHPreservesDirectoriesAddedDuringProbe(t *testing.T) {
-	initial, probed, concurrent := t.TempDir(), t.TempDir(), t.TempDir()
-	t.Setenv("PATH", initial)
-	cache := &agentHealthCache{probePATH: func(context.Context) (string, error) {
-		path := strings.Join([]string{initial, probed}, string(os.PathListSeparator))
 		require.NoError(t, os.Setenv("PATH", path+string(os.PathListSeparator)+concurrent))
 		return path, nil
 	}}
 	require.NoError(t, cache.discoverPATH(t.Context()))
+	logger.SetOutput(oldOutput)
+	assert.Contains(t, output.String(), added)
 	assert.Contains(t, filepath.SplitList(os.Getenv("PATH")), concurrent)
 }
 
