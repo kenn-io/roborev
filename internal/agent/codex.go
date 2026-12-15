@@ -10,13 +10,13 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // CodexAgent runs code reviews using the Codex CLI
@@ -355,7 +355,7 @@ func codexSupportsDangerousFlag(ctx context.Context, command string, ignoreUserC
 	if cached, ok := codexDangerousSupport.Load(cacheKey); ok {
 		return cached.(bool), nil
 	}
-	cmd := exec.CommandContext(ctx, command, codexExecHelpArgs(ignoreUserConfig)...)
+	cmd := procutil.CommandContext(ctx, command, codexExecHelpArgs(ignoreUserConfig)...)
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), codexDangerousFlag)
@@ -376,7 +376,7 @@ func codexSupportsNonInteractive(ctx context.Context, command string, ignoreUser
 	if cached, ok := codexAutoApproveSupport.Load(cacheKey); ok {
 		return cached.(bool), nil
 	}
-	cmd := exec.CommandContext(ctx, command, codexExecHelpArgs(ignoreUserConfig)...)
+	cmd := procutil.CommandContext(ctx, command, codexExecHelpArgs(ignoreUserConfig)...)
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), "--sandbox")
@@ -416,7 +416,7 @@ func codexSupportsIgnoreUserConfig(ctx context.Context, command string) (bool, e
 		return cached.(bool), nil
 	}
 
-	cmd := exec.CommandContext(ctx, command, "exec", codexIgnoreUserConfigFlag, "--help")
+	cmd := procutil.CommandContext(ctx, command, "exec", codexIgnoreUserConfigFlag, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -446,7 +446,7 @@ func codexSupportsThreadSource(
 		args = append(args, codexIgnoreUserConfigFlag)
 	}
 	args = append(args, codexThreadSourceFlag, codexThreadSourceRoborev, "--help")
-	cmd := exec.CommandContext(ctx, command, args...)
+	cmd := procutil.CommandContext(ctx, command, args...)
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -980,7 +980,7 @@ func codexLoginProbe(ctx context.Context, a *CodexAgent, resetProvider bool) (co
 	for _, override := range a.ConfigOverrides {
 		args = append(args, "-c", override)
 	}
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	configureCapabilityProbe(ctx, cmd)
 	cmd.WaitDelay = identityProbeWaitDelay
 	in, err := cmd.StdinPipe()

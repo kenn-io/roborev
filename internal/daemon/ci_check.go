@@ -18,6 +18,7 @@ import (
 	gitcmd "go.kenn.io/kit/git/cmd"
 	"go.kenn.io/kit/pathresolve"
 
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/roborev/internal/agent"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/proctrack"
@@ -369,7 +370,7 @@ func validateCICheckReadPaths(paths []string) error {
 
 // Discover host-selected tools before the sandbox substitutes a disposable HOME.
 func ciCheckMisePaths(ctx context.Context, out io.Writer) (roots, bins []string, dataDir string) {
-	mise, err := exec.LookPath("mise")
+	mise, err := pathenv.LookPath("mise")
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil, nil, ""
 	}

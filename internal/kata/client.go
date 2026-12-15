@@ -20,7 +20,6 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/kit/pathresolve"
-
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -52,7 +51,7 @@ func NewCLIClientWithEnv(workdir string, env []string) *CLIClient {
 }
 
 func buildKataCmd(ctx context.Context, c *CLIClient, args []string, stdin io.Reader) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, c.bin, args...)
+	cmd := procutil.CommandContext(ctx, c.bin, args...)
 	procutil.HideConsole(cmd)
 	cmd.Dir = c.workdir
 	if c.env != nil {

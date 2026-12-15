@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,6 +17,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/proctrack"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // ClaudeAgent runs code reviews using Claude Code CLI
@@ -287,7 +287,7 @@ func claudeSupportsDangerousFlag(ctx context.Context, command string) (bool, err
 	if cached, ok := claudeDangerousSupport.Load(cacheKey); ok {
 		return cached.(bool), nil
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), claudeDangerousFlag)
@@ -303,7 +303,7 @@ func claudeSupportsEffortFlag(ctx context.Context, command string) bool {
 	if cached, ok := claudeEffortSupport.Load(cacheKey); ok {
 		return cached.(bool)
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, _ := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), claudeEffortFlag)
@@ -322,7 +322,7 @@ func claudeSupportsToolsFlag(ctx context.Context, command string) bool {
 	if cached, ok := claudeToolsSupport.Load(cacheKey); ok {
 		return cached.(bool)
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -339,7 +339,7 @@ func claudeSupportsBareFlag(ctx context.Context, command string) bool {
 	if cached, ok := claudeBareSupport.Load(cacheKey); ok {
 		return cached.(bool)
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -382,7 +382,7 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 	}
 	args = withUntrustedCheckoutArgs(ctx, args)
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
 	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
 	if err != nil {
@@ -840,7 +840,7 @@ func (a *ClaudeAgent) classifyWithSchema(ctx context.Context, repoPath, gitRef, 
 	} else {
 		args = withUntrustedCheckoutArgs(ctx, args)
 	}
-	cmd := exec.CommandContext(ctx, a.runCommand(), args...)
+	cmd := procutil.CommandContext(ctx, a.runCommand(), args...)
 	cmd.Dir = repoPath
 	env, err := a.schemaEnv(ctx, cmd.Environ(), isolated)
 	if err != nil {
@@ -916,7 +916,7 @@ func (a *ClaudeAgent) ReviewWithSchema(
 	args = withUntrustedCheckoutArgs(ctx, args)
 	args = append(args, "--json-schema", string(schema))
 
-	cmd := exec.CommandContext(ctx, a.runCommand(), args...)
+	cmd := procutil.CommandContext(ctx, a.runCommand(), args...)
 	cmd.Dir = repoPath
 	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
 	if err != nil {

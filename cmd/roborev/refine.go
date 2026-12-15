@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -1836,7 +1837,7 @@ func dirtyRefineSubmodules(snapshot refineSubmoduleSnapshot) []string {
 }
 
 func refineGitCmd(ctx context.Context, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, "git", args...)
+	return procutil.CommandContext(ctx, "git", args...)
 }
 
 func refineSubmoduleGitlinks(ctx context.Context, repoPath string) (map[string]string, error) {

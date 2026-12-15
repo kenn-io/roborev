@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -220,7 +221,7 @@ func formatCount(n int64) string {
 }
 
 func resolveAgentsview() (string, error) {
-	return exec.LookPath("agentsview")
+	return pathenv.LookPath("agentsview")
 }
 
 // FetchForSession queries agentsview for a session's token usage and

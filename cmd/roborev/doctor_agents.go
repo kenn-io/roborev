@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
 	"go.kenn.io/kit/agentsetup"
 
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -115,7 +115,7 @@ func checkDoctorAgents(env *doctorEnv) []doctorCheck {
 func checkDoctorAgentReach(env *doctorEnv) []doctorCheck {
 	var checks []doctorCheck
 	for _, name := range []string{"claude", "codex"} {
-		if _, err := exec.LookPath(name); err != nil {
+		if _, err := pathenv.LookPath(name); err != nil {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(env.ctx, daemonStartTimeout+10*time.Second)

@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	ghpkg "go.kenn.io/roborev/internal/github"
@@ -442,15 +443,17 @@ func ShellEscape(s string) string {
 // Errors are logged but never propagated.
 func (hr *HookRunner) runHook(command, workDir string) {
 	defer hr.wg.Done()
+	// The shell resolves hook commands itself, so refresh before it inherits PATH.
+	_ = pathenv.RefreshPath()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		// Use PowerShell for reliable path handling and command execution.
 		// -NoProfile avoids loading user profiles that could slow or alter execution.
 		// -Command takes the rest as a PowerShell script string.
-		cmd = exec.CommandContext(hr.shellCtx, "powershell", "-NoProfile", "-Command", command)
+		cmd = procutil.CommandContext(hr.shellCtx, "powershell", "-NoProfile", "-Command", command)
 		procutil.HideConsole(cmd)
 	} else {
-		cmd = exec.CommandContext(hr.shellCtx, "sh", "-c", command)
+		cmd = procutil.CommandContext(hr.shellCtx, "sh", "-c", command)
 	}
 	if workDir != "" {
 		cmd.Dir = workDir

@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
 	"uuid"
 
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/kata"
@@ -78,7 +78,7 @@ func (s *Server) humaDoctorAgents(
 		}
 		seen[tool] = true
 		d := agent.Diagnosis{Name: tool, Command: tool}
-		if path, err := exec.LookPath(tool); err != nil {
+		if path, err := pathenv.LookPath(tool); err != nil {
 			d.Error = err.Error()
 		} else {
 			d.Available = true

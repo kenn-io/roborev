@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // claudeStrictNativeTools are the only built-in tools a strict review loads.
@@ -144,7 +144,7 @@ func claudeHelpFlags(ctx context.Context, command string) (map[string]bool, erro
 			return cached.(map[string]bool), nil
 		}
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {

@@ -22,7 +22,6 @@ import (
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	"go.kenn.io/kit/pathresolve"
-
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -146,7 +145,7 @@ type gitConfigEntry struct {
 }
 
 func newGitCommitCmd(ctx context.Context, repoPath string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := procutil.CommandContext(ctx, "git", args...)
 	cmd.Dir = repoPath
 	procutil.HideConsole(cmd)
 	cmd.Env = append(filterGitCommitEnv(cmd.Environ()), "GIT_TERMINAL_PROMPT=0")

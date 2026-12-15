@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os/exec"
 	"slices"
 	"strings"
 
 	"go.kenn.io/roborev/internal/proctrack"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 const (
@@ -656,7 +656,7 @@ func (a *GrokAgent) classifyWithSchema(
 	defer cleanup()
 
 	args := a.classifyArgs(schema, promptPath)
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
 	tracker := configureSubprocess(ctx, cmd)
 
@@ -732,7 +732,7 @@ func (a *GrokAgent) reviewWithSchema(
 	}
 	args = append(args, "--prompt-file", promptPath)
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
 	tracker := configureSubprocess(ctx, cmd)
 	var stdoutBuf, stderrBuf bytes.Buffer

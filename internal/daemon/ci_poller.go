@@ -1926,7 +1926,7 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 }
 
 func listCommitsInRange(ctx context.Context, repoPath, base, head string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "rev-list", "--reverse", base+".."+head)
+	cmd := procutil.CommandContext(ctx, "git", "rev-list", "--reverse", base+".."+head)
 	procutil.HideConsole(cmd)
 	cmd.Dir = repoPath
 	out, err := cmd.Output()
@@ -2106,7 +2106,7 @@ func cloneNeedsReplace(ctx context.Context, path, ghRepo, rawBaseURL string) (bo
 
 // isValidGitRepo checks whether a path is a usable git working tree.
 func isValidGitRepo(ctx context.Context, path string) bool {
-	cmd := exec.CommandContext(
+	cmd := procutil.CommandContext(
 		ctx,
 		"git", "-C", path, "rev-parse", "--is-inside-work-tree",
 	)
@@ -2128,7 +2128,7 @@ func cloneRemoteMatches(ctx context.Context, path, ghRepo, rawBaseURL string) (b
 	// Step 1: check origin existence (locale-independent exit code).
 	// Use --local to avoid matching global/system config that could
 	// define remote.origin.url outside this repo.
-	cfgCmd := exec.CommandContext(
+	cfgCmd := procutil.CommandContext(
 		ctx,
 		"git", "-C", path,
 		"config", "--local", "--get", "remote.origin.url",
@@ -2164,7 +2164,7 @@ func cloneRemoteMatches(ctx context.Context, path, ghRepo, rawBaseURL string) (b
 	}
 
 	// Step 2: get the resolved URL (expands insteadOf rewrites).
-	urlCmd := exec.CommandContext(
+	urlCmd := procutil.CommandContext(
 		ctx,
 		"git", "-C", path, "remote", "get-url", "origin",
 	)
@@ -2185,7 +2185,7 @@ func ensureCloneRemoteURL(ctx context.Context, path, ghRepo, rawBaseURL string) 
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, "git", "-C", path, "remote", "get-url", "origin")
+	cmd := procutil.CommandContext(ctx, "git", "-C", path, "remote", "get-url", "origin")
 	procutil.HideConsole(cmd)
 	out, err := cmd.Output()
 	if err != nil {
@@ -2199,7 +2199,7 @@ func ensureCloneRemoteURL(ctx context.Context, path, ghRepo, rawBaseURL string) 
 		return fmt.Errorf("origin %q does not match %s", redactRemoteURL(current), ghRepo)
 	}
 
-	cmd = exec.CommandContext(ctx, "git", "-C", path, "remote", "set-url", "origin", want)
+	cmd = procutil.CommandContext(ctx, "git", "-C", path, "remote", "set-url", "origin", want)
 	procutil.HideConsole(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("set origin URL for %s: %w: %s", path, err, string(out))
@@ -2272,7 +2272,7 @@ func ghClone(
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "git", "clone", cloneURL, targetPath)
+	cmd := procutil.CommandContext(ctx, "git", "clone", cloneURL, targetPath)
 	procutil.HideConsole(cmd)
 	if env != nil {
 		cmd.Env = env
@@ -2570,7 +2570,7 @@ func gitFetchPRHead(ctx context.Context, repoPath, headSHA string, env []string)
 // gitHasCommit reports, with git's diagnostics, whether sha names a commit
 // present in the repository.
 func gitHasCommit(ctx context.Context, repoPath, sha string, env []string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "cat-file", "-e", sha+"^{commit}")
+	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "cat-file", "-e", sha+"^{commit}")
 	procutil.HideConsole(cmd)
 	if env != nil {
 		cmd.Env = env

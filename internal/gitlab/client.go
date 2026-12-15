@@ -66,7 +66,7 @@ var glabAuthTokenFn = func(ctx context.Context, hostname string) (string, error)
 }
 
 func buildGlabAuthCmd(ctx context.Context, args []string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "glab", args...)
+	cmd := procutil.CommandContext(ctx, "glab", args...)
 	procutil.HideConsole(cmd)
 	return cmd
 }

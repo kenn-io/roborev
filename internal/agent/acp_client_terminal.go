@@ -348,7 +348,7 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	terminalCtx, cancelFunc := context.WithCancel(context.Background())
 
 	// Build the command with the terminal-specific context
-	cmd := exec.CommandContext(terminalCtx, params.Command, params.Args...)
+	cmd := procutil.CommandContext(terminalCtx, params.Command, params.Args...)
 	procutil.HideConsole(cmd)
 	cmd.Dir = cwd
 	// A detached process can hold the output pipe open after the command

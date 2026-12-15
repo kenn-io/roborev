@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -405,13 +404,13 @@ func (m model) applyFixPatchInWorktree(jobID int64) tea.Cmd {
 		}
 
 		removeWorktree := func() {
-			if err := exec.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "remove", "--force", wtDir).Run(); err != nil {
+			if err := procutil.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "remove", "--force", wtDir).Run(); err != nil {
 				os.RemoveAll(wtDir)
-				_ = exec.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "prune").Run()
+				_ = procutil.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "prune").Run()
 			}
 		}
 
-		cmd := exec.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "add", wtDir, jobDetail.Branch)
+		cmd := procutil.CommandContext(ctx, "git", "-C", jobDetail.RepoPath, "worktree", "add", wtDir, jobDetail.Branch)
 		if out, cmdErr := cmd.CombinedOutput(); cmdErr != nil {
 			os.RemoveAll(wtDir)
 			return applyPatchResultMsg{
@@ -544,7 +543,7 @@ func commitPatch(ctx context.Context, repoPath, patch, message string, opts robo
 		return fmt.Errorf("no files found in patch")
 	}
 	args := append([]string{"-C", repoPath, "add", "--"}, files...)
-	addCmd := exec.CommandContext(ctx, "git", args...)
+	addCmd := procutil.CommandContext(ctx, "git", args...)
 	addCmd.Env = append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")
 	if out, err := addCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git add: %w: %s", err, out)
@@ -558,7 +557,7 @@ func commitPatch(ctx context.Context, repoPath, patch, message string, opts robo
 	}
 	commitArgs = append(commitArgs, "--only", "-m", message, "--")
 	commitArgs = append(commitArgs, files...)
-	commitCmd := exec.CommandContext(ctx, "git", commitArgs...)
+	commitCmd := procutil.CommandContext(ctx, "git", commitArgs...)
 	commitCmd.Env = append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")
 	if out, err := commitCmd.CombinedOutput(); err != nil {
 		if len(opts.CoAuthors) > 0 && robogit.IsUnsupportedCommitTrailerError(string(out)) {
@@ -575,7 +574,7 @@ func commitPatch(ctx context.Context, repoPath, patch, message string, opts robo
 // dirtyPatchFiles returns the subset of files that have uncommitted changes.
 func dirtyPatchFiles(ctx context.Context, repoPath string, files []string) ([]string, error) {
 	// git diff --name-only shows unstaged changes; --cached shows staged
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "diff", "--name-only", "HEAD", "--")
+	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "diff", "--name-only", "HEAD", "--")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("git diff: %w", procutil.WithStderr(err))

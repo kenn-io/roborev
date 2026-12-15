@@ -5,10 +5,12 @@ package daemon
 import (
 	"context"
 	"os/exec"
+
+	"go.kenn.io/roborev/internal/procutil"
 )
 
-// HiddenCommand returns exec.CommandContext(ctx, name, arg...). Console windows are a
+// HiddenCommand returns procutil.CommandContext(ctx, name, arg...). Console windows are a
 // Windows-only concern.
 func HiddenCommand(ctx context.Context, name string, arg ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, name, arg...)
+	return procutil.CommandContext(ctx, name, arg...)
 }

@@ -3,10 +3,10 @@ package main
 import (
 	"cmp"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/kata"
@@ -35,7 +35,7 @@ func (env *doctorEnv) hookToolProblem(tool string) string {
 		}
 		return fmt.Sprintf("the daemon did not report the %s CLI; restart it so it runs this version of roborev", tool)
 	}
-	if _, err := exec.LookPath(tool); err != nil {
+	if _, err := pathenv.LookPath(tool); err != nil {
 		return fmt.Sprintf("the %s CLI is not on this shell's PATH (the daemon could not be asked)", tool)
 	}
 	return ""
