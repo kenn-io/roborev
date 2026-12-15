@@ -1233,6 +1233,9 @@
   .docs a {
     white-space: nowrap;
   }
+  .links {
+    align-items: baseline;
+  }
   .agent-refresh {
     display: flex;
     flex-direction: column;
