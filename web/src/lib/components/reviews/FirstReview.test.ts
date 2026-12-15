@@ -220,7 +220,12 @@ describe("first review", () => {
     await screen.findByText("Set up automatic reviews");
     expect(step("Review agent").getByText("No review agent")).toBeTruthy();
     expect(
-      step("Review agent").getByText("After installing, click Check again."),
+      step("Review agent").getByText(
+        "Sign in to your agent where you installed it. No agent yet? Install one.",
+      ),
+    ).toBeTruthy();
+    expect(
+      step("Review agent").getByText("Then click Check again."),
     ).toBeTruthy();
     expect(
       within(
