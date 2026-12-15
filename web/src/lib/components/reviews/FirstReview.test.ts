@@ -221,13 +221,11 @@ describe("first review", () => {
     expect(step("Review agent").getByText("No review agent")).toBeTruthy();
     expect(
       step("Review agent").getByText(
-        "On the computer running RoboRev, sign in to an agent in a terminal, then pick it in Agent settings.",
+        "On the computer running Roborev, sign in to an agent in a terminal, then pick it in Agent settings.",
       ),
     ).toBeTruthy();
     expect(
-      step("Review agent").getByText(
-        "After choosing an agent and signing in, click Check again.",
-      ),
+      step("Review agent").getByText("Then click Check again."),
     ).toBeTruthy();
     expect(
       within(
@@ -238,7 +236,7 @@ describe("first review", () => {
     ).toBeTruthy();
     expect(
       step("Review agent").getByText(
-        "If Check again still shows no agent, restart RoboRev from a terminal where the agent runs:",
+        "If Check again still shows no agent, restart Roborev from a terminal where the agent runs:",
       ),
     ).toBeTruthy();
     expect(

@@ -805,7 +805,7 @@
               {@render checkError()}
             {:else if shown.agent === "manual"}
               <p class="hint">
-                On the computer running RoboRev, sign in to an agent in a
+                On the computer running Roborev, sign in to an agent in a
                 terminal, then pick it in Agent settings.
               </p>
               <div class="links">
@@ -830,9 +830,7 @@
                 <a href={appPath("/settings#agents")}>Agent settings</a>
               </div>
               <div class="agent-refresh">
-                <span class="subhint"
-                  >After choosing an agent and signing in, click Check again.</span
-                >
+                <span class="subhint">Then click Check again.</span>
                 <div class="command-row">
                   {@render checkAgainButton()}
                 </div>
@@ -849,7 +847,7 @@
               <summary>Still not working?</summary>
               {#if shown.agent === "manual" && !shown.signIn}
                 <p>
-                  If Check again still shows no agent, restart RoboRev from a
+                  If Check again still shows no agent, restart Roborev from a
                   terminal where the agent runs:
                 </p>
                 <div class="command-row">
