@@ -725,15 +725,17 @@ func (s *Server) resolveJob(ctx context.Context, ref ReviewRef) (*storage.Review
 	}
 }
 
-// isCanonicalReviewJob follows ReviewJob's review classification, including
-// its legacy empty-type fallback, while also accepting compact and synthesis
-// jobs that produce canonical review documents.
+// isCanonicalReviewJob matches GetReviewByCommitSHA's job type and panel filters.
 func isCanonicalReviewJob(job *storage.ReviewJob) bool {
 	if job.PanelRole == storage.PanelRoleMember {
 		return false
 	}
-	return job.IsReviewJob() || job.JobType == storage.JobTypeCompact ||
-		job.IsSynthesisJob()
+	switch job.JobType {
+	case storage.JobTypeReview, storage.JobTypeRange, storage.JobTypeDirty, storage.JobTypeSynthesis, storage.JobTypeCompact:
+		return true
+	default:
+		return false
+	}
 }
 
 // findingCountsFromStructured derives severity counts from the stored

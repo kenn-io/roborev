@@ -786,7 +786,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 				return JobsPage{Jobs: []storage.ReviewJob{{
 					ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123abc123abc123abc123abc123abc123abcd", CommitID: &commitID,
 				}}}, nil
-			case q.GitRef == "abc123" && q.Cursor == "":
+			case q.GitRef == "abc123abc123abc123abc123abc123abc123abcd" && q.Cursor == "":
 				// Fill the first page with newer fix jobs; resolution must
 				// follow the cursor to find the canonical review.
 				jobs := make([]storage.ReviewJob, defaultJobLimit)
@@ -794,7 +794,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 					jobs[i] = storage.ReviewJob{ID: int64(100 - i), JobType: storage.JobTypeFix, GitRef: "abc123abc123abc123abc123abc123abc123abcd"}
 				}
 				return JobsPage{Jobs: jobs, HasMore: true, NextCursor: "next"}, nil
-			case q.GitRef == "abc123" && q.Cursor == "next":
+			case q.GitRef == "abc123abc123abc123abc123abc123abc123abcd" && q.Cursor == "next":
 				// An empty-type legacy task and panel member must not shadow
 				// the canonical review job.
 				return JobsPage{Jobs: []storage.ReviewJob{
@@ -825,7 +825,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 	}
 	session := connectSession(t, backend)
 
-	result := callTool(t, session, "roborev_list_comments", map[string]any{"sha": "abc123"})
+	result := callTool(t, session, "roborev_list_comments", map[string]any{"sha": "abc123abc123abc123abc123abc123abc123abcd"})
 	require.False(result.IsError)
 	var out listCommentsOutput
 	decodeText(t, result, &out)
