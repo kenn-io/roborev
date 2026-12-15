@@ -1047,7 +1047,7 @@ func TestClaudeProxySkipsProbeUntilNativeConfig(t *testing.T) {
 	ctx := withSignInProbe(t.Context())
 	agent.SetProbedSignOut("claude-code", "claude", true)
 	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", "model@http://127.0.0.1:1234"})
-	assert.True(t, agent.SignInNeeded("claude-code"))
+	assert.False(t, agent.SignInNeeded("claude-code"))
 	assert.NoFileExists(t, count)
 	agent.ClearSignInNeeded("claude-code")
 	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", "native"})

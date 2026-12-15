@@ -114,6 +114,8 @@ echo unrelated; exit 1
 	ProbeSignIn(t.Context(), a)
 	assert.False(t, SignInNeeded("claude-code"))
 	SetAnthropicAPIKey("")
+	ProbeSignIn(t.Context(), a)
+	require.True(t, SignInNeeded("claude-code"))
 	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
 	assert.False(t, SignInNeeded("claude-code"))
 	MarkSignInNeeded("claude", "claude")
