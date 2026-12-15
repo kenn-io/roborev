@@ -1029,6 +1029,26 @@ func TestAgentHealthClaudeSignInProbe(t *testing.T) {
 	assert.NotEmpty(t, availability.automaticSignIn)
 }
 
+func TestReviewAgentInconclusiveProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	cfg.ReviewAgent = "claude-code"
+	agent.ClearSignInNeeded("claude-code", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho unexpected; exit 1\n"), 0o755))
+	health, availability := reviewAgentHealth(t.Context(), cfg)
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, "could not check")
+	assert.Contains(t, availability.automaticSignIn, "could not check whether claude-code is signed in")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	health, _ = reviewAgentHealth(t.Context(), cfg)
+	assert.True(t, health.Healthy, health.Message)
+}
+
 func TestBackgroundSignInProbeOutlastsForegroundDeadline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
