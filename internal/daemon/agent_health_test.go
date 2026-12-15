@@ -44,6 +44,18 @@ func TestDiscoverPATHLogsDirectoriesAddedByProbe(t *testing.T) {
 	assert.Contains(t, output.String(), added)
 }
 
+func TestDiscoverPATHPreservesDirectoriesAddedDuringProbe(t *testing.T) {
+	initial, probed, concurrent := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", initial)
+	cache := &agentHealthCache{probePATH: func(context.Context) (string, error) {
+		path := strings.Join([]string{initial, probed}, string(os.PathListSeparator))
+		require.NoError(t, os.Setenv("PATH", path+string(os.PathListSeparator)+concurrent))
+		return path, nil
+	}}
+	require.NoError(t, cache.discoverPATH(t.Context()))
+	assert.Contains(t, filepath.SplitList(os.Getenv("PATH")), concurrent)
+}
+
 func TestReviewAgentProblems(t *testing.T) {
 	// Only the built-in test agent runs; codex is unavailable.
 	t.Setenv("PATH", t.TempDir())
