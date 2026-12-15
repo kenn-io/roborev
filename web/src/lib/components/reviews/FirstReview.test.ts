@@ -1099,6 +1099,44 @@ describe("first review", () => {
     });
   });
 
+  it.each([
+    ["paused", { paused: true }],
+    ["missing hook", { post_commit_hook: false }],
+  ])("guides an empty repository with a %s", async (_name, change) => {
+    state.repos = [
+      { ...defaultRepos()[0], ...change, head_sha: "", no_commits: true },
+    ];
+    render(FirstReview);
+    expect(
+      await screen.findByText(
+        "Make the first commit in this repository before starting a review.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the guidance when a resume is followed by a failed list load", async () => {
+    state.repos = [
+      {
+        ...defaultRepos()[0],
+        paused: true,
+        head_sha: "",
+        no_commits: true,
+      },
+    ];
+    state.setPaused.mockResolvedValue({
+      repositories: [{ ...defaultRepos()[0], head_sha: "" }],
+    });
+    render(FirstReview);
+    await screen.findByText(/Make the first commit/);
+    state.load.mockRejectedValue(new Error("network down"));
+    await fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/Make the first commit/)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
+  });
+
   it("keeps the review button when Git fails for another reason", async () => {
     state.repos = [{ ...defaultRepos()[0], head_sha: "", head_subject: "" }];
     render(FirstReview);
@@ -1175,7 +1213,6 @@ describe("first review", () => {
           root_path: "/other",
           paused: false,
           post_commit_hook: true,
-          head_sha: "def123456789",
         },
       ];
       const accepted = Promise.withResolvers<{

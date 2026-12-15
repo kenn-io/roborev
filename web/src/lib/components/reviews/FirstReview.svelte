@@ -297,6 +297,20 @@
     }
   }
 
+  // Only the repository list reports empty repositories, and no mutation
+  // changes that, so a mutation response keeps what the list last said. A
+  // failed list load then can't drop the guidance or restore the button.
+  function keepNoCommits(next: WebRepository[]): WebRepository[] {
+    const empty = new Set(
+      repositories
+        ?.filter((repo) => repo.no_commits)
+        .map((repo) => repo.root_path),
+    );
+    return next.map((repo) =>
+      empty.has(repo.root_path) ? { ...repo, no_commits: true } : repo,
+    );
+  }
+
   function load(opts: { silent?: boolean } = {}) {
     if (!opts.silent) loadError = false;
     request?.interrupt();
@@ -374,7 +388,7 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            repositories = result.repositories;
+            repositories = keepNoCommits(result.repositories);
             path = "";
             // Only the repository list reports each one's latest commit.
             load();
@@ -409,7 +423,7 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            repositories = result.repositories;
+            repositories = keepNoCommits(result.repositories);
             hookErrors.delete(rootPath);
             // Only the repository list reports each one's latest commit.
             load();
@@ -452,7 +466,7 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            repositories = result.repositories;
+            repositories = keepNoCommits(result.repositories);
             resumeErrors.delete(rootPath);
             load();
             stores.roborevDaemon?.loadStatus();
@@ -481,10 +495,10 @@
     rowRequests.add(req);
   }
 
-  // While setup is incomplete or paused, a repository has no commit, or a hook install was refused with no
-  // Retry, the fix happens outside the browser (terminal or coding agent). Poll
-  // periodically and refetch on focus so the page updates without a manual
-  // reload.
+  // While setup is incomplete or paused, a repository has no commit, or a hook
+  // install was refused with no Retry, the fix happens outside the browser
+  // (terminal or coding agent). Poll periodically and refetch on focus so the
+  // page updates without a manual reload.
   const refused = $derived(
     [...hookErrors.values()].some((error) => !error.retry),
   );
@@ -516,6 +530,14 @@
     for (const req of rowRequests) req.interrupt();
   });
 </script>
+
+{#snippet commitGuidance(repo: WebRepository)}
+  {#if repo.no_commits}
+    <span class="commit-guidance"
+      >Make the first commit in this repository before starting a review.</span
+    >
+  {/if}
+{/snippet}
 
 {#snippet actionNotice(error: RepositoryReviewFailure)}
   <Notice
@@ -641,12 +663,7 @@
                 {/if}
               </div>
               <span class="path" title={subtitle}>{subtitle}</span>
-              {#if repo.no_commits}
-                <span class="commit-guidance"
-                  >Make the first commit in this repository before starting a
-                  review.</span
-                >
-              {/if}
+              {@render commitGuidance(repo)}
             </div>
             {#if local}
               <div class="row-actions">
@@ -739,6 +756,7 @@
             <div class="details">
               <span class="name">{repo.name}</span>
               <span class="path" title={subtitle}>{subtitle}</span>
+              {@render commitGuidance(repo)}
             </div>
             {#if local && repo.paused}
               <Button
@@ -949,6 +967,7 @@
                         <span class="path" title={repo.root_path}
                           >{repo.root_path}</span
                         >
+                        {@render commitGuidance(repo)}
                       </div>
                       {#if local}
                         <Button
@@ -991,6 +1010,7 @@
                           <span class="path" title={repo.root_path}
                             >{repo.root_path}</span
                           >
+                          {@render commitGuidance(repo)}
                         </div>
                         {#if repo.paused}
                           <Button
