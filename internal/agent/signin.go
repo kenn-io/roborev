@@ -62,10 +62,9 @@ func signInMessage(name, command string) string {
 
 // SignInMessage reports the instruction for a failed run or preflight check.
 func SignInMessage(name string) string {
-	key := CanonicalName(name)
-	command, ok := signedOut.Load(key)
+	command, ok := signedOut.Load(CanonicalName(name))
 	if !ok {
-		command, _ = probedSignOut.Load(key)
+		command, _ = probedSignOut.Load(CanonicalName(name))
 	}
 	c, _ := command.(string)
 	return signInMessage(name, c)
@@ -105,9 +104,8 @@ func MarkSignInNeeded(name, command string) {
 
 // ClearSignInNeeded forgets a sign-in failure after a successful run.
 func ClearSignInNeeded(name string) {
-	key := CanonicalName(name)
-	_, failed := signedOut.LoadAndDelete(key)
-	_, probed := probedSignOut.LoadAndDelete(key)
+	_, failed := signedOut.LoadAndDelete(CanonicalName(name))
+	_, probed := probedSignOut.LoadAndDelete(CanonicalName(name))
 	if failed || probed {
 		signInEpoch.Add(1)
 	}
@@ -115,12 +113,11 @@ func ClearSignInNeeded(name string) {
 
 // SignInNeeded reports a failed run or preflight check that needs sign-in.
 func SignInNeeded(name string) bool {
-	key := CanonicalName(name)
-	_, ok := signedOut.Load(key)
+	_, ok := signedOut.Load(CanonicalName(name))
 	if ok {
 		return true
 	}
-	_, ok = probedSignOut.Load(key)
+	_, ok = probedSignOut.Load(CanonicalName(name))
 	return ok
 }
 

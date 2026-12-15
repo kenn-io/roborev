@@ -85,7 +85,7 @@ func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg 
 	}
 	for _, target := range targets {
 		name := agent.CanonicalName(strings.TrimSpace(target.name))
-		if name == "" || state.done[name] {
+		if state.done[name] {
 			continue
 		}
 		if name == "codex" {
@@ -725,16 +725,17 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 	if err != nil {
 		return "", err
 	}
+	probeSignInIfRelevant(ctx, repoCfg, cfg,
+		signInProbeTarget{resolution.PreferredAgent, resolution.ModelForSelectedAgent(resolution.PreferredAgent, "")},
+		signInProbeTarget{resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, "")})
 	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
 	if err != nil {
 		return resolution.PreferredAgent, err
 	}
-	model := resolution.ModelForSelectedAgent(a.Name(), "")
-	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{a.Name(), model})
 	if agent.SignInNeeded(a.Name()) {
-		if backupCanRun(ctx, repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
+		if backupCanRun(repoCfg, resolution.BackupAgent, cfg) {
 			return agent.CanonicalName(strings.TrimSpace(resolution.BackupAgent)), nil
 		}
 		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
@@ -744,13 +745,9 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 
 // backupCanRun reports whether the configured backup is installed and signed
 // in, so it can take over from a signed-out agent.
-func backupCanRun(ctx context.Context, repoCfg *config.RepoConfig, name, model string, cfg *config.Config) bool {
+func backupCanRun(repoCfg *config.RepoConfig, name string, cfg *config.Config) bool {
 	backup, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
-	if err != nil {
-		return false
-	}
-	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{backup.Name(), model})
-	return !agent.SignInNeeded(backup.Name())
+	return err == nil && !agent.SignInNeeded(backup.Name())
 }
 
 func firstLine(s string) string {

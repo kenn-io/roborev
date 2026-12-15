@@ -1056,28 +1056,3 @@ func TestClaudeProxySkipsProbeUntilNativeConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "probe\n", string(data))
 }
-
-func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "claude")
-	count := filepath.Join(t.TempDir(), "probes")
-	script := "#!/bin/sh\necho probe >> '" + count + "'\necho 'Not logged in'; exit 1\n"
-	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
-	cfg := config.DefaultConfig()
-	cfg.DefaultAgent = "test"
-	cfg.DefaultBackupAgent = "claude-code"
-	cfg.ClaudeCodeCmd = path
-	t.Cleanup(func() { agent.ClearSignInNeeded("test"); agent.ClearSignInNeeded("claude-code") })
-	_, err := singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
-	require.NoError(t, err)
-	assert.NoFileExists(t, count)
-	agent.MarkSignInNeeded("test", "")
-	_, err = singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
-	assert.ErrorContains(t, err, "isn't signed in")
-	assert.True(t, agent.SignInNeeded("claude-code"))
-	data, err := os.ReadFile(count)
-	require.NoError(t, err)
-	assert.Equal(t, "probe\n", string(data))
-}
