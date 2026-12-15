@@ -24,6 +24,7 @@ async function openFirstReview(
     const json = (await response.json()) as Record<string, unknown>;
     json.review_agents_available = agentsAvailable;
     json.automatic_review_agents_available = agentsAvailable;
+    json.automatic_review_agent_sign_in = "";
     await route.fulfill({ response, json });
   });
   await page.goto("/reviews");
@@ -97,5 +98,6 @@ test("sets the no-agent setup links on one baseline", async ({ page }) => {
         return range.getBoundingClientRect().top;
       }),
     );
+  expect(textTops).toHaveLength(4);
   expect(textTops).toEqual(textTops.map(() => textTops[0]));
 });
