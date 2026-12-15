@@ -1436,7 +1436,7 @@ done
 	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = command
-	t.Cleanup(func() { SetProbedCodexSignOut("", false); ClearSignInNeeded("codex") })
+	t.Cleanup(func() { SetProbedSignOut("codex", "", false); ClearSignInNeeded("codex") })
 	const missing = `{"id":2,"result":{"requiresOpenaiAuth":true,"account":null}}`
 	const loggedIn = `{"id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt"}}}`
 	const plain = `{"id":3,"result":{"config":{"openai_base_url":null},"origins":{}}}`

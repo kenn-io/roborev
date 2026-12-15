@@ -1,7 +1,12 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -60,8 +65,8 @@ func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 	ClearSignInNeeded("codex")
 	assert.False(t, SignInNeeded("codex"))
 
-	t.Cleanup(func() { SetProbedCodexSignOut("", false) })
-	SetProbedCodexSignOut("codex", true)
+	t.Cleanup(func() { SetProbedSignOut("codex", "", false) })
+	SetProbedSignOut("codex", "codex", true)
 	before = SignInEpoch()
 
 	ClearSignInNeeded("codex")
@@ -76,4 +81,50 @@ func TestCodexMissingCredentialsClassifiesAsSignIn(t *testing.T) {
 	assert.Equal(t, LimitKindPermanent, got.Kind)
 	assert.True(t, got.SignIn)
 	assert.False(t, ClassifyLimit("codex", "stream disconnected before completion: access denied").SignIn)
+}
+
+func TestProbeSignIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	claude := filepath.Join(dir, "claude")
+	agy := filepath.Join(dir, "agy")
+	gemini := filepath.Join(dir, "gemini")
+	script := `#!/bin/sh
+if [ "$1 $2 $3" = "auth status --text" ]; then
+  if [ -n "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN" ]; then exit 0; fi
+  echo 'Not logged in. Run claude auth login to authenticate.'; exit 1
+fi
+if [ "$1 $2" = "login --status" ]; then echo "Error: not signed in; run 'agy login' to sign in"; exit 1; fi
+echo unrelated; exit 1
+`
+	for _, path := range []string{claude, agy, gemini} {
+		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "inherited")
+	SetAnthropicAPIKey("")
+	t.Cleanup(func() { SetAnthropicAPIKey(""); ClearSignInNeeded("claude-code"); ClearSignInNeeded("gemini") })
+	a := NewClaudeAgent(claude)
+	ProbeSignIn(t.Context(), a)
+	assert.True(t, SignInNeeded("claude-code"))
+	assert.Contains(t, SignInMessage("claude"), "claude auth login")
+	SetAnthropicAPIKey("key")
+	ProbeSignIn(t.Context(), a)
+	assert.False(t, SignInNeeded("claude-code"))
+	SetAnthropicAPIKey("")
+	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
+	assert.False(t, SignInNeeded("claude-code"))
+	MarkSignInNeeded("claude", "claude")
+	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
+	assert.True(t, SignInNeeded("claude-code"))
+	ClearSignInNeeded("claude")
+	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+	assert.True(t, SignInNeeded("gemini"))
+	assert.Contains(t, SignInMessage("gemini"), "agy login")
+	ProbeSignIn(t.Context(), NewGeminiAgent(gemini))
+	assert.False(t, SignInNeeded("gemini"))
+	require.NoError(t, os.WriteFile(claude, []byte("#!/bin/sh\necho unrelated; exit 1\n"), 0o755))
+	ProbeSignIn(t.Context(), a)
+	assert.False(t, SignInNeeded("claude-code"))
 }

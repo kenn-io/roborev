@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -118,17 +121,45 @@ func SignInNeeded(name string) bool {
 	return ok
 }
 
-// CodexPreflightSignInNeeded reports a sign-out detected by the login probe.
-func CodexPreflightSignInNeeded() bool {
-	_, ok := probedSignOut.Load("codex")
-	return ok
+// PreflightSignInNeeded reports a sign-out detected by a login probe.
+func PreflightSignInNeeded() bool {
+	found := false
+	probedSignOut.Range(func(_, _ any) bool { found = true; return false })
+	return found
 }
 
-// SetProbedCodexSignOut records a preflight result without changing a failed run.
-func SetProbedCodexSignOut(command string, missing bool) {
+// SetProbedSignOut records a preflight result without changing a failed run.
+func SetProbedSignOut(name, command string, missing bool) {
+	name = CanonicalName(name)
 	if missing {
-		probedSignOut.Store("codex", command)
+		probedSignOut.Store(name, command)
 	} else {
-		probedSignOut.Delete("codex")
+		probedSignOut.Delete(name)
 	}
+}
+
+// ProbeSignIn checks supported agents without starting a review.
+func ProbeSignIn(ctx context.Context, a Agent) {
+	p, ok := a.(interface {
+		signInProbe() ([]string, []string, bool)
+	})
+	if !ok {
+		return
+	}
+	args, env, ok := p.signInProbe()
+	if !ok {
+		SetProbedSignOut(a.Name(), "", false)
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.(CommandAgent).CommandName(), args...)
+	cmd.Env = env
+	configureCapabilityProbe(ctx, cmd)
+	cmd.WaitDelay = identityProbeWaitDelay
+	output := &limitedProbeWriter{limit: identityProbeMaxOutput}
+	cmd.Stdout, cmd.Stderr = output, output
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	SetProbedSignOut(a.Name(), Executable(a), errors.As(err, &exitErr) && ctx.Err() == nil && !output.truncated && IsSignInError(string(output.Bytes())))
 }

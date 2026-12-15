@@ -117,6 +117,15 @@ func (a *ClaudeAgent) CommandName() string {
 	return a.Command
 }
 
+func (a *ClaudeAgent) signInProbe() ([]string, []string, bool) {
+	model, baseURL, err := parseModel(a.Model)
+	if err != nil {
+		return nil, nil, false
+	}
+	env, err := buildClaudeEnv(os.Environ(), model, baseURL)
+	return []string{"auth", "status", "--text"}, env, err == nil
+}
+
 func (a *ClaudeAgent) CommandLine() string {
 	if a.strictPolicy != nil {
 		return a.Command + " " + strings.Join(a.buildStrictArgs(true), " ")

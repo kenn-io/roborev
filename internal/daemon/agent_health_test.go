@@ -605,7 +605,7 @@ func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 	preflightSignedOut := false
 	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 		runs.Add(1)
-		agent.SetProbedCodexSignOut("codex", preflightSignedOut)
+		agent.SetProbedSignOut("codex", "codex", preflightSignedOut)
 		if preflightSignedOut {
 			return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{automaticSignIn: "sign in"}
 		}
@@ -631,7 +631,7 @@ func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 	assert.True(t, c.observe(cfg).Healthy, "status right after a successful review must clear it")
 	c.wait()
 
-	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+	t.Cleanup(func() { agent.SetProbedSignOut("codex", "", false) })
 	preflightSignedOut = true
 	c.refresh(cfg)
 	c.wait()
@@ -911,7 +911,7 @@ func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
 	t.Cleanup(func() {
 		agent.ClearSignInNeeded("test")
 		agent.ClearSignInNeeded("codex")
-		agent.SetProbedCodexSignOut("", false)
+		agent.SetProbedSignOut("codex", "", false)
 	})
 	cache := newAgentHealthCache()
 	t.Cleanup(cache.stop)
@@ -977,7 +977,7 @@ done
 	t.Setenv("ACCOUNT_FILE", account)
 	t.Setenv("COUNT_FILE", count)
 	t.Setenv("CODEX_API_KEY", "")
-	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+	t.Cleanup(func() { agent.SetProbedSignOut("codex", "", false) })
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = command
 
@@ -990,7 +990,7 @@ done
 	assert.Equal(t, instruction, direct.automaticSignIn)
 	assert.Equal(t, "codex", direct.automaticAgent)
 	require.NoError(t, os.Remove(count))
-	agent.SetProbedCodexSignOut("", false)
+	agent.SetProbedSignOut("codex", "", false)
 
 	cfg.DefaultAgent = "test"
 	first := testutil.NewGitRepo(t)
@@ -1012,4 +1012,23 @@ done
 	require.NoError(t, err)
 	assert.Equal(t, "probe\n", string(data))
 	assert.NotEmpty(t, cache.availability.automaticSignIn)
+}
+
+func TestAgentHealthClaudeSignInProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in. Run claude auth login'; exit 1\n"), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "claude-code"
+	cfg.ClaudeCodeCmd = path
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	health, availability := reviewAgentHealth(t.Context(), cfg)
+	assert.False(t, health.Healthy)
+	assert.Equal(t, "claude-code isn't signed in. Run `claude auth login`.", availability.automaticSignIn)
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	health, availability = reviewAgentHealth(t.Context(), cfg)
+	assert.True(t, health.Healthy, health.Message)
+	assert.Empty(t, availability.automaticSignIn)
 }

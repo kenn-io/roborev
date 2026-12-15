@@ -105,6 +105,10 @@ func (a *GeminiAgent) CommandName() string {
 	return a.Command
 }
 
+func (a *GeminiAgent) signInProbe() ([]string, []string, bool) {
+	return []string{"login", "--status"}, nil, a.usesAntigravity()
+}
+
 // SessionCLI identifies which Gemini-compatible executable owns a session.
 func (a *GeminiAgent) SessionCLI() string {
 	return commandBaseName(a.Command)

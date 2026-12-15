@@ -942,7 +942,7 @@ func init() {
 func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 	a, err := GetAvailableExactWithConfigFromConfig(nil, "codex", cfg)
 	if err != nil {
-		SetProbedCodexSignOut("", false)
+		SetProbedSignOut("codex", "", false)
 		return
 	}
 	codex, ok := a.(*CodexAgent)
@@ -955,7 +955,7 @@ func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 	if ignored {
 		ignored, err = codexSupportsIgnoreUserConfig(ctx, codex.Command)
 		if err != nil {
-			SetProbedCodexSignOut("", false)
+			SetProbedSignOut("codex", "", false)
 			return
 		}
 	}
@@ -964,7 +964,7 @@ func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 		result, ok = codexLoginProbe(ctx, codex, true)
 	}
 	missing := ok && result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == ""
-	SetProbedCodexSignOut(Executable(codex), missing)
+	SetProbedSignOut("codex", Executable(codex), missing)
 }
 
 type codexLoginResult struct {
