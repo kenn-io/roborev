@@ -863,6 +863,15 @@
                     /></span
                   >
                 </div>
+                <p>
+                  You can also add the agent's command to your terminal's PATH,
+                  or
+                  <a
+                    href="https://roborev.io/docs/configuration/#agent-command-overrides"
+                    target="_blank"
+                    rel="noopener">set its location</a
+                  > on Roborev's computer, then check again.
+                </p>
               {/if}
               <p>
                 To make Claude Code the global default, run

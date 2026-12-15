@@ -248,6 +248,11 @@ describe("first review", () => {
       ),
     ).toBeTruthy();
     expect(
+      step("Review agent")
+        .getByRole("link", { name: "set its location" })
+        .getAttribute("href"),
+    ).toBe("https://roborev.io/docs/configuration/#agent-command-overrides");
+    expect(
       step("Review agent").getByRole("link", { name: /Supported agents/ }),
     ).toBeTruthy();
     expect(step("Repository").getByText("1 added")).toBeTruthy();
