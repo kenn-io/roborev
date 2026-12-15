@@ -926,7 +926,7 @@ describe("first review", () => {
     ).toBeEnabled();
   });
 
-  it("keeps the added repository when the follow-up refresh fails", async () => {
+  it("offers no review of an added repository when the follow-up refresh fails", async () => {
     state.repos = [];
     state.add.mockResolvedValue({
       repositories: [
@@ -947,10 +947,10 @@ describe("first review", () => {
     await fireEvent.click(
       screen.getByRole("button", { name: "Add repository" }),
     );
-    expect(await screen.findByText("No reviews yet")).toBeTruthy();
     await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
-    expect(screen.getByText("/project")).toBeTruthy();
-    expect(screen.queryByText("Could not load repositories.")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
   });
 
   it("shows loading state while waiting for the daemon's first status", async () => {
@@ -1069,7 +1069,7 @@ describe("first review", () => {
     expect(commands()).toEqual(placeholders);
   });
 
-  it("guides an empty repository until its first commit", async () => {
+  it("guides an empty repository until HEAD has a commit", async () => {
     state.repos = [
       {
         ...defaultRepos()[0],
@@ -1081,7 +1081,7 @@ describe("first review", () => {
     render(FirstReview);
     expect(
       await screen.findByText(
-        "Make the first commit in this repository before starting a review.",
+        "Commit something to the checked-out branch before starting a review.",
       ),
     ).toBeTruthy();
     expect(
@@ -1109,7 +1109,7 @@ describe("first review", () => {
     render(FirstReview);
     expect(
       await screen.findByText(
-        "Make the first commit in this repository before starting a review.",
+        "Commit something to the checked-out branch before starting a review.",
       ),
     ).toBeTruthy();
   });
@@ -1127,11 +1127,13 @@ describe("first review", () => {
       repositories: [{ ...defaultRepos()[0], head_sha: "" }],
     });
     render(FirstReview);
-    await screen.findByText(/Make the first commit/);
+    await screen.findByText(/Commit something to the checked-out branch/);
     state.load.mockRejectedValue(new Error("network down"));
     await fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
-    expect(screen.getByText(/Make the first commit/)).toBeTruthy();
+    expect(
+      screen.getByText(/Commit something to the checked-out branch/),
+    ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Review latest commit" }),
     ).toBeNull();
@@ -1143,7 +1145,9 @@ describe("first review", () => {
     expect(
       await screen.findByRole("button", { name: "Review latest commit" }),
     ).toBeTruthy();
-    expect(screen.queryByText(/Make the first commit/)).toBeNull();
+    expect(
+      screen.queryByText(/Commit something to the checked-out branch/),
+    ).toBeNull();
   });
 
   it("starts a review of the latest commit", async () => {

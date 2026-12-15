@@ -297,20 +297,6 @@
     }
   }
 
-  // Only the repository list reports empty repositories, and no mutation
-  // changes that, so a mutation response keeps what the list last said. A
-  // failed list load then can't drop the guidance or restore the button.
-  function keepNoCommits(next: WebRepository[]): WebRepository[] {
-    const empty = new Set(
-      repositories
-        ?.filter((repo) => repo.no_commits)
-        .map((repo) => repo.root_path),
-    );
-    return next.map((repo) =>
-      empty.has(repo.root_path) ? { ...repo, no_commits: true } : repo,
-    );
-  }
-
   function load(opts: { silent?: boolean } = {}) {
     if (!opts.silent) loadError = false;
     request?.interrupt();
@@ -388,7 +374,6 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            repositories = keepNoCommits(result.repositories);
             path = "";
             // Only the repository list reports each one's latest commit.
             load();
@@ -423,7 +408,6 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            repositories = keepNoCommits(result.repositories);
             hookErrors.delete(rootPath);
             // Only the repository list reports each one's latest commit.
             load();
@@ -466,7 +450,6 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
-            repositories = keepNoCommits(result.repositories);
             resumeErrors.delete(rootPath);
             load();
             stores.roborevDaemon?.loadStatus();
@@ -534,7 +517,7 @@
 {#snippet commitGuidance(repo: WebRepository)}
   {#if repo.no_commits}
     <span class="commit-guidance"
-      >Make the first commit in this repository before starting a review.</span
+      >Commit something to the checked-out branch before starting a review.</span
     >
   {/if}
 {/snippet}
@@ -652,7 +635,11 @@
         {@const subtitle = repoSubtitle(repo)}
         <li class="repo-item">
           <div class="row">
-            <FolderIcon size={18} aria-hidden="true" />
+            <FolderIcon
+              size={18}
+              class={repo.no_commits ? "folder-top" : undefined}
+              aria-hidden="true"
+            />
             <div class="details">
               <div class="name-line">
                 <span class="name">{repo.name}</span>
@@ -752,7 +739,11 @@
         {@const subtitle = repoSubtitle(repo)}
         <li class="repo-item">
           <div class="row">
-            <FolderIcon size={18} aria-hidden="true" />
+            <FolderIcon
+              size={18}
+              class={repo.no_commits ? "folder-top" : undefined}
+              aria-hidden="true"
+            />
             <div class="details">
               <span class="name">{repo.name}</span>
               <span class="path" title={subtitle}>{subtitle}</span>
@@ -1134,6 +1125,10 @@
   }
   .row {
     align-items: center;
+  }
+  .row > :global(.folder-top) {
+    align-self: flex-start;
+    margin-top: 1px;
   }
   .row-actions {
     display: flex;
