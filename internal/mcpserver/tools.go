@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/hex"
 	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -120,12 +121,12 @@ type reviewOutput struct {
 	WebURL        string                 `json:"web_url,omitempty" jsonschema:"browser URL for this review on its owning daemon; use this URL when linking to the review"`
 	ID            int64                  `json:"id,omitempty" jsonschema:"review id; unset when review_state is set"`
 	JobID         int64                  `json:"job_id,omitempty"`
-	Agent         string                 `json:"agent,omitempty"`
+	Agent         string                 `json:"agent" jsonschema:"review agent; empty when not available"`
 	Verdict       string                 `json:"verdict,omitempty"`
 	Closed        *bool                  `json:"closed,omitempty" jsonschema:"whether the review is closed; unset when review_state is set"`
 	FindingCounts *storage.FindingCounts `json:"finding_counts,omitempty"`
 	CreatedAt     time.Time              `json:"created_at,omitzero" jsonschema:"review creation time; unset when review_state is set"`
-	Output        string                 `json:"output,omitempty" jsonschema:"review text; unset when review_state is set"`
+	Output        string                 `json:"output" jsonschema:"review text; empty when not available"`
 	Job           *jobRow                `json:"job,omitempty"`
 	// SynthesisJobID is set for a panel member: the synthesis parent to
 	// comment on and close instead of the member.
@@ -429,16 +430,17 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 	review, err := s.backend.GetReview(ctx, ref)
 	if errorCode(err) == ErrorCodeNotFound {
 		job, lookupErr := s.resolveJob(ctx, ref)
-		if lookupErr == nil {
-			switch {
-			case job == nil && ref.JobID <= 0:
-				return reviewOutput{ReviewState: "not_queued", Note: "No review job is recorded for this commit yet. If it was just committed, wait for Agent Hook's hand-back or call again shortly."}, nil
-			case job != nil && job.IsReadableReview() && (job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning):
-				row := newJobRow(job)
-				return reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row, Note: "The review is still queued or running. Agent Hook hands the result back when it finishes; or call roborev_get_review again once job.status is done."}, nil
-			case job != nil && job.IsReadableReview() && job.Status == storage.JobStatusDone:
-				review, err = s.backend.GetReview(ctx, ref)
-			}
+		if lookupErr != nil {
+			return reviewOutput{}, lookupErr
+		}
+		switch {
+		case job == nil && ref.JobID <= 0:
+			return reviewOutput{ReviewState: "not_queued", Note: "No review job is recorded for this full commit SHA yet. If it was just committed, try again a few times."}, nil
+		case job != nil && job.IsReadableReview() && (job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning):
+			row := newJobRow(job)
+			return reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row, Note: "The review is still queued or running. Call roborev_get_review again once job.status is done."}, nil
+		case job != nil && job.IsReadableReview() && job.Status == storage.JobStatusDone:
+			review, err = s.backend.GetReview(ctx, ref)
 		}
 	}
 	if err != nil {
@@ -753,6 +755,11 @@ func (in reviewRefInput) ref() (ReviewRef, error) {
 	sha := strings.TrimSpace(in.SHA)
 	if in.JobID <= 0 && sha == "" {
 		return ReviewRef{}, NewError(ErrorCodeInvalidArgument, "job_id or sha is required")
+	}
+	if in.JobID <= 0 {
+		if _, err := hex.DecodeString(sha); err != nil || (len(sha) != 40 && len(sha) != 64) {
+			return ReviewRef{}, NewError(ErrorCodeInvalidArgument, "sha must be a full 40- or 64-character hexadecimal commit SHA")
+		}
 	}
 	return ReviewRef{JobID: in.JobID, SHA: sha}, nil
 }
