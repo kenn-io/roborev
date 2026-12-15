@@ -174,11 +174,19 @@ type signInProbeResult struct {
 
 func setProbedSignOut(name, command, executable string, missing bool) {
 	key := CanonicalName(name)
-	if missing {
-		probedSignOut.Store(key, signInProbeResult{command, executable})
-	} else {
-		probedSignOut.Delete(key)
+	if swapProbedSignOut(key, signInProbeResult{command, executable}, missing) {
+		signInEpoch.Add(1)
 	}
+}
+
+// swapProbedSignOut stores or removes a probe result and reports whether it changed.
+func swapProbedSignOut(key string, result signInProbeResult, missing bool) bool {
+	if !missing {
+		_, had := probedSignOut.LoadAndDelete(key)
+		return had
+	}
+	prev, had := probedSignOut.Swap(key, result)
+	return !had || prev != result
 }
 
 // signInProbeTimeout lets background health checks outlast a slow CLI start.
