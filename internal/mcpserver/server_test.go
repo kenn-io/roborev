@@ -497,6 +497,99 @@ func TestListJobsReportsSkipReason(t *testing.T) {
 	assert.Empty(t, out.Jobs[0].Verdict)
 }
 
+func TestGetReviewPending(t *testing.T) {
+	backend := &fakeBackend{
+		listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
+			return JobsPage{Jobs: []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, WebURL: "https://example.com/reviews/9"}}}, nil
+		},
+	}
+	result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"sha": "deadbeef"})
+	require.False(t, result.IsError)
+	var out map[string]any
+	decodeText(t, result, &out)
+	assert.Equal(t, "pending", out["review_state"])
+	assert.Equal(t, float64(9), out["job_id"])
+	assert.Equal(t, "queued", out["job"].(map[string]any)["status"])
+	assert.Equal(t, "https://example.com/reviews/9", out["web_url"])
+	for _, key := range []string{"id", "created_at", "output", "closed"} {
+		assert.NotContains(t, out, key)
+	}
+}
+
+func TestGetReviewUnavailableStates(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      map[string]any
+		jobs      []storage.ReviewJob
+		lookupErr error
+		state     string
+	}{
+		{"running by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}}, nil, "pending"},
+		{"no job by SHA", map[string]any{"sha": "deadbeef"}, nil, nil, "not_queued"},
+		{"fix by SHA", map[string]any{"sha": "deadbeef"}, []storage.ReviewJob{{JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, "not_queued"},
+		{"no job by ID", map[string]any{"job_id": 9}, nil, nil, ""},
+		{"fix by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, ""},
+		{"task by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, Status: storage.JobStatusQueued}}, nil, ""},
+		{"failed", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusFailed}}, nil, ""},
+		{"canceled", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusCanceled}}, nil, ""},
+		{"lookup denied", map[string]any{"sha": "deadbeef"}, nil, NewError(ErrorCodeUnavailable, "denied"), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &fakeBackend{listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
+				return JobsPage{Jobs: tt.jobs}, tt.lookupErr
+			}}
+			result := callTool(t, connectSession(t, backend), "roborev_get_review", tt.args)
+			if tt.state == "" {
+				require.True(t, result.IsError)
+				var failure toolErrorOutput
+				decodeText(t, result, &failure)
+				assert.Equal(t, ErrorCodeNotFound, failure.Error.Code)
+				return
+			}
+			require.False(t, result.IsError)
+			var out map[string]any
+			decodeText(t, result, &out)
+			assert.Equal(t, tt.state, out["review_state"])
+			assert.NotEmpty(t, out["note"])
+			for _, key := range []string{"id", "created_at", "output", "closed", "web_url"} {
+				assert.NotContains(t, out, key)
+			}
+			if tt.state == "pending" {
+				assert.Equal(t, float64(9), out["job_id"])
+				assert.Equal(t, "running", out["job"].(map[string]any)["status"])
+			}
+		})
+	}
+}
+
+func TestGetReviewFinishesDuringLookup(t *testing.T) {
+	calls := 0
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	backend := &fakeBackend{
+		getReviewFn: func(context.Context, ReviewRef) (*storage.Review, error) {
+			calls++
+			if calls == 1 {
+				return nil, NewError(ErrorCodeNotFound, "review not found")
+			}
+			return &storage.Review{ID: 3, JobID: 9, CreatedAt: created, Output: "done"}, nil
+		},
+		listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
+			return JobsPage{Jobs: []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}}}, nil
+		},
+	}
+	result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"job_id": 9})
+	require.False(t, result.IsError)
+	var out map[string]any
+	decodeText(t, result, &out)
+	assert.Equal(t, 2, calls)
+	assert.Equal(t, float64(3), out["id"])
+	assert.Equal(t, created.Format(time.RFC3339), out["created_at"])
+	assert.Equal(t, false, out["closed"])
+	assert.Equal(t, "done", out["output"])
+	assert.NotContains(t, out, "review_state")
+}
+
 func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

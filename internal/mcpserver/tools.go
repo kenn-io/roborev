@@ -115,15 +115,17 @@ type reviewRefInput struct {
 }
 
 type reviewOutput struct {
+	ReviewState   string                 `json:"review_state,omitempty" jsonschema:"pending or not_queued when the review is not available"`
+	Note          string                 `json:"note,omitempty"`
 	WebURL        string                 `json:"web_url,omitempty" jsonschema:"browser URL for this review on its owning daemon; use this URL when linking to the review"`
-	ID            int64                  `json:"id"`
-	JobID         int64                  `json:"job_id"`
-	Agent         string                 `json:"agent"`
+	ID            int64                  `json:"id,omitempty" jsonschema:"review id; unset when review_state is set"`
+	JobID         int64                  `json:"job_id,omitempty"`
+	Agent         string                 `json:"agent,omitempty"`
 	Verdict       string                 `json:"verdict,omitempty"`
-	Closed        bool                   `json:"closed"`
+	Closed        *bool                  `json:"closed,omitempty" jsonschema:"whether the review is closed; unset when review_state is set"`
 	FindingCounts *storage.FindingCounts `json:"finding_counts,omitempty"`
-	CreatedAt     time.Time              `json:"created_at"`
-	Output        string                 `json:"output"`
+	CreatedAt     time.Time              `json:"created_at,omitzero" jsonschema:"review creation time; unset when review_state is set"`
+	Output        string                 `json:"output,omitempty" jsonschema:"review text; unset when review_state is set"`
 	Job           *jobRow                `json:"job,omitempty"`
 	// SynthesisJobID is set for a panel member: the synthesis parent to
 	// comment on and close instead of the member.
@@ -207,7 +209,7 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_review",
 		Description: "Return the full review output, verdict, and finding counts for a job id " +
-			"or the latest review of a commit SHA.",
+			"or the latest review of a commit SHA. A review that is queued or running, or a commit with no review job yet, returns review_state and a note instead of an error.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -425,6 +427,20 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		return reviewOutput{}, err
 	}
 	review, err := s.backend.GetReview(ctx, ref)
+	if errorCode(err) == ErrorCodeNotFound {
+		job, lookupErr := s.resolveJob(ctx, ref)
+		if lookupErr == nil {
+			switch {
+			case job == nil && ref.JobID <= 0:
+				return reviewOutput{ReviewState: "not_queued", Note: "No review job is recorded for this commit yet. If it was just committed, wait for Agent Hook's hand-back or call again shortly."}, nil
+			case job != nil && job.IsReadableReview() && (job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning):
+				row := newJobRow(job)
+				return reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row, Note: "The review is still queued or running. Agent Hook hands the result back when it finishes; or call roborev_get_review again once job.status is done."}, nil
+			case job != nil && job.IsReadableReview() && job.Status == storage.JobStatusDone:
+				review, err = s.backend.GetReview(ctx, ref)
+			}
+		}
+	}
 	if err != nil {
 		return reviewOutput{}, err
 	}
@@ -433,7 +449,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		ID:        review.ID,
 		JobID:     review.JobID,
 		Agent:     review.Agent,
-		Closed:    review.Closed,
+		Closed:    &review.Closed,
 		CreatedAt: review.CreatedAt,
 		Output:    review.Output,
 	}

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-17
+last_edited: 2026-12-15
 title: MCP Server
 description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP
 ---
@@ -229,6 +229,8 @@ Job listings omit prompts and diffs. Review results omit the prompt and return
 `verdict` as `pass`, `fail`, or empty when no verdict exists yet. A skipped job
 has no review and no verdict; its job row carries `skip_reason`, such as every
 changed file being excluded.
+
+`roborev_get_review` returns `review_state` as `pending` or `not_queued` with a note while review fields are absent. `web_url` appears only when the daemon has a browser listener; an unknown `job_id` returns `not_found`.
 
 Every tool declares its read-only, destructive, idempotent, and open-world
 hints. Reads are non-destructive and idempotent. Search is open-world because

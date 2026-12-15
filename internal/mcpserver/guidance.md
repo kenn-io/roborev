@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-05
+last_edited: 2026-12-15
 ---
 
 # Roborev MCP guidance
@@ -62,6 +62,7 @@ must report those workflow limits instead of inventing replacement tools.
   listener is unavailable; do not invent a URL from a job ID.
 
 - `verdict` is `pass`, `fail`, or empty when the review has no verdict yet.
+- `review_state` is `pending` or `not_queued` when review fields are absent. `web_url` is present only when the daemon has a browser listener. An unknown `job_id` returns `not_found`.
 - `closed` is true when a developer has marked the review as addressed.
 - `partial` means the search covered only part of the available review or
   embedding history.
