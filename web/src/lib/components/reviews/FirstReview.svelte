@@ -809,9 +809,7 @@
           {#if shown.agent !== "ok"}
             {#if shown.signIn}
               <p class="hint"><CodeText text={shown.signIn} /></p>
-              <p class="subhint">
-                Click Check again to retry.
-              </p>
+              <p class="subhint">Click Check again to retry.</p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}
             {:else if shown.agent === "manual"}
