@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
 	"go.kenn.io/kit/pathenv"
+
 	"go.kenn.io/roborev/internal/agent"
 )
 

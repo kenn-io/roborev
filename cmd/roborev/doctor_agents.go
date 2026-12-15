@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"go.kenn.io/kit/agentsetup"
-
 	"go.kenn.io/kit/pathenv"
+
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"

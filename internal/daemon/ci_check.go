@@ -16,9 +16,9 @@ import (
 	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/kit/pathresolve"
 
-	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/roborev/internal/agent"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/proctrack"
