@@ -114,7 +114,7 @@ func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg 
 func signInProbeProblem(ctx context.Context, name, model string) string {
 	state, ok := ctx.Value(signInProbeKey{}).(*signInProbeState)
 	if ok && state.done[signInProbeTarget{agent.CanonicalName(name), model}] == agent.ProbeInconclusive {
-		return fmt.Sprintf("could not check %s sign-in; try again", name)
+		return signInNeededMarker + fmt.Sprintf("Roborev could not check whether %s is signed in.", name)
 	}
 	return ""
 }

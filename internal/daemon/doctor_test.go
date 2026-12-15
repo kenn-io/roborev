@@ -241,9 +241,12 @@ func TestReviewAgentInconclusiveProbe(t *testing.T) {
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
 	for _, script := range []string{"echo unexpected; exit 1", "head -c 8192 /dev/zero; exit 1"} {
 		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755))
-		health, _ := reviewAgentHealth(t.Context(), cfg)
+		health, availability := reviewAgentHealth(t.Context(), cfg)
 		assert.False(t, health.Healthy)
 		assert.Contains(t, health.Message, "could not check")
+		// Clients show this as a sign-in step with Check again, not as a
+		// missing agent.
+		assert.Contains(t, availability.automaticSignIn, "could not check whether claude-code is signed in")
 	}
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755))
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
