@@ -1098,8 +1098,6 @@ components:
           type: string
         automatic_review_agent_sign_in:
           type: string
-        automatic_review_agent_sign_in_unchecked:
-          type: boolean
         automatic_review_agents_available:
           type: boolean
         canceled_jobs:
@@ -1138,8 +1136,6 @@ components:
           type: integer
         review_agent_sign_in:
           type: string
-        review_agent_sign_in_unchecked:
-          type: boolean
         review_agents_available:
           type: boolean
         review_agents_checking:

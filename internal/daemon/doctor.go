@@ -228,8 +228,6 @@ func ResolveDoctorPanels(
 				continue
 			}
 			p := planDoctorPanel(ctx, repo, name, arm.RepoConfig, cfg)
-			p.Error = displaySignInProblem(p.Error)
-			p.Synthesis.Error = displaySignInProblem(p.Synthesis.Error)
 			if arm.Arm == config.ExperimentArmExperimental {
 				p.Experiment = arm.ExperimentID
 			}

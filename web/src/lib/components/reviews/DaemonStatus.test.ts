@@ -16,7 +16,6 @@ type DaemonStoreStub = {
   isAvailable: () => boolean;
   getReviewAgentsAvailable: () => boolean;
   getReviewAgentSignIn: () => string;
-  getReviewAgentSignInUnchecked: () => boolean;
   getAutomaticReviewAgentsAvailable: () => boolean;
   getReviewAgentsChecking: () => boolean;
   getAutomaticReviewAgentSignIn?: () => string;
@@ -59,7 +58,6 @@ function createDaemonStore(version: string): DaemonStoreStub {
     isAvailable: () => true,
     getReviewAgentsAvailable: () => true,
     getReviewAgentSignIn: () => "",
-    getReviewAgentSignInUnchecked: () => false,
     getAutomaticReviewAgentsAvailable: () => true,
     getReviewAgentsChecking: () => false,
     getVersion: () => version,
@@ -100,27 +98,17 @@ describe("DaemonStatus", () => {
       title: "Sign-in needed",
       text: "acp.my`bot isn't signed in. Run codex login.",
     },
-    {
-      signIn: "Roborev could not check whether codex is signed in.",
-      unchecked: true,
-      title: "Check sign-in",
-      text: "Roborev could not check whether codex is signed in.",
-    },
-  ])(
-    "shows that no review agent can run: $text",
-    ({ signIn, unchecked, title, text }) => {
-      state.daemon = {
-        ...createDaemonStore("v1"),
-        getReviewAgentsAvailable: () => false,
-        getReviewAgentSignIn: () => signIn,
-        getReviewAgentSignInUnchecked: () => unchecked ?? false,
-      };
-      render(DaemonStatus);
-      const indicator = screen.getByTitle(title);
-      expect(indicator).toHaveTextContent(text);
-      expect(indicator).toHaveClass("no-agent");
-    },
-  );
+  ])("shows that no review agent can run: $text", ({ signIn, title, text }) => {
+    state.daemon = {
+      ...createDaemonStore("v1"),
+      getReviewAgentsAvailable: () => false,
+      getReviewAgentSignIn: () => signIn,
+    };
+    render(DaemonStatus);
+    const indicator = screen.getByTitle(title);
+    expect(indicator).toHaveTextContent(text);
+    expect(indicator).toHaveClass("no-agent");
+  });
 
   it("says the first agent check is running instead of that no agent can run", () => {
     state.daemon = {

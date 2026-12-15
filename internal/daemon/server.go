@@ -565,7 +565,16 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// The first agents check runs in the background so startup and health
 	// requests never wait for an executable probe.
-	s.agentHealth.onFirst = s.logInitialAgentHealth
+	s.agentHealth.onFirst = func(agents storage.ComponentHealth) {
+		if agents.Healthy {
+			return
+		}
+		message := "reviews will be rejected until their agent can run: " + agents.Message
+		log.Printf("Warning: %s", message)
+		if s.errorLog != nil {
+			s.errorLog.LogError("agents", message, 0)
+		}
+	}
 	s.agentHealth.start(cfg)
 	if cost := costSourceHealth(cfg); !cost.Healthy {
 		log.Printf("Warning: %s", cost.Message)
@@ -2690,8 +2699,6 @@ func (s *Server) humaGetStatus(
 	resp.Body.ReviewAgentsChecking = availability.checking
 	resp.Body.ReviewAgentSignIn = availability.manualSignIn
 	resp.Body.AutomaticReviewAgentSignIn = availability.automaticSignIn
-	resp.Body.ReviewAgentSignInUnchecked = SignInUnchecked(availability.manualSignIn)
-	resp.Body.AutomaticReviewAgentSignInUnchecked = SignInUnchecked(availability.automaticSignIn)
 	resp.Body.AutomaticReviewAgent = availability.automaticAgent
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining

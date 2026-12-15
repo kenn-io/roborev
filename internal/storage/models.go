@@ -531,15 +531,10 @@ type DaemonStatus struct {
 	// ReviewAgentSignIn is the instruction for signing in when a signed-out
 	// review agent keeps manual reviews from running.
 	ReviewAgentSignIn string `json:"review_agent_sign_in,omitempty"`
-	// ReviewAgentSignInUnchecked is set when that instruction reports a
-	// sign-in check that couldn't finish, not a confirmed sign-out.
-	ReviewAgentSignInUnchecked bool `json:"review_agent_sign_in_unchecked,omitempty"`
 	// AutomaticReviewAgent names the single agent selected for automatic reviews.
 	AutomaticReviewAgent string `json:"automatic_review_agent,omitempty"`
 	// AutomaticReviewAgentSignIn is the same for automatic reviews.
 	AutomaticReviewAgentSignIn string `json:"automatic_review_agent_sign_in,omitempty"`
-	// AutomaticReviewAgentSignInUnchecked is the same for automatic reviews.
-	AutomaticReviewAgentSignInUnchecked bool `json:"automatic_review_agent_sign_in_unchecked,omitempty"`
 
 	AutoDesign *AutoDesignStatus `json:"auto_design,omitempty"` // Auto design review counters; nil when disabled everywhere
 }
