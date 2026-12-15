@@ -278,9 +278,9 @@ describe("first review", () => {
       render(FirstReview);
       await screen.findByText("Set up automatic reviews");
       const agentStep = step("Review agent");
-      expect(agentStep.getByText("Check sign-in")).toBeTruthy();
+      expect(agentStep.getByText("Sign-in needed")).toBeTruthy();
       expect(agentStep.getByText("codex login").tagName).toBe("CODE");
-      expect(agentStep.getByText(/Click Check again/)).toBeTruthy();
+      expect(agentStep.getByText(/click Check again/)).toBeTruthy();
       expect(
         agentStep.getByRole("link", { name: "Agent settings" }),
       ).toBeTruthy();
@@ -461,7 +461,7 @@ describe("first review", () => {
       store.checkHealth();
       await waitFor(() => expect(store.getWasEverAvailable()).toBe(true));
       render(FirstReview);
-      await screen.findByText("Check sign-in");
+      await screen.findByText("Sign-in needed");
       await fireEvent.click(checkButton());
       const button = checkButton();
       signIn = "";
