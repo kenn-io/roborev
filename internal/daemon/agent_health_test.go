@@ -1096,7 +1096,7 @@ func TestClaudeProxyIgnoresNativeSignOut(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	path := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "claude-code"
 	cfg.ClaudeCodeCmd = path
