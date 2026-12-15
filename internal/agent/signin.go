@@ -170,9 +170,15 @@ func SetProbedSignOut(name, command string, missing bool) {
 	}
 }
 
-// signInProbeTimeout bounds a login check. It runs only in background health
-// checks, so it can outlast a slow CLI start, which version probes don't wait for.
+// signInProbeTimeout lets background health checks outlast a slow CLI start.
 var signInProbeTimeout = 30 * time.Second
+
+// ProbeSignInForeground bounds an interactive check by the version probe deadline.
+func ProbeSignInForeground(ctx context.Context, a Agent) bool {
+	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
+	defer cancel()
+	return ProbeSignIn(ctx, a)
+}
 
 // ProbeSignIn checks supported agents without starting a review. It reports
 // whether a probe was attempted.

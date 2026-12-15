@@ -70,7 +70,10 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 
 type signInProbeKey struct{}
 
-type signInProbeState struct{ done map[string]bool }
+type signInProbeState struct {
+	done       map[string]bool
+	background bool
+}
 
 type signInProbeTarget struct{ name, model string }
 
@@ -98,7 +101,11 @@ func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg 
 		}
 		a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
 		if err == nil {
-			state.done[name] = agent.ProbeSignIn(ctx, a.WithModel(target.model))
+			if state.background {
+				state.done[name] = agent.ProbeSignIn(ctx, a.WithModel(target.model))
+			} else {
+				state.done[name] = agent.ProbeSignInForeground(ctx, a.WithModel(target.model))
+			}
 		}
 	}
 }
@@ -330,7 +337,7 @@ func (c *agentHealthCache) stop() {
 
 // check runs the global and repository availability checks.
 func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability, error) {
-	ctx = withSignInProbe(ctx)
+	ctx = context.WithValue(ctx, signInProbeKey{}, &signInProbeState{done: make(map[string]bool), background: true})
 	health, availability := c.run(ctx, cfg)
 	var repoErr error
 	if c.repos != nil {

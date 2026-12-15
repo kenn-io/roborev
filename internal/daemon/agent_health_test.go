@@ -1029,6 +1029,24 @@ func TestAgentHealthClaudeSignInProbe(t *testing.T) {
 	assert.NotEmpty(t, availability.automaticSignIn)
 }
 
+func TestForegroundSignInProbeStopsSlowAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	started := filepath.Join(t.TempDir(), "started")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nsleep 6\necho 'Not logged in'; exit 1\n"), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	agent.ClearSignInNeeded("claude-code", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
+
+	probeSignInIfRelevant(withSignInProbe(t.Context()), nil, cfg, signInProbeTarget{"claude-code", ""})
+
+	assert.FileExists(t, started)
+	assert.False(t, agent.SignInNeeded("claude-code"))
+}
+
 func TestClaudeProxySkipsProbe(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
