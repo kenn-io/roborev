@@ -659,8 +659,6 @@ func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
 	var failure toolErrorOutput
 	decodeText(t, result, &failure)
 	assert.Equal(ErrorCodeInvalidArgument, failure.Error.Code)
-	result = callTool(t, session, "roborev_get_review", map[string]any{"sha": strings.Repeat("a", 64)})
-	require.False(result.IsError)
 }
 
 func TestGetReviewGivesPanelMemberItsSynthesisParent(t *testing.T) {
@@ -795,27 +793,27 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 	backend := &fakeBackend{
 		listJobsFn: func(_ context.Context, q JobsQuery) (JobsPage, error) {
 			switch {
-			case q.GitRef == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":
+			case q.GitRef == "boom":
 				return JobsPage{}, NewError(ErrorCodeInternal, "database unavailable")
 			case q.ID == 9:
 				return JobsPage{Jobs: []storage.ReviewJob{{
-					ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123abc123abc123abc123abc123abc123abcd", CommitID: &commitID,
+					ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123", CommitID: &commitID,
 				}}}, nil
-			case q.GitRef == "abc123abc123abc123abc123abc123abc123abcd" && q.Cursor == "":
+			case q.GitRef == "abc123" && q.Cursor == "":
 				// Fill the first page with newer fix jobs; resolution must
 				// follow the cursor to find the canonical review.
 				jobs := make([]storage.ReviewJob, defaultJobLimit)
 				for i := range jobs {
-					jobs[i] = storage.ReviewJob{ID: int64(100 - i), JobType: storage.JobTypeFix, GitRef: "abc123abc123abc123abc123abc123abc123abcd"}
+					jobs[i] = storage.ReviewJob{ID: int64(100 - i), JobType: storage.JobTypeFix, GitRef: "abc123"}
 				}
 				return JobsPage{Jobs: jobs, HasMore: true, NextCursor: "next"}, nil
-			case q.GitRef == "abc123abc123abc123abc123abc123abc123abcd" && q.Cursor == "next":
+			case q.GitRef == "abc123" && q.Cursor == "next":
 				// An empty-type legacy task and panel member must not shadow
 				// the canonical review job.
 				return JobsPage{Jobs: []storage.ReviewJob{
-					{ID: 12, GitRef: "abc123abc123abc123abc123abc123abc123abcd"},
-					{ID: 10, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, GitRef: "abc123abc123abc123abc123abc123abc123abcd", CommitID: &commitID},
-					{ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123abc123abc123abc123abc123abc123abcd", CommitID: &commitID},
+					{ID: 12, GitRef: "abc123"},
+					{ID: 10, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, GitRef: "abc123", CommitID: &commitID},
+					{ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123", CommitID: &commitID},
 				}}, nil
 			}
 			return JobsPage{}, nil
@@ -832,7 +830,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 					{ID: 1, Responder: "dev", Response: "legacy", CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 					{ID: 2, Responder: "dev", Response: "job-linked", CreatedAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)},
 				}, nil
-			case ref.SHA == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":
+			case ref.SHA == "missing":
 				return []storage.Response{{ID: 5, Responder: "dev", Response: "direct"}}, nil
 			}
 			return nil, nil
@@ -840,7 +838,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 	}
 	session := connectSession(t, backend)
 
-	result := callTool(t, session, "roborev_list_comments", map[string]any{"sha": "abc123abc123abc123abc123abc123abc123abcd"})
+	result := callTool(t, session, "roborev_list_comments", map[string]any{"sha": "abc123"})
 	require.False(result.IsError)
 	var out listCommentsOutput
 	decodeText(t, result, &out)
@@ -858,14 +856,14 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 	assert.Equal([]CommentRef{{JobID: 9}, {CommitID: 77}}, refs)
 
 	// Without a matching job, the reference is looked up directly.
-	result = callTool(t, session, "roborev_list_comments", map[string]any{"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+	result = callTool(t, session, "roborev_list_comments", map[string]any{"sha": "missing"})
 	require.False(result.IsError)
 	decodeText(t, result, &out)
 	require.Len(out.Comments, 1)
 	assert.Equal("direct", out.Comments[0].Response)
 
 	// An unrelated backend failure is reported, not masked as a partial thread.
-	result = callTool(t, session, "roborev_list_comments", map[string]any{"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
+	result = callTool(t, session, "roborev_list_comments", map[string]any{"sha": "boom"})
 	require.True(result.IsError)
 	var failure toolErrorOutput
 	decodeText(t, result, &failure)

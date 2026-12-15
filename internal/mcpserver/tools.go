@@ -428,7 +428,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 	}
 	review, err := s.backend.GetReview(ctx, ref)
 	if errorCode(err) == ErrorCodeNotFound {
-		job, lookupErr := s.resolveJob(ctx, ref, isCanonicalReviewJob)
+		job, lookupErr := s.resolveJob(ctx, ref, isSHAReviewJob)
 		if lookupErr != nil {
 			return reviewOutput{}, lookupErr
 		}
@@ -680,7 +680,7 @@ func privateSearchError(err error) error {
 // its comments. Backend failures propagate; only a missing job falls back to
 // the direct lookup, where legacy commit comments may still exist.
 func (s *Server) allComments(ctx context.Context, ref ReviewRef) ([]storage.Response, error) {
-	job, err := s.resolveJob(ctx, ref, isCommentReviewJob)
+	job, err := s.resolveJob(ctx, ref, isCanonicalReviewJob)
 	if err != nil {
 		return nil, err
 	}
@@ -737,12 +737,19 @@ func (s *Server) resolveJob(ctx context.Context, ref ReviewRef, matches func(*st
 	}
 }
 
-func isCommentReviewJob(job *storage.ReviewJob) bool {
-	return job.PanelRole != storage.PanelRoleMember && job.IsReadableReview()
+// isCanonicalReviewJob follows ReviewJob's review classification, including
+// its legacy empty-type fallback, while also accepting compact and synthesis
+// jobs that produce canonical review documents.
+func isCanonicalReviewJob(job *storage.ReviewJob) bool {
+	if job.PanelRole == storage.PanelRoleMember {
+		return false
+	}
+	return job.IsReviewJob() || job.JobType == storage.JobTypeCompact ||
+		job.IsSynthesisJob()
 }
 
-// isCanonicalReviewJob matches GetReviewByCommitSHA's job type and panel filters.
-func isCanonicalReviewJob(job *storage.ReviewJob) bool {
+// isSHAReviewJob matches GetReviewByCommitSHA's job type and panel filters.
+func isSHAReviewJob(job *storage.ReviewJob) bool {
 	if job.PanelRole == storage.PanelRoleMember {
 		return false
 	}
