@@ -27,6 +27,9 @@ const signInNeededMarker = "(sign-in needed) "
 type agentAvailability struct {
 	manual    bool
 	automatic bool
+	// checking is set while the first check hasn't finished: neither kind of
+	// review is known to run, and neither is known to be blocked.
+	checking bool
 	// manualSignIn and automaticSignIn hold the sign-in instruction of a
 	// signed-out agent that keeps that kind of review from running, or "".
 	manualSignIn    string
@@ -237,14 +240,15 @@ func (c *agentHealthCache) refresh(cfg *config.Config) {
 }
 
 // observe waits briefly for the first check, then returns the last result and
-// starts a refresh. If the first check is still running, it reports healthy.
+// starts a refresh. If the first check is still running, it reports unhealthy
+// with a message that says so.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
 	if !c.checked {
-		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}
+		return storage.ComponentHealth{Name: "agents", Healthy: false, Message: "first agent check is still running"}
 	}
 	return c.latest
 }
@@ -295,7 +299,7 @@ const availabilityFreshFor = 2 * time.Minute
 
 // observeAvailability waits briefly for the first check, then reports the last
 // result while a stale check refreshes. If the first check is still running,
-// both kinds of review report available.
+// it reports checking and neither kind of review as available.
 func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailability {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
@@ -304,7 +308,7 @@ func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailabi
 		c.refreshLocked(cfg)
 	}
 	if !c.checked {
-		return agentAvailability{manual: true, automatic: true}
+		return agentAvailability{checking: true}
 	}
 	return c.availability
 }

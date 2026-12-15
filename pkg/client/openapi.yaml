@@ -1138,6 +1138,8 @@ components:
           type: string
         review_agents_available:
           type: boolean
+        review_agents_checking:
+          type: boolean
         running_jobs:
           format: int64
           type: integer

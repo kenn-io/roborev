@@ -25,6 +25,7 @@ import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
   manualAvailable: true,
+  checking: false,
   automaticAvailable: true,
   statusKnown: true,
   automaticSignIn: "",
@@ -56,6 +57,7 @@ vi.mock("../../stores/context", () => ({
     roborevDaemon: state.daemon ?? {
       getReviewAgentsAvailable: () => state.manualAvailable,
       getAutomaticReviewAgentsAvailable: () => state.automaticAvailable,
+      getReviewAgentsChecking: () => state.checking,
       getAutomaticReviewAgent: () => state.automaticAgent,
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
       getWasEverAvailable: () => state.statusKnown,
@@ -117,6 +119,7 @@ beforeEach(() => {
   });
   state.manualAvailable = true;
   state.automaticAvailable = true;
+  state.checking = false;
   state.statusKnown = true;
   state.automaticSignIn = "";
   state.automaticAgent = "";
@@ -213,6 +216,16 @@ afterEach(async () => {
 });
 
 describe("first review", () => {
+  it("doesn't ask for an agent while the first agent check runs", async () => {
+    state.manualAvailable = false;
+    state.automaticAvailable = false;
+    state.checking = true;
+    render(FirstReview);
+    await screen.findByRole("heading", { level: 2 });
+    expect(screen.queryByText("No review agent")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
   it("asks for an agent when none can run, even with a repository", async () => {
     state.manualAvailable = false;
     state.automaticAvailable = false;

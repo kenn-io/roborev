@@ -142,11 +142,17 @@
       ? placeholderInitCommands
       : repoInitCommands(initFolder, !local),
   );
+  // Neither kind of review is blocked while the first agent check runs.
+  const agentsChecking = $derived(
+    stores.roborevDaemon?.getReviewAgentsChecking() ?? false,
+  );
   const manualNoAgent = $derived(
-    stores.roborevDaemon?.getReviewAgentsAvailable() === false,
+    !agentsChecking &&
+      stores.roborevDaemon?.getReviewAgentsAvailable() === false,
   );
   const automaticNoAgent = $derived(
-    stores.roborevDaemon?.getAutomaticReviewAgentsAvailable() === false,
+    !agentsChecking &&
+      stores.roborevDaemon?.getAutomaticReviewAgentsAvailable() === false,
   );
   // The agent a commit's review runs with, or "" when no single one does.
   const agentName = $derived(

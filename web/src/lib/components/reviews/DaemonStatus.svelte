@@ -35,9 +35,11 @@
     firstReviewHasRecheck && daemon?.getAutomaticReviewAgentSignIn() === signIn,
   );
   // Either review mode lacking an agent calls for a recheck.
+  const checking = $derived(daemon?.getReviewAgentsChecking() ?? false);
   const needsAgent = $derived(
-    daemon?.getReviewAgentsAvailable() === false ||
-      daemon?.getAutomaticReviewAgentsAvailable() === false,
+    !checking &&
+      (daemon?.getReviewAgentsAvailable() === false ||
+        daemon?.getAutomaticReviewAgentsAvailable() === false),
   );
   const showRecheck = $derived(
     canRecheck &&
@@ -55,11 +57,13 @@
   const connection = $derived(
     !daemon?.isAvailable()
       ? "Disconnected"
-      : daemon.getReviewAgentsAvailable()
-        ? "Connected"
-        : signIn
-          ? "Sign-in needed"
-          : "No review agent",
+      : checking
+        ? "Checking agent"
+        : daemon.getReviewAgentsAvailable()
+          ? "Connected"
+          : signIn
+            ? "Sign-in needed"
+            : "No review agent",
   );
 
   function formatVersion(version: string): string {

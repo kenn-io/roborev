@@ -30,6 +30,7 @@ export interface DaemonStatus {
   rebased_jobs: number;
   review_agent_sign_in?: string;
   review_agents_available: boolean;
+  review_agents_checking?: boolean;
   running_jobs: number;
   skipped_jobs: number;
   update_drain_expires_at?: string;
