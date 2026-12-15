@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/hex"
 	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -435,7 +434,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		}
 		switch {
 		case job == nil && ref.JobID <= 0:
-			return reviewOutput{ReviewState: "not_queued", Note: "No review job is recorded for this full commit SHA yet. If it was just committed, try again a few times."}, nil
+			return reviewOutput{ReviewState: "not_queued", Note: "No review job is recorded for this commit."}, nil
 		case job != nil && job.IsReadableReview() && (job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning):
 			row := newJobRow(job)
 			return reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row, Note: "The review is still queued or running. Call roborev_get_review again once job.status is done."}, nil
@@ -755,11 +754,6 @@ func (in reviewRefInput) ref() (ReviewRef, error) {
 	sha := strings.TrimSpace(in.SHA)
 	if in.JobID <= 0 && sha == "" {
 		return ReviewRef{}, NewError(ErrorCodeInvalidArgument, "job_id or sha is required")
-	}
-	if in.JobID <= 0 {
-		if _, err := hex.DecodeString(sha); err != nil || (len(sha) != 40 && len(sha) != 64) {
-			return ReviewRef{}, NewError(ErrorCodeInvalidArgument, "sha must be a full 40- or 64-character hexadecimal commit SHA")
-		}
 	}
 	return ReviewRef{JobID: in.JobID, SHA: sha}, nil
 }

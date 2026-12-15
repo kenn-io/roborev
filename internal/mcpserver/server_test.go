@@ -525,7 +525,7 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 		state     string
 	}{
 		{"running by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}}, nil, "pending"},
-		{"no job by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, nil, nil, "not_queued"},
+		{"no job by SHA", map[string]any{"sha": "deadbeef"}, nil, nil, "not_queued"},
 		{"fix by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, "not_queued"},
 		{"no job by ID", map[string]any{"job_id": 9}, nil, nil, ""},
 		{"fix by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, ""},
@@ -556,6 +556,9 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 			decodeText(t, result, &out)
 			assert.Equal(t, tt.state, out["review_state"])
 			assert.NotEmpty(t, out["note"])
+			if tt.state == "not_queued" {
+				assert.Equal(t, "No review job is recorded for this commit.", out["note"])
+			}
 			assert.NotContains(t, out["note"], "Agent Hook")
 			assert.Equal(t, "", out["output"])
 			for _, key := range []string{"id", "created_at", "closed", "web_url"} {
@@ -633,20 +636,14 @@ func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
 	assert.Equal("LGTM", out.Output)
 	assert.NotContains(result.Content[0].(*mcp.TextContent).Text, "hidden prompt")
 
-	callTool(t, session, "roborev_get_review", map[string]any{"sha": " deadbeefdeadbeefdeadbeefdeadbeefdeadbeef "})
-	assert.Equal(ReviewRef{SHA: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, got)
+	callTool(t, session, "roborev_get_review", map[string]any{"sha": " deadbeef "})
+	assert.Equal(ReviewRef{SHA: "deadbeef"}, got)
 
 	result = callTool(t, session, "roborev_get_review", map[string]any{})
 	require.True(result.IsError)
 	var failure toolErrorOutput
 	decodeText(t, result, &failure)
 	assert.Equal(ErrorCodeInvalidArgument, failure.Error.Code)
-	for _, sha := range []string{"nonexistentsha", "deadbeef", strings.Repeat("g", 40)} {
-		result = callTool(t, session, "roborev_get_review", map[string]any{"sha": sha})
-		require.True(result.IsError)
-		decodeText(t, result, &failure)
-		assert.Equal(ErrorCodeInvalidArgument, failure.Error.Code)
-	}
 	result = callTool(t, session, "roborev_get_review", map[string]any{"sha": strings.Repeat("a", 64)})
 	require.False(result.IsError)
 }
@@ -789,7 +786,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 				return JobsPage{Jobs: []storage.ReviewJob{{
 					ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123abc123abc123abc123abc123abc123abcd", CommitID: &commitID,
 				}}}, nil
-			case q.GitRef == "abc123abc123abc123abc123abc123abc123abcd" && q.Cursor == "":
+			case q.GitRef == "abc123" && q.Cursor == "":
 				// Fill the first page with newer fix jobs; resolution must
 				// follow the cursor to find the canonical review.
 				jobs := make([]storage.ReviewJob, defaultJobLimit)
@@ -797,7 +794,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 					jobs[i] = storage.ReviewJob{ID: int64(100 - i), JobType: storage.JobTypeFix, GitRef: "abc123abc123abc123abc123abc123abc123abcd"}
 				}
 				return JobsPage{Jobs: jobs, HasMore: true, NextCursor: "next"}, nil
-			case q.GitRef == "abc123abc123abc123abc123abc123abc123abcd" && q.Cursor == "next":
+			case q.GitRef == "abc123" && q.Cursor == "next":
 				// An empty-type legacy task and panel member must not shadow
 				// the canonical review job.
 				return JobsPage{Jobs: []storage.ReviewJob{
@@ -828,7 +825,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 	}
 	session := connectSession(t, backend)
 
-	result := callTool(t, session, "roborev_list_comments", map[string]any{"sha": "abc123abc123abc123abc123abc123abc123abcd"})
+	result := callTool(t, session, "roborev_list_comments", map[string]any{"sha": "abc123"})
 	require.False(result.IsError)
 	var out listCommentsOutput
 	decodeText(t, result, &out)
