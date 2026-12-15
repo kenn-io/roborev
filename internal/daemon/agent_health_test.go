@@ -1043,6 +1043,7 @@ func TestReviewAgentInconclusiveProbe(t *testing.T) {
 	health, availability := reviewAgentHealth(t.Context(), cfg)
 	assert.False(t, health.Healthy)
 	assert.Contains(t, health.Message, "could not check")
+	assert.NotContains(t, health.Message, "sign-in needed")
 	assert.Contains(t, availability.automaticSignIn, "could not check whether claude-code is signed in")
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	health, _ = reviewAgentHealth(t.Context(), cfg)
