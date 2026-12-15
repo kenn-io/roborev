@@ -209,7 +209,7 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_review",
 		Description: "Return the full review output, verdict, and finding counts for a job id " +
-			"or the latest review of a commit SHA. A review that is queued or running, or a commit with no review job yet, returns review_state and a note instead of an error.",
+			"or the latest review of a commit SHA. When a review is unavailable because its job is queued, running, failed, canceled, or skipped, or no review job matches a commit, return review_state and a note instead of an error.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{

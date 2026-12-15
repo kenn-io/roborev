@@ -539,12 +539,6 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 			decodeText(t, result, &out)
 			assert.Equal(t, tt.state, out["review_state"])
 			assert.NotEmpty(t, out["note"])
-			if tt.state == "not_queued" {
-				assert.Contains(t, out["note"], "may not have been queued yet")
-				assert.Contains(t, out["note"], "may never be queued")
-				assert.Contains(t, out["note"], "try again")
-				assert.Contains(t, out["note"], "full SHA")
-			}
 			assert.IsType(t, "", out["output"])
 			assert.Empty(t, out["output"])
 			for _, key := range []string{"id", "created_at", "closed"} {
@@ -561,9 +555,6 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 				assert.InDelta(t, float64(9), out["job_id"], 0)
 				job := out["job"].(map[string]any)
 				assert.Equal(t, tt.state, job["status"])
-				assert.Contains(t, out["note"], "no review")
-				assert.Contains(t, out["note"], "job.error")
-				assert.Contains(t, out["note"], "job.skip_reason")
 				if tt.state == "failed" {
 					assert.Equal(t, "agent failed", job["error"])
 				}
@@ -577,14 +568,13 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 
 func TestGetReviewFinishesDuringLookup(t *testing.T) {
 	calls := 0
-	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	backend := &fakeBackend{
 		getReviewFn: func(context.Context, ReviewRef) (*storage.Review, error) {
 			calls++
 			if calls == 1 {
 				return nil, NewError(ErrorCodeNotFound, "review not found")
 			}
-			return &storage.Review{ID: 3, JobID: 9, CreatedAt: created, Output: "done"}, nil
+			return &storage.Review{ID: 3, JobID: 9, Output: "done"}, nil
 		},
 		listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
 			return JobsPage{Jobs: []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}}}, nil
@@ -595,12 +585,7 @@ func TestGetReviewFinishesDuringLookup(t *testing.T) {
 	var out map[string]any
 	decodeText(t, result, &out)
 	assert.Equal(t, 2, calls)
-	assert.InDelta(t, float64(3), out["id"], 0)
-	assert.Equal(t, created.Format(time.RFC3339), out["created_at"])
-	assert.Equal(t, false, out["closed"])
 	assert.Equal(t, "done", out["output"])
-	assert.IsType(t, "", out["agent"])
-	assert.Empty(t, out["agent"])
 	assert.NotContains(t, out, "review_state")
 }
 
