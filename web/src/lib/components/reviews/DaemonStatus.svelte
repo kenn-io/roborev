@@ -63,9 +63,7 @@
           ? "Connected"
           : signIn
             ? "Sign-in needed"
-            : daemon.getReviewAgentCheckFailed()
-              ? "Couldn't check sign-in"
-              : "No review agent",
+            : "No review agent",
   );
 
   function formatVersion(version: string): string {
@@ -82,8 +80,7 @@
         class:connected={connection === "Connected"}
         class:checking={connection === "Checking agent"}
         class:no-agent={connection === "No review agent" ||
-          connection === "Sign-in needed" ||
-          connection === "Couldn't check sign-in"}
+          connection === "Sign-in needed"}
         title={connection}
       >
         <span class="conn-dot"></span>

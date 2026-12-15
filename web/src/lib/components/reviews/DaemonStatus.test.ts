@@ -18,7 +18,6 @@ type DaemonStoreStub = {
   getReviewAgentSignIn: () => string;
   getAutomaticReviewAgentsAvailable: () => boolean;
   getReviewAgentsChecking: () => boolean;
-  getReviewAgentCheckFailed: () => boolean;
   getAutomaticReviewAgentSignIn?: () => string;
   getVersion: () => string;
   getActiveWorkers: () => number;
@@ -61,7 +60,6 @@ function createDaemonStore(version: string): DaemonStoreStub {
     getReviewAgentSignIn: () => "",
     getAutomaticReviewAgentsAvailable: () => true,
     getReviewAgentsChecking: () => false,
-    getReviewAgentCheckFailed: () => false,
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -109,18 +107,6 @@ describe("DaemonStatus", () => {
     render(DaemonStatus);
     const indicator = screen.getByTitle(title);
     expect(indicator).toHaveTextContent(text);
-    expect(indicator).toHaveClass("no-agent");
-  });
-
-  it("says the sign-in check couldn't finish instead of that no agent exists", () => {
-    state.daemon = {
-      ...createDaemonStore("v1"),
-      getReviewAgentsAvailable: () => false,
-      getReviewAgentCheckFailed: () => true,
-    };
-    render(DaemonStatus);
-    const indicator = screen.getByTitle("Couldn't check sign-in");
-    expect(indicator).toHaveTextContent("Couldn't check sign-in");
     expect(indicator).toHaveClass("no-agent");
   });
 

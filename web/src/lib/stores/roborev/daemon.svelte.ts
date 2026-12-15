@@ -58,7 +58,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   let reviewAgentSignIn = $state("");
   let automaticReviewAgent = $state("");
   let automaticReviewAgentSignIn = $state("");
-  let reviewAgentCheckFailed = $state(false);
   let wasEverAvailable = $state(false);
   let version = $state("");
   let loading = $state(false);
@@ -93,7 +92,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     reviewAgentSignIn = status.review_agent_sign_in ?? "";
     automaticReviewAgent = status.automatic_review_agent ?? "";
     automaticReviewAgentSignIn = status.automatic_review_agent_sign_in ?? "";
-    reviewAgentCheckFailed = status.review_agent_check_failed ?? false;
     queuedJobs = status.queued_jobs;
     runningJobs = status.running_jobs;
     completedJobs = status.completed_jobs;
@@ -221,7 +219,6 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     getReviewAgentSignIn: () => reviewAgentSignIn,
     getAutomaticReviewAgent: () => automaticReviewAgent,
     getAutomaticReviewAgentSignIn: () => automaticReviewAgentSignIn,
-    getReviewAgentCheckFailed: () => reviewAgentCheckFailed,
     getVersion: () => version,
     getLoadFailure: () => loadFailure,
     isLoading: () => loading,

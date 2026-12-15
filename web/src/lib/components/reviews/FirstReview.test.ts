@@ -29,7 +29,6 @@ const state = vi.hoisted(() => ({
   automaticAvailable: true,
   statusKnown: true,
   automaticSignIn: "",
-  checkFailed: false,
   automaticAgent: "",
   local: true,
   editSettings: false,
@@ -61,7 +60,6 @@ vi.mock("../../stores/context", () => ({
       getReviewAgentsChecking: () => state.checking,
       getAutomaticReviewAgent: () => state.automaticAgent,
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
-      getReviewAgentCheckFailed: () => state.checkFailed,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
       recheckAgents: state.recheck,
@@ -124,7 +122,6 @@ beforeEach(() => {
   state.checking = false;
   state.statusKnown = true;
   state.automaticSignIn = "";
-  state.checkFailed = false;
   state.automaticAgent = "";
   state.local = true;
   state.editSettings = false;
@@ -294,24 +291,6 @@ describe("first review", () => {
       ).toBeTruthy();
     },
   );
-
-  it("says the sign-in check couldn't finish, not that no agent exists", async () => {
-    state.manualAvailable = false;
-    state.automaticAvailable = false;
-    state.checkFailed = true;
-    state.automaticAgent = "claude-code";
-    render(FirstReview);
-    await screen.findByText("Set up automatic reviews");
-    const agentStep = step("Review agent");
-    expect(agentStep.getByText("Couldn't check sign-in")).toBeTruthy();
-    expect(
-      agentStep.getByText(/couldn't tell whether this agent/),
-    ).toBeTruthy();
-    expect(agentStep.queryByText("No review agent")).toBeNull();
-    expect(agentStep.queryByRole("link", { name: /Install/ })).toBeNull();
-    expect(agentStep.queryByText("roborev daemon restart")).toBeNull();
-    expect(agentStep.getByRole("button", { name: "Check again" })).toBeTruthy();
-  });
 
   it("re-checks agent availability from the agent step", async () => {
     state.manualAvailable = false;

@@ -63,9 +63,7 @@ made with `make build`.
 
 ## Reviews Workspace
 
-When no manual review agent can run, the status reads **No review agent**, or
-**Couldn't check sign-in** when a sign-in check couldn't finish; click **Check
-again** to retry it. Until
+When no manual review agent can run, the status reads **No review agent**. Until
 the first review exists, the Reviews page shows **Set up automatic reviews**
 while either step is missing: an automatic review agent, or an unpaused
 repository with an active post-commit hook. Local users can add a repository by

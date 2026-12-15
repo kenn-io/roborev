@@ -1134,8 +1134,6 @@ components:
         rebased_jobs:
           format: int64
           type: integer
-        review_agent_check_failed:
-          type: boolean
         review_agent_sign_in:
           type: string
         review_agents_available:

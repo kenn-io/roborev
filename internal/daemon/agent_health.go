@@ -111,24 +111,12 @@ func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg 
 	}
 }
 
-// signInUncheckedSuffix ends the problem of an agent whose sign-in check
-// couldn't finish, so a client can tell it from a missing or signed-out agent.
-const signInUncheckedSuffix = " sign-in; try again"
-
 func signInProbeProblem(ctx context.Context, name, model string) string {
 	state, ok := ctx.Value(signInProbeKey{}).(*signInProbeState)
 	if ok && state.done[signInProbeTarget{agent.CanonicalName(name), model}] == agent.ProbeInconclusive {
-		return fmt.Sprintf("could not check %s%s", name, signInUncheckedSuffix)
+		return fmt.Sprintf("could not check %s sign-in; try again", name)
 	}
 	return ""
-}
-
-// signInUnchecked reports whether a problem is an agent whose sign-in check
-// couldn't finish.
-func signInUnchecked(problems []string) bool {
-	return slices.ContainsFunc(problems, func(p string) bool {
-		return strings.HasSuffix(p, signInUncheckedSuffix)
-	})
 }
 
 // signInInstruction returns the sign-in instruction of the first problem that
