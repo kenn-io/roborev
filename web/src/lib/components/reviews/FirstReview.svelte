@@ -805,10 +805,12 @@
               {@render checkError()}
             {:else if shown.agent === "manual"}
               <p class="hint">
-                If another app installed your agent, sign in to it in that app.
-                If you installed it yourself, run <code>codex login</code> or
-                <code>claude auth login</code> on Roborev's computer, then pick it
-                in Agent settings.
+                Sign in to your agent, then pick it in Agent settings.
+              </p>
+              <p class="subhint">
+                If another app installed it, sign in there. If you installed it
+                yourself, run <code>codex login</code> or
+                <code>claude auth login</code> on Roborev's computer.
               </p>
               <div class="links">
                 <a
@@ -1235,6 +1237,9 @@
   }
   .links {
     align-items: baseline;
+  }
+  .subhint code {
+    white-space: nowrap;
   }
   .agent-refresh {
     display: flex;
