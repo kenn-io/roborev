@@ -55,10 +55,16 @@ REQUIRED_FRAGMENTS = [
     "/docs/guides/hooks/#built-in-kata-integration",
 ]
 
+REQUIRED_OG_IMAGES = [
+    ("og:image", f"{ORIGIN}/docs/assets/static/og-image.png"),
+    ("og:image:width", "1200"),
+    ("og:image:height", "630"),
+    ("og:image", f"{ORIGIN}/docs/assets/static/og-image-square.png"),
+    ("og:image:width", "1200"),
+    ("og:image:height", "1200"),
+]
+
 REQUIRED_DOCS_META = {
-    ("property", "og:image"): f"{ORIGIN}/docs/assets/static/og-image.png",
-    ("property", "og:image:width"): "1200",
-    ("property", "og:image:height"): "630",
     ("property", "og:type"): "website",
     ("name", "twitter:card"): "summary_large_image",
     ("name", "twitter:image"): f"{ORIGIN}/docs/assets/static/og-image.png",
@@ -334,6 +340,13 @@ def html_unescape_variants(text: str) -> list[str]:
 
 
 def check_docs_metadata(current: pathlib.Path, parser: LinkParser) -> None:
+    images = [
+        (meta["property"], meta.get("content"))
+        for meta in parser.meta
+        if meta.get("property", "").startswith("og:image")
+    ]
+    if images != REQUIRED_OG_IMAGES:
+        fail(f"expected wide then square Open Graph images with dimensions in {current}, got {images}")
     for (kind, name), value in REQUIRED_DOCS_META.items():
         found = any(
             meta.get(kind) == name and meta.get("content") == value for meta in parser.meta
@@ -503,8 +516,9 @@ def main() -> None:
 
     docs_dir = DOCS.resolve()
     for current, parser in parsed_by_file.items():
-        if current.is_relative_to(docs_dir):
+        if current != (SITE / "404.html").resolve():
             check_docs_metadata(current, parser)
+        if current.is_relative_to(docs_dir):
             check_discord_header_link(current, parser)
 
     for name in HANDWRITTEN_PAGES:

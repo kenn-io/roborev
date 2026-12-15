@@ -172,6 +172,8 @@ func writeStaticAssets(t *testing.T, dir, content string) {
 		"logo.svg",
 		"og-image.png",
 		"og-image.svg",
+		"og-image-square.png",
+		"og-image-square.svg",
 	}
 	writeAssetFiles(t, dir, files, content)
 }
