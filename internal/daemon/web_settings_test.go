@@ -20,6 +20,7 @@ import (
 
 func settingsTestServer(t *testing.T) (*Server, string) {
 	t.Helper()
+	t.Setenv("PATH", t.TempDir())
 	server, _, dir := newTestServer(t)
 	path := filepath.Join(dir, "config.toml")
 	cfg := config.DefaultConfig()
@@ -131,10 +132,10 @@ func TestWebSettingsMarkSignedOutAgent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a shell-script stub for the agent CLI")
 	}
+	server, _ := settingsTestServer(t)
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755))
 	t.Setenv("PATH", bin)
-	server, _ := settingsTestServer(t)
 	signedIn := func() bool {
 		response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -162,13 +163,14 @@ func TestWebSettingsProbesUnselectedAgent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
+	server, _ := settingsTestServer(t)
 	bin := t.TempDir()
 	path := filepath.Join(bin, "claude")
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
 	t.Setenv("PATH", bin)
 	agent.ClearSignInNeeded("claude-code", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
-	server, _ := settingsTestServer(t)
+	t.Cleanup(func() { agent.SetProbedSignOut("claude-code", "", false) })
 	check := func(want bool) {
 		response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 		require.Equal(t, http.StatusOK, response.Code)
@@ -258,7 +260,9 @@ func TestWebSettingsRejectInvalidDaemonConfigBeforeSave(t *testing.T) {
 }
 
 func TestWebSettingsApplyToNextReview(t *testing.T) {
+	path := os.Getenv("PATH")
 	server, _ := settingsTestServer(t)
+	t.Setenv("PATH", path)
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFiles(map[string]string{"included.txt": "VISIBLE_CHANGE\n", "generated/output.txt": "EXCLUDED_CHANGE\n"}, "review input")
 	cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
