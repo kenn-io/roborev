@@ -260,10 +260,9 @@ func TestResolveDoctorPanelsClaudeProxy(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	path := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'not signed in'; exit 1\n"), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
-	agent.MarkSignInNeeded("claude-code", "claude", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
 	for _, tc := range []struct {
 		name, members, model, synthesis string
@@ -273,6 +272,7 @@ func TestResolveDoctorPanelsClaudeProxy(t *testing.T) {
 		{"synthesis", `members = ["one", "two"]`, "", "synthesis_agent = \"claude-code\"\nsynthesis_model = \"model@http://127.0.0.1:1234\"", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			agent.MarkSignInNeeded("claude-code", "claude", "")
 			repo := t.TempDir()
 			contents := fmt.Sprintf(`
 [review]

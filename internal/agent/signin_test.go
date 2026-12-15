@@ -165,28 +165,30 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	require.NoError(t, os.Remove(path))
 	ProbeSignIn(t.Context(), a)
 	assert.True(t, SignInNeeded("claude-code"))
+}
 
-	t.Run("executable changes to unsupported gemini", func(t *testing.T) {
-		dir := t.TempDir()
-		agy := filepath.Join(dir, "agy")
-		path := filepath.Join(dir, "gemini")
-		require.NoError(t, os.WriteFile(agy, []byte("#!/bin/sh\necho 'not signed in'; exit 1\n"), 0o755))
-		started := filepath.Join(dir, "gemini-started")
-		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\necho 'Not logged in'; exit 1\n"), 0o755))
-		ClearSignInNeeded("gemini", "")
-		t.Cleanup(func() { ClearSignInNeeded("gemini", "") })
-		ProbeSignIn(t.Context(), NewGeminiAgent(agy))
-		require.True(t, SignInNeeded("gemini"))
-		ProbeSignIn(t.Context(), NewGeminiAgent(path))
-		assert.False(t, SignInNeeded("gemini"))
-		ProbeSignIn(t.Context(), NewGeminiAgent(agy))
-		MarkSignInNeeded("gemini", "gemini", "")
-		ProbeSignIn(t.Context(), NewGeminiAgent(path))
-		assert.True(t, SignInNeeded("gemini"))
-		ClearSignInNeeded("gemini", "")
-		assert.False(t, SignInNeeded("gemini"))
-		assert.NoFileExists(t, started)
-	})
+func TestProbeSignInExecutableChangesToUnsupportedGemini(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	agy := filepath.Join(dir, "agy")
+	path := filepath.Join(dir, "gemini")
+	require.NoError(t, os.WriteFile(agy, []byte("#!/bin/sh\necho 'not signed in'; exit 1\n"), 0o755))
+	started := filepath.Join(dir, "gemini-started")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\necho 'Not logged in'; exit 1\n"), 0o755))
+	ClearSignInNeeded("gemini", "")
+	t.Cleanup(func() { ClearSignInNeeded("gemini", "") })
+	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+	require.True(t, SignInNeeded("gemini"))
+	ProbeSignIn(t.Context(), NewGeminiAgent(path))
+	assert.False(t, SignInNeeded("gemini"))
+	MarkSignInNeeded("gemini", "gemini", "")
+	ProbeSignIn(t.Context(), NewGeminiAgent(path))
+	assert.True(t, SignInNeeded("gemini"))
+	ClearSignInNeeded("gemini", "")
+	assert.False(t, SignInNeeded("gemini"))
+	assert.NoFileExists(t, started)
 }
 
 func TestSuccessfulProbeClearsNativeReviewFailure(t *testing.T) {
