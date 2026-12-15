@@ -158,6 +158,35 @@ func TestWebSettingsMarkSignedOutAgent(t *testing.T) {
 	assert.True(t, signedIn())
 }
 
+func TestWebSettingsProbesUnselectedAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := t.TempDir()
+	path := filepath.Join(bin, "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
+	t.Setenv("PATH", bin)
+	agent.ClearSignInNeeded("claude-code", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
+	server, _ := settingsTestServer(t)
+	check := func(want bool) {
+		response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
+		require.Equal(t, http.StatusOK, response.Code)
+		var settings WebSettings
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+		for _, a := range settings.Agents {
+			if a.Name == "claude-code" {
+				assert.Equal(t, want, a.SignInNeeded)
+				return
+			}
+		}
+		require.Fail(t, "Claude agent missing")
+	}
+	check(true)
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	check(false)
+}
+
 func TestWebSettingsExposeAndClearOverrides(t *testing.T) {
 	server, path := settingsTestServer(t)
 	cfg, err := config.LoadGlobalClientFrom(path)

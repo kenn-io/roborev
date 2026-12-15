@@ -1039,7 +1039,7 @@ func TestBackgroundSignInProbeOutlastsForegroundDeadline(t *testing.T) {
 	cfg.ClaudeCodeCmd = path
 	agent.ClearSignInNeeded("claude-code", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
-	ctx := context.WithValue(t.Context(), signInProbeKey{}, &signInProbeState{done: make(map[string]bool), background: true})
+	ctx := context.WithValue(t.Context(), signInProbeKey{}, &signInProbeState{done: make(map[signInProbeTarget]agent.ProbeResult), background: true})
 
 	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", ""})
 

@@ -185,15 +185,22 @@ func setProbedSignOut(name, command, executable string, missing bool) {
 var signInProbeTimeout = 30 * time.Second
 
 // ProbeSignInForeground bounds an interactive check by the version probe deadline.
-func ProbeSignInForeground(ctx context.Context, a Agent) bool {
+func ProbeSignInForeground(ctx context.Context, a Agent) ProbeResult {
 	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
 	defer cancel()
 	return ProbeSignIn(ctx, a)
 }
 
-// ProbeSignIn checks supported agents without starting a review. It reports
-// whether a probe was attempted.
-func ProbeSignIn(ctx context.Context, a Agent) bool {
+type ProbeResult int
+
+const (
+	ProbeUnsupported ProbeResult = iota
+	ProbeComplete
+	ProbeInconclusive
+)
+
+// ProbeSignIn checks supported agents without starting a review.
+func ProbeSignIn(ctx context.Context, a Agent) ProbeResult {
 	if ca, ok := a.(CommandAgent); ok {
 		key := CanonicalName(a.Name())
 		if result, ok := probedSignOut.Load(key); ok && result.(signInProbeResult).executable != ca.CommandName() {
@@ -206,11 +213,11 @@ func ProbeSignIn(ctx context.Context, a Agent) bool {
 		signInProbe() ([]string, []string, bool)
 	})
 	if !ok {
-		return false
+		return ProbeUnsupported
 	}
 	args, env, ok := p.signInProbe()
 	if !ok {
-		return false
+		return ProbeUnsupported
 	}
 	ctx, cancel := context.WithTimeout(ctx, signInProbeTimeout)
 	defer cancel()
@@ -222,15 +229,16 @@ func ProbeSignIn(ctx context.Context, a Agent) bool {
 	cmd.Stdout, cmd.Stderr = output, output
 	err := cmd.Run()
 	if ctx.Err() != nil || output.truncated {
-		return true
+		return ProbeInconclusive
 	}
 	if err == nil {
 		ClearSignInNeeded(a.Name(), "")
-		return true
+		return ProbeComplete
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
 		setProbedSignOut(a.Name(), Executable(a), a.(CommandAgent).CommandName(), true)
+		return ProbeComplete
 	}
-	return true
+	return ProbeInconclusive
 }

@@ -71,7 +71,7 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 type signInProbeKey struct{}
 
 type signInProbeState struct {
-	done       map[string]bool
+	done       map[signInProbeTarget]agent.ProbeResult
 	background bool
 }
 
@@ -81,7 +81,7 @@ func withSignInProbe(ctx context.Context) context.Context {
 	if ctx.Value(signInProbeKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(ctx, signInProbeKey{}, &signInProbeState{done: make(map[string]bool)})
+	return context.WithValue(ctx, signInProbeKey{}, &signInProbeState{done: make(map[signInProbeTarget]agent.ProbeResult)})
 }
 
 func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg *config.Config, targets ...signInProbeTarget) {
@@ -91,23 +91,32 @@ func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg 
 	}
 	for _, target := range targets {
 		name := agent.CanonicalName(strings.TrimSpace(target.name))
-		if name == "" || state.done[name] {
+		target.name = name
+		if name == "" || state.done[target] != agent.ProbeUnsupported {
 			continue
 		}
 		if name == "codex" {
-			state.done[name] = true
+			state.done[target] = agent.ProbeComplete
 			agent.ProbeCodexLogin(ctx, cfg)
 			continue
 		}
 		a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
 		if err == nil {
 			if state.background {
-				state.done[name] = agent.ProbeSignIn(ctx, a.WithModel(target.model))
+				state.done[target] = agent.ProbeSignIn(ctx, a.WithModel(target.model))
 			} else {
-				state.done[name] = agent.ProbeSignInForeground(ctx, a.WithModel(target.model))
+				state.done[target] = agent.ProbeSignInForeground(ctx, a.WithModel(target.model))
 			}
 		}
 	}
+}
+
+func signInProbeProblem(ctx context.Context, name, model string) string {
+	state, ok := ctx.Value(signInProbeKey{}).(*signInProbeState)
+	if ok && state.done[signInProbeTarget{agent.CanonicalName(name), model}] == agent.ProbeInconclusive {
+		return fmt.Sprintf("could not check %s sign-in; try again", name)
+	}
+	return ""
 }
 
 // signInInstruction returns the sign-in instruction of the first problem that
@@ -337,7 +346,7 @@ func (c *agentHealthCache) stop() {
 
 // check runs the global and repository availability checks.
 func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability, error) {
-	ctx = context.WithValue(ctx, signInProbeKey{}, &signInProbeState{done: make(map[string]bool), background: true})
+	ctx = context.WithValue(ctx, signInProbeKey{}, &signInProbeState{done: make(map[signInProbeTarget]agent.ProbeResult), background: true})
 	health, availability := c.run(ctx, cfg)
 	var repoErr error
 	if c.repos != nil {
@@ -750,6 +759,9 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 		}
 		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessageForModel(a.Name(), model))
 	}
+	if problem := signInProbeProblem(ctx, a.Name(), model); problem != "" {
+		return a.Name(), errors.New(problem)
+	}
 	return a.Name(), nil
 }
 
@@ -764,7 +776,7 @@ func backupCanRun(ctx context.Context, repoCfg *config.RepoConfig, failingAgent,
 		return false
 	}
 	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{backup.Name(), model})
-	return !agent.SignInNeededForModel(backup.Name(), model)
+	return !agent.SignInNeededForModel(backup.Name(), model) && signInProbeProblem(ctx, backup.Name(), model) == ""
 }
 
 func firstLine(s string) string {

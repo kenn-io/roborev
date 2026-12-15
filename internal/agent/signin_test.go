@@ -143,11 +143,11 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	require.True(t, SignInNeeded("claude-code"))
 
 	write("echo unrelated; exit 1\n")
-	ProbeSignIn(t.Context(), a)
+	assert.Equal(t, ProbeInconclusive, ProbeSignIn(t.Context(), a))
 	assert.True(t, SignInNeeded("claude-code"))
 	ClearSignInNeeded("claude-code", "")
 	write("echo 'Not logged in'; head -c 8192 /dev/zero; exit 1\n")
-	ProbeSignIn(t.Context(), a)
+	assert.Equal(t, ProbeInconclusive, ProbeSignIn(t.Context(), a))
 	assert.False(t, SignInNeeded("claude-code"))
 	started := filepath.Join(t.TempDir(), "started")
 	write("echo 'Not logged in'; touch '" + started + "'; exec sleep 30\n")

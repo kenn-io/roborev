@@ -253,6 +253,10 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessageForModel(o.Agent, o.Model))
 			return p
 		}
+		if problem := signInProbeProblem(ctx, o.Agent, o.Model); problem != "" {
+			p.Error = fmt.Sprintf("panel member %q: %s", o.PanelMemberName, problem)
+			return p
+		}
 	}
 	voting := 0
 	for _, o := range plan.memberOpts {
@@ -293,6 +297,9 @@ func doctorSynthesis(ctx context.Context, repo, name, model, backup, backupModel
 		if agent.SignInNeededForModel(a.Name(), model) && !backupCanRun(ctx, synthRepoCfg, a.Name(), backup, backupModel, cfg) {
 			d.Available = false
 			d.Error = signInNeededMarker + agent.SignInMessageForModel(a.Name(), model)
+		} else if problem := signInProbeProblem(ctx, a.Name(), model); problem != "" {
+			d.Available = false
+			d.Error = problem
 		}
 		if ca, ok := a.(agent.CommandAgent); ok {
 			d.Command = ca.CommandName()
