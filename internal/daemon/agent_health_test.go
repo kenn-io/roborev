@@ -257,6 +257,7 @@ synthesis_agent = "codex"
 			require.NoError(t, os.WriteFile(path, []byte(tt.config), 0o600))
 			cfg, err := config.LoadGlobalFrom(path)
 			require.NoError(t, err)
+			cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
 
 			problems, manual, automatic, _ := reviewAgentProblems(t.Context(), cfg)
 			for _, check := range []struct {
