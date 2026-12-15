@@ -805,8 +805,8 @@
               {@render checkError()}
             {:else if shown.agent === "manual"}
               <p class="hint">
-                Install an agent or use one you already installed. Sign in to it
-                in a terminal, then choose it in Agent settings.
+                Install an agent if needed, sign in from a terminal, then pick
+                it in Agent settings.
               </p>
               <div class="links">
                 <a
