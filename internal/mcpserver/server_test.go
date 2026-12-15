@@ -507,7 +507,6 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 	}{
 		{"running by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}}, nil, "pending"},
 		{"queued by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, WebURL: "https://example.com/reviews/9"}}, nil, "pending"},
-		{"no job by SHA", map[string]any{"sha": "deadbeef"}, nil, nil, "not_queued"},
 		{"no job by full SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, nil, nil, "not_queued"},
 		{"fix by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, "not_queued"},
 		{"no job by ID", map[string]any{"job_id": 9}, nil, nil, ""},

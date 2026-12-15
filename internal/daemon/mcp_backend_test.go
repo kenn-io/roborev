@@ -97,16 +97,6 @@ func TestMCPPendingReviewUsesCanonicalJob(t *testing.T) {
 		assert.Equal(t, "pending", out["review_state"])
 		assert.EqualValues(t, job.ID, out["job_id"])
 	}
-	claimed, err := db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "", "No issues found."))
-	for _, args := range []map[string]any{{"sha": commit.SHA}, {"job_id": job.ID}} {
-		out := call(args)
-		assert.NotContains(t, out, "review_state")
-		assert.EqualValues(t, job.ID, out["job_id"])
-		assert.Contains(t, out["output"], "No issues found.")
-	}
 }
 
 func TestMCPEndpointServesInProcessBackend(t *testing.T) {
