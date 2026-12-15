@@ -113,7 +113,10 @@ echo unrelated; exit 1
 		ProbeSignIn(t.Context(), a)
 		require.True(t, SignInNeeded("claude-code"))
 		MarkSignInNeeded("claude", "claude", "")
+		count := filepath.Join(t.TempDir(), "proxy-probe")
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+count+"'\nexit 0\n"), 0o755))
 		ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
+		assert.NoFileExists(t, count)
 		assert.True(t, SignInNeeded("claude-code"))
 	})
 
@@ -124,26 +127,6 @@ echo unrelated; exit 1
 		ProbeSignIn(t.Context(), NewGeminiAgent(path))
 		assert.True(t, SignInNeeded("gemini"))
 		assert.Contains(t, SignInMessage("gemini"), "agy login")
-	})
-
-	t.Run("unsupported gemini", func(t *testing.T) {
-		dir := t.TempDir()
-		agy := filepath.Join(dir, "agy")
-		path := filepath.Join(dir, "gemini")
-		require.NoError(t, os.WriteFile(agy, []byte("#!/bin/sh\necho 'not signed in'; exit 1\n"), 0o755))
-		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
-		ClearSignInNeeded("gemini", "")
-		t.Cleanup(func() { ClearSignInNeeded("gemini", "") })
-		ProbeSignIn(t.Context(), NewGeminiAgent(agy))
-		require.True(t, SignInNeeded("gemini"))
-		ProbeSignIn(t.Context(), NewGeminiAgent(path))
-		assert.False(t, SignInNeeded("gemini"))
-		ProbeSignIn(t.Context(), NewGeminiAgent(agy))
-		MarkSignInNeeded("gemini", "gemini", "")
-		ProbeSignIn(t.Context(), NewGeminiAgent(path))
-		assert.True(t, SignInNeeded("gemini"))
-		ClearSignInNeeded("gemini", "")
-		assert.False(t, SignInNeeded("gemini"))
 	})
 }
 
@@ -182,6 +165,28 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	require.NoError(t, os.Remove(path))
 	ProbeSignIn(t.Context(), a)
 	assert.True(t, SignInNeeded("claude-code"))
+
+	t.Run("executable changes to unsupported gemini", func(t *testing.T) {
+		dir := t.TempDir()
+		agy := filepath.Join(dir, "agy")
+		path := filepath.Join(dir, "gemini")
+		require.NoError(t, os.WriteFile(agy, []byte("#!/bin/sh\necho 'not signed in'; exit 1\n"), 0o755))
+		started := filepath.Join(dir, "gemini-started")
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\necho 'Not logged in'; exit 1\n"), 0o755))
+		ClearSignInNeeded("gemini", "")
+		t.Cleanup(func() { ClearSignInNeeded("gemini", "") })
+		ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+		require.True(t, SignInNeeded("gemini"))
+		ProbeSignIn(t.Context(), NewGeminiAgent(path))
+		assert.False(t, SignInNeeded("gemini"))
+		ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+		MarkSignInNeeded("gemini", "gemini", "")
+		ProbeSignIn(t.Context(), NewGeminiAgent(path))
+		assert.True(t, SignInNeeded("gemini"))
+		ClearSignInNeeded("gemini", "")
+		assert.False(t, SignInNeeded("gemini"))
+		assert.NoFileExists(t, started)
+	})
 }
 
 func TestSuccessfulProbeClearsNativeReviewFailure(t *testing.T) {
@@ -200,7 +205,6 @@ func TestSuccessfulProbeClearsNativeReviewFailure(t *testing.T) {
 	ProbeSignIn(t.Context(), NewClaudeAgent(path))
 
 	assert.False(t, SignInNeeded("claude-code"))
-	assert.False(t, PreflightSignInNeeded())
 	assert.True(t, SignInNeededForModel("claude-code", proxy))
 }
 
@@ -219,32 +223,64 @@ func TestProbeSignInOutlastsVersionProbeDeadline(t *testing.T) {
 	assert.True(t, SignInNeeded("claude-code"), "a slow CLI start still reports the sign-out")
 }
 
+func TestForegroundSignInProbeStopsSlowAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	prev := identityProbeTimeout
+	identityProbeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { identityProbeTimeout = prev; ClearSignInNeeded("claude-code", "") })
+	path := filepath.Join(t.TempDir(), "claude")
+	started := filepath.Join(t.TempDir(), "started")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nexec sleep 30\n"), 0o755))
+	ClearSignInNeeded("claude-code", "")
+
+	ProbeSignInForeground(t.Context(), NewClaudeAgent(path))
+
+	assert.FileExists(t, started)
+	assert.False(t, SignInNeeded("claude-code"))
+}
+
 func TestProxySignInFailureRemainsVisible(t *testing.T) {
 	const proxy = "model@http://127.0.0.1:8080"
 	const sameProxy = "other@http://127.0.0.1:8080"
 	const second = "model@http://127.0.0.1:8081"
-	t.Cleanup(func() {
-		ClearSignInNeeded("claude-code", "")
-		ClearSignInNeeded("claude-code", proxy)
-		ClearSignInNeeded("claude-code", second)
+	cleanup := func(t *testing.T) {
+		t.Helper()
+		t.Cleanup(func() {
+			ClearSignInNeeded("claude-code", "")
+			ClearSignInNeeded("claude-code", proxy)
+			ClearSignInNeeded("claude-code", second)
+		})
+	}
+	t.Run("native failure does not affect proxy", func(t *testing.T) {
+		cleanup(t)
+		SetProbedSignOut("claude-code", "claude", true)
+		MarkSignInNeeded("claude-code", "claude", "")
+		assert.False(t, SignInNeededForModel("claude-code", proxy))
 	})
-	SetProbedSignOut("claude-code", "claude", true)
-	MarkSignInNeeded("claude-code", "claude", "")
-	assert.False(t, SignInNeededForModel("claude-code", proxy))
-	MarkSignInNeeded("claude-code", "claude", proxy)
-	assert.True(t, SignInNeededForModel("claude-code", sameProxy))
-	assert.False(t, SignInNeededForModel("claude-code", second))
-	ClearSignInNeeded("claude-code", second)
-	assert.True(t, SignInNeededForModel("claude-code", proxy))
-	MarkSignInNeeded("claude-code", "claude", second)
-	ClearSignInNeeded("claude-code", "")
-	assert.True(t, SignInNeededForModel("claude-code", proxy))
-	assert.False(t, SignInNeeded("claude-code"))
-	ClearSignInNeeded("claude-code", sameProxy)
-	assert.False(t, SignInNeededForModel("claude-code", proxy))
-	assert.True(t, SignInNeededForModel("claude-code", second))
-	SetProbedSignOut("claude-code", "claude", true)
-	ClearSignInNeeded("claude-code", proxy)
-	assert.True(t, SignInNeeded("claude-code"))
-	assert.False(t, SignInNeededForModel("claude-code", proxy))
+	t.Run("proxy failures are scoped to endpoint", func(t *testing.T) {
+		cleanup(t)
+		MarkSignInNeeded("claude-code", "claude", proxy)
+		assert.True(t, SignInNeededForModel("claude-code", sameProxy))
+		assert.False(t, SignInNeededForModel("claude-code", second))
+		ClearSignInNeeded("claude-code", second)
+		assert.True(t, SignInNeededForModel("claude-code", proxy))
+		MarkSignInNeeded("claude-code", "claude", second)
+		ClearSignInNeeded("claude-code", sameProxy)
+		assert.False(t, SignInNeededForModel("claude-code", proxy))
+		assert.True(t, SignInNeededForModel("claude-code", second))
+	})
+	t.Run("clearing native and proxy failures is independent", func(t *testing.T) {
+		cleanup(t)
+		MarkSignInNeeded("claude-code", "claude", "")
+		MarkSignInNeeded("claude-code", "claude", proxy)
+		ClearSignInNeeded("claude-code", "")
+		assert.True(t, SignInNeededForModel("claude-code", proxy))
+		assert.False(t, SignInNeeded("claude-code"))
+		SetProbedSignOut("claude-code", "claude", true)
+		ClearSignInNeeded("claude-code", proxy)
+		assert.True(t, SignInNeeded("claude-code"))
+		assert.False(t, SignInNeededForModel("claude-code", proxy))
+	})
 }

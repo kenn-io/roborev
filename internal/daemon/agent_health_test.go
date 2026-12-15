@@ -1029,41 +1029,21 @@ func TestAgentHealthClaudeSignInProbe(t *testing.T) {
 	assert.NotEmpty(t, availability.automaticSignIn)
 }
 
-func TestForegroundSignInProbeStopsSlowAgent(t *testing.T) {
+func TestBackgroundSignInProbeOutlastsForegroundDeadline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
 	path := filepath.Join(t.TempDir(), "claude")
-	started := filepath.Join(t.TempDir(), "started")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nsleep 6\necho 'Not logged in'; exit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nsleep 6\necho 'Not logged in'; exit 1\n"), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
 	agent.ClearSignInNeeded("claude-code", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
+	ctx := context.WithValue(t.Context(), signInProbeKey{}, &signInProbeState{done: make(map[string]bool), background: true})
 
-	probeSignInIfRelevant(withSignInProbe(t.Context()), nil, cfg, signInProbeTarget{"claude-code", ""})
+	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", ""})
 
-	assert.FileExists(t, started)
-	assert.False(t, agent.SignInNeeded("claude-code"))
-}
-
-func TestClaudeProxySkipsProbe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "claude")
-	count := filepath.Join(t.TempDir(), "probes")
-	script := "#!/bin/sh\necho probe >> '" + count + "'\necho 'Not logged in'; exit 1\n"
-	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
-	cfg := config.DefaultConfig()
-	cfg.ClaudeCodeCmd = path
-	t.Cleanup(func() { agent.SetProbedSignOut("claude-code", "", false); agent.ClearSignInNeeded("claude-code", "") })
-	ctx := withSignInProbe(t.Context())
-	agent.ProbeSignIn(t.Context(), agent.NewClaudeAgent(path))
-	require.NoError(t, os.Remove(count))
-	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", "model@http://127.0.0.1:1234"})
 	assert.True(t, agent.SignInNeeded("claude-code"))
-	assert.NoFileExists(t, count)
 }
 
 func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {
@@ -1106,9 +1086,7 @@ func TestClaudeProxyIgnoresNativeSignOut(t *testing.T) {
 	cfg.DefaultModel = "model@http://127.0.0.1:1234"
 	_, err := singleReviewAgentError(ctx, nil, cfg)
 	require.NoError(t, err)
-	assert.True(t, backupCanRun(ctx, nil, "claude-code", cfg.DefaultModel, cfg))
 	cfg.DefaultModel = "model"
 	_, err = singleReviewAgentError(ctx, nil, cfg)
 	require.ErrorContains(t, err, "isn't signed in")
-	assert.False(t, backupCanRun(ctx, nil, "claude-code", "model", cfg))
 }

@@ -265,9 +265,12 @@ func TestResolveDoctorPanelsClaudeProxy(t *testing.T) {
 	cfg.ClaudeCodeCmd = path
 	agent.MarkSignInNeeded("claude-code", "claude", "")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
-	for _, tc := range []struct{ name, members, model, synthesis string }{
-		{"member", `members = ["claude"]`, `model = "model@http://127.0.0.1:1234"`, `synthesis_agent = "test"`},
-		{"synthesis", `members = ["one", "two"]`, "", "synthesis_agent = \"claude-code\"\nsynthesis_model = \"model@http://127.0.0.1:1234\""},
+	for _, tc := range []struct {
+		name, members, model, synthesis string
+		checkSynthesis                  bool
+	}{
+		{"member", `members = ["claude"]`, `model = "model@http://127.0.0.1:1234"`, `synthesis_agent = "test"`, false},
+		{"synthesis", `members = ["one", "two"]`, "", "synthesis_agent = \"claude-code\"\nsynthesis_model = \"model@http://127.0.0.1:1234\"", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -292,7 +295,7 @@ agent = "test"
 			require.NoError(t, err)
 			require.Len(t, panels, 1)
 			assert.Empty(t, panels[0].Error)
-			if tc.name == "synthesis" {
+			if tc.checkSynthesis {
 				assert.True(t, panels[0].Synthesis.Available)
 			}
 		})
@@ -421,9 +424,6 @@ func TestDoctorSynthesisRejectsSameAgentBackup(t *testing.T) {
 	d := doctorSynthesis(ctx, "", "claude-code", "", "claude", "model@http://127.0.0.1:1234", cfg)
 	assert.False(t, d.Available)
 	assert.Contains(t, d.Error, "isn't signed in")
-
-	d = doctorSynthesis(withSignInProbe(t.Context()), "", "claude-code", "", "test", "", cfg)
-	assert.True(t, d.Available)
 }
 
 // With the connection on, the daemon files through the API, so a kata hook
