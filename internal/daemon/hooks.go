@@ -444,7 +444,9 @@ func ShellEscape(s string) string {
 func (hr *HookRunner) runHook(command, workDir string) {
 	defer hr.wg.Done()
 	// The shell resolves hook commands itself, so refresh before it inherits PATH.
-	_ = pathenv.RefreshPath()
+	if err := pathenv.RefreshPath(); err != nil {
+		hr.logger.Printf("Hook PATH refresh failed: %v", err)
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		// Use PowerShell for reliable path handling and command execution.

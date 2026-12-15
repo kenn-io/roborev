@@ -2,13 +2,21 @@ package procutil
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 
 	"go.kenn.io/kit/pathenv"
 )
 
-// CommandContext refreshes PATH on a missing executable before constructing the command.
+// CommandContext retries a missing executable after refreshing PATH.
 func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
-	_, _ = pathenv.LookPath(name)
-	return exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...)
+	if errors.Is(cmd.Err, exec.ErrNotFound) {
+		if _, err := pathenv.LookPath(name); err == nil {
+			cmd = exec.CommandContext(ctx, name, args...)
+		} else {
+			cmd.Err = err
+		}
+	}
+	return cmd
 }
