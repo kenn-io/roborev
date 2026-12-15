@@ -75,21 +75,7 @@ func requireLocalPrincipal(ctx context.Context) error {
 }
 
 func (s *Server) humaGetWebRepositories(ctx context.Context, _ *struct{}) (*WebRepositoriesOutput, error) {
-	out, err := s.webRepositories(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range out.Body.Repositories {
-		repo := &out.Body.Repositories[i]
-		if head, err := gitpkg.GetCommitInfoCtx(ctx, repo.RootPath, "HEAD"); err == nil {
-			repo.HeadSHA = head.SHA
-			repo.HeadSubject = head.Subject
-		} else {
-			// Any other Git failure leaves the repository reviewable.
-			repo.NoCommits = gitrepo.IsUnbornHead(ctx, repo.RootPath)
-		}
-	}
-	return out, nil
+	return s.webRepositories(ctx)
 }
 
 func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, error) {
@@ -99,12 +85,20 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 	}
 	out := &WebRepositoriesOutput{Body: WebRepositories{Repositories: []WebRepository{}}}
 	for _, repo := range repos {
-		out.Body.Repositories = append(out.Body.Repositories, WebRepository{
+		row := WebRepository{
 			Name:           repo.Name,
 			RootPath:       repo.RootPath,
 			Paused:         repo.Paused,
 			PostCommitHook: isCheckoutRoot(ctx, repo.RootPath) && repo.postCommitHookActive(ctx),
-		})
+		}
+		if head, err := gitpkg.GetCommitInfoCtx(ctx, repo.RootPath, "HEAD"); err == nil {
+			row.HeadSHA = head.SHA
+			row.HeadSubject = head.Subject
+		} else {
+			// Any other Git failure leaves the repository reviewable.
+			row.NoCommits = gitrepo.IsUnbornHead(ctx, repo.RootPath)
+		}
+		out.Body.Repositories = append(out.Body.Repositories, row)
 	}
 	return out, nil
 }

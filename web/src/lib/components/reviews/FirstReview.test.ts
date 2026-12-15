@@ -651,6 +651,8 @@ describe("first review", () => {
             root_path: "/project",
             paused: false,
             post_commit_hook: true,
+            head_sha: "abc123456789",
+            head_subject: "latest change",
           },
         ],
       };
@@ -878,7 +880,7 @@ describe("first review", () => {
     expect(state.loadStatus).toHaveBeenCalledTimes(1);
   });
 
-  it("polls while setup is incomplete and stops once ready", async () => {
+  it("polls while setup is incomplete and once ready", async () => {
     vi.useFakeTimers();
     state.repos = [];
     render(FirstReview);
@@ -891,7 +893,7 @@ describe("first review", () => {
     const callsOnceReady = state.load.mock.calls.length;
 
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(state.load).toHaveBeenCalledTimes(callsOnceReady);
+    expect(state.load.mock.calls.length).toBeGreaterThan(callsOnceReady);
   });
 
   it("adds a repository and offers its first review", async () => {
@@ -905,6 +907,8 @@ describe("first review", () => {
             root_path: "/project",
             paused: false,
             post_commit_hook: true,
+            head_sha: "abc123456789",
+            head_subject: "latest change",
           },
         ],
       };
@@ -926,7 +930,7 @@ describe("first review", () => {
     ).toBeEnabled();
   });
 
-  it("offers no review of an added repository when the follow-up refresh fails", async () => {
+  it("keeps the added repository when a later refresh fails", async () => {
     state.repos = [];
     state.add.mockResolvedValue({
       repositories: [
@@ -935,6 +939,8 @@ describe("first review", () => {
           root_path: "/project",
           paused: false,
           post_commit_hook: true,
+          head_sha: "abc123456789",
+          head_subject: "latest change",
         },
       ],
     });
@@ -947,10 +953,10 @@ describe("first review", () => {
     await fireEvent.click(
       screen.getByRole("button", { name: "Add repository" }),
     );
-    await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
     expect(
-      screen.queryByRole("button", { name: "Review latest commit" }),
-    ).toBeNull();
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    ).toBeEnabled();
+    expect(state.load).toHaveBeenCalledTimes(1);
   });
 
   it("shows loading state while waiting for the daemon's first status", async () => {
@@ -1114,29 +1120,46 @@ describe("first review", () => {
     ).toBeTruthy();
   });
 
-  it("keeps the guidance when a resume is followed by a failed list load", async () => {
-    state.repos = [
-      {
-        ...defaultRepos()[0],
-        paused: true,
-        head_sha: "",
-        no_commits: true,
-      },
-    ];
+  it("takes the guidance from the resume response, not a second list load", async () => {
+    state.repos = [{ ...defaultRepos()[0], paused: true, head_sha: "" }];
     state.setPaused.mockResolvedValue({
-      repositories: [{ ...defaultRepos()[0], head_sha: "" }],
+      repositories: [{ ...defaultRepos()[0], head_sha: "", no_commits: true }],
     });
     render(FirstReview);
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Resume" }),
+    );
     await screen.findByText(/Commit something to the checked-out branch/);
-    state.load.mockRejectedValue(new Error("network down"));
-    await fireEvent.click(screen.getByRole("button", { name: "Resume" }));
-    await waitFor(() => expect(state.load).toHaveBeenCalledTimes(2));
-    expect(
-      screen.getByText(/Commit something to the checked-out branch/),
-    ).toBeTruthy();
+    expect(state.load).toHaveBeenCalledTimes(1);
     expect(
       screen.queryByRole("button", { name: "Review latest commit" }),
     ).toBeNull();
+  });
+
+  it("guides an empty hooked repository while no automatic agent runs", async () => {
+    state.automaticAvailable = false;
+    state.repos = [{ ...defaultRepos()[0], head_sha: "", no_commits: true }];
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    expect(
+      screen.getByText(/Commit something to the checked-out branch/),
+    ).toBeTruthy();
+  });
+
+  it("guides a ready card whose branch becomes unborn", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(FirstReview);
+      await screen.findByRole("button", { name: "Review latest commit" });
+      state.repos = [{ ...defaultRepos()[0], head_sha: "", no_commits: true }];
+      await vi.advanceTimersByTimeAsync(5000);
+      await screen.findByText(/Commit something to the checked-out branch/);
+      expect(
+        screen.queryByRole("button", { name: "Review latest commit" }),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the review button when Git fails for another reason", async () => {

@@ -374,9 +374,8 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
+            repositories = result.repositories;
             path = "";
-            // Only the repository list reports each one's latest commit.
-            load();
             stores.roborevDaemon?.loadStatus();
           }),
         ),
@@ -408,9 +407,8 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
+            repositories = result.repositories;
             hookErrors.delete(rootPath);
-            // Only the repository list reports each one's latest commit.
-            load();
             stores.roborevDaemon?.loadStatus();
           }),
         ),
@@ -450,8 +448,8 @@
       ).pipe(
         Effect.tap((result) =>
           Effect.sync(() => {
+            repositories = result.repositories;
             resumeErrors.delete(rootPath);
-            load();
             stores.roborevDaemon?.loadStatus();
           }),
         ),
@@ -478,17 +476,12 @@
     rowRequests.add(req);
   }
 
-  // While setup is incomplete or paused, a repository has no commit, or a hook
-  // install was refused with no Retry, the fix happens outside the browser
-  // (terminal or coding agent). Poll periodically and refetch on focus so the
-  // page updates without a manual reload.
-  const refused = $derived(
-    [...hookErrors.values()].some((error) => !error.retry),
-  );
+  // Setup, a paused state, a hook install refused with no Retry, and a branch
+  // with no commit are fixed outside the browser (terminal or coding agent),
+  // and a checkout can change under the ready card. Poll periodically and
+  // refetch on focus so the page updates without a manual reload.
   $effect(() => {
     if (repositories === null || !statusKnown) return;
-    if (ready && !refused && !repositories.some((repo) => repo.no_commits))
-      return;
     const onFocus = () => refreshExternalState();
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") refreshExternalState();
@@ -1028,6 +1021,14 @@
                 </p>
               {/if}
             {/if}
+            {#each reviewing as repo (repo.root_path)}
+              {#if repo.no_commits}
+                <div class="details">
+                  <span class="name">{repo.name}</span>
+                  {@render commitGuidance(repo)}
+                </div>
+              {/if}
+            {/each}
           {/if}
         </div>
       </li>
