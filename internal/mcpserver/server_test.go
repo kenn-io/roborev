@@ -497,6 +497,98 @@ func TestListJobsReportsSkipReason(t *testing.T) {
 	assert.Empty(t, out.Jobs[0].Verdict)
 }
 
+func TestGetReviewUnavailableStates(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      map[string]any
+		jobs      []storage.ReviewJob
+		lookupErr error
+		state     string
+	}{
+		{"running by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}}, nil, "pending"},
+		{"queued by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, WebURL: "https://example.com/reviews/9"}}, nil, "pending"},
+		{"no job by full SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, nil, nil, "not_queued"},
+		{"fix by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, "not_queued"},
+		{"no job by ID", map[string]any{"job_id": 9}, nil, nil, ""},
+		{"fix by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, ""},
+		{"task by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, Status: storage.JobStatusQueued}}, nil, ""},
+		{"failed", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusFailed, Error: "agent failed"}}, nil, "failed"},
+		{"canceled", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusCanceled}}, nil, "canceled"},
+		{"skipped by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusSkipped, SkipReason: "no matching files"}}, nil, "skipped"},
+		{"lookup denied", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, nil, NewError(ErrorCodeUnavailable, "denied"), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &fakeBackend{listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
+				return JobsPage{Jobs: tt.jobs}, tt.lookupErr
+			}}
+			result := callTool(t, connectSession(t, backend), "roborev_get_review", tt.args)
+			if tt.state == "" {
+				require.True(t, result.IsError)
+				var failure toolErrorOutput
+				decodeText(t, result, &failure)
+				if tt.lookupErr != nil {
+					assert.Equal(t, ErrorCodeUnavailable, failure.Error.Code)
+				} else {
+					assert.Equal(t, ErrorCodeNotFound, failure.Error.Code)
+				}
+				return
+			}
+			require.False(t, result.IsError)
+			var out map[string]any
+			decodeText(t, result, &out)
+			assert.Equal(t, tt.state, out["review_state"])
+			assert.NotEmpty(t, out["note"])
+			assert.IsType(t, "", out["output"])
+			assert.Empty(t, out["output"])
+			for _, key := range []string{"id", "created_at", "closed"} {
+				assert.NotContains(t, out, key)
+			}
+			if tt.state == "pending" {
+				assert.InDelta(t, float64(9), out["job_id"], 0)
+				assert.Equal(t, string(tt.jobs[0].Status), out["job"].(map[string]any)["status"])
+				if tt.jobs[0].WebURL != "" {
+					assert.Equal(t, tt.jobs[0].WebURL, out["web_url"])
+				}
+			}
+			if tt.state == "failed" || tt.state == "canceled" || tt.state == "skipped" {
+				assert.InDelta(t, float64(9), out["job_id"], 0)
+				job := out["job"].(map[string]any)
+				assert.Equal(t, tt.state, job["status"])
+				if tt.state == "failed" {
+					assert.Equal(t, "agent failed", job["error"])
+				}
+				if tt.state == "skipped" {
+					assert.Equal(t, "no matching files", job["skip_reason"])
+				}
+			}
+		})
+	}
+}
+
+func TestGetReviewFinishesDuringLookup(t *testing.T) {
+	calls := 0
+	backend := &fakeBackend{
+		getReviewFn: func(context.Context, ReviewRef) (*storage.Review, error) {
+			calls++
+			if calls == 1 {
+				return nil, NewError(ErrorCodeNotFound, "review not found")
+			}
+			return &storage.Review{ID: 3, JobID: 9, Output: "done"}, nil
+		},
+		listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
+			return JobsPage{Jobs: []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusDone}}}, nil
+		},
+	}
+	result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"job_id": 9})
+	require.False(t, result.IsError)
+	var out map[string]any
+	decodeText(t, result, &out)
+	assert.Equal(t, 2, calls)
+	assert.Equal(t, "done", out["output"])
+	assert.NotContains(t, out, "review_state")
+}
+
 func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -115,15 +115,17 @@ type reviewRefInput struct {
 }
 
 type reviewOutput struct {
+	ReviewState   string                 `json:"review_state,omitempty" jsonschema:"pending, not_queued, failed, canceled, or skipped when the review is not available"`
+	Note          string                 `json:"note,omitempty"`
 	WebURL        string                 `json:"web_url,omitempty" jsonschema:"browser URL for this review on its owning daemon; use this URL when linking to the review"`
-	ID            int64                  `json:"id"`
-	JobID         int64                  `json:"job_id"`
-	Agent         string                 `json:"agent"`
+	ID            int64                  `json:"id,omitempty" jsonschema:"review id; unset when review_state is set"`
+	JobID         int64                  `json:"job_id,omitempty"`
+	Agent         string                 `json:"agent" jsonschema:"review agent; empty when not available"`
 	Verdict       string                 `json:"verdict,omitempty"`
-	Closed        bool                   `json:"closed"`
+	Closed        *bool                  `json:"closed,omitempty" jsonschema:"whether the review is closed; unset when review_state is set"`
 	FindingCounts *storage.FindingCounts `json:"finding_counts,omitempty"`
-	CreatedAt     time.Time              `json:"created_at"`
-	Output        string                 `json:"output"`
+	CreatedAt     time.Time              `json:"created_at,omitzero" jsonschema:"review creation time; unset when review_state is set"`
+	Output        string                 `json:"output" jsonschema:"review text; empty when not available"`
 	Job           *jobRow                `json:"job,omitempty"`
 	// SynthesisJobID is set for a panel member: the synthesis parent to
 	// comment on and close instead of the member.
@@ -207,7 +209,7 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_review",
 		Description: "Return the full review output, verdict, and finding counts for a job id " +
-			"or the latest review of a commit SHA.",
+			"or the latest review of a commit SHA. When a review is unavailable because its job is queued, running, failed, canceled, or skipped, or no review job matches a commit, return review_state and a note instead of an error.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -425,6 +427,20 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		return reviewOutput{}, err
 	}
 	review, err := s.backend.GetReview(ctx, ref)
+	if errorCode(err) == ErrorCodeNotFound {
+		job, lookupErr := s.resolveJob(ctx, ref, isSHAReviewJob)
+		if lookupErr != nil {
+			return reviewOutput{}, lookupErr
+		}
+		switch {
+		case job == nil && ref.JobID <= 0:
+			return reviewOutput{ReviewState: "not_queued", Note: "No review job matches this exact reference. If it's an abbreviated commit ID, try again with the full SHA. A job may not have been queued yet; try again later, though it may never be queued."}, nil
+		case job != nil && job.IsReadableReview() && job.Status != storage.JobStatusDone:
+			return unavailableReview(job), nil
+		case job != nil && job.IsReadableReview() && job.Status == storage.JobStatusDone:
+			review, err = s.backend.GetReview(ctx, ref)
+		}
+	}
 	if err != nil {
 		return reviewOutput{}, err
 	}
@@ -433,7 +449,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		ID:        review.ID,
 		JobID:     review.JobID,
 		Agent:     review.Agent,
-		Closed:    review.Closed,
+		Closed:    &review.Closed,
 		CreatedAt: review.CreatedAt,
 		Output:    review.Output,
 	}
@@ -460,6 +476,21 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		}
 	}
 	return out, nil
+}
+
+// unavailableReview describes a review job that has no review to return:
+// pending while queued or running, otherwise in the job's terminal state.
+func unavailableReview(job *storage.ReviewJob) reviewOutput {
+	row := newJobRow(job)
+	out := reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row}
+	switch job.Status {
+	case storage.JobStatusQueued, storage.JobStatusRunning:
+		out.Note = "The review is still queued or running. Call roborev_get_review again once job.status is done."
+	default:
+		out.ReviewState = string(job.Status)
+		out.Note = "This job ended with no review. Read job.error or job.skip_reason for why."
+	}
+	return out
 }
 
 // panelSynthesisJobID returns the job ID of a panel run's synthesis parent,
@@ -649,7 +680,7 @@ func privateSearchError(err error) error {
 // its comments. Backend failures propagate; only a missing job falls back to
 // the direct lookup, where legacy commit comments may still exist.
 func (s *Server) allComments(ctx context.Context, ref ReviewRef) ([]storage.Response, error) {
-	job, err := s.resolveJob(ctx, ref)
+	job, err := s.resolveJob(ctx, ref, isCanonicalReviewJob)
 	if err != nil {
 		return nil, err
 	}
@@ -675,11 +706,9 @@ func (s *Server) allComments(ctx context.Context, ref ReviewRef) ([]storage.Resp
 }
 
 // resolveJob finds the job a review reference points at: the job itself by
-// ID, or the newest canonical review job for a commit SHA. Fix, task, and
-// panel member jobs can share a reviewed SHA and are skipped, matching the
-// storage layer's SHA review lookup. It returns nil without error when no
-// job matches.
-func (s *Server) resolveJob(ctx context.Context, ref ReviewRef) (*storage.ReviewJob, error) {
+// ID, or the newest job matching the selection rule for a commit SHA.
+// It returns nil without error when no job matches.
+func (s *Server) resolveJob(ctx context.Context, ref ReviewRef, matches func(*storage.ReviewJob) bool) (*storage.ReviewJob, error) {
 	if ref.JobID > 0 {
 		page, err := s.backend.ListJobs(ctx, JobsQuery{ID: ref.JobID, Limit: 1})
 		if err != nil {
@@ -697,7 +726,7 @@ func (s *Server) resolveJob(ctx context.Context, ref ReviewRef) (*storage.Review
 			return nil, err
 		}
 		for i := range page.Jobs {
-			if isCanonicalReviewJob(&page.Jobs[i]) {
+			if matches(&page.Jobs[i]) {
 				return &page.Jobs[i], nil
 			}
 		}
@@ -717,6 +746,19 @@ func isCanonicalReviewJob(job *storage.ReviewJob) bool {
 	}
 	return job.IsReviewJob() || job.JobType == storage.JobTypeCompact ||
 		job.IsSynthesisJob()
+}
+
+// isSHAReviewJob matches GetReviewByCommitSHA's job type and panel filters.
+func isSHAReviewJob(job *storage.ReviewJob) bool {
+	if job.PanelRole == storage.PanelRoleMember {
+		return false
+	}
+	switch job.JobType {
+	case storage.JobTypeReview, storage.JobTypeRange, storage.JobTypeDirty, storage.JobTypeSynthesis, storage.JobTypeCompact:
+		return true
+	default:
+		return false
+	}
 }
 
 // findingCountsFromStructured derives severity counts from the stored

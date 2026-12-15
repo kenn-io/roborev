@@ -64,6 +64,41 @@ func TestMCPEndpointIsOffByDefault(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
+func TestMCPPendingReviewUsesCanonicalJob(t *testing.T) {
+	server, db := newMCPTestServer(t, true)
+	repo, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, "abc123abc123abc123abc123abc123abc123abcd", "Author", "Subject", time.Now())
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "test"})
+	require.NoError(t, err)
+	other, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET job_type = '' WHERE id = ?", other.ID)
+	require.NoError(t, err)
+
+	api := httptest.NewServer(server.httpServer.Handler)
+	t.Cleanup(api.Close)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: api.URL + mcpserver.HTTPPath, DisableStandaloneSSE: true}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	call := func(args map[string]any) map[string]any {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev_get_review", Arguments: args})
+		require.NoError(t, err)
+		require.False(t, result.IsError, "%v", result.Content)
+		var out map[string]any
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
+		return out
+	}
+	for _, args := range []map[string]any{{"sha": commit.SHA}, {"job_id": job.ID}} {
+		out := call(args)
+		assert.Equal(t, "pending", out["review_state"])
+		assert.EqualValues(t, job.ID, out["job_id"])
+	}
+}
+
 func TestMCPEndpointServesInProcessBackend(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
