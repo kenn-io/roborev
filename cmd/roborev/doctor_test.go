@@ -31,7 +31,6 @@ import (
 // daemon is down.
 type fakeDoctorDaemon struct {
 	ping           *daemon.PingInfo
-	health         *generated.HealthStatus
 	agents         *doctorDaemonAgents
 	jobs           []generated.ReviewJob
 	summary        *generated.Summary
@@ -63,9 +62,6 @@ func (f fakeDoctorDaemon) Status(context.Context) (*generated.DaemonStatus, erro
 }
 
 func (f fakeDoctorDaemon) Health(context.Context) (*generated.HealthStatus, error) {
-	if f.health != nil {
-		return f.health, nil
-	}
 	return &generated.HealthStatus{Healthy: true}, nil
 }
 
@@ -89,17 +85,6 @@ func (f fakeDoctorDaemon) RegisteredRepo(_ context.Context, path string) (*gener
 
 func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
 	return !f.untracked, nil
-}
-
-func TestDoctorDaemonHealthFixDoesNotSuggestRestart(t *testing.T) {
-	message := "Roborev could not check whether gemini is signed in."
-	ping := &daemon.PingInfo{OK: true}
-	env := &doctorEnv{ctx: t.Context(), ping: ping, daemon: fakeDoctorDaemon{ping: ping, health: &generated.HealthStatus{
-		Components: []generated.ComponentHealth{{Name: "agents", Message: &message}},
-	}}}
-	check := findDoctorCheck(t, checkDoctorDaemon(env), "daemon.health")
-	assert.Contains(t, check.Details[0], message)
-	assert.NotContains(t, check.Fix, "restart")
 }
 
 func TestDoctorChangedRepository(t *testing.T) {
@@ -707,32 +692,6 @@ func TestDoctorReviewPanels(t *testing.T) {
 		require.Len(t, checks, 1)
 		assert.Equal(t, doctorFail, checks[0].Status)
 		assert.Equal(t, []string{broken.Error}, checks[0].Details)
-	})
-
-	t.Run("an unfinished sign-in check does not ask to install the agent", func(t *testing.T) {
-		unchecked := okPanel
-		unchecked.Members = nil
-		unchecked.Error = `panel member "sec": Roborev could not check whether claude-code is signed in.`
-		env := &doctorEnv{
-			ctx:          t.Context(),
-			global:       &config.Config{},
-			daemonAgents: &doctorDaemonAgents{Panels: []daemon.DoctorPanel{unchecked}},
-		}
-		checks, _ := checkDoctorReviewAgents(env)
-		require.Len(t, checks, 1)
-		assert.Equal(t, doctorWarn, checks[0].Status)
-		assert.Contains(t, checks[0].Summary, "could not check")
-		assert.NotContains(t, checks[0].Fix, "install")
-		assert.Contains(t, checks[0].Fix, "rerun 'roborev doctor'")
-
-		synth := okPanel
-		synth.Synthesis = agent.Diagnosis{Name: "claude-code", Error: "Roborev could not check whether claude-code is signed in."}
-		env.daemonAgents = &doctorDaemonAgents{Panels: []daemon.DoctorPanel{synth}}
-		checks, _ = checkDoctorReviewAgents(env)
-		require.Len(t, checks, 1)
-		assert.Equal(t, doctorWarn, checks[0].Status)
-		assert.Contains(t, checks[0].Summary, "could not check")
-		assert.NotContains(t, checks[0].Fix, "install")
 	})
 
 	t.Run("a missing synthesis agent fails the panel", func(t *testing.T) {

@@ -124,7 +124,6 @@
     branch: "ready" | "paused" | "setup";
     agent: "ok" | "manual" | "automatic";
     signIn: string;
-    signInUnchecked: boolean;
     agentName: string;
   };
   let frozenView = $state<View | null>(null);
@@ -162,9 +161,6 @@
   // Set when a signed-out agent is what keeps automatic reviews from running.
   const signIn = $derived(
     stores.roborevDaemon?.getAutomaticReviewAgentSignIn() ?? "",
-  );
-  const automaticSignInUnchecked = $derived(
-    stores.roborevDaemon?.getAutomaticReviewAgentSignInUnchecked() ?? false,
   );
   // Agent availability defaults to true until the daemon first reports
   // status, so wait for that report before showing a step as done.
@@ -239,7 +235,6 @@
     branch: ready ? "ready" : allPaused ? "paused" : "setup",
     agent: !automaticNoAgent ? "ok" : manualNoAgent ? "manual" : "automatic",
     signIn,
-    signInUnchecked: automaticSignInUnchecked,
     agentName,
   });
   // The click's own view holds while it runs, so a poll that flips the agent
@@ -804,9 +799,7 @@
             {:else if shown.agent !== "ok"}
               <span class="state warning"
                 >{shown.signIn
-                  ? shown.signInUnchecked
-                    ? "Check sign-in"
-                    : "Sign-in needed"
+                  ? "Sign-in needed"
                   : shown.agent === "manual"
                     ? "No review agent"
                     : "Unavailable"}</span
@@ -817,12 +810,8 @@
             {#if shown.signIn}
               <p class="hint"><CodeText text={shown.signIn} /></p>
               <p class="subhint">
-                {#if shown.signInUnchecked}
-                  Click Check again to retry.
-                {:else}
-                  After you sign in, click Check again. A warning left by a
-                  failed review clears on the agent's next successful run.
-                {/if}
+                After you sign in, click Check again. A warning left by a failed
+                review clears on the agent's next successful run.
               </p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}
