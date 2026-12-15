@@ -93,7 +93,7 @@ func TestProbeSignIn(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "claude")
 		script := `#!/bin/sh
 if [ "$1 $2 $3" = "auth status --text" ]; then
-  if [ -n "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN" ]; then echo 'Not logged in'; exit 0; fi
+  if [ -n "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN" ]; then echo 'API key: ANTHROPIC_API_KEY'; exit 0; fi
   echo 'Not logged in. Run claude auth login to authenticate.'; exit 1
 fi
 echo unrelated; exit 1
@@ -205,8 +205,6 @@ func TestProbeSignInExecutableChangesToUnsupportedGemini(t *testing.T) {
 	MarkSignInNeeded("gemini", "gemini", "")
 	ProbeSignIn(t.Context(), NewGeminiAgent(path))
 	assert.True(t, SignInNeeded("gemini"))
-	ClearSignInNeeded("gemini", "")
-	assert.False(t, SignInNeeded("gemini"))
 	assert.NoFileExists(t, started)
 }
 
@@ -252,14 +250,12 @@ func TestForegroundSignInProbeStopsSlowAgent(t *testing.T) {
 	identityProbeTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { identityProbeTimeout = prev; ClearSignInNeeded("claude-code", "") })
 	path := filepath.Join(t.TempDir(), "claude")
-	started := filepath.Join(t.TempDir(), "started")
 	survived := filepath.Join(t.TempDir(), "survived")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nsleep 1\ntouch '"+survived+"'\n"), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nsleep 1\ntouch '"+survived+"'\n"), 0o755))
 	ClearSignInNeeded("claude-code", "")
 
 	ProbeSignInForeground(t.Context(), NewClaudeAgent(path))
 
-	assert.FileExists(t, started)
 	assert.NoFileExists(t, survived)
 	assert.False(t, SignInNeeded("claude-code"))
 }

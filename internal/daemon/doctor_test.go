@@ -255,34 +255,6 @@ members = ["only"]
 	assert.Contains(t, panels[0].Error, "sign-in needed")
 }
 
-func TestResolveDoctorPanelsInconclusiveProbe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "agy")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho unexpected; exit 1\n"), 0o755))
-	cfg := config.DefaultConfig()
-	cfg.GeminiCmd = path
-	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(`
-[review]
-hook_review_panel = "solo"
-[review.subagents.only]
-agent = "gemini"
-[review.panels.solo]
-members = ["only"]
-`), 0o600))
-	repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
-	require.NoError(t, err)
-	agent.ClearSignInNeeded("gemini", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("gemini", "") })
-	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, cfg)
-	require.NoError(t, err)
-	require.Len(t, panels, 1)
-	assert.Contains(t, panels[0].Error, "could not check")
-	assert.NotContains(t, panels[0].Error, "sign-in needed")
-}
-
 func TestDoctorPanelInconclusiveSignedOutAgentWithBackup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")

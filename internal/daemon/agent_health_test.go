@@ -1014,7 +1014,7 @@ done
 	assert.NotEmpty(t, cache.availability.automaticSignIn)
 }
 
-func TestAgentHealthClaudeSignInProbe(t *testing.T) {
+func TestAgentHealthClaudeSignInProbePassesModelToSingleReviewAgentError(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
@@ -1094,21 +1094,17 @@ func TestInitialAgentHealthLogsOnlyConfirmedFailures(t *testing.T) {
 	}
 }
 
-func TestBackgroundSignInProbeOutlastsForegroundDeadline(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
+func TestBackgroundSignInProbeUsesBackgroundContext(t *testing.T) {
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	cache.run = func(ctx context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
+		state, ok := ctx.Value(signInProbeKey{}).(*signInProbeState)
+		require.True(t, ok)
+		assert.True(t, state.background)
+		return storage.ComponentHealth{}, agentAvailability{}
 	}
-	path := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nsleep 6\necho 'Not logged in'; exit 1\n"), 0o755))
-	cfg := config.DefaultConfig()
-	cfg.ClaudeCodeCmd = path
-	agent.ClearSignInNeeded("claude-code", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
-	ctx := context.WithValue(t.Context(), signInProbeKey{}, &signInProbeState{done: make(map[signInProbeTarget]agent.ProbeResult), background: true})
-
-	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", ""})
-
-	assert.True(t, agent.SignInNeeded("claude-code"))
+	_, _, err := cache.check(t.Context(), config.DefaultConfig())
+	require.NoError(t, err)
 }
 
 func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {

@@ -18,9 +18,9 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func settingsTestServer(t *testing.T) (*Server, string) {
+func settingsTestServer(t *testing.T, pathEnv string) (*Server, string) {
 	t.Helper()
-	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PATH", pathEnv)
 	server, _, dir := newTestServer(t)
 	path := filepath.Join(dir, "config.toml")
 	cfg := config.DefaultConfig()
@@ -61,7 +61,7 @@ func putLocalWebSettings(t *testing.T, server *Server, update WebSettingsUpdate)
 func TestWebSettingsRejectStaleDraft(t *testing.T) {
 	for _, source := range []string{"settings", "external edit"} {
 		t.Run(source, func(t *testing.T) {
-			server, path := settingsTestServer(t)
+			server, path := settingsTestServer(t, t.TempDir())
 			response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 			var first WebSettings
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &first))
@@ -87,7 +87,7 @@ func TestWebSettingsRejectStaleDraft(t *testing.T) {
 }
 
 func TestWebSettingsRevisionIgnoresSecretChanges(t *testing.T) {
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 	var settings WebSettings
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
@@ -102,7 +102,7 @@ func TestWebSettingsRevisionIgnoresSecretChanges(t *testing.T) {
 }
 
 func TestWebSettingsSaveAndReload(t *testing.T) {
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	original, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, append([]byte("future_option = 'kept'\n"), original...), 0o600))
@@ -132,7 +132,7 @@ func TestWebSettingsMarkSignedOutAgent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a shell-script stub for the agent CLI")
 	}
-	server, _ := settingsTestServer(t)
+	server, _ := settingsTestServer(t, t.TempDir())
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755))
 	t.Setenv("PATH", bin)
@@ -163,7 +163,7 @@ func TestWebSettingsProbesUnselectedAgent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
-	server, _ := settingsTestServer(t)
+	server, _ := settingsTestServer(t, t.TempDir())
 	bin := t.TempDir()
 	path := filepath.Join(bin, "claude")
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
@@ -190,7 +190,7 @@ func TestWebSettingsProbesUnselectedAgent(t *testing.T) {
 }
 
 func TestWebSettingsExposeAndClearOverrides(t *testing.T) {
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	cfg, err := config.LoadGlobalClientFrom(path)
 	require.NoError(t, err)
 	cfg.ReviewAgentHigh = "claude-code"
@@ -240,7 +240,7 @@ func TestWebSettingsExposeAndClearOverrides(t *testing.T) {
 }
 
 func TestWebSettingsRejectInvalidDaemonConfigBeforeSave(t *testing.T) {
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	original := "review_agent = 'codex'\n[web]\nauth_token_file = 'missing-token'\n"
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
@@ -260,9 +260,7 @@ func TestWebSettingsRejectInvalidDaemonConfigBeforeSave(t *testing.T) {
 }
 
 func TestWebSettingsApplyToNextReview(t *testing.T) {
-	path := os.Getenv("PATH")
-	server, _ := settingsTestServer(t)
-	t.Setenv("PATH", path)
+	server, _ := settingsTestServer(t, os.Getenv("PATH"))
 	repo := testutil.NewGitRepo(t)
 	sha := repo.CommitFiles(map[string]string{"included.txt": "VISIBLE_CHANGE\n", "generated/output.txt": "EXCLUDED_CHANGE\n"}, "review input")
 	cfg, err := config.LoadGlobalClientFrom(server.configWatcher.configPath)
@@ -288,7 +286,7 @@ func TestWebSettingsApplyToNextReview(t *testing.T) {
 }
 
 func TestWebSettingsRejectsInvalidValues(t *testing.T) {
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	original, err := os.ReadFile(path)
 	require.NoError(t, err)
 	cfg, err := config.LoadGlobalClientFrom(path)
@@ -310,7 +308,7 @@ func TestWebSettingsRejectsInvalidValues(t *testing.T) {
 func TestWebSettingsBrowserAccess(t *testing.T) {
 	for _, mode := range []string{"remote browser", "bearer"} {
 		t.Run(mode, func(t *testing.T) {
-			server, path := settingsTestServer(t)
+			server, path := settingsTestServer(t, t.TempDir())
 			request := browserRequest(t.Context(), http.MethodPut, "/api/ui/settings", WebSettingsUpdate{Review: WebWorkflowSettings{Agent: "claude-code"}, ExcludePatterns: []string{}, Overrides: []WebSettingsOverride{}, Budget: WebBudgetSettings{AgentCosts: map[string]int{}}})
 			var handler http.Handler
 			if mode == "remote browser" {
@@ -338,7 +336,7 @@ func TestWebSettingsBrowserAccess(t *testing.T) {
 
 func TestWebSettingsLimits(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	server, _ := settingsTestServer(t)
+	server, _ := settingsTestServer(t, t.TempDir())
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 	var settings WebSettings
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
@@ -362,7 +360,7 @@ func TestWebSettingsLimits(t *testing.T) {
 }
 
 func TestWebSettingsBudgetAliases(t *testing.T) {
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	original := "[budget.agent_costs]\nclaude = 12 # keep\ncodex = 5\n"
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
@@ -399,7 +397,7 @@ func TestWebSettingsBudgetAliases(t *testing.T) {
 }
 
 func TestWebSettingsAddsPriceBeforeBudgetTable(t *testing.T) {
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	require.NoError(t, os.WriteFile(path, []byte("[budget.agent_costs]\ncodex = 3\n[budget]\nenabled = false\n"), 0o600))
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 	var settings WebSettings
@@ -413,7 +411,7 @@ func TestWebSettingsAddsPriceBeforeBudgetTable(t *testing.T) {
 }
 
 func TestWebSettingsPinnedWorkers(t *testing.T) {
-	server, _ := settingsTestServer(t)
+	server, _ := settingsTestServer(t, t.TempDir())
 	WithPinnedMaxWorkers(8)(server)
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 	var settings WebSettings
@@ -435,7 +433,7 @@ func TestWebSettingsPinnedWorkers(t *testing.T) {
 
 func TestWebSettingsSavesInlineBudget(t *testing.T) {
 	original := "budget = { enabled = false, agent_costs = { codex = 12 } }\n"
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
 	var settings WebSettings
@@ -446,7 +444,7 @@ func TestWebSettingsSavesInlineBudget(t *testing.T) {
 }
 
 func TestWebSettingsWorkerAndRetentionBounds(t *testing.T) {
-	server, path := settingsTestServer(t)
+	server, path := settingsTestServer(t, t.TempDir())
 	cfg, err := config.LoadGlobalClientFrom(path)
 	require.NoError(t, err)
 	cfg.MaxWorkers = 300
