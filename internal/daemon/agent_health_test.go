@@ -320,7 +320,7 @@ func TestAgentHealthCache(t *testing.T) {
 				return unhealthy, agentAvailability{manual: true, automaticSignIn: "sign in"}
 			})
 			var firsts []storage.ComponentHealth
-			c.onFirst = func(h storage.ComponentHealth) { firsts = append(firsts, h) }
+			c.onFirst = func(h storage.ComponentHealth, _ []string) { firsts = append(firsts, h) }
 			c.start(cfg)
 			<-started
 			start := time.Now()
@@ -1049,6 +1049,19 @@ func TestReviewAgentInconclusiveProbe(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	health, _ = reviewAgentHealth(t.Context(), cfg)
 	assert.True(t, health.Healthy, health.Message)
+}
+
+func TestInitialAgentHealthLogsOnlyConfirmedFailures(t *testing.T) {
+	errors, _ := createTestErrorLog(t)
+	s := &Server{errorLog: errors}
+	unchecked := signInNeededMarker + "Roborev could not check whether claude-code is signed in."
+	s.logInitialAgentHealth(storage.ComponentHealth{}, []string{unchecked})
+	assert.Empty(t, errors.Recent())
+	s.logInitialAgentHealth(storage.ComponentHealth{}, []string{unchecked, "agent codex unavailable"})
+	entries := errors.Recent()
+	require.Len(t, entries, 1)
+	assert.Contains(t, entries[0].Message, "agent codex unavailable")
+	assert.NotContains(t, entries[0].Message, "could not check")
 }
 
 func TestBackgroundSignInProbeOutlastsForegroundDeadline(t *testing.T) {

@@ -156,6 +156,27 @@ func displaySignInProblem(message string) string {
 	return strings.ReplaceAll(message, signInNeededMarker+inconclusiveSignInPrefix, inconclusiveSignInPrefix)
 }
 
+func (s *Server) logInitialAgentHealth(health storage.ComponentHealth, problems []string) {
+	if health.Healthy {
+		return
+	}
+	var confirmed []string
+	for _, problem := range problems {
+		if SignInUnchecked(problem) {
+			log.Printf("Warning: %s", displaySignInProblem(problem))
+		} else {
+			confirmed = append(confirmed, problem)
+		}
+	}
+	if len(confirmed) > 0 {
+		message := "reviews will be rejected until their agent can run: " + agentHealthMessage(confirmed)
+		log.Printf("Warning: %s", message)
+		if s.errorLog != nil {
+			s.errorLog.LogError("agents", message, 0)
+		}
+	}
+}
+
 // agentHealthCache serves the agents health component without running the
 // check inside a health request. The check can run an agent executable to
 // identify it, and that can hang, while roborev status stops waiting for
@@ -169,7 +190,7 @@ type agentHealthCache struct {
 	// run performs one check; it is a field so tests can control it.
 	run func(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability)
 	// onFirst, when set, receives the first completed result.
-	onFirst func(storage.ComponentHealth)
+	onFirst func(storage.ComponentHealth, []string)
 	// repos, when set, lists the watched checkouts. Manual and automatic review
 	// availability follow the configs each checkout selects, whatever the
 	// global agent can run.
@@ -382,6 +403,7 @@ func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (stora
 			}
 			health.Healthy = len(problems) == 0
 			health.Message = agentHealthMessage(problems)
+			availability.problems = problems
 		}
 	}
 	return health, availability, repoErr
@@ -399,7 +421,7 @@ func (c *agentHealthCache) storeLocked(seq uint64, cfg *config.Config, epoch uin
 		c.checkedConfig, c.checkedAt = cfg, time.Now()
 	}
 	if first && c.onFirst != nil {
-		c.onFirst(health)
+		c.onFirst(health, availability.problems)
 	}
 }
 

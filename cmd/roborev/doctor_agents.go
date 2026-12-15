@@ -251,6 +251,8 @@ func checkDoctorPanel(env *doctorEnv, p daemon.DoctorPanel) doctorCheck {
 		c.Details = []string{p.Error}
 		c.Fix = "fix the panel under [review.panels] and [review.subagents], or install the missing agent" + restart
 		if daemon.SignInUnchecked(p.Error) {
+			c.Status = doctorWarn
+			c.Summary = label + ": could not check an agent's sign-in"
 			c.Fix = doctorUncheckedSignInFix
 		}
 	case p.Synthesis.Name != "" && !p.Synthesis.Available:
@@ -259,6 +261,8 @@ func checkDoctorPanel(env *doctorEnv, p daemon.DoctorPanel) doctorCheck {
 		c.Details = []string{doctorFirstLine(p.Synthesis.Error)}
 		c.Fix = "install the synthesis agent or set synthesis_agent or synthesis_backup_agent on the panel" + restart
 		if daemon.SignInUnchecked(p.Synthesis.Error) {
+			c.Status = doctorWarn
+			c.Summary = fmt.Sprintf("%s: could not check synthesis agent %s's sign-in", label, p.Synthesis.Name)
 			c.Fix = doctorUncheckedSignInFix
 		}
 	default:

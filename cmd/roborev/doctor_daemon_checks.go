@@ -70,7 +70,7 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 		out = append(out, doctorCheck{
 			ID: "daemon.health", Category: "daemon", Status: doctorWarn,
 			Summary: "daemon reports unhealthy components", Details: unhealthy,
-			Fix: "run 'roborev status' for detail; 'roborev daemon restart' clears stuck workers",
+			Fix: "run 'roborev status' for detail",
 		})
 	}
 	if health.ErrorCount24H > 0 {

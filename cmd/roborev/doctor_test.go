@@ -31,6 +31,7 @@ import (
 // daemon is down.
 type fakeDoctorDaemon struct {
 	ping           *daemon.PingInfo
+	health         *generated.HealthStatus
 	agents         *doctorDaemonAgents
 	jobs           []generated.ReviewJob
 	summary        *generated.Summary
@@ -62,7 +63,21 @@ func (f fakeDoctorDaemon) Status(context.Context) (*generated.DaemonStatus, erro
 }
 
 func (f fakeDoctorDaemon) Health(context.Context) (*generated.HealthStatus, error) {
+	if f.health != nil {
+		return f.health, nil
+	}
 	return &generated.HealthStatus{Healthy: true}, nil
+}
+
+func TestDoctorDaemonInconclusiveAgentHealth(t *testing.T) {
+	message := "Roborev could not check whether gemini is signed in."
+	ping := &daemon.PingInfo{OK: true}
+	env := &doctorEnv{ctx: t.Context(), ping: ping, daemon: fakeDoctorDaemon{ping: ping, health: &generated.HealthStatus{
+		Components: []generated.ComponentHealth{{Name: "agents", Message: &message}},
+	}}}
+	check := findDoctorCheck(t, checkDoctorDaemon(env), "daemon.health")
+	assert.Contains(t, check.Details[0], message)
+	assert.NotContains(t, check.Fix, "restart")
 }
 
 func (f fakeDoctorDaemon) FailedJobs(context.Context, time.Time) ([]generated.ReviewJob, error) {
@@ -705,7 +720,8 @@ func TestDoctorReviewPanels(t *testing.T) {
 		}
 		checks, _ := checkDoctorReviewAgents(env)
 		require.Len(t, checks, 1)
-		assert.Equal(t, doctorFail, checks[0].Status)
+		assert.Equal(t, doctorWarn, checks[0].Status)
+		assert.Contains(t, checks[0].Summary, "could not check")
 		assert.NotContains(t, checks[0].Fix, "install")
 		assert.Contains(t, checks[0].Fix, "rerun 'roborev doctor'")
 
@@ -714,6 +730,8 @@ func TestDoctorReviewPanels(t *testing.T) {
 		env.daemonAgents = &doctorDaemonAgents{Panels: []daemon.DoctorPanel{synth}}
 		checks, _ = checkDoctorReviewAgents(env)
 		require.Len(t, checks, 1)
+		assert.Equal(t, doctorWarn, checks[0].Status)
+		assert.Contains(t, checks[0].Summary, "could not check")
 		assert.NotContains(t, checks[0].Fix, "install")
 	})
 
