@@ -23,6 +23,10 @@ var signInErrorPattern = regexp.MustCompile(
 var (
 	signedOut     sync.Map
 	probedSignOut sync.Map
+	// probedKnown holds each agent whose sign-in state some check or run has
+	// settled, and probedUnknown each agent whose probes have settled nothing.
+	probedKnown   sync.Map
+	probedUnknown sync.Map
 	signInEpoch   atomic.Uint64
 )
 
@@ -75,6 +79,43 @@ func SignInMessageForModel(name, model string) string {
 	return signInMessage(name, c)
 }
 
+// SignInProblemForModel returns the sentence that keeps the selected route from
+// running: that it isn't signed in, or that its sign-in couldn't be checked. It
+// returns "" when the route can run.
+func SignInProblemForModel(name, model string) string {
+	if SignInNeededForModel(name, model) {
+		return SignInMessageForModel(name, model)
+	}
+	if SignInUnknownForModel(name, model) {
+		return SignInUnknownMessage(name)
+	}
+	return ""
+}
+
+// SignInUnknownMessage is the message a person sees when no check has settled
+// whether name is signed in.
+func SignInUnknownMessage(name string) string {
+	return fmt.Sprintf("%s's sign-in couldn't be checked.", CanonicalName(name))
+}
+
+// IsSignInUnknownMessage reports whether msg has the shape SignInUnknownMessage
+// writes.
+func IsSignInUnknownMessage(msg string) bool {
+	name, ok := strings.CutSuffix(msg, "'s sign-in couldn't be checked.")
+	return ok && name != "" && msg == SignInUnknownMessage(name)
+}
+
+// SignInUnknownForModel reports whether the first probe of the selected route
+// ended without an answer and nothing else has settled its sign-in state.
+func SignInUnknownForModel(name, model string) bool {
+	key := signInKey(name, model)
+	if key.proxy {
+		return false
+	}
+	_, ok := probedUnknown.Load(key.name)
+	return ok
+}
+
 // SignInErrorText returns the stored job error for a signed-out agent whose
 // failed run used command: the sign-in instruction, then the agent's own
 // output under Details.
@@ -115,7 +156,18 @@ func signInKey(name, model string) signInStateKey {
 func MarkSignInNeeded(name, command string, model string) {
 	key := signInKey(name, model)
 	signedOut.Store(key, command)
+	if !key.proxy {
+		settleSignIn(key.name)
+	}
 	signInEpoch.Add(1)
+}
+
+// settleSignIn records that a check or run has answered whether name is signed
+// in, so a later inconclusive probe keeps what was known.
+func settleSignIn(name string) bool {
+	probedKnown.Store(name, struct{}{})
+	_, wasUnknown := probedUnknown.LoadAndDelete(name)
+	return wasUnknown
 }
 
 // ClearSignInNeeded forgets a sign-in failure after a successful run.
@@ -125,6 +177,7 @@ func ClearSignInNeeded(name string, model string) {
 	probed := false
 	if !key.proxy {
 		_, probed = probedSignOut.LoadAndDelete(key.name)
+		probed = settleSignIn(key.name) || probed
 	}
 	if failed || probed {
 		signInEpoch.Add(1)
@@ -164,10 +217,39 @@ func SetProbedSignOut(name, command string, missing bool) {
 	} else {
 		probedSignOut.Delete(key)
 	}
+	if settleSignIn(key) {
+		signInEpoch.Add(1)
+	}
+}
+
+// SetProbedSignInUnknown records whether the first probe of name ended without
+// an answer.
+func SetProbedSignInUnknown(name string, unknown bool) {
+	key := CanonicalName(name)
+	if !unknown {
+		if _, was := probedUnknown.LoadAndDelete(key); was {
+			signInEpoch.Add(1)
+		}
+		return
+	}
+	if _, loaded := probedUnknown.LoadOrStore(key, struct{}{}); !loaded {
+		signInEpoch.Add(1)
+	}
+}
+
+// recordInconclusiveProbe keeps a sign-in state that is already known and
+// otherwise marks it unknown.
+func recordInconclusiveProbe(name string) {
+	key := CanonicalName(name)
+	if _, known := probedKnown.Load(key); !known {
+		SetProbedSignInUnknown(key, true)
+	}
 }
 
 // ProbeSignIn checks supported agents without starting a review. It reports
-// whether a probe was attempted.
+// whether a probe was attempted. A probe that ends without an answer keeps any
+// result already known; with none, the agent's sign-in is unknown until a
+// later probe, run, or the user's recheck settles it.
 func ProbeSignIn(ctx context.Context, a Agent) bool {
 	p, ok := a.(interface {
 		signInProbe() ([]string, []string, bool)
@@ -189,6 +271,7 @@ func ProbeSignIn(ctx context.Context, a Agent) bool {
 	cmd.Stdout, cmd.Stderr = output, output
 	err := cmd.Run()
 	if ctx.Err() != nil || output.truncated {
+		recordInconclusiveProbe(a.Name())
 		return true
 	}
 	if err == nil {
@@ -198,6 +281,8 @@ func ProbeSignIn(ctx context.Context, a Agent) bool {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
 		SetProbedSignOut(a.Name(), Executable(a), true)
+		return true
 	}
+	recordInconclusiveProbe(a.Name())
 	return true
 }

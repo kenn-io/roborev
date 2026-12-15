@@ -124,6 +124,7 @@
     branch: "ready" | "paused" | "setup";
     agent: "ok" | "manual" | "automatic";
     signIn: string;
+    signInUnknown: boolean;
     agentName: string;
   };
   let frozenView = $state<View | null>(null);
@@ -161,6 +162,10 @@
   // Set when a signed-out agent is what keeps automatic reviews from running.
   const signIn = $derived(
     stores.roborevDaemon?.getAutomaticReviewAgentSignIn() ?? "",
+  );
+  // Set when the agent's sign-in couldn't be checked, so it may be fine.
+  const signInUnknown = $derived(
+    stores.roborevDaemon?.getAutomaticReviewAgentSignInUnknown() ?? false,
   );
   // Agent availability defaults to true until the daemon first reports
   // status, so wait for that report before showing a step as done.
@@ -235,6 +240,7 @@
     branch: ready ? "ready" : allPaused ? "paused" : "setup",
     agent: !automaticNoAgent ? "ok" : manualNoAgent ? "manual" : "automatic",
     signIn,
+    signInUnknown,
     agentName,
   });
   // The click's own view holds while it runs, so a poll that flips the agent
@@ -798,11 +804,13 @@
               <span class="state">Checking...</span>
             {:else if shown.agent !== "ok"}
               <span class="state warning"
-                >{shown.signIn
-                  ? "Sign-in needed"
-                  : shown.agent === "manual"
-                    ? "No review agent"
-                    : "Unavailable"}</span
+                >{shown.signInUnknown
+                  ? "Sign-in unknown"
+                  : shown.signIn
+                    ? "Sign-in needed"
+                    : shown.agent === "manual"
+                      ? "No review agent"
+                      : "Unavailable"}</span
               >
             {/if}
           </div>
@@ -810,8 +818,12 @@
             {#if shown.signIn}
               <p class="hint"><CodeText text={shown.signIn} /></p>
               <p class="subhint">
-                After you sign in, click Check again. A warning left by a failed
-                review clears on the agent's next successful run.
+                {#if shown.signInUnknown}
+                  Click Check again to try once more.
+                {:else}
+                  After you sign in, click Check again. A warning left by a
+                  failed review clears on the agent's next successful run.
+                {/if}
               </p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}

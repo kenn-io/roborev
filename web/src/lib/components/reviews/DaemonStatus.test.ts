@@ -16,6 +16,7 @@ type DaemonStoreStub = {
   isAvailable: () => boolean;
   getReviewAgentsAvailable: () => boolean;
   getReviewAgentSignIn: () => string;
+  getReviewAgentSignInUnknown: () => boolean;
   getAutomaticReviewAgentsAvailable: () => boolean;
   getReviewAgentsChecking: () => boolean;
   getAutomaticReviewAgentSignIn?: () => string;
@@ -58,6 +59,7 @@ function createDaemonStore(version: string): DaemonStoreStub {
     isAvailable: () => true,
     getReviewAgentsAvailable: () => true,
     getReviewAgentSignIn: () => "",
+    getReviewAgentSignInUnknown: () => false,
     getAutomaticReviewAgentsAvailable: () => true,
     getReviewAgentsChecking: () => false,
     getVersion: () => version,
@@ -108,6 +110,22 @@ describe("DaemonStatus", () => {
     const indicator = screen.getByTitle(title);
     expect(indicator).toHaveTextContent(text);
     expect(indicator).toHaveClass("no-agent");
+  });
+
+  it("says the sign-in couldn't be checked, not that it's needed", () => {
+    state.daemon = {
+      ...createDaemonStore("v1"),
+      getReviewAgentsAvailable: () => false,
+      getReviewAgentSignIn: () => "claude-code's sign-in couldn't be checked.",
+      getReviewAgentSignInUnknown: () => true,
+    };
+    render(DaemonStatus);
+    const indicator = screen.getByTitle("Sign-in unknown");
+    expect(indicator).toHaveTextContent(
+      "claude-code's sign-in couldn't be checked.",
+    );
+    expect(screen.queryByTitle("Sign-in needed")).toBeNull();
+    expect(screen.getByText("Check again")).toBeTruthy();
   });
 
   it("says the first agent check is running instead of that no agent can run", () => {

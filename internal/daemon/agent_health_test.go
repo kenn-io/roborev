@@ -1086,10 +1086,58 @@ func TestClaudeProxyIgnoresNativeSignOut(t *testing.T) {
 	ctx := withSignInProbe(t.Context())
 	cfg.DefaultModel = "model@http://127.0.0.1:1234"
 	_, err := singleReviewAgentError(ctx, nil, cfg)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.True(t, backupCanRun(ctx, nil, "claude-code", cfg.DefaultModel, cfg))
 	cfg.DefaultModel = "model"
 	_, err = singleReviewAgentError(ctx, nil, cfg)
-	assert.ErrorContains(t, err, "isn't signed in")
+	require.ErrorContains(t, err, "isn't signed in")
 	assert.False(t, backupCanRun(ctx, nil, "claude-code", "model", cfg))
+}
+
+func TestAgentHealthReportsUnknownSignInAsUnknown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "claude-code"
+	cfg.ClaudeCodeCmd = path
+	t.Cleanup(func() { agent.SetProbedSignInUnknown("claude-code", false); agent.ClearSignInNeeded("claude-code", "") })
+	// The probe stopped before saying anything and no earlier check settled it.
+	agent.SetProbedSignInUnknown("claude-code", true)
+
+	health, availability := reviewAgentHealth(t.Context(), cfg)
+
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, "claude-code's sign-in couldn't be checked.")
+	assert.False(t, availability.manual)
+	assert.False(t, availability.automatic)
+	assert.True(t, agent.IsSignInUnknownMessage(availability.manualSignIn))
+	assert.True(t, agent.IsSignInUnknownMessage(availability.automaticSignIn))
+
+	agent.SetProbedSignInUnknown("claude-code", false)
+	health, availability = reviewAgentHealth(t.Context(), cfg)
+	assert.True(t, health.Healthy, health.Message)
+	assert.True(t, availability.manual && availability.automatic)
+}
+
+func TestStatusFlagsUnknownSignIn(t *testing.T) {
+	server, _ := repositoriesTestServer(t)
+	server.agentHealth.wait()
+	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+		return storage.ComponentHealth{Name: "agents"}, agentAvailability{
+			manualSignIn:    agent.SignInUnknownMessage("claude-code"),
+			automaticSignIn: "claude-code isn't signed in. Run `claude auth login`.",
+		}
+	}
+	server.agentHealth.refresh(server.configWatcher.Config())
+	server.agentHealth.wait()
+
+	status, err := server.humaGetStatus(t.Context(), &GetStatusInput{})
+	server.agentHealth.wait()
+	require.NoError(t, err)
+
+	assert.True(t, status.Body.ReviewAgentSignInUnknown)
+	assert.False(t, status.Body.AutomaticReviewAgentSignInUnknown)
 }

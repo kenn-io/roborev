@@ -2699,6 +2699,8 @@ func (s *Server) humaGetStatus(
 	resp.Body.ReviewAgentsChecking = availability.checking
 	resp.Body.ReviewAgentSignIn = availability.manualSignIn
 	resp.Body.AutomaticReviewAgentSignIn = availability.automaticSignIn
+	resp.Body.ReviewAgentSignInUnknown = agent.IsSignInUnknownMessage(availability.manualSignIn)
+	resp.Body.AutomaticReviewAgentSignInUnknown = agent.IsSignInUnknownMessage(availability.automaticSignIn)
 	resp.Body.AutomaticReviewAgent = availability.automaticAgent
 	updateDraining, updatePolicy, updateExpiresAt := s.updateDrainStatus()
 	resp.Body.UpdateDraining = updateDraining
