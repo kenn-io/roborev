@@ -23,6 +23,13 @@ import (
 // signInNeededMarker precedes the sign-in instruction that ends every health
 // problem caused by a signed-out agent.
 const signInNeededMarker = "(sign-in needed) "
+const inconclusiveSignInPrefix = "Roborev could not check whether "
+
+// SignInUnchecked reports whether a sign-in instruction or health problem says
+// the check couldn't finish, as opposed to the agent being signed out.
+func SignInUnchecked(text string) bool {
+	return strings.Contains(text, inconclusiveSignInPrefix)
+}
 
 type agentAvailability struct {
 	manual    bool
@@ -114,7 +121,7 @@ func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg 
 func signInProbeProblem(ctx context.Context, name, model string) string {
 	state, ok := ctx.Value(signInProbeKey{}).(*signInProbeState)
 	if ok && state.done[signInProbeTarget{agent.CanonicalName(name), model}] == agent.ProbeInconclusive {
-		return fmt.Sprintf("could not check %s sign-in; try again", name)
+		return signInNeededMarker + fmt.Sprintf("%s%s is signed in.", inconclusiveSignInPrefix, name)
 	}
 	return ""
 }
@@ -140,7 +147,34 @@ func agentHealthMessage(problems []string) string {
 	if slices.ContainsFunc(problems, func(p string) bool { return !strings.Contains(p, signInNeededMarker) }) {
 		message = fmt.Sprintf("%s (daemon PATH=%s)", message, os.Getenv("PATH"))
 	}
-	return message
+	return displaySignInProblem(message)
+}
+
+// An inconclusive probe uses the sign-in route for its retry action, but it
+// does not establish that the agent is signed out.
+func displaySignInProblem(message string) string {
+	return strings.ReplaceAll(message, signInNeededMarker+inconclusiveSignInPrefix, inconclusiveSignInPrefix)
+}
+
+func (s *Server) logInitialAgentHealth(health storage.ComponentHealth, problems []string) {
+	if health.Healthy {
+		return
+	}
+	var confirmed []string
+	for _, problem := range problems {
+		if SignInUnchecked(problem) {
+			log.Printf("Warning: %s", displaySignInProblem(problem))
+		} else {
+			confirmed = append(confirmed, problem)
+		}
+	}
+	if len(confirmed) > 0 {
+		message := "reviews will be rejected until their agent can run: " + agentHealthMessage(confirmed)
+		log.Printf("Warning: %s", message)
+		if s.errorLog != nil {
+			s.errorLog.LogError("agents", message, 0)
+		}
+	}
 }
 
 // agentHealthCache serves the agents health component without running the
@@ -156,7 +190,7 @@ type agentHealthCache struct {
 	// run performs one check; it is a field so tests can control it.
 	run func(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability)
 	// onFirst, when set, receives the first completed result.
-	onFirst func(storage.ComponentHealth)
+	onFirst func(storage.ComponentHealth, []string)
 	// repos, when set, lists the watched checkouts. Manual and automatic review
 	// availability follow the configs each checkout selects, whatever the
 	// global agent can run.
@@ -369,6 +403,7 @@ func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (stora
 			}
 			health.Healthy = len(problems) == 0
 			health.Message = agentHealthMessage(problems)
+			availability.problems = problems
 		}
 	}
 	return health, availability, repoErr
@@ -386,7 +421,7 @@ func (c *agentHealthCache) storeLocked(seq uint64, cfg *config.Config, epoch uin
 		c.checkedConfig, c.checkedAt = cfg, time.Now()
 	}
 	if first && c.onFirst != nil {
-		c.onFirst(health)
+		c.onFirst(health, availability.problems)
 	}
 }
 

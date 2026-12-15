@@ -18,6 +18,13 @@
   }
 
   const signIn = $derived(daemon?.getReviewAgentSignIn() ?? "");
+  // A check that couldn't finish says "Check sign-in"; only a confirmed
+  // sign-out says "Sign-in needed".
+  const signInLabel = $derived(
+    daemon?.getReviewAgentSignInUnchecked()
+      ? "Check sign-in"
+      : "Sign-in needed",
+  );
   const canRecheck = $derived(stores.getCapabilities().editSettings);
   let recheckFailed = $state(false);
   // The button holds while a click runs, so a poll that finds an agent can't
@@ -62,7 +69,7 @@
         : daemon.getReviewAgentsAvailable()
           ? "Connected"
           : signIn
-            ? "Sign-in needed"
+            ? signInLabel
             : "No review agent",
   );
 
@@ -80,11 +87,11 @@
         class:connected={connection === "Connected"}
         class:checking={connection === "Checking agent"}
         class:no-agent={connection === "No review agent" ||
-          connection === "Sign-in needed"}
+          connection === signInLabel}
         title={connection}
       >
         <span class="conn-dot"></span>
-        {#if connection === "Sign-in needed" && !pageShowsSignIn}
+        {#if signIn && connection === signInLabel && !pageShowsSignIn}
           <span><CodeText text={signIn} /></span>
         {:else}
           {connection}

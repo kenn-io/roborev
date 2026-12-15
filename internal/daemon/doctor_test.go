@@ -280,6 +280,7 @@ members = ["only"]
 	require.NoError(t, err)
 	require.Len(t, panels, 1)
 	assert.Contains(t, panels[0].Error, "could not check")
+	assert.NotContains(t, panels[0].Error, "sign-in needed")
 }
 
 func TestDoctorPanelInconclusiveSignedOutAgentWithBackup(t *testing.T) {

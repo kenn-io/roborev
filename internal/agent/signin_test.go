@@ -167,6 +167,25 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	assert.True(t, SignInNeeded("claude-code"))
 }
 
+func TestProbeSignInOlderClaude(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	a := NewClaudeAgent(path)
+	t.Cleanup(func() { ClearSignInNeeded("claude-code", "") })
+	write := func(script string) { require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755)) }
+	write("echo \"error: unknown option '--text'\" >&2; exit 1\n")
+	assert.Equal(t, ProbeUnsupported, ProbeSignIn(t.Context(), a))
+	MarkSignInNeeded("claude-code", "claude", "")
+	assert.Equal(t, ProbeUnsupported, ProbeSignIn(t.Context(), a))
+	assert.True(t, SignInNeeded("claude-code"))
+	write("echo \"error: unknown option '--text'\" >&2; exit 2\n")
+	assert.Equal(t, ProbeInconclusive, ProbeSignIn(t.Context(), a))
+	write("echo \"error: unknown option '--other'\" >&2; exit 1\n")
+	assert.Equal(t, ProbeInconclusive, ProbeSignIn(t.Context(), a))
+}
+
 func TestProbeSignInExecutableChangesToUnsupportedGemini(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")

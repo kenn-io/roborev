@@ -236,6 +236,10 @@ func ProbeSignIn(ctx context.Context, a Agent) ProbeResult {
 		return ProbeComplete
 	}
 	var exitErr *exec.ExitError
+	// Older Claude versions treat "auth status" as a prompt and reject --text.
+	if _, ok := a.(*ClaudeAgent); ok && errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && strings.TrimSpace(string(output.Bytes())) == "error: unknown option '--text'" {
+		return ProbeUnsupported
+	}
 	if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
 		setProbedSignOut(a.Name(), Executable(a), a.(CommandAgent).CommandName(), true)
 		return ProbeComplete
