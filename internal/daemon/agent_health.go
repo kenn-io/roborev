@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -360,6 +361,15 @@ func (c *agentHealthCache) discoverPATH(ctx context.Context) error {
 	path, err := c.probePATH(ctx)
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		// The probe already refreshes PATH under kit's lock. A second write here
+		// could overwrite a concurrent refresh after reading the current value.
+		if path != previous {
+			_, added := procutil.AppendPathDirs(previous, filepath.SplitList(path))
+			log.Printf("Updated PATH from login shell (new directories: %v)", added)
+		}
+		return nil
 	}
 	previousDirs := filepath.SplitList(os.Getenv("PATH"))
 	loginPath, _ := procutil.AppendPathDirs("", filepath.SplitList(path))
