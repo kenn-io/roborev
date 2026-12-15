@@ -1065,7 +1065,7 @@ func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {
 	assert.NoFileExists(t, count)
 	agent.MarkSignInNeeded("test", "")
 	_, err = singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
-	assert.ErrorContains(t, err, "isn't signed in")
+	require.ErrorContains(t, err, "isn't signed in")
 	assert.True(t, agent.SignInNeeded("claude-code"))
 	data, err := os.ReadFile(count)
 	require.NoError(t, err)
