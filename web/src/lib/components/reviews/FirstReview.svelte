@@ -805,8 +805,8 @@
               {@render checkError()}
             {:else if shown.agent === "manual"}
               <p class="hint">
-                Install an agent if needed, sign in from a terminal, then pick
-                it in Agent settings.
+                On the computer running RoboRev, install an agent if needed,
+                sign in from a terminal, then pick it in Agent settings.
               </p>
               <div class="links">
                 <a
