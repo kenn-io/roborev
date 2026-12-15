@@ -219,17 +219,9 @@ describe("first review", () => {
     render(FirstReview);
     await screen.findByText("Set up automatic reviews");
     expect(step("Review agent").getByText("No review agent")).toBeTruthy();
-    const codex = step("Review agent").getByText("codex login");
-    expect(codex.tagName).toBe("CODE");
-    expect(step("Review agent").getByText("claude auth login").tagName).toBe(
-      "CODE",
-    );
-    expect(codex.parentElement?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-      "If another app installed it, sign in there. If you installed it yourself, run codex login or claude auth login on Roborev's computer.",
-    );
     expect(
       step("Review agent").getByText(
-        "Sign in to your agent, then pick it in Agent settings.",
+        "Sign in to your agent where you installed it. No agent yet? Install one.",
       ),
     ).toBeTruthy();
     expect(
@@ -244,14 +236,9 @@ describe("first review", () => {
     ).toBeTruthy();
     expect(
       step("Review agent").getByText(
-        "If Check again still shows no agent, restart Roborev from a terminal where the agent runs:",
+        "If Check again still shows no agent, restart RoboRev from a terminal where the agent runs:",
       ),
     ).toBeTruthy();
-    expect(
-      step("Review agent")
-        .getByRole("link", { name: "set its location" })
-        .getAttribute("href"),
-    ).toBe("https://roborev.io/docs/configuration/#agent-command-overrides");
     expect(
       step("Review agent").getByRole("link", { name: /Supported agents/ }),
     ).toBeTruthy();

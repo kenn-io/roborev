@@ -805,12 +805,8 @@
               {@render checkError()}
             {:else if shown.agent === "manual"}
               <p class="hint">
-                Sign in to your agent, then pick it in Agent settings.
-              </p>
-              <p class="subhint">
-                If another app installed it, sign in there. If you installed it
-                yourself, run <code>codex login</code> or
-                <code>claude auth login</code> on Roborev's computer.
+                Sign in to your agent where you installed it. No agent yet?
+                Install one.
               </p>
               <div class="links">
                 <a
@@ -851,7 +847,7 @@
               <summary>Still not working?</summary>
               {#if shown.agent === "manual" && !shown.signIn}
                 <p>
-                  If Check again still shows no agent, restart Roborev from a
+                  If Check again still shows no agent, restart RoboRev from a
                   terminal where the agent runs:
                 </p>
                 <div class="command-row">
@@ -863,15 +859,6 @@
                     /></span
                   >
                 </div>
-                <p>
-                  You can also add the agent's command to your terminal's PATH,
-                  or
-                  <a
-                    href="https://roborev.io/docs/configuration/#agent-command-overrides"
-                    target="_blank"
-                    rel="noopener">set its location</a
-                  > on Roborev's computer, then check again.
-                </p>
               {/if}
               <p>
                 To make Claude Code the global default, run
@@ -1242,12 +1229,6 @@
   }
   .links a,
   .docs a {
-    white-space: nowrap;
-  }
-  .links {
-    align-items: baseline;
-  }
-  .subhint code {
     white-space: nowrap;
   }
   .agent-refresh {
