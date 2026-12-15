@@ -219,11 +219,14 @@ describe("first review", () => {
     render(FirstReview);
     await screen.findByText("Set up automatic reviews");
     expect(step("Review agent").getByText("No review agent")).toBeTruthy();
-    expect(
-      step("Review agent").getByText(
-        "On the computer running Roborev, sign in to an agent in a terminal, then pick it in Agent settings.",
-      ),
-    ).toBeTruthy();
+    const codex = step("Review agent").getByText("codex login");
+    expect(codex.tagName).toBe("CODE");
+    expect(step("Review agent").getByText("claude auth login").tagName).toBe(
+      "CODE",
+    );
+    expect(codex.parentElement?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "On Roborev's computer, run codex login or claude auth login, then pick it in Agent settings.",
+    );
     expect(
       step("Review agent").getByText("Then click Check again."),
     ).toBeTruthy();
