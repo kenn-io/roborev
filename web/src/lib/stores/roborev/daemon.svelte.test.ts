@@ -209,34 +209,6 @@ describe("native daemon store", () => {
     }),
   );
 
-  it("keeps an unknown sign-in apart from a signed-out agent", async () => {
-    runtime = makeTestAppRuntime();
-    const store = createDaemonStore({
-      getStatus: vi.fn().mockResolvedValue({
-        review_agents_available: false,
-        automatic_review_agents_available: false,
-        review_agent_sign_in: "claude-code's sign-in couldn't be checked.",
-        review_agent_sign_in_unknown: true,
-        automatic_review_agent_sign_in:
-          "claude-code isn't signed in. Run `claude auth login`.",
-        queued_jobs: 0,
-        running_jobs: 0,
-        completed_jobs: 0,
-        failed_jobs: 0,
-        canceled_jobs: 0,
-        active_workers: 0,
-        max_workers: 1,
-      }),
-      runtime,
-    });
-
-    store.checkHealth();
-
-    await vi.waitFor(() => expect(store.isAvailable()).toBe(true));
-    expect(store.getReviewAgentSignInUnknown()).toBe(true);
-    expect(store.getAutomaticReviewAgentSignInUnknown()).toBe(false);
-  });
-
   it.effect("refreshes after one second while the first agent check runs", () =>
     Effect.gen(function* () {
       const status = (checking: boolean) => ({

@@ -29,7 +29,6 @@ const state = vi.hoisted(() => ({
   automaticAvailable: true,
   statusKnown: true,
   automaticSignIn: "",
-  automaticSignInUnknown: false,
   automaticAgent: "",
   local: true,
   editSettings: false,
@@ -61,7 +60,6 @@ vi.mock("../../stores/context", () => ({
       getReviewAgentsChecking: () => state.checking,
       getAutomaticReviewAgent: () => state.automaticAgent,
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
-      getAutomaticReviewAgentSignInUnknown: () => state.automaticSignInUnknown,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
       recheckAgents: state.recheck,
@@ -124,7 +122,6 @@ beforeEach(() => {
   state.checking = false;
   state.statusKnown = true;
   state.automaticSignIn = "";
-  state.automaticSignInUnknown = false;
   state.automaticAgent = "";
   state.local = true;
   state.editSettings = false;
@@ -299,23 +296,6 @@ describe("first review", () => {
       ).toBeTruthy();
     },
   );
-
-  it("offers another check, not a sign-in, when the agent's sign-in is unknown", async () => {
-    state.automaticAvailable = false;
-    state.automaticSignIn = "claude-code's sign-in couldn't be checked.";
-    state.automaticSignInUnknown = true;
-    state.repos = [];
-    render(FirstReview);
-    await screen.findByText("Set up automatic reviews");
-    const agentStep = step("Review agent");
-    expect(agentStep.getByText("Sign-in unknown")).toBeTruthy();
-    expect(agentStep.queryByText("Sign-in needed")).toBeNull();
-    expect(
-      agentStep.getByText("claude-code's sign-in couldn't be checked."),
-    ).toBeTruthy();
-    expect(agentStep.queryByText(/After you sign in/)).toBeNull();
-    expect(agentStep.getByRole("button", { name: "Check again" })).toBeTruthy();
-  });
 
   it("re-checks agent availability from the agent step", async () => {
     state.manualAvailable = false;

@@ -18,9 +18,6 @@
   }
 
   const signIn = $derived(daemon?.getReviewAgentSignIn() ?? "");
-  const signInUnknown = $derived(
-    daemon?.getReviewAgentSignInUnknown() ?? false,
-  );
   const canRecheck = $derived(stores.getCapabilities().editSettings);
   let recheckFailed = $state(false);
   // The button holds while a click runs, so a poll that finds an agent can't
@@ -65,9 +62,7 @@
         : daemon.getReviewAgentsAvailable()
           ? "Connected"
           : signIn
-            ? signInUnknown
-              ? "Sign-in unknown"
-              : "Sign-in needed"
+            ? "Sign-in needed"
             : "No review agent",
   );
 
@@ -85,12 +80,11 @@
         class:connected={connection === "Connected"}
         class:checking={connection === "Checking agent"}
         class:no-agent={connection === "No review agent" ||
-          connection === "Sign-in needed" ||
-          connection === "Sign-in unknown"}
+          connection === "Sign-in needed"}
         title={connection}
       >
         <span class="conn-dot"></span>
-        {#if (connection === "Sign-in needed" || connection === "Sign-in unknown") && !pageShowsSignIn}
+        {#if connection === "Sign-in needed" && !pageShowsSignIn}
           <span><CodeText text={signIn} /></span>
         {:else}
           {connection}

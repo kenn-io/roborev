@@ -165,6 +165,21 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	assert.True(t, SignInNeeded("claude-code"))
 }
 
+func TestProbeSignInOutlastsVersionProbeDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	prev := identityProbeTimeout
+	identityProbeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { identityProbeTimeout = prev; ClearSignInNeeded("claude-code", "") })
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nsleep 0.3; echo 'Not logged in'; exit 1\n"), 0o755))
+
+	ProbeSignIn(t.Context(), NewClaudeAgent(path))
+
+	assert.True(t, SignInNeeded("claude-code"), "a slow CLI start still reports the sign-out")
+}
+
 func TestProxySignInFailureRemainsVisible(t *testing.T) {
 	const proxy = "model@http://127.0.0.1:8080"
 	t.Cleanup(func() { ClearSignInNeeded("claude-code", ""); ClearSignInNeeded("claude-code", proxy) })
@@ -200,71 +215,4 @@ func TestProxySignInStateIsSeparateByBaseURL(t *testing.T) {
 	ClearSignInNeeded("claude-code", sameProxy)
 	assert.False(t, SignInNeededForModel("claude-code", first))
 	assert.True(t, SignInNeededForModel("claude-code", second))
-}
-
-func TestProbeSignInFirstInconclusiveResultIsUnknown(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "claude")
-	a := NewClaudeAgent(path)
-	reset := func() {
-		ClearSignInNeeded("claude-code", "")
-		probedKnown.Delete("claude-code")
-		probedUnknown.Delete("claude-code")
-		probedSignOut.Delete("claude-code")
-	}
-	reset()
-	t.Cleanup(reset)
-	write := func(script string) { require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755)) }
-	// A signed-out command that outlasts the probe's deadline.
-	prev := identityProbeTimeout
-	identityProbeTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { identityProbeTimeout = prev })
-	write("sleep 2; echo 'Not logged in'; exit 1\n")
-	epoch := SignInEpoch()
-
-	ProbeSignIn(t.Context(), a)
-	assert.True(t, SignInUnknownForModel("claude-code", ""))
-	assert.False(t, SignInNeeded("claude-code"))
-	assert.NotEqual(t, epoch, SignInEpoch(), "a cached health result must see the change")
-	assert.Equal(t, "claude-code's sign-in couldn't be checked.", SignInProblemForModel("claude-code", ""))
-	assert.True(t, IsSignInUnknownMessage(SignInProblemForModel("claude-code", "")))
-	assert.False(t, SignInUnknownForModel("claude-code", "model@http://127.0.0.1:1"), "a proxy route has its own sign-in")
-
-	// Another try can settle it either way.
-	write("echo 'Not logged in'; exit 1\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInUnknownForModel("claude-code", ""))
-	assert.True(t, SignInNeeded("claude-code"))
-	assert.Contains(t, SignInProblemForModel("claude-code", ""), "claude auth login")
-
-	reset()
-	write("sleep 2; exit 0\n")
-	ProbeSignIn(t.Context(), a)
-	require.True(t, SignInUnknownForModel("claude-code", ""))
-	write("exit 0\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInUnknownForModel("claude-code", ""))
-	assert.Empty(t, SignInProblemForModel("claude-code", ""))
-
-	// Once signed in is known, a later inconclusive probe keeps it.
-	write("sleep 2; exit 1\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInUnknownForModel("claude-code", ""))
-	assert.Empty(t, SignInProblemForModel("claude-code", ""))
-}
-
-func TestSuccessfulRunSettlesUnknownSignIn(t *testing.T) {
-	t.Cleanup(func() {
-		ClearSignInNeeded("claude-code", "")
-		probedKnown.Delete("claude-code")
-		probedUnknown.Delete("claude-code")
-	})
-	SetProbedSignInUnknown("claude-code", true)
-	require.True(t, SignInUnknownForModel("claude-code", ""))
-	ClearSignInNeeded("claude-code", "")
-	assert.False(t, SignInUnknownForModel("claude-code", ""))
-	recordInconclusiveProbe("claude-code")
-	assert.False(t, SignInUnknownForModel("claude-code", ""), "the run already settled it")
 }

@@ -14,7 +14,6 @@ export interface DaemonStatus {
   auto_design?: AutoDesignStatus;
   automatic_review_agent?: string;
   automatic_review_agent_sign_in?: string;
-  automatic_review_agent_sign_in_unknown?: boolean;
   automatic_review_agents_available: boolean;
   canceled_jobs: number;
   completed_jobs: number;
@@ -30,7 +29,6 @@ export interface DaemonStatus {
   queued_jobs: number;
   rebased_jobs: number;
   review_agent_sign_in?: string;
-  review_agent_sign_in_unknown?: boolean;
   review_agents_available: boolean;
   review_agents_checking?: boolean;
   running_jobs: number;

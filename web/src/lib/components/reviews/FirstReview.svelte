@@ -124,7 +124,6 @@
     branch: "ready" | "paused" | "setup";
     agent: "ok" | "manual" | "automatic";
     signIn: string;
-    signInUnknown: boolean;
     agentName: string;
   };
   let frozenView = $state<View | null>(null);
@@ -162,10 +161,6 @@
   // Set when a signed-out agent is what keeps automatic reviews from running.
   const signIn = $derived(
     stores.roborevDaemon?.getAutomaticReviewAgentSignIn() ?? "",
-  );
-  // Set when the agent's sign-in couldn't be checked, so it may be fine.
-  const signInUnknown = $derived(
-    stores.roborevDaemon?.getAutomaticReviewAgentSignInUnknown() ?? false,
   );
   // Agent availability defaults to true until the daemon first reports
   // status, so wait for that report before showing a step as done.
@@ -240,7 +235,6 @@
     branch: ready ? "ready" : allPaused ? "paused" : "setup",
     agent: !automaticNoAgent ? "ok" : manualNoAgent ? "manual" : "automatic",
     signIn,
-    signInUnknown,
     agentName,
   });
   // The click's own view holds while it runs, so a poll that flips the agent
@@ -804,13 +798,11 @@
               <span class="state">Checking...</span>
             {:else if shown.agent !== "ok"}
               <span class="state warning"
-                >{shown.signInUnknown
-                  ? "Sign-in unknown"
-                  : shown.signIn
-                    ? "Sign-in needed"
-                    : shown.agent === "manual"
-                      ? "No review agent"
-                      : "Unavailable"}</span
+                >{shown.signIn
+                  ? "Sign-in needed"
+                  : shown.agent === "manual"
+                    ? "No review agent"
+                    : "Unavailable"}</span
               >
             {/if}
           </div>
@@ -818,12 +810,8 @@
             {#if shown.signIn}
               <p class="hint"><CodeText text={shown.signIn} /></p>
               <p class="subhint">
-                {#if shown.signInUnknown}
-                  Click Check again to try once more.
-                {:else}
-                  After you sign in, click Check again. A warning left by a
-                  failed review clears on the agent's next successful run.
-                {/if}
+                After you sign in, click Check again. A warning left by a failed
+                review clears on the agent's next successful run.
               </p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}
@@ -1218,9 +1206,9 @@
   }
   .step-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
-    gap: var(--space-1) var(--space-4);
+    gap: var(--space-4);
     min-height: 22px;
   }
   .step-heading {
@@ -1228,9 +1216,6 @@
     align-items: baseline;
     gap: var(--space-4);
     min-width: 0;
-  }
-  .step-heading .step-title {
-    white-space: nowrap;
   }
   .agent-name {
     min-width: 0;
@@ -1339,12 +1324,6 @@
     color: var(--text-secondary);
   }
   @media (max-width: 640px) {
-    /* Every state label sits under its heading on a phone, so a long one
-       doesn't land somewhere different from a short one. */
-    .step-head {
-      flex-direction: column;
-      align-items: flex-start;
-    }
     .row {
       flex-wrap: wrap;
     }
