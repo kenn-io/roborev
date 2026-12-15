@@ -115,7 +115,7 @@ type reviewRefInput struct {
 }
 
 type reviewOutput struct {
-	ReviewState   string                 `json:"review_state,omitempty" jsonschema:"pending or not_queued when the review is not available"`
+	ReviewState   string                 `json:"review_state,omitempty" jsonschema:"pending, not_queued, failed, canceled, or skipped when the review is not available"`
 	Note          string                 `json:"note,omitempty"`
 	WebURL        string                 `json:"web_url,omitempty" jsonschema:"browser URL for this review on its owning daemon; use this URL when linking to the review"`
 	ID            int64                  `json:"id,omitempty" jsonschema:"review id; unset when review_state is set"`

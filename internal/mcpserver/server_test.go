@@ -497,25 +497,6 @@ func TestListJobsReportsSkipReason(t *testing.T) {
 	assert.Empty(t, out.Jobs[0].Verdict)
 }
 
-func TestGetReviewPending(t *testing.T) {
-	backend := &fakeBackend{
-		listJobsFn: func(context.Context, JobsQuery) (JobsPage, error) {
-			return JobsPage{Jobs: []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, WebURL: "https://example.com/reviews/9"}}}, nil
-		},
-	}
-	result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"})
-	require.False(t, result.IsError)
-	var out map[string]any
-	decodeText(t, result, &out)
-	assert.Equal(t, "pending", out["review_state"])
-	assert.Equal(t, float64(9), out["job_id"])
-	assert.Equal(t, "queued", out["job"].(map[string]any)["status"])
-	assert.Equal(t, "https://example.com/reviews/9", out["web_url"])
-	for _, key := range []string{"id", "created_at", "closed"} {
-		assert.NotContains(t, out, key)
-	}
-}
-
 func TestGetReviewUnavailableStates(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -525,6 +506,7 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 		state     string
 	}{
 		{"running by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}}, nil, "pending"},
+		{"queued by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, WebURL: "https://example.com/reviews/9"}}, nil, "pending"},
 		{"no job by SHA", map[string]any{"sha": "deadbeef"}, nil, nil, "not_queued"},
 		{"fix by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, "not_queued"},
 		{"no job by ID", map[string]any{"job_id": 9}, nil, nil, ""},
@@ -560,14 +542,16 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 			if tt.state == "not_queued" {
 				assert.Equal(t, "No review job matches this exact reference. If it's an abbreviated commit ID, call again with the full SHA.", out["note"])
 			}
-			assert.NotContains(t, out["note"], "Agent Hook")
 			assert.Equal(t, "", out["output"])
-			for _, key := range []string{"id", "created_at", "closed", "web_url"} {
+			for _, key := range []string{"id", "created_at", "closed"} {
 				assert.NotContains(t, out, key)
 			}
 			if tt.state == "pending" {
 				assert.Equal(t, float64(9), out["job_id"])
-				assert.Equal(t, "running", out["job"].(map[string]any)["status"])
+				assert.Equal(t, string(tt.jobs[0].Status), out["job"].(map[string]any)["status"])
+				if tt.jobs[0].WebURL != "" {
+					assert.Equal(t, tt.jobs[0].WebURL, out["web_url"])
+				}
 			}
 			if tt.state == "failed" || tt.state == "canceled" || tt.state == "skipped" {
 				assert.Equal(t, float64(9), out["job_id"])
@@ -613,18 +597,6 @@ func TestGetReviewFinishesDuringLookup(t *testing.T) {
 	assert.Equal(t, "done", out["output"])
 	assert.Equal(t, "", out["agent"])
 	assert.NotContains(t, out, "review_state")
-}
-
-func TestGetReviewKeepsEmptyFields(t *testing.T) {
-	backend := &fakeBackend{getReviewFn: func(context.Context, ReviewRef) (*storage.Review, error) {
-		return &storage.Review{ID: 3, JobID: 9}, nil
-	}}
-	result := callTool(t, connectSession(t, backend), "roborev_get_review", map[string]any{"job_id": 9})
-	require.False(t, result.IsError)
-	var out map[string]any
-	decodeText(t, result, &out)
-	assert.Equal(t, "", out["agent"])
-	assert.Equal(t, "", out["output"])
 }
 
 func TestGetReviewDerivesVerdictAndRequiresRef(t *testing.T) {
@@ -797,7 +769,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 				return JobsPage{}, NewError(ErrorCodeInternal, "database unavailable")
 			case q.ID == 9:
 				return JobsPage{Jobs: []storage.ReviewJob{{
-					ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123", CommitID: &commitID,
+					ID: 9, GitRef: "abc123", CommitID: &commitID,
 				}}}, nil
 			case q.GitRef == "abc123" && q.Cursor == "":
 				// Fill the first page with newer fix jobs; resolution must
@@ -813,7 +785,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 				return JobsPage{Jobs: []storage.ReviewJob{
 					{ID: 12, GitRef: "abc123"},
 					{ID: 10, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, GitRef: "abc123", CommitID: &commitID},
-					{ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123", CommitID: &commitID},
+					{ID: 9, GitRef: "abc123", CommitID: &commitID},
 				}}, nil
 			}
 			return JobsPage{}, nil

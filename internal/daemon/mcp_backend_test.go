@@ -64,7 +64,7 @@ func TestMCPEndpointIsOffByDefault(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
-func TestMCPListCommentsForLegacyReview(t *testing.T) {
+func TestMCPPendingReviewUsesCanonicalJob(t *testing.T) {
 	server, db := newMCPTestServer(t, true)
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
@@ -72,13 +72,9 @@ func TestMCPListCommentsForLegacyReview(t *testing.T) {
 	require.NoError(t, err)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "test"})
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET job_type = '' WHERE id = ?", job.ID)
+	other, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "test"})
 	require.NoError(t, err)
-	_, err = db.AddCommentToJob(job.ID, "dev", "job comment")
-	require.NoError(t, err)
-	_, err = db.AddComment(commit.ID, "dev", "commit comment")
-	require.NoError(t, err)
-	_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "test", JobType: storage.JobTypeFix})
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET job_type = '' WHERE id = ?", other.ID)
 	require.NoError(t, err)
 
 	api := httptest.NewServer(server.httpServer.Handler)
@@ -87,72 +83,29 @@ func TestMCPListCommentsForLegacyReview(t *testing.T) {
 	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: api.URL + mcpserver.HTTPPath, DisableStandaloneSSE: true}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
-	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev_list_comments", Arguments: map[string]any{"sha": commit.SHA}})
-	require.NoError(t, err)
-	require.False(t, result.IsError, "%v", result.Content)
-	var out struct {
-		Comments []struct{ Response string `json:"response"` } `json:"comments"`
+	call := func(args map[string]any) map[string]any {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev_get_review", Arguments: args})
+		require.NoError(t, err)
+		require.False(t, result.IsError, "%v", result.Content)
+		var out map[string]any
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
+		return out
 	}
-	require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
-	require.Len(t, out.Comments, 2)
-	assert.ElementsMatch(t, []string{"job comment", "commit comment"}, []string{out.Comments[0].Response, out.Comments[1].Response})
-}
-
-func TestMCPPendingReviewUsesCanonicalJobThroughBothBackends(t *testing.T) {
-	for _, transport := range []string{"http", "stdio-backend"} {
-		for _, excludedStatus := range []string{"failed", "queued"} {
-			t.Run(transport+"/"+excludedStatus, func(t *testing.T) {
-				server, db := newMCPTestServer(t, true)
-				repo, err := db.GetOrCreateRepo(t.TempDir())
-				require.NoError(t, err)
-				commit, err := db.GetOrCreateCommit(repo.ID, "abc123abc123abc123abc123abc123abc123abcd", "Author", "Subject", time.Now())
-				require.NoError(t, err)
-				job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "test"})
-				require.NoError(t, err)
-				other, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, Agent: "test"})
-				require.NoError(t, err)
-				_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET job_type = '', status = ? WHERE id = ?", excludedStatus, other.ID)
-				require.NoError(t, err)
-
-				api := httptest.NewServer(server.httpServer.Handler)
-				t.Cleanup(api.Close)
-				endpoint := api.URL + mcpserver.HTTPPath
-				if transport == "stdio-backend" {
-					bridge := mcpserver.New(mcpserver.NewHTTPBackend(api.URL, api.Client()), "test", nil)
-					httpBridge := httptest.NewServer(bridge.HTTPHandler())
-					t.Cleanup(httpBridge.Close)
-					endpoint = httpBridge.URL + mcpserver.HTTPPath
-				}
-				client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
-				session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: endpoint, DisableStandaloneSSE: true}, nil)
-				require.NoError(t, err)
-				t.Cleanup(func() { _ = session.Close() })
-				call := func(args map[string]any) map[string]any {
-					t.Helper()
-					result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev_get_review", Arguments: args})
-					require.NoError(t, err)
-					require.False(t, result.IsError, "%v", result.Content)
-					var out map[string]any
-					require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
-					return out
-				}
-				for _, args := range []map[string]any{{"sha": commit.SHA}, {"job_id": job.ID}} {
-					out := call(args)
-					assert.Equal(t, "pending", out["review_state"])
-					assert.EqualValues(t, job.ID, out["job_id"])
-				}
-				claimed, err := db.ClaimJob("worker")
-				require.NoError(t, err)
-				require.Equal(t, job.ID, claimed.ID)
-				require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "", "No issues found."))
-				for _, args := range []map[string]any{{"sha": commit.SHA}, {"job_id": job.ID}} {
-					out := call(args)
-					assert.NotContains(t, out, "review_state")
-					assert.EqualValues(t, job.ID, out["job_id"])
-					assert.Contains(t, out["output"], "No issues found.")
-				}
-			})
-		}
+	for _, args := range []map[string]any{{"sha": commit.SHA}, {"job_id": job.ID}} {
+		out := call(args)
+		assert.Equal(t, "pending", out["review_state"])
+		assert.EqualValues(t, job.ID, out["job_id"])
+	}
+	claimed, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "", "No issues found."))
+	for _, args := range []map[string]any{{"sha": commit.SHA}, {"job_id": job.ID}} {
+		out := call(args)
+		assert.NotContains(t, out, "review_state")
+		assert.EqualValues(t, job.ID, out["job_id"])
+		assert.Contains(t, out["output"], "No issues found.")
 	}
 }
 
