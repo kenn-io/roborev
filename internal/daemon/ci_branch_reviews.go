@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os/exec"
 	"strings"
 
 	googlegithub "github.com/google/go-github/v93/github"
@@ -499,7 +498,7 @@ func parseRemoteHead(out string) (branch, head string, ok bool) {
 }
 
 func runGitEnv(ctx context.Context, repoPath string, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoPath}, args...)...)
+	cmd := procutil.CommandContext(ctx, "git", append([]string{"-C", repoPath}, args...)...)
 	procutil.HideConsole(cmd)
 	if env != nil {
 		cmd.Env = env

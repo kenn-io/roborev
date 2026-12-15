@@ -2,9 +2,10 @@ package agent
 
 import (
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
+
+	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/config"
@@ -124,7 +125,7 @@ func resolveAvailableBackupWithConfig(
 			if err != nil {
 				return nil, false, err
 			}
-			if _, err := exec.LookPath(acpAgent.CommandName()); err == nil {
+			if _, err := pathenv.LookPath(acpAgent.CommandName()); err == nil {
 				return acpAgent, true, nil
 			}
 			continue
@@ -206,7 +207,7 @@ func GetPreferredOrBackupWithConfigFromConfig(
 		if err != nil {
 			return nil, err
 		}
-		if _, err := exec.LookPath(acpAgent.CommandName()); err == nil {
+		if _, err := pathenv.LookPath(acpAgent.CommandName()); err == nil {
 			return acpAgent, nil
 		}
 		backup, ok, err := resolveAvailableBackupWithConfig("", backups, repoCfg, cfg)
@@ -315,7 +316,7 @@ func GetAvailableExactWithConfigFromConfig(repoCfg *config.RepoConfig, name stri
 		if err != nil {
 			return nil, err
 		}
-		if _, err := exec.LookPath(configured.CommandName()); err != nil {
+		if _, err := pathenv.LookPath(configured.CommandName()); err != nil {
 			return nil, fmt.Errorf("agent %q command %q unavailable: %w", rawName, configured.CommandName(), err)
 		}
 		return configured, nil
@@ -357,7 +358,7 @@ func GetAvailableWithConfigFromConfig(repoCfg *config.RepoConfig, preferred stri
 		if err != nil {
 			return nil, err
 		}
-		if _, err := exec.LookPath(acpAgent.CommandName()); err == nil {
+		if _, err := pathenv.LookPath(acpAgent.CommandName()); err == nil {
 			return acpAgent, nil
 		}
 
@@ -452,7 +453,7 @@ func isAvailableWithConfigFromConfig(name string, repoCfg *config.RepoConfig, cf
 		if err != nil {
 			return false
 		}
-		_, err = exec.LookPath(configured.CommandName())
+		_, err = pathenv.LookPath(configured.CommandName())
 		return err == nil
 	}
 	return isAvailableWithConfig(resolveAlias(rawName), cfg)

@@ -9,12 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/kit/pathresolve"
 )
 
@@ -44,7 +44,7 @@ type binaryResolverDeps struct {
 func defaultBinaryResolverDeps() binaryResolverDeps {
 	return binaryResolverDeps{
 		executable:  os.Executable,
-		lookPath:    exec.LookPath,
+		lookPath:    pathenv.LookPath,
 		lookPathAll: lookPathAll,
 		userHomeDir: os.UserHomeDir,
 	}
@@ -307,7 +307,7 @@ func resolveRoborevPath() string {
 	if err == nil {
 		return resolution.Path
 	}
-	roborevPath, _ := exec.LookPath("roborev")
+	roborevPath, _ := pathenv.LookPath("roborev")
 	if roborevPath == "" {
 		roborevPath = "roborev"
 	}

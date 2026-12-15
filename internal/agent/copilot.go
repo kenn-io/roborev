@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os/exec"
 	"strings"
 
 	"go.kenn.io/roborev/internal/proctrack"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 var (
@@ -35,7 +35,7 @@ func copilotSupportsAllowAllTools(ctx context.Context, command string) (bool, er
 	if cached, ok := copilotAllowAllToolsSupport.Load(cacheKey); ok {
 		return cached.(bool), nil
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), "--allow-all-tools")
@@ -54,7 +54,7 @@ func copilotSupportsStreamOff(ctx context.Context, command string) (bool, error)
 	if cached, ok := copilotStreamOffSupport.Load(cacheKey); ok {
 		return cached.(bool), nil
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), "--stream")
@@ -70,7 +70,7 @@ func copilotSupportsJSONOutput(ctx context.Context, command string) (bool, error
 	if cached, ok := copilotJSONOutputSupport.Load(cacheKey); ok {
 		return cached.(bool), nil
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), "--output-format")
@@ -86,7 +86,7 @@ func copilotSupportsDisableBuiltInMCPs(ctx context.Context, command string) (boo
 	if cached, ok := copilotDisableBuiltInMCPsSupport.Load(cacheKey); ok {
 		return cached.(bool), nil
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), "--disable-builtin-mcps")
@@ -102,7 +102,7 @@ func copilotSupportsAvailableTools(ctx context.Context, command string) (bool, e
 	if cached, ok := copilotAvailableToolsSupport.Load(cacheKey); ok {
 		return cached.(bool), nil
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	supported := strings.Contains(string(output), "--available-tools")
@@ -263,7 +263,7 @@ func (a *CopilotAgent) Review(ctx context.Context, repoPath, commitSHA, prompt s
 		)
 	}
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.Dir = repoPath
 	// copilot authenticates with a GitHub token, so it is exempt from the

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -221,7 +220,7 @@ func (a *ACPAgent) runPrompt(
 	defer cancel()
 
 	// Build the command with arguments
-	cmd := exec.CommandContext(ctx, a.Command, a.Args...)
+	cmd := procutil.CommandContext(ctx, a.Command, a.Args...)
 	procutil.HideConsole(cmd)
 	// ACP agents do not go through configureSubprocess, so strip forge
 	// credentials here too (see forge_env.go). There is no opt-out, so log

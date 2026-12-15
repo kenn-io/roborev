@@ -25,6 +25,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/pathenv"
+
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	ghpkg "go.kenn.io/roborev/internal/github"
@@ -442,6 +444,10 @@ func ShellEscape(s string) string {
 // Errors are logged but never propagated.
 func (hr *HookRunner) runHook(command, workDir string) {
 	defer hr.wg.Done()
+	// The shell resolves hook commands itself, so refresh before it inherits PATH.
+	if err := pathenv.RefreshPath(); err != nil {
+		hr.logger.Printf("Hook PATH refresh failed: %v", err)
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		// Use PowerShell for reliable path handling and command execution.

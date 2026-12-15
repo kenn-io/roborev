@@ -3,11 +3,11 @@ package agenthook
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	kitagenthook "go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/pathenv"
 
 	reviewagent "go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/skills"
@@ -118,7 +118,7 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 			}
 			continue
 		}
-		if _, err := exec.LookPath(executable); err == nil {
+		if _, err := pathenv.LookPath(executable); err == nil {
 			return true
 		}
 	}

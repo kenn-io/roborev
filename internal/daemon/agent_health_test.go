@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,26 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
+
+func TestDiscoverPATHLogsDirectoriesAddedByProbe(t *testing.T) {
+	initial, added, concurrent := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", initial)
+	var output bytes.Buffer
+	logger := log.Default()
+	oldOutput := logger.Writer()
+	logger.SetOutput(&output)
+	t.Cleanup(func() { logger.SetOutput(oldOutput) })
+
+	cache := &agentHealthCache{probePATH: func(context.Context) (string, error) {
+		path := initial + string(os.PathListSeparator) + added
+		require.NoError(t, os.Setenv("PATH", path+string(os.PathListSeparator)+concurrent))
+		return path, nil
+	}}
+	require.NoError(t, cache.discoverPATH(t.Context()))
+	logger.SetOutput(oldOutput)
+	assert.Contains(t, output.String(), added)
+	assert.Contains(t, filepath.SplitList(os.Getenv("PATH")), concurrent)
+}
 
 func TestReviewAgentProblems(t *testing.T) {
 	// Only the built-in test agent runs; codex is unavailable.

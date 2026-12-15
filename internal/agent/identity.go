@@ -10,7 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/kit/pathresolve"
+
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // identityProbeTimeout is the context deadline for version probes used to
@@ -108,7 +111,7 @@ func resolveCommandIdentity(command string) commandIdentity {
 	if err != nil {
 		return identityUnknown
 	}
-	if grokPath, err := exec.LookPath(defaultGrokCommand); err == nil {
+	if grokPath, err := pathenv.LookPath(defaultGrokCommand); err == nil {
 		if sameFile(resolved, grokPath) {
 			return identityGrok
 		}
@@ -120,7 +123,7 @@ func resolveExecutable(command string) (string, error) {
 	if command == "" {
 		return "", os.ErrNotExist
 	}
-	return exec.LookPath(command)
+	return pathenv.LookPath(command)
 }
 
 func sameFile(a, b string) bool {
@@ -261,7 +264,7 @@ func (w *limitedProbeWriter) Bytes() []byte {
 }
 
 func runIdentityProbe(ctx context.Context, command string, arg string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, command, arg)
+	cmd := procutil.CommandContext(ctx, command, arg)
 	configureCapabilityProbe(ctx, cmd)
 	// No stdin. The probe uses the same credential filtering as agent runs.
 	cmd.Stdin = nil

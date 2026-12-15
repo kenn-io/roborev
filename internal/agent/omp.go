@@ -536,7 +536,7 @@ func (s *ompStream) observeStopReason(line string) {
 // directory. It starts in launchDir with the run's environment, so it
 // resolves the same omp as the run.
 func ompCheckVersion(ctx context.Context, command, launchDir, minVersion, need string) error {
-	cmd := exec.CommandContext(ctx, command, "--version")
+	cmd := procutil.CommandContext(ctx, command, "--version")
 	cmd.Dir = launchDir
 	configureSubprocess(ctx, cmd)
 	out, err := cmd.Output()

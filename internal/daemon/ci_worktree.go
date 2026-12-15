@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -280,7 +279,7 @@ func removeCIWorktreeDir(worktreeDir string) error {
 }
 
 func pruneGitWorktrees(ctx context.Context, repoPath string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "worktree", "prune")
+	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "worktree", "prune")
 	procutil.HideConsole(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, string(out))

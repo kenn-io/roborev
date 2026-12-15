@@ -356,12 +356,12 @@ func (c *agentHealthCache) storeLocked(seq uint64, cfg *config.Config, epoch uin
 }
 
 func (c *agentHealthCache) discoverPATH(ctx context.Context) error {
+	previous := os.Getenv("PATH")
 	path, err := c.probePATH(ctx)
 	if err != nil {
 		return err
 	}
-	previous := os.Getenv("PATH")
-	previousDirs := filepath.SplitList(previous)
+	previousDirs := filepath.SplitList(os.Getenv("PATH"))
 	loginPath, _ := procutil.AppendPathDirs("", filepath.SplitList(path))
 	merged, _ := procutil.AppendPathDirs(loginPath, previousDirs)
 	if merged != previous {

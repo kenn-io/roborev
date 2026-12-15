@@ -10,13 +10,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	kitagenthook "go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/pathenv"
 )
 
 //go:generate go run ./generate
@@ -200,7 +200,7 @@ func agentConfigDir(home string, spec agentSpec) (string, error) {
 // or its config root exists; otherwise a stray profile variable would fail
 // skills and MCP commands for people who do not use omp.
 func ompDetection(home string, spec agentSpec) (detected bool, dir, reason string) {
-	if _, err := exec.LookPath("omp"); err == nil {
+	if _, err := pathenv.LookPath("omp"); err == nil {
 		return true, "", ""
 	}
 	dir, err := agentConfigDir(home, spec)

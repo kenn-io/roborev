@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/proctrack"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 const (
@@ -284,7 +284,7 @@ func piSupportsNoApprove(ctx context.Context, command string) bool {
 	if cached, ok := piNoApproveSupport.Load(cacheKey); ok {
 		return cached.(bool)
 	}
-	cmd := exec.CommandContext(ctx, command, "--help")
+	cmd := procutil.CommandContext(ctx, command, "--help")
 	configureCapabilityProbe(ctx, cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -332,7 +332,7 @@ func (a *PiAgent) ClassifyWithSchema(
 		return nil, err
 	}
 	args = append(args, untrustedArgs...)
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
 	tracker := configureSubprocess(ctx, cmd)
 
@@ -415,7 +415,7 @@ func (a *PiAgent) ReviewWithSchema(
 	}
 	args = append(args, untrustedArgs...)
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
 	tracker := configureSubprocess(ctx, cmd)
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -506,7 +506,7 @@ func (a *PiAgent) Review(
 	// We might need to add a small trigger message like "Follow the instructions in the attached file."
 	args = append(args, "@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 
-	cmd := exec.CommandContext(ctx, a.Command, args...)
+	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
 	tracker := configureSubprocess(ctx, cmd)
 

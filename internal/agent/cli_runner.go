@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/internal/proctrack"
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // Give os/exec a short output-drain window, then close descriptors inherited
@@ -94,7 +95,7 @@ type streamingCLIResult struct {
 func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIResult, error) {
 	var result streamingCLIResult
 
-	cmd := exec.CommandContext(ctx, spec.Command, spec.Args...)
+	cmd := procutil.CommandContext(ctx, spec.Command, spec.Args...)
 	if spec.Cancel != nil {
 		cmd.Cancel = spec.Cancel
 	}

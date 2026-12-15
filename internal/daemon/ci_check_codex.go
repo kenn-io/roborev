@@ -3,9 +3,10 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"go.kenn.io/kit/pathenv"
 )
 
 // resolveCICheckCodex returns the Codex command and the directory the sandbox must read to run it.
@@ -38,7 +39,7 @@ func resolveCICheckCodex(ctx context.Context, dir, command string) (string, stri
 }
 
 func resolveCICheckCommand(ctx context.Context, dir, name string) (string, error) {
-	command, err := exec.LookPath(name)
+	command, err := pathenv.LookPath(name)
 	if err != nil {
 		return "", err
 	}

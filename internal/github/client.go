@@ -109,7 +109,7 @@ var ghAuthTokenFn = func(ctx context.Context, hostname string) (string, error) {
 }
 
 func buildGhAuthCmd(ctx context.Context, args []string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd := procutil.CommandContext(ctx, "gh", args...)
 	procutil.HideConsole(cmd)
 	return cmd
 }

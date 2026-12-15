@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/pathenv"
 
 	"go.kenn.io/roborev/internal/agent"
 )
@@ -86,7 +86,7 @@ Examples:
 					cmdName = ca.CommandName()
 				}
 
-				path, _ := exec.LookPath(cmdName)
+				path, _ := pathenv.LookPath(cmdName)
 				fmt.Printf("  ? %-14s %s (%s) ... ", name, cmdName, path)
 
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)

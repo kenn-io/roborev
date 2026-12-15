@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"maps"
-	"os/exec"
 	"path"
 	"runtime"
 	"slices"
@@ -567,7 +566,7 @@ func cliVersion(ctx context.Context, command string) string {
 	// consume the whole review timeout.
 	vctx, cancel := context.WithTimeout(ctx, antigravityVersionProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(vctx, command, "--version")
+	cmd := procutil.CommandContext(vctx, command, "--version")
 	// Run the probe from a stable cwd and without a console window, and avoid
 	// inheriting a deleted daemon working directory (a bad cwd otherwise makes
 	// the probe fail and mis-default a legacy agy to the --prompt contract).
