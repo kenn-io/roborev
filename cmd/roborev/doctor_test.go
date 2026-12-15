@@ -694,6 +694,29 @@ func TestDoctorReviewPanels(t *testing.T) {
 		assert.Equal(t, []string{broken.Error}, checks[0].Details)
 	})
 
+	t.Run("an unfinished sign-in check does not ask to install the agent", func(t *testing.T) {
+		unchecked := okPanel
+		unchecked.Members = nil
+		unchecked.Error = `panel member "sec": Roborev could not check whether claude-code is signed in.`
+		env := &doctorEnv{
+			ctx:          t.Context(),
+			global:       &config.Config{},
+			daemonAgents: &doctorDaemonAgents{Panels: []daemon.DoctorPanel{unchecked}},
+		}
+		checks, _ := checkDoctorReviewAgents(env)
+		require.Len(t, checks, 1)
+		assert.Equal(t, doctorFail, checks[0].Status)
+		assert.NotContains(t, checks[0].Fix, "install")
+		assert.Contains(t, checks[0].Fix, "rerun 'roborev doctor'")
+
+		synth := okPanel
+		synth.Synthesis = agent.Diagnosis{Name: "claude-code", Error: "Roborev could not check whether claude-code is signed in."}
+		env.daemonAgents = &doctorDaemonAgents{Panels: []daemon.DoctorPanel{synth}}
+		checks, _ = checkDoctorReviewAgents(env)
+		require.Len(t, checks, 1)
+		assert.NotContains(t, checks[0].Fix, "install")
+	})
+
 	t.Run("a missing synthesis agent fails the panel", func(t *testing.T) {
 		noSynth := okPanel
 		noSynth.Synthesis = agent.Diagnosis{Name: "claude-code", Error: `agent "claude-code" unavailable`}

@@ -221,6 +221,10 @@ func (env *doctorEnv) reviewPanels() ([]daemon.DoctorPanel, string) {
 
 var doctorPanelUses = map[string]string{"post_commit": "post-commit reviews", "manual": "manual reviews"}
 
+// doctorUncheckedSignInFix covers an installed agent whose sign-in check
+// couldn't finish, which installing again wouldn't change.
+const doctorUncheckedSignInFix = "rerun 'roborev doctor'; if the sign-in check keeps failing, run the agent once in a terminal to see why"
+
 // checkDoctorPanel reports whether a planned panel can be queued and finished.
 // Planning fails exactly when queueing the panel would be rejected, and the
 // synthesis agent runs strictly: its configured agent or backup. Only the
@@ -246,11 +250,17 @@ func checkDoctorPanel(env *doctorEnv, p daemon.DoctorPanel) doctorCheck {
 		c.Summary = label + " cannot be queued; those reviews will fail"
 		c.Details = []string{p.Error}
 		c.Fix = "fix the panel under [review.panels] and [review.subagents], or install the missing agent" + restart
+		if daemon.SignInUnchecked(p.Error) {
+			c.Fix = doctorUncheckedSignInFix
+		}
 	case p.Synthesis.Name != "" && !p.Synthesis.Available:
 		c.Status = doctorFail
 		c.Summary = fmt.Sprintf("%s will fail: synthesis agent %s is not available", label, p.Synthesis.Name)
 		c.Details = []string{doctorFirstLine(p.Synthesis.Error)}
 		c.Fix = "install the synthesis agent or set synthesis_agent or synthesis_backup_agent on the panel" + restart
+		if daemon.SignInUnchecked(p.Synthesis.Error) {
+			c.Fix = doctorUncheckedSignInFix
+		}
 	default:
 		var members []string
 		for _, m := range p.Members {

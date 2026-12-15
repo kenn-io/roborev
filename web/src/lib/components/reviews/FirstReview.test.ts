@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   automaticAvailable: true,
   statusKnown: true,
   automaticSignIn: "",
+  automaticSignInUnchecked: false,
   automaticAgent: "",
   local: true,
   editSettings: false,
@@ -60,6 +61,8 @@ vi.mock("../../stores/context", () => ({
       getReviewAgentsChecking: () => state.checking,
       getAutomaticReviewAgent: () => state.automaticAgent,
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
+      getAutomaticReviewAgentSignInUnchecked: () =>
+        state.automaticSignInUnchecked,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
       recheckAgents: state.recheck,
@@ -122,6 +125,7 @@ beforeEach(() => {
   state.checking = false;
   state.statusKnown = true;
   state.automaticSignIn = "";
+  state.automaticSignInUnchecked = false;
   state.automaticAgent = "";
   state.local = true;
   state.editSettings = false;
@@ -268,6 +272,24 @@ describe("first review", () => {
     ).toBeNull();
   });
 
+  it("asks to check again, not install or sign in, when the sign-in check couldn't finish", async () => {
+    state.manualAvailable = false;
+    state.automaticAvailable = false;
+    state.automaticSignIn =
+      "Roborev could not check whether codex is signed in.";
+    state.automaticSignInUnchecked = true;
+    state.repos = [];
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    const agentStep = step("Review agent");
+    expect(agentStep.getByText("Check sign-in")).toBeTruthy();
+    expect(agentStep.queryByText("Sign-in needed")).toBeNull();
+    expect(agentStep.getByText(/could not check whether codex/)).toBeTruthy();
+    expect(agentStep.getByText("Click Check again to retry.")).toBeTruthy();
+    expect(agentStep.queryByRole("link", { name: /Install/ })).toBeNull();
+    expect(agentStep.getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
   it.each([false, true])(
     "asks to sign in, not install, when the agent is signed out (manual available: %s)",
     async (manualAvailable) => {
@@ -280,7 +302,9 @@ describe("first review", () => {
       const agentStep = step("Review agent");
       expect(agentStep.getByText("Sign-in needed")).toBeTruthy();
       expect(agentStep.getByText("codex login").tagName).toBe("CODE");
-      expect(agentStep.getByText(/click Check again/)).toBeTruthy();
+      expect(
+        agentStep.getByText(/After you sign in, click Check again/),
+      ).toBeTruthy();
       expect(
         agentStep.getByRole("link", { name: "Agent settings" }),
       ).toBeTruthy();
