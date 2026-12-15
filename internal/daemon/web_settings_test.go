@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +19,32 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
+
+func TestWebSettingsReleasesLockDuringProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	stub := "#!/bin/sh\necho started > \"$PROBE_MARKER\"\nexec /bin/sleep 30\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(stub), 0o755))
+	t.Setenv("PROBE_MARKER", marker)
+	server, _ := settingsTestServer(t, bin)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = server.humaGetWebSettings(ctx, nil)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	// The marker comes from an external subprocess.
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 5*time.Second, 10*time.Millisecond)
+	locked := server.settingsMu.TryLock()
+	if locked {
+		server.settingsMu.Unlock()
+	}
+	assert.True(t, locked, "settings lock held during sign-in probe")
+}
 
 func settingsTestServer(t *testing.T, pathEnv string) (*Server, string) {
 	t.Helper()

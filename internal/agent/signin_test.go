@@ -76,6 +76,25 @@ func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 	assert.NotEqual(t, before, SignInEpoch())
 }
 
+func TestProbedSignOutChangesEpoch(t *testing.T) {
+	ClearSignInNeeded("claude-code", "")
+	t.Cleanup(func() { ClearSignInNeeded("claude-code", "") })
+	before := SignInEpoch()
+	SetProbedSignOut("claude-code", "claude", true)
+	assert.Greater(t, SignInEpoch(), before)
+	before = SignInEpoch()
+	SetProbedSignOut("claude-code", "claude", true)
+	assert.Equal(t, before, SignInEpoch())
+	MarkSignInNeeded("claude-code", "claude", "")
+	before = SignInEpoch()
+	SetProbedSignOut("claude-code", "", false)
+	assert.Greater(t, SignInEpoch(), before)
+	assert.True(t, SignInNeeded("claude-code"))
+	before = SignInEpoch()
+	SetProbedSignOut("claude-code", "", false)
+	assert.Equal(t, before, SignInEpoch())
+}
+
 // The Codex missing-credentials phrase is classified once, by the limit rules.
 func TestCodexMissingCredentialsClassifiesAsSignIn(t *testing.T) {
 	got := ClassifyLimit("codex", "401 Unauthorized: Missing bearer or basic authentication")
