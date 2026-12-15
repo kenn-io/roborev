@@ -557,7 +557,7 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 			assert.Equal(t, tt.state, out["review_state"])
 			assert.NotEmpty(t, out["note"])
 			if tt.state == "not_queued" {
-				assert.Equal(t, "No review job is recorded for this commit.", out["note"])
+				assert.Equal(t, "No review job matches this exact reference. If it's an abbreviated commit ID, call again with the full SHA.", out["note"])
 			}
 			assert.NotContains(t, out["note"], "Agent Hook")
 			assert.Equal(t, "", out["output"])

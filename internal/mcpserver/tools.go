@@ -434,7 +434,7 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		}
 		switch {
 		case job == nil && ref.JobID <= 0:
-			return reviewOutput{ReviewState: "not_queued", Note: "No review job is recorded for this commit."}, nil
+			return reviewOutput{ReviewState: "not_queued", Note: "No review job matches this exact reference. If it's an abbreviated commit ID, call again with the full SHA."}, nil
 		case job != nil && job.IsReadableReview() && (job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning):
 			row := newJobRow(job)
 			return reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row, Note: "The review is still queued or running. Call roborev_get_review again once job.status is done."}, nil
