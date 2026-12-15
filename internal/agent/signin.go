@@ -19,8 +19,7 @@ var signInErrorPattern = regexp.MustCompile(
 		`please set an auth method`,
 )
 
-// signedOut maps a canonical agent name to the executable that reported the
-// failure, which is "" when it is unknown.
+// signedOut maps an agent and route to the executable that reported the failure.
 var (
 	signedOut     sync.Map
 	probedSignOut sync.Map
@@ -62,9 +61,15 @@ func signInMessage(name, command string) string {
 
 // SignInMessage reports the instruction for a failed run or preflight check.
 func SignInMessage(name string) string {
-	command, ok := signedOut.Load(CanonicalName(name))
-	if !ok {
-		command, _ = probedSignOut.Load(CanonicalName(name))
+	return SignInMessageForModel(name, "")
+}
+
+// SignInMessageForModel reports the instruction for the selected route.
+func SignInMessageForModel(name, model string) string {
+	key := signInKey(name, model)
+	command, ok := signedOut.Load(key)
+	if !ok && !key.proxy {
+		command, _ = probedSignOut.Load(key.name)
 	}
 	c, _ := command.(string)
 	return signInMessage(name, c)
@@ -95,41 +100,53 @@ func IsSignInFailure(stored string) bool {
 	return false
 }
 
-// MarkSignInNeeded records that name failed with a sign-in error from the
-// executable command. It stays recorded until a run by that agent succeeds.
-func MarkSignInNeeded(name, command string) {
-	signedOut.Store(CanonicalName(name), command)
+type signInStateKey struct {
+	name  string
+	proxy bool
+}
+
+func signInKey(name, model string) signInStateKey {
+	name = CanonicalName(name)
+	_, baseURL, err := parseModel(model)
+	return signInStateKey{name: name, proxy: name == "claude-code" && err == nil && baseURL != ""}
+}
+
+// MarkSignInNeeded records a failed run until a run of the same kind succeeds.
+func MarkSignInNeeded(name, command string, model string) {
+	key := signInKey(name, model)
+	signedOut.Store(key, command)
 	signInEpoch.Add(1)
 }
 
 // ClearSignInNeeded forgets a sign-in failure after a successful run.
-func ClearSignInNeeded(name string) {
-	_, failed := signedOut.LoadAndDelete(CanonicalName(name))
-	_, probed := probedSignOut.LoadAndDelete(CanonicalName(name))
+func ClearSignInNeeded(name string, model string) {
+	key := signInKey(name, model)
+	_, failed := signedOut.LoadAndDelete(key)
+	probed := false
+	if !key.proxy {
+		_, probed = probedSignOut.LoadAndDelete(key.name)
+	}
 	if failed || probed {
 		signInEpoch.Add(1)
 	}
 }
 
-// SignInNeeded reports a failed run or preflight check that needs sign-in.
+// SignInNeeded reports a failed native run or preflight check.
 func SignInNeeded(name string) bool {
-	_, ok := signedOut.Load(CanonicalName(name))
-	if ok {
-		return true
-	}
-	_, ok = probedSignOut.Load(CanonicalName(name))
-	return ok
+	return SignInNeededForModel(name, "")
 }
 
-// SignInNeededForModel ignores native Claude sign-out for proxy models.
+// SignInNeededForModel reports a failure for the selected model's route.
 func SignInNeededForModel(name, model string) bool {
-	if CanonicalName(name) == "claude-code" {
-		_, baseURL, err := parseModel(model)
-		if err == nil && baseURL != "" {
-			return false
-		}
+	key := signInKey(name, model)
+	if _, ok := signedOut.Load(key); ok {
+		return true
 	}
-	return SignInNeeded(name)
+	if key.proxy {
+		return false
+	}
+	_, ok := probedSignOut.Load(key.name)
+	return ok
 }
 
 // PreflightSignInNeeded reports a sign-out detected by a login probe.

@@ -150,11 +150,11 @@ func TestWebSettingsMarkSignedOutAgent(t *testing.T) {
 	}
 	require.True(t, signedIn())
 
-	agent.MarkSignInNeeded("codex", "codex")
-	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	agent.MarkSignInNeeded("codex", "codex", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex", "") })
 	assert.False(t, signedIn())
 
-	agent.ClearSignInNeeded("codex")
+	agent.ClearSignInNeeded("codex", "")
 	assert.True(t, signedIn())
 }
 

@@ -34,11 +34,11 @@ func TestIsSignInFailure(t *testing.T) {
 }
 
 func TestSignInNeededClearsAfterSuccess(t *testing.T) {
-	MarkSignInNeeded("claude", "claude")
-	t.Cleanup(func() { ClearSignInNeeded("claude-code") })
+	MarkSignInNeeded("claude", "claude", "")
+	t.Cleanup(func() { ClearSignInNeeded("claude-code", "") })
 	assert.True(t, SignInNeeded("claude-code"))
 	assert.Equal(t, "claude-code isn't signed in. Run `claude auth login`.", SignInMessage("claude"))
-	ClearSignInNeeded("claude-code")
+	ClearSignInNeeded("claude-code", "")
 	assert.False(t, SignInNeeded("claude"))
 }
 
@@ -57,19 +57,19 @@ func TestSignInMessageFollowsTheExecutable(t *testing.T) {
 
 func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 	before := SignInEpoch()
-	ClearSignInNeeded("codex")
+	ClearSignInNeeded("codex", "")
 	assert.Equal(t, before, SignInEpoch())
 
-	MarkSignInNeeded("codex", "codex")
+	MarkSignInNeeded("codex", "codex", "")
 	assert.NotEqual(t, before, SignInEpoch())
-	ClearSignInNeeded("codex")
+	ClearSignInNeeded("codex", "")
 	assert.False(t, SignInNeeded("codex"))
 
 	t.Cleanup(func() { SetProbedSignOut("codex", "", false) })
 	SetProbedSignOut("codex", "codex", true)
 	before = SignInEpoch()
 
-	ClearSignInNeeded("codex")
+	ClearSignInNeeded("codex", "")
 
 	assert.False(t, SignInNeeded("codex"))
 	assert.NotEqual(t, before, SignInEpoch())
@@ -100,7 +100,7 @@ echo unrelated; exit 1
 		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 		t.Setenv("ANTHROPIC_API_KEY", "inherited")
 		SetAnthropicAPIKey("")
-		t.Cleanup(func() { SetAnthropicAPIKey(""); ClearSignInNeeded("claude-code") })
+		t.Cleanup(func() { SetAnthropicAPIKey(""); ClearSignInNeeded("claude-code", "") })
 		a := NewClaudeAgent(path)
 		ProbeSignIn(t.Context(), a)
 		assert.True(t, SignInNeeded("claude-code"))
@@ -113,7 +113,7 @@ echo unrelated; exit 1
 		require.True(t, SignInNeeded("claude-code"))
 		ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
 		assert.True(t, SignInNeeded("claude-code"))
-		MarkSignInNeeded("claude", "claude")
+		MarkSignInNeeded("claude", "claude", "")
 		ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
 		assert.True(t, SignInNeeded("claude-code"))
 	})
@@ -121,7 +121,7 @@ echo unrelated; exit 1
 	t.Run("agy", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "agy")
 		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$1 $2\" = \"login --status\" ]; then echo \"Error: not signed in; run 'agy login' to sign in\"; exit 1; fi\necho unrelated; exit 1\n"), 0o755))
-		t.Cleanup(func() { ClearSignInNeeded("gemini") })
+		t.Cleanup(func() { ClearSignInNeeded("gemini", "") })
 		ProbeSignIn(t.Context(), NewGeminiAgent(path))
 		assert.True(t, SignInNeeded("gemini"))
 		assert.Contains(t, SignInMessage("gemini"), "agy login")
@@ -130,8 +130,8 @@ echo unrelated; exit 1
 	t.Run("unsupported gemini", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "gemini")
 		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
-		ClearSignInNeeded("gemini")
-		t.Cleanup(func() { ClearSignInNeeded("gemini") })
+		ClearSignInNeeded("gemini", "")
+		t.Cleanup(func() { ClearSignInNeeded("gemini", "") })
 		ProbeSignIn(t.Context(), NewGeminiAgent(path))
 		assert.False(t, SignInNeeded("gemini"))
 	})
@@ -143,7 +143,7 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "claude")
 	a := NewClaudeAgent(path)
-	t.Cleanup(func() { ClearSignInNeeded("claude-code") })
+	t.Cleanup(func() { ClearSignInNeeded("claude-code", "") })
 	write := func(script string) { require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755)) }
 	write("echo 'Not logged in'; exit 1\n")
 	ProbeSignIn(t.Context(), a)
@@ -162,4 +162,23 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	require.NoError(t, os.Remove(path))
 	ProbeSignIn(t.Context(), a)
 	assert.True(t, SignInNeeded("claude-code"))
+}
+
+func TestProxySignInFailureRemainsVisible(t *testing.T) {
+	const proxy = "model@http://127.0.0.1:8080"
+	t.Cleanup(func() { ClearSignInNeeded("claude-code", ""); ClearSignInNeeded("claude-code", proxy) })
+	SetProbedSignOut("claude-code", "claude", true)
+	MarkSignInNeeded("claude-code", "claude", "")
+	assert.False(t, SignInNeededForModel("claude-code", proxy))
+	MarkSignInNeeded("claude-code", "claude", proxy)
+	assert.True(t, SignInNeededForModel("claude-code", proxy))
+	ClearSignInNeeded("claude-code", "")
+	assert.True(t, SignInNeededForModel("claude-code", proxy))
+	assert.False(t, SignInNeeded("claude-code"))
+	ClearSignInNeeded("claude-code", proxy)
+	assert.False(t, SignInNeededForModel("claude-code", proxy))
+	SetProbedSignOut("claude-code", "claude", true)
+	ClearSignInNeeded("claude-code", proxy)
+	assert.True(t, SignInNeeded("claude-code"))
+	assert.False(t, SignInNeededForModel("claude-code", proxy))
 }

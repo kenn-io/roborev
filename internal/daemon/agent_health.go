@@ -741,7 +741,7 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 		if backupCanRun(ctx, repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
 			return agent.CanonicalName(strings.TrimSpace(resolution.BackupAgent)), nil
 		}
-		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
+		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessageForModel(a.Name(), model))
 	}
 	return a.Name(), nil
 }

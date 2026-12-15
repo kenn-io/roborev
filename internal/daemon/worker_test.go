@@ -3660,7 +3660,7 @@ func TestNonRetryableAgentErrorsSkipRetries(t *testing.T) {
 			job.RepoPath = tc.TmpDir
 
 			tc.Pool.failOrRetryAgentExecutionContext(
-				t.Context(), testWorkerID, job, "codex", "", tt.executionErr,
+				t.Context(), testWorkerID, job, "codex", "", job.Model, tt.executionErr,
 			)
 
 			updated := tc.assertJobStatus(t, job.ID, tt.wantStatus)
@@ -3679,14 +3679,14 @@ func TestNonRetryableAgentErrorsSkipRetries(t *testing.T) {
 }
 
 func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
-	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex", "") })
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJobWithAgent(t, "signed-out", testWorkerID, "codex")
 	job.RepoPath = tc.TmpDir
 	stderr := "exit status 1 (parse error: no valid codex --json events parsed from output) stderr: Error: Not logged in"
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "codex",
+		t.Context(), testWorkerID, job, "codex", "codex", job.Model,
 		agent.MarkUnavailable(errors.New(stderr)),
 	)
 
@@ -3701,13 +3701,13 @@ func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
 }
 
 func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {
-	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex", "") })
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJobWithAgent(t, "codex-401", testWorkerID, "codex")
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "codex-nightly",
+		t.Context(), testWorkerID, job, "codex", "codex-nightly", job.Model,
 		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"),
 	)
 
@@ -3734,7 +3734,7 @@ func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {
 	assert.Zero(t, classification.CooldownFor)
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "claude-code", "", executionErr,
+		t.Context(), testWorkerID, job, "claude-code", "", job.Model, executionErr,
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
@@ -3761,7 +3761,7 @@ func TestUnavailableAgentErrorSkipsCoolingBackup(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "",
+		t.Context(), testWorkerID, job, "codex", "", job.Model,
 		agent.MarkUnavailable(errors.New("native package missing")),
 	)
 
@@ -3861,7 +3861,7 @@ func TestUnavailableAgentErrorPreservesLimitClassification(t *testing.T) {
 			job.RepoPath = tc.TmpDir
 
 			tc.Pool.failOrRetryAgentExecutionContext(
-				t.Context(), testWorkerID, job, tt.agentName, "",
+				t.Context(), testWorkerID, job, tt.agentName, "", job.Model,
 				agent.MarkUnavailable(errors.New(tt.errorText)),
 			)
 
@@ -3884,7 +3884,7 @@ func TestUnavailableAgentErrorUsesAttachedLimitClassification(t *testing.T) {
 	job.RepoPath = tc.TmpDir
 
 	tc.Pool.failOrRetryAgentExecutionContext(
-		t.Context(), testWorkerID, job, "codex", "",
+		t.Context(), testWorkerID, job, "codex", "", job.Model,
 		agent.MarkUnavailable(agent.WithLimitClassification(
 			errors.New("bounded diagnostics"),
 			agent.LimitClassification{Kind: agent.LimitKindQuota, Agent: "codex"},
@@ -4834,4 +4834,16 @@ func assertTimeoutFailsOver(t *testing.T, tc *workerTestContext, job *storage.Re
 	failed := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Equal("agent timeout after 2m0s", failed.Error)
 	assert.Zero(failed.RetryCount)
+}
+
+func TestProxySignInFailureUpdatesAgentHealth(t *testing.T) {
+	const model = "model@http://127.0.0.1:1234"
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", model) })
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJobWithAgent(t, "proxy-sign-in", testWorkerID, "claude-code")
+	job.RepoPath = tc.TmpDir
+	job.Model = model
+	tc.Pool.failOrRetryAgentExecutionContext(t.Context(), testWorkerID, job, "claude-code", "claude", job.Model, errors.New("Not logged in"))
+	assert.True(t, agent.SignInNeededForModel("claude-code", model))
+	assert.False(t, agent.SignInNeededForModel("claude-code", ""))
 }

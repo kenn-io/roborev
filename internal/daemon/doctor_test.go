@@ -219,8 +219,8 @@ synthesis_agent = "test"
 `), 0o600))
 	repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
 	require.NoError(t, err)
-	agent.MarkSignInNeeded("test", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	agent.MarkSignInNeeded("test", "", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test", "") })
 
 	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, config.DefaultConfig())
 	require.NoError(t, err)
@@ -247,8 +247,8 @@ members = ["only"]
 `), 0o600))
 	repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
 	require.NoError(t, err)
-	agent.ClearSignInNeeded("gemini")
-	t.Cleanup(func() { agent.ClearSignInNeeded("gemini") })
+	agent.ClearSignInNeeded("gemini", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("gemini", "") })
 	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, cfg)
 	require.NoError(t, err)
 	require.Len(t, panels, 1)
@@ -263,8 +263,8 @@ func TestResolveDoctorPanelsClaudeProxy(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
-	agent.MarkSignInNeeded("claude-code", "claude")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	agent.MarkSignInNeeded("claude-code", "claude", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
 	for _, tc := range []struct{ name, members, model, synthesis string }{
 		{"member", `members = ["claude"]`, `model = "model@http://127.0.0.1:1234"`, `synthesis_agent = "test"`},
 		{"synthesis", `members = ["one", "two"]`, "", "synthesis_agent = \"claude-code\"\nsynthesis_model = \"model@http://127.0.0.1:1234\""},

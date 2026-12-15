@@ -763,14 +763,14 @@ func (wp *WorkerPool) runSynthesisAgent(
 			)
 			return reviewpkg.SynthesisDocument{}, agentName, collected, err
 		}
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), synthesisSelectedModel(job, agentName), err)
 		return reviewpkg.SynthesisDocument{}, agentName, collected, err
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
 		return reviewpkg.SynthesisDocument{}, agentName, sessionTokenUsage{}, errSynthesisCanceled
 	}
 	if agentInvoked {
-		agent.ClearSignInNeeded(agentName)
+		agent.ClearSignInNeeded(agentName, synthesisSelectedModel(job, agentName))
 	}
 	return doc, agentName, collected, nil
 }

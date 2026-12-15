@@ -284,14 +284,14 @@ func TestStatusRechecksAvailableAgentsAfterSignOut(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
 	c := newAgentHealthCache()
-	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	t.Cleanup(func() { agent.ClearSignInNeeded("test", "") })
 	t.Cleanup(c.stop)
 	c.start(cfg)
 	c.wait()
 	require.True(t, c.observeAvailability(cfg).manual)
 	c.wait()
 
-	agent.MarkSignInNeeded("test", "")
+	agent.MarkSignInNeeded("test", "", "")
 	c.observeAvailability(cfg)
 	c.wait()
 	assert.False(t, c.observeAvailability(cfg).manual)
@@ -561,15 +561,15 @@ func TestReviewAgentProblemsReportSignedOutAgent(t *testing.T) {
 	problems, _, _, _ := reviewAgentProblems(t.Context(), cfg)
 	require.Empty(t, problems)
 
-	agent.MarkSignInNeeded("test", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	agent.MarkSignInNeeded("test", "", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test", "") })
 	problems, manual, automatic, _ := reviewAgentProblems(t.Context(), cfg)
 	want := "(sign-in needed) test isn't signed in. Sign in to its CLI."
 	assert.Equal(t, []string{want}, problems)
 	assert.Equal(t, problems, manual)
 	assert.Equal(t, problems, automatic)
 
-	agent.ClearSignInNeeded("test")
+	agent.ClearSignInNeeded("test", "")
 	problems, _, _, _ = reviewAgentProblems(t.Context(), cfg)
 	assert.Empty(t, problems)
 }
@@ -579,13 +579,13 @@ func TestReviewAgentHealthShowsDaemonPathOnlyWhenItExplainsTheProblem(t *testing
 	cfg.DefaultAgent = "test"
 	t.Setenv("PATH", "/daemon/only/bin")
 
-	agent.MarkSignInNeeded("test", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	agent.MarkSignInNeeded("test", "", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test", "") })
 	health, _ := reviewAgentHealth(t.Context(), cfg)
 	assert.False(t, health.Healthy)
 	assert.Contains(t, health.Message, "sign-in needed")
 	assert.NotContains(t, health.Message, "/daemon/only/bin", "sign-in problems don't depend on PATH")
-	agent.ClearSignInNeeded("test")
+	agent.ClearSignInNeeded("test", "")
 
 	cfg.DefaultAgent = "codex"
 	health, _ = reviewAgentHealth(t.Context(), cfg)
@@ -599,7 +599,7 @@ func TestReviewAgentHealthShowsDaemonPathOnlyWhenItExplainsTheProblem(t *testing
 func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 	cfg := config.DefaultConfig()
 	const name = "signout-health-agent"
-	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+	t.Cleanup(func() { agent.ClearSignInNeeded(name, "") })
 	c := newAgentHealthCache()
 	var runs atomic.Int32
 	preflightSignedOut := false
@@ -620,14 +620,14 @@ func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 	c.wait()
 	require.True(t, c.observe(cfg).Healthy)
 
-	agent.MarkSignInNeeded(name, "")
+	agent.MarkSignInNeeded(name, "", "")
 	assert.False(t, c.observe(cfg).Healthy, "status right after the failed review must report the sign-out")
 	c.wait()
 	checks := runs.Load()
 	c.settleSignIn(cfg)
 	assert.Equal(t, checks, runs.Load(), "a failed run's sign-out is not rechecked before each request")
 
-	agent.ClearSignInNeeded(name)
+	agent.ClearSignInNeeded(name, "")
 	assert.True(t, c.observe(cfg).Healthy, "status right after a successful review must clear it")
 	c.wait()
 
@@ -648,7 +648,7 @@ func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 func TestAgentHealthCacheSettlesSignInChangeDuringRunningCheck(t *testing.T) {
 	cfg := config.DefaultConfig()
 	const name = "signout-overlap-agent"
-	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+	t.Cleanup(func() { agent.ClearSignInNeeded(name, "") })
 	c := newAgentHealthCache()
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -668,7 +668,7 @@ func TestAgentHealthCacheSettlesSignInChangeDuringRunningCheck(t *testing.T) {
 
 	c.refresh(cfg) // run 2 reads the signed-in state, then blocks
 	<-started
-	agent.MarkSignInNeeded(name, "")
+	agent.MarkSignInNeeded(name, "", "")
 	var wg sync.WaitGroup
 	results := make(chan bool, 4)
 	for range 4 {
@@ -833,8 +833,8 @@ agent = "test"
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("PATH", filepath.Dir(writeFakeBinary(t, codex)))
 			for _, name := range tt.signedOut {
-				agent.MarkSignInNeeded(name, "")
-				t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+				agent.MarkSignInNeeded(name, "", "")
+				t.Cleanup(func() { agent.ClearSignInNeeded(name, "") })
 			}
 			path := filepath.Join(t.TempDir(), "config.toml")
 			require.NoError(t, os.WriteFile(path, []byte(tt.config), 0o600))
@@ -864,8 +864,8 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 		[]byte("#!/bin/sh\n# roborev\n"), 0o755))
 	unhookedRepo := testutil.NewGitRepo(t)
 	unhookedRepo.CommitFile(".roborev.toml", `agent = "codex"`, "use codex")
-	agent.MarkSignInNeeded("test", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	agent.MarkSignInNeeded("test", "", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test", "") })
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = filepath.Join(t.TempDir(), "no-codex")
 	signedOut := watchedRepo{RootPath: signedOutRepo.Path()}
@@ -909,8 +909,8 @@ func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
 	t.Cleanup(func() {
-		agent.ClearSignInNeeded("test")
-		agent.ClearSignInNeeded("codex")
+		agent.ClearSignInNeeded("test", "")
+		agent.ClearSignInNeeded("codex", "")
 		agent.SetProbedSignOut("codex", "", false)
 	})
 	cache := newAgentHealthCache()
@@ -919,7 +919,7 @@ func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
 
 	repo.CommitFile(".roborev.toml", `agent = "test"`, "configure")
 	cfg.DefaultAgent = "codex"
-	agent.MarkSignInNeeded("codex", "codex")
+	agent.MarkSignInNeeded("codex", "codex", "")
 	cache.start(cfg)
 	cache.wait()
 	assert.True(t, cache.latest.Healthy, cache.latest.Message)
@@ -1023,7 +1023,7 @@ func TestAgentHealthClaudeSignInProbe(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "claude-code"
 	cfg.ClaudeCodeCmd = path
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
 	health, availability := reviewAgentHealth(t.Context(), cfg)
 	assert.False(t, health.Healthy)
 	assert.NotEmpty(t, availability.automaticSignIn)
@@ -1039,7 +1039,7 @@ func TestClaudeProxySkipsProbe(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
-	t.Cleanup(func() { agent.SetProbedSignOut("claude-code", "", false); agent.ClearSignInNeeded("claude-code") })
+	t.Cleanup(func() { agent.SetProbedSignOut("claude-code", "", false); agent.ClearSignInNeeded("claude-code", "") })
 	ctx := withSignInProbe(t.Context())
 	agent.SetProbedSignOut("claude-code", "claude", true)
 	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", "model@http://127.0.0.1:1234"})
@@ -1059,11 +1059,11 @@ func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {
 	cfg.DefaultAgent = "test"
 	cfg.DefaultBackupAgent = "claude-code"
 	cfg.ClaudeCodeCmd = path
-	t.Cleanup(func() { agent.ClearSignInNeeded("test"); agent.ClearSignInNeeded("claude-code") })
+	t.Cleanup(func() { agent.ClearSignInNeeded("test", ""); agent.ClearSignInNeeded("claude-code", "") })
 	_, err := singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
 	require.NoError(t, err)
 	assert.NoFileExists(t, count)
-	agent.MarkSignInNeeded("test", "")
+	agent.MarkSignInNeeded("test", "", "")
 	_, err = singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
 	require.ErrorContains(t, err, "isn't signed in")
 	assert.True(t, agent.SignInNeeded("claude-code"))
@@ -1081,8 +1081,8 @@ func TestClaudeProxyIgnoresNativeSignOut(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "claude-code"
 	cfg.ClaudeCodeCmd = path
-	agent.MarkSignInNeeded("claude-code", "claude")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	agent.MarkSignInNeeded("claude-code", "claude", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
 	ctx := withSignInProbe(t.Context())
 	cfg.DefaultModel = "model@http://127.0.0.1:1234"
 	_, err := singleReviewAgentError(ctx, nil, cfg)

@@ -250,7 +250,7 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model})
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
 		if agent.SignInNeededForModel(o.Agent, o.Model) && !backupCanRun(ctx, repoCfg, o.BackupAgent, o.BackupModel, cfg) {
-			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
+			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessageForModel(o.Agent, o.Model))
 			return p
 		}
 	}
@@ -292,7 +292,7 @@ func doctorSynthesis(ctx context.Context, repo, name, model, backup, backupModel
 		}
 		if agent.SignInNeededForModel(a.Name(), model) && !backupCanRun(ctx, synthRepoCfg, backup, backupModel, cfg) {
 			d.Available = false
-			d.Error = signInNeededMarker + agent.SignInMessage(a.Name())
+			d.Error = signInNeededMarker + agent.SignInMessageForModel(a.Name(), model)
 		}
 		if ca, ok := a.(agent.CommandAgent); ok {
 			d.Command = ca.CommandName()
