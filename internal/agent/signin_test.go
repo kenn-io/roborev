@@ -184,6 +184,26 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	assert.True(t, SignInNeeded("claude-code"))
 }
 
+func TestSuccessfulProbeClearsNativeReviewFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	const proxy = "model@http://127.0.0.1:8080"
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Cleanup(func() { ClearSignInNeeded("claude-code", ""); ClearSignInNeeded("claude-code", proxy) })
+	MarkSignInNeeded("claude-code", "claude", "")
+	MarkSignInNeeded("claude-code", "claude", proxy)
+	SetProbedSignOut("claude-code", "claude", true)
+	require.True(t, SignInNeeded("claude-code"))
+
+	ProbeSignIn(t.Context(), NewClaudeAgent(path))
+
+	assert.False(t, SignInNeeded("claude-code"))
+	assert.False(t, PreflightSignInNeeded())
+	assert.True(t, SignInNeededForModel("claude-code", proxy))
+}
+
 func TestProbeSignInOutlastsVersionProbeDeadline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")

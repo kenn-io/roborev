@@ -225,7 +225,7 @@ func ProbeSignIn(ctx context.Context, a Agent) bool {
 		return true
 	}
 	if err == nil {
-		SetProbedSignOut(a.Name(), "", false)
+		ClearSignInNeeded(a.Name(), "")
 		return true
 	}
 	var exitErr *exec.ExitError
