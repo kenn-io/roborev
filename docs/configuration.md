@@ -1252,8 +1252,8 @@ them, roborev only checks for the default command name when deciding whether an
 agent is installed. Gemini is the exception: when `gemini_cmd` is unset, roborev
 auto-prefers `agy` before the legacy `gemini` command; set
 `gemini_cmd = "gemini"` to pin the legacy CLI, for example when using explicit
-Gemini model overrides.
-RoboRev checks `agy` sign-in before a review; the legacy `gemini` CLI reports sign-in failures when a review runs.
+Gemini model overrides. RoboRev checks `agy` sign-in before a review; the legacy
+`gemini` CLI reports sign-in failures when a review runs.
 
 A custom `cursor_cmd` must forward `--version` or `-v` to Cursor and produce
 non-empty version output that does not identify as Grok. The version check has
