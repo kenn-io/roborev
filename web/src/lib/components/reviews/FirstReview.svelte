@@ -1216,11 +1216,14 @@
     min-width: 0;
     gap: var(--space-3);
   }
+  /* A long state label drops under the heading at phone width instead of
+     squeezing the agent name onto two lines. */
   .step-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-4);
+    gap: var(--space-1) var(--space-4);
     min-height: 22px;
   }
   .step-heading {
@@ -1228,6 +1231,9 @@
     align-items: baseline;
     gap: var(--space-4);
     min-width: 0;
+  }
+  .step-heading .step-title {
+    white-space: nowrap;
   }
   .agent-name {
     min-width: 0;
