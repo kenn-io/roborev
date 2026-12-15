@@ -1039,11 +1039,11 @@ func TestClaudeProxySkipsProbe(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	t.Cleanup(func() { agent.SetProbedSignOut("claude-code", "", false); agent.ClearSignInNeeded("claude-code") })
 	ctx := withSignInProbe(t.Context())
 	agent.SetProbedSignOut("claude-code", "claude", true)
 	probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{"claude-code", "model@http://127.0.0.1:1234"})
-	assert.False(t, agent.SignInNeeded("claude-code"))
+	assert.True(t, agent.SignInNeeded("claude-code"))
 	assert.NoFileExists(t, count)
 }
 
@@ -1070,4 +1070,26 @@ func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {
 	data, err := os.ReadFile(count)
 	require.NoError(t, err)
 	assert.Equal(t, "probe\n", string(data))
+}
+
+func TestClaudeProxyIgnoresNativeSignOut(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "claude-code"
+	cfg.ClaudeCodeCmd = path
+	agent.MarkSignInNeeded("claude-code", "claude")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	ctx := withSignInProbe(t.Context())
+	cfg.DefaultModel = "model@http://127.0.0.1:1234"
+	_, err := singleReviewAgentError(ctx, nil, cfg)
+	assert.NoError(t, err)
+	assert.True(t, backupCanRun(ctx, nil, "claude-code", cfg.DefaultModel, cfg))
+	cfg.DefaultModel = "model"
+	_, err = singleReviewAgentError(ctx, nil, cfg)
+	assert.ErrorContains(t, err, "isn't signed in")
+	assert.False(t, backupCanRun(ctx, nil, "claude-code", "model", cfg))
 }

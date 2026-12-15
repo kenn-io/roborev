@@ -737,7 +737,7 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 	}
 	model := resolution.ModelForSelectedAgent(a.Name(), "")
 	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{a.Name(), model})
-	if agent.SignInNeeded(a.Name()) {
+	if agent.SignInNeededForModel(a.Name(), model) {
 		if backupCanRun(ctx, repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
 			return agent.CanonicalName(strings.TrimSpace(resolution.BackupAgent)), nil
 		}
@@ -754,7 +754,7 @@ func backupCanRun(ctx context.Context, repoCfg *config.RepoConfig, name, model s
 		return false
 	}
 	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{backup.Name(), model})
-	return !agent.SignInNeeded(backup.Name())
+	return !agent.SignInNeededForModel(backup.Name(), model)
 }
 
 func firstLine(s string) string {

@@ -228,6 +228,77 @@ synthesis_agent = "test"
 	assert.Contains(t, panels[0].Error, "sign-in needed")
 }
 
+func TestResolveDoctorPanelsProbesGemini(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "agy")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'not signed in; run agy login'; exit 1\n"), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.GeminiCmd = path
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(`
+[review]
+hook_review_panel = "solo"
+[review.subagents.only]
+agent = "gemini"
+[review.panels.solo]
+members = ["only"]
+`), 0o600))
+	repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
+	require.NoError(t, err)
+	agent.ClearSignInNeeded("gemini")
+	t.Cleanup(func() { agent.ClearSignInNeeded("gemini") })
+	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, cfg)
+	require.NoError(t, err)
+	require.Len(t, panels, 1)
+	assert.Contains(t, panels[0].Error, "sign-in needed")
+}
+
+func TestResolveDoctorPanelsClaudeProxy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	agent.MarkSignInNeeded("claude-code", "claude")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	for _, tc := range []struct{ name, members, model, synthesis string }{
+		{"member", `members = ["claude"]`, `model = "model@http://127.0.0.1:1234"`, `synthesis_agent = "test"`},
+		{"synthesis", `members = ["one", "two"]`, "", "synthesis_agent = \"claude-code\"\nsynthesis_model = \"model@http://127.0.0.1:1234\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			contents := fmt.Sprintf(`
+[review]
+hook_review_panel = "panel"
+[review.subagents.claude]
+agent = "claude-code"
+%s
+[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = "test"
+[review.panels.panel]
+%s
+%s
+`, tc.model, tc.members, tc.synthesis)
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(contents), 0o600))
+			repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
+			require.NoError(t, err)
+			panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, cfg)
+			require.NoError(t, err)
+			require.Len(t, panels, 1)
+			assert.Empty(t, panels[0].Error)
+			if tc.name == "synthesis" {
+				assert.True(t, panels[0].Synthesis.Available)
+			}
+		})
+	}
+}
+
 func TestDoctorAgentsUsageProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

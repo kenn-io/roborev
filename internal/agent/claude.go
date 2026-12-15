@@ -119,9 +119,6 @@ func (a *ClaudeAgent) CommandName() string {
 
 func (a *ClaudeAgent) signInProbe() ([]string, []string, bool) {
 	model, baseURL, err := parseModel(a.Model)
-	if baseURL != "" {
-		SetProbedSignOut(a.Name(), "", false)
-	}
 	if err != nil || baseURL != "" {
 		return nil, nil, false
 	}

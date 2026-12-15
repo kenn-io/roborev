@@ -121,6 +121,17 @@ func SignInNeeded(name string) bool {
 	return ok
 }
 
+// SignInNeededForModel ignores native Claude sign-out for proxy models.
+func SignInNeededForModel(name, model string) bool {
+	if CanonicalName(name) == "claude-code" {
+		_, baseURL, err := parseModel(model)
+		if err == nil && baseURL != "" {
+			return false
+		}
+	}
+	return SignInNeeded(name)
+}
+
 // PreflightSignInNeeded reports a sign-out detected by a login probe.
 func PreflightSignInNeeded() bool {
 	found := false
