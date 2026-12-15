@@ -40,6 +40,7 @@ const state = vi.hoisted(() => ({
     post_commit_hook: boolean;
     head_sha?: string;
     head_subject?: string;
+    no_commits?: boolean;
   }[],
   load: vi.fn(),
   review: vi.fn(),
