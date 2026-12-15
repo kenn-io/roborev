@@ -133,7 +133,7 @@
 </script>
 
 <div class="breakdown">
-  <Table {ariaLabel} stickyHeader={false}>
+  <Table aria-label={ariaLabel} stickyHeader={false}>
     {#snippet header()}
       <TableHeaderCell
         label={dimensionLabel}
