@@ -84,3 +84,18 @@ test("fits the first review command to its text", async ({ page }) => {
   expect(sizes.box).toBeLessThan(sizes.parent);
   expect(sizes.commandFont).toBe(sizes.leadInFont);
 });
+
+test("sets the no-agent setup links on one baseline", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openFirstReview(page, false);
+  const textTops = await page
+    .locator('[aria-label="Review agent"] .links a')
+    .evaluateAll((links) =>
+      links.map((link) => {
+        const range = document.createRange();
+        range.selectNodeContents(link.firstChild!);
+        return range.getBoundingClientRect().top;
+      }),
+    );
+  expect(textTops).toEqual(textTops.map(() => textTops[0]));
+});
