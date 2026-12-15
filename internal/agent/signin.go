@@ -72,7 +72,7 @@ func SignInMessage(name string) string {
 func SignInMessageForModel(name, model string) string {
 	key := signInKey(name, model)
 	command, ok := signedOut.Load(key)
-	if !ok && !key.proxy {
+	if !ok && key.baseURL == "" {
 		command, _ = probedSignOut.Load(key.name)
 	}
 	c, _ := command.(string)
@@ -109,7 +109,7 @@ func IsSignInUnknownMessage(msg string) bool {
 // ended without an answer and nothing else has settled its sign-in state.
 func SignInUnknownForModel(name, model string) bool {
 	key := signInKey(name, model)
-	if key.proxy {
+	if key.baseURL != "" {
 		return false
 	}
 	_, ok := probedUnknown.Load(key.name)
@@ -142,21 +142,24 @@ func IsSignInFailure(stored string) bool {
 }
 
 type signInStateKey struct {
-	name  string
-	proxy bool
+	name    string
+	baseURL string
 }
 
 func signInKey(name, model string) signInStateKey {
 	name = CanonicalName(name)
 	_, baseURL, err := parseModel(model)
-	return signInStateKey{name: name, proxy: name == "claude-code" && err == nil && baseURL != ""}
+	if name != "claude-code" || err != nil {
+		baseURL = ""
+	}
+	return signInStateKey{name: name, baseURL: baseURL}
 }
 
 // MarkSignInNeeded records a failed run until a run of the same kind succeeds.
 func MarkSignInNeeded(name, command string, model string) {
 	key := signInKey(name, model)
 	signedOut.Store(key, command)
-	if !key.proxy {
+	if key.baseURL == "" {
 		settleSignIn(key.name)
 	}
 	signInEpoch.Add(1)
@@ -175,7 +178,7 @@ func ClearSignInNeeded(name string, model string) {
 	key := signInKey(name, model)
 	_, failed := signedOut.LoadAndDelete(key)
 	probed := false
-	if !key.proxy {
+	if key.baseURL == "" {
 		_, probed = probedSignOut.LoadAndDelete(key.name)
 		probed = settleSignIn(key.name) || probed
 	}
@@ -195,7 +198,7 @@ func SignInNeededForModel(name, model string) bool {
 	if _, ok := signedOut.Load(key); ok {
 		return true
 	}
-	if key.proxy {
+	if key.baseURL != "" {
 		return false
 	}
 	_, ok := probedSignOut.Load(key.name)

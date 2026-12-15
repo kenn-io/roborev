@@ -184,6 +184,24 @@ func TestProxySignInFailureRemainsVisible(t *testing.T) {
 	assert.False(t, SignInNeededForModel("claude-code", proxy))
 }
 
+func TestProxySignInStateIsSeparateByBaseURL(t *testing.T) {
+	const first = "model@http://127.0.0.1:8080"
+	const sameProxy = "other@http://127.0.0.1:8080"
+	const second = "model@http://127.0.0.1:8081"
+	t.Cleanup(func() { ClearSignInNeeded("claude-code", first); ClearSignInNeeded("claude-code", second) })
+
+	MarkSignInNeeded("claude-code", "claude", first)
+	assert.True(t, SignInNeededForModel("claude-code", sameProxy))
+	assert.False(t, SignInNeededForModel("claude-code", second))
+	ClearSignInNeeded("claude-code", second)
+	assert.True(t, SignInNeededForModel("claude-code", first))
+
+	MarkSignInNeeded("claude-code", "claude", second)
+	ClearSignInNeeded("claude-code", sameProxy)
+	assert.False(t, SignInNeededForModel("claude-code", first))
+	assert.True(t, SignInNeededForModel("claude-code", second))
+}
+
 func TestProbeSignInFirstInconclusiveResultIsUnknown(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
