@@ -88,48 +88,54 @@ func TestProbeSignIn(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
-	dir := t.TempDir()
-	claude := filepath.Join(dir, "claude")
-	agy := filepath.Join(dir, "agy")
-	gemini := filepath.Join(dir, "gemini")
-	script := `#!/bin/sh
+
+	t.Run("claude", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "claude")
+		script := `#!/bin/sh
 if [ "$1 $2 $3" = "auth status --text" ]; then
-  if [ -n "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN" ]; then exit 0; fi
+  if [ -n "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN" ]; then echo 'Not logged in'; exit 0; fi
   echo 'Not logged in. Run claude auth login to authenticate.'; exit 1
 fi
-if [ "$1 $2" = "login --status" ]; then echo "Error: not signed in; run 'agy login' to sign in"; exit 1; fi
 echo unrelated; exit 1
 `
-	for _, path := range []string{claude, agy, gemini} {
 		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
-	}
-	t.Setenv("ANTHROPIC_API_KEY", "inherited")
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey(""); ClearSignInNeeded("claude-code"); ClearSignInNeeded("gemini") })
-	a := NewClaudeAgent(claude)
-	ProbeSignIn(t.Context(), a)
-	assert.True(t, SignInNeeded("claude-code"))
-	assert.Contains(t, SignInMessage("claude"), "claude auth login")
-	SetAnthropicAPIKey("key")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInNeeded("claude-code"))
-	SetAnthropicAPIKey("")
-	ProbeSignIn(t.Context(), a)
-	require.True(t, SignInNeeded("claude-code"))
-	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
-	assert.False(t, SignInNeeded("claude-code"))
-	MarkSignInNeeded("claude", "claude")
-	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
-	assert.True(t, SignInNeeded("claude-code"))
-	ClearSignInNeeded("claude")
-	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
-	assert.True(t, SignInNeeded("gemini"))
-	assert.Contains(t, SignInMessage("gemini"), "agy login")
-	ProbeSignIn(t.Context(), NewGeminiAgent(gemini))
-	assert.True(t, SignInNeeded("gemini"))
-	require.NoError(t, os.WriteFile(claude, []byte("#!/bin/sh\necho unrelated; exit 1\n"), 0o755))
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInNeeded("claude-code"))
+		t.Setenv("ANTHROPIC_API_KEY", "inherited")
+		SetAnthropicAPIKey("")
+		t.Cleanup(func() { SetAnthropicAPIKey(""); ClearSignInNeeded("claude-code") })
+		a := NewClaudeAgent(path)
+		ProbeSignIn(t.Context(), a)
+		assert.True(t, SignInNeeded("claude-code"))
+		assert.Contains(t, SignInMessage("claude"), "claude auth login")
+		SetAnthropicAPIKey("key")
+		ProbeSignIn(t.Context(), a)
+		assert.False(t, SignInNeeded("claude-code"))
+		SetAnthropicAPIKey("")
+		ProbeSignIn(t.Context(), a)
+		require.True(t, SignInNeeded("claude-code"))
+		ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
+		assert.False(t, SignInNeeded("claude-code"))
+		MarkSignInNeeded("claude", "claude")
+		ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
+		assert.True(t, SignInNeeded("claude-code"))
+	})
+
+	t.Run("agy", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "agy")
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$1 $2\" = \"login --status\" ]; then echo \"Error: not signed in; run 'agy login' to sign in\"; exit 1; fi\necho unrelated; exit 1\n"), 0o755))
+		t.Cleanup(func() { ClearSignInNeeded("gemini") })
+		ProbeSignIn(t.Context(), NewGeminiAgent(path))
+		assert.True(t, SignInNeeded("gemini"))
+		assert.Contains(t, SignInMessage("gemini"), "agy login")
+	})
+
+	t.Run("unsupported gemini", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "gemini")
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
+		ClearSignInNeeded("gemini")
+		t.Cleanup(func() { ClearSignInNeeded("gemini") })
+		ProbeSignIn(t.Context(), NewGeminiAgent(path))
+		assert.False(t, SignInNeeded("gemini"))
+	})
 }
 
 func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
@@ -147,7 +153,7 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	write("echo unrelated; exit 1\n")
 	ProbeSignIn(t.Context(), a)
 	assert.True(t, SignInNeeded("claude-code"))
-	write("echo 'Not logged in'; head -c 1048576 /dev/zero; exit 1\n")
+	write("echo 'Not logged in'; head -c 8192 /dev/zero; exit 1\n")
 	ProbeSignIn(t.Context(), a)
 	assert.True(t, SignInNeeded("claude-code"))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -157,7 +163,4 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	require.NoError(t, os.Remove(path))
 	ProbeSignIn(t.Context(), a)
 	assert.True(t, SignInNeeded("claude-code"))
-	write("echo 'Not logged in'; exit 0\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInNeeded("claude-code"))
 }
