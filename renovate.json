@@ -11,11 +11,6 @@
   },
   "packageRules": [
     {
-      "matchManagers": ["bun"],
-      "matchPackageNames": ["!kenn-io/kit-ui"],
-      "enabled": false
-    },
-    {
       "matchManagers": ["gomod"],
       "groupName": "Go dependencies",
       "groupSlug": "go-dependencies",
