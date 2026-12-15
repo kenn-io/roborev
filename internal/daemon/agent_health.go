@@ -745,7 +745,7 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 	model := resolution.ModelForSelectedAgent(a.Name(), "")
 	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{a.Name(), model})
 	if agent.SignInNeededForModel(a.Name(), model) {
-		if backupCanRun(ctx, repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
+		if backupCanRun(ctx, repoCfg, a.Name(), resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
 			return agent.CanonicalName(strings.TrimSpace(resolution.BackupAgent)), nil
 		}
 		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessageForModel(a.Name(), model))
@@ -755,7 +755,10 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 
 // backupCanRun reports whether the configured backup is installed and signed
 // in, so it can take over from a signed-out agent.
-func backupCanRun(ctx context.Context, repoCfg *config.RepoConfig, name, model string, cfg *config.Config) bool {
+func backupCanRun(ctx context.Context, repoCfg *config.RepoConfig, failingAgent, name, model string, cfg *config.Config) bool {
+	if agent.CanonicalName(failingAgent) == agent.CanonicalName(name) {
+		return false
+	}
 	backup, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
 	if err != nil {
 		return false
