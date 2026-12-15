@@ -542,19 +542,20 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 			if tt.state == "not_queued" {
 				assert.Equal(t, "No review job matches this exact reference. If it's an abbreviated commit ID, call again with the full SHA.", out["note"])
 			}
-			assert.Equal(t, "", out["output"])
+			assert.IsType(t, "", out["output"])
+			assert.Empty(t, out["output"])
 			for _, key := range []string{"id", "created_at", "closed"} {
 				assert.NotContains(t, out, key)
 			}
 			if tt.state == "pending" {
-				assert.Equal(t, float64(9), out["job_id"])
+				assert.InDelta(t, float64(9), out["job_id"], 0)
 				assert.Equal(t, string(tt.jobs[0].Status), out["job"].(map[string]any)["status"])
 				if tt.jobs[0].WebURL != "" {
 					assert.Equal(t, tt.jobs[0].WebURL, out["web_url"])
 				}
 			}
 			if tt.state == "failed" || tt.state == "canceled" || tt.state == "skipped" {
-				assert.Equal(t, float64(9), out["job_id"])
+				assert.InDelta(t, float64(9), out["job_id"], 0)
 				job := out["job"].(map[string]any)
 				assert.Equal(t, tt.state, job["status"])
 				assert.Contains(t, out["note"], "no review")
@@ -591,11 +592,12 @@ func TestGetReviewFinishesDuringLookup(t *testing.T) {
 	var out map[string]any
 	decodeText(t, result, &out)
 	assert.Equal(t, 2, calls)
-	assert.Equal(t, float64(3), out["id"])
+	assert.InDelta(t, float64(3), out["id"], 0)
 	assert.Equal(t, created.Format(time.RFC3339), out["created_at"])
 	assert.Equal(t, false, out["closed"])
 	assert.Equal(t, "done", out["output"])
-	assert.Equal(t, "", out["agent"])
+	assert.IsType(t, "", out["agent"])
+	assert.Empty(t, out["agent"])
 	assert.NotContains(t, out, "review_state")
 }
 
