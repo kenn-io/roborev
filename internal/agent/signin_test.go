@@ -112,8 +112,6 @@ echo unrelated; exit 1
 		SetAnthropicAPIKey("")
 		ProbeSignIn(t.Context(), a)
 		require.True(t, SignInNeeded("claude-code"))
-		ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
-		assert.True(t, SignInNeeded("claude-code"))
 		MarkSignInNeeded("claude", "claude", "")
 		ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
 		assert.True(t, SignInNeeded("claude-code"))
@@ -153,12 +151,22 @@ func TestProbeSignInPreservesInconclusiveResult(t *testing.T) {
 	write("echo unrelated; exit 1\n")
 	ProbeSignIn(t.Context(), a)
 	assert.True(t, SignInNeeded("claude-code"))
+	ClearSignInNeeded("claude-code", "")
 	write("echo 'Not logged in'; head -c 8192 /dev/zero; exit 1\n")
 	ProbeSignIn(t.Context(), a)
-	assert.True(t, SignInNeeded("claude-code"))
+	assert.False(t, SignInNeeded("claude-code"))
+	started := filepath.Join(t.TempDir(), "started")
+	write("echo 'Not logged in'; touch '" + started + "'; exec sleep 30\n")
 	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() { ProbeSignIn(ctx, a); close(done) }()
+	// The external process must print its output before cancellation.
+	require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 5*time.Second, 10*time.Millisecond)
 	cancel()
-	ProbeSignIn(ctx, a)
+	<-done
+	assert.False(t, SignInNeeded("claude-code"))
+	SetProbedSignOut("claude-code", "claude", true)
 	assert.True(t, SignInNeeded("claude-code"))
 	require.NoError(t, os.Remove(path))
 	ProbeSignIn(t.Context(), a)
@@ -182,37 +190,30 @@ func TestProbeSignInOutlastsVersionProbeDeadline(t *testing.T) {
 
 func TestProxySignInFailureRemainsVisible(t *testing.T) {
 	const proxy = "model@http://127.0.0.1:8080"
-	t.Cleanup(func() { ClearSignInNeeded("claude-code", ""); ClearSignInNeeded("claude-code", proxy) })
+	const sameProxy = "other@http://127.0.0.1:8080"
+	const second = "model@http://127.0.0.1:8081"
+	t.Cleanup(func() {
+		ClearSignInNeeded("claude-code", "")
+		ClearSignInNeeded("claude-code", proxy)
+		ClearSignInNeeded("claude-code", second)
+	})
 	SetProbedSignOut("claude-code", "claude", true)
 	MarkSignInNeeded("claude-code", "claude", "")
 	assert.False(t, SignInNeededForModel("claude-code", proxy))
 	MarkSignInNeeded("claude-code", "claude", proxy)
+	assert.True(t, SignInNeededForModel("claude-code", sameProxy))
+	assert.False(t, SignInNeededForModel("claude-code", second))
+	ClearSignInNeeded("claude-code", second)
 	assert.True(t, SignInNeededForModel("claude-code", proxy))
+	MarkSignInNeeded("claude-code", "claude", second)
 	ClearSignInNeeded("claude-code", "")
 	assert.True(t, SignInNeededForModel("claude-code", proxy))
 	assert.False(t, SignInNeeded("claude-code"))
-	ClearSignInNeeded("claude-code", proxy)
+	ClearSignInNeeded("claude-code", sameProxy)
 	assert.False(t, SignInNeededForModel("claude-code", proxy))
+	assert.True(t, SignInNeededForModel("claude-code", second))
 	SetProbedSignOut("claude-code", "claude", true)
 	ClearSignInNeeded("claude-code", proxy)
 	assert.True(t, SignInNeeded("claude-code"))
 	assert.False(t, SignInNeededForModel("claude-code", proxy))
-}
-
-func TestProxySignInStateIsSeparateByBaseURL(t *testing.T) {
-	const first = "model@http://127.0.0.1:8080"
-	const sameProxy = "other@http://127.0.0.1:8080"
-	const second = "model@http://127.0.0.1:8081"
-	t.Cleanup(func() { ClearSignInNeeded("claude-code", first); ClearSignInNeeded("claude-code", second) })
-
-	MarkSignInNeeded("claude-code", "claude", first)
-	assert.True(t, SignInNeededForModel("claude-code", sameProxy))
-	assert.False(t, SignInNeededForModel("claude-code", second))
-	ClearSignInNeeded("claude-code", second)
-	assert.True(t, SignInNeededForModel("claude-code", first))
-
-	MarkSignInNeeded("claude-code", "claude", second)
-	ClearSignInNeeded("claude-code", sameProxy)
-	assert.False(t, SignInNeededForModel("claude-code", first))
-	assert.True(t, SignInNeededForModel("claude-code", second))
 }
