@@ -512,37 +512,15 @@ Run the docs validation checks:
 make docs-check
 ```
 
-Deploying needs a Vercel link in the `docs/` directory, because the deploy
-uploads that directory:
-
-```bash
-vercel link --cwd docs
-```
-
-`docs/vercel.json` supplies the build settings. See
+Production docs deploy through a shared GitHub Actions workflow, not from a
+maintainer's machine. See
 [Publishing](https://github.com/kenn-io/roborev/blob/main/docs/README.md#publishing)
-in the docs maintainer guide for the project setup.
+in the docs maintainer guide.
 
 The build wrapper also copies `index.md` and every nav-listed Markdown document
 into `site/`. That keeps source-form docs available from the same deployment as
-the rendered page: for example, `/changelog.md` serves the Markdown source that
-generated `/changelog/`.
-
-Deploy committed docs changes with:
-
-```bash
-scripts/update-docs.sh
-```
-
-The helper updates and pushes `docs-generated-assets`, hydrates both asset
-branches, builds the docs, runs `make docs-check`, and deploys through Vercel.
-For the direct Vercel deploy step only, use:
-
-```bash
-make docs-deploy
-```
-
-`make docs-deploy` runs `vercel deploy docs --prod`.
+the rendered page: for example, `/docs/changelog.md` serves the Markdown source
+that generated `/docs/changelog/`.
 
 ## License
 

@@ -32,7 +32,7 @@ Keep changes minimal, rely on linters and hooks (`prek`, `make lint-ci`, `make m
 | Repo layout, key files, adding an agent, OpenAPI (`make api-generate`), browser UI, CI runners | [Development guide](docs/development.md) |
 | SQLite and PostgreSQL schema migrations | [Migrations](docs/development.md#migrations), `internal/storage/migrations.go` |
 | Bundled skills (`roborev-setup-review`, CLI parity, `go generate ./internal/skills/`) | [Bundled Skills](docs/development.md#bundled-skills) |
-| Docs writing style, site builds, screenshots, release docs, Vercel deploy | [docs/README.md](docs/README.md), [Writing and Style](docs/README.md#writing-and-style) |
+| Docs writing style, site builds, screenshots, release docs, docs publishing | [docs/README.md](docs/README.md), [Writing and Style](docs/README.md#writing-and-style) |
 | Trust model and opt-in authenticated surfaces (`auth_key`, `[daemon_tls]`, web UI, `[remote]`) | [.roborev.toml](.roborev.toml), [Request Signing](docs/advanced/request-signing.md) |
 
 ## Core Architectural & Safety Boundaries
