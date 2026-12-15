@@ -62,7 +62,7 @@
         : daemon.getReviewAgentsAvailable()
           ? "Connected"
           : signIn
-            ? "Sign-in needed"
+            ? "Check sign-in"
             : "No review agent",
   );
 
@@ -80,11 +80,11 @@
         class:connected={connection === "Connected"}
         class:checking={connection === "Checking agent"}
         class:no-agent={connection === "No review agent" ||
-          connection === "Sign-in needed"}
+          connection === "Check sign-in"}
         title={connection}
       >
         <span class="conn-dot"></span>
-        {#if connection === "Sign-in needed" && !pageShowsSignIn}
+        {#if connection === "Check sign-in" && !pageShowsSignIn}
           <span><CodeText text={signIn} /></span>
         {:else}
           {connection}

@@ -95,8 +95,13 @@ describe("DaemonStatus", () => {
     },
     {
       signIn: "acp.my`bot isn't signed in. Run `codex login`.",
-      title: "Sign-in needed",
+      title: "Check sign-in",
       text: "acp.my`bot isn't signed in. Run codex login.",
+    },
+    {
+      signIn: "Roborev could not check whether codex is signed in.",
+      title: "Check sign-in",
+      text: "Roborev could not check whether codex is signed in.",
     },
   ])("shows that no review agent can run: $text", ({ signIn, title, text }) => {
     state.daemon = {
@@ -125,7 +130,7 @@ describe("DaemonStatus", () => {
   });
 
   it.each([
-    { firstReview: true, shown: "Sign-in needed" },
+    { firstReview: true, shown: "Check sign-in" },
     { firstReview: false, shown: "isn't signed in. Run claude auth login." },
   ])(
     "shortens the sign-in label only when the first-review page repeats it: $firstReview",
@@ -140,7 +145,7 @@ describe("DaemonStatus", () => {
         getAutomaticReviewAgentSignIn: () => signIn,
       };
       render(DaemonStatus);
-      expect(screen.getByTitle("Sign-in needed")).toHaveTextContent(shown);
+      expect(screen.getByTitle("Check sign-in")).toHaveTextContent(shown);
     },
   );
 

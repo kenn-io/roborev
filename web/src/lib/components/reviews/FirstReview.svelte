@@ -799,7 +799,7 @@
             {:else if shown.agent !== "ok"}
               <span class="state warning"
                 >{shown.signIn
-                  ? "Sign-in needed"
+                  ? "Check sign-in"
                   : shown.agent === "manual"
                     ? "No review agent"
                     : "Unavailable"}</span
@@ -810,10 +810,10 @@
             {#if shown.signIn}
               <p class="hint"><CodeText text={shown.signIn} /></p>
               <p class="subhint">
-                After you sign in, click Check again. For Claude Code, and for
-                Gemini through agy, that clears a warning left by a failed
-                review; for other agents, it clears on their next successful
-                run.
+                If it isn't signed in, sign in, then click Check again. For
+                Claude Code, and for Gemini through agy, that clears a warning
+                left by a failed review; for other agents, it clears on their
+                next successful run.
               </p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}
