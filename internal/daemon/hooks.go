@@ -453,10 +453,10 @@ func (hr *HookRunner) runHook(command, workDir string) {
 		// Use PowerShell for reliable path handling and command execution.
 		// -NoProfile avoids loading user profiles that could slow or alter execution.
 		// -Command takes the rest as a PowerShell script string.
-		cmd = procutil.CommandContext(hr.shellCtx, "powershell", "-NoProfile", "-Command", command)
+		cmd = exec.CommandContext(hr.shellCtx, "powershell", "-NoProfile", "-Command", command)
 		procutil.HideConsole(cmd)
 	} else {
-		cmd = procutil.CommandContext(hr.shellCtx, "sh", "-c", command)
+		cmd = exec.CommandContext(hr.shellCtx, "sh", "-c", command)
 	}
 	if workDir != "" {
 		cmd.Dir = workDir
