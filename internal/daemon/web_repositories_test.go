@@ -206,6 +206,16 @@ func TestWebRepositoriesHead(t *testing.T) {
 	row, found = listedWebRepository(out, missing)
 	require.True(t, found)
 	assert.Empty(t, row.HeadSHA)
+	assert.False(t, row.NoCommits, "a Git failure is not an empty repository")
+
+	empty := testutil.NewGitRepo(t)
+	_, err = server.db.GetOrCreateRepo(empty.Path())
+	require.NoError(t, err)
+	out, err = server.humaGetWebRepositories(ctx, nil)
+	require.NoError(t, err)
+	row, found = listedWebRepository(out, empty.Path())
+	require.True(t, found)
+	assert.True(t, row.NoCommits)
 }
 
 func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {

@@ -1069,7 +1069,14 @@ describe("first review", () => {
   });
 
   it("guides an empty repository until its first commit", async () => {
-    state.repos = [{ ...defaultRepos()[0], head_sha: "", head_subject: "" }];
+    state.repos = [
+      {
+        ...defaultRepos()[0],
+        head_sha: "",
+        head_subject: "",
+        no_commits: true,
+      },
+    ];
     render(FirstReview);
     expect(
       await screen.findByText(
@@ -1089,6 +1096,15 @@ describe("first review", () => {
       root_path: "/project",
       request_id: expect.any(String),
     });
+  });
+
+  it("keeps the review button when Git fails for another reason", async () => {
+    state.repos = [{ ...defaultRepos()[0], head_sha: "", head_subject: "" }];
+    render(FirstReview);
+    expect(
+      await screen.findByRole("button", { name: "Review latest commit" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Make the first commit/)).toBeNull();
   });
 
   it("starts a review of the latest commit", async () => {

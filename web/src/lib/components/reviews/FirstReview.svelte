@@ -490,7 +490,7 @@
   );
   $effect(() => {
     if (repositories === null || !statusKnown) return;
-    if (ready && !refused && repositories.every((repo) => repo.head_sha))
+    if (ready && !refused && !repositories.some((repo) => repo.no_commits))
       return;
     const onFocus = () => refreshExternalState();
     const onVisibilityChange = () => {
@@ -641,7 +641,7 @@
                 {/if}
               </div>
               <span class="path" title={subtitle}>{subtitle}</span>
-              {#if !repo.head_sha}
+              {#if repo.no_commits}
                 <span class="commit-guidance"
                   >Make the first commit in this repository before starting a
                   review.</span
@@ -671,7 +671,7 @@
                     onclick={() => installHook(repo.root_path)}
                   />
                 {/if}
-                {#if !manualNoAgent && repo.head_sha}
+                {#if !manualNoAgent && !repo.no_commits}
                   <Button
                     size="sm"
                     tone={repositories.length === 1 ? "info" : "neutral"}

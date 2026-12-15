@@ -28,6 +28,7 @@ type WebRepository struct {
 	PostCommitHook bool   `json:"post_commit_hook"`
 	HeadSHA        string `json:"head_sha,omitempty"`
 	HeadSubject    string `json:"head_subject,omitempty"`
+	NoCommits      bool   `json:"no_commits,omitempty"`
 }
 
 type WebRepositories struct {
@@ -83,6 +84,9 @@ func (s *Server) humaGetWebRepositories(ctx context.Context, _ *struct{}) (*WebR
 		if head, err := gitpkg.GetCommitInfoCtx(ctx, repo.RootPath, "HEAD"); err == nil {
 			repo.HeadSHA = head.SHA
 			repo.HeadSubject = head.Subject
+		} else {
+			// Any other Git failure leaves the repository reviewable.
+			repo.NoCommits = gitrepo.IsUnbornHead(ctx, repo.RootPath)
 		}
 	}
 	return out, nil

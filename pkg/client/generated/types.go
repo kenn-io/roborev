@@ -5801,6 +5801,7 @@ type WebRepository struct {
 	HeadSha        *string `json:"head_sha,omitempty"`
 	HeadSubject    *string `json:"head_subject,omitempty"`
 	Name           string  `json:"name" validate:"required"`
+	NoCommits      *bool   `json:"no_commits,omitempty"`
 	Paused         bool    `json:"paused"`
 	PostCommitHook bool    `json:"post_commit_hook"`
 	RootPath       string  `json:"root_path" validate:"required"`
