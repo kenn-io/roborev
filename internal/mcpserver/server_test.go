@@ -530,8 +530,9 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 		{"no job by ID", map[string]any{"job_id": 9}, nil, nil, ""},
 		{"fix by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, ""},
 		{"task by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeTask, Status: storage.JobStatusQueued}}, nil, ""},
-		{"failed", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusFailed}}, nil, ""},
-		{"canceled", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusCanceled}}, nil, ""},
+		{"failed", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusFailed, Error: "agent failed"}}, nil, "failed"},
+		{"canceled", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusCanceled}}, nil, "canceled"},
+		{"skipped by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusSkipped, SkipReason: "no matching files"}}, nil, "skipped"},
 		{"lookup denied", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, nil, NewError(ErrorCodeUnavailable, "denied"), ""},
 	}
 	for _, tt := range tests {
@@ -567,6 +568,20 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 			if tt.state == "pending" {
 				assert.Equal(t, float64(9), out["job_id"])
 				assert.Equal(t, "running", out["job"].(map[string]any)["status"])
+			}
+			if tt.state == "failed" || tt.state == "canceled" || tt.state == "skipped" {
+				assert.Equal(t, float64(9), out["job_id"])
+				job := out["job"].(map[string]any)
+				assert.Equal(t, tt.state, job["status"])
+				assert.Contains(t, out["note"], "no review")
+				assert.Contains(t, out["note"], "job.error")
+				assert.Contains(t, out["note"], "job.skip_reason")
+				if tt.state == "failed" {
+					assert.Equal(t, "agent failed", job["error"])
+				}
+				if tt.state == "skipped" {
+					assert.Equal(t, "no matching files", job["skip_reason"])
+				}
 			}
 		})
 	}

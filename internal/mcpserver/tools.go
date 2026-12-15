@@ -435,9 +435,8 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		switch {
 		case job == nil && ref.JobID <= 0:
 			return reviewOutput{ReviewState: "not_queued", Note: "No review job matches this exact reference. If it's an abbreviated commit ID, call again with the full SHA."}, nil
-		case job != nil && job.IsReadableReview() && (job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning):
-			row := newJobRow(job)
-			return reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row, Note: "The review is still queued or running. Call roborev_get_review again once job.status is done."}, nil
+		case job != nil && job.IsReadableReview() && job.Status != storage.JobStatusDone:
+			return unavailableReview(job), nil
 		case job != nil && job.IsReadableReview() && job.Status == storage.JobStatusDone:
 			review, err = s.backend.GetReview(ctx, ref)
 		}
@@ -477,6 +476,21 @@ func (s *Server) getReview(ctx context.Context, in reviewRefInput) (reviewOutput
 		}
 	}
 	return out, nil
+}
+
+// unavailableReview describes a review job that has no review to return:
+// pending while queued or running, otherwise in the job's terminal state.
+func unavailableReview(job *storage.ReviewJob) reviewOutput {
+	row := newJobRow(job)
+	out := reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row}
+	switch job.Status {
+	case storage.JobStatusQueued, storage.JobStatusRunning:
+		out.Note = "The review is still queued or running. Call roborev_get_review again once job.status is done."
+	default:
+		out.ReviewState = string(job.Status)
+		out.Note = "This job ended with no review. Read job.error or job.skip_reason for why."
+	}
+	return out
 }
 
 // panelSynthesisJobID returns the job ID of a panel run's synthesis parent,
