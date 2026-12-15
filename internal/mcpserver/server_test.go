@@ -508,6 +508,7 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 		{"running by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}}, nil, "pending"},
 		{"queued by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeReview, Status: storage.JobStatusQueued, WebURL: "https://example.com/reviews/9"}}, nil, "pending"},
 		{"no job by SHA", map[string]any{"sha": "deadbeef"}, nil, nil, "not_queued"},
+		{"no job by full SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, nil, nil, "not_queued"},
 		{"fix by SHA", map[string]any{"sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}, []storage.ReviewJob{{JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, "not_queued"},
 		{"no job by ID", map[string]any{"job_id": 9}, nil, nil, ""},
 		{"fix by ID", map[string]any{"job_id": 9}, []storage.ReviewJob{{ID: 9, JobType: storage.JobTypeFix, Status: storage.JobStatusQueued}}, nil, ""},
@@ -540,7 +541,10 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 			assert.Equal(t, tt.state, out["review_state"])
 			assert.NotEmpty(t, out["note"])
 			if tt.state == "not_queued" {
-				assert.Equal(t, "No review job matches this exact reference. If it's an abbreviated commit ID, call again with the full SHA.", out["note"])
+				assert.Contains(t, out["note"], "may not have been queued yet")
+				assert.Contains(t, out["note"], "may never be queued")
+				assert.Contains(t, out["note"], "try again")
+				assert.Contains(t, out["note"], "full SHA")
 			}
 			assert.IsType(t, "", out["output"])
 			assert.Empty(t, out["output"])
@@ -771,7 +775,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 				return JobsPage{}, NewError(ErrorCodeInternal, "database unavailable")
 			case q.ID == 9:
 				return JobsPage{Jobs: []storage.ReviewJob{{
-					ID: 9, GitRef: "abc123", CommitID: &commitID,
+					ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123", CommitID: &commitID,
 				}}}, nil
 			case q.GitRef == "abc123" && q.Cursor == "":
 				// Fill the first page with newer fix jobs; resolution must
@@ -787,7 +791,7 @@ func TestListCommentsMergesJobAndLegacyCommitComments(t *testing.T) {
 				return JobsPage{Jobs: []storage.ReviewJob{
 					{ID: 12, GitRef: "abc123"},
 					{ID: 10, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, GitRef: "abc123", CommitID: &commitID},
-					{ID: 9, GitRef: "abc123", CommitID: &commitID},
+					{ID: 9, JobType: storage.JobTypeReview, GitRef: "abc123", CommitID: &commitID},
 				}}, nil
 			}
 			return JobsPage{}, nil
