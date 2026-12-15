@@ -86,7 +86,7 @@ func TestGetAvailableWithConfigACPAsBackup(t *testing.T) {
 	acpBin := writeAvailableACPCommand(t, "backup-acp")
 	t.Setenv("PATH", t.TempDir())
 
-	cfg := &config.Config{CodexCmd: filepath.Join(t.TempDir(), "missing-codex"), ACP: config.ACPAgentConfigs{
+	cfg := &config.Config{ACP: config.ACPAgentConfigs{
 		"my-acp": {Command: acpBin},
 	}}
 	got, err := GetAvailableWithConfig("", "codex", cfg, "acp.my-acp")

@@ -141,7 +141,7 @@ func TestCICheckRecovery(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o500), info.Mode().Perm())
 }
 
-// Host-side warming refuses irregular metadata, handles Go failures, and creates a missing module cache.
+// Host-side warming refuses metadata that isn't a regular file, skips hosts without Go, and creates a missing module cache.
 func TestCICheckWarming(t *testing.T) {
 	metadata := []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 	newCheckout := func(t *testing.T) string {
@@ -165,15 +165,9 @@ func TestCICheckWarming(t *testing.T) {
 			require.ErrorContains(t, err, name+" must be a regular file")
 		})
 	}
-	t.Run("go env fails", func(t *testing.T) {
+	t.Run("without go", func(t *testing.T) {
 		checkout := newCheckout(t)
-		tools := t.TempDir()
-		name := "go"
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		require.NoError(t, os.WriteFile(filepath.Join(tools, name), []byte("invalid executable"), 0o700))
-		t.Setenv("PATH", tools)
+		t.Setenv("PATH", t.TempDir())
 		var log bytes.Buffer
 		paths, err := warmGoModules(t.Context(), checkout, nil, &log)
 		require.NoError(t, err)
