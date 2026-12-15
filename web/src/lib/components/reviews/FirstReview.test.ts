@@ -221,12 +221,12 @@ describe("first review", () => {
     expect(step("Review agent").getByText("No review agent")).toBeTruthy();
     expect(
       step("Review agent").getByText(
-        "Install an agent and sign in, or choose one you already installed in Agent settings.",
+        "Install an agent or choose one you already installed in Agent settings, then sign in to it in a terminal.",
       ),
     ).toBeTruthy();
     expect(
       step("Review agent").getByText(
-        "After installing or choosing an agent, click Check again.",
+        "After choosing an agent and signing in, click Check again.",
       ),
     ).toBeTruthy();
     expect(
