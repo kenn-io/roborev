@@ -1027,6 +1027,12 @@ func TestAgentHealthClaudeSignInProbe(t *testing.T) {
 	health, availability := reviewAgentHealth(t.Context(), cfg)
 	assert.False(t, health.Healthy)
 	assert.NotEmpty(t, availability.automaticSignIn)
+	cfg.DefaultModel = "model@http://127.0.0.1:1234"
+	_, err := singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
+	require.NoError(t, err)
+	cfg.DefaultModel = "model"
+	_, err = singleReviewAgentError(withSignInProbe(t.Context()), nil, cfg)
+	require.ErrorContains(t, err, "isn't signed in")
 }
 
 func TestReviewAgentInconclusiveProbe(t *testing.T) {
@@ -1062,6 +1068,30 @@ func TestInitialAgentHealthLogsOnlyConfirmedFailures(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Contains(t, entries[0].Message, "agent codex unavailable")
 	assert.NotContains(t, entries[0].Message, "could not check")
+
+	if runtime.GOOS != "windows" {
+		path := filepath.Join(t.TempDir(), "claude")
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho unexpected; exit 1\n"), 0o755))
+		cfg := config.DefaultConfig()
+		cfg.DefaultAgent = "test"
+		cfg.ClaudeCodeCmd = path
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `agent = "claude-code"`, "configure")
+		agent.ClearSignInNeeded("claude-code", "")
+		t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
+		cache := newAgentHealthCache()
+		t.Cleanup(cache.stop)
+		cache.repos = func(context.Context) ([]watchedRepo, error) { return []watchedRepo{{RootPath: repo.Path()}}, nil }
+		var problems []string
+		cache.onFirst = func(health storage.ComponentHealth, got []string) {
+			problems = got
+			s.logInitialAgentHealth(health, got)
+		}
+		cache.start(cfg)
+		cache.wait()
+		assert.Contains(t, strings.Join(problems, " "), "could not check whether claude-code is signed in")
+		assert.Len(t, errors.Recent(), 1)
+	}
 }
 
 func TestBackgroundSignInProbeOutlastsForegroundDeadline(t *testing.T) {
@@ -1104,24 +1134,4 @@ func TestAgentHealthProbesBackupOnlyWhenNeeded(t *testing.T) {
 	data, err := os.ReadFile(count)
 	require.NoError(t, err)
 	assert.Equal(t, "probe\n", string(data))
-}
-
-func TestClaudeProxyIgnoresNativeSignOut(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
-	cfg := config.DefaultConfig()
-	cfg.DefaultAgent = "claude-code"
-	cfg.ClaudeCodeCmd = path
-	agent.MarkSignInNeeded("claude-code", "claude", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
-	ctx := withSignInProbe(t.Context())
-	cfg.DefaultModel = "model@http://127.0.0.1:1234"
-	_, err := singleReviewAgentError(ctx, nil, cfg)
-	require.NoError(t, err)
-	cfg.DefaultModel = "model"
-	_, err = singleReviewAgentError(ctx, nil, cfg)
-	require.ErrorContains(t, err, "isn't signed in")
 }

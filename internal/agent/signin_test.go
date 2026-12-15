@@ -234,12 +234,14 @@ func TestForegroundSignInProbeStopsSlowAgent(t *testing.T) {
 	t.Cleanup(func() { identityProbeTimeout = prev; ClearSignInNeeded("claude-code", "") })
 	path := filepath.Join(t.TempDir(), "claude")
 	started := filepath.Join(t.TempDir(), "started")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nexec sleep 30\n"), 0o755))
+	survived := filepath.Join(t.TempDir(), "survived")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\ntouch '"+started+"'\nsleep 1\ntouch '"+survived+"'\n"), 0o755))
 	ClearSignInNeeded("claude-code", "")
 
 	ProbeSignInForeground(t.Context(), NewClaudeAgent(path))
 
 	assert.FileExists(t, started)
+	assert.NoFileExists(t, survived)
 	assert.False(t, SignInNeeded("claude-code"))
 }
 

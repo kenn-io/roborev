@@ -69,17 +69,6 @@ func (f fakeDoctorDaemon) Health(context.Context) (*generated.HealthStatus, erro
 	return &generated.HealthStatus{Healthy: true}, nil
 }
 
-func TestDoctorDaemonInconclusiveAgentHealth(t *testing.T) {
-	message := "Roborev could not check whether gemini is signed in."
-	ping := &daemon.PingInfo{OK: true}
-	env := &doctorEnv{ctx: t.Context(), ping: ping, daemon: fakeDoctorDaemon{ping: ping, health: &generated.HealthStatus{
-		Components: []generated.ComponentHealth{{Name: "agents", Message: &message}},
-	}}}
-	check := findDoctorCheck(t, checkDoctorDaemon(env), "daemon.health")
-	assert.Contains(t, check.Details[0], message)
-	assert.NotContains(t, check.Fix, "restart")
-}
-
 func (f fakeDoctorDaemon) FailedJobs(context.Context, time.Time) ([]generated.ReviewJob, error) {
 	return f.jobs, nil
 }
@@ -100,6 +89,17 @@ func (f fakeDoctorDaemon) RegisteredRepo(_ context.Context, path string) (*gener
 
 func (f fakeDoctorDaemon) RepoTracked(context.Context, string) (bool, error) {
 	return !f.untracked, nil
+}
+
+func TestDoctorDaemonHealthFixDoesNotSuggestRestart(t *testing.T) {
+	message := "Roborev could not check whether gemini is signed in."
+	ping := &daemon.PingInfo{OK: true}
+	env := &doctorEnv{ctx: t.Context(), ping: ping, daemon: fakeDoctorDaemon{ping: ping, health: &generated.HealthStatus{
+		Components: []generated.ComponentHealth{{Name: "agents", Message: &message}},
+	}}}
+	check := findDoctorCheck(t, checkDoctorDaemon(env), "daemon.health")
+	assert.Contains(t, check.Details[0], message)
+	assert.NotContains(t, check.Fix, "restart")
 }
 
 func TestDoctorChangedRepository(t *testing.T) {
