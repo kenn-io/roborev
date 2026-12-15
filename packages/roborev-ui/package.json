@@ -43,7 +43,7 @@
   "dependencies": {
     "@kenn-io/kit-ui": "github:kenn-io/kit-ui#654440a5ff854d0d170a45d1ac25a43a24f6c787",
     "dompurify": "3.5.0",
-    "effect": "4.0.0-beta.102",
+    "effect": "4.0.0-beta.103",
     "marked": "18.0.5",
     "mermaid": "12.3.0",
     "shiki": "4.3.0"
