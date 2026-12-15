@@ -805,8 +805,10 @@
               {@render checkError()}
             {:else if shown.agent === "manual"}
               <p class="hint">
-                On Roborev's computer, run <code>codex login</code> or
-                <code>claude auth login</code>, then pick it in Agent settings.
+                If another app installed your agent, sign in to it in that app.
+                If you installed it yourself, run <code>codex login</code> or
+                <code>claude auth login</code> on Roborev's computer, then pick it
+                in Agent settings.
               </p>
               <div class="links">
                 <a

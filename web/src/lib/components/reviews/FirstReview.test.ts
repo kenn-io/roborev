@@ -225,7 +225,7 @@ describe("first review", () => {
       "CODE",
     );
     expect(codex.parentElement?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-      "On Roborev's computer, run codex login or claude auth login, then pick it in Agent settings.",
+      "If another app installed your agent, sign in to it in that app. If you installed it yourself, run codex login or claude auth login on Roborev's computer, then pick it in Agent settings.",
     );
     expect(
       step("Review agent").getByText("Then click Check again."),
