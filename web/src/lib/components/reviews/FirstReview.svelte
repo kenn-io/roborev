@@ -805,8 +805,8 @@
               {@render checkError()}
             {:else if shown.agent === "manual"}
               <p class="hint">
-                Install an agent and sign in, or sign in to one you already
-                installed.
+                Install an agent and sign in, or choose one you already
+                installed in Agent settings.
               </p>
               <div class="links">
                 <a
@@ -830,7 +830,8 @@
                 <a href={appPath("/settings#agents")}>Agent settings</a>
               </div>
               <div class="agent-refresh">
-                <span class="subhint">After signing in, click Check again.</span
+                <span class="subhint"
+                  >After installing or choosing an agent, click Check again.</span
                 >
                 <div class="command-row">
                   {@render checkAgainButton()}
