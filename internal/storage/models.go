@@ -535,6 +535,9 @@ type DaemonStatus struct {
 	AutomaticReviewAgent string `json:"automatic_review_agent,omitempty"`
 	// AutomaticReviewAgentSignIn is the same for automatic reviews.
 	AutomaticReviewAgentSignIn string `json:"automatic_review_agent_sign_in,omitempty"`
+	// ReviewAgentCheckFailed is set when a sign-in check couldn't finish, so
+	// an agent that is installed may still be signed out.
+	ReviewAgentCheckFailed bool `json:"review_agent_check_failed,omitempty"`
 
 	AutoDesign *AutoDesignStatus `json:"auto_design,omitempty"` // Auto design review counters; nil when disabled everywhere
 }

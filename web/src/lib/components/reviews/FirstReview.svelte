@@ -124,6 +124,7 @@
     branch: "ready" | "paused" | "setup";
     agent: "ok" | "manual" | "automatic";
     signIn: string;
+    checkFailed: boolean;
     agentName: string;
   };
   let frozenView = $state<View | null>(null);
@@ -161,6 +162,10 @@
   // Set when a signed-out agent is what keeps automatic reviews from running.
   const signIn = $derived(
     stores.roborevDaemon?.getAutomaticReviewAgentSignIn() ?? "",
+  );
+  // Set when a sign-in check couldn't finish, so the agent may be signed out.
+  const checkFailed = $derived(
+    stores.roborevDaemon?.getReviewAgentCheckFailed() ?? false,
   );
   // Agent availability defaults to true until the daemon first reports
   // status, so wait for that report before showing a step as done.
@@ -235,6 +240,7 @@
     branch: ready ? "ready" : allPaused ? "paused" : "setup",
     agent: !automaticNoAgent ? "ok" : manualNoAgent ? "manual" : "automatic",
     signIn,
+    checkFailed,
     agentName,
   });
   // The click's own view holds while it runs, so a poll that flips the agent
@@ -800,9 +806,11 @@
               <span class="state warning"
                 >{shown.signIn
                   ? "Sign-in needed"
-                  : shown.agent === "manual"
-                    ? "No review agent"
-                    : "Unavailable"}</span
+                  : shown.checkFailed
+                    ? "Couldn't check sign-in"
+                    : shown.agent === "manual"
+                      ? "No review agent"
+                      : "Unavailable"}</span
               >
             {/if}
           </div>
@@ -814,6 +822,13 @@
                 Gemini through agy, that clears a warning left by a failed
                 review; for other agents, it clears on their next successful
                 run.
+              </p>
+              {@render settingsAndCheckAgain()}
+              {@render checkError()}
+            {:else if shown.checkFailed}
+              <p class="hint">
+                Roborev couldn't tell whether this agent is signed in. Click
+                Check again.
               </p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}
@@ -859,7 +874,7 @@
             {/if}
             <details>
               <summary>Still not working?</summary>
-              {#if shown.agent === "manual" && !shown.signIn}
+              {#if shown.agent === "manual" && !shown.signIn && !shown.checkFailed}
                 <p>
                   If Check again still shows no agent, restart RoboRev from a
                   terminal where the agent runs:

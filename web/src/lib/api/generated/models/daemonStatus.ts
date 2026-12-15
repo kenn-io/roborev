@@ -28,6 +28,7 @@ export interface DaemonStatus {
   queue_paused: boolean;
   queued_jobs: number;
   rebased_jobs: number;
+  review_agent_check_failed?: boolean;
   review_agent_sign_in?: string;
   review_agents_available: boolean;
   review_agents_checking?: boolean;

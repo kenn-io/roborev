@@ -688,6 +688,7 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 		return storage.ComponentHealth{Name: "agents"}, agentAvailability{
 			manualSignIn: "sign in for manual", automaticSignIn: "sign in for automatic", automaticAgent: "codex",
+			problems: []string{"could not check codex sign-in; try again"},
 		}
 	}
 	server.agentHealth.refresh(server.configWatcher.Config())
@@ -700,6 +701,7 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	assert.Equal(t, "sign in for manual", status.Body.ReviewAgentSignIn)
 	assert.Equal(t, "sign in for automatic", status.Body.AutomaticReviewAgentSignIn)
 	assert.Equal(t, "codex", status.Body.AutomaticReviewAgent)
+	assert.True(t, status.Body.ReviewAgentCheckFailed)
 }
 
 func TestReviewAgentHealthSignIn(t *testing.T) {
