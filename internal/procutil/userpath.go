@@ -84,5 +84,19 @@ func AppendPathDirs(pathList string, dirs []string) (string, []string) {
 		entries = append(entries, dir)
 		added = append(added, dir)
 	}
-	return strings.Join(entries, string(os.PathListSeparator)), added
+	return joinPathList(entries), added
+}
+
+// joinPathList is filepath.SplitList's inverse: on Windows an entry holding a
+// separator is quoted so it stays one entry.
+func joinPathList(entries []string) string {
+	sep := string(os.PathListSeparator)
+	quoted := make([]string, len(entries))
+	for i, entry := range entries {
+		quoted[i] = entry
+		if os.PathSeparator == '\\' && strings.Contains(entry, sep) {
+			quoted[i] = `"` + entry + `"`
+		}
+	}
+	return strings.Join(quoted, sep)
 }
