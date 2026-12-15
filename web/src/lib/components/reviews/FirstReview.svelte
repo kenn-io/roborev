@@ -775,9 +775,9 @@
       <li class="step" aria-label="Review agent">
         <span
           class="marker"
-          class:done={shown.agent === "ok"}
+          class:done={shown.agent === "ok" && !agentsChecking}
           aria-hidden="true"
-          >{#if shown.agent !== "ok"}1{:else}<CheckIcon
+          >{#if shown.agent !== "ok" || agentsChecking}1{:else}<CheckIcon
               size={14}
               aria-hidden="true"
             />{/if}</span
@@ -790,7 +790,9 @@
                   >{shown.agentName}</code
                 >{/if}
             </span>
-            {#if shown.agent !== "ok"}
+            {#if agentsChecking}
+              <span class="state">Checking...</span>
+            {:else if shown.agent !== "ok"}
               <span class="state warning"
                 >{shown.signIn
                   ? "Sign-in needed"

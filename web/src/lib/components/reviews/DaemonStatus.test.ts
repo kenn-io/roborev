@@ -120,6 +120,7 @@ describe("DaemonStatus", () => {
     render(DaemonStatus);
     const indicator = screen.getByTitle("Checking agent");
     expect(indicator).not.toHaveClass("no-agent");
+    expect(indicator).toHaveClass("checking");
     expect(screen.queryByText("Check again")).toBeNull();
   });
 

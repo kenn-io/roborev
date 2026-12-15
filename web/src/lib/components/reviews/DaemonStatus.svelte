@@ -78,6 +78,7 @@
       <span
         class="conn-indicator"
         class:connected={connection === "Connected"}
+        class:checking={connection === "Checking agent"}
         class:no-agent={connection === "No review agent" ||
           connection === "Sign-in needed"}
         title={connection}
@@ -184,6 +185,10 @@
 
   .connected .conn-dot {
     background: var(--review-done);
+  }
+
+  .checking .conn-dot {
+    background: var(--review-canceled);
   }
 
   .no-agent .conn-dot {

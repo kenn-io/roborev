@@ -220,10 +220,14 @@ describe("first review", () => {
     state.manualAvailable = false;
     state.automaticAvailable = false;
     state.checking = true;
+    state.repos = [];
     render(FirstReview);
-    await screen.findByRole("heading", { level: 2 });
+    await screen.findByText("Set up automatic reviews");
     expect(screen.queryByText("No review agent")).toBeNull();
     expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    const agent = step("Review agent");
+    expect(agent.getByText("Checking...")).toBeTruthy();
+    expect(agent.getByText("1")).toBeTruthy();
   });
 
   it("asks for an agent when none can run, even with a repository", async () => {
