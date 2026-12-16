@@ -199,7 +199,7 @@ Examples:
 					err = fmt.Errorf("%s", body)
 				}
 				if err != nil {
-					return fmt.Errorf("comment recorded on job %d but close failed: %w; run 'roborev job close %d'", jobID, err, jobID)
+					return fmt.Errorf("comment recorded on job %d but close failed: %w", jobID, err)
 				}
 				fmt.Printf("Job %d closed\n", jobID)
 				reportCLIActionOutput(os.Stdout, telemetry.EventReviewClosed)

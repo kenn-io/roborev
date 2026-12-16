@@ -121,7 +121,7 @@ func TestCommentClose(t *testing.T) {
 				assert.NotContains(t, stdout, "Job 42 closed")
 			}
 			if tc.closeStatus == http.StatusInternalServerError {
-				require.ErrorContains(t, err, "run 'roborev job close 42'")
+				require.NotContains(t, err.Error(), "roborev job close")
 			}
 			drainCLIReports()
 			assert.Equal(t, tc.wantCalls, calls)
