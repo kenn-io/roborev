@@ -774,7 +774,11 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 }
 
 func TestProxyReviewIgnoresNativeSignOut(t *testing.T) {
-	path := writeFakeBinary(t, "claude")
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := writeFakeBinary(t, name)
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
 	cfg.DefaultAgent = "claude-code"

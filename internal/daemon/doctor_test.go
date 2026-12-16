@@ -563,7 +563,11 @@ hook_review_panel = "solo"
 }
 
 func TestDoctorPanelsIgnoreNativeSignOutForProxy(t *testing.T) {
-	path := writeFakeBinary(t, "claude")
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := writeFakeBinary(t, name)
 	t.Setenv("PATH", filepath.Dir(path))
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
