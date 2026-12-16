@@ -126,7 +126,7 @@ func Install(mcp *bool, opts ...Option) ([]InstallResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("get home dir: %w", err)
 		}
-		if spec.agent == AgentOmp {
+		if spec.agent == AgentOmp && config.agent == "" {
 			if detected, dir, reason := ompDetection(home, spec); !detected {
 				results = append(results, InstallResult{
 					Agent: spec.agent, ConfigDir: dir, Skipped: true, SkipReason: reason,
@@ -504,7 +504,7 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) 
 		return result, err
 	}
 
-	useMCP := installedMCPMode(skillsDir)
+	useMCP := installedMCPMode(skillsDir, skills)
 	if mcp != nil {
 		useMCP = *mcp
 	}
@@ -692,7 +692,7 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 	}
 
 	skillsDir := filepath.Join(configDir, "skills")
-	status.MCP = installedMCPMode(skillsDir)
+	status.MCP = installedMCPMode(skillsDir, embedded)
 	for _, skill := range embedded {
 		installedPath := skillInstallPath(skillsDir, skill.DirName)
 		installedContent, err := os.ReadFile(installedPath)

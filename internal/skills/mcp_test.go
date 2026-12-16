@@ -16,9 +16,9 @@ func TestMCPInstallPreservesModeOnUpdate(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "skills")
 			_, err := InstallToPath(agent, dir, new(true))
 			require.NoError(t, err)
-			require.True(t, installedMCPMode(dir))
 			fix, err := os.ReadFile(skillInstallPath(dir, "roborev-fix"))
 			require.NoError(t, err)
+			assert.Contains(t, string(fix), mcpModeMarker)
 			assert.Contains(t, string(fix), "roborev_complete_fix")
 			assert.Contains(t, string(fix), "roborev_add_comment")
 			_, err = InstallToPath(agent, dir, nil)
@@ -28,12 +28,42 @@ func TestMCPInstallPreservesModeOnUpdate(t *testing.T) {
 			assert.Equal(t, fix, updated)
 			_, err = InstallToPath(agent, dir, new(false))
 			require.NoError(t, err)
-			assert.False(t, installedMCPMode(dir))
 			cli, err := os.ReadFile(skillInstallPath(dir, "roborev-fix"))
 			require.NoError(t, err)
+			assert.NotContains(t, string(cli), mcpModeMarker)
 			assert.Contains(t, string(cli), "roborev job show --from-skill --job")
 		})
 	}
+}
+
+func TestUpdatePreservesMCPModeWhenFixIsEdited(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "skills")
+	_, err := InstallToPath(AgentCodex, dir, new(true))
+	require.NoError(t, err)
+	fixPath := skillInstallPath(dir, "roborev-fix")
+	require.NoError(t, os.WriteFile(fixPath, []byte("custom skill"), 0o644))
+
+	_, err = InstallToPath(AgentCodex, dir, nil)
+	require.NoError(t, err)
+	fix, err := os.ReadFile(fixPath)
+	require.NoError(t, err)
+	assert.Equal(t, "custom skill", string(fix))
+	review, err := os.ReadFile(skillInstallPath(dir, "roborev-review"))
+	require.NoError(t, err)
+	assert.Contains(t, string(review), mcpModeMarker)
+}
+
+func TestInstallExplicitOmpWithPiAgentDir(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+
+	results, err := Install(nil, ForAgent(AgentOmp))
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.False(t, results[0].Skipped)
+	assert.FileExists(t, filepath.Join(root, "skills", "roborev-fix", "SKILL.md"))
 }
 
 func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {

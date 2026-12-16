@@ -12,9 +12,14 @@ var mcpInstructions embed.FS
 
 const mcpModeMarker = "<!-- roborev transport: mcp -->"
 
-func installedMCPMode(skillsDir string) bool {
-	content, err := os.ReadFile(skillInstallPath(skillsDir, "roborev-fix"))
-	return err == nil && bytes.Contains(content, []byte(mcpModeMarker))
+func installedMCPMode(skillsDir string, skills []embeddedSkill) bool {
+	for _, skill := range skills {
+		content, err := os.ReadFile(skillInstallPath(skillsDir, skill.DirName))
+		if err == nil && bytes.Contains(content, []byte(mcpModeMarker)) {
+			return true
+		}
+	}
+	return false
 }
 
 func renderMCPSkill(content []byte) []byte {
