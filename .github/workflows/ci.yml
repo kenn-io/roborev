@@ -249,14 +249,6 @@ jobs:
           persist-credentials: false
 
       - name: Set up image emulation
-        id: qemu
-        continue-on-error: true
-        uses: step-security/setup-qemu-action@v4.4.0
-        with:
-          image: mirror.gcr.io/tonistiigi/binfmt:latest
-
-      - name: Set up image emulation from Docker Hub
-        if: steps.qemu.outcome == 'failure'
         uses: step-security/setup-qemu-action@v4.4.0
 
       - name: Set up image builder
