@@ -1,9 +1,7 @@
 package agent
 
 import (
-	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -41,27 +39,6 @@ func TestSignInNeededClearsAfterSuccess(t *testing.T) {
 	assert.Equal(t, "claude-code isn't signed in. Run `claude auth login`.", SignInMessage("claude"))
 	ClearSignInNeeded("claude-code")
 	assert.False(t, SignInNeeded("claude"))
-}
-
-func TestSignInFailuresFollowClaudeRoute(t *testing.T) {
-	proxy := "model@http://127.0.0.1:1234"
-	other := "model@http://127.0.0.1:5678"
-	t.Cleanup(func() {
-		ClearSignInNeeded("claude-code")
-		ClearSignInNeededForModel("claude-code", proxy)
-		ClearSignInNeededForModel("claude-code", other)
-	})
-	MarkSignInNeeded("claude-code", "claude")
-	assert.False(t, SignInNeededForModel("claude-code", proxy))
-	MarkSignInNeededForModel("claude-code", "claude", proxy)
-	assert.True(t, SignInNeededForModel("claude-code", proxy))
-	assert.False(t, SignInNeededForModel("claude-code", other))
-	ClearSignInNeededForModel("claude-code", proxy)
-	assert.True(t, SignInNeeded("claude-code"))
-	assert.False(t, SignInNeededForModel("claude-code", proxy))
-	MarkSignInNeededForModel("claude-code", "claude", proxy)
-	ClearSignInNeeded("claude-code")
-	assert.True(t, SignInNeededForModel("claude-code", proxy))
 }
 
 func TestSignInMessageFollowsTheExecutable(t *testing.T) {
@@ -110,76 +87,40 @@ func TestProbeSignIn(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	dir := t.TempDir()
-	write := func(name, script string) string {
+	write := func(name, body string) string {
 		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0755))
 		return path
 	}
-	claude := write("claude", "if [ -n \"$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN\" ]; then exit 0; fi\necho 'Not logged in'; exit 1\n")
+	t.Cleanup(func() { ClearSignInNeeded("claude-code"); ClearSignInNeeded("gemini"); SetAnthropicAPIKey("") })
 	t.Setenv("ANTHROPIC_API_KEY", "inherited")
 	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey(""); ClearSignInNeeded("claude-code"); ClearSignInNeeded("gemini") })
+	claude := write("claude", `if [ "$*" != "auth status --text" ]; then echo unrelated; exit 2; fi
+if [ -n "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN" ]; then exit 0; fi
+echo 'Not logged in'; exit 1
+`)
 	a := NewClaudeAgent(claude)
 	ProbeSignIn(t.Context(), a)
 	require.True(t, SignInNeeded("claude-code"))
 	assert.Contains(t, SignInMessage("claude"), "claude auth login")
+	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
+	assert.False(t, SignInNeeded("claude-code"))
 	SetAnthropicAPIKey("configured")
 	ProbeSignIn(t.Context(), a)
 	assert.False(t, SignInNeeded("claude-code"))
-	SetAnthropicAPIKey("")
-	ProbeSignIn(t.Context(), a)
-	require.True(t, SignInNeeded("claude-code"))
-	write("claude", "exit 0\n")
-	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
-	assert.True(t, SignInNeeded("claude-code"))
-	agy := write("agy", "echo 'not signed in'; exit 1\n")
+	agy := write("agy", `if [ "$*" != "login --status" ]; then echo unrelated; exit 2; fi
+echo 'not signed in'; exit 1
+`)
 	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
 	assert.Contains(t, SignInMessage("gemini"), "agy login")
-	legacy := write("gemini", "echo 'not signed in'; exit 1\n")
-	ProbeSignIn(t.Context(), NewGeminiAgent(legacy))
+	write("agy", `if [ "$*" != "login --status" ]; then echo unrelated; exit 2; fi
+exit 0
+`)
+	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
 	assert.False(t, SignInNeeded("gemini"))
-	ClearSignInNeeded("claude-code")
-	write("claude", "echo unrelated; exit 1\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInNeeded("claude-code"))
-	assert.True(t, SignInUnknownForModel("claude-code", ""))
-	assert.False(t, SignInUnknownForModel("claude-code", "model@http://127.0.0.1:1"))
-	write("claude", "echo 'Not logged in'; i=0; while [ $i -lt 5000 ]; do printf x; i=$((i+1)); done; exit 1\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInNeeded("claude-code"))
-	ClearSignInNeeded("claude-code")
-	fifo := filepath.Join(dir, "started")
-	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", fifo).Run())
-	wait := filepath.Join(dir, "wait")
-	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", wait).Run())
-	started, err := os.OpenFile(fifo, os.O_RDWR, 0)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = started.Close() })
-	write("claude", "echo 'Not logged in'; printf x > '"+fifo+"'; read value < '"+wait+"'\n")
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	done := make(chan struct{})
-	go func() { defer close(done); ProbeSignIn(ctx, a) }()
-	ready := make(chan error, 1)
-	go func() {
-		var marker [1]byte
-		_, err := started.Read(marker[:])
-		ready <- err
-	}()
-	select {
-	case err := <-ready:
-		require.NoError(t, err)
-	case <-done:
-		t.Fatal("probe returned before producing output")
-	}
-	cancel()
-	<-done
-	assert.False(t, SignInNeeded("claude-code"))
-	assert.True(t, SignInUnknownForModel("claude-code", ""))
-	write("claude", "exit 0\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInUnknownForModel("claude-code", ""))
-	write("claude", "exit 1\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInUnknownForModel("claude-code", ""))
+	write("agy", `if [ "$*" != "login --status" ]; then echo unrelated; exit 2; fi
+ echo unrelated; exit 1
+`)
+	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+	assert.False(t, SignInNeeded("gemini"))
 }

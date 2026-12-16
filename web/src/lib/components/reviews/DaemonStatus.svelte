@@ -57,9 +57,7 @@
         : daemon.getReviewAgentsAvailable()
           ? "Connected"
           : signIn
-            ? signIn.startsWith("could not check ")
-              ? "Sign-in status unknown"
-              : "Sign-in needed"
+            ? "Sign-in needed"
             : "No review agent",
   );
 
@@ -77,12 +75,11 @@
         class:connected={connection === "Connected"}
         class:checking={connection === "Checking agent"}
         class:no-agent={connection === "No review agent" ||
-          connection === "Sign-in needed" ||
-          connection === "Sign-in status unknown"}
+          connection === "Sign-in needed"}
         title={connection}
       >
         <span class="conn-dot"></span>
-        {#if connection === "Sign-in needed" || connection === "Sign-in status unknown"}
+        {#if connection === "Sign-in needed"}
           <span><CodeText text={signIn} /></span>
         {:else}
           {connection}

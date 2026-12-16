@@ -2108,7 +2108,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
-				agent.ClearSignInNeededForModel(agentName, job.Model)
+				agent.ClearSignInNeeded(agentName)
 			}
 		}
 
@@ -2411,11 +2411,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
 		// Retrying cannot help until the person signs in.
-		model := job.Model
-		if job.JobType == storage.JobTypeSynthesis {
-			model = synthesisSelectedModel(job, agentName)
-		}
-		agent.MarkSignInNeededForModel(agentName, executable, model)
+		agent.MarkSignInNeeded(agentName, executable)
 		wp.failoverOrFailNonRetryableAgentContext(
 			ctx, workerID, job, agentName, agent.SignInErrorText(agentName, executable, errorMsg),
 		)

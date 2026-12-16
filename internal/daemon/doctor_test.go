@@ -536,24 +536,28 @@ func TestDoctorRubricSetupDaemonProbe(t *testing.T) {
 	assert.Equal(t, "binding_missing", out.Body.RubricSetup.State)
 }
 
-func TestPlanDoctorPanelProbesClaude(t *testing.T) {
+func TestResolveDoctorPanelsProbesClaude(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$*\" != \"auth status --text\" ]; then echo unrelated; exit 2; fi\necho 'Not logged in'; exit 1\n"), 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`
 [review.subagents.only]
 agent = "claude-code"
 [review.panels.solo]
 members = ["only"]
-`), 0o600))
-	repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
+[review]
+hook_review_panel = "solo"
+`), 0600))
+	repoCfg, raw, err := config.LoadRepoConfigWithRaw(dir)
 	require.NoError(t, err)
 	cfg := config.DefaultConfig()
 	cfg.ClaudeCodeCmd = path
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
-	panel := planDoctorPanel(withSignInProbe(t.Context()), dir, "solo", repoCfg, cfg)
-	assert.Contains(t, panel.Error, "claude auth login")
+	panels, err := ResolveDoctorPanels(dir, repoCfg, raw, cfg)
+	require.NoError(t, err)
+	require.NotEmpty(t, panels)
+	assert.Contains(t, panels[0].Error, "claude auth login")
 }

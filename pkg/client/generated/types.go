@@ -6058,10 +6058,9 @@ func (w WebSettings) Validate() error {
 }
 
 type WebSettingsAgent struct {
-	Available     bool   `json:"available"`
-	Name          string `json:"name" validate:"required"`
-	SignInNeeded  *bool  `json:"sign_in_needed,omitempty"`
-	SignInUnknown *bool  `json:"sign_in_unknown,omitempty"`
+	Available    bool   `json:"available"`
+	Name         string `json:"name" validate:"required"`
+	SignInNeeded *bool  `json:"sign_in_needed,omitempty"`
 }
 
 func (w WebSettingsAgent) Validate() error {

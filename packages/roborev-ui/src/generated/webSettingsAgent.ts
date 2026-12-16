@@ -6,5 +6,4 @@ export interface WebSettingsAgent {
   available: boolean;
   name: string;
   sign_in_needed?: boolean;
-  sign_in_unknown?: boolean;
 }

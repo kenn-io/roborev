@@ -288,19 +288,6 @@ describe("first review", () => {
     },
   );
 
-  it("reports an inconclusive sign-in check", async () => {
-    state.manualAvailable = false;
-    state.automaticAvailable = false;
-    state.automaticSignIn = "could not check claude-code sign-in status";
-    state.repos = [];
-    render(FirstReview);
-    await screen.findByText("Set up automatic reviews");
-    const agentStep = step("Review agent");
-    expect(agentStep.getByText("Sign-in status unknown")).toBeTruthy();
-    expect(agentStep.getByText(/retry the sign-in check/)).toBeTruthy();
-    expect(agentStep.queryByText("Sign-in needed")).toBeNull();
-  });
-
   it("re-checks agent availability from the agent step", async () => {
     state.manualAvailable = false;
     state.automaticAvailable = false;

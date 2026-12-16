@@ -1,13 +1,10 @@
 package daemon
 
 import (
-	"bufio"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -159,75 +156,6 @@ func TestWebSettingsMarkSignedOutAgent(t *testing.T) {
 
 	agent.ClearSignInNeeded("codex")
 	assert.True(t, signedIn())
-}
-
-func TestWebSettingsChecksUnselectedAgent(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a shell-script stub for the agent CLI")
-	}
-	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
-	t.Setenv("PATH", bin)
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
-	server, _ := settingsTestServer(t)
-	response := serveHuma(t, server, http.MethodGet, "/api/ui/settings", nil)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var settings WebSettings
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
-	assert.Contains(t, settings.Agents, WebSettingsAgent{Name: "claude-code", Available: true, SignInNeeded: true})
-}
-
-func TestWebSettingsProbesInParallelWithoutSettingsLock(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses shell-script stubs and a FIFO")
-	}
-	dir := t.TempDir()
-	fifo := filepath.Join(dir, "started")
-	wait := filepath.Join(dir, "wait")
-	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", fifo, wait).Run())
-	started, err := os.OpenFile(fifo, os.O_RDWR, 0)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = started.Close() })
-	for _, name := range []string{"claude", "agy"} {
-		script := "#!/bin/sh\necho $$ > '" + fifo + "'\nread value < '" + wait + "'\n"
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755))
-	}
-	t.Setenv("PATH", dir)
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
-	server, _ := settingsTestServer(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = server.humaGetWebSettings(ctx, nil)
-	}()
-	t.Cleanup(func() { cancel(); <-done })
-	pids := make(chan []string, 1)
-	go func() {
-		scanner := bufio.NewScanner(started)
-		var found []string
-		for len(found) < 2 && scanner.Scan() {
-			found = append(found, scanner.Text())
-		}
-		pids <- found
-	}()
-	select {
-	case found := <-pids:
-		require.Len(t, found, 2)
-		for _, pid := range found {
-			require.NoError(t, exec.CommandContext(t.Context(), "/bin/sh", "-c", "kill -0 \"$1\"", "sh", pid).Run(), "probe exited before both started")
-		}
-	case <-done:
-		t.Fatal("settings returned before both probes started")
-	}
-	locked := server.settingsMu.TryLock()
-	if locked {
-		server.settingsMu.Unlock()
-	}
-	assert.True(t, locked, "settings lock held during sign-in probes")
 }
 
 func TestWebSettingsExposeAndClearOverrides(t *testing.T) {
@@ -528,41 +456,4 @@ func TestWebSettingsWorkerAndRetentionBounds(t *testing.T) {
 	settings.JobTimeoutMinutes = 153722867
 	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-}
-
-func TestClaudeProbeUnknownAndSettingsChangesAvailability(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "claude")
-	write := func(script string) { require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755)) }
-	write("echo 'temporary error'; exit 1\n")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
-	agent.ClearSignInNeeded("claude-code")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
-	cfg := config.DefaultConfig()
-	cfg.DefaultAgent = "claude-code"
-	cfg.ClaudeCodeCmd = path
-	settings := webSettingsFromConfig(t.Context(), cfg)
-	assert.Contains(t, settings.Agents, WebSettingsAgent{Name: "claude-code", Available: true, SignInUnknown: true})
-	health, availability := reviewAgentHealth(t.Context(), cfg)
-	assert.False(t, health.Healthy)
-	assert.Contains(t, health.Message, "could not check")
-	assert.False(t, availability.manual)
-	assert.False(t, availability.automatic)
-
-	cache := newAgentHealthCache()
-	t.Cleanup(cache.stop)
-	write("exit 0\n")
-	webSettingsFromConfig(t.Context(), cfg)
-	cache.start(cfg)
-	cache.wait()
-	assert.True(t, cache.observeAvailability(cfg).manual)
-	write("echo 'Not logged in'; exit 1\n")
-	webSettingsFromConfig(t.Context(), cfg)
-	assert.False(t, cache.observeAvailability(cfg).manual)
-	write("exit 0\n")
-	webSettingsFromConfig(t.Context(), cfg)
-	assert.True(t, cache.observeAvailability(cfg).manual)
 }

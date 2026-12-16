@@ -330,12 +330,12 @@ func TestAgentHealthCache(t *testing.T) {
 			}
 			for range 5 {
 				h := <-pending
-				assert.False(t, h.Healthy)
+				assert.True(t, h.Healthy)
 				assert.Contains(t, h.Message, "still running")
 			}
 			assert.Less(t, time.Since(start), time.Second)
 			assert.EqualValues(t, 1, runs.Load())
-			assert.Equal(t, agentAvailability{checking: true}, c.observeAvailability(cfg))
+			assert.Equal(t, agentAvailability{manual: true, automatic: true}, c.observeAvailability(cfg))
 			result := make(chan agentAvailability, 1)
 			go func() { result <- c.observeAvailability(cfg) }()
 			synctest.Wait()
@@ -393,7 +393,7 @@ func TestAgentHealthCache(t *testing.T) {
 		c.stop()
 
 		pending := c.observe(cfg)
-		assert.False(t, pending.Healthy, "a result that finished after stop is discarded")
+		assert.True(t, pending.Healthy, "a result that finished after stop is discarded")
 		assert.Contains(t, pending.Message, "still running")
 		assert.EqualValues(t, 1, runs.Load(), "no check starts after stop")
 	})
@@ -638,6 +638,10 @@ func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
 	require.Equal(t, "sign in", c.availability.automaticSignIn)
 	preflightSignedOut = false
 	availability := c.observeAvailability(cfg)
+	if availability.checking {
+		c.wait()
+		availability = c.observeAvailability(cfg)
+	}
 	assert.True(t, availability.automatic)
 	assert.Empty(t, availability.automaticSignIn)
 }
@@ -1014,25 +1018,35 @@ done
 	assert.NotEmpty(t, cache.availability.automaticSignIn)
 }
 
-func TestClaudeSignInHealth(t *testing.T) {
+func TestSlowClaudeSignInAvailability(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
 	path := filepath.Join(t.TempDir(), "claude")
-	write := func(script string) { require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755)) }
-	write("echo 'Not logged in'; exit 1\n")
+	script := `#!/bin/sh
+if [ "$*" != "auth status --text" ]; then echo unrelated; exit 2; fi
+sleep 2
+echo 'Not logged in'; exit 1
+`
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "claude-code"
 	cfg.ClaudeCodeCmd = path
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
-	health, _ := reviewAgentHealth(t.Context(), cfg)
-	assert.False(t, health.Healthy)
-	assert.Contains(t, health.Message, "claude auth login")
-	agent.MarkSignInNeeded("claude-code", "claude")
-	cfg.DefaultModel = "model@http://127.0.0.1:1234"
-	health, _ = reviewAgentHealth(t.Context(), cfg)
-	assert.True(t, health.Healthy)
-	cfg.DefaultModel = ""
-	health, _ = reviewAgentHealth(t.Context(), cfg)
-	assert.False(t, health.Healthy)
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	cache.start(cfg)
+	pending := cache.observeAvailability(cfg)
+	assert.True(t, pending.checking)
+	assert.False(t, pending.automatic)
+	cache.wait()
+	// The changed sign-in epoch requires one follow-up check before availability is current.
+	availability := cache.observeAvailability(cfg)
+	if availability.checking {
+		cache.wait()
+		availability = cache.observeAvailability(cfg)
+	}
+	assert.False(t, availability.checking)
+	assert.False(t, availability.automatic)
+	assert.Contains(t, availability.automaticSignIn, "claude auth login")
 }

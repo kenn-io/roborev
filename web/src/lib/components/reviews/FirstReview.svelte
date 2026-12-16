@@ -195,8 +195,7 @@
   );
   // A commit starts a review only when an automatic review agent can run and
   // some unpaused repository has an active post-commit hook.
-  // Reviews wait for the first agent check, so a hooked repository isn't
-  // called ready before the agent is known to work.
+  // Do not call a hooked repository ready before the agent check finishes.
   const ready = $derived(
     !agentsChecking && !automaticNoAgent && reviewing.length > 0,
   );
@@ -799,9 +798,7 @@
             {:else if shown.agent !== "ok"}
               <span class="state warning"
                 >{shown.signIn
-                  ? shown.signIn.startsWith("could not check ")
-                    ? "Sign-in status unknown"
-                    : "Sign-in needed"
+                  ? "Sign-in needed"
                   : shown.agent === "manual"
                     ? "No review agent"
                     : "Unavailable"}</span
@@ -812,12 +809,8 @@
             {#if shown.signIn}
               <p class="hint"><CodeText text={shown.signIn} /></p>
               <p class="subhint">
-                {#if shown.signIn.startsWith("could not check ")}
-                  Click Check again to retry the sign-in check.
-                {:else}
-                  After you sign in, click Check again. A warning left by a
-                  failed review clears on the agent's next successful run.
-                {/if}
+                After you sign in, click Check again. A warning left by a failed
+                review clears on the agent's next successful run.
               </p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}

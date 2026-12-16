@@ -97,11 +97,6 @@ describe("DaemonStatus", () => {
       title: "Sign-in needed",
       text: "acp.my`bot isn't signed in. Run codex login.",
     },
-    {
-      signIn: "could not check claude-code sign-in status",
-      title: "Sign-in status unknown",
-      text: "could not check claude-code sign-in status",
-    },
   ])("shows that no review agent can run: $text", ({ signIn, title, text }) => {
     state.daemon = {
       ...createDaemonStore("v1"),

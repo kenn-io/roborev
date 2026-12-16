@@ -87,25 +87,6 @@ describe("SettingsView", () => {
     cleanup();
   });
 
-  it("shows an unknown sign-in status", async () => {
-    const settings = makeSettings();
-    settings.agents[1] = {
-      name: "claude-code",
-      available: true,
-      sign_in_unknown: true,
-    };
-    api.getWebSettings.mockResolvedValue(settings);
-    await renderLoaded();
-    await fireEvent.click(
-      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
-    );
-    expect(
-      await screen.findByRole("option", {
-        name: "claude-code (sign-in status unknown)",
-      }),
-    ).toBeInTheDocument();
-  });
-
   it("marks a signed-out agent in the default agent list", async () => {
     const settings = makeSettings();
     settings.agents[1] = {

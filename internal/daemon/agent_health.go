@@ -22,15 +22,12 @@ import (
 
 // signInNeededMarker precedes the sign-in instruction that ends every health
 // problem caused by a signed-out agent.
-const (
-	signInNeededMarker  = "(sign-in needed) "
-	signInUnknownMarker = "(sign-in status unknown) "
-)
+const signInNeededMarker = "(sign-in needed) "
 
 type agentAvailability struct {
+	checking  bool
 	manual    bool
 	automatic bool
-	checking  bool
 	// manualSignIn and automaticSignIn hold the sign-in instruction of a
 	// signed-out agent that keeps that kind of review from running, or "".
 	manualSignIn    string
@@ -111,10 +108,8 @@ func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg 
 // backtick.
 func signInInstruction(problems []string) string {
 	for _, problem := range problems {
-		for _, marker := range []string{signInNeededMarker, signInUnknownMarker} {
-			if _, instruction, ok := strings.Cut(problem, marker); ok {
-				return instruction
-			}
+		if _, instruction, ok := strings.Cut(problem, signInNeededMarker); ok {
+			return instruction
 		}
 	}
 	return ""
@@ -125,7 +120,7 @@ func signInInstruction(problems []string) string {
 // message stays short; the long PATH would only bury the sign-in instruction.
 func agentHealthMessage(problems []string) string {
 	message := strings.Join(problems, "; ")
-	if slices.ContainsFunc(problems, func(p string) bool { return signInInstruction([]string{p}) == "" }) {
+	if slices.ContainsFunc(problems, func(p string) bool { return !strings.Contains(p, signInNeededMarker) }) {
 		message = fmt.Sprintf("%s (daemon PATH=%s)", message, os.Getenv("PATH"))
 	}
 	return message
@@ -244,14 +239,14 @@ func (c *agentHealthCache) refresh(cfg *config.Config) {
 }
 
 // observe waits briefly for the first check, then returns the last result and
-// starts a refresh. If the first check is still running, it reports pending.
+// starts a refresh. If the first check is still running, it reports healthy.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
-	if !c.checked || c.epoch != agent.SignInEpoch() {
-		return storage.ComponentHealth{Name: "agents", Message: "first agent check is still running"}
+	if !c.checked {
+		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}
 	}
 	return c.latest
 }
@@ -265,42 +260,32 @@ const signInSettleTimeout = 750 * time.Millisecond
 // change, or when the cached result asks the user to sign in. A running check
 // may have read the old state, so it waits for a follow-up behind it.
 func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
+	c.mu.Lock()
+	if c.ctx.Err() != nil || (c.checked && c.epoch == agent.SignInEpoch() && (!agent.PreflightSignInNeeded() || (c.availability.manualSignIn == "" && c.availability.automaticSignIn == ""))) {
+		c.mu.Unlock()
+		return
+	}
+	var wait chan struct{}
+	if c.refreshing && (!c.checked || (c.runEpoch == agent.SignInEpoch() && c.epoch != agent.SignInEpoch())) {
+		wait = c.running
+	} else if c.refreshing {
+		if c.next == nil {
+			c.next = make(chan struct{})
+		}
+		c.dirty = true
+		c.dirtyCfg = cfg
+		wait = c.next
+	} else {
+		c.refreshLocked(cfg)
+		wait = c.running
+	}
+	c.mu.Unlock()
 	timer := time.NewTimer(signInSettleTimeout)
 	defer timer.Stop()
-	for {
-		c.mu.Lock()
-		if c.ctx.Err() != nil || (c.checked && c.epoch == agent.SignInEpoch() && (!agent.PreflightSignInNeeded() || (c.availability.manualSignIn == "" && c.availability.automaticSignIn == ""))) {
-			c.mu.Unlock()
-			return
-		}
-		var wait chan struct{}
-		if c.refreshing && (!c.checked || (c.runEpoch == agent.SignInEpoch() && c.epoch != agent.SignInEpoch())) {
-			wait = c.running
-		} else if c.refreshing {
-			if c.next == nil {
-				c.next = make(chan struct{})
-			}
-			c.dirty = true
-			c.dirtyCfg = cfg
-			wait = c.next
-		} else {
-			c.refreshLocked(cfg)
-			wait = c.running
-		}
-		c.mu.Unlock()
-		select {
-		case <-wait:
-			c.mu.Lock()
-			stable := c.epoch == agent.SignInEpoch()
-			c.mu.Unlock()
-			if stable {
-				return
-			}
-		case <-timer.C:
-			return
-		case <-c.ctx.Done():
-			return
-		}
+	select {
+	case <-wait:
+	case <-timer.C:
+	case <-c.ctx.Done():
 	}
 }
 
@@ -312,7 +297,7 @@ const availabilityFreshFor = 2 * time.Minute
 
 // observeAvailability waits briefly for the first check, then reports the last
 // result while a stale check refreshes. If the first check is still running,
-// it reports that the check is running.
+// the result is marked checking.
 func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailability {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
@@ -351,7 +336,7 @@ func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (stora
 		repos, repoErr = c.repos(ctx)
 		if repoErr == nil && len(repos) > 0 {
 			problems := slices.DeleteFunc(slices.Clone(availability.problems), func(p string) bool {
-				return signInInstruction([]string{p}) != ""
+				return strings.Contains(p, signInNeededMarker)
 			})
 			availability = repoReviewAvailability(ctx, cfg, repos, availability)
 			for _, problem := range availability.problems {
@@ -360,9 +345,8 @@ func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (stora
 				}
 			}
 			for _, instruction := range []string{availability.manualSignIn, availability.automaticSignIn} {
-				marker := signInMarker(instruction)
-				if instruction != "" && !slices.Contains(problems, marker+instruction) {
-					problems = append(problems, marker+instruction)
+				if instruction != "" && !slices.Contains(problems, signInNeededMarker+instruction) {
+					problems = append(problems, signInNeededMarker+instruction)
 				}
 			}
 			health.Healthy = len(problems) == 0
@@ -555,7 +539,7 @@ func repoReviewAvailability(
 		automaticSignIn, automaticProblems = "", nil
 	}
 	for _, problem := range slices.Concat(manualProblems, automaticProblems) {
-		if signInInstruction([]string{problem}) == "" && !slices.Contains(problems, problem) {
+		if !strings.Contains(problem, signInNeededMarker) && !slices.Contains(problems, problem) {
 			problems = append(problems, problem)
 		}
 	}
@@ -574,10 +558,9 @@ func repoReviewAvailability(
 func signedOutProblems(problems []string) []string {
 	var signedOut []string
 	for _, problem := range problems {
-		instruction := signInInstruction([]string{problem})
-		marked := signInMarker(instruction) + instruction
-		if instruction != "" && !slices.Contains(signedOut, marked) {
-			signedOut = append(signedOut, marked)
+		_, instruction, ok := strings.Cut(problem, signInNeededMarker)
+		if ok && !slices.Contains(signedOut, signInNeededMarker+instruction) {
+			signedOut = append(signedOut, signInNeededMarker+instruction)
 		}
 	}
 	return signedOut
@@ -753,35 +736,20 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 	if err != nil {
 		return resolution.PreferredAgent, err
 	}
-	model := resolution.ModelForSelectedAgent(a.Name(), "")
-	if agent.SignInNeededForModel(a.Name(), model) {
-		if backupCanRun(repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
+	if agent.SignInNeeded(a.Name()) {
+		if backupCanRun(repoCfg, resolution.BackupAgent, cfg) {
 			return agent.CanonicalName(strings.TrimSpace(resolution.BackupAgent)), nil
 		}
-		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessageForModel(a.Name(), model))
-	}
-	if agent.SignInUnknownForModel(a.Name(), model) && !backupCanRun(repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
-		return a.Name(), errors.New(signInUnknownMarker + signInUnknownMessage(a.Name()))
+		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
 	}
 	return a.Name(), nil
 }
 
-func signInUnknownMessage(name string) string {
-	return fmt.Sprintf("could not check %s sign-in status", name)
-}
-
-func signInMarker(instruction string) string {
-	if strings.HasPrefix(instruction, "could not check ") {
-		return signInUnknownMarker
-	}
-	return signInNeededMarker
-}
-
 // backupCanRun reports whether the configured backup is installed and signed
 // in, so it can take over from a signed-out agent.
-func backupCanRun(repoCfg *config.RepoConfig, name, model string, cfg *config.Config) bool {
+func backupCanRun(repoCfg *config.RepoConfig, name string, cfg *config.Config) bool {
 	backup, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
-	return err == nil && !agent.SignInNeededForModel(backup.Name(), model) && !agent.SignInUnknownForModel(backup.Name(), model)
+	return err == nil && !agent.SignInNeeded(backup.Name())
 }
 
 func firstLine(s string) string {

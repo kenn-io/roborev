@@ -770,7 +770,7 @@ func (wp *WorkerPool) runSynthesisAgent(
 		return reviewpkg.SynthesisDocument{}, agentName, sessionTokenUsage{}, errSynthesisCanceled
 	}
 	if agentInvoked {
-		agent.ClearSignInNeededForModel(agentName, synthesisSelectedModel(job, agentName))
+		agent.ClearSignInNeeded(agentName)
 	}
 	return doc, agentName, collected, nil
 }
