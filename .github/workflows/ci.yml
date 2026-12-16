@@ -639,7 +639,8 @@ jobs:
     timeout-minutes: 14
     services:
       postgres:
-        image: postgres:18-alpine
+        # Docker's official image on ECR Public avoids Docker Hub auth rate limits.
+        image: public.ecr.aws/docker/library/postgres:18-alpine
         env:
           POSTGRES_USER: roborev_test
           POSTGRES_PASSWORD: roborev_test_password
