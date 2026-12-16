@@ -89,7 +89,7 @@ func TestProbeSignIn(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
 		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0755))
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755))
 		return path
 	}
 	t.Cleanup(func() { ClearSignInNeeded("claude-code"); ClearSignInNeeded("gemini"); SetAnthropicAPIKey("") })

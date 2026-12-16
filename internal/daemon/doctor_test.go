@@ -542,7 +542,7 @@ func TestResolveDoctorPanelsProbesClaude(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$*\" != \"auth status --text\" ]; then echo unrelated; exit 2; fi\necho 'Not logged in'; exit 1\n"), 0755))
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$*\" != \"auth status --text\" ]; then echo unrelated; exit 2; fi\necho 'Not logged in'; exit 1\n"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`
 [review.subagents.only]
 agent = "claude-code"
@@ -550,7 +550,7 @@ agent = "claude-code"
 members = ["only"]
 [review]
 hook_review_panel = "solo"
-`), 0600))
+`), 0o600))
 	repoCfg, raw, err := config.LoadRepoConfigWithRaw(dir)
 	require.NoError(t, err)
 	cfg := config.DefaultConfig()
@@ -605,7 +605,7 @@ synthesis_backup_model = "native"`, "claude auth login"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(tc.body), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(tc.body), 0o600))
 			repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
 			require.NoError(t, err)
 			panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)

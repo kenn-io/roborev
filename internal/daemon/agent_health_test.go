@@ -781,7 +781,7 @@ func TestProxyReviewIgnoresNativeSignOut(t *testing.T) {
 	agent.MarkSignInNeeded("claude-code", "claude")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
 	_, err := singleReviewAgentError(t.Context(), &config.RepoConfig{Agent: "claude-code", Model: "model@http://127.0.0.1:1"}, cfg)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	agent.MarkSignInNeeded("test", "test")
 	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 	_, err = singleReviewAgentError(t.Context(), &config.RepoConfig{Agent: "test", BackupAgent: "claude-code", BackupModel: "model@http://127.0.0.1:1"}, cfg)
