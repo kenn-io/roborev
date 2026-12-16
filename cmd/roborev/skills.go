@@ -313,7 +313,8 @@ func keptSkills(results []skills.InstallResult) []string {
 }
 
 // keptSkillsError fails the command when skills were kept, ending its output
-// with the skills and the command that replaces them.
+// with the skills and the command that replaces them, set apart from the
+// installed-skills list above it.
 func keptSkillsError(err error, kept []string, retry string, mode *bool) error {
 	if len(kept) == 0 {
 		return err
@@ -321,6 +322,7 @@ func keptSkillsError(err error, kept []string, retry string, mode *bool) error {
 	if mode != nil {
 		retry += fmt.Sprintf(" --mcp=%t", *mode)
 	}
+	fmt.Println()
 	err = errors.Join(err, errors.New("kept skills that differ from this release (edited or older)"))
-	return withHint(err, fmt.Sprintf("kept %s; replace all of them with '%s --replace'", strings.Join(kept, ", "), retry))
+	return withHint(err, fmt.Sprintf("kept %s; replace all of them with %s --replace", strings.Join(kept, ", "), retry))
 }

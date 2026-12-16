@@ -78,10 +78,10 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			file := filepath.Join(dir, "roborev-review", "SKILL.md")
 			require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
 			args := install
-			want := "roborev skills install --path " + setupArg(dir) + " --agent " + setupArg(agent) + " --mcp=true --replace'"
+			want := "roborev skills install --path " + setupArg(dir) + " --agent " + setupArg(agent) + " --mcp=true --replace"
 			if operation == "update" {
 				args = []string{"skills", "update", "--mcp=true"}
-				want = "'roborev skills update --mcp=true --replace'"
+				want = "roborev skills update --mcp=true --replace"
 			}
 			var stderr strings.Builder
 			root := newRootCmd()
@@ -90,7 +90,8 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 			last := lines[len(lines)-1]
 			assert.Contains(t, last, agent+" roborev-review")
-			assert.Contains(t, last, want)
+			assert.True(t, strings.HasSuffix(last, want), last)
+			assert.NotContains(t, last, "'roborev")
 			require.Equal(t, 0, executeCLI(newRootCmd(), append(args, "--replace")))
 			data, err := os.ReadFile(file)
 			require.NoError(t, err)
@@ -111,6 +112,7 @@ func TestSkillsInstallPartialSuccessDoesNotReportSuccess(t *testing.T) {
 		assert.Equal(t, 1, executeCLI(root, []string{"skills", "install", "--path", dir}))
 	})
 	assert.Contains(t, output, "installed")
+	assert.True(t, strings.HasSuffix(output, "\n\n"), "a blank line separates the list from the error")
 	assert.NotContains(t, output, "Skills installed! Try:")
 	assert.Contains(t, stderr.String(), "roborev-review")
 }
@@ -131,5 +133,5 @@ func TestSkillsReportsKeptAfterWriteFailure(t *testing.T) {
 	assert.Equal(t, 1, executeCLI(root, []string{"skills", "install", "--path", dir}))
 	assert.Contains(t, stderr.String(), "roborev-design-review/SKILL.md")
 	assert.Contains(t, stderr.String(), "claude roborev-review")
-	assert.Contains(t, stderr.String(), "--replace'")
+	assert.Contains(t, stderr.String(), "--replace")
 }
