@@ -427,7 +427,7 @@ members = ["security"]
 		server.agentHealth.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
 			return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 		}
-		t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+		t.Cleanup(func() { agent.SetProbedSignOut("codex", "", false) })
 		command := filepath.Join(t.TempDir(), "codex")
 		script := `#!/bin/sh
 if [ "$1" = exec ]; then echo --ignore-user-config; exit 0; fi

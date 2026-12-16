@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsSignInError(t *testing.T) {
@@ -60,8 +64,8 @@ func TestClearSignInNeededKeepsEpochWhenNothingChanged(t *testing.T) {
 	ClearSignInNeeded("codex")
 	assert.False(t, SignInNeeded("codex"))
 
-	t.Cleanup(func() { SetProbedCodexSignOut("", false) })
-	SetProbedCodexSignOut("codex", true)
+	t.Cleanup(func() { SetProbedSignOut("codex", "", false) })
+	SetProbedSignOut("codex", "codex", true)
 	before = SignInEpoch()
 
 	ClearSignInNeeded("codex")
@@ -76,4 +80,48 @@ func TestCodexMissingCredentialsClassifiesAsSignIn(t *testing.T) {
 	assert.Equal(t, LimitKindPermanent, got.Kind)
 	assert.True(t, got.SignIn)
 	assert.False(t, ClassifyLimit("codex", "stream disconnected before completion: access denied").SignIn)
+}
+
+func TestProbeSignIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755))
+		return path
+	}
+	t.Cleanup(func() { ClearSignInNeeded("claude-code"); ClearSignInNeeded("gemini"); SetAnthropicAPIKey("") })
+	t.Setenv("ANTHROPIC_API_KEY", "inherited")
+	SetAnthropicAPIKey("")
+	claude := write("claude", `if [ "$*" != "auth status --text" ]; then echo unrelated; exit 2; fi
+if [ -n "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN" ]; then exit 0; fi
+echo 'Not logged in'; exit 1
+`)
+	a := NewClaudeAgent(claude)
+	ProbeSignIn(t.Context(), a)
+	require.True(t, SignInNeeded("claude-code"))
+	assert.Contains(t, SignInMessage("claude"), "claude auth login")
+	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
+	assert.True(t, SignInNeeded("claude-code"))
+	SetAnthropicAPIKey("configured")
+	MarkSignInNeeded("claude-code", "claude")
+	ProbeSignIn(t.Context(), a)
+	assert.False(t, SignInNeeded("claude-code"))
+	agy := write("agy", `if [ "$*" != "login --status" ]; then echo unrelated; exit 2; fi
+echo 'not signed in'; exit 1
+`)
+	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+	assert.Contains(t, SignInMessage("gemini"), "agy login")
+	write("agy", `if [ "$*" != "login --status" ]; then echo unrelated; exit 2; fi
+exit 0
+`)
+	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+	assert.False(t, SignInNeeded("gemini"))
+	write("agy", `if [ "$*" != "login --status" ]; then echo unrelated; exit 2; fi
+ echo unrelated; exit 1
+`)
+	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
+	assert.False(t, SignInNeeded("gemini"))
 }

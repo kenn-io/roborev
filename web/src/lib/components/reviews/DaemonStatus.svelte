@@ -30,9 +30,11 @@
       daemon?.getAutomaticReviewAgentsAvailable() === false,
   );
   // Either review mode lacking an agent calls for a recheck.
+  const checking = $derived(daemon?.getReviewAgentsChecking() ?? false);
   const needsAgent = $derived(
-    daemon?.getReviewAgentsAvailable() === false ||
-      daemon?.getAutomaticReviewAgentsAvailable() === false,
+    !checking &&
+      (daemon?.getReviewAgentsAvailable() === false ||
+        daemon?.getAutomaticReviewAgentsAvailable() === false),
   );
   const showRecheck = $derived(
     canRecheck &&
@@ -50,11 +52,13 @@
   const connection = $derived(
     !daemon?.isAvailable()
       ? "Disconnected"
-      : daemon.getReviewAgentsAvailable()
-        ? "Connected"
-        : signIn
-          ? "Sign-in needed"
-          : "No review agent",
+      : checking
+        ? "Checking agent"
+        : daemon.getReviewAgentsAvailable()
+          ? "Connected"
+          : signIn
+            ? "Sign-in needed"
+            : "No review agent",
   );
 
   function formatVersion(version: string): string {
@@ -69,6 +73,7 @@
       <span
         class="conn-indicator"
         class:connected={connection === "Connected"}
+        class:checking={connection === "Checking agent"}
         class:no-agent={connection === "No review agent" ||
           connection === "Sign-in needed"}
         title={connection}
@@ -175,6 +180,10 @@
 
   .connected .conn-dot {
     background: var(--review-done);
+  }
+
+  .checking .conn-dot {
+    background: var(--review-canceled);
   }
 
   .no-agent .conn-dot {

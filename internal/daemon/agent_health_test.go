@@ -357,7 +357,7 @@ func TestAgentHealthCache(t *testing.T) {
 			}
 			assert.Less(t, time.Since(start), time.Second)
 			assert.EqualValues(t, 1, runs.Load())
-			assert.Equal(t, agentAvailability{manual: true, automatic: true}, c.observeAvailability(cfg))
+			assert.Equal(t, agentAvailability{checking: true}, c.observeAvailability(cfg))
 			result := make(chan agentAvailability, 1)
 			go func() { result <- c.observeAvailability(cfg) }()
 			synctest.Wait()
@@ -419,6 +419,64 @@ func TestAgentHealthCache(t *testing.T) {
 		assert.Contains(t, pending.Message, "still running")
 		assert.EqualValues(t, 1, runs.Load(), "no check starts after stop")
 	})
+}
+
+func TestAvailabilityWaitsForChangedConfig(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldCfg, newCfg := config.DefaultConfig(), config.DefaultConfig()
+		started, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		c := newAgentHealthCache()
+		t.Cleanup(c.stop)
+		c.run = func(_ context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
+			if cfg == newCfg {
+				once.Do(func() { close(started) })
+				<-release
+				return storage.ComponentHealth{}, agentAvailability{automaticSignIn: "sign in"}
+			}
+			return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
+		}
+		c.start(oldCfg)
+		c.wait()
+		assert.True(t, c.observeAvailability(newCfg).checking)
+		<-started
+		close(release)
+		c.wait()
+		result := c.observeAvailability(newCfg)
+		assert.False(t, result.checking)
+		assert.Equal(t, "sign in", result.automaticSignIn)
+	})
+}
+
+func TestCacheSettlesWithMixedClaudeModels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$*\" != \"auth status --text\" ]; then echo unrelated; exit 2; fi\necho 'Not logged in'; exit 1\n"), 0o755))
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "claude-code"
+	cfg.ClaudeCodeCmd = path
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile(".roborev.toml", "agent = \"claude-code\"\nmodel = \"model@http://127.0.0.1:1\"\n", "configure")
+	c := newAgentHealthCache()
+	t.Cleanup(c.stop)
+	c.repos = func(context.Context) ([]watchedRepo, error) { return []watchedRepo{{RootPath: repo.Path()}}, nil }
+	c.start(cfg)
+	c.wait()
+	availability := c.observeAvailability(cfg)
+	for availability.checking {
+		c.wait()
+		availability = c.observeAvailability(cfg)
+	}
+	assert.True(t, agent.SignInNeeded("claude-code"))
+	c.repos = nil
+	c.refresh(cfg)
+	c.wait()
+	availability = c.observeAvailability(cfg)
+	assert.False(t, availability.automatic)
+	assert.Contains(t, availability.automaticSignIn, "claude auth login")
 }
 
 type pausedHealthContext struct {
@@ -619,49 +677,62 @@ func TestReviewAgentHealthShowsDaemonPathOnlyWhenItExplainsTheProblem(t *testing
 // health request must report it, rather than the result cached before the
 // failure.
 func TestAgentHealthCacheReportsSignOutAtOnce(t *testing.T) {
-	cfg := config.DefaultConfig()
-	const name = "signout-health-agent"
-	t.Cleanup(func() { agent.ClearSignInNeeded(name) })
-	c := newAgentHealthCache()
-	var runs atomic.Int32
-	preflightSignedOut := false
-	c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
-		runs.Add(1)
-		agent.SetProbedCodexSignOut("codex", preflightSignedOut)
-		if preflightSignedOut {
-			return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{automaticSignIn: "sign in"}
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		const name = "signout-health-agent"
+		t.Cleanup(func() { agent.ClearSignInNeeded(name) })
+		c := newAgentHealthCache()
+		var runs atomic.Int32
+		preflightSignedOut := false
+		var release chan struct{}
+		c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+			runs.Add(1)
+			if release != nil {
+				<-release
+			}
+			agent.SetProbedSignOut("codex", "codex", preflightSignedOut)
+			if preflightSignedOut {
+				return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{automaticSignIn: "sign in"}
+			}
+			if agent.SignInNeeded(name) {
+				return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{manualSignIn: "sign in"}
+			}
+			return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
 		}
-		if agent.SignInNeeded(name) {
-			return storage.ComponentHealth{Name: "agents", Message: "signed out"}, agentAvailability{manualSignIn: "sign in"}
-		}
-		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
-	}
-	t.Cleanup(c.stop)
+		t.Cleanup(c.stop)
 
-	c.start(cfg)
-	c.wait()
-	require.True(t, c.observe(cfg).Healthy)
+		c.start(cfg)
+		c.wait()
+		require.True(t, c.observe(cfg).Healthy)
 
-	agent.MarkSignInNeeded(name, "")
-	assert.False(t, c.observe(cfg).Healthy, "status right after the failed review must report the sign-out")
-	c.wait()
-	checks := runs.Load()
-	c.settleSignIn(cfg)
-	assert.Equal(t, checks, runs.Load(), "a failed run's sign-out is not rechecked before each request")
+		agent.MarkSignInNeeded(name, "")
+		assert.False(t, c.observe(cfg).Healthy, "status right after the failed review must report the sign-out")
+		c.wait()
+		checks := runs.Load()
+		c.settleSignIn(cfg)
+		assert.Equal(t, checks, runs.Load(), "a failed run's sign-out is not rechecked before each request")
 
-	agent.ClearSignInNeeded(name)
-	assert.True(t, c.observe(cfg).Healthy, "status right after a successful review must clear it")
-	c.wait()
+		agent.ClearSignInNeeded(name)
+		assert.True(t, c.observe(cfg).Healthy, "status right after a successful review must clear it")
+		c.wait()
 
-	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
-	preflightSignedOut = true
-	c.refresh(cfg)
-	c.wait()
-	require.Equal(t, "sign in", c.availability.automaticSignIn)
-	preflightSignedOut = false
-	availability := c.observeAvailability(cfg)
-	assert.True(t, availability.automatic)
-	assert.Empty(t, availability.automaticSignIn)
+		t.Cleanup(func() { agent.SetProbedSignOut("codex", "", false) })
+		preflightSignedOut = true
+		c.refresh(cfg)
+		c.wait()
+		require.Equal(t, "sign in", c.availability.automaticSignIn)
+		preflightSignedOut = false
+		release = make(chan struct{})
+		newCfg := *cfg
+		c.refresh(&newCfg)
+		availability := c.observeAvailability(&newCfg)
+		assert.True(t, availability.checking)
+		close(release)
+		c.wait()
+		availability = c.observeAvailability(&newCfg)
+		assert.True(t, availability.automatic)
+		assert.Empty(t, availability.automaticSignIn)
+	})
 }
 
 // A sign-in change that lands while a check is running may have been missed by
@@ -722,6 +793,25 @@ func TestStatusReportsSignInInstructions(t *testing.T) {
 	assert.Equal(t, "sign in for manual", status.Body.ReviewAgentSignIn)
 	assert.Equal(t, "sign in for automatic", status.Body.AutomaticReviewAgentSignIn)
 	assert.Equal(t, "codex", status.Body.AutomaticReviewAgent)
+}
+
+func TestProxyReviewIgnoresNativeSignOut(t *testing.T) {
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := writeFakeBinary(t, name)
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	cfg.DefaultAgent = "claude-code"
+	agent.MarkSignInNeeded("claude-code", "claude")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	_, err := singleReviewAgentError(t.Context(), &config.RepoConfig{Agent: "claude-code", Model: "model@http://127.0.0.1:1"}, cfg)
+	require.NoError(t, err)
+	agent.MarkSignInNeeded("test", "test")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
+	_, err = singleReviewAgentError(t.Context(), &config.RepoConfig{Agent: "test", BackupAgent: "claude-code", BackupModel: "model@http://127.0.0.1:1"}, cfg)
+	assert.NoError(t, err)
 }
 
 func TestReviewAgentHealthSignIn(t *testing.T) {
@@ -933,7 +1023,7 @@ func TestAgentHealthCacheRepositorySignIn(t *testing.T) {
 	t.Cleanup(func() {
 		agent.ClearSignInNeeded("test")
 		agent.ClearSignInNeeded("codex")
-		agent.SetProbedCodexSignOut("", false)
+		agent.SetProbedSignOut("codex", "", false)
 	})
 	cache := newAgentHealthCache()
 	t.Cleanup(cache.stop)
@@ -999,7 +1089,7 @@ done
 	t.Setenv("ACCOUNT_FILE", account)
 	t.Setenv("COUNT_FILE", count)
 	t.Setenv("CODEX_API_KEY", "")
-	t.Cleanup(func() { agent.SetProbedCodexSignOut("", false) })
+	t.Cleanup(func() { agent.SetProbedSignOut("codex", "", false) })
 	cfg := config.DefaultConfig()
 	cfg.CodexCmd = command
 
@@ -1012,7 +1102,7 @@ done
 	assert.Equal(t, instruction, direct.automaticSignIn)
 	assert.Equal(t, "codex", direct.automaticAgent)
 	require.NoError(t, os.Remove(count))
-	agent.SetProbedCodexSignOut("", false)
+	agent.SetProbedSignOut("codex", "", false)
 
 	cfg.DefaultAgent = "test"
 	first := testutil.NewGitRepo(t)

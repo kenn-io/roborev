@@ -525,6 +525,9 @@ type DaemonStatus struct {
 	// review can run for eligible repositories, or with the global config when
 	// none exist.
 	AutomaticReviewAgentsAvailable bool `json:"automatic_review_agents_available"`
+	// ReviewAgentsChecking is set while the first agent check is running, when
+	// neither kind of review is known to run or to be blocked.
+	ReviewAgentsChecking bool `json:"review_agents_checking,omitempty"`
 	// ReviewAgentSignIn is the instruction for signing in when a signed-out
 	// review agent keeps manual reviews from running.
 	ReviewAgentSignIn string `json:"review_agent_sign_in,omitempty"`

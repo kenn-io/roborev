@@ -17,6 +17,7 @@ type DaemonStoreStub = {
   getReviewAgentsAvailable: () => boolean;
   getReviewAgentSignIn: () => string;
   getAutomaticReviewAgentsAvailable: () => boolean;
+  getReviewAgentsChecking: () => boolean;
   getVersion: () => string;
   getActiveWorkers: () => number;
   getMaxWorkers: () => number;
@@ -57,6 +58,7 @@ function createDaemonStore(version: string): DaemonStoreStub {
     getReviewAgentsAvailable: () => true,
     getReviewAgentSignIn: () => "",
     getAutomaticReviewAgentsAvailable: () => true,
+    getReviewAgentsChecking: () => false,
     getVersion: () => version,
     getActiveWorkers: () => 1,
     getMaxWorkers: () => 4,
@@ -105,6 +107,20 @@ describe("DaemonStatus", () => {
     const indicator = screen.getByTitle(title);
     expect(indicator).toHaveTextContent(text);
     expect(indicator).toHaveClass("no-agent");
+  });
+
+  it("says the first agent check is running instead of that no agent can run", () => {
+    state.daemon = {
+      ...createDaemonStore("v1"),
+      getReviewAgentsAvailable: () => false,
+      getAutomaticReviewAgentsAvailable: () => false,
+      getReviewAgentsChecking: () => true,
+    };
+    render(DaemonStatus);
+    const indicator = screen.getByTitle("Checking agent");
+    expect(indicator).not.toHaveClass("no-agent");
+    expect(indicator).toHaveClass("checking");
+    expect(screen.queryByText("Check again")).toBeNull();
   });
 
   it("does not prepend another v when the daemon version already has one", () => {

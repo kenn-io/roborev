@@ -25,6 +25,7 @@ import (
 const signInNeededMarker = "(sign-in needed) "
 
 type agentAvailability struct {
+	checking  bool
 	manual    bool
 	automatic bool
 	// manualSignIn and automaticSignIn hold the sign-in instruction of a
@@ -47,7 +48,7 @@ type watchedRepo struct {
 // configs can select other agents; `roborev doctor` checks those per repo.
 // It also reports separately whether manual and automatic reviews can run.
 func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
-	problems, manual, automatic, automaticAgent := reviewAgentProblems(withCodexProbe(ctx), cfg)
+	problems, manual, automatic, automaticAgent := reviewAgentProblems(withSignInProbe(ctx), cfg)
 	if len(problems) == 0 {
 		return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true, automaticAgent: automaticAgent}
 	}
@@ -65,24 +66,40 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 	}
 }
 
-type codexProbeKey struct{}
+type (
+	signInProbeKey    struct{}
+	signInProbeState  struct{ done map[signInProbeTarget]bool }
+	signInProbeTarget struct{ name, model string }
+)
 
-type codexProbeState struct{ done bool }
-
-func withCodexProbe(ctx context.Context) context.Context {
-	if ctx.Value(codexProbeKey{}) != nil {
+func withSignInProbe(ctx context.Context) context.Context {
+	if ctx.Value(signInProbeKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(ctx, codexProbeKey{}, &codexProbeState{})
+	return context.WithValue(ctx, signInProbeKey{}, &signInProbeState{done: make(map[signInProbeTarget]bool)})
 }
 
-func probeCodexIfRelevant(ctx context.Context, cfg *config.Config, names ...string) {
-	state, ok := ctx.Value(codexProbeKey{}).(*codexProbeState)
-	if !ok || state.done || !slices.ContainsFunc(names, func(name string) bool { return agent.CanonicalName(strings.TrimSpace(name)) == "codex" }) {
+func probeSignInIfRelevant(ctx context.Context, repoCfg *config.RepoConfig, cfg *config.Config, targets ...signInProbeTarget) {
+	state, ok := ctx.Value(signInProbeKey{}).(*signInProbeState)
+	if !ok {
 		return
 	}
-	state.done = true
-	agent.ProbeCodexLogin(ctx, cfg)
+	for _, target := range targets {
+		name := agent.CanonicalName(strings.TrimSpace(target.name))
+		target.name = name
+		if name == "" || state.done[target] {
+			continue
+		}
+		state.done[target] = true
+		if name == "codex" {
+			agent.ProbeCodexLogin(ctx, cfg)
+			continue
+		}
+		a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
+		if err == nil {
+			agent.ProbeSignIn(ctx, a.WithModel(target.model))
+		}
+	}
 }
 
 // signInInstruction returns the sign-in instruction of the first problem that
@@ -137,6 +154,7 @@ type agentHealthCache struct {
 	latest        storage.ComponentHealth
 	availability  agentAvailability
 	checked       bool
+	resultConfig  *config.Config
 	checkedConfig *config.Config
 	checkedAt     time.Time
 	epoch         uint64 // sign-in epoch the latest result was computed under
@@ -244,7 +262,7 @@ const signInSettleTimeout = 750 * time.Millisecond
 // may have read the old state, so it waits for a follow-up behind it.
 func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 	c.mu.Lock()
-	if c.ctx.Err() != nil || (c.checked && c.epoch == agent.SignInEpoch() && (!agent.CodexPreflightSignInNeeded() || (c.availability.manualSignIn == "" && c.availability.automaticSignIn == ""))) {
+	if c.ctx.Err() != nil || (c.checked && c.epoch == agent.SignInEpoch() && (!agent.PreflightSignInNeeded() || (c.availability.manualSignIn == "" && c.availability.automaticSignIn == ""))) {
 		c.mu.Unlock()
 		return
 	}
@@ -280,7 +298,7 @@ const availabilityFreshFor = 2 * time.Minute
 
 // observeAvailability waits briefly for the first check, then reports the last
 // result while a stale check refreshes. If the first check is still running,
-// both kinds of review report available.
+// the result is marked checking.
 func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailability {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
@@ -288,8 +306,8 @@ func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailabi
 	if c.checkedConfig != cfg || c.epoch != agent.SignInEpoch() || time.Since(c.checkedAt) >= availabilityFreshFor {
 		c.refreshLocked(cfg)
 	}
-	if !c.checked {
-		return agentAvailability{manual: true, automatic: true}
+	if !c.checked || c.resultConfig != cfg || c.epoch != agent.SignInEpoch() {
+		return agentAvailability{checking: true}
 	}
 	return c.availability
 }
@@ -311,7 +329,7 @@ func (c *agentHealthCache) stop() {
 
 // check runs the global and repository availability checks.
 func (c *agentHealthCache) check(ctx context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability, error) {
-	ctx = withCodexProbe(ctx)
+	ctx = withSignInProbe(ctx)
 	health, availability := c.run(ctx, cfg)
 	var repoErr error
 	if c.repos != nil {
@@ -346,6 +364,7 @@ func (c *agentHealthCache) storeLocked(seq uint64, cfg *config.Config, epoch uin
 	}
 	first := !c.checked
 	c.latest, c.availability, c.checked, c.epoch, c.stored = health, availability, true, epoch, seq
+	c.resultConfig = cfg
 	c.checkedConfig = nil
 	if repoErr == nil && availability.manual && availability.automatic {
 		c.checkedConfig, c.checkedAt = cfg, time.Now()
@@ -660,7 +679,7 @@ func reviewArmsProblems(
 // names the single review agent when that agent and its backup cannot run.
 // Both results are empty when the review can run.
 func automaticReviewProblem(ctx context.Context, cfg *config.Config, repo storage.Repo) (agentName, problem string) {
-	ctx = withCodexProbe(ctx)
+	ctx = withSignInProbe(ctx)
 	scoped := cfg.ForRepoCtx(ctx, repo.RootPath)
 	arm, err := selectedReviewArm(ctx, scoped, repo)
 	if err != nil {
@@ -710,15 +729,17 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 	if err != nil {
 		return "", err
 	}
-	probeCodexIfRelevant(ctx, cfg, resolution.PreferredAgent, resolution.BackupAgent)
+	probeSignInIfRelevant(ctx, repoCfg, cfg,
+		signInProbeTarget{resolution.PreferredAgent, resolution.ModelForSelectedAgent(resolution.PreferredAgent, "")},
+		signInProbeTarget{resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, "")})
 	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(
 		repoCfg, resolution.PreferredAgent, cfg, resolution.BackupAgent,
 	)
 	if err != nil {
 		return resolution.PreferredAgent, err
 	}
-	if agent.SignInNeeded(a.Name()) {
-		if backupCanRun(repoCfg, resolution.BackupAgent, cfg) {
+	if agent.SignInNeededForModel(a.Name(), resolution.ModelForSelectedAgent(a.Name(), "")) {
+		if backupCanRun(repoCfg, resolution.BackupAgent, resolution.ModelForSelectedAgent(resolution.BackupAgent, ""), cfg) {
 			return agent.CanonicalName(strings.TrimSpace(resolution.BackupAgent)), nil
 		}
 		return a.Name(), errors.New(signInNeededMarker + agent.SignInMessage(a.Name()))
@@ -728,9 +749,9 @@ func singleReviewAgentError(ctx context.Context, repoCfg *config.RepoConfig, cfg
 
 // backupCanRun reports whether the configured backup is installed and signed
 // in, so it can take over from a signed-out agent.
-func backupCanRun(repoCfg *config.RepoConfig, name string, cfg *config.Config) bool {
+func backupCanRun(repoCfg *config.RepoConfig, name, model string, cfg *config.Config) bool {
 	backup, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
-	return err == nil && !agent.SignInNeeded(backup.Name())
+	return err == nil && !agent.SignInNeededForModel(backup.Name(), model)
 }
 
 func firstLine(s string) string {

@@ -25,6 +25,7 @@ import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
   manualAvailable: true,
+  checking: false,
   automaticAvailable: true,
   statusKnown: true,
   automaticSignIn: "",
@@ -57,6 +58,7 @@ vi.mock("../../stores/context", () => ({
     roborevDaemon: state.daemon ?? {
       getReviewAgentsAvailable: () => state.manualAvailable,
       getAutomaticReviewAgentsAvailable: () => state.automaticAvailable,
+      getReviewAgentsChecking: () => state.checking,
       getAutomaticReviewAgent: () => state.automaticAgent,
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
       getWasEverAvailable: () => state.statusKnown,
@@ -118,6 +120,7 @@ beforeEach(() => {
   });
   state.manualAvailable = true;
   state.automaticAvailable = true;
+  state.checking = false;
   state.statusKnown = true;
   state.automaticSignIn = "";
   state.automaticAgent = "";
@@ -214,6 +217,23 @@ afterEach(async () => {
 });
 
 describe("first review", () => {
+  it("holds setup readiness while the first agent check runs", async () => {
+    state.manualAvailable = false;
+    state.automaticAvailable = false;
+    state.checking = true;
+    render(FirstReview);
+    await screen.findByText("Set up automatic reviews");
+    expect(screen.queryByText("No review agent")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    const agent = step("Review agent");
+    expect(agent.getByText("Checking...")).toBeTruthy();
+    expect(agent.getByText("1")).toBeTruthy();
+    expect(screen.queryByText("No reviews yet")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Review latest commit" }),
+    ).toBeNull();
+  });
+
   it("asks for an agent when none can run, even with a repository", async () => {
     state.manualAvailable = false;
     state.automaticAvailable = false;

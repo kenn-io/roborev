@@ -12,6 +12,8 @@ import type { AppRuntime } from "../../runtime/runtime";
 
 const UNAVAILABLE_POLL_INTERVAL_MS = 1_000;
 const AVAILABLE_POLL_INTERVAL_MS = 30_000;
+// A pending first agent check settles within seconds, so keep asking.
+const CHECKING_POLL_INTERVAL_MS = UNAVAILABLE_POLL_INTERVAL_MS;
 const STATUS_TIMEOUT = "5 seconds";
 
 export interface DaemonStoreOptions {
@@ -52,6 +54,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   let available = $state(opts.initiallyAvailable ?? false);
   let reviewAgentsAvailable = $state(true);
   let automaticReviewAgentsAvailable = $state(true);
+  let reviewAgentsChecking = $state(false);
   let reviewAgentSignIn = $state("");
   let automaticReviewAgent = $state("");
   let automaticReviewAgentSignIn = $state("");
@@ -85,6 +88,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   function applyStatus(status: DaemonStatus): void {
     reviewAgentsAvailable = status.review_agents_available;
     automaticReviewAgentsAvailable = status.automatic_review_agents_available;
+    reviewAgentsChecking = status.review_agents_checking ?? false;
     reviewAgentSignIn = status.review_agent_sign_in ?? "";
     automaticReviewAgent = status.automatic_review_agent ?? "";
     automaticReviewAgentSignIn = status.automatic_review_agent_sign_in ?? "";
@@ -135,7 +139,11 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     Schedule.addDelay(() =>
       Effect.succeed(
         Duration.millis(
-          available ? AVAILABLE_POLL_INTERVAL_MS : UNAVAILABLE_POLL_INTERVAL_MS,
+          !available
+            ? UNAVAILABLE_POLL_INTERVAL_MS
+            : reviewAgentsChecking
+              ? CHECKING_POLL_INTERVAL_MS
+              : AVAILABLE_POLL_INTERVAL_MS,
         ),
       ),
     ),
@@ -207,6 +215,7 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     isAvailable: () => available,
     getReviewAgentsAvailable: () => reviewAgentsAvailable,
     getAutomaticReviewAgentsAvailable: () => automaticReviewAgentsAvailable,
+    getReviewAgentsChecking: () => reviewAgentsChecking,
     getReviewAgentSignIn: () => reviewAgentSignIn,
     getAutomaticReviewAgent: () => automaticReviewAgent,
     getAutomaticReviewAgentSignIn: () => automaticReviewAgentSignIn,

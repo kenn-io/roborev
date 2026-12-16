@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -99,7 +102,7 @@ func MarkSignInNeeded(name, command string) {
 	signInEpoch.Add(1)
 }
 
-// ClearSignInNeeded forgets a sign-in failure after a successful run.
+// ClearSignInNeeded forgets sign-in failures after a successful run or probe.
 func ClearSignInNeeded(name string) {
 	_, failed := signedOut.LoadAndDelete(CanonicalName(name))
 	_, probed := probedSignOut.LoadAndDelete(CanonicalName(name))
@@ -118,17 +121,62 @@ func SignInNeeded(name string) bool {
 	return ok
 }
 
-// CodexPreflightSignInNeeded reports a sign-out detected by the login probe.
-func CodexPreflightSignInNeeded() bool {
-	_, ok := probedSignOut.Load("codex")
-	return ok
+// SignInNeededForModel excludes Claude proxy routes from native login state.
+func SignInNeededForModel(name, model string) bool {
+	if CanonicalName(name) == "claude-code" {
+		_, baseURL, err := parseModel(model)
+		if err == nil && baseURL != "" {
+			return false
+		}
+	}
+	return SignInNeeded(name)
 }
 
-// SetProbedCodexSignOut records a preflight result without changing a failed run.
-func SetProbedCodexSignOut(command string, missing bool) {
+// PreflightSignInNeeded reports a sign-out detected by a login probe.
+func PreflightSignInNeeded() bool {
+	found := false
+	probedSignOut.Range(func(_, _ any) bool { found = true; return false })
+	return found
+}
+
+// SetProbedSignOut records a preflight result without changing a failed run.
+func SetProbedSignOut(name, command string, missing bool) {
+	name = CanonicalName(name)
 	if missing {
-		probedSignOut.Store("codex", command)
+		probedSignOut.Store(name, command)
 	} else {
-		probedSignOut.Delete("codex")
+		probedSignOut.Delete(name)
+	}
+}
+
+// ProbeSignIn checks supported agents without starting a review.
+func ProbeSignIn(ctx context.Context, a Agent) {
+	p, ok := a.(interface {
+		signInProbe() ([]string, []string, bool)
+	})
+	if !ok {
+		return
+	}
+	args, env, ok := p.signInProbe()
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.(CommandAgent).CommandName(), args...)
+	cmd.Env = env
+	configureCapabilityProbe(ctx, cmd)
+	cmd.WaitDelay = identityProbeWaitDelay
+	output := &limitedProbeWriter{limit: identityProbeMaxOutput}
+	cmd.Stdout, cmd.Stderr = output, output
+	err := cmd.Run()
+	if ctx.Err() != nil || output.truncated {
+		return
+	}
+	var exitErr *exec.ExitError
+	if err == nil {
+		ClearSignInNeeded(a.Name())
+	} else if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
+		SetProbedSignOut(a.Name(), Executable(a), true)
 	}
 }

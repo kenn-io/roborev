@@ -535,3 +535,90 @@ func TestDoctorRubricSetupDaemonProbe(t *testing.T) {
 	require.NotNil(t, out.Body.RubricSetup)
 	assert.Equal(t, "binding_missing", out.Body.RubricSetup.State)
 }
+
+func TestResolveDoctorPanelsProbesClaude(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$*\" != \"auth status --text\" ]; then echo unrelated; exit 2; fi\necho 'Not logged in'; exit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`
+[review.subagents.only]
+agent = "claude-code"
+[review.panels.solo]
+members = ["only"]
+[review]
+hook_review_panel = "solo"
+`), 0o600))
+	repoCfg, raw, err := config.LoadRepoConfigWithRaw(dir)
+	require.NoError(t, err)
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	panels, err := ResolveDoctorPanels(dir, repoCfg, raw, cfg)
+	require.NoError(t, err)
+	require.NotEmpty(t, panels)
+	assert.Contains(t, panels[0].Error, "claude auth login")
+}
+
+func TestDoctorPanelsIgnoreNativeSignOutForProxy(t *testing.T) {
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := writeFakeBinary(t, name)
+	t.Setenv("PATH", filepath.Dir(path))
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	agent.MarkSignInNeeded("claude-code", "claude")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	for _, tc := range []struct{ name, body, wantError string }{
+		{"member", `[review.subagents.one]
+agent = "claude-code"
+model = "model@http://127.0.0.1:1"
+[review.panels.p]
+members = ["one"]`, ""},
+		{"synthesis", `[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = "test"
+[review.panels.p]
+members = ["one", "two"]
+synthesis_agent = "claude-code"
+synthesis_model = "model@http://127.0.0.1:1"`, ""},
+		{"synthesis backup", `[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = "test"
+[review.panels.p]
+members = ["one", "two"]
+synthesis_agent = "gemini"
+synthesis_backup_agent = "claude-code"
+synthesis_backup_model = "model@http://127.0.0.1:1"`, ""},
+		{"native synthesis backup", `[review.subagents.one]
+agent = "test"
+[review.subagents.two]
+agent = "test"
+[review.panels.p]
+members = ["one", "two"]
+synthesis_agent = "gemini"
+synthesis_model = "model@http://127.0.0.1:1"
+synthesis_backup_agent = "claude-code"
+synthesis_backup_model = "native"`, "claude auth login"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(tc.body), 0o600))
+			repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
+			require.NoError(t, err)
+			panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
+			assert.Empty(t, panel.Error)
+			if tc.wantError == "" {
+				assert.Empty(t, panel.Synthesis.Error)
+			} else {
+				assert.Contains(t, panel.Synthesis.Error, tc.wantError)
+			}
+		})
+	}
+}

@@ -142,11 +142,17 @@
       ? placeholderInitCommands
       : repoInitCommands(initFolder, !local),
   );
+  // Neither kind of review is blocked while the first agent check runs.
+  const agentsChecking = $derived(
+    stores.roborevDaemon?.getReviewAgentsChecking() ?? false,
+  );
   const manualNoAgent = $derived(
-    stores.roborevDaemon?.getReviewAgentsAvailable() === false,
+    !agentsChecking &&
+      stores.roborevDaemon?.getReviewAgentsAvailable() === false,
   );
   const automaticNoAgent = $derived(
-    stores.roborevDaemon?.getAutomaticReviewAgentsAvailable() === false,
+    !agentsChecking &&
+      stores.roborevDaemon?.getAutomaticReviewAgentsAvailable() === false,
   );
   // The agent a commit's review runs with, or "" when no single one does.
   const agentName = $derived(
@@ -189,7 +195,10 @@
   );
   // A commit starts a review only when an automatic review agent can run and
   // some unpaused repository has an active post-commit hook.
-  const ready = $derived(!automaticNoAgent && reviewing.length > 0);
+  // Do not call a hooked repository ready before the agent check finishes.
+  const ready = $derived(
+    !agentsChecking && !automaticNoAgent && reviewing.length > 0,
+  );
   // Every registered repository is paused, while an automatic review agent is
   // already ready; show a paused state rather than first-run setup.
   const allPaused = $derived(
@@ -779,9 +788,9 @@
       <li class="step" aria-label="Review agent">
         <span
           class="marker"
-          class:done={shown.agent === "ok"}
+          class:done={shown.agent === "ok" && !agentsChecking}
           aria-hidden="true"
-          >{#if shown.agent !== "ok"}1{:else}<CheckIcon
+          >{#if shown.agent !== "ok" || agentsChecking}1{:else}<CheckIcon
               size={14}
               aria-hidden="true"
             />{/if}</span
@@ -794,7 +803,9 @@
                   >{shown.agentName}</code
                 >{/if}
             </span>
-            {#if shown.agent !== "ok"}
+            {#if agentsChecking}
+              <span class="state">Checking...</span>
+            {:else if shown.agent !== "ok"}
               <span class="state warning"
                 >{shown.signIn
                   ? "Sign-in needed"
