@@ -42,6 +42,12 @@ func TestSkillsInstallRejectsEmptyPath(t *testing.T) {
 	require.EqualError(t, err, "--path cannot be empty")
 }
 
+func TestSkillsUpdateRejectsEmptyAgent(t *testing.T) {
+	cmd := skillsCmd()
+	cmd.SetArgs([]string{"update", "--agent=", "--mcp=false"})
+	require.ErrorContains(t, cmd.Execute(), `unsupported agent ""`)
+}
+
 func TestSkillsInstallRejectsUnsupportedAgentWithoutCreatingPath(t *testing.T) {
 	skillsDir := filepath.Join(t.TempDir(), "skills")
 	cmd := skillsCmd()

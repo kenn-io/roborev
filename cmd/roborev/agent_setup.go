@@ -276,8 +276,15 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 		return nil, err
 	}
 	items = append(items, agentsetup.Item{
-		Name:    "bundled skills",
-		Install: func(context.Context) error { _, err := agenthook.InstallSkills(agent, path, selected); return err },
+		Name: "bundled skills",
+		Install: func(context.Context) error {
+			kept, err := agenthook.InstallSkills(agent, path, selected)
+			if err != nil && len(kept) > 0 {
+				dir := agenthook.SkillsDir(agent, path)
+				return fmt.Errorf("%w; kept %s; replace a named skill with %s", err, strings.Join(kept, ", "), replaceHints(kept, fmt.Sprintf("roborev skills install --path %s --agent %s --mcp=%t", setupArg(dir), name, selected)))
+			}
+			return err
+		},
 		Check: func(context.Context) (agentsetup.Status, error) {
 			status, _ := skills.StatusForAgentMode(skills.Agent(agent), &selected)
 			states := slices.Collect(maps.Values(status.Skills))

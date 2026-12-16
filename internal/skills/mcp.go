@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -14,6 +15,14 @@ var mcpInstructions embed.FS
 const mcpModeMarker = "<!-- roborev transport: mcp -->"
 
 func installedMCPMode(skillsDir string, skills []embeddedSkill) bool {
+	managed := slices.DeleteFunc(slices.Clone(skills), func(s embeddedSkill) bool {
+		path := skillInstallPath(skillsDir, s.DirName)
+		_, err := os.Stat(path)
+		return err != nil || bytes.Equal(s.Content, renderMCPSkill(s.Content)) || customized(filepath.Dir(path), s)
+	})
+	if len(managed) > 0 {
+		skills = managed
+	}
 	return slices.ContainsFunc(skills, func(s embeddedSkill) bool { return hasMCPMarker(skillInstallPath(skillsDir, s.DirName)) })
 }
 

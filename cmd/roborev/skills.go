@@ -291,7 +291,7 @@ it only updates existing installations. Used by 'roborev update'.`,
 			if len(updateReplace) > 0 && updateAgent == "" {
 				return fmt.Errorf("--replace requires --agent")
 			}
-			if updateAgent != "" {
+			if cmd.Flags().Changed("agent") {
 				if err := validateSkillSelection(skills.Agent(updateAgent), updateReplace); err != nil {
 					return err
 				}

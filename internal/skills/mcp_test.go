@@ -53,6 +53,23 @@ func TestUpdatePreservesMCPModeWhenFixIsEdited(t *testing.T) {
 	assert.Contains(t, string(review), mcpModeMarker)
 }
 
+func TestExplicitCLIModeSurvivesEditedMCPSkill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "skills")
+	_, err := InstallToPath(AgentClaude, dir, new(true))
+	require.NoError(t, err)
+	path := skillInstallPath(dir, "roborev-fix")
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, append(content, []byte("\ncustom")...), 0o644))
+	_, err = InstallToPath(AgentClaude, dir, new(false))
+	require.NoError(t, err)
+	_, err = InstallToPath(AgentClaude, dir, nil)
+	require.NoError(t, err)
+	review, err := os.ReadFile(skillInstallPath(dir, "roborev-review"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(review), mcpModeMarker)
+}
+
 func TestInstallExplicitOmpWithPiAgentDir(t *testing.T) {
 	setupTestEnv(t)
 	root := t.TempDir()

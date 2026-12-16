@@ -285,6 +285,27 @@ func TestAgentReadinessRequiresMatchingHookAndSkillMode(t *testing.T) {
 	assert.Equal(t, agentsetup.StateOutdated, states["hooks"])
 }
 
+func TestAgentSetupReportsKeptSkillsAfterWriteFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file permissions do not prevent writes on Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	path := filepath.Join(home, "settings.json")
+	_, err := agenthook.InstallSkills(kitagenthook.AgentClaude, path, false)
+	require.NoError(t, err)
+	dir := filepath.Join(home, "skills")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "roborev-review", "SKILL.md"), []byte("personal"), 0o644))
+	blocked := filepath.Join(dir, "roborev-design-review", "SKILL.md")
+	require.NoError(t, os.Chmod(blocked, 0o444))
+	items, err := agentSetupItems("claude", nil, nil, false, false, io.Discard)
+	require.NoError(t, err)
+	err = items[1].Install(t.Context())
+	require.ErrorContains(t, err, "roborev-design-review/SKILL.md")
+	assert.Contains(t, err.Error(), "roborev-review")
+	assert.Contains(t, err.Error(), "--replace roborev-review")
+}
+
 func TestAgentSetupReportsUnsupportedAgentUnknown(t *testing.T) {
 	states, err := setupReport(t, "--agent", "gemini")
 	require.ErrorIs(t, err, agentsetup.ErrNotReady)
