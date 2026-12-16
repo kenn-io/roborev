@@ -292,10 +292,109 @@ func TestReconcilerAttachesFillDeadlineToProviderContext(t *testing.T) {
 		r := NewReconciler(store, index, embedder, ReconcilerConfig{MaxFillTime: 20 * time.Millisecond})
 
 		started := time.Now()
-		_, err := r.reconcileTurn(t.Context())
-		require.ErrorIs(t, err, context.DeadlineExceeded)
+		more, err := r.reconcileTurn(t.Context())
+		// Reaching the turn deadline ends the turn without failing it. The
+		// turn saved nothing, so its document gets a solo turn next.
+		require.NoError(t, err)
+		assert.True(t, more)
 		assert.Equal(t, 20*time.Millisecond, time.Since(started))
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		assert.True(t, r.soloFill)
+		assert.Zero(t, r.failures)
 	})
+}
+
+// slowEmbedder answers every provider call after delay, or with the context
+// error when the call's context ends first.
+func slowEmbedder(delay time.Duration, calls *atomic.Int64) func(context.Context, []string) ([][]float32, error) {
+	return func(ctx context.Context, texts []string) ([][]float32, error) {
+		calls.Add(1)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		out := make([][]float32, len(texts))
+		for i := range out {
+			out[i] = []float32{1, 0}
+		}
+		return out, nil
+	}
+}
+
+func TestReconcilerEmbedsReviewThatNeedsMoreThanTheTurnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		index := openGenerationTestIndex(t)
+		sources := makeSearchSources(20)
+		// About 20 chunks: five provider calls of 5s each, beyond the 20s turn.
+		sources[0].Output = strings.Repeat("large review body ", 2000)
+		var calls atomic.Int64
+		embedder := &reconcilerEmbedder{space: testSpace("model", 2), batchSize: 4}
+		embedder.embed = slowEmbedder(5*time.Second, &calls)
+		r := NewReconciler(&reconcilerStore{sources: sources}, index, embedder, ReconcilerConfig{
+			MaxFillTime: 20 * time.Second, SweepInterval: 24 * time.Hour,
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+
+		health := r.Health()
+		assert.Equal(int64(20), health.Embedded)
+		assert.Zero(health.EmbeddingBacklog)
+		assert.Equal("ready", health.VectorState)
+		assert.Empty(health.LastError)
+		assert.NotEmpty(health.ActiveGeneration)
+		// One wasted turn on the large review, then a solo turn finishes it.
+		assert.Less(calls.Load(), int64(20))
+		cancel()
+		assert.ErrorIs(<-done, context.Canceled)
+	})
+}
+
+func TestReconcilerTurnDeadlineDoesNotCountAsFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		index := openGenerationTestIndex(t)
+		var calls atomic.Int64
+		embedder := &reconcilerEmbedder{space: testSpace("model", 2), batchSize: 1}
+		// Two 10s documents fit in each 25s turn; the third is cut off.
+		embedder.embed = slowEmbedder(10*time.Second, &calls)
+		r := NewReconciler(&reconcilerStore{sources: makeSearchSources(60)}, index, embedder, ReconcilerConfig{
+			MaxFillTime: 25 * time.Second, SweepInterval: 24 * time.Hour,
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		time.Sleep(30 * time.Minute)
+		synctest.Wait()
+
+		health := r.Health()
+		assert.Equal(int64(60), health.Embedded)
+		assert.Equal("ready", health.VectorState)
+		assert.Empty(health.LastError)
+		r.mu.Lock()
+		assert.Zero(r.failures)
+		r.mu.Unlock()
+		cancel()
+		assert.ErrorIs(<-done, context.Canceled)
+	})
+}
+
+func TestReconcilerProviderRequestTimeoutIsAProviderFailure(t *testing.T) {
+	index := openGenerationTestIndex(t)
+	embedder := &reconcilerEmbedder{space: testSpace("model", 2), batchSize: 1}
+	embedder.embed = func(context.Context, []string) ([][]float32, error) {
+		return nil, fmt.Errorf("embedding request failed: %w", context.DeadlineExceeded)
+	}
+	r := NewReconciler(&reconcilerStore{sources: makeSearchSources(1)}, index, embedder, ReconcilerConfig{})
+	_, err := r.reconcileTurn(t.Context())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	r.recordError(err)
+	assert.Equal(t, "provider", r.Health().LastError)
 }
 
 func TestReconcilerHonorsRetryAfterAndUsesFixedDefinitiveErrors(t *testing.T) {

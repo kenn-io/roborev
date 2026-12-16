@@ -265,15 +265,20 @@ rune-based chunks do not count model tokens. `model_context_tokens` and
 they do not tokenize or enforce per-input admission.
 
 `batch_size = 4` is a CPU starting point, not a tested performance guarantee.
-Two fixed deadlines apply, and raising `timeout_seconds` extends neither:
+Two deadlines apply:
 
-- Indexing: each background pass stops after **30 seconds**. A batch that takes
-    longer fails on every pass, so the replacement generation never activates
-    and `auto` stays on lexical search. Lower `batch_size` until one batch
-    finishes well within 30 seconds.
-- Search queries: each query embedding must return within **three seconds**. A
-    slow query makes explicit semantic and hybrid search unavailable, and `auto`
-    falls back to lexical results.
+- Indexing: each background pass stops after **30 seconds** and keeps the
+    reviews it finished. When a pass finishes none, the next pass embeds the
+    review it was working on by itself without the 30-second limit, so a long
+    review still gets indexed. Each embedding request must still finish within
+    `timeout_seconds`. A request that takes longer fails as a provider error on
+    every attempt, so the replacement generation never activates and `auto`
+    stays on lexical search. Lower `batch_size` until one batch finishes well
+    within `timeout_seconds`.
+- Search queries: each query embedding must return within **three seconds**, and
+    raising `timeout_seconds` does not extend it. A slow query makes explicit
+    semantic and hybrid search unavailable, and `auto` falls back to lexical
+    results.
 
 Choose a deployment that meets both budgets.
 
