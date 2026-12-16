@@ -321,7 +321,7 @@ func TestUpdateAddsCodexPolicyToSkillOnlyInstall(t *testing.T) {
 	skill := expectedSkillDirNamesForAgent(t, AgentCodex)[0]
 	createMockSkill(t, tmpHome, AgentCodex, skill)
 
-	results, err := Update(nil, Replace)
+	results, err := Update(nil, Replace(expectedSkillDirNamesForAgent(t, AgentCodex)...))
 	require.NoError(t, err)
 	findResultByAgent(t, results, AgentCodex)
 
@@ -717,7 +717,7 @@ func TestUpdateOnlyUpdatesInstalled(t *testing.T) {
 			tmpHome := setupTestEnv(t)
 			tt.setup(t, tmpHome)
 
-			results, err := Update(nil, Replace)
+			results, err := Update(nil, Replace(expectedSkillDirNamesForAgent(t, AgentCodex)...))
 			require.NoError(t, err, "Update failed: %v", err)
 			requireResultCount(t, results, tt.wantResults)
 
@@ -1490,24 +1490,22 @@ func TestInstallPreservesDifferingSkills(t *testing.T) {
 	other := filepath.Join(dir, "roborev-fix", "SKILL.md")
 	require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
 	require.NoError(t, os.WriteFile(other, []byte("older"), 0o644))
-	result, err := InstallToPath(AgentClaude, dir, nil)
+	result, err := InstallToPath(AgentClaude, dir, nil, Replace("roborev-fix"))
 	require.NoError(t, err)
 	assert.Contains(t, result.Kept, "roborev-review")
-	assert.Contains(t, result.Kept, "roborev-fix")
+	assert.NotContains(t, result.Kept, "roborev-fix")
 	got, err := os.ReadFile(file)
 	require.NoError(t, err)
 	assert.Equal(t, "personal", string(got))
 	got, err = os.ReadFile(other)
 	require.NoError(t, err)
-	assert.Equal(t, "older", string(got))
-	result, err = InstallToPath(AgentClaude, dir, nil, Replace)
+	assert.NotEqual(t, "older", string(got))
+	result, err = InstallToPath(AgentClaude, dir, nil, Replace("roborev-review"))
 	require.NoError(t, err)
 	assert.Empty(t, result.Kept)
-	for _, name := range []string{file, other} {
-		got, err = os.ReadFile(name)
-		require.NoError(t, err)
-		assert.NotContains(t, []string{"personal", "older"}, string(got))
-	}
+	got, err = os.ReadFile(file)
+	require.NoError(t, err)
+	assert.NotEqual(t, "personal", string(got))
 }
 
 func TestInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
@@ -1520,10 +1518,34 @@ func TestInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 	blocked := filepath.Join(dir, "roborev-design-review-branch", "SKILL.md")
 	require.NoError(t, os.Remove(blocked))
 	require.NoError(t, os.Mkdir(blocked, 0o755))
-	result, err := InstallToPath(AgentClaude, dir, nil)
+	result, err := InstallToPath(AgentClaude, dir, nil, Replace("roborev-design-review-branch"))
 	require.ErrorContains(t, err, "roborev-design-review-branch/SKILL.md")
 	assert.Contains(t, result.Kept, "roborev-design-review")
 	assert.Contains(t, result.Kept, "roborev-review")
+}
+
+func TestInstallPreservesUnreadableSkill(t *testing.T) {
+	for _, file := range []string{"SKILL.md", "agents/openai.yaml"} {
+		t.Run(file, func(t *testing.T) {
+			dir := t.TempDir()
+			_, err := InstallToPath(AgentCodex, dir, nil)
+			require.NoError(t, err)
+			path := filepath.Join(dir, "roborev-review", file)
+			require.NoError(t, os.WriteFile(path, []byte("personal"), 0o200))
+			require.NoError(t, os.Chmod(path, 0o200))
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			if _, err := os.ReadFile(path); err == nil {
+				t.Skip("file permissions do not prevent reading")
+			}
+			result, err := InstallToPath(AgentCodex, dir, nil)
+			require.NoError(t, err)
+			assert.Contains(t, result.Kept, "roborev-review")
+			require.NoError(t, os.Chmod(path, 0o600))
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "personal", string(got))
+		})
+	}
 }
 
 func TestInstallPreservesCodexPolicyAndSwitchesTransport(t *testing.T) {

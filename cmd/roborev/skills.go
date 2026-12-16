@@ -125,12 +125,14 @@ func skillsCmd() *cobra.Command {
 		},
 	}
 
+	var updateAgent string
 	var installPath string
 	var installAgent string
 	var installMCP, updateMCP bool
-	var installReplace, updateReplace bool
+	var installReplace, updateReplace []string
 	installCmd := &cobra.Command{
 		Use:   "install",
+		Args:  cobra.NoArgs,
 		Short: "Install roborev skills for AI agents",
 		Long: `Install roborev skills to your AI agent configuration directories.
 
@@ -156,13 +158,21 @@ This command is idempotent - running it multiple times is safe.`,
 			}
 			pathChanged := cmd.Flags().Changed("path")
 			agentChanged := cmd.Flags().Changed("agent")
-			if agentChanged && !pathChanged {
-				return fmt.Errorf("--agent requires --path")
+			if len(installReplace) > 0 && !pathChanged && !agentChanged {
+				return fmt.Errorf("--replace requires --agent")
+			}
+			if agentChanged || pathChanged {
+				if err := validateSkillSelection(skills.Agent(installAgent), installReplace); err != nil {
+					return err
+				}
 			}
 
 			var opts []skills.Option
-			if installReplace {
-				opts = append(opts, skills.Replace)
+			if agentChanged && !pathChanged {
+				opts = append(opts, skills.ForAgent(skills.Agent(installAgent)))
+			}
+			if len(installReplace) > 0 {
+				opts = append(opts, skills.Replace(installReplace...))
 			}
 			var results []skills.InstallResult
 			var installErr error
@@ -256,17 +266,18 @@ This command is idempotent - running it multiple times is safe.`,
 			if mode != nil {
 				retry += fmt.Sprintf(" --mcp=%t", *mode)
 			}
-			return keptSkillsError(installErr, kept, retry)
+			return keptSkillsError(installErr, kept, retry, !pathChanged && !agentChanged)
 		},
 	}
 
-	installCmd.Flags().BoolVar(&installReplace, "replace", false, "replace all differing skills")
+	installCmd.Flags().StringArrayVar(&installReplace, "replace", nil, "replace the named skill (repeat for each skill)")
 	installCmd.Flags().BoolVar(&installMCP, "mcp", false, "use MCP tools in skills; --mcp=false selects CLI mode")
 	installCmd.Flags().StringVar(&installPath, "path", "", "install directly into this final skills directory")
-	installCmd.Flags().StringVar(&installAgent, "agent", string(skills.AgentClaude), "skill variant for --path (claude, codex, droid, grok, copilot, cursor, gemini, hermes, omp, qwen, or zcode)")
+	installCmd.Flags().StringVar(&installAgent, "agent", string(skills.AgentClaude), "install skills for one agent (claude, codex, droid, grok, copilot, cursor, gemini, hermes, omp, qwen, or zcode)")
 
 	updateCmd := &cobra.Command{
 		Use:   "update",
+		Args:  cobra.NoArgs,
 		Short: "Update roborev skills for agents that have them installed",
 		Long: `Update roborev skills only for agents that already have them installed.
 
@@ -277,9 +288,20 @@ it only updates existing installations. Used by 'roborev update'.`,
 			if cmd.Flags().Changed("mcp") {
 				mode = &updateMCP
 			}
+			if len(updateReplace) > 0 && updateAgent == "" {
+				return fmt.Errorf("--replace requires --agent")
+			}
+			if updateAgent != "" {
+				if err := validateSkillSelection(skills.Agent(updateAgent), updateReplace); err != nil {
+					return err
+				}
+			}
 			var opts []skills.Option
-			if updateReplace {
-				opts = append(opts, skills.Replace)
+			if updateAgent != "" {
+				opts = append(opts, skills.ForAgent(skills.Agent(updateAgent)))
+			}
+			if len(updateReplace) > 0 {
+				opts = append(opts, skills.Replace(updateReplace...))
 			}
 			results, err := skills.Update(mode, opts...)
 			if len(results) == 0 {
@@ -305,24 +327,83 @@ it only updates existing installations. Used by 'roborev update'.`,
 			}
 
 			retry := "roborev skills update"
+			if updateAgent != "" {
+				retry += " --agent " + setupArg(updateAgent)
+			}
 			if mode != nil {
 				retry += fmt.Sprintf(" --mcp=%t", *mode)
 			}
-			return keptSkillsError(err, kept, retry)
+			return keptSkillsError(err, kept, retry, updateAgent == "")
 		},
 	}
 
-	updateCmd.Flags().BoolVar(&updateReplace, "replace", false, "replace all differing skills")
+	updateCmd.Flags().StringVar(&updateAgent, "agent", "", "update skills for one agent")
+	updateCmd.Flags().StringArrayVar(&updateReplace, "replace", nil, "replace the named skill (repeat for each skill)")
 	updateCmd.Flags().BoolVar(&updateMCP, "mcp", false, "select MCP mode; omitted preserves the installed mode")
 	cmd.AddCommand(installCmd)
 	cmd.AddCommand(updateCmd)
 	return cmd
 }
 
-func keptSkillsError(err error, kept []string, retry string) error {
+func keptSkillsError(err error, kept []string, retry string, allAgents bool) error {
 	if len(kept) == 0 {
 		return err
 	}
 	err = errors.Join(err, fmt.Errorf("kept skills that differ from this release (edited or older)"))
-	return withHint(err, fmt.Sprintf("kept %s; replace all of them with '%s --replace'", strings.Join(kept, ", "), retry))
+	hint := fmt.Sprintf("kept %s; replace a named skill with %s", strings.Join(kept, ", "), replacementHints(kept, retry, allAgents))
+
+	return withHint(err, hint)
+}
+
+func replaceHints(kept []string, retry string) string {
+	var hints []string
+	for _, entry := range kept {
+		name := entry[strings.LastIndex(entry, " ")+1:]
+		hints = append(hints, "'"+retry+" --replace "+name+"'")
+	}
+	return strings.Join(hints, " or ")
+}
+
+func replacementHints(kept []string, retry string, allAgents bool) string {
+	if !allAgents {
+		return replaceHints(kept, retry)
+	}
+	var hints []string
+	for _, entry := range kept {
+		agent, name, ok := strings.Cut(entry, " ")
+		if ok {
+			hints = append(hints, "'"+retry+" --agent "+agent+" --replace "+name+"'")
+		}
+	}
+	return strings.Join(hints, " or ")
+}
+
+func validateSkillSelection(agent skills.Agent, names []string) error {
+	available, err := skills.ListSkills()
+	if err != nil {
+		return err
+	}
+	foundAgent := false
+	for _, skill := range available {
+		if slices.Contains(skill.SupportedAgents, agent) {
+			foundAgent = true
+			break
+		}
+	}
+	if !foundAgent {
+		return fmt.Errorf("unsupported agent %q (expected a supported hook agent)", agent)
+	}
+	for _, name := range names {
+		found := false
+		for _, skill := range available {
+			if skill.DirName == name && slices.Contains(skill.SupportedAgents, agent) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("unknown skill %q for agent %s", name, agent)
+		}
+	}
+	return nil
 }

@@ -228,8 +228,7 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 	kept, err := InstallSkills(agent, planned.ConfigPath, opts.MCP)
 	if len(kept) > 0 {
 		dir := agentHookSkillsDir(agent, planned.ConfigPath)
-		retry, _ := kitagenthook.BuildCommand("roborev", "skills", "install", "--path", dir, "--agent", string(agent), fmt.Sprintf("--mcp=%t", opts.MCP), "--replace")
-		fmt.Fprintf(stdout, "kept skills that differ from this release in %s: %s; replace all of them with %s\n", dir, strings.Join(kept, ", "), retry.Native)
+		fmt.Fprintf(stdout, "kept skills that differ from this release in %s: %s; replace one with %s\n", dir, strings.Join(kept, ", "), skillReplaceHints(agent, dir, opts.MCP, kept))
 	}
 	if err != nil {
 		return kitagenthook.Result{}, err
@@ -255,6 +254,15 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 		return planned, err
 	}
 	return planned, nil
+}
+
+func skillReplaceHints(agent kitagenthook.Agent, dir string, mcp bool, kept []string) string {
+	var hints []string
+	for _, name := range kept {
+		retry, _ := kitagenthook.BuildCommand("roborev", "skills", "install", "--path", dir, "--agent", string(agent), fmt.Sprintf("--mcp=%t", mcp), "--replace", name)
+		hints = append(hints, retry.Native)
+	}
+	return strings.Join(hints, " or ")
 }
 
 // InstallSkills installs the bundled skills beside an agent's hook config.

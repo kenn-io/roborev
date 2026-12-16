@@ -34,14 +34,6 @@ func TestSkillsInstallPathSupportsExplicitAgent(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestSkillsInstallRejectsAgentWithoutPath(t *testing.T) {
-	cmd := skillsCmd()
-	cmd.SetArgs([]string{"install", "--agent", "codex"})
-
-	err := cmd.Execute()
-	require.EqualError(t, err, "--agent requires --path")
-}
-
 func TestSkillsInstallRejectsEmptyPath(t *testing.T) {
 	cmd := skillsCmd()
 	cmd.SetArgs([]string{"install", "--path="})
@@ -78,10 +70,10 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			file := filepath.Join(dir, "roborev-review", "SKILL.md")
 			require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
 			args := install
-			want := "roborev skills install --path " + setupArg(dir) + " --agent " + setupArg(agent) + " --mcp=true --replace"
+			want := "roborev skills install --path " + setupArg(dir) + " --agent " + setupArg(agent) + " --mcp=true --replace roborev-review"
 			if operation == "update" {
 				args = []string{"skills", "update", "--mcp=true"}
-				want = "roborev skills update --mcp=true --replace"
+				want = "roborev skills update --mcp=true --agent claude --replace roborev-review"
 			}
 			var stderr strings.Builder
 			root := newRootCmd()
@@ -93,9 +85,9 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			assert.Contains(t, last, want)
 			if operation == "update" {
 				assert.NotContains(t, last, "--path")
-				assert.Contains(t, last, "replace all of them")
+				args = append(args, "--agent", "claude")
 			}
-			require.Equal(t, 0, executeCLI(newRootCmd(), append(args, "--replace")))
+			require.Equal(t, 0, executeCLI(newRootCmd(), append(args, "--replace", "roborev-review")))
 			data, err := os.ReadFile(file)
 			require.NoError(t, err)
 			assert.NotEqual(t, "personal", string(data))
@@ -114,8 +106,40 @@ func TestSkillsReportsKeptAfterWriteFailure(t *testing.T) {
 	var stderr strings.Builder
 	root := newRootCmd()
 	root.SetErr(&stderr)
-	assert.Equal(t, 1, executeCLI(root, []string{"skills", "install", "--path", dir}))
+	assert.Equal(t, 1, executeCLI(root, []string{"skills", "install", "--path", dir, "--replace", "roborev-design-review"}))
 	assert.Contains(t, stderr.String(), "roborev-design-review/SKILL.md")
 	assert.Contains(t, stderr.String(), "claude roborev-review")
-	assert.Contains(t, stderr.String(), "--replace")
+	assert.Contains(t, stderr.String(), "--replace roborev-review")
+}
+
+func TestSkillsReplaceOnlySelectedAgentAndSkill(t *testing.T) {
+	home := t.TempDir()
+	claude := filepath.Join(home, "claude")
+	codex := filepath.Join(home, "codex")
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	t.Setenv("CODEX_HOME", codex)
+	for _, agent := range []struct{ name, dir string }{{"claude", claude}, {"codex", codex}} {
+		require.NoError(t, os.MkdirAll(agent.dir, 0o755))
+		require.Equal(t, 0, executeCLI(newRootCmd(), []string{"skills", "install", "--path", filepath.Join(agent.dir, "skills"), "--agent", agent.name}))
+		for _, name := range []string{"roborev-review", "roborev-fix"} {
+			require.NoError(t, os.WriteFile(filepath.Join(agent.dir, "skills", name, "SKILL.md"), []byte("personal"), 0o644))
+		}
+	}
+	// Unselected conflicts still produce an error, but must remain untouched.
+	assert.Equal(t, 1, executeCLI(newRootCmd(), []string{"skills", "update", "--agent", "claude", "--replace", "roborev-review"}))
+	for _, item := range []struct {
+		dir, name string
+		replaced  bool
+	}{{claude, "roborev-review", true}, {claude, "roborev-fix", false}, {codex, "roborev-review", false}, {codex, "roborev-fix", false}} {
+		data, err := os.ReadFile(filepath.Join(item.dir, "skills", item.name, "SKILL.md"))
+		require.NoError(t, err)
+		if item.replaced {
+			assert.NotEqual(t, "personal", string(data))
+		} else {
+			assert.Equal(t, "personal", string(data))
+		}
+	}
+	assert.Equal(t, 1, executeCLI(newRootCmd(), []string{"skills", "update", "--replace", "roborev-review"}))
+	assert.Equal(t, 1, executeCLI(newRootCmd(), []string{"skills", "update", "--agent", "claude", "--replace", "unknown"}))
+	assert.NotEqual(t, 0, executeCLI(newRootCmd(), []string{"skills", "update", "unexpected"}))
 }

@@ -287,7 +287,7 @@ func TestInstallRefreshesExistingOmpSkillsInPiAgentDirAlone(t *testing.T) {
 	stale := filepath.Join(skillsDir, "roborev-fix", "SKILL.md")
 	require.NoError(t, os.WriteFile(stale, []byte("stale"), 0o644))
 
-	_, err = Install(nil, Replace)
+	_, err = Install(nil, Replace("roborev-fix"))
 	require.NoError(t, err)
 
 	content, err := os.ReadFile(stale)
