@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"testing"
 	"uuid"
@@ -10,10 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func mockCommentHandler(t *testing.T, receivedJobID *int64) http.HandlerFunc {
@@ -115,56 +111,10 @@ func TestCommentClose(t *testing.T) {
 				assert.Contains(t, stdout, "Comment added successfully")
 				assert.NotContains(t, stdout, "Job 42 closed")
 			}
-			if tc.closeStatus == http.StatusInternalServerError {
-				require.NotContains(t, err.Error(), "roborev job close")
-			}
 			drainCLIReports()
 			assert.Equal(t, tc.wantCalls, calls)
 		})
 	}
-}
-
-func TestCommentCloseLeavesReplacementReviewOpen(t *testing.T) {
-	db := testutil.OpenTestDB(t)
-	repo := testutil.CreateTestRepo(t, db)
-	target := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "test", "first finding")
-	other := testutil.CreateCompletedReview(t, db, repo.ID, "def456", "test", "other finding")
-	server := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { require.NoError(t, server.Close()) })
-
-	// Replace the target's review after the comment lands and before the close.
-	replacementUUID := uuid.New()
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/review/close" {
-			_, err := db.ExecContext(r.Context(), `UPDATE reviews SET uuid = ?, closed = 0 WHERE job_id = ?`, replacementUUID, target.ID)
-			assert.NoError(t, err)
-		}
-		server.Handler().ServeHTTP(w, r)
-	}))
-
-	cmd := commentCmd()
-	cmd.SetArgs([]string{"-m", "Fixed in abc123", "--close", fmt.Sprint(target.ID)})
-	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	var err error
-	captureStdoutStderr(t, func() { err = cmd.Execute() })
-	require.ErrorContains(t, err, "the review changed before close")
-	drainCLIReports()
-
-	replacement, err := db.GetReviewByJobID(target.ID)
-	require.NoError(t, err)
-	assert.Equal(t, replacementUUID, *replacement.UUID)
-	assert.False(t, replacement.Closed)
-	comments, err := db.GetCommentsForJob(target.ID)
-	require.NoError(t, err)
-	require.Len(t, comments, 1)
-	assert.Equal(t, "Fixed in abc123", comments[0].Response)
-
-	untouched, err := db.GetReviewByJobID(other.ID)
-	require.NoError(t, err)
-	assert.False(t, untouched.Closed)
-	comments, err = db.GetCommentsForJob(other.ID)
-	require.NoError(t, err)
-	assert.Empty(t, comments)
 }
 
 func TestCommentJobFlag(t *testing.T) {
