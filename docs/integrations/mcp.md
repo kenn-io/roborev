@@ -205,9 +205,8 @@ The JSON form is an array, empty when no daemon has `[mcp]` enabled.
 
 ## Tools
 
-The complete tool catalog, including write tools and schemas, measured 19,684
-bytes of JSON on November 6, 2026. `TestRegisteredToolsAndGuidance` enforces a
-22,000-byte budget. Budget increases require an explicit reviewed edit.
+`TestRegisteredToolsAndGuidance` enforces a 30,000-byte coarse guard on the tool
+catalog. Budget increases require an explicit reviewed edit.
 
 | Tool | Purpose |
 |------|---------|
@@ -226,9 +225,11 @@ bytes of JSON on November 6, 2026. `TestRegisteredToolsAndGuidance` enforces a
 | `roborev_search_reviews` | Search completed review history by text or meaning, globally or with repository, branch, time, verdict, and state filters |
 
 Job listings omit prompts and diffs. Review results omit the prompt and return
-`verdict` as `pass`, `fail`, or empty when no verdict exists yet. A skipped job
-has no review and no verdict; its job row carries `skip_reason`, such as every
-changed file being excluded.
+`verdict` as `pass`, `fail`, or empty when no verdict exists yet. For a panel
+member, `roborev_get_review` also returns a top-level `synthesis_job_id` naming
+its run's synthesis parent; comment on and close the parent rather than the
+member. A skipped job has no review and no verdict; its job row carries
+`skip_reason`, such as every changed file being excluded.
 
 `roborev_get_review` returns `review_state` as `pending`, `not_queued`,
 `failed`, `canceled`, or `skipped` with a note while review fields are absent.

@@ -441,7 +441,7 @@ for details.
 | Variable | Description |
 |----------|-------------|
 | `ROBOREV_DATA_DIR` | Override default data directory (`~/.roborev`) |
-| `ROBOREV_NO_AUTOSTART` | Set to `1` when launchd or systemd runs the daemon; same as `daemon_managed = true` (see below) |
+| `ROBOREV_NO_AUTOSTART` | Set to `1` when launchd or systemd runs the daemon; same as `daemon_managed = true` (see above) |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry |
 | `EDITOR` | Editor used by `roborev job comment` when no message is supplied |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub authentication for CI commands |

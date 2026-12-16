@@ -459,8 +459,10 @@ See [Browser UI](/docs/web-ui/) for analytics definitions, remote HTTPS access,
 and the production Tailscale Serve setup.
 
 For panel parent reviews, `roborev job show` also displays a one-line reviewer
-summary. `roborev job show --json` includes an additive `panel` object with the
-run UUID, panel name, synthesis job ID, and member reviewer statuses.
+summary. `roborev job show --json` includes an additive `panel` object on both
+synthesis parents and panel members, with the run UUID, panel name, synthesis
+job ID, and member reviewer statuses; on a member, `synthesis_job_id` names the
+parent to comment on and close.
 
 See: [Terminal UI](/docs/integrations/tui/)
 
@@ -1900,7 +1902,10 @@ Automatic daemon discovery uses live runtime records from the selected data
 directory (`~/.roborev` by default, or `ROBOREV_DATA_DIR`). A response on the
 default loopback port does not identify your daemon: another local account may
 own that port. When no runtime is found, commands that start the daemon launch
-your own instance; other requests report that the daemon is not running.
+your own instance; other requests report that the daemon is not running. When
+`daemon_managed = true` (or `ROBOREV_NO_AUTOSTART=1`) is set, commands never
+launch a detached daemon and instead start `daemon_service_unit` and wait up to
+10 seconds. See [Managed daemon mode](/docs/configuration/#managed-daemon-mode).
 
 Use `--server <address>` to select an endpoint explicitly, including a manually
 managed daemon without a runtime record. The CLI probes that endpoint and does
@@ -2291,12 +2296,14 @@ The updater coordinates daemon replacement with the review queue:
     updates.
 
 On macOS, `update` restarts an owned daemon through its LaunchAgent; on Linux,
-through its systemd user service. When the daemon is running at the start, an
-ownership failure stops the update before installation; use `--no-restart` to
-install without restarting it. A daemon that appears during installation is
-checked afterward. If that ownership check fails, the update reports that the
-binary is installed and instructs you to restart the daemon through its job or
-unit.
+through its systemd user service. When `daemon_managed = true` (or
+`ROBOREV_NO_AUTOSTART=1`) is set, `update` behaves as if `--no-restart` were
+given so the service manager restarts the daemon on its own schedule. When the
+daemon is running at the start, an ownership failure stops the update before
+installation; use `--no-restart` to install without restarting it. A daemon that
+appears during installation is checked afterward. If that ownership check fails,
+the update reports that the binary is installed and instructs you to restart the
+daemon through its job or unit.
 
 When an interactive update finds active reviews, it asks once:
 
