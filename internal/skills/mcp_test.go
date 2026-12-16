@@ -72,6 +72,33 @@ func TestMCPModeIgnoresEditedSkills(t *testing.T) {
 	}
 }
 
+func TestReplacePreservesEditedMCPMode(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(map[bool]string{false: "all skills edited", true: "one skill remains"}[partial], func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "skills")
+			_, err := InstallToPath(AgentClaude, dir, new(true))
+			require.NoError(t, err)
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			for _, entry := range entries {
+				path := skillInstallPath(dir, entry.Name())
+				if partial && entry.Name() != "roborev-fix" {
+					require.NoError(t, os.Remove(path))
+					continue
+				}
+				content, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, append(content, "\ncustom"...), 0o644))
+			}
+			_, err = InstallToPath(AgentClaude, dir, nil, Replace)
+			require.NoError(t, err)
+			fix, err := os.ReadFile(skillInstallPath(dir, "roborev-fix"))
+			require.NoError(t, err)
+			assert.Contains(t, string(fix), mcpModeMarker)
+		})
+	}
+}
+
 func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
 	for _, tc := range []struct {
 		agent       Agent
