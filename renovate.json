@@ -4,9 +4,7 @@
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
   "enabledManagers": ["bun", "dockerfile", "github-actions", "gomod", "pep621"],
-  "dockerfile": {
-    "registryAliases": {"mirror.gcr.io": "docker.io"}
-  },
+  "registryAliases": {"mirror.gcr.io": "docker.io"},
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
