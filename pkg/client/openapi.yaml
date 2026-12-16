@@ -6816,6 +6816,8 @@ components:
           type: string
         sign_in_needed:
           type: boolean
+        sign_in_unknown:
+          type: boolean
       required:
         - name
         - available

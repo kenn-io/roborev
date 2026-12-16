@@ -245,7 +245,9 @@
           ? `${agent.name} (not installed)`
           : agent.sign_in_needed
             ? `${agent.name} (sign-in needed)`
-            : agent.name,
+            : agent.sign_in_unknown
+              ? `${agent.name} (sign-in status unknown)`
+              : agent.name,
       });
     }
     return options;

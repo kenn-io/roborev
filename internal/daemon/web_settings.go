@@ -63,9 +63,10 @@ type WebSettingsOverride struct {
 }
 
 type WebSettingsAgent struct {
-	Name         string `json:"name"`
-	Available    bool   `json:"available"`
-	SignInNeeded bool   `json:"sign_in_needed,omitempty"`
+	Name          string `json:"name"`
+	Available     bool   `json:"available"`
+	SignInNeeded  bool   `json:"sign_in_needed,omitempty"`
+	SignInUnknown bool   `json:"sign_in_unknown,omitempty"`
 }
 
 type WebSettings struct {
@@ -122,7 +123,7 @@ func webSettingsFromConfig(ctx context.Context, cfg *config.Config) WebSettings 
 	}
 	probes.Wait()
 	for _, diagnosis := range agent.DiagnoseAll(nil, cfg) {
-		settings.Agents = append(settings.Agents, WebSettingsAgent{diagnosis.Name, diagnosis.Available, diagnosis.SignInNeeded})
+		settings.Agents = append(settings.Agents, WebSettingsAgent{diagnosis.Name, diagnosis.Available, diagnosis.SignInNeeded, agent.SignInUnknownForModel(diagnosis.Name, "")})
 	}
 	return settings
 }

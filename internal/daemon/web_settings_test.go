@@ -529,3 +529,40 @@ func TestWebSettingsWorkerAndRetentionBounds(t *testing.T) {
 	response = putLocalWebSettings(t, server, settings.WebSettingsUpdate)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
+
+func TestClaudeProbeUnknownAndSettingsChangesAvailability(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	write := func(script string) { require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755)) }
+	write("echo 'temporary error'; exit 1\n")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+	agent.ClearSignInNeeded("claude-code")
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "claude-code"
+	cfg.ClaudeCodeCmd = path
+	settings := webSettingsFromConfig(t.Context(), cfg)
+	assert.Contains(t, settings.Agents, WebSettingsAgent{Name: "claude-code", Available: true, SignInUnknown: true})
+	health, availability := reviewAgentHealth(t.Context(), cfg)
+	assert.False(t, health.Healthy)
+	assert.Contains(t, health.Message, "could not check")
+	assert.False(t, availability.manual)
+	assert.False(t, availability.automatic)
+
+	cache := newAgentHealthCache()
+	t.Cleanup(cache.stop)
+	write("exit 0\n")
+	webSettingsFromConfig(t.Context(), cfg)
+	cache.start(cfg)
+	cache.wait()
+	assert.True(t, cache.observeAvailability(cfg).manual)
+	write("echo 'Not logged in'; exit 1\n")
+	webSettingsFromConfig(t.Context(), cfg)
+	assert.False(t, cache.observeAvailability(cfg).manual)
+	write("exit 0\n")
+	webSettingsFromConfig(t.Context(), cfg)
+	assert.True(t, cache.observeAvailability(cfg).manual)
+}

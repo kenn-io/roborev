@@ -24,6 +24,9 @@ var signInErrorPattern = regexp.MustCompile(
 var (
 	signedOut     sync.Map
 	probedSignOut sync.Map
+	probeKnown    sync.Map
+	probeUnknown  sync.Map
+	probeMu       sync.Mutex
 	signInEpoch   atomic.Uint64
 )
 
@@ -133,11 +136,16 @@ func ClearSignInNeeded(name string) {
 
 // ClearSignInNeededForModel clears a successful run's route.
 func ClearSignInNeededForModel(name, model string) {
+	probeMu.Lock()
+	defer probeMu.Unlock()
 	key := signInKey(name, model)
 	_, failed := signedOut.LoadAndDelete(key)
 	probed := false
 	if key.baseURL == "" {
 		_, probed = probedSignOut.LoadAndDelete(key.name)
+		probeKnown.Delete(key.name)
+		_, unknown := probeUnknown.LoadAndDelete(key.name)
+		probed = probed || unknown
 	}
 	if failed || probed {
 		signInEpoch.Add(1)
@@ -172,11 +180,40 @@ func PreflightSignInNeeded() bool {
 
 // SetProbedSignOut records a preflight result without changing a failed run.
 func SetProbedSignOut(name, command string, missing bool) {
+	probeMu.Lock()
+	defer probeMu.Unlock()
 	name = CanonicalName(name)
+	_, wasOut := probedSignOut.Load(name)
+	_, wasUnknown := probeUnknown.LoadAndDelete(name)
+	probeKnown.Store(name, true)
 	if missing {
 		probedSignOut.Store(name, command)
 	} else {
 		probedSignOut.Delete(name)
+	}
+	if wasOut != missing || wasUnknown {
+		signInEpoch.Add(1)
+	}
+}
+
+// SignInUnknownForModel reports an inconclusive first probe for this route.
+func SignInUnknownForModel(name, model string) bool {
+	key := signInKey(name, model)
+	if key.baseURL != "" || SignInNeededForModel(name, model) {
+		return false
+	}
+	_, unknown := probeUnknown.Load(key.name)
+	return unknown
+}
+
+func recordUnknownProbe(name string) {
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	name = CanonicalName(name)
+	if _, known := probeKnown.Load(name); !known {
+		if _, loaded := probeUnknown.LoadOrStore(name, true); !loaded {
+			signInEpoch.Add(1)
+		}
 	}
 }
 
@@ -207,12 +244,16 @@ func ProbeSignIn(ctx context.Context, a Agent) {
 	cmd.Stdout, cmd.Stderr = output, output
 	err := cmd.Run()
 	if ctx.Err() != nil || output.truncated {
+		recordUnknownProbe(a.Name())
 		return
 	}
 	var exitErr *exec.ExitError
 	if err == nil {
 		ClearSignInNeeded(a.Name())
+		SetProbedSignOut(a.Name(), "", false)
 	} else if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
 		SetProbedSignOut(a.Name(), Executable(a), true)
+	} else {
+		recordUnknownProbe(a.Name())
 	}
 }

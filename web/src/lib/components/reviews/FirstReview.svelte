@@ -799,7 +799,9 @@
             {:else if shown.agent !== "ok"}
               <span class="state warning"
                 >{shown.signIn
-                  ? "Sign-in needed"
+                  ? shown.signIn.startsWith("could not check ")
+                    ? "Sign-in status unknown"
+                    : "Sign-in needed"
                   : shown.agent === "manual"
                     ? "No review agent"
                     : "Unavailable"}</span
@@ -810,8 +812,12 @@
             {#if shown.signIn}
               <p class="hint"><CodeText text={shown.signIn} /></p>
               <p class="subhint">
-                After you sign in, click Check again. A warning left by a failed
-                review clears on the agent's next successful run.
+                {#if shown.signIn.startsWith("could not check ")}
+                  Click Check again to retry the sign-in check.
+                {:else}
+                  After you sign in, click Check again. A warning left by a
+                  failed review clears on the agent's next successful run.
+                {/if}
               </p>
               {@render settingsAndCheckAgain()}
               {@render checkError()}
