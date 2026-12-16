@@ -176,6 +176,9 @@ func (a *GeminiAgent) review(ctx context.Context, repoPath, prompt string, schem
 		prompt += "\n\n" + readOnlyReviewNotice
 	}
 	capabilities := a.capabilities(ctx)
+	if a.usesAntigravity() && capabilities.versionErr != nil && (a.ModelExplicit || schema != nil) {
+		return "", fmt.Errorf("could not read the antigravity CLI version, needed to check --model and --json-schema support: %w", capabilities.versionErr)
+	}
 	if a.usesAntigravity() && a.ModelExplicit && !capabilities.model {
 		return "", fmt.Errorf("antigravity CLI before %s ignores --model in print mode; upgrade agy or remove the model override", antigravityModelVersion)
 	}
@@ -274,6 +277,7 @@ type geminiCLICapabilities struct {
 	resume     bool
 	promptFlag bool
 	model      bool // agy applies --model in print mode
+	versionErr error
 }
 
 const geminiResumeVersion = "0.20.0" // newer releases accept resumed prompts on stdin
@@ -281,14 +285,15 @@ const geminiResumeVersion = "0.20.0" // newer releases accept resumed prompts on
 // capabilities gates new CLI flags by the installed version. An undetectable
 // version leaves them off.
 func (a *GeminiAgent) capabilities(ctx context.Context) geminiCLICapabilities {
-	version := cliVersion(ctx, a.Command)
+	version, err := cliVersion(ctx, a.Command)
 	if a.usesAntigravity() {
 		return geminiCLICapabilities{
 			streamJSON: versionAtLeast(version, antigravityStreamJSONVersion),
 			resume:     versionAtLeast(version, antigravityStreamJSONVersion),
 			// An undetectable version keeps the established --prompt contract.
-			promptFlag: !versionAtLeast(version, "0") || antigravityVersionUsesPromptFlag(version),
+			promptFlag: err != nil || antigravityVersionUsesPromptFlag(version),
 			model:      versionAtLeast(version, antigravityModelVersion),
+			versionErr: err,
 		}
 	}
 	return geminiCLICapabilities{resume: versionAtLeast(version, geminiResumeVersion)}
@@ -562,9 +567,10 @@ func nullableTypeName(value any) (string, bool) {
 	}
 }
 
-// cliVersion returns `--version` output, or "" when detection fails; agy's
-// `agy version` subcommand needs a TTY and fails in pipes/subprocesses.
-func cliVersion(ctx context.Context, command string) string {
+// cliVersion returns `--version` output, or an error when the probe fails or
+// prints no version; agy's `agy version` subcommand needs a TTY and fails in
+// pipes/subprocesses.
+func cliVersion(ctx context.Context, command string) (string, error) {
 	// Cap the probe: `agy --version` returns instantly, but agy's sibling
 	// `agy version` subcommand hangs without a TTY, so don't let a wedged probe
 	// consume the whole review timeout.
@@ -576,11 +582,20 @@ func cliVersion(ctx context.Context, command string) string {
 	// the probe fail and mis-default a legacy agy to the --prompt contract).
 	configureCapabilityProbe(ctx, cmd)
 	out, err := cmd.Output()
-	if err != nil {
-		log.Printf("gemini: could not read %s version (%v)", command, procutil.WithStderr(err))
-		return ""
+	switch {
+	case err != nil && ctx.Err() == nil && vctx.Err() != nil:
+		// Not wrapped: the worker reads DeadlineExceeded as a job timeout.
+		err = fmt.Errorf("no answer to --version within %s", antigravityVersionProbeTimeout)
+	case err != nil:
+		err = procutil.WithStderr(err)
+	case !versionAtLeast(string(out), "0"):
+		err = fmt.Errorf("no version in output %q", strings.TrimSpace(string(out)))
 	}
-	return string(out)
+	if err != nil {
+		log.Printf("gemini: could not read %s version (%v)", command, err)
+		return "", err
+	}
+	return string(out), nil
 }
 
 // antigravityPromptArgSize measures the prompt against the platform's
