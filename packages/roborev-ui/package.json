@@ -41,7 +41,7 @@
     "test": "vitest run pack.test.ts"
   },
   "dependencies": {
-    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#5f7263676681bb6bb85eac0df67f85ee53430163",
+    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#1770e933f8e2facdcabe6fd0fd3f728487518239",
     "dompurify": "3.5.0",
     "effect": "4.0.0-beta.103",
     "marked": "18.0.5",
