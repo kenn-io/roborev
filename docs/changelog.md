@@ -18,7 +18,8 @@ act on the first failed review in the same turn.
 - Back up the database before upgrading: SQLite migration 27 cannot be opened by
     releases 0.72.0 through 0.78.x (and older releases skip the schema check).
     Stop the daemon (`roborev daemon stop`) and back up `~/.roborev` (or
-    `$ROBOREV_DATA_DIR`) plus any custom `--db` path.
+    `$ROBOREV_DATA_DIR`) plus any custom `--db` path. See
+    [Upgrading to 0.79.0](/docs/installation/#upgrading-to-0790).
 - omp reviews, rebuttals, classification, and `roborev refine` reviews now
     require omp 19.5.1 or later (planning and other read-only runs still require
     19.2.0 or later).
@@ -60,12 +61,64 @@ act on the first failed review in the same turn.
     review flow to reminders with `[agent_hook] review_flow`. See
     [Acting on the first failed review](/docs/agent-hook/#acting-on-the-first-failed-review)
     and [Repository review flow](/docs/agent-hook/#repository-review-flow).
+- Let launchd or systemd own the daemon with `daemon_managed = true` in
+    `~/.roborev/config.toml` (or `ROBOREV_NO_AUTOSTART=1`) and an optional
+    `daemon_service_unit` naming a launchd label or systemd user unit. When no
+    daemon is running, CLI commands start that unit and wait up to 10 seconds
+    instead of spawning a detached daemon with the caller's environment, Git
+    hooks check once without waiting, and `roborev update` skips the daemon
+    restart. See [Managed daemon mode](/docs/configuration/#managed-daemon-mode).
 - Approve newly installed Codex hooks during consented setup with
     `roborev agent setup --agent codex --codex-executable <path> --approve-new-codex-hooks`.
     See [Setup flags](/docs/commands/#setup-flags).
 - Set `[tui] layout` to `split` or `stacked` in `~/.roborev/config.toml` to
     choose the default `roborev tui` layout. See
     [Split-Screen Review](/docs/integrations/tui/#split-screen-review).
+- **Settings > Repositories** in the browser UI now warns when an unpaused
+    repository's post-commit hook is missing until `roborev init` restores it.
+    See [Repositories](/docs/web-ui/#repositories).
+
+**Improvements**
+
+- `roborev job show` now explains why a job has no review (queued or running
+    with a `job wait` hint, canceled, failed with its reason, or not found),
+    reports skipped reviews and their skip reasons by job ID, commit, or `HEAD`
+    (and exposes `skip_reason` in MCP `roborev_list_jobs` and
+    `roborev_get_review`), and tells you to close a panel's combined synthesis
+    review instead of a member (adding `panel` to `job show --json` for members
+    and `synthesis_job_id` to MCP `roborev_get_review`). See
+    [Viewing Reviews](/docs/commands/#viewing-reviews) and
+    [MCP Server](/docs/integrations/mcp/#tools).
+- `roborev job list --status` now rejects unknown statuses (including
+    comma-separated lists) with exit code `4` and a list of valid statuses
+    instead of printing `[]`, exits `2` on repeated `--status` or positional
+    arguments, and `GET /api/jobs` returns HTTP `400` for an unknown `status`.
+    See [Viewing Reviews](/docs/commands/#viewing-reviews).
+- Rebuttals on an omp session that cannot resume in the current checkout or
+    default session store are refused with HTTP `400` before saving the comment
+    or queuing a job, and `roborev fix --resume` warns and starts a fresh omp
+    session. See [omp](/docs/agents/#omp).
+- `roborev agent check` now checks Codex, Claude Code, Pi, omp, Grok, and Gemini
+    on `agy` through the JSON Schema mode their reviews use, so installs with
+    broken structured output fail the check. See
+    [Checking Agents](/docs/commands/#checking-agents).
+- Pressing `y` in `roborev tui` on Linux without `xclip`, `xsel`, or
+    `wl-clipboard` now copies reviews through the terminal clipboard (OSC52),
+    and the Tasks-off hint now points to the switch in the queue's `o` options
+    menu. See [Copying Reviews](/docs/integrations/tui/#copying-reviews).
+- In the browser UI, Settings moved to a top-right gear, job status filters live
+    under **Filter**, unposted review comments persist across jobs, tabs, and
+    reloads, the Prompt tab shows the full agent command in a copy box, and
+    failed loads offer **Try again** and **Copy details** without clearing rows.
+    See [Browser UI](/docs/web-ui/).
+- Concurrent Kata rubric archiving reuses one rubric reference per resolved
+    Docbank version when using Kata CLI v0.24.0 or later (requires Kata daemon
+    API 0.47.0 or later). See
+    [Archiving custom rubrics](/docs/integrations/kata/#archiving-custom-rubrics).
+- Event streams now merge waiting `review.updated` events into one slot so an
+    open review stays on screen while token costs backfill; merged updates can
+    arrive out of order with lifecycle events. See
+    [Event Types](/docs/advanced/streaming/#event-types).
 
 **Bug fixes**
 
@@ -93,10 +146,94 @@ act on the first failed review in the same turn.
     from your login shell (or Windows user `PATH`) so newly installed agents
     work without restarting the daemon. See
     [Troubleshooting](/docs/guides/troubleshooting/#start-with-roborev-doctor).
+- Reviews now show only roborev's pass or fail verdict without a conflicting
+    "Agent assessment" line (keeping the agent's verdict when it could not
+    review the change), and `roborev init` prints "Not reviewing yet" pointing
+    to `roborev doctor` when no review agent can run.
 - On Windows, the daemon now runs with its data directory as its working
     directory so linked git worktrees can be deleted while it runs, and elevated
     post-commit hooks can now find a daemon started from an administrator
     terminal.
+
+**Acknowledgements**
+
+Thanks to everyone who contributed to this release:
+
+- [Alexander Haeggman](https://github.com/Dangerboi) added omp
+    schema-constrained reviews, classification, agent hook, skills, MCP setup,
+    and session-resume checks, checked structured agents in schema mode, and
+    fixed Linux systemd daemon restarts and recovery in
+    [roborev#1939](https://github.com/kenn-io/roborev/pull/1939),
+    [roborev#1967](https://github.com/kenn-io/roborev/pull/1967),
+    [roborev#1968](https://github.com/kenn-io/roborev/pull/1968),
+    [roborev#1969](https://github.com/kenn-io/roborev/pull/1969),
+    [roborev#1970](https://github.com/kenn-io/roborev/pull/1970),
+    [roborev#1971](https://github.com/kenn-io/roborev/pull/1971),
+    [roborev#1973](https://github.com/kenn-io/roborev/pull/1973),
+    [roborev#2013](https://github.com/kenn-io/roborev/pull/2013), and
+    [roborev#2015](https://github.com/kenn-io/roborev/pull/2015).
+- [Chris Truter](https://github.com/crisptrutski) added the `[tui] layout`
+    startup layout setting in
+    [roborev#1979](https://github.com/kenn-io/roborev/pull/1979).
+- [DROdio](https://github.com/drodio) added opt-in managed daemon mode for
+    launchd and systemd in
+    [roborev#2028](https://github.com/kenn-io/roborev/pull/2028).
+- [Marius van Niekerk](https://github.com/mariusvniekerk) fixed local panel
+    required-member failures, `roborev job list` status validation,
+    `roborev job show` diagnostics, skipped-review reporting, and panel-member
+    closing hints, and defined the multi-arch release container image in
+    [roborev#1980](https://github.com/kenn-io/roborev/pull/1980),
+    [roborev#1982](https://github.com/kenn-io/roborev/pull/1982),
+    [roborev#2001](https://github.com/kenn-io/roborev/pull/2001),
+    [roborev#2060](https://github.com/kenn-io/roborev/pull/2060),
+    [roborev#2061](https://github.com/kenn-io/roborev/pull/2061),
+    [roborev#2063](https://github.com/kenn-io/roborev/pull/2063),
+    [roborev#2064](https://github.com/kenn-io/roborev/pull/2064),
+    [roborev#2065](https://github.com/kenn-io/roborev/pull/2065), and
+    [roborev#2073](https://github.com/kenn-io/roborev/pull/2073).
+- [Phillip Cloud](https://github.com/cpcloud) added progress logging for failed
+    GitHub reads in
+    [roborev#1994](https://github.com/kenn-io/roborev/pull/1994).
+- [Rod Boev](https://github.com/rodboev) added
+    `[agent_hook] act_on_first_failed_review`, consented Codex hook approval,
+    secret-file permission checks, signed-out agent detection and recovery,
+    post-startup agent discovery, Windows npm Claude Code and Antigravity/ACP
+    review fixes, TUI OSC52 copying, stream coalescing, and browser UI setup and
+    navigation improvements across
+    [roborev#1955](https://github.com/kenn-io/roborev/pull/1955),
+    [roborev#1964](https://github.com/kenn-io/roborev/pull/1964),
+    [roborev#1981](https://github.com/kenn-io/roborev/pull/1981),
+    [roborev#1991](https://github.com/kenn-io/roborev/pull/1991),
+    [roborev#1992](https://github.com/kenn-io/roborev/pull/1992),
+    [roborev#2005](https://github.com/kenn-io/roborev/pull/2005),
+    [roborev#2006](https://github.com/kenn-io/roborev/pull/2006),
+    [roborev#2007](https://github.com/kenn-io/roborev/pull/2007),
+    [roborev#2016](https://github.com/kenn-io/roborev/pull/2016),
+    [roborev#2017](https://github.com/kenn-io/roborev/pull/2017),
+    [roborev#2022](https://github.com/kenn-io/roborev/pull/2022),
+    [roborev#2025](https://github.com/kenn-io/roborev/pull/2025),
+    [roborev#2027](https://github.com/kenn-io/roborev/pull/2027),
+    [roborev#2033](https://github.com/kenn-io/roborev/pull/2033),
+    [roborev#2034](https://github.com/kenn-io/roborev/pull/2034),
+    [roborev#2035](https://github.com/kenn-io/roborev/pull/2035), and
+    [roborev#2041](https://github.com/kenn-io/roborev/pull/2041).
+- [Rusty Shackleford](https://github.com/salmonumbrella) added atomic Kata
+    rubric attachment reuse, preserved `_managedBy` MCP entries, added build
+    quality evaluation, and clarified quiet-mode Git hook docs in
+    [roborev#1678](https://github.com/kenn-io/roborev/pull/1678),
+    [roborev#1787](https://github.com/kenn-io/roborev/pull/1787),
+    [roborev#2051](https://github.com/kenn-io/roborev/pull/2051), and
+    [roborev#2052](https://github.com/kenn-io/roborev/pull/2052).
+- [Wes McKinney](https://github.com/wesm) added Kata per-finding comments, typed
+    replies, prompt feedback, and refute-reason reporting, repository DOT review
+    flows, Windows daemon working-directory fixes, idle status-poll
+    optimizations, and the Go 1.27.5 update in
+    [roborev#1952](https://github.com/kenn-io/roborev/pull/1952),
+    [roborev#1976](https://github.com/kenn-io/roborev/pull/1976),
+    [roborev#1977](https://github.com/kenn-io/roborev/pull/1977),
+    [roborev#1978](https://github.com/kenn-io/roborev/pull/1978),
+    [roborev#2004](https://github.com/kenn-io/roborev/pull/2004), and
+    [roborev#2030](https://github.com/kenn-io/roborev/pull/2030).
 
 ## 0.78.0
 

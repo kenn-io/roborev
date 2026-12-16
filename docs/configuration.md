@@ -2386,6 +2386,31 @@ EOF
 systemctl --user enable --now roborev
 ```
 
+#### Managed daemon mode
+
+When launchd or systemd owns the daemon, set `daemon_managed = true` in
+`~/.roborev/config.toml` (or set `ROBOREV_NO_AUTOSTART=1`), and optionally set
+`daemon_service_unit` to a launchd label (macOS, expanded to
+`gui/<uid>/<label>`) or systemd user unit (Linux):
+
+```toml
+daemon_managed = true
+daemon_service_unit = "com.roborev.daemon" # or "roborev.service" on Linux
+```
+
+With managed mode enabled:
+
+- CLI commands never launch a detached daemon that inherits the caller's
+    environment.
+- When no daemon is running, CLI commands start `daemon_service_unit` through
+    `launchctl kickstart` or `systemctl --user start`, wait up to 10 seconds for
+    a live runtime record, and fail with a service-start hint if it is still
+    unavailable.
+- Git post-commit hooks check once without starting the service or waiting, so
+    commits go through unqueued while the service is down.
+- `roborev update` behaves as if `--no-restart` were given so the service
+    manager restarts the daemon on its own schedule.
+
 ### Environment Variables
 
 | Variable | Description |

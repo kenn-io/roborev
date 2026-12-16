@@ -181,10 +181,25 @@ For installations from the install script or a direct binary download:
 roborev update
 ```
 
-This downloads and replaces the current binary with the latest release. Read the
+This downloads and replaces the current binary with the latest release. When
+`daemon_managed = true` (or `ROBOREV_NO_AUTOSTART=1`) is set, `roborev update`
+skips the daemon restart as if `--no-restart` were given. Read the
 [changelog](/docs/changelog/) before updating, or press `U` in the terminal
 interface to read recent release notes. The browser application also has a
 release-notes viewer in its header.
+
+### Upgrading to 0.79.0
+
+Check these items before updating from 0.78.x or earlier:
+
+| If you use... | Upgrade action |
+| --- | --- |
+| A local database | Stop the daemon (`roborev daemon stop`) and back up `~/.roborev` (or `$ROBOREV_DATA_DIR`) plus any custom `--db` path before upgrading. SQLite migration 27 cannot be opened by releases 0.72.0 through 0.78.x, and older releases skip the schema check. To roll back, restore that backup before running an older release. |
+| omp reviews, rebuttals, classification, or `roborev refine` | Upgrade omp to 19.5.1 or later (planning and other read-only runs such as `roborev run` and `roborev analyze` still require 19.2.0 or later). See [omp](/docs/agents/#omp). |
+| Secret files or GitHub App keys | Tighten permissions on user-owned secret files (`chmod 600` on macOS and Linux; protected ACL with `icacls` on Windows) and ensure parent directories are not group- or world-writable. A GitHub App key that fails to load no longer falls back to your personal GitHub token. See [Secret Files](/docs/configuration/#secret-files), [Request Signing](/docs/advanced/request-signing/), and [GitHub App setup](/docs/integrations/github/#setup-with-github-app-recommended). |
+| Claude Code or Codex MCP setup | `roborev mcp install`, `roborev agent setup --mcp`, and `roborev agent hook install --mcp` now refuse to overwrite an existing `roborev` entry whose launch settings differ or that another tool marked with `_managedBy`. Save custom settings, remove the entry, and rerun setup. See [Install for coding agents](/docs/integrations/mcp/#install-for-coding-agents). |
+| `[agent_hook] act_on_first_failed_review` | Reinstall hooks (`roborev agent hook install`) to raise the Stop hook timeout to 210 seconds for supported agents (Grok and ZCode keep theirs). See [Acting on the first failed review](/docs/agent-hook/#acting-on-the-first-failed-review). |
+| Source builds | Use Go 1.27.5 or later (and Bun 1.4.4 for the embedded browser application). |
 
 ### Upgrading to 0.77.0
 
