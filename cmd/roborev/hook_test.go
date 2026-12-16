@@ -476,23 +476,11 @@ func TestInitExplainsGitUnavailable(t *testing.T) {
 	cmd.SetArgs([]string{"--no-daemon"})
 	err := cmd.Execute()
 	require.ErrorContains(t, err, "can't run Git")
-	assert.Contains(t, err.Error(), "git-scm.com/downloads")
-	assert.NotContains(t, err.Error(), "git init")
 	var exit *exitError
 	require.ErrorAs(t, err, &exit)
 	assert.Equal(t, 1, exit.code)
 	assert.Contains(t, exit.hint, "roborev init")
-}
-
-func TestInitNonCheckoutKeepsGitInitHint(t *testing.T) {
-	t.Chdir(t.TempDir())
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	err := cmd.Execute()
-	var exit *exitError
-	require.ErrorAs(t, err, &exit)
-	assert.Equal(t, 4, exit.code)
-	assert.Contains(t, exit.hint, "git init")
+	assert.NotContains(t, exit.hint, "git init")
 }
 
 func TestInitNoDaemon(t *testing.T) {

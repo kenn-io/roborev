@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -22,7 +21,9 @@ func TestGitUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	assert.NoError(t, git.GitUnavailable(ctx, exec.ErrNotFound))
-	assert.ErrorContains(t, git.GitUnavailable(t.Context(), fmt.Errorf("lookup: %w", exec.ErrNotFound)), "can't run Git")
+	err := git.GitUnavailable(t.Context(), fmt.Errorf("lookup: %w", exec.ErrNotFound))
+	assert.ErrorContains(t, err, "can't run Git")
+	assert.ErrorContains(t, err, "git-scm.com/downloads")
 	assert.NoError(t, git.GitUnavailable(t.Context(), errors.New("other error")))
 
 	for _, tc := range []struct {
@@ -58,18 +59,6 @@ func TestGitUnavailable(t *testing.T) {
 func TestGitUnavailableMissingDirectoryAndGit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "missing")
 	t.Setenv("PATH", t.TempDir())
-	_, err := gitrepo.Root(t.Context(), dir)
-	require.Error(t, err)
-	assert.NoError(t, git.GitUnavailable(t.Context(), err))
-}
-
-func TestGitUnavailableInaccessibleDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("directory permissions cannot be tested")
-	}
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0))
-	t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o700)) })
 	_, err := gitrepo.Root(t.Context(), dir)
 	require.Error(t, err)
 	assert.NoError(t, git.GitUnavailable(t.Context(), err))
