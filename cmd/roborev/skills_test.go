@@ -99,6 +99,22 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 	}
 }
 
+func TestSkillsInstallPartialSuccessDoesNotReportSuccess(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "roborev-review", "SKILL.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+	require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
+	var stderr strings.Builder
+	root := newRootCmd()
+	root.SetErr(&stderr)
+	output := captureStdout(t, func() {
+		assert.Equal(t, 1, executeCLI(root, []string{"skills", "install", "--path", dir}))
+	})
+	assert.Contains(t, output, "installed")
+	assert.NotContains(t, output, "Skills installed! Try:")
+	assert.Contains(t, stderr.String(), "roborev-review")
+}
+
 func TestSkillsReportsKeptAfterWriteFailure(t *testing.T) {
 	dir := t.TempDir()
 	require.Equal(t, 0, executeCLI(newRootCmd(), []string{"skills", "install", "--path", dir}))

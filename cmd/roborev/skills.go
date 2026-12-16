@@ -222,7 +222,7 @@ This command is idempotent - running it multiple times is safe.`,
 
 			if !anyInstalled && installErr == nil && len(kept) == 0 {
 				fmt.Println("\nNo agents found. Create a supported agent configuration directory first, then run this command.")
-			} else if anyInstalled {
+			} else if anyInstalled && installErr == nil && len(kept) == 0 {
 				fmt.Println("\nSkills installed! Try:")
 				for _, agent := range installedAgents {
 					switch agent {
