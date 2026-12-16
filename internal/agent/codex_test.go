@@ -1479,7 +1479,7 @@ done
 	assert.True(t, SignInNeeded("codex"))
 	cfg.Agent.Codex.IgnoreReviewUserConfig = false
 	ProbeCodexLogin(t.Context(), cfg)
-	assert.False(t, SignInNeeded("codex"))
+	assert.True(t, SignInNeeded("codex"))
 }
 
 func TestCodexLoginProbeDeadlineWithInheritedStdout(t *testing.T) {

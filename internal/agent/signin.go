@@ -206,7 +206,13 @@ func ProbeSignIn(ctx context.Context, a Agent) {
 	output := &limitedProbeWriter{limit: identityProbeMaxOutput}
 	cmd.Stdout, cmd.Stderr = output, output
 	err := cmd.Run()
+	if ctx.Err() != nil || output.truncated {
+		return
+	}
 	var exitErr *exec.ExitError
-	missing := ctx.Err() == nil && !output.truncated && errors.As(err, &exitErr) && IsSignInError(string(output.Bytes()))
-	SetProbedSignOut(a.Name(), Executable(a), missing)
+	if err == nil {
+		SetProbedSignOut(a.Name(), Executable(a), false)
+	} else if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
+		SetProbedSignOut(a.Name(), Executable(a), true)
+	}
 }

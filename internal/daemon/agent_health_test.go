@@ -330,7 +330,7 @@ func TestAgentHealthCache(t *testing.T) {
 			}
 			for range 5 {
 				h := <-pending
-				assert.True(t, h.Healthy)
+				assert.False(t, h.Healthy)
 				assert.Contains(t, h.Message, "still running")
 			}
 			assert.Less(t, time.Since(start), time.Second)
@@ -393,7 +393,7 @@ func TestAgentHealthCache(t *testing.T) {
 		c.stop()
 
 		pending := c.observe(cfg)
-		assert.True(t, pending.Healthy, "a result that finished after stop is discarded")
+		assert.False(t, pending.Healthy, "a result that finished after stop is discarded")
 		assert.Contains(t, pending.Message, "still running")
 		assert.EqualValues(t, 1, runs.Load(), "no check starts after stop")
 	})

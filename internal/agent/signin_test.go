@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -134,6 +135,16 @@ func TestProbeSignIn(t *testing.T) {
 	assert.False(t, SignInNeeded("gemini"))
 	ProbeSignIn(t.Context(), a)
 	write("claude", "echo unrelated; exit 1\n")
+	ProbeSignIn(t.Context(), a)
+	assert.True(t, SignInNeeded("claude-code"))
+	write("claude", "i=0; while [ $i -lt 5000 ]; do printf x; i=$((i+1)); done\n")
+	ProbeSignIn(t.Context(), a)
+	assert.True(t, SignInNeeded("claude-code"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ProbeSignIn(ctx, a)
+	assert.True(t, SignInNeeded("claude-code"))
+	write("claude", "exit 0\n")
 	ProbeSignIn(t.Context(), a)
 	assert.False(t, SignInNeeded("claude-code"))
 	MarkSignInNeeded("claude", "claude")

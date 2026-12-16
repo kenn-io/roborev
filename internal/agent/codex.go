@@ -938,11 +938,10 @@ func init() {
 // exfiltrate them via the JSON `reason` field.
 
 // ProbeCodexLogin checks the resolved Codex configuration without starting a review.
-// An inconclusive probe clears only the preflight result, never a failed run.
+// An inconclusive probe preserves the previous result.
 func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 	a, err := GetAvailableExactWithConfigFromConfig(nil, "codex", cfg)
 	if err != nil {
-		SetProbedSignOut("codex", "", false)
 		return
 	}
 	codex, ok := a.(*CodexAgent)
@@ -955,7 +954,6 @@ func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 	if ignored {
 		ignored, err = codexSupportsIgnoreUserConfig(ctx, codex.Command)
 		if err != nil {
-			SetProbedSignOut("codex", "", false)
 			return
 		}
 	}
@@ -963,7 +961,10 @@ func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 	if ignored && (!ok || result.providerUser) {
 		result, ok = codexLoginProbe(ctx, codex, true)
 	}
-	missing := ok && result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == ""
+	if !ok {
+		return
+	}
+	missing := result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == ""
 	SetProbedSignOut("codex", Executable(codex), missing)
 }
 

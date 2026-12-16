@@ -108,10 +108,14 @@ func canonicalBudgetCosts(costs config.BudgetAgentCosts) config.BudgetAgentCosts
 	return result
 }
 
-func webSettingsFromConfig(cfg *config.Config) WebSettings {
+func webSettingsFromConfig(ctx context.Context, cfg *config.Config) WebSettings {
 	settings := WebSettings{
 		WebSettingsUpdate: webSettingsUpdateFromConfig(cfg),
 		Agents:            []WebSettingsAgent{},
+	}
+	ctx = withSignInProbe(ctx)
+	for _, name := range agent.AvailableNamesFromConfig(nil, cfg) {
+		probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{name: name})
 	}
 	for _, diagnosis := range agent.DiagnoseAll(nil, cfg) {
 		settings.Agents = append(settings.Agents, WebSettingsAgent{diagnosis.Name, diagnosis.Available, diagnosis.SignInNeeded})
@@ -119,14 +123,14 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 	return settings
 }
 
-func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSettingsOutput, error) {
+func (s *Server) humaGetWebSettings(ctx context.Context, _ *struct{}) (*WebSettingsOutput, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
-	settings := webSettingsFromConfig(cfg)
+	settings := webSettingsFromConfig(ctx, cfg)
 	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
 	return &WebSettingsOutput{Body: settings}, nil
 }
@@ -161,7 +165,7 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
-	settings := webSettingsFromConfig(cfg)
+	settings := webSettingsFromConfig(ctx, cfg)
 	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
 	return &WebSettingsOutput{Body: settings}, nil
 }

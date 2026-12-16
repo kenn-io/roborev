@@ -237,14 +237,14 @@ func (c *agentHealthCache) refresh(cfg *config.Config) {
 }
 
 // observe waits briefly for the first check, then returns the last result and
-// starts a refresh. If the first check is still running, it reports healthy.
+// starts a refresh. If the first check is still running, it reports pending.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshLocked(cfg)
 	if !c.checked {
-		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}
+		return storage.ComponentHealth{Name: "agents", Message: "first agent check is still running"}
 	}
 	return c.latest
 }
