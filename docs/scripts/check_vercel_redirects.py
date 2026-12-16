@@ -73,9 +73,6 @@ def render_vercel_json() -> str:
     data = {
         "$schema": "https://openapi.vercel.sh/vercel.json",
         "framework": None,
-        "installCommand": "uv sync --frozen --no-dev",
-        "buildCommand": "uv run --frozen bash ./vercel-build.sh",
-        "outputDirectory": "site",
         "trailingSlash": True,
         "redirects": redirects,
     }
@@ -338,12 +335,6 @@ def main() -> None:
     data = load_vercel()
     if "framework" not in data or data["framework"] is not None:
         fail("vercel framework must be null")
-    if data.get("installCommand") != "uv sync --frozen --no-dev":
-        fail("unexpected Vercel installCommand")
-    if data.get("buildCommand") != "uv run --frozen bash ./vercel-build.sh":
-        fail("unexpected Vercel buildCommand")
-    if data.get("outputDirectory") != "site":
-        fail("unexpected Vercel outputDirectory")
     if data.get("trailingSlash") is not True:
         fail("vercel.json must set trailingSlash true")
 

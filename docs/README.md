@@ -25,7 +25,8 @@ pull large screenshots and PNGs into the main history.
 - `llms.txt`: the machine-readable site index.
 - `zensical.toml`: Zensical site configuration and navigation.
 - `pyproject.toml` and `uv.lock`: pinned docs toolchain.
-- `vercel.json` and `vercel-build.sh`: Vercel project configuration.
+- `vercel.json`: runtime Vercel serving configuration (`trailingSlash`,
+  install-script redirects, and legacy-route redirects).
 - `assets/hydrate-assets.sh`: hydrates ignored local assets from orphan
   branches.
 - `assets/update-static-assets-branch.sh`: updates curated static assets.
@@ -218,41 +219,26 @@ Follow the plain-language rules in [Writing and Style](#writing-and-style).
    diff for stale instructions, broken links, and claims that need qualification.
 
 Documentation checks build locally. Publishing docs and editing GitHub release
-notes are separate actions; use the publishing workflow only when requested.
+notes are separate actions.
 
 ## Publishing
 
-Production docs deploy only through the shared `Deploy docs` GitHub Actions
-workflow that publishes kenn-io docs sites. Maintainers with deploy access
-dispatch it with two inputs: `repository` set to `kenn-io/roborev`, and `ref`
-set to the full 40-character SHA of the commit to publish. There is no local
-deploy command.
+Production deploys for `roborev.io` run through the external publishing
+pipeline from the static output built into `docs/site/` paired with the runtime
+routing configuration in `docs/vercel.json`. There is no local deploy command.
 
-The workflow checks out that commit and runs:
+To build and check the exact static output locally:
 
 ```bash
 make docs-install
-rm -rf docs/assets/static docs/assets/generated
-bash docs/assets/hydrate-assets.sh
-make docs-build
 make docs-check
 ```
 
-Hydration fetches the current tips of `docs-assets` and `docs-generated-assets`,
-so the deploy serves the accepted screenshots on the `docs-generated-assets` tip
-at that moment. The workflow then uploads `docs/`, with the hydrated assets, as
-the Vercel project root and deploys it to production. Vercel's remote build
-finds no git checkout, keeps the uploaded assets, and builds with
-`docs/vercel.json`, which overrides the project's own build settings:
+`make docs-check` hydrates assets from the current tips of `docs-assets` and
+`docs-generated-assets`, so builds include the accepted screenshots on
+`docs-generated-assets`.
 
-| Setting | Value |
-| --- | --- |
-| Framework preset | `Other` |
-| Install command | `uv sync --frozen --no-dev` |
-| Build command | `uv run --frozen bash ./vercel-build.sh` |
-| Output directory | `site` |
-
-The build wrapper renders the Zensical docs into `site/docs/`, copies
+`docs/zensical-docs.sh` renders the Zensical docs into `site/docs/`, copies
 `index.md` and every nav-listed Markdown document alongside its rendered page
 (for example, `/docs/changelog.md` serves the Markdown source that generated
 `/docs/changelog/`, and section indexes such as `agents/index.md` also publish a

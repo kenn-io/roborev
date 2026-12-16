@@ -126,7 +126,7 @@ docs-install:
 	cd docs && uv sync --frozen --no-dev
 
 docs-build:
-	cd docs && uv run --frozen bash ./vercel-build.sh
+	cd docs && bash assets/hydrate-assets.sh && uv run --frozen bash ./zensical-docs.sh build
 
 docs-serve:
 	cd docs && bash assets/hydrate-assets.sh && uv run bash ./zensical-docs.sh serve
