@@ -154,6 +154,7 @@ type agentHealthCache struct {
 	latest        storage.ComponentHealth
 	availability  agentAvailability
 	checked       bool
+	resultConfig  *config.Config
 	checkedConfig *config.Config
 	checkedAt     time.Time
 	epoch         uint64 // sign-in epoch the latest result was computed under
@@ -305,7 +306,7 @@ func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailabi
 	if c.checkedConfig != cfg || c.epoch != agent.SignInEpoch() || time.Since(c.checkedAt) >= availabilityFreshFor {
 		c.refreshLocked(cfg)
 	}
-	if !c.checked || c.epoch != agent.SignInEpoch() {
+	if !c.checked || c.resultConfig != cfg || c.epoch != agent.SignInEpoch() {
 		return agentAvailability{checking: true}
 	}
 	return c.availability
@@ -363,6 +364,7 @@ func (c *agentHealthCache) storeLocked(seq uint64, cfg *config.Config, epoch uin
 	}
 	first := !c.checked
 	c.latest, c.availability, c.checked, c.epoch, c.stored = health, availability, true, epoch, seq
+	c.resultConfig = cfg
 	c.checkedConfig = nil
 	if repoErr == nil && availability.manual && availability.automatic {
 		c.checkedConfig, c.checkedAt = cfg, time.Now()

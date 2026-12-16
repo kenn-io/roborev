@@ -104,7 +104,7 @@ echo 'Not logged in'; exit 1
 	require.True(t, SignInNeeded("claude-code"))
 	assert.Contains(t, SignInMessage("claude"), "claude auth login")
 	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
-	assert.False(t, SignInNeeded("claude-code"))
+	assert.True(t, SignInNeeded("claude-code"))
 	SetAnthropicAPIKey("configured")
 	ProbeSignIn(t.Context(), a)
 	assert.False(t, SignInNeeded("claude-code"))

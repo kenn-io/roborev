@@ -399,6 +399,58 @@ func TestAgentHealthCache(t *testing.T) {
 	})
 }
 
+func TestAvailabilityWaitsForChangedConfig(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldCfg, newCfg := config.DefaultConfig(), config.DefaultConfig()
+		started, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		c := newAgentHealthCache()
+		t.Cleanup(c.stop)
+		c.run = func(_ context.Context, cfg *config.Config) (storage.ComponentHealth, agentAvailability) {
+			if cfg == newCfg {
+				once.Do(func() { close(started) })
+				<-release
+				return storage.ComponentHealth{}, agentAvailability{automaticSignIn: "sign in"}
+			}
+			return storage.ComponentHealth{}, agentAvailability{manual: true, automatic: true}
+		}
+		c.start(oldCfg)
+		c.wait()
+		assert.True(t, c.observeAvailability(newCfg).checking)
+		<-started
+		close(release)
+		c.wait()
+		result := c.observeAvailability(newCfg)
+		assert.False(t, result.checking)
+		assert.Equal(t, "sign in", result.automaticSignIn)
+	})
+}
+
+func TestCacheSettlesWithMixedClaudeModels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$*\" != \"auth status --text\" ]; then echo unrelated; exit 2; fi\necho 'Not logged in'; exit 1\n"), 0o755))
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "claude-code"
+	cfg.ClaudeCodeCmd = path
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile(".roborev.toml", "agent = \"claude-code\"\nmodel = \"model@http://127.0.0.1:1\"\n", "configure")
+	c := newAgentHealthCache()
+	t.Cleanup(c.stop)
+	c.repos = func(context.Context) ([]watchedRepo, error) { return []watchedRepo{{RootPath: repo.Path()}}, nil }
+	c.start(cfg)
+	c.wait()
+	for range 3 {
+		c.observeAvailability(cfg)
+		c.wait()
+	}
+	assert.False(t, c.observeAvailability(cfg).checking)
+	assert.True(t, agent.SignInNeeded("claude-code"))
+}
+
 type pausedHealthContext struct {
 	context.Context //nolint:containedctx // test wrapper pauses the cache's context check
 	entered         chan struct{}

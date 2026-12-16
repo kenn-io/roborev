@@ -121,6 +121,22 @@
   // Bumped whenever `settings` is replaced or about to be, so a re-read that
   // started earlier is dropped instead of overwriting newer settings.
   let settingsGeneration = 0;
+  let sawAgentCheck = false;
+  let previousSignIn = "";
+  let agentReload: ReturnType<typeof runtime.runCommand> | undefined;
+
+  $effect(() => {
+    const signIn = `${stores.roborevDaemon?.getReviewAgentSignIn?.() ?? ""}\n${stores.roborevDaemon?.getAutomaticReviewAgentSignIn?.() ?? ""}`;
+    const signInChanged = previousSignIn !== "" && previousSignIn !== signIn;
+    previousSignIn = signIn;
+    if (signInChanged) sawAgentCheck = true;
+    if (stores.roborevDaemon?.getReviewAgentsChecking?.()) {
+      sawAgentCheck = true;
+    } else if ((sawAgentCheck || signInChanged) && settings !== null) {
+      sawAgentCheck = false;
+      void reloadAgents();
+    }
+  });
 
   const locked = $derived(!editable || saving);
   const dirty = $derived(
@@ -166,6 +182,7 @@
   onDestroy(() => {
     globalThis.removeEventListener("hashchange", syncHash);
     request?.interrupt();
+    agentReload?.interrupt();
     clearTimeout(savedTimer);
   });
 
@@ -341,28 +358,34 @@
         recheckFailed = true;
         return;
       }
-      const reload = runtime.runCommand(
-        executeRoborevRequest("reload Roborev agents", (signal) =>
-          getWebSettings({ signal }),
-        ),
-        {
-          operation: "reload Roborev agents",
-          safeContext: {},
-          onFailure: () => {
-            recheckFailed = true;
-          },
-        },
-      );
-      const exit = await reload.exit;
-      if (
-        exit._tag === "Success" &&
-        settings !== null &&
-        generation === settingsGeneration
-      ) {
-        settings.agents = exit.value.agents;
-      }
+      await reloadAgents(generation);
     } finally {
       checking = false;
+    }
+  }
+
+  async function reloadAgents(generation = settingsGeneration): Promise<void> {
+    agentReload?.interrupt();
+    const reload = runtime.runCommand(
+      executeRoborevRequest("reload Roborev agents", (signal) =>
+        getWebSettings({ signal }),
+      ),
+      {
+        operation: "reload Roborev agents",
+        safeContext: {},
+        onFailure: () => {
+          recheckFailed = true;
+        },
+      },
+    );
+    agentReload = reload;
+    const exit = await reload.exit;
+    if (
+      exit._tag === "Success" &&
+      settings !== null &&
+      generation === settingsGeneration
+    ) {
+      settings.agents = exit.value.agents;
     }
   }
 

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WebRepository, WebSettings } from "../api/generated/models";
 import { makeAppRuntime, type OwnedAppRuntime } from "../runtime/runtime";
+import { createDaemonStore } from "../stores/roborev/daemon.svelte";
 import SettingsView from "./SettingsView.svelte";
 
 const api = vi.hoisted(() => ({
@@ -23,11 +24,14 @@ const api = vi.hoisted(() => ({
 const state = vi.hoisted(() => ({
   runtime: null as OwnedAppRuntime | null,
   recheck: vi.fn(),
+  daemon: null as ReturnType<typeof createDaemonStore> | null,
 }));
 
 vi.mock("../api/generated/web-ui/web-ui", () => api);
 vi.mock("../stores/context", () => ({
-  getReviewStores: () => ({ roborevDaemon: { recheckAgents: state.recheck } }),
+  getReviewStores: () => ({
+    roborevDaemon: state.daemon ?? { recheckAgents: state.recheck },
+  }),
 }));
 vi.mock("../runtime/context", () => ({
   getAppRuntime: () => state.runtime,
@@ -81,6 +85,7 @@ describe("SettingsView", () => {
     api.getWebSettings.mockResolvedValue(makeSettings());
     api.putWebSettings.mockReset();
     state.recheck.mockReset().mockResolvedValue(true);
+    state.daemon = null;
   });
 
   afterEach(() => {
@@ -109,6 +114,47 @@ describe("SettingsView", () => {
     expect(
       screen.getByRole("option", { name: "gemini (not installed)" }),
     ).toBeInTheDocument();
+  });
+
+  it("updates agent sign-in after a pending check without losing edits", async () => {
+    const getStatus = vi
+      .fn()
+      .mockResolvedValue({ review_agents_checking: true });
+    state.daemon = createDaemonStore({
+      getStatus,
+      runtime: state.runtime!,
+      recheckAgents: state.recheck,
+    });
+    state.daemon.checkHealth();
+    await waitFor(() =>
+      expect(state.daemon?.getReviewAgentsChecking()).toBe(true),
+    );
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+    await fireEvent.input(screen.getByLabelText("Files to skip"), {
+      target: { value: "draft" },
+    });
+    const updated = makeSettings();
+    updated.agents[1] = {
+      name: "claude-code",
+      available: true,
+      sign_in_needed: true,
+    };
+    api.getWebSettings.mockResolvedValue(updated);
+    getStatus.mockResolvedValue({ review_agents_checking: false });
+    state.daemon.checkHealth();
+    await waitFor(() => expect(api.getWebSettings).toHaveBeenCalledTimes(2));
+    await fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
+    );
+    expect(
+      await screen.findByRole("option", {
+        name: "claude-code (sign-in needed)",
+      }),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+    expect(screen.getByLabelText("Files to skip")).toHaveValue("draft");
   });
 
   it("saves a changed agent and skip pattern after an edit", async () => {

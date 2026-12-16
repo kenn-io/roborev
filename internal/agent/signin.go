@@ -148,12 +148,10 @@ func ProbeSignIn(ctx context.Context, a Agent) {
 		signInProbe() ([]string, []string, bool)
 	})
 	if !ok {
-		SetProbedSignOut(a.Name(), "", false)
 		return
 	}
 	args, env, ok := p.signInProbe()
 	if !ok {
-		SetProbedSignOut(a.Name(), "", false)
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
