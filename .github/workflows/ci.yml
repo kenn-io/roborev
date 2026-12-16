@@ -645,9 +645,11 @@ jobs:
 
       - name: Start PostgreSQL
         run: |
-          image=mirror.gcr.io/library/postgres:18-alpine
+          # renovate: datasource=docker depName=postgres
+          PG_TAG=18-alpine
+          image=mirror.gcr.io/library/postgres:$PG_TAG
           if ! docker pull "$image"; then
-            image=postgres:18-alpine
+            image=postgres:$PG_TAG
             docker pull "$image"
           fi
           docker run -d --name roborev-postgres --pull never \
