@@ -66,7 +66,7 @@ func TestRunInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 	var output bytes.Buffer
 	err := RunInstall(opts, &output)
 	require.ErrorContains(t, err, "roborev-design-review-branch/SKILL.md")
-	assert.Contains(t, output.String(), "roborev-design-review")
+	assert.Contains(t, output.String(), ": roborev-design-review; replace all of them with")
 	assert.Contains(t, output.String(), "--replace")
 }
 

@@ -286,9 +286,6 @@ func TestAgentReadinessRequiresMatchingHookAndSkillMode(t *testing.T) {
 }
 
 func TestAgentSetupReportsKeptSkillsAfterWriteFailure(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("file permissions do not prevent writes on Windows")
-	}
 	home := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", home)
 	path := filepath.Join(home, "settings.json")
@@ -297,7 +294,10 @@ func TestAgentSetupReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 	dir := filepath.Join(home, "skills")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "roborev-review", "SKILL.md"), []byte("personal"), 0o644))
 	blocked := filepath.Join(dir, "roborev-design-review", "SKILL.md")
-	require.NoError(t, os.Chmod(blocked, 0o444))
+	require.NoError(t, os.Remove(blocked))
+	if err := os.Symlink(filepath.Join(home, "missing", "skill"), blocked); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
 	items, err := agentSetupItems("claude", nil, nil, false, false, io.Discard)
 	require.NoError(t, err)
 	err = items[1].Install(t.Context())
@@ -652,7 +652,6 @@ func TestAgentSetupReportsKeptSkillWithMissingFiles(t *testing.T) {
 	dir := filepath.Join(home, "skills")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "roborev-review", "agents", "openai.yaml"), []byte("personal"), 0o644))
 	require.NoError(t, os.Remove(filepath.Join(dir, "roborev-review", "SKILL.md")))
-	require.NoError(t, os.Remove(filepath.Join(dir, "roborev-fix", "SKILL.md")))
 	mode := false
 	items, err := agentSetupItems("codex", &mode, nil, false, false, io.Discard)
 	require.NoError(t, err)

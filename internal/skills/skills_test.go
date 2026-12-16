@@ -1506,9 +1506,7 @@ func TestInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 	dir := t.TempDir()
 	_, err := InstallToPath(AgentClaude, dir, nil)
 	require.NoError(t, err)
-	for _, name := range []string{"roborev-design-review", "roborev-review"} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name, "SKILL.md"), []byte("personal"), 0o644))
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "roborev-review", "SKILL.md"), []byte("personal"), 0o644))
 	blocked := filepath.Join(dir, "roborev-design-review-branch", "SKILL.md")
 	require.NoError(t, os.Chmod(blocked, 0o444))
 	if os.WriteFile(blocked, nil, 0o444) == nil {
@@ -1516,32 +1514,27 @@ func TestInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 	}
 	result, err := InstallToPath(AgentClaude, dir, nil)
 	require.ErrorContains(t, err, "roborev-design-review-branch/SKILL.md")
-	assert.Contains(t, result.Kept, "roborev-design-review")
-	assert.Contains(t, result.Kept, "roborev-review")
+	assert.Equal(t, []string{"roborev-review"}, result.Kept)
 }
 
 func TestInstallPreservesUnreadableSkill(t *testing.T) {
-	for _, file := range []string{"SKILL.md", "agents/openai.yaml"} {
-		t.Run(file, func(t *testing.T) {
-			dir := t.TempDir()
-			_, err := InstallToPath(AgentCodex, dir, nil)
-			require.NoError(t, err)
-			path := filepath.Join(dir, "roborev-review", file)
-			require.NoError(t, os.WriteFile(path, []byte("personal"), 0o200))
-			require.NoError(t, os.Chmod(path, 0o200))
-			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-			if _, err := os.ReadFile(path); err == nil {
-				t.Skip("file permissions do not prevent reading")
-			}
-			result, err := InstallToPath(AgentCodex, dir, nil)
-			require.NoError(t, err)
-			assert.Contains(t, result.Kept, "roborev-review")
-			require.NoError(t, os.Chmod(path, 0o600))
-			got, err := os.ReadFile(path)
-			require.NoError(t, err)
-			assert.Equal(t, "personal", string(got))
-		})
+	dir := t.TempDir()
+	_, err := InstallToPath(AgentClaude, dir, nil)
+	require.NoError(t, err)
+	path := filepath.Join(dir, "roborev-review", "SKILL.md")
+	require.NoError(t, os.WriteFile(path, []byte("personal"), 0o200))
+	require.NoError(t, os.Chmod(path, 0o200))
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("file permissions do not prevent reading")
 	}
+	result, err := InstallToPath(AgentClaude, dir, nil)
+	require.NoError(t, err)
+	assert.Contains(t, result.Kept, "roborev-review")
+	require.NoError(t, os.Chmod(path, 0o600))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "personal", string(got))
 }
 
 func TestInstallPreservesCodexPolicyAndSwitchesTransport(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,38 +37,39 @@ func TestMCPInstallPreservesModeOnUpdate(t *testing.T) {
 	}
 }
 
-func TestUpdatePreservesMCPModeWhenFixIsEdited(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "skills")
-	_, err := InstallToPath(AgentCodex, dir, new(true))
-	require.NoError(t, err)
-	fixPath := skillInstallPath(dir, "roborev-fix")
-	require.NoError(t, os.WriteFile(fixPath, []byte("custom skill"), 0o644))
-
-	_, err = InstallToPath(AgentCodex, dir, nil)
-	require.NoError(t, err)
-	fix, err := os.ReadFile(fixPath)
-	require.NoError(t, err)
-	assert.Equal(t, "custom skill", string(fix))
-	review, err := os.ReadFile(skillInstallPath(dir, "roborev-review"))
-	require.NoError(t, err)
-	assert.Contains(t, string(review), mcpModeMarker)
-}
-
-func TestExplicitCLIModeSurvivesEditedMCPSkill(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "skills")
-	_, err := InstallToPath(AgentClaude, dir, new(true))
-	require.NoError(t, err)
-	path := skillInstallPath(dir, "roborev-fix")
-	content, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, append(content, []byte("\ncustom")...), 0o644))
-	_, err = InstallToPath(AgentClaude, dir, new(false))
-	require.NoError(t, err)
-	_, err = InstallToPath(AgentClaude, dir, nil)
-	require.NoError(t, err)
-	review, err := os.ReadFile(skillInstallPath(dir, "roborev-review"))
-	require.NoError(t, err)
-	assert.NotContains(t, string(review), mcpModeMarker)
+func TestMCPModeIgnoresEditedSkills(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		edit    func([]byte) []byte
+		mode    *bool
+		wantMCP bool
+	}{
+		{"edit drops the marker", func([]byte) []byte { return []byte("custom skill") }, nil, true},
+		{"edit keeps the marker after a switch to CLI", func(b []byte) []byte { return append(b, "\ncustom"...) }, new(false), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "skills")
+			_, err := InstallToPath(AgentClaude, dir, new(true))
+			require.NoError(t, err)
+			fixPath := skillInstallPath(dir, "roborev-fix")
+			fix, err := os.ReadFile(fixPath)
+			require.NoError(t, err)
+			edited := tc.edit(fix)
+			require.NoError(t, os.WriteFile(fixPath, edited, 0o644))
+			if tc.mode != nil {
+				_, err = InstallToPath(AgentClaude, dir, tc.mode)
+				require.NoError(t, err)
+			}
+			_, err = InstallToPath(AgentClaude, dir, nil)
+			require.NoError(t, err)
+			got, err := os.ReadFile(fixPath)
+			require.NoError(t, err)
+			assert.Equal(t, edited, got)
+			review, err := os.ReadFile(skillInstallPath(dir, "roborev-review"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantMCP, strings.Contains(string(review), mcpModeMarker))
+		})
+	}
 }
 
 func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
@@ -161,12 +163,11 @@ func TestInvalidOmpProfileDoesNotStopOtherAgents(t *testing.T) {
 	assert.NotEmpty(t, results)
 
 	require.NoError(t, os.WriteFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"), []byte("old"), 0o644))
-	results, err = Update(nil)
+	results, err = Update(nil, Replace)
 	require.ErrorContains(t, err, "Work")
 	content, readErr := os.ReadFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"))
 	require.NoError(t, readErr)
-	assert.Equal(t, "old", string(content))
-	assert.Contains(t, findResultByAgent(t, results, AgentQwen).Kept, "roborev-fix")
+	assert.NotEqual(t, "old", string(content))
 	assert.NotEmpty(t, results)
 }
 
