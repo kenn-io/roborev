@@ -125,7 +125,8 @@ func skillsCmd() *cobra.Command {
 		},
 	}
 
-	var installPath, installAgent string
+	var installPath string
+	var installAgent string
 	var installMCP, updateMCP bool
 	var installReplace, updateReplace []string
 	installCmd := &cobra.Command{
