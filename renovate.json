@@ -4,6 +4,9 @@
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
   "enabledManagers": ["bun", "dockerfile", "github-actions", "gomod", "pep621"],
+  "dockerfile": {
+    "registryAliases": {"mirror.gcr.io": "docker.io"}
+  },
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
@@ -34,7 +37,7 @@
     {
       "description": ["Stay on Debian 12 (bookworm) until the golang build stage moves off bookworm."],
       "matchManagers": ["dockerfile"],
-      "matchPackageNames": ["debian", "mirror.gcr.io/library/debian"],
+      "matchPackageNames": ["debian", "docker.io/library/debian"],
       "allowedVersions": "<13"
     },
     {
