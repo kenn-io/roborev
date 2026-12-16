@@ -643,14 +643,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.0
+
       - name: Start PostgreSQL
         run: |
           # renovate: datasource=docker depName=postgres
           PG_TAG=18-alpine
           image=mirror.gcr.io/library/postgres:$PG_TAG
-          if ! docker pull "$image"; then
+          if ! kit-retry 3 5 docker pull "$image"; then
             image=postgres:$PG_TAG
-            docker pull "$image"
+            kit-retry 3 5 docker pull "$image"
           fi
           docker run -d --name roborev-postgres --pull never \
             -e POSTGRES_USER=roborev_test \
