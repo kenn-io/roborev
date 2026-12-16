@@ -170,10 +170,8 @@ This command is idempotent - running it multiple times is safe.`,
 					return fmt.Errorf("--path cannot be empty")
 				}
 				result, err := skills.InstallToPath(skills.Agent(installAgent), installPath, mode, opts...)
-				if err != nil {
-					return err
-				}
 				results = []skills.InstallResult{result}
+				installErr = err
 			} else {
 				results, installErr = skills.Install(mode, opts...)
 			}

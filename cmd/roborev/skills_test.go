@@ -109,3 +109,37 @@ func TestSkillsUpdateReportsKeptInLastLine(t *testing.T) {
 	assert.Contains(t, last, "roborev skills update --mcp=true --replace")
 	assert.NotContains(t, last, "--path")
 }
+
+func TestSkillsReportsKeptAfterWriteFailure(t *testing.T) {
+	for _, operation := range []string{"install-path", "install", "update"} {
+		t.Run(operation, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", home)
+			dir := filepath.Join(home, "skills")
+			cmd := skillsCmd()
+			cmd.SetArgs([]string{"install", "--path", dir})
+			require.NoError(t, cmd.Execute())
+			kept := filepath.Join(dir, "roborev-design-review", "SKILL.md")
+			require.NoError(t, os.WriteFile(kept, []byte("personal"), 0o644))
+			blocked := filepath.Join(dir, "roborev-design-review-branch", "SKILL.md")
+			require.NoError(t, os.Remove(blocked))
+			if err := os.Symlink(filepath.Join(home, "missing", "skill"), blocked); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			args := []string{"skills", operation}
+			if operation == "install-path" {
+				args = []string{"skills", "install", "--path", dir}
+			}
+			var stderr strings.Builder
+			root := newRootCmd()
+			root.SetErr(&stderr)
+			require.Equal(t, 1, executeCLI(root, args))
+			assert.Contains(t, stderr.String(), "roborev-design-review-branch/SKILL.md")
+			assert.Contains(t, stderr.String(), "claude roborev-design-review")
+			assert.Contains(t, stderr.String(), "--replace")
+			content, err := os.ReadFile(kept)
+			require.NoError(t, err)
+			assert.Equal(t, "personal", string(content))
+		})
+	}
+}

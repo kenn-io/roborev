@@ -50,6 +50,26 @@ func TestClaudeKitInstallOptionsKeepExecutableAndArguments(t *testing.T) {
 	assert.Equal(t, []string{"agent-hook", "run", "--agent", "claude", agentHookMarker}, opts.Arguments)
 }
 
+func TestRunInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "settings.json")
+	opts := InstallOptions{Agent: "claude", ConfigPath: path, Executable: "/opt/bin/roborev"}
+	require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+	dir := filepath.Join(root, "skills")
+	kept := filepath.Join(dir, "roborev-design-review", "SKILL.md")
+	require.NoError(t, os.WriteFile(kept, []byte("personal"), 0o644))
+	blocked := filepath.Join(dir, "roborev-design-review-branch", "SKILL.md")
+	require.NoError(t, os.Remove(blocked))
+	if err := os.Symlink(filepath.Join(root, "missing", "skill"), blocked); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var output bytes.Buffer
+	err := RunInstall(opts, &output)
+	require.ErrorContains(t, err, "roborev-design-review-branch/SKILL.md")
+	assert.Contains(t, output.String(), "roborev-design-review")
+	assert.Contains(t, output.String(), "--replace")
+}
+
 func TestCommandAgentRequiresExactlyOneSelection(t *testing.T) {
 	tests := []struct {
 		name    string

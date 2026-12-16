@@ -122,11 +122,11 @@ func Install(mcp *bool, opts ...Option) ([]InstallResult, error) {
 			}
 		}
 		result, err := installAgent(spec, mcp, opts...)
+		results = append(results, result)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s skills: %w", spec.agent, err))
 			continue
 		}
-		results = append(results, result)
 	}
 	return results, errors.Join(errs...)
 }
@@ -414,11 +414,11 @@ func Update(mcp *bool, opts ...Option) ([]InstallResult, error) {
 		}
 
 		result, err := installAgent(spec, mcp, opts...)
+		results = append(results, result)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("update %s skills: %w", spec.agent, err))
 			continue
 		}
-		results = append(results, result)
 	}
 
 	return results, errors.Join(errs...)
@@ -534,12 +534,20 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) 
 
 func customized(skillDir string, skill embeddedSkill) bool {
 	content, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	var policy []byte
+	var policyErr error
+	if skill.OpenAIYAML != nil {
+		policy, policyErr = os.ReadFile(filepath.Join(skillDir, "agents", "openai.yaml"))
+	}
+	return customizedContent(skill, content, err, policy, policyErr)
+}
+
+func customizedContent(skill embeddedSkill, content []byte, err error, policy []byte, policyErr error) bool {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !bytes.Equal(content, skill.Content) && !bytes.Equal(content, renderMCPSkill(skill.Content)) {
 		return true
 	}
 	if skill.OpenAIYAML != nil {
-		content, err = os.ReadFile(filepath.Join(skillDir, "agents", "openai.yaml"))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !bytes.Equal(content, skill.OpenAIYAML) {
+		if policyErr != nil && !errors.Is(policyErr, fs.ErrNotExist) || policyErr == nil && !bytes.Equal(policy, skill.OpenAIYAML) {
 			return true
 		}
 	}
@@ -662,12 +670,16 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 	skillsDir := filepath.Join(configDir, "skills")
 	status.MCP = installedMCPMode(skillsDir)
 	for _, skill := range embedded {
-		if customized(filepath.Join(skillsDir, skill.DirName), skill) {
+		installedPath := skillInstallPath(skillsDir, skill.DirName)
+		installedContent, err := os.ReadFile(installedPath)
+		var installedPolicy []byte
+		var policyErr error
+		if skill.OpenAIYAML != nil {
+			installedPolicy, policyErr = os.ReadFile(filepath.Join(skillsDir, skill.DirName, "agents", "openai.yaml"))
+		}
+		if customizedContent(skill, installedContent, err, installedPolicy, policyErr) {
 			status.Kept = append(status.Kept, skill.DirName)
 		}
-		installedPath := skillInstallPath(skillsDir, skill.DirName)
-
-		installedContent, err := os.ReadFile(installedPath)
 		if err != nil {
 			status.Skills[skill.DirName] = SkillMissing
 			continue
@@ -682,8 +694,7 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 		}
 
 		if skill.OpenAIYAML != nil {
-			installedPolicy, err := os.ReadFile(filepath.Join(skillsDir, skill.DirName, "agents", "openai.yaml"))
-			if err != nil || !bytes.Equal(installedPolicy, skill.OpenAIYAML) {
+			if policyErr != nil || !bytes.Equal(installedPolicy, skill.OpenAIYAML) {
 				status.Skills[skill.DirName] = SkillOutdated
 				continue
 			}
