@@ -392,12 +392,24 @@ func (db *DB) SetRepoIdentity(repoID int64, identity string) error {
 	return nil
 }
 
+// AmbiguousRepoIdentityError lists the checkouts sharing a repo identity, such
+// as two clones of the same remote.
+type AmbiguousRepoIdentityError struct {
+	Identity string
+	Paths    []string
+}
+
+func (e *AmbiguousRepoIdentityError) Error() string {
+	return fmt.Sprintf("repository identity %q is ambiguous; use a repository path:\n  %s",
+		e.Identity, strings.Join(e.Paths, "\n  "))
+}
+
 // GetRepoByIdentity finds a repo by its identity.
-// Returns nil if not found, error if duplicates exist.
+// Returns nil if not found, AmbiguousRepoIdentityError if duplicates exist.
 func (db *DB) GetRepoByIdentity(identity string) (*Repo, error) {
 	rows, err := db.Query(`
 		SELECT id, root_path, name, created_at, identity
-		FROM repos WHERE identity = ?
+		FROM repos WHERE identity = ? ORDER BY root_path
 	`, identity)
 	if err != nil {
 		return nil, fmt.Errorf("query repo by identity: %w", err)
@@ -405,12 +417,8 @@ func (db *DB) GetRepoByIdentity(identity string) (*Repo, error) {
 	defer rows.Close()
 
 	var r Repo
-	var count int
+	var paths []string
 	for rows.Next() {
-		count++
-		if count > 1 {
-			return nil, fmt.Errorf("multiple repos found with identity %q", identity)
-		}
 		var createdAt string
 		var identityVal sql.NullString
 		if err := rows.Scan(&r.ID, &r.RootPath, &r.Name, &createdAt, &identityVal); err != nil {
@@ -420,11 +428,15 @@ func (db *DB) GetRepoByIdentity(identity string) (*Repo, error) {
 		if identityVal.Valid {
 			r.Identity = identityVal.String
 		}
+		paths = append(paths, r.RootPath)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("get repo by identity: %w", err)
 	}
-	if count == 0 {
+	if len(paths) > 1 {
+		return nil, &AmbiguousRepoIdentityError{Identity: identity, Paths: paths}
+	}
+	if len(paths) == 0 {
 		return nil, nil
 	}
 	return &r, nil

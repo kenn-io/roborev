@@ -632,10 +632,11 @@ func normalizeSearchInput(in searchInput) (SearchQuery, error) {
 	}, nil
 }
 
-// isRepoNameAmbiguityMessage recognizes the daemon's catalog diagnostic so MCP
-// can preserve checkout paths while still hiding arbitrary backend errors.
-func isRepoNameAmbiguityMessage(message string) bool {
-	return strings.HasPrefix(message, `repository name "`) &&
+// isRepoAmbiguityMessage recognizes the daemon's catalog diagnostic for a repo
+// name or identity shared by several checkouts, so MCP can preserve checkout
+// paths while still hiding arbitrary backend errors.
+func isRepoAmbiguityMessage(message string) bool {
+	return (strings.HasPrefix(message, `repository name "`) || strings.HasPrefix(message, `repository identity "`)) &&
 		strings.Contains(message, "\" is ambiguous; use a repository path:\n  ")
 }
 
@@ -646,7 +647,7 @@ func privateSearchError(err error) error {
 	}
 	switch backendErr.Code {
 	case ErrorCodeInvalidArgument:
-		if backendErr.Message == "repository not found" || backendErr.Message == "search request is invalid" || isRepoNameAmbiguityMessage(backendErr.Message) {
+		if backendErr.Message == "repository not found" || backendErr.Message == "search request is invalid" || isRepoAmbiguityMessage(backendErr.Message) {
 			return NewError(ErrorCodeInvalidArgument, backendErr.Message)
 		}
 		return NewError(ErrorCodeInvalidArgument, "search request is invalid")

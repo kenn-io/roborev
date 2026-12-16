@@ -158,6 +158,8 @@ func (b mcpBackend) Search(
 		message := "search request is invalid"
 		if ambiguity, ok := errors.AsType[*storage.AmbiguousRepoNameError](err); ok {
 			message = ambiguity.Error()
+		} else if ambiguity, ok := errors.AsType[*storage.AmbiguousRepoIdentityError](err); ok {
+			message = ambiguity.Error()
 		} else if errors.Is(err, errSearchRepoNotFound) {
 			message = errSearchRepoNotFound.Error()
 		}

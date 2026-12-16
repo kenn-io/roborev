@@ -1,8 +1,8 @@
 package storage
 
 import (
+	"errors"
 	"path/filepath"
-	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -242,8 +242,11 @@ func TestGetRepoByIdentity_DuplicateError(t *testing.T) {
 
 	// GetRepoByIdentity should return error for duplicates
 	_, err = db.GetRepoByIdentity("same-id")
-	require.Error(t, err)
-	assert.True(t, regexp.MustCompile(`multiple repos found`).MatchString(err.Error()))
+	ambiguity, ok := errors.AsType[*AmbiguousRepoIdentityError](err)
+	require.True(t, ok, "want AmbiguousRepoIdentityError, got %v", err)
+	assert.Equal(t, "same-id", ambiguity.Identity)
+	assert.Equal(t, []string{"/path1", "/path2"}, ambiguity.Paths)
+	assert.Equal(t, "repository identity \"same-id\" is ambiguous; use a repository path:\n  /path1\n  /path2", err.Error())
 }
 
 func TestCommitsMigration_SameSHADifferentRepos(t *testing.T) {

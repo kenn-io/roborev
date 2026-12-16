@@ -134,6 +134,9 @@ func (s *Server) humaSearchReviews(
 		if ambiguity, ok := errors.AsType[*storage.AmbiguousRepoNameError](err); ok {
 			return nil, huma.Error409Conflict(ambiguity.Error())
 		}
+		if ambiguity, ok := errors.AsType[*storage.AmbiguousRepoIdentityError](err); ok {
+			return nil, huma.Error409Conflict(ambiguity.Error())
+		}
 		switch {
 		case errors.Is(err, errSearchRepoNotFound):
 			return nil, huma.Error400BadRequest(errSearchRepoNotFound.Error())
@@ -248,6 +251,9 @@ func (s *Server) resolveSearchRepo(identifier string) (int64, error) {
 	repo, err := s.db.FindRepo(identifier)
 	if errors.Is(err, sql.ErrNoRows) {
 		repo, err = s.db.GetRepoByIdentity(identifier)
+	}
+	if _, ok := errors.AsType[*storage.AmbiguousRepoIdentityError](err); ok {
+		return 0, err
 	}
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", errSearchRepoLookup, err)

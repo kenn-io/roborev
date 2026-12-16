@@ -307,7 +307,7 @@ func searchHTTPStatusError(resp *http.Response, mode string) error {
 
 	switch resp.StatusCode {
 	case http.StatusConflict:
-		if isRepoNameAmbiguityMessage(reason) {
+		if isRepoAmbiguityMessage(reason) {
 			return NewError(ErrorCodeInvalidArgument, reason)
 		}
 		return NewError(ErrorCodeInvalidArgument, "search request is invalid")

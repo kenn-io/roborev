@@ -610,6 +610,24 @@ func TestSearchRejectsAmbiguousRepoName(t *testing.T) {
 	assert.Empty(t, searcher.params)
 }
 
+func TestSearchRejectsAmbiguousRepoIdentity(t *testing.T) {
+	searcher := &recordingReviewSearcher{}
+	server := newSearchHTTPServer(t, searcher)
+	// Two clones of the same remote share an identity.
+	var paths []string
+	for _, checkout := range []string{"first", "second"} {
+		repo, err := server.db.GetOrCreateRepo(filepath.Join(t.TempDir(), checkout), "github.com/example/widgets")
+		require.NoError(t, err)
+		paths = append(paths, repo.RootPath)
+	}
+	response := executeSearch(t.Context(), server, url.Values{"q": {"needle"}, "repo": {"github.com/example/widgets"}})
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	for _, path := range paths {
+		assert.Contains(t, response.Body.String(), path)
+	}
+	assert.Empty(t, searcher.params)
+}
+
 func TestSearchEveryWordHintEligibility(t *testing.T) {
 	for _, tc := range []struct {
 		name, query                  string
