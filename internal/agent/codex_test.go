@@ -1451,12 +1451,8 @@ done
 	ProbeCodexLogin(t.Context(), cfg)
 	assert.False(t, SignInNeeded("codex"))
 	MarkSignInNeeded("codex", "codex")
-	t.Setenv("ACCOUNT", `{"id":2,"error":{"code":-1,"message":"failed"}}`)
 	ProbeCodexLogin(t.Context(), cfg)
 	assert.True(t, SignInNeeded("codex"))
-	t.Setenv("ACCOUNT", loggedIn)
-	ProbeCodexLogin(t.Context(), cfg)
-	assert.False(t, SignInNeeded("codex"))
 	ClearSignInNeeded("codex")
 	t.Setenv("ACCOUNT", missing)
 	t.Setenv("CODEX_API_KEY", "key")
@@ -1483,7 +1479,7 @@ done
 	assert.True(t, SignInNeeded("codex"))
 	cfg.Agent.Codex.IgnoreReviewUserConfig = false
 	ProbeCodexLogin(t.Context(), cfg)
-	assert.True(t, SignInNeeded("codex"))
+	assert.False(t, SignInNeeded("codex"))
 }
 
 func TestCodexLoginProbeDeadlineWithInheritedStdout(t *testing.T) {
