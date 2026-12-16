@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -42,6 +43,11 @@ func TestSkillsInstallRejectsAgentWithoutPath(t *testing.T) {
 	require.EqualError(t, err, "--agent requires --path")
 }
 
+func TestSkillsInstallRetryWindowsQuotesPathForPowerShell(t *testing.T) {
+	command := skillsInstallRetry(`C:\Users\%NAME%\$profile's skills`, "codex", true)
+	assert.Equal(t, `PowerShell: roborev agent skills install --path 'C:\Users\%NAME%\$profile''s skills' --agent 'codex'`, command)
+}
+
 func TestSkillsInstallRejectsEmptyPath(t *testing.T) {
 	cmd := skillsCmd()
 	cmd.SetArgs([]string{"install", "--path="})
@@ -78,7 +84,7 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			file := filepath.Join(dir, "roborev-review", "SKILL.md")
 			require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
 			args := install
-			want := "roborev agent skills install --path " + setupArg(dir) + " --agent " + setupArg(agent) + " --mcp=true --replace"
+			want := skillsInstallRetry(dir, agent, runtime.GOOS == "windows") + " --mcp=true --replace"
 			if operation == "update" {
 				args = []string{"skills", "update", "--mcp=true"}
 				want = "roborev agent skills update --mcp=true --replace"

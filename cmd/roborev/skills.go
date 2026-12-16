@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -10,6 +11,14 @@ import (
 
 	"go.kenn.io/roborev/internal/skills"
 )
+
+func skillsInstallRetry(path, agent string, windows bool) string {
+	if windows {
+		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+		return "PowerShell: roborev agent skills install --path " + quote(path) + " --agent " + quote(agent)
+	}
+	return "roborev agent skills install --path " + setupArg(path) + " --agent " + setupArg(agent)
+}
 
 func skillsCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -244,7 +253,7 @@ This command is idempotent - running it multiple times is safe.`,
 
 			retry := "roborev agent skills install"
 			if pathChanged {
-				retry += " --path " + setupArg(installPath) + " --agent " + setupArg(installAgent)
+				retry = skillsInstallRetry(installPath, installAgent, runtime.GOOS == "windows")
 			}
 			return keptSkillsError(installErr, kept, retry, mode)
 		},

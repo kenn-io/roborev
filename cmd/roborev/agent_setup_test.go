@@ -663,7 +663,7 @@ func TestAgentSetupReportsKeptSkillWithMissingFiles(t *testing.T) {
 			assert.Contains(t, status.Reason, "roborev-review")
 			assert.Contains(t, status.NextStep, "roborev agent skills install --path ")
 			assert.Contains(t, status.NextStep, "--mcp=false --replace")
-			assert.Contains(t, status.NextStep, setupArg(dir))
+			assert.Contains(t, status.NextStep, skillsInstallRetry(dir, "codex", runtime.GOOS == "windows"))
 			return
 		}
 	}

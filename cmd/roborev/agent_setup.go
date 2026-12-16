@@ -275,7 +275,7 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 	if err != nil {
 		return nil, err
 	}
-	replace := fmt.Sprintf("roborev agent skills install --path %s --agent %s --mcp=%t --replace", setupArg(agenthook.SkillsDir(agent, path)), name, selected)
+	replace := fmt.Sprintf("%s --mcp=%t --replace", skillsInstallRetry(agenthook.SkillsDir(agent, path), name, runtime.GOOS == "windows"), selected)
 	items = append(items, agentsetup.Item{
 		Name: "bundled skills",
 		Install: func(context.Context) error {
