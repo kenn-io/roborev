@@ -78,13 +78,13 @@ func TestSkillsInstallReportsKeptInLastLine(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 	last := lines[len(lines)-1]
 	assert.Contains(t, last, "codex roborev-review")
-	assert.Contains(t, last, "roborev skills install --path "+setupArg(dir)+" --agent "+setupArg("codex")+" --mcp=true --replace")
+	assert.Contains(t, last, "roborev skills install --path "+setupArg(dir)+" --agent "+setupArg("codex")+" --mcp=true --replace roborev-review")
 	data, err := os.ReadFile(file)
 	require.NoError(t, err)
 	assert.Equal(t, "personal", string(data))
 	root = newRootCmd()
 	root.SetErr(&stderr)
-	require.Equal(t, 0, executeCLI(root, append(args, "--replace")))
+	require.Equal(t, 0, executeCLI(root, append(args, "--replace", "roborev-review")))
 	data, err = os.ReadFile(file)
 	require.NoError(t, err)
 	assert.NotEqual(t, "personal", string(data))
@@ -106,7 +106,7 @@ func TestSkillsUpdateReportsKeptInLastLine(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 	last := lines[len(lines)-1]
 	assert.Contains(t, last, "claude roborev-review")
-	assert.Contains(t, last, "roborev skills update --mcp=true --replace")
+	assert.Contains(t, last, "roborev skills update --mcp=true --replace roborev-review")
 	assert.NotContains(t, last, "--path")
 }
 
@@ -142,4 +142,45 @@ func TestSkillsReportsKeptAfterWriteFailure(t *testing.T) {
 			assert.Equal(t, "personal", string(content))
 		})
 	}
+}
+
+func TestSkillsReplaceOnlyNamedSkill(t *testing.T) {
+	dir := t.TempDir()
+	args := []string{"skills", "install", "--path", dir}
+	require.Equal(t, 0, executeCLI(newRootCmd(), args))
+	old := filepath.Join(dir, "roborev-fix", "SKILL.md")
+	personal := filepath.Join(dir, "roborev-review", "SKILL.md")
+	require.NoError(t, os.WriteFile(old, []byte("older"), 0o644))
+	require.NoError(t, os.WriteFile(personal, []byte("personal"), 0o644))
+	var stderr strings.Builder
+	root := newRootCmd()
+	root.SetErr(&stderr)
+	assert.Equal(t, 1, executeCLI(root, append(args, "--replace", "roborev-fix")))
+	content, err := os.ReadFile(old)
+	require.NoError(t, err)
+	assert.NotEqual(t, "older", string(content))
+	content, err = os.ReadFile(personal)
+	require.NoError(t, err)
+	assert.Equal(t, "personal", string(content))
+	assert.Contains(t, stderr.String(), "--replace roborev-review")
+}
+
+func TestSkillsReportsLaterKeptAfterWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	cmd := skillsCmd()
+	cmd.SetArgs([]string{"install", "--path", dir})
+	require.NoError(t, cmd.Execute())
+	blocked := filepath.Join(dir, "roborev-design-review", "SKILL.md")
+	require.NoError(t, os.Remove(blocked))
+	if err := os.Symlink(filepath.Join(dir, "missing", "skill"), blocked); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	kept := filepath.Join(dir, "roborev-review", "SKILL.md")
+	require.NoError(t, os.WriteFile(kept, []byte("personal"), 0o644))
+	var stderr strings.Builder
+	root := newRootCmd()
+	root.SetErr(&stderr)
+	assert.Equal(t, 1, executeCLI(root, []string{"skills", "install", "--path", dir}))
+	assert.Contains(t, stderr.String(), "roborev-design-review/SKILL.md")
+	assert.Contains(t, stderr.String(), "roborev-review")
 }

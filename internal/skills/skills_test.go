@@ -321,7 +321,7 @@ func TestUpdateAddsCodexPolicyToSkillOnlyInstall(t *testing.T) {
 	skill := expectedSkillDirNamesForAgent(t, AgentCodex)[0]
 	createMockSkill(t, tmpHome, AgentCodex, skill)
 
-	results, err := Update(nil, Replace)
+	results, err := Update(nil, Replace(expectedSkillDirNamesForAgent(t, AgentCodex)...))
 	require.NoError(t, err)
 	findResultByAgent(t, results, AgentCodex)
 
@@ -717,7 +717,7 @@ func TestUpdateOnlyUpdatesInstalled(t *testing.T) {
 			tmpHome := setupTestEnv(t)
 			tt.setup(t, tmpHome)
 
-			results, err := Update(nil, Replace)
+			results, err := Update(nil, Replace(expectedSkillDirNamesForAgent(t, AgentCodex)...))
 			require.NoError(t, err, "Update failed: %v", err)
 			requireResultCount(t, results, tt.wantResults)
 
@@ -1497,7 +1497,7 @@ func TestInstallPreservesDifferingSkills(t *testing.T) {
 			got, err := os.ReadFile(file)
 			require.NoError(t, err)
 			assert.Equal(t, content, string(got))
-			result, err = InstallToPath(AgentClaude, dir, nil, Replace)
+			result, err = InstallToPath(AgentClaude, dir, nil, Replace("roborev-review"))
 			require.NoError(t, err)
 			assert.Empty(t, result.Kept)
 			got, err = os.ReadFile(file)

@@ -394,11 +394,14 @@ found).
 
 ## Updating Skills
 
-Skills are updated automatically when you run:
+Run this command to update skills:
 
 ```bash
 roborev update
 ```
+
+Skills that differ from the bundled version are kept. The command reports them
+and shows how to replace each one.
 
 ## How It Works
 

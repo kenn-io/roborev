@@ -641,7 +641,7 @@ func TestAgentSetupReportsKeptSkillWithMissingFiles(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, agentsetup.StateModified, status.State)
 			assert.Contains(t, status.Reason, "roborev-review")
-			assert.Contains(t, status.NextStep, "--mcp=false --replace")
+			assert.Contains(t, status.NextStep, "--mcp=false --replace roborev-review")
 			assert.Contains(t, status.NextStep, setupArg(dir))
 			return
 		}

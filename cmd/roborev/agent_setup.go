@@ -283,7 +283,7 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 			states := slices.Collect(maps.Values(status.Skills))
 			if len(status.Kept) > 0 {
 				dir := agenthook.SkillsDir(agent, path)
-				return agentsetup.Status{State: agentsetup.StateModified, Reason: "kept skills that differ from this release: " + strings.Join(status.Kept, ", "), NextStep: fmt.Sprintf("roborev skills install --path %s --agent %s --mcp=%t --replace", setupArg(dir), name, selected)}, nil
+				return agentsetup.Status{State: agentsetup.StateModified, Reason: "kept skills that differ from this release: " + strings.Join(status.Kept, ", "), NextStep: replaceHints(status.Kept, fmt.Sprintf("roborev skills install --path %s --agent %s --mcp=%t", setupArg(dir), name, selected))}, nil
 			}
 			switch {
 			case !status.Available || len(states) == 0 || slices.Contains(states, skills.SkillMissing):

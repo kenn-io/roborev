@@ -125,9 +125,9 @@ func skillsCmd() *cobra.Command {
 		},
 	}
 
-	var installPath string
-	var installAgent string
-	var installMCP, updateMCP, installReplace, updateReplace bool
+	var installPath, installAgent string
+	var installMCP, updateMCP bool
+	var installReplace, updateReplace []string
 	installCmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install roborev skills for AI agents",
@@ -160,8 +160,8 @@ This command is idempotent - running it multiple times is safe.`,
 			}
 
 			var opts []skills.Option
-			if installReplace {
-				opts = append(opts, skills.Replace)
+			if len(installReplace) > 0 {
+				opts = append(opts, skills.Replace(installReplace...))
 			}
 			var results []skills.InstallResult
 			var installErr error
@@ -259,7 +259,7 @@ This command is idempotent - running it multiple times is safe.`,
 		},
 	}
 
-	installCmd.Flags().BoolVar(&installReplace, "replace", false, "replace skills that differ from this release")
+	installCmd.Flags().StringArrayVar(&installReplace, "replace", nil, "replace the named skill (repeat for each skill)")
 	installCmd.Flags().BoolVar(&installMCP, "mcp", false, "use MCP tools in skills; --mcp=false selects CLI mode")
 	installCmd.Flags().StringVar(&installPath, "path", "", "install directly into this final skills directory")
 	installCmd.Flags().StringVar(&installAgent, "agent", string(skills.AgentClaude), "skill variant for --path (claude, codex, droid, grok, copilot, cursor, gemini, hermes, omp, qwen, or zcode)")
@@ -277,8 +277,8 @@ it only updates existing installations. Used by 'roborev update'.`,
 				mode = &updateMCP
 			}
 			var opts []skills.Option
-			if updateReplace {
-				opts = append(opts, skills.Replace)
+			if len(updateReplace) > 0 {
+				opts = append(opts, skills.Replace(updateReplace...))
 			}
 			results, err := skills.Update(mode, opts...)
 			if len(results) == 0 {
@@ -311,7 +311,7 @@ it only updates existing installations. Used by 'roborev update'.`,
 		},
 	}
 
-	updateCmd.Flags().BoolVar(&updateReplace, "replace", false, "replace skills that differ from this release")
+	updateCmd.Flags().StringArrayVar(&updateReplace, "replace", nil, "replace the named skill (repeat for each skill)")
 	updateCmd.Flags().BoolVar(&updateMCP, "mcp", false, "select MCP mode; omitted preserves the installed mode")
 	cmd.AddCommand(installCmd)
 	cmd.AddCommand(updateCmd)
@@ -323,5 +323,14 @@ func keptSkillsError(err error, kept []string, retry string) error {
 		return err
 	}
 	err = errors.Join(err, fmt.Errorf("kept skills that differ from this release (edited or older)"))
-	return withHint(err, fmt.Sprintf("kept %s; replace them with '%s --replace'", strings.Join(kept, ", "), retry))
+	return withHint(err, fmt.Sprintf("kept %s; replace one with %s", strings.Join(kept, ", "), replaceHints(kept, retry)))
+}
+
+func replaceHints(kept []string, retry string) string {
+	var hints []string
+	for _, entry := range kept {
+		name := entry[strings.LastIndex(entry, " ")+1:]
+		hints = append(hints, "'"+retry+" --replace "+name+"'")
+	}
+	return strings.Join(hints, " or ")
 }
