@@ -131,7 +131,8 @@ func TestInvalidOmpProfileDoesNotStopOtherAgents(t *testing.T) {
 	require.ErrorContains(t, err, "Work")
 	content, readErr := os.ReadFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"))
 	require.NoError(t, readErr)
-	assert.NotEqual(t, "old", string(content))
+	assert.Equal(t, "old", string(content))
+	assert.Contains(t, findResultByAgent(t, results, AgentQwen).Kept, "roborev-fix")
 	assert.NotEmpty(t, results)
 }
 

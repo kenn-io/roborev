@@ -18,10 +18,8 @@ try {
     await page.getByRole('button', { name: 'More for Claude Code' }).click();
     await page.getByRole('menuitem', { name: 'Update app skills' }).click();
   }
-  for (let i = 0; i < 40; i++) {
-    if (await readFile(target, 'utf8') !== marker) throw new Error('Personal skill was overwritten.');
-    await page.waitForTimeout(500);
-  }
+  await page.getByText(/kept .*roborev-review/i).first().waitFor({ timeout: 20000 });
+  if (await readFile(target, 'utf8') !== marker) throw new Error('Personal skill was overwritten.');
   const text = await page.locator('body').innerText();
   if (!text.includes('roborev-review') || !text.includes('--replace')) throw new Error('The conflict was not reported.');
 } finally {

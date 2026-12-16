@@ -548,10 +548,10 @@ func customized(skillDir string, skill embeddedSkill) bool {
 }
 
 func customizedContent(skill embeddedSkill, content []byte, err error, policy []byte, policyErr error) bool {
-	if err == nil && !bytes.Equal(content, skill.Content) && !bytes.Equal(content, renderMCPSkill(skill.Content)) {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !bytes.Equal(content, skill.Content) && !bytes.Equal(content, renderMCPSkill(skill.Content)) {
 		return true
 	}
-	return skill.OpenAIYAML != nil && policyErr == nil && !bytes.Equal(policy, skill.OpenAIYAML)
+	return skill.OpenAIYAML != nil && (policyErr != nil && !errors.Is(policyErr, fs.ErrNotExist) || policyErr == nil && !bytes.Equal(policy, skill.OpenAIYAML))
 }
 
 // SkillInfo describes an available skill.

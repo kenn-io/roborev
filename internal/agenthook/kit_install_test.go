@@ -67,7 +67,7 @@ func TestRunInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 	err := RunInstall(opts, &output)
 	require.ErrorContains(t, err, "roborev-design-review-branch/SKILL.md")
 	assert.Contains(t, output.String(), "roborev-design-review")
-	assert.Contains(t, output.String(), "--replace")
+	assert.Contains(t, output.String(), "--replace roborev-design-review")
 }
 
 func TestCommandAgentRequiresExactlyOneSelection(t *testing.T) {
@@ -141,7 +141,7 @@ func TestRunInstallUsesKitForQwen(t *testing.T) {
 	assert.Contains(t, stdout.String(), "installed Qwen Code agent hooks")
 }
 
-func TestRunInstallInstallsAndUpdatesBundledSkillsForSupportedProfiles(t *testing.T) {
+func TestRunInstallKeepsDifferingBundledSkillsForSupportedProfiles(t *testing.T) {
 	tests := []struct {
 		agent      string
 		configName string
