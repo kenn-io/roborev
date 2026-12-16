@@ -7,9 +7,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/git"
@@ -24,6 +26,7 @@ func TestGitUnavailable(t *testing.T) {
 	require.ErrorContains(t, err, "can't run Git")
 	require.ErrorContains(t, err, "git-scm.com/downloads")
 	require.NoError(t, git.GitUnavailable(t.Context(), errors.New("other error")))
+	require.NoError(t, git.GitUnavailable(t.Context(), &gitcmd.GitError{Err: fmt.Errorf("start: %w", syscall.EAGAIN)}))
 
 	for _, tc := range []struct {
 		name, script            string

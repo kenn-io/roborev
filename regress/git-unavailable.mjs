@@ -11,6 +11,17 @@ const scratch = await mkdtemp(join(tmpdir(), "roborev-git-unavailable-"));
 const data = join(scratch, "data"), home = join(scratch, "home"), checkout = join(scratch, "checkout"), bin = join(scratch, "bin"), nonCheckout = join(scratch, "not-a-repo");
 const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 let daemon, browser;
+const failures = [];
+const stopDaemon = async () => {
+  if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
+    const exited = new Promise((done) => daemon.once("exit", done));
+    daemon.kill("SIGTERM");
+    if (await Promise.race([exited.then(() => true), delay(3000).then(() => false)]) === false) {
+      daemon.kill("SIGKILL");
+      if (await Promise.race([exited.then(() => true), delay(3000).then(() => false)]) === false) throw new Error("daemon did not exit");
+    }
+  }
+};
 try {
   await Promise.all([data, home, checkout, bin, nonCheckout].map((dir) => mkdir(dir)));
   execFileSync("git", ["init", "-q", checkout]);
@@ -18,24 +29,28 @@ try {
   const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"), ROBOREV_DATA_DIR: data, ROBOREV_TELEMETRY_ENABLED: "0", PATH: bin };
   const init = (cwd) => spawnSync(resolve(binary), ["init", "--no-daemon"], { cwd, env, encoding: "utf8" });
   const failedInit = init(checkout);
-  if (failedInit.status === 0 || !failedInit.stderr.includes("can't run Git") || failedInit.stderr.includes("git init")) throw new Error(`wrong init error: ${failedInit.stderr}`);
+  if (failedInit.status === 0 || !failedInit.stderr.includes("can't run Git") || failedInit.stderr.includes("git init")) failures.push(`wrong init error: ${failedInit.stderr}`);
   const config = join(scratch, "config.toml");
   await writeFile(config, 'max_workers = 0\n[web]\nenabled = true\nlisten = "127.0.0.1:0"\n');
-  daemon = spawn(resolve(binary), ["daemon", "run", "--db", join(scratch, "reviews.db"), "--config", config, "--addr", "127.0.0.1:0"], {
-    env,
-    stdio: "inherit",
-  });
-  let origin, lastError;
-  const deadline = Date.now() + 120000;
-  while (Date.now() < deadline && !origin) {
-    if (daemon.exitCode !== null) throw new Error(`daemon exited: ${daemon.exitCode}`);
-    try {
-      const record = JSON.parse(await readFile(join(data, "runtime", `daemon.${daemon.pid}.json`), "utf8"));
-      if (record.metadata?.web_origin && (await fetch(`${record.metadata.web_origin}/api/ping`)).ok) origin = record.metadata.web_origin;
-    } catch (err) { lastError = err; }
-    if (!origin) await delay(25);
-  }
-  if (!origin) throw new Error(`daemon did not start: ${lastError}`);
+  const startDaemon = async () => {
+    daemon = spawn(resolve(binary), ["daemon", "run", "--db", join(scratch, "reviews.db"), "--config", config, "--addr", "127.0.0.1:0"], {
+      env,
+      stdio: "inherit",
+    });
+    let origin, lastError;
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline && !origin) {
+      if (daemon.exitCode !== null) throw new Error(`daemon exited: ${daemon.exitCode}`);
+      try {
+        const record = JSON.parse(await readFile(join(data, "runtime", `daemon.${daemon.pid}.json`), "utf8"));
+        if (record.metadata?.web_origin && (await fetch(`${record.metadata.web_origin}/api/ping`)).ok) origin = record.metadata.web_origin;
+      } catch (err) { lastError = err; }
+      if (!origin) await delay(25);
+    }
+    if (!origin) throw new Error(`daemon did not start: ${lastError}`);
+    return origin;
+  };
+  let origin = await startDaemon();
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
   await page.goto(`${origin}/settings`);
@@ -47,9 +62,13 @@ try {
   await page.locator("body").click({ position: { x: 1, y: 1 } });
   await page.locator(".kit-settings-section").filter({ has: notice }).screenshot({ path: resolve(screenshot) });
   const message = await notice.innerText();
-  if (!message.includes("can't run Git") || !message.includes("roborev daemon restart") || message.includes("is not inside a Git checkout")) throw new Error(`wrong notice: ${message}`);
+  if (!message.includes("can't run Git") || !message.includes("roborev daemon restart") || message.includes("is not inside a Git checkout")) failures.push(`wrong notice: ${message}`);
   await unlink(join(bin, "git"));
   await symlink(realGit, join(bin, "git"));
+  await stopDaemon();
+  origin = await startDaemon();
+  await page.goto(`${origin}/settings`);
+  await page.getByRole("button", { name: "Repositories" }).click();
   const invalidInit = init(nonCheckout);
   if (invalidInit.status === 0 || !invalidInit.stderr.includes("git init")) throw new Error(`wrong non-checkout error: ${invalidInit.stderr}`);
   await page.getByLabel("Checkout path").fill(nonCheckout);
@@ -60,15 +79,9 @@ try {
   await page.getByText(checkout, { exact: true }).waitFor();
   const recoveredInit = init(checkout);
   if (recoveredInit.status !== 0 || !recoveredInit.stdout.includes("Initializing roborev")) throw new Error(`init did not recover: ${recoveredInit.stderr}`);
+  if (failures.length) throw new Error(failures.join("\n"));
 } finally {
   if (browser) await browser.close();
-  if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
-    const exited = new Promise((done) => daemon.once("exit", done));
-    daemon.kill("SIGTERM");
-    if (await Promise.race([exited.then(() => true), delay(3000).then(() => false)]) === false) {
-      daemon.kill("SIGKILL");
-      await Promise.race([exited, delay(1000)]);
-    }
-  }
+  await stopDaemon();
   await rm(scratch, { recursive: true, force: true });
 }

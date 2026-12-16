@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -114,10 +116,9 @@ func GitUnavailable(ctx context.Context, err error) error {
 		if gitErr == nil {
 			return nil
 		}
-		if code, ok := gitErr.ExitCode(); ok {
-			if code <= 0 || code == 128 {
-				return nil
-			}
+		if code, ok := gitErr.ExitCode(); (ok && (code <= 0 || code == 128)) ||
+			(!ok && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) && !errors.Is(err, syscall.ENOEXEC)) {
+			return nil
 		}
 	}
 	hint := "install Git from https://git-scm.com/downloads"
