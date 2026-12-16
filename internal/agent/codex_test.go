@@ -1452,7 +1452,7 @@ done
 	assert.False(t, SignInNeeded("codex"))
 	MarkSignInNeeded("codex", "codex")
 	ProbeCodexLogin(t.Context(), cfg)
-	assert.True(t, SignInNeeded("codex"))
+	assert.False(t, SignInNeeded("codex"))
 	ClearSignInNeeded("codex")
 	t.Setenv("ACCOUNT", missing)
 	t.Setenv("CODEX_API_KEY", "key")

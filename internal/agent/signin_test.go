@@ -106,6 +106,7 @@ echo 'Not logged in'; exit 1
 	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
 	assert.True(t, SignInNeeded("claude-code"))
 	SetAnthropicAPIKey("configured")
+	MarkSignInNeeded("claude-code", "claude")
 	ProbeSignIn(t.Context(), a)
 	assert.False(t, SignInNeeded("claude-code"))
 	agy := write("agy", `if [ "$*" != "login --status" ]; then echo unrelated; exit 2; fi

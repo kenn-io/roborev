@@ -102,7 +102,7 @@ func MarkSignInNeeded(name, command string) {
 	signInEpoch.Add(1)
 }
 
-// ClearSignInNeeded forgets a sign-in failure after a successful run.
+// ClearSignInNeeded forgets sign-in failures after a successful run or probe.
 func ClearSignInNeeded(name string) {
 	_, failed := signedOut.LoadAndDelete(CanonicalName(name))
 	_, probed := probedSignOut.LoadAndDelete(CanonicalName(name))
@@ -119,6 +119,17 @@ func SignInNeeded(name string) bool {
 	}
 	_, ok = probedSignOut.Load(CanonicalName(name))
 	return ok
+}
+
+// SignInNeededForModel excludes Claude proxy routes from native login state.
+func SignInNeededForModel(name, model string) bool {
+	if CanonicalName(name) == "claude-code" {
+		_, baseURL, err := parseModel(model)
+		if err == nil && baseURL != "" {
+			return false
+		}
+	}
+	return SignInNeeded(name)
 }
 
 // PreflightSignInNeeded reports a sign-out detected by a login probe.
@@ -168,7 +179,7 @@ func ProbeSignIn(ctx context.Context, a Agent) {
 	}
 	var exitErr *exec.ExitError
 	if err == nil {
-		SetProbedSignOut(a.Name(), "", false)
+		ClearSignInNeeded(a.Name())
 	} else if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
 		SetProbedSignOut(a.Name(), Executable(a), true)
 	}

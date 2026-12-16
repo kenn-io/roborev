@@ -964,7 +964,15 @@ func ProbeCodexLogin(ctx context.Context, cfg *config.Config) {
 		result, ok = codexLoginProbe(ctx, codex, true)
 	}
 	missing := ok && result.requiresAuth && result.accountNull && (result.baseURL == "" || ignored && result.baseURLUser) && os.Getenv("CODEX_API_KEY") == ""
-	SetProbedSignOut("codex", Executable(codex), missing)
+	recordCodexProbe(codex, ok, missing)
+}
+
+func recordCodexProbe(codex *CodexAgent, ok, missing bool) {
+	if ok && !missing {
+		ClearSignInNeeded("codex")
+	} else {
+		SetProbedSignOut("codex", Executable(codex), missing)
+	}
 }
 
 type codexLoginResult struct {

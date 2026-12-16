@@ -248,7 +248,7 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 	for _, o := range plan.memberOpts {
 		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
-		if agent.SignInNeeded(o.Agent) && !backupCanRun(repoCfg, o.BackupAgent, cfg) {
+		if agent.SignInNeededForModel(o.Agent, o.Model) && !backupCanRun(repoCfg, o.BackupAgent, o.BackupModel, cfg) {
 			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
 			return p
 		}
@@ -270,22 +270,22 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		}
 	}
 	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel})
-	p.Synthesis = doctorSynthesis(ctx, repo, plan.synthOpts.Agent, plan.synthOpts.BackupAgent, cfg)
+	p.Synthesis = doctorSynthesis(ctx, repo, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel}, cfg)
 	return p
 }
 
 // doctorSynthesis resolves the synthesis agent the way the worker does.
-func doctorSynthesis(ctx context.Context, repo, name, backup string, cfg *config.Config) agent.Diagnosis {
-	d := agent.Diagnosis{Name: name}
+func doctorSynthesis(ctx context.Context, repo string, primary, backup signInProbeTarget, cfg *config.Config) agent.Diagnosis {
+	d := agent.Diagnosis{Name: primary.name}
 	var synthRepoCfg *config.RepoConfig
 	if strings.TrimSpace(repo) != "" {
 		synthRepoCfg, _, _ = config.LoadRepoConfigWithRawCtx(ctx, repo)
 	}
-	if a, err := agent.GetPreferredOrBackupWithConfigFromConfig(synthRepoCfg, name, cfg, backup); err != nil {
+	if a, err := agent.GetPreferredOrBackupWithConfigFromConfig(synthRepoCfg, primary.name, cfg, backup.name); err != nil {
 		d.Error = err.Error()
 	} else {
 		d.Available = true
-		if agent.SignInNeeded(a.Name()) && !backupCanRun(synthRepoCfg, backup, cfg) {
+		if agent.SignInNeededForModel(a.Name(), selectedSignInModel(a.Name(), primary, backup)) && !backupCanRun(synthRepoCfg, backup.name, backup.model, cfg) {
 			d.Available = false
 			d.Error = signInNeededMarker + agent.SignInMessage(a.Name())
 		}
@@ -294,6 +294,13 @@ func doctorSynthesis(ctx context.Context, repo, name, backup string, cfg *config
 		}
 	}
 	return d
+}
+
+func selectedSignInModel(name string, primary, backup signInProbeTarget) string {
+	if agent.CanonicalName(name) != agent.CanonicalName(primary.name) && agent.CanonicalName(name) == agent.CanonicalName(backup.name) {
+		return backup.model
+	}
+	return primary.model
 }
 
 // mergeDoctorPanel adds p for the given kind of review, merging it into an
