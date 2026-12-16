@@ -67,8 +67,7 @@ act on the first failed review in the same turn.
     daemon is running, CLI commands start that unit and wait up to 10 seconds
     instead of spawning a detached daemon with the caller's environment, Git
     hooks check once without waiting, and `roborev update` skips the daemon
-    restart. See
-    [Managed daemon mode](/docs/configuration/#managed-daemon-mode).
+    restart. See [Managed daemon mode](/docs/configuration/#managed-daemon-mode).
 - Approve newly installed Codex hooks during consented setup with
     `roborev agent setup --agent codex --codex-executable <path> --approve-new-codex-hooks`.
     See [Setup flags](/docs/commands/#setup-flags).
