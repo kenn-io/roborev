@@ -626,7 +626,7 @@ func TestWebRepositoriesExplainGitUnavailable(t *testing.T) {
 		_, err := server.humaAddWebRepository(ctx, input)
 		require.Equal(t, http.StatusBadRequest, errorStatus(err))
 		require.ErrorContains(t, err, "can't run Git")
-		require.ErrorContains(t, err, "then restart the daemon with `roborev daemon restart` and try again")
+		require.ErrorContains(t, err, "then restart the daemon with roborev daemon restart and try again")
 		assert.NotContains(t, err.Error(), "not inside a Git checkout")
 	}
 }

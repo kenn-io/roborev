@@ -146,7 +146,7 @@ func (s *Server) humaAddWebRepository(ctx context.Context, input *WebRepositoryA
 	checkoutRoot, err := gitrepo.Root(ctx, path)
 	if err != nil {
 		if unavailable := gitpkg.GitUnavailable(ctx, err); unavailable != nil {
-			return nil, huma.Error400BadRequest(fmt.Sprintf("Can't add %s. %s, then restart the daemon with `roborev daemon restart` and try again.", path, unavailable))
+			return nil, huma.Error400BadRequest(fmt.Sprintf("Can't add %s. %s, then restart the daemon with roborev daemon restart and try again.", path, unavailable))
 		}
 		if input.Body.ExactRoot {
 			return nil, huma.Error404NotFound(fmt.Sprintf("%s is no longer a Git checkout.", path))
