@@ -114,9 +114,6 @@ Examples:
 				if review == nil {
 					return fmt.Errorf("job %d has no review to close", jobID)
 				}
-				if review.UUID == nil {
-					return fmt.Errorf("review for job %d has no UUID for a safe close", jobID)
-				}
 				expectedReviewUUID = review.UUID
 			}
 

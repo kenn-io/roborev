@@ -41,7 +41,7 @@ func TestCommentClose(t *testing.T) {
 	reviewUUID := uuid.New()
 	for _, tc := range []struct {
 		name, ref, wantErr         string
-		noReview, noUUID           bool
+		noReview                   bool
 		commentStatus, closeStatus int
 		wantCalls                  []string
 	}{
@@ -50,7 +50,6 @@ func TestCommentClose(t *testing.T) {
 		{name: "rejects zero", ref: "0", wantErr: "--close requires a positive job ID"},
 		{name: "rejects negative", ref: "-1", wantErr: "--close requires a positive job ID"},
 		{name: "no review", ref: "42", noReview: true, wantErr: "job 42 has no review to close", wantCalls: []string{"review"}},
-		{name: "review without UUID", ref: "42", noUUID: true, wantErr: "review for job 42 has no UUID for a safe close", wantCalls: []string{"review"}},
 		{name: "comment fails", ref: "42", commentStatus: http.StatusInternalServerError, wantErr: "failed to add comment", wantCalls: []string{"review", "comment"}},
 		{name: "review changed before comment", ref: "42", commentStatus: http.StatusConflict, wantErr: "review for job 42 changed; neither the comment nor the close was applied", wantCalls: []string{"review", "comment"}},
 		{name: "close fails", ref: "42", closeStatus: http.StatusInternalServerError, wantErr: "comment recorded on job 42 but close failed", wantCalls: []string{"review", "comment", "close"}},
@@ -67,11 +66,7 @@ func TestCommentClose(t *testing.T) {
 						w.WriteHeader(http.StatusNotFound)
 						return
 					}
-					review := storage.Review{JobID: 42, UUID: &reviewUUID}
-					if tc.noUUID {
-						review.UUID = nil
-					}
-					assert.NoError(t, json.NewEncoder(w).Encode(review))
+					assert.NoError(t, json.NewEncoder(w).Encode(storage.Review{JobID: 42, UUID: &reviewUUID}))
 				case "/api/comment", "/api/review/close":
 					var body struct {
 						JobID              int64  `json:"job_id"`
