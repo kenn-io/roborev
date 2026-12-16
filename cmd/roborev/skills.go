@@ -242,7 +242,7 @@ This command is idempotent - running it multiple times is safe.`,
 				}
 			}
 
-			retry := "roborev skills install"
+			retry := "roborev agent skills install"
 			if pathChanged {
 				retry += " --path " + setupArg(installPath) + " --agent " + setupArg(installAgent)
 			}
@@ -290,7 +290,7 @@ it only updates existing installations. Used by 'roborev update'.`,
 				}
 			}
 
-			return keptSkillsError(err, keptSkills(results), "roborev skills update", mode)
+			return keptSkillsError(err, keptSkills(results), "roborev agent skills update", mode)
 		},
 	}
 

@@ -78,10 +78,10 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			file := filepath.Join(dir, "roborev-review", "SKILL.md")
 			require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
 			args := install
-			want := "roborev skills install --path " + setupArg(dir) + " --agent " + setupArg(agent) + " --mcp=true --replace"
+			want := "roborev agent skills install --path " + setupArg(dir) + " --agent " + setupArg(agent) + " --mcp=true --replace"
 			if operation == "update" {
 				args = []string{"skills", "update", "--mcp=true"}
-				want = "roborev skills update --mcp=true --replace"
+				want = "roborev agent skills update --mcp=true --replace"
 			}
 			var stderr strings.Builder
 			root := newRootCmd()
