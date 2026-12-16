@@ -92,7 +92,6 @@ tmp_config_base=""
     --exclude './pyproject.toml' \
     --exclude './uv.lock' \
     --exclude './vercel.json' \
-    --exclude './vercel-build.sh' \
     --exclude './zensical-docs.sh' \
     --exclude './zensical.toml' \
     --exclude './assets/*.sh' \

@@ -25,8 +25,8 @@ pull large screenshots and PNGs into the main history.
 - `llms.txt`: the machine-readable site index.
 - `zensical.toml`: Zensical site configuration and navigation.
 - `pyproject.toml` and `uv.lock`: pinned docs toolchain.
-- `vercel.json`: runtime Vercel serving configuration (`trailingSlash` and
-  legacy-route redirects).
+- `vercel.json`: runtime Vercel serving configuration (`trailingSlash`,
+  install-script redirects, and legacy-route redirects).
 - `assets/hydrate-assets.sh`: hydrates ignored local assets from orphan
   branches.
 - `assets/update-static-assets-branch.sh`: updates curated static assets.
@@ -219,25 +219,24 @@ Follow the plain-language rules in [Writing and Style](#writing-and-style).
    diff for stale instructions, broken links, and claims that need qualification.
 
 Documentation checks build locally. Publishing docs and editing GitHub release
-notes are separate actions; use the publishing workflow only when requested.
+notes are separate actions.
 
 ## Publishing
 
-`roborev.io` serves static output built into `docs/site/` paired with the
-runtime routing configuration in `docs/vercel.json`. There is no local deploy
-command.
+Production deploys for `roborev.io` run through the external publishing
+pipeline from the static output built into `docs/site/` paired with the runtime
+routing configuration in `docs/vercel.json`. There is no local deploy command.
 
 To build and check the exact static output locally:
 
 ```bash
 make docs-install
-rm -rf docs/assets/static docs/assets/generated
-bash docs/assets/hydrate-assets.sh
 make docs-check
 ```
 
-Hydration fetches the current tips of `docs-assets` and `docs-generated-assets`,
-so builds include the accepted screenshots on `docs-generated-assets`.
+`make docs-check` hydrates assets from the current tips of `docs-assets` and
+`docs-generated-assets`, so builds include the accepted screenshots on
+`docs-generated-assets`.
 
 `docs/zensical-docs.sh` renders the Zensical docs into `site/docs/`, copies
 `index.md` and every nav-listed Markdown document alongside its rendered page

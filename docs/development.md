@@ -516,10 +516,10 @@ See
 [Publishing](https://github.com/kenn-io/roborev/blob/main/docs/README.md#publishing)
 in the docs maintainer guide for how the static site is built and validated.
 
-The build wrapper also copies `index.md` and every nav-listed Markdown document
-into `site/`. That keeps source-form docs available from the same deployment as
-the rendered page: for example, `/docs/changelog.md` serves the Markdown source
-that generated `/docs/changelog/`.
+`docs/zensical-docs.sh` also copies `index.md` and every nav-listed Markdown
+document into `site/`. That keeps source-form docs available from the same
+deployment as the rendered page: for example, `/docs/changelog.md` serves the
+Markdown source that generated `/docs/changelog/`.
 
 ## License
 
