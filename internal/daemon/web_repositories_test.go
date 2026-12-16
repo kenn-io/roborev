@@ -628,7 +628,7 @@ func TestWebRepositoriesExplainGitUnavailable(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, errorStatus(err))
 		require.ErrorContains(t, err, "can't run Git")
 		require.ErrorContains(t, err, "git-scm.com/downloads")
-		require.ErrorContains(t, err, "then try again")
+		require.ErrorContains(t, err, "then restart the daemon with `roborev daemon restart` and try again")
 		assert.NotContains(t, err.Error(), "not inside a Git checkout")
 	}
 }
