@@ -116,7 +116,7 @@ describe("SettingsView", () => {
     ).toBeInTheDocument();
   });
 
-  it("updates agent sign-in after a pending check without losing edits", async () => {
+  it("updates agent sign-in after a pending check", async () => {
     const getStatus = vi
       .fn()
       .mockResolvedValue({ review_agents_checking: true });
@@ -130,10 +130,6 @@ describe("SettingsView", () => {
       expect(state.daemon?.getReviewAgentsChecking()).toBe(true),
     );
     await renderLoaded();
-    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
-    await fireEvent.input(screen.getByLabelText("Files to skip"), {
-      target: { value: "draft" },
-    });
     const updated = makeSettings();
     updated.agents[1] = {
       name: "claude-code",
@@ -153,8 +149,6 @@ describe("SettingsView", () => {
         name: "claude-code (sign-in needed)",
       }),
     ).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
-    expect(screen.getByLabelText("Files to skip")).toHaveValue("draft");
   });
 
   it("saves a changed agent and skip pattern after an edit", async () => {

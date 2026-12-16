@@ -569,12 +569,12 @@ func TestDoctorPanelsIgnoreNativeSignOutForProxy(t *testing.T) {
 	cfg.ClaudeCodeCmd = path
 	agent.MarkSignInNeeded("claude-code", "claude")
 	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
-	for _, tc := range []struct{ name, body string }{
+	for _, tc := range []struct{ name, body, wantError string }{
 		{"member", `[review.subagents.one]
 agent = "claude-code"
 model = "model@http://127.0.0.1:1"
 [review.panels.p]
-members = ["one"]`},
+members = ["one"]`, ""},
 		{"synthesis", `[review.subagents.one]
 agent = "test"
 [review.subagents.two]
@@ -582,7 +582,7 @@ agent = "test"
 [review.panels.p]
 members = ["one", "two"]
 synthesis_agent = "claude-code"
-synthesis_model = "model@http://127.0.0.1:1"`},
+synthesis_model = "model@http://127.0.0.1:1"`, ""},
 		{"synthesis backup", `[review.subagents.one]
 agent = "test"
 [review.subagents.two]
@@ -591,29 +591,8 @@ agent = "test"
 members = ["one", "two"]
 synthesis_agent = "gemini"
 synthesis_backup_agent = "claude-code"
-synthesis_backup_model = "model@http://127.0.0.1:1"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(tc.body), 0600))
-			repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
-			require.NoError(t, err)
-			panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
-			assert.Empty(t, panel.Error)
-			assert.Empty(t, panel.Synthesis.Error)
-		})
-	}
-}
-
-func TestDoctorSynthesisUsesSelectedBackupModel(t *testing.T) {
-	path := writeFakeBinary(t, "claude")
-	t.Setenv("PATH", filepath.Dir(path))
-	cfg := config.DefaultConfig()
-	cfg.ClaudeCodeCmd = path
-	agent.MarkSignInNeeded("claude-code", "claude")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
-	dir := t.TempDir()
-	const body = `[review.subagents.one]
+synthesis_backup_model = "model@http://127.0.0.1:1"`, ""},
+		{"native synthesis backup", `[review.subagents.one]
 agent = "test"
 [review.subagents.two]
 agent = "test"
@@ -622,10 +601,20 @@ members = ["one", "two"]
 synthesis_agent = "gemini"
 synthesis_model = "model@http://127.0.0.1:1"
 synthesis_backup_agent = "claude-code"
-synthesis_backup_model = "native"`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(body), 0600))
-	repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
-	require.NoError(t, err)
-	panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
-	assert.Contains(t, panel.Synthesis.Error, "claude auth login")
+synthesis_backup_model = "native"`, "claude auth login"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(tc.body), 0600))
+			repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
+			require.NoError(t, err)
+			panel := planDoctorPanel(t.Context(), dir, "p", repoCfg, cfg)
+			assert.Empty(t, panel.Error)
+			if tc.wantError == "" {
+				assert.Empty(t, panel.Synthesis.Error)
+			} else {
+				assert.Contains(t, panel.Synthesis.Error, tc.wantError)
+			}
+		})
+	}
 }
