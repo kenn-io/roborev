@@ -400,8 +400,8 @@ Skills are updated automatically when you run:
 roborev update
 ```
 
-Skills that differ from the bundled version are kept. The command lists them
-and the `--replace` command that overwrites them.
+Skills that differ from the bundled version are kept. The command lists them and
+the `--replace` command that overwrites them.
 
 ## How It Works
 
