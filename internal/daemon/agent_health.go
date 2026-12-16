@@ -22,8 +22,10 @@ import (
 
 // signInNeededMarker precedes the sign-in instruction that ends every health
 // problem caused by a signed-out agent.
-const signInNeededMarker = "(sign-in needed) "
-const signInUnknownMarker = "(sign-in status unknown) "
+const (
+	signInNeededMarker  = "(sign-in needed) "
+	signInUnknownMarker = "(sign-in status unknown) "
+)
 
 type agentAvailability struct {
 	manual    bool
@@ -67,9 +69,11 @@ func reviewAgentHealth(ctx context.Context, cfg *config.Config) (storage.Compone
 	}
 }
 
-type signInProbeKey struct{}
-type signInProbeState struct{ done map[signInProbeTarget]bool }
-type signInProbeTarget struct{ name, model string }
+type (
+	signInProbeKey    struct{}
+	signInProbeState  struct{ done map[signInProbeTarget]bool }
+	signInProbeTarget struct{ name, model string }
+)
 
 func withSignInProbe(ctx context.Context) context.Context {
 	if ctx.Value(signInProbeKey{}) != nil {
