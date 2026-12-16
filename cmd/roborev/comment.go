@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,12 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"uuid"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -150,9 +147,6 @@ Examples:
 			if rebuttalOpts.enabled {
 				return runCommentRebuttal(cmd, jobID, commenter, message, rebuttalOpts)
 			}
-			if rebuttalOpts.close {
-				return commentAndClose(cmd, jobID, commenter, message)
-			}
 
 			// Build request with either job_id or sha
 			reqData := map[string]any{
@@ -180,6 +174,20 @@ Examples:
 			}
 
 			fmt.Println("Comment added successfully")
+			if rebuttalOpts.close {
+				reqBody, _ := json.Marshal(map[string]any{"job_id": jobID, "closed": true})
+				resp, err := ep.APIClient(5*time.Second).CloseReviewRaw(cmd.Context(), nil, roborevclient.WithBody(reqBody))
+				if err != nil {
+					return fmt.Errorf("comment recorded on job %d but close failed: %w; run 'roborev job close %d'", jobID, err, jobID)
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					body, _ := io.ReadAll(resp.Body)
+					return fmt.Errorf("comment recorded on job %d but close failed: %s; run 'roborev job close %d'", jobID, body, jobID)
+				}
+				fmt.Printf("Job %d closed\n", jobID)
+				reportCLIActionOutput(os.Stdout, telemetry.EventReviewClosed)
+			}
 			return nil
 		},
 	}
@@ -190,45 +198,9 @@ Examples:
 
 	cmd.Flags().BoolVar(&rebuttalOpts.enabled, "rebuttal", false, "re-evaluate one finding in the original agent session and wait")
 	cmd.Flags().StringVar(&rebuttalOpts.finding, "finding", "", "original review excerpt to re-evaluate (requires --rebuttal)")
-	cmd.Flags().BoolVar(&rebuttalOpts.close, "close", false, "close the review after recording the comment or rebuttal assessment")
+	cmd.Flags().BoolVar(&rebuttalOpts.close, "close", false, "close the review after recording the comment or rebuttal assessment (requires a numeric job ID, not a SHA)")
 
 	return cmd
-}
-
-func commentAndClose(cmd *cobra.Command, jobID int64, commenter, message string) error {
-	ctx := cmd.Context()
-	ep := getDaemonEndpoint()
-	review, err := daemon.NewHTTPClient(ep).GetReviewByJobID(ctx, jobID)
-	if err != nil {
-		return fmt.Errorf("get review for job %d: %w", jobID, err)
-	}
-	if review == nil {
-		return fmt.Errorf("job %d has no review to close", jobID)
-	}
-	if review.UUID == nil || *review.UUID == (uuid.UUID{}) {
-		return fmt.Errorf("job %d has no review UUID for a safe close", jobID)
-	}
-	api := ep.APIClient(5 * time.Second)
-	var statusErr *daemon.StatusError
-	if err := postRebuttalAPI(ctx, api.AddCommentRaw, daemon.AddCommentRequest{
-		JobID: jobID, Commenter: commenter, Comment: message, ExpectedReviewUUID: review.UUID,
-	}, nil); err != nil {
-		if errors.As(err, &statusErr) && statusErr.Code == http.StatusConflict {
-			return fmt.Errorf("review changed since you read it; nothing recorded")
-		}
-		return fmt.Errorf("failed to add comment: %w", err)
-	}
-	if err := postRebuttalAPI(ctx, api.CloseReviewRaw, daemon.CloseReviewRequest{
-		JobID: jobID, Closed: true, ExpectedReviewUUID: review.UUID,
-	}, nil); err != nil {
-		if errors.As(err, &statusErr) && statusErr.Code == http.StatusConflict {
-			return fmt.Errorf("comment recorded on job %d but the review changed; not closed", jobID)
-		}
-		return fmt.Errorf("comment recorded on job %d but close failed: %w", jobID, err)
-	}
-	cmd.Printf("Job %d closed\n", jobID)
-	reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewClosed)
-	return nil
 }
 
 // respondCmd returns an alias for commentCmd
