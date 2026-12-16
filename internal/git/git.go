@@ -104,17 +104,18 @@ func GitUnavailable(ctx context.Context, err error) error {
 	if err == nil || ctx.Err() != nil {
 		return nil
 	}
+	var gitErr *gitcmd.GitError
+	if errors.As(err, &gitErr) && gitErr.Dir != "" {
+		if _, statErr := os.Stat(gitErr.Dir + string(filepath.Separator) + "."); statErr != nil {
+			return nil
+		}
+	}
 	if !errors.Is(err, exec.ErrNotFound) {
-		var gitErr *gitcmd.GitError
-		if !errors.As(err, &gitErr) {
+		if gitErr == nil {
 			return nil
 		}
 		if code, ok := gitErr.ExitCode(); ok {
 			if code <= 0 || code == 128 {
-				return nil
-			}
-		} else if gitErr.Dir != "" {
-			if _, statErr := os.Stat(gitErr.Dir); errors.Is(statErr, os.ErrNotExist) {
 				return nil
 			}
 		}

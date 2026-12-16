@@ -22,7 +22,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
-	"go.kenn.io/roborev/internal/testutil/gitstub"
 )
 
 func assertError(t *testing.T, err error, expectError bool, contains string) {
@@ -467,9 +466,12 @@ func setupMockServer(t *testing.T, handler http.HandlerFunc) {
 }
 
 func TestInitExplainsGitUnavailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stub")
+	}
 	repo := testutil.NewGitRepo(t)
 	t.Cleanup(repo.Chdir())
-	gitstub.Set(t, gitstub.Failing)
+	t.Cleanup(testutil.MockExecutableIsolated(t, "git", 1))
 	cmd := initCmd()
 	cmd.SetArgs([]string{"--no-daemon"})
 	err := cmd.Execute()

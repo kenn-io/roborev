@@ -24,7 +24,6 @@ import (
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
-	"go.kenn.io/roborev/internal/testutil/gitstub"
 )
 
 func repositoriesTestServer(t *testing.T) (*Server, context.Context) {
@@ -616,9 +615,12 @@ func TestWebRepositoriesRejectInvalidPaths(t *testing.T) {
 }
 
 func TestWebRepositoriesExplainGitUnavailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stub")
+	}
 	server, ctx := repositoriesTestServer(t)
 	repo := testutil.NewGitRepo(t)
-	gitstub.Set(t, gitstub.Failing)
+	t.Cleanup(testutil.MockExecutableIsolated(t, "git", 1))
 	for _, exact := range []bool{false, true} {
 		input := &WebRepositoryAddInput{}
 		input.Body.Path, input.Body.ExactRoot = repo.Path(), exact
