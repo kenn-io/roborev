@@ -50,6 +50,26 @@ func TestClaudeKitInstallOptionsKeepExecutableAndArguments(t *testing.T) {
 	assert.Equal(t, []string{"agent-hook", "run", "--agent", "claude", agentHookMarker}, opts.Arguments)
 }
 
+func TestRunInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "settings.json")
+	opts := InstallOptions{Agent: "claude", ConfigPath: path, Executable: "/opt/bin/roborev"}
+	require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+	dir := filepath.Join(root, "skills")
+	kept := filepath.Join(dir, "roborev-design-review", "SKILL.md")
+	require.NoError(t, os.WriteFile(kept, []byte("personal"), 0o644))
+	blocked := filepath.Join(dir, "roborev-design-review-branch", "SKILL.md")
+	require.NoError(t, os.Remove(blocked))
+	if err := os.Symlink(filepath.Join(root, "missing", "skill"), blocked); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var output bytes.Buffer
+	err := RunInstall(opts, &output)
+	require.ErrorContains(t, err, "roborev-design-review-branch/SKILL.md")
+	assert.Contains(t, output.String(), ": roborev-design-review; replace all of them with")
+	assert.Contains(t, output.String(), "--replace")
+}
+
 func TestCommandAgentRequiresExactlyOneSelection(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -121,7 +141,7 @@ func TestRunInstallUsesKitForQwen(t *testing.T) {
 	assert.Contains(t, stdout.String(), "installed Qwen Code agent hooks")
 }
 
-func TestRunInstallInstallsAndUpdatesBundledSkillsForSupportedProfiles(t *testing.T) {
+func TestRunInstallKeepsDifferingBundledSkillsForSupportedProfiles(t *testing.T) {
 	tests := []struct {
 		agent      string
 		configName string
@@ -160,10 +180,13 @@ func TestRunInstallInstallsAndUpdatesBundledSkillsForSupportedProfiles(t *testin
 			assert.NotEmpty(t, installed)
 
 			require.NoError(t, os.WriteFile(skillPath, []byte("stale"), 0o644))
-			require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+			var output bytes.Buffer
+			require.NoError(t, RunInstall(opts, &output))
+			assert.Contains(t, output.String(), "roborev-fix")
+			assert.Contains(t, output.String(), "--replace")
 			updated, err := os.ReadFile(skillPath)
 			require.NoError(t, err)
-			assert.NotEqual(t, []byte("stale"), updated)
+			assert.Equal(t, []byte("stale"), updated)
 		})
 	}
 }

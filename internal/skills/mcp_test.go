@@ -127,7 +127,7 @@ func TestInvalidOmpProfileDoesNotStopOtherAgents(t *testing.T) {
 	assert.NotEmpty(t, results)
 
 	require.NoError(t, os.WriteFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"), []byte("old"), 0o644))
-	results, err = Update(nil)
+	results, err = Update(nil, Replace)
 	require.ErrorContains(t, err, "Work")
 	content, readErr := os.ReadFile(filepath.Join(qwen, "skills", "roborev-fix", "SKILL.md"))
 	require.NoError(t, readErr)
@@ -286,7 +286,7 @@ func TestInstallRefreshesExistingOmpSkillsInPiAgentDirAlone(t *testing.T) {
 	stale := filepath.Join(skillsDir, "roborev-fix", "SKILL.md")
 	require.NoError(t, os.WriteFile(stale, []byte("stale"), 0o644))
 
-	_, err = Install(nil)
+	_, err = Install(nil, Replace)
 	require.NoError(t, err)
 
 	content, err := os.ReadFile(stale)

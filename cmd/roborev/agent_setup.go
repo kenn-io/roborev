@@ -275,12 +275,22 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 	if err != nil {
 		return nil, err
 	}
+	replace := fmt.Sprintf("%s --mcp=%t --replace", skillsInstallRetry(agenthook.SkillsDir(agent, path), name, runtime.GOOS == "windows"), selected)
 	items = append(items, agentsetup.Item{
-		Name:    "bundled skills",
-		Install: func(context.Context) error { return agenthook.InstallSkills(agent, path, selected) },
+		Name: "bundled skills",
+		Install: func(context.Context) error {
+			kept, err := agenthook.InstallSkills(agent, path, selected)
+			if err != nil && len(kept) > 0 {
+				return fmt.Errorf("%w; kept %s; replace all of them with %s", err, strings.Join(kept, ", "), replace)
+			}
+			return err
+		},
 		Check: func(context.Context) (agentsetup.Status, error) {
 			status, _ := skills.StatusForAgentMode(skills.Agent(agent), &selected)
 			states := slices.Collect(maps.Values(status.Skills))
+			if len(status.Kept) > 0 {
+				return agentsetup.Status{State: agentsetup.StateModified, Reason: "kept skills that differ from this release: " + strings.Join(status.Kept, ", "), NextStep: replace}, nil
+			}
 			switch {
 			case !status.Available || len(states) == 0 || slices.Contains(states, skills.SkillMissing):
 				return agentsetup.Status{State: agentsetup.StateMissing}, nil

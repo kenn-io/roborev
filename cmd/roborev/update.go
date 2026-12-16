@@ -716,11 +716,7 @@ func runControlledUpdate(
 	if noRestart {
 		printUpdatePhase(out, "Daemon", "skipped (--no-restart)")
 		printUpdatePhase(out, "Git hooks", "skipped (--no-restart)")
-		printUpdatePhase(out, "Skills", "skipped (--no-restart)")
-		fmt.Fprintf(out, "\nUpdated roborev to %s\n", info.LatestVersion)
-		return nil
-	}
-	if session == nil {
+	} else if session == nil {
 		printUpdatePhase(out, "Daemon", "not running")
 	} else {
 		stopHeartbeat()
@@ -755,10 +751,12 @@ func runControlledUpdate(
 		releaseRecovery()
 		releaseRecovery = nil
 	}
-	if err := repairHooksForUpdateCommand(ctx, binDir, nil); err != nil {
-		printUpdatePhase(out, "Git hooks", "warning: "+err.Error())
-	} else {
-		printUpdatePhase(out, "Git hooks", "done")
+	if !noRestart {
+		if err := repairHooksForUpdateCommand(ctx, binDir, nil); err != nil {
+			printUpdatePhase(out, "Git hooks", "warning: "+err.Error())
+		} else {
+			printUpdatePhase(out, "Git hooks", "done")
+		}
 	}
 	if err := operationCtx.Err(); err != nil {
 		return installedUpdateInterruption(session, err)

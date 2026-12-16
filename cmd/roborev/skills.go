@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -9,6 +11,14 @@ import (
 
 	"go.kenn.io/roborev/internal/skills"
 )
+
+func skillsInstallRetry(path, agent string, windows bool) string {
+	if windows {
+		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+		return "PowerShell: roborev agent skills install --path " + quote(path) + " --agent " + quote(agent)
+	}
+	return "roborev agent skills install --path " + setupArg(path) + " --agent " + setupArg(agent)
+}
 
 func skillsCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -126,7 +136,7 @@ func skillsCmd() *cobra.Command {
 
 	var installPath string
 	var installAgent string
-	var installMCP, updateMCP bool
+	var installMCP, updateMCP, installReplace, updateReplace bool
 	installCmd := &cobra.Command{
 		Use:   "install",
 		Short: "Install roborev skills for AI agents",
@@ -157,6 +167,10 @@ This command is idempotent - running it multiple times is safe.`,
 			if agentChanged && !pathChanged {
 				return fmt.Errorf("--agent requires --path")
 			}
+			var opts []skills.Option
+			if installReplace {
+				opts = append(opts, skills.Replace)
+			}
 
 			var results []skills.InstallResult
 			var installErr error
@@ -164,13 +178,11 @@ This command is idempotent - running it multiple times is safe.`,
 				if strings.TrimSpace(installPath) == "" {
 					return fmt.Errorf("--path cannot be empty")
 				}
-				result, err := skills.InstallToPath(skills.Agent(installAgent), installPath, mode)
-				if err != nil {
-					return err
-				}
+				result, err := skills.InstallToPath(skills.Agent(installAgent), installPath, mode, opts...)
 				results = []skills.InstallResult{result}
+				installErr = err
 			} else {
-				results, installErr = skills.Install(mode)
+				results, installErr = skills.Install(mode, opts...)
 			}
 
 			// formatSkills formats skill names with the correct invocation prefix per agent
@@ -192,6 +204,7 @@ This command is idempotent - running it multiple times is safe.`,
 
 			anyInstalled := false
 			var installedAgents []skills.Agent
+			kept := keptSkills(results)
 			for _, result := range results {
 				if result.Skipped {
 					if result.SkipReason != "" {
@@ -216,9 +229,9 @@ This command is idempotent - running it multiple times is safe.`,
 				}
 			}
 
-			if !anyInstalled && installErr == nil {
+			if !anyInstalled && installErr == nil && len(kept) == 0 {
 				fmt.Println("\nNo agents found. Create a supported agent configuration directory first, then run this command.")
-			} else if anyInstalled {
+			} else if anyInstalled && installErr == nil && len(kept) == 0 {
 				fmt.Println("\nSkills installed! Try:")
 				for _, agent := range installedAgents {
 					switch agent {
@@ -238,10 +251,15 @@ This command is idempotent - running it multiple times is safe.`,
 				}
 			}
 
-			return installErr
+			retry := "roborev agent skills install"
+			if pathChanged {
+				retry = skillsInstallRetry(installPath, installAgent, runtime.GOOS == "windows")
+			}
+			return keptSkillsError(installErr, kept, retry, mode)
 		},
 	}
 
+	installCmd.Flags().BoolVar(&installReplace, "replace", false, "replace skills that differ from this release")
 	installCmd.Flags().BoolVar(&installMCP, "mcp", false, "use MCP tools in skills; --mcp=false selects CLI mode")
 	installCmd.Flags().StringVar(&installPath, "path", "", "install directly into this final skills directory")
 	installCmd.Flags().StringVar(&installAgent, "agent", string(skills.AgentClaude), "skill variant for --path (claude, codex, droid, grok, copilot, cursor, gemini, hermes, omp, qwen, or zcode)")
@@ -258,7 +276,11 @@ it only updates existing installations. Used by 'roborev update'.`,
 			if cmd.Flags().Changed("mcp") {
 				mode = &updateMCP
 			}
-			results, err := skills.Update(mode)
+			var opts []skills.Option
+			if updateReplace {
+				opts = append(opts, skills.Replace)
+			}
+			results, err := skills.Update(mode, opts...)
 			if len(results) == 0 {
 				if err != nil {
 					return err
@@ -277,12 +299,39 @@ it only updates existing installations. Used by 'roborev update'.`,
 				}
 			}
 
-			return err
+			return keptSkillsError(err, keptSkills(results), "roborev agent skills update", mode)
 		},
 	}
 
+	updateCmd.Flags().BoolVar(&updateReplace, "replace", false, "replace skills that differ from this release")
 	updateCmd.Flags().BoolVar(&updateMCP, "mcp", false, "select MCP mode; omitted preserves the installed mode")
 	cmd.AddCommand(installCmd)
 	cmd.AddCommand(updateCmd)
 	return cmd
+}
+
+// keptSkills names each kept skill with its agent, such as "claude roborev-review".
+func keptSkills(results []skills.InstallResult) []string {
+	var kept []string
+	for _, result := range results {
+		for _, name := range result.Kept {
+			kept = append(kept, string(result.Agent)+" "+name)
+		}
+	}
+	return kept
+}
+
+// keptSkillsError fails the command when skills were kept, ending its output
+// with the skills and the command that replaces them, set apart from the
+// installed-skills list above it.
+func keptSkillsError(err error, kept []string, retry string, mode *bool) error {
+	if len(kept) == 0 {
+		return err
+	}
+	if mode != nil {
+		retry += fmt.Sprintf(" --mcp=%t", *mode)
+	}
+	fmt.Println()
+	err = errors.Join(err, errors.New("kept skills that differ from this release (edited or older)"))
+	return withHint(err, fmt.Sprintf("kept %s; replace all of them with %s --replace", strings.Join(kept, ", "), retry))
 }

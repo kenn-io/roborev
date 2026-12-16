@@ -483,6 +483,13 @@ func TestUpdateCommandLegacyWaitStillVerifiesReplacement(t *testing.T) {
 
 func TestUpdateNoRestartSkipsDaemonDiscovery(t *testing.T) {
 	stubUpdateCommand(t)
+	updateSkillsForUpdateCommand = func(context.Context, string) error {
+		return errors.New("kept customized skills; run roborev skills update --replace")
+	}
+	repairHooksForUpdateCommand = func(context.Context, string, repairHookRunner) error {
+		t.Error("hooks must not be updated")
+		return nil
+	}
 	var discoverCalls atomic.Int32
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		discoverCalls.Add(1)
@@ -497,6 +504,8 @@ func TestUpdateNoRestartSkipsDaemonDiscovery(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Equal(t, int32(0), discoverCalls.Load())
 	assert.Contains(t, out.String(), "Daemon       skipped (--no-restart)")
+	assert.Contains(t, out.String(), "Git hooks    skipped (--no-restart)")
+	assert.Contains(t, out.String(), "Skills       warning: kept customized skills; run roborev skills update --replace")
 }
 
 func TestUpdateCheckReturnsBeforeDaemonDiscovery(t *testing.T) {
