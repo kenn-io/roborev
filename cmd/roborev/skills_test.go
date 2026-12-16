@@ -93,6 +93,7 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			assert.Contains(t, last, want)
 			if operation == "update" {
 				assert.NotContains(t, last, "--path")
+				assert.Contains(t, last, "replaces the named skill for every installed agent")
 			}
 			require.Equal(t, 0, executeCLI(newRootCmd(), append(args, "--replace", "roborev-review")))
 			data, err := os.ReadFile(file)

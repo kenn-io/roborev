@@ -256,7 +256,7 @@ This command is idempotent - running it multiple times is safe.`,
 			if mode != nil {
 				retry += fmt.Sprintf(" --mcp=%t", *mode)
 			}
-			return keptSkillsError(installErr, kept, retry)
+			return keptSkillsError(installErr, kept, retry, !pathChanged)
 		},
 	}
 
@@ -308,7 +308,7 @@ it only updates existing installations. Used by 'roborev update'.`,
 			if mode != nil {
 				retry += fmt.Sprintf(" --mcp=%t", *mode)
 			}
-			return keptSkillsError(err, kept, retry)
+			return keptSkillsError(err, kept, retry, true)
 		},
 	}
 
@@ -319,12 +319,16 @@ it only updates existing installations. Used by 'roborev update'.`,
 	return cmd
 }
 
-func keptSkillsError(err error, kept []string, retry string) error {
+func keptSkillsError(err error, kept []string, retry string, allAgents bool) error {
 	if len(kept) == 0 {
 		return err
 	}
 	err = errors.Join(err, fmt.Errorf("kept skills that differ from this release (edited or older)"))
-	return withHint(err, fmt.Sprintf("kept %s; replace one with %s", strings.Join(kept, ", "), replaceHints(kept, retry)))
+	hint := fmt.Sprintf("kept %s; replace a named skill with %s", strings.Join(kept, ", "), replaceHints(kept, retry))
+	if allAgents {
+		hint += "; this replaces the named skill for every installed agent"
+	}
+	return withHint(err, hint)
 }
 
 func replaceHints(kept []string, retry string) string {
