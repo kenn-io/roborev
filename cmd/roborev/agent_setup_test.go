@@ -271,7 +271,8 @@ func TestAgentReadinessRequiresMatchingHookAndSkillMode(t *testing.T) {
 		MCP:        true,
 		Timeout:    10 * time.Second,
 	}, io.Discard))
-	require.NoError(t, agenthook.InstallSkills(kitagenthook.AgentClaude, configPath, false))
+	_, err = agenthook.InstallSkills(kitagenthook.AgentClaude, configPath, false)
+	require.NoError(t, err)
 
 	quickstart, _ := agentReadiness(t.Context(), "claude", true)
 	assert.Equal(t, agentsetup.StateOK, quickstart.State)
@@ -617,4 +618,33 @@ func TestAgentSetupCodexExecutableAcceptsNormalizedAgent(t *testing.T) {
 			assert.Fail(t, "hooks row missing")
 		})
 	}
+}
+
+func TestAgentSetupReportsKeptSkillWithMissingFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	fakeAgent(t, "codex")
+	configPath, err := kitagenthook.ConfigPath(kitagenthook.AgentCodex)
+	require.NoError(t, err)
+	_, err = agenthook.InstallSkills(kitagenthook.AgentCodex, configPath, false)
+	require.NoError(t, err)
+	dir := filepath.Join(home, "skills")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "roborev-review", "agents", "openai.yaml"), []byte("personal"), 0o644))
+	require.NoError(t, os.Remove(filepath.Join(dir, "roborev-review", "SKILL.md")))
+	require.NoError(t, os.Remove(filepath.Join(dir, "roborev-fix", "SKILL.md")))
+	mode := false
+	items, err := agentSetupItems("codex", &mode, nil, false, false, io.Discard)
+	require.NoError(t, err)
+	for _, item := range items {
+		if item.Name == "bundled skills" {
+			status, err := item.Check(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, agentsetup.StateModified, status.State)
+			assert.Contains(t, status.Reason, "roborev-review")
+			assert.Contains(t, status.NextStep, "--mcp=false --replace")
+			assert.Contains(t, status.NextStep, setupArg(dir))
+			return
+		}
+	}
+	t.Fatal("bundled skills item not found")
 }

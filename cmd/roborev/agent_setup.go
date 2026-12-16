@@ -277,10 +277,14 @@ func agentSetupItems(name string, mcp *bool, server *string, hooksOnly, approve 
 	}
 	items = append(items, agentsetup.Item{
 		Name:    "bundled skills",
-		Install: func(context.Context) error { return agenthook.InstallSkills(agent, path, selected) },
+		Install: func(context.Context) error { _, err := agenthook.InstallSkills(agent, path, selected); return err },
 		Check: func(context.Context) (agentsetup.Status, error) {
 			status, _ := skills.StatusForAgentMode(skills.Agent(agent), &selected)
 			states := slices.Collect(maps.Values(status.Skills))
+			if len(status.Kept) > 0 {
+				dir := agenthook.SkillsDir(agent, path)
+				return agentsetup.Status{State: agentsetup.StateModified, Reason: "kept skills that differ from this release: " + strings.Join(status.Kept, ", "), NextStep: fmt.Sprintf("roborev skills install --path %s --agent %s --mcp=%t --replace", setupArg(dir), name, selected)}, nil
+			}
 			switch {
 			case !status.Available || len(states) == 0 || slices.Contains(states, skills.SkillMissing):
 				return agentsetup.Status{State: agentsetup.StateMissing}, nil

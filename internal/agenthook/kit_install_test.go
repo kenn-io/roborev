@@ -160,10 +160,13 @@ func TestRunInstallInstallsAndUpdatesBundledSkillsForSupportedProfiles(t *testin
 			assert.NotEmpty(t, installed)
 
 			require.NoError(t, os.WriteFile(skillPath, []byte("stale"), 0o644))
-			require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+			var output bytes.Buffer
+			require.NoError(t, RunInstall(opts, &output))
+			assert.Contains(t, output.String(), "roborev-fix")
+			assert.Contains(t, output.String(), "--replace")
 			updated, err := os.ReadFile(skillPath)
 			require.NoError(t, err)
-			assert.NotEqual(t, []byte("stale"), updated)
+			assert.Equal(t, []byte("stale"), updated)
 		})
 	}
 }

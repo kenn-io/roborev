@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,4 +60,52 @@ func TestSkillsInstallRejectsUnsupportedAgentWithoutCreatingPath(t *testing.T) {
 
 	_, statErr := os.Stat(skillsDir)
 	assert.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+func TestSkillsInstallReportsKeptInLastLine(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "skills with spaces")
+	args := []string{"skills", "install", "--path", dir, "--agent", "codex", "--mcp=true"}
+	var stderr strings.Builder
+	root := newRootCmd()
+	root.SetErr(&stderr)
+	require.Equal(t, 0, executeCLI(root, args))
+	file := filepath.Join(dir, "roborev-review", "SKILL.md")
+	require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
+	stderr.Reset()
+	root = newRootCmd()
+	root.SetErr(&stderr)
+	require.Equal(t, 1, executeCLI(root, args))
+	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	last := lines[len(lines)-1]
+	assert.Contains(t, last, "codex roborev-review")
+	assert.Contains(t, last, "roborev skills install --path "+setupArg(dir)+" --agent "+setupArg("codex")+" --mcp=true --replace")
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, "personal", string(data))
+	root = newRootCmd()
+	root.SetErr(&stderr)
+	require.Equal(t, 0, executeCLI(root, append(args, "--replace")))
+	data, err = os.ReadFile(file)
+	require.NoError(t, err)
+	assert.NotEqual(t, "personal", string(data))
+}
+
+func TestSkillsUpdateReportsKeptInLastLine(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	dir := filepath.Join(home, "skills")
+	cmd := skillsCmd()
+	cmd.SetArgs([]string{"install", "--path", dir})
+	require.NoError(t, cmd.Execute())
+	file := filepath.Join(dir, "roborev-review", "SKILL.md")
+	require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
+	var stderr strings.Builder
+	root := newRootCmd()
+	root.SetErr(&stderr)
+	require.Equal(t, 1, executeCLI(root, []string{"skills", "update", "--mcp=true"}))
+	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+	last := lines[len(lines)-1]
+	assert.Contains(t, last, "claude roborev-review")
+	assert.Contains(t, last, "roborev skills update --mcp=true --replace")
+	assert.NotContains(t, last, "--path")
 }

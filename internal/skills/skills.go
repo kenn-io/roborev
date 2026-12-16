@@ -88,15 +88,24 @@ type InstallResult struct {
 	ConfigDir string // Resolved agent config directory
 	Installed []string
 	Updated   []string
+	Kept      []string
 	Skipped   bool // True if the agent was not installed into
 	// SkipReason explains a skip when the directory exists but is not evidence
 	// of the agent; empty means the directory is missing.
 	SkipReason string
 }
 
+type installConfig struct{ replace bool }
+
+// Option changes how bundled skills are installed.
+type Option func(*installConfig)
+
+// Replace permits overwriting differing bundled skills.
+func Replace(c *installConfig) { c.replace = true }
+
 // Install installs skills for all supported agents whose config directories exist.
-// It is idempotent - running multiple times will update existing skills.
-func Install(mcp *bool) ([]InstallResult, error) {
+// It preserves differing skills unless Replace is supplied.
+func Install(mcp *bool, opts ...Option) ([]InstallResult, error) {
 	results := make([]InstallResult, 0, len(supportedAgents))
 	var errs []error
 	for _, spec := range supportedAgents {
@@ -112,7 +121,7 @@ func Install(mcp *bool) ([]InstallResult, error) {
 				continue
 			}
 		}
-		result, err := installAgent(spec, mcp)
+		result, err := installAgent(spec, mcp, opts...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s skills: %w", spec.agent, err))
 			continue
@@ -384,7 +393,7 @@ func installedSkillFilePaths(home string, spec agentSpec) ([]string, error) {
 
 // Update updates skills for agents that already have them installed
 // and removes legacy skills that are no longer shipped.
-func Update(mcp *bool) ([]InstallResult, error) {
+func Update(mcp *bool, opts ...Option) ([]InstallResult, error) {
 	var results []InstallResult
 	var errs []error
 	for _, spec := range supportedAgents {
@@ -404,7 +413,7 @@ func Update(mcp *bool) ([]InstallResult, error) {
 			continue
 		}
 
-		result, err := installAgent(spec, mcp)
+		result, err := installAgent(spec, mcp, opts...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("update %s skills: %w", spec.agent, err))
 			continue
@@ -417,12 +426,12 @@ func Update(mcp *bool) ([]InstallResult, error) {
 
 // InstallToPath installs one agent's skill variant directly into skillsDir.
 // skillsDir is the final directory containing the individual skill directories.
-func InstallToPath(agent Agent, skillsDir string, mcp *bool) (InstallResult, error) {
+func InstallToPath(agent Agent, skillsDir string, mcp *bool, opts ...Option) (InstallResult, error) {
 	spec, ok := lookupAgent(agent)
 	if !ok {
 		return InstallResult{}, fmt.Errorf("unsupported agent %q (expected a supported hook agent)", agent)
 	}
-	return installSkills(spec, skillsDir, mcp)
+	return installSkills(spec, skillsDir, mcp, opts...)
 }
 
 // removeLegacySkills deletes skill directories that are no longer
@@ -437,7 +446,7 @@ func removeLegacySkills(skillsDir string) error {
 	return nil
 }
 
-func installAgent(spec agentSpec, mcp *bool) (InstallResult, error) {
+func installAgent(spec agentSpec, mcp *bool, opts ...Option) (InstallResult, error) {
 	result := InstallResult{Agent: spec.agent}
 
 	home, err := homeDirForAgent(spec)
@@ -455,12 +464,12 @@ func installAgent(spec agentSpec, mcp *bool) (InstallResult, error) {
 		return result, nil
 	}
 
-	result, err = installSkills(spec, filepath.Join(configDir, "skills"), mcp)
+	result, err = installSkills(spec, filepath.Join(configDir, "skills"), mcp, opts...)
 	result.ConfigDir = configDir
 	return result, err
 }
 
-func installSkills(spec agentSpec, skillsDir string, mcp *bool) (InstallResult, error) {
+func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) (InstallResult, error) {
 	result := InstallResult{Agent: spec.agent, ConfigDir: skillsDir}
 	if err := os.MkdirAll(skillsDir, 0o755); err != nil {
 		return result, fmt.Errorf("create skills dir: %w", err)
@@ -475,12 +484,20 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool) (InstallResult, 
 	if mcp != nil {
 		useMCP = *mcp
 	}
+	var config installConfig
+	for _, opt := range opts {
+		opt(&config)
+	}
 	for _, skill := range skills {
+		skillDir := filepath.Join(skillsDir, skill.DirName)
+		if !config.replace && customized(skillDir, skill) {
+			result.Kept = append(result.Kept, skill.DirName)
+			continue
+		}
 		if useMCP {
 			skill.Content = renderMCPSkill(skill.Content)
 		}
 		skillName := skill.DirName
-		skillDir := filepath.Join(skillsDir, skillName)
 
 		if err := os.MkdirAll(skillDir, 0o755); err != nil {
 			return result, fmt.Errorf("create %s dir: %w", skillName, err)
@@ -515,6 +532,20 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool) (InstallResult, 
 	return result, nil
 }
 
+func customized(skillDir string, skill embeddedSkill) bool {
+	content, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !bytes.Equal(content, skill.Content) && !bytes.Equal(content, renderMCPSkill(skill.Content)) {
+		return true
+	}
+	if skill.OpenAIYAML != nil {
+		content, err = os.ReadFile(filepath.Join(skillDir, "agents", "openai.yaml"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !bytes.Equal(content, skill.OpenAIYAML) {
+			return true
+		}
+	}
+	return false
+}
+
 // SkillInfo describes an available skill.
 type SkillInfo struct {
 	DirName         string // e.g. "roborev-fix"
@@ -536,8 +567,9 @@ const (
 type AgentStatus struct {
 	MCP       bool // Whether the installed fix skill uses MCP.
 	Agent     Agent
-	Available bool                  // Whether the agent config dir exists
-	Err       error                 // Why the config dir could not be resolved
+	Available bool  // Whether the agent config dir exists
+	Err       error // Why the config dir could not be resolved
+	Kept      []string
 	Skills    map[string]SkillState // keyed by dir name (e.g. "roborev-fix")
 }
 
@@ -630,6 +662,9 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 	skillsDir := filepath.Join(configDir, "skills")
 	status.MCP = installedMCPMode(skillsDir)
 	for _, skill := range embedded {
+		if customized(filepath.Join(skillsDir, skill.DirName), skill) {
+			status.Kept = append(status.Kept, skill.DirName)
+		}
 		installedPath := skillInstallPath(skillsDir, skill.DirName)
 
 		installedContent, err := os.ReadFile(installedPath)

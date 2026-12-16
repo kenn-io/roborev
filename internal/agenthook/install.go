@@ -225,8 +225,14 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 			return kitagenthook.Result{}, err
 		}
 	}
-	if err := InstallSkills(agent, planned.ConfigPath, opts.MCP); err != nil {
+	kept, err := InstallSkills(agent, planned.ConfigPath, opts.MCP)
+	if err != nil {
 		return kitagenthook.Result{}, err
+	}
+	if len(kept) > 0 {
+		dir := agentHookSkillsDir(agent, planned.ConfigPath)
+		retry, _ := kitagenthook.BuildCommand("roborev", "skills", "install", "--path", dir, "--agent", string(agent), fmt.Sprintf("--mcp=%t", opts.MCP), "--replace")
+		fmt.Fprintf(stdout, "kept skills that differ from this release in %s: %s; replace them with %s\n", dir, strings.Join(kept, ", "), retry.Native)
 	}
 	if _, local := localProfile(string(agent)); !local {
 		// Commit kit-managed hooks through kitagenthook.Install so the
@@ -252,13 +258,19 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 }
 
 // InstallSkills installs the bundled skills beside an agent's hook config.
-func InstallSkills(agent kitagenthook.Agent, configPath string, mcp bool) error {
+func InstallSkills(agent kitagenthook.Agent, configPath string, mcp bool) ([]string, error) {
 	skillAgent := skills.Agent(agent)
 
-	if _, err := skills.InstallToPath(skillAgent, agentHookSkillsDir(agent, configPath), &mcp); err != nil {
-		return fmt.Errorf("install bundled %s skills: %w", skillAgent, err)
+	result, err := skills.InstallToPath(skillAgent, agentHookSkillsDir(agent, configPath), &mcp)
+	if err != nil {
+		return nil, fmt.Errorf("install bundled %s skills: %w", skillAgent, err)
 	}
-	return nil
+	return result.Kept, nil
+}
+
+// SkillsDir returns the bundled skills directory for a hook configuration.
+func SkillsDir(agent kitagenthook.Agent, configPath string) string {
+	return agentHookSkillsDir(agent, configPath)
 }
 
 func agentHookSkillsDir(agent kitagenthook.Agent, configPath string) string {
