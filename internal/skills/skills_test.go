@@ -321,7 +321,7 @@ func TestUpdateAddsCodexPolicyToSkillOnlyInstall(t *testing.T) {
 	skill := expectedSkillDirNamesForAgent(t, AgentCodex)[0]
 	createMockSkill(t, tmpHome, AgentCodex, skill)
 
-	results, err := Update(nil, Replace(expectedSkillDirNamesForAgent(t, AgentCodex)...))
+	results, err := Update(nil, Replace)
 	require.NoError(t, err)
 	findResultByAgent(t, results, AgentCodex)
 
@@ -717,7 +717,7 @@ func TestUpdateOnlyUpdatesInstalled(t *testing.T) {
 			tmpHome := setupTestEnv(t)
 			tt.setup(t, tmpHome)
 
-			results, err := Update(nil, Replace(expectedSkillDirNamesForAgent(t, AgentCodex)...))
+			results, err := Update(nil, Replace)
 			require.NoError(t, err, "Update failed: %v", err)
 			requireResultCount(t, results, tt.wantResults)
 
@@ -1487,20 +1487,14 @@ func TestInstallPreservesDifferingSkills(t *testing.T) {
 	_, err := InstallToPath(AgentClaude, dir, nil)
 	require.NoError(t, err)
 	file := filepath.Join(dir, "roborev-review", "SKILL.md")
-	other := filepath.Join(dir, "roborev-fix", "SKILL.md")
 	require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
-	require.NoError(t, os.WriteFile(other, []byte("older"), 0o644))
-	result, err := InstallToPath(AgentClaude, dir, nil, Replace("roborev-fix"))
+	result, err := InstallToPath(AgentClaude, dir, nil)
 	require.NoError(t, err)
-	assert.Contains(t, result.Kept, "roborev-review")
-	assert.NotContains(t, result.Kept, "roborev-fix")
+	assert.Equal(t, []string{"roborev-review"}, result.Kept)
 	got, err := os.ReadFile(file)
 	require.NoError(t, err)
 	assert.Equal(t, "personal", string(got))
-	got, err = os.ReadFile(other)
-	require.NoError(t, err)
-	assert.NotEqual(t, "older", string(got))
-	result, err = InstallToPath(AgentClaude, dir, nil, Replace("roborev-review"))
+	result, err = InstallToPath(AgentClaude, dir, nil, Replace)
 	require.NoError(t, err)
 	assert.Empty(t, result.Kept)
 	got, err = os.ReadFile(file)
@@ -1516,9 +1510,11 @@ func TestInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name, "SKILL.md"), []byte("personal"), 0o644))
 	}
 	blocked := filepath.Join(dir, "roborev-design-review-branch", "SKILL.md")
-	require.NoError(t, os.Remove(blocked))
-	require.NoError(t, os.Mkdir(blocked, 0o755))
-	result, err := InstallToPath(AgentClaude, dir, nil, Replace("roborev-design-review-branch"))
+	require.NoError(t, os.Chmod(blocked, 0o444))
+	if os.WriteFile(blocked, nil, 0o444) == nil {
+		t.Skip("file permissions do not prevent writes")
+	}
+	result, err := InstallToPath(AgentClaude, dir, nil)
 	require.ErrorContains(t, err, "roborev-design-review-branch/SKILL.md")
 	assert.Contains(t, result.Kept, "roborev-design-review")
 	assert.Contains(t, result.Kept, "roborev-review")

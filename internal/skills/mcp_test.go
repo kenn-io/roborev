@@ -70,19 +70,6 @@ func TestExplicitCLIModeSurvivesEditedMCPSkill(t *testing.T) {
 	assert.NotContains(t, string(review), mcpModeMarker)
 }
 
-func TestInstallExplicitOmpWithPiAgentDir(t *testing.T) {
-	setupTestEnv(t)
-	root := t.TempDir()
-	t.Setenv("PI_CODING_AGENT_DIR", root)
-	t.Setenv("PATH", t.TempDir())
-
-	results, err := Install(nil, ForAgent(AgentOmp))
-	require.NoError(t, err)
-	require.Len(t, results, 1)
-	assert.False(t, results[0].Skipped)
-	assert.FileExists(t, filepath.Join(root, "skills", "roborev-fix", "SKILL.md"))
-}
-
 func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
 	for _, tc := range []struct {
 		agent       Agent
@@ -334,7 +321,7 @@ func TestInstallRefreshesExistingOmpSkillsInPiAgentDirAlone(t *testing.T) {
 	stale := filepath.Join(skillsDir, "roborev-fix", "SKILL.md")
 	require.NoError(t, os.WriteFile(stale, []byte("stale"), 0o644))
 
-	_, err = Install(nil, Replace("roborev-fix"))
+	_, err = Install(nil, Replace)
 	require.NoError(t, err)
 
 	content, err := os.ReadFile(stale)

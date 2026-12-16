@@ -303,7 +303,7 @@ func TestAgentSetupReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 	err = items[1].Install(t.Context())
 	require.ErrorContains(t, err, "roborev-design-review/SKILL.md")
 	assert.Contains(t, err.Error(), "roborev-review")
-	assert.Contains(t, err.Error(), "--replace roborev-review")
+	assert.Contains(t, err.Error(), "--replace")
 }
 
 func TestAgentSetupReportsUnsupportedAgentUnknown(t *testing.T) {
@@ -662,7 +662,7 @@ func TestAgentSetupReportsKeptSkillWithMissingFiles(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, agentsetup.StateModified, status.State)
 			assert.Contains(t, status.Reason, "roborev-review")
-			assert.Contains(t, status.NextStep, "--mcp=false --replace roborev-review")
+			assert.Contains(t, status.NextStep, "--mcp=false --replace")
 			assert.Contains(t, status.NextStep, setupArg(dir))
 			return
 		}
