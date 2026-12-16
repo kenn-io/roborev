@@ -1,7 +1,7 @@
-FROM --platform=$BUILDPLATFORM mirror.gcr.io/oven/bun:1.4.4 AS bun
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.4 AS bun
 
 # The web bundle is platform-independent, so build it once on the builder.
-FROM --platform=$BUILDPLATFORM mirror.gcr.io/library/node:26.12.1-bookworm AS web
+FROM --platform=$BUILDPLATFORM node:26.12.1-bookworm AS web
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 
 WORKDIR /src
@@ -15,7 +15,7 @@ RUN bun install --frozen-lockfile
 COPY . .
 RUN cd web && bun run build && bun run assets:check
 
-FROM --platform=$BUILDPLATFORM mirror.gcr.io/library/golang:1.27.5-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 
 # "|" falls back to the source repo on any proxy error, including HTTP/2 stream resets mid-download.
 ENV GOPROXY="https://proxy.golang.org|direct"
@@ -42,7 +42,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 # Not Alpine: internal/proctrack uses purego, which links the binary against
 # glibc's loader even with CGO_ENABLED=0. Match the build stage's Debian 12
 # (bookworm) release.
-FROM mirror.gcr.io/library/debian:12.15-slim
+FROM debian:12.15-slim
 
 # The daemon runs git for every review. tini runs as PID 1 and reaps agent
 # subprocesses that outlive their parent; roborev reaps only the processes it

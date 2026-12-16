@@ -257,6 +257,9 @@ jobs:
         uses: step-security/setup-buildx-action@v4.4.1
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Build release image archives
         run: |
@@ -265,7 +268,7 @@ jobs:
           COMMIT="${GITHUB_SHA::8}" REVISION="$GITHUB_SHA" \
             BUILD_DATE="$(git show -s --format=%cI HEAD)" \
             docker buildx bake "--allow=fs.write=$OCI_OUTPUT_DIR" oci-amd64 oci-arm64 \
-            --provenance=mode=min,version=v1 --sbom=generator=mirror.gcr.io/docker/buildkit-syft-scanner:stable-1
+            --provenance=mode=min,version=v1 --sbom=true
           test -s "$OCI_OUTPUT_DIR/amd64.oci.tar"
           test -s "$OCI_OUTPUT_DIR/arm64.oci.tar"
 
