@@ -67,7 +67,7 @@ func TestRunInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {
 	err := RunInstall(opts, &output)
 	require.ErrorContains(t, err, "roborev-design-review-branch/SKILL.md")
 	assert.Contains(t, output.String(), "roborev-design-review")
-	assert.Contains(t, output.String(), "--replace roborev-design-review")
+	assert.Contains(t, output.String(), "--replace")
 }
 
 func TestCommandAgentRequiresExactlyOneSelection(t *testing.T) {

@@ -95,13 +95,13 @@ type InstallResult struct {
 	SkipReason string
 }
 
-type installConfig struct{ replace []string }
+type installConfig struct{ replace bool }
 
 // Option changes how bundled skills are installed.
 type Option func(*installConfig)
 
-// Replace permits overwriting the named bundled skills.
-func Replace(names ...string) Option { return func(c *installConfig) { c.replace = names } }
+// Replace permits overwriting differing bundled skills.
+func Replace(c *installConfig) { c.replace = true }
 
 // Install installs skills for all supported agents whose config directories exist.
 // It preserves differing skills unless Replace is supplied.
@@ -122,7 +122,9 @@ func Install(mcp *bool, opts ...Option) ([]InstallResult, error) {
 			}
 		}
 		result, err := installAgent(spec, mcp, opts...)
-		results = append(results, result)
+		if err == nil || len(result.Kept) > 0 {
+			results = append(results, result)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s skills: %w", spec.agent, err))
 			continue
@@ -414,7 +416,9 @@ func Update(mcp *bool, opts ...Option) ([]InstallResult, error) {
 		}
 
 		result, err := installAgent(spec, mcp, opts...)
-		results = append(results, result)
+		if err == nil || len(result.Kept) > 0 {
+			results = append(results, result)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("update %s skills: %w", spec.agent, err))
 			continue
@@ -488,22 +492,42 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) 
 	for _, opt := range opts {
 		opt(&config)
 	}
-	var errs []error
+	if !config.replace {
+		for _, skill := range skills {
+			if customized(filepath.Join(skillsDir, skill.DirName), skill) {
+				result.Kept = append(result.Kept, skill.DirName)
+			}
+		}
+	}
 	for _, skill := range skills {
-		skillDir := filepath.Join(skillsDir, skill.DirName)
-		if !slices.Contains(config.replace, skill.DirName) && customized(skillDir, skill) {
-			result.Kept = append(result.Kept, skill.DirName)
+		if !config.replace && slices.Contains(result.Kept, skill.DirName) {
 			continue
 		}
 		if useMCP {
 			skill.Content = renderMCPSkill(skill.Content)
 		}
-		existed, err := writeSkill(skillDir, skill)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
 		skillName := skill.DirName
+		skillDir := filepath.Join(skillsDir, skillName)
+
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			return result, fmt.Errorf("create %s dir: %w", skillName, err)
+		}
+
+		destPath := filepath.Join(skillDir, "SKILL.md")
+		existed := fileExists(destPath)
+
+		if err := os.WriteFile(destPath, skill.Content, 0o644); err != nil {
+			return result, fmt.Errorf("write %s/SKILL.md: %w", skillName, err)
+		}
+		if skill.OpenAIYAML != nil {
+			agentsDir := filepath.Join(skillDir, "agents")
+			if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+				return result, fmt.Errorf("create %s/agents dir: %w", skillName, err)
+			}
+			if err := os.WriteFile(filepath.Join(agentsDir, "openai.yaml"), skill.OpenAIYAML, 0o644); err != nil {
+				return result, fmt.Errorf("write %s/agents/openai.yaml: %w", skillName, err)
+			}
+		}
 
 		if existed {
 			result.Updated = append(result.Updated, skillName)
@@ -512,46 +536,22 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) 
 		}
 	}
 
-	errs = append(errs, removeLegacySkills(skillsDir))
-	return result, errors.Join(errs...)
-}
-
-func writeSkill(skillDir string, skill embeddedSkill) (bool, error) {
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		return false, fmt.Errorf("create %s dir: %w", skill.DirName, err)
+	if err := removeLegacySkills(skillsDir); err != nil {
+		return result, err
 	}
-	destPath := filepath.Join(skillDir, "SKILL.md")
-	existed := fileExists(destPath)
-	if err := os.WriteFile(destPath, skill.Content, 0o644); err != nil {
-		return false, fmt.Errorf("write %s/SKILL.md: %w", skill.DirName, err)
-	}
-	if skill.OpenAIYAML != nil {
-		agentsDir := filepath.Join(skillDir, "agents")
-		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
-			return false, fmt.Errorf("create %s/agents dir: %w", skill.DirName, err)
-		}
-		if err := os.WriteFile(filepath.Join(agentsDir, "openai.yaml"), skill.OpenAIYAML, 0o644); err != nil {
-			return false, fmt.Errorf("write %s/agents/openai.yaml: %w", skill.DirName, err)
-		}
-	}
-	return existed, nil
+	return result, nil
 }
 
 func customized(skillDir string, skill embeddedSkill) bool {
 	content, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
-	var policy []byte
-	var policyErr error
-	if skill.OpenAIYAML != nil {
-		policy, policyErr = os.ReadFile(filepath.Join(skillDir, "agents", "openai.yaml"))
-	}
-	return customizedContent(skill, content, err, policy, policyErr)
-}
-
-func customizedContent(skill embeddedSkill, content []byte, err error, policy []byte, policyErr error) bool {
-	if err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !bytes.Equal(content, skill.Content) && !bytes.Equal(content, renderMCPSkill(skill.Content)) {
+	if err == nil && !bytes.Equal(content, skill.Content) && !bytes.Equal(content, renderMCPSkill(skill.Content)) {
 		return true
 	}
-	return skill.OpenAIYAML != nil && (policyErr != nil && !errors.Is(policyErr, fs.ErrNotExist) || policyErr == nil && !bytes.Equal(policy, skill.OpenAIYAML))
+	if skill.OpenAIYAML != nil {
+		policy, err := os.ReadFile(filepath.Join(skillDir, "agents", "openai.yaml"))
+		return err == nil && !bytes.Equal(policy, skill.OpenAIYAML)
+	}
+	return false
 }
 
 // SkillInfo describes an available skill.
@@ -677,7 +677,7 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 		if skill.OpenAIYAML != nil {
 			installedPolicy, policyErr = os.ReadFile(filepath.Join(skillsDir, skill.DirName, "agents", "openai.yaml"))
 		}
-		if customizedContent(skill, installedContent, err, installedPolicy, policyErr) {
+		if customized(filepath.Join(skillsDir, skill.DirName), skill) {
 			status.Kept = append(status.Kept, skill.DirName)
 		}
 		if err != nil {
