@@ -62,6 +62,8 @@ try {
   await page.locator("body").click({ position: { x: 1, y: 1 } });
   await page.locator(".kit-settings-section").filter({ has: notice }).screenshot({ path: resolve(screenshot) });
   const message = await notice.innerText();
+  const link = notice.getByRole("link", { name: "install Git" });
+  if ((await link.getAttribute("href")) !== "https://git-scm.com/downloads") failures.push("install Git link missing");
   if (!message.includes("can't run Git") || !message.includes("roborev daemon restart") || message.includes("is not inside a Git checkout")) failures.push(`wrong notice: ${message}`);
   await unlink(join(bin, "git"));
   await symlink(realGit, join(bin, "git"));

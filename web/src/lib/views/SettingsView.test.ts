@@ -660,6 +660,34 @@ describe("SettingsView repositories", () => {
     expect(input).toHaveValue("/work/shared");
   });
 
+  it("links install Git when Git is missing", async () => {
+    await openRepositories();
+    api.addWebRepository.mockRejectedValue(
+      new Response(
+        JSON.stringify({
+          detail:
+            "Can't add /work/lib. RoboRev can't run Git: install Git from https://git-scm.com/downloads, then restart the daemon with roborev daemon restart and try again.",
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    await fireEvent.input(
+      screen.getByRole("textbox", { name: "Checkout path" }),
+      { target: { value: "/work/lib" } },
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Add repository" }),
+    );
+    const link = await screen.findByRole("link", { name: "install Git" });
+    expect(link).toHaveAttribute("href", "https://git-scm.com/downloads");
+    expect(link).toHaveAttribute("target", "_blank");
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent(
+      "RoboRev can't run Git: install Git, then restart the daemon with roborev daemon restart and try again.",
+    );
+    expect(notice).not.toHaveTextContent("git-scm.com");
+  });
+
   const missingHook =
     "Reviews are off: the hook is missing. Run roborev init in this folder. A hook manager such as Husky can remove it during npm install.";
 
