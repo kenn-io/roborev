@@ -34,7 +34,7 @@
     {
       "description": ["Stay on Debian 12 (bookworm) until the golang build stage moves off bookworm."],
       "matchManagers": ["dockerfile"],
-      "matchPackageNames": ["debian"],
+      "matchPackageNames": ["debian", "mirror.gcr.io/library/debian"],
       "allowedVersions": "<13"
     },
     {
