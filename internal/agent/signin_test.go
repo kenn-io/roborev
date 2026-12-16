@@ -148,6 +148,13 @@ func TestProbeSignIn(t *testing.T) {
 	ProbeSignIn(t.Context(), a)
 	assert.False(t, SignInNeeded("claude-code"))
 	MarkSignInNeeded("claude", "claude")
+	MarkSignInNeededForModel("claude", "claude", "model@http://127.0.0.1:1")
+	t.Cleanup(func() { ClearSignInNeededForModel("claude", "model@http://127.0.0.1:1") })
+	write("claude", "echo unrelated; exit 1\n")
 	ProbeSignIn(t.Context(), a)
 	assert.True(t, SignInNeeded("claude-code"))
+	write("claude", "exit 0\n")
+	ProbeSignIn(t.Context(), a)
+	assert.False(t, SignInNeeded("claude-code"))
+	assert.True(t, SignInNeededForModel("claude-code", "model@http://127.0.0.1:1"))
 }

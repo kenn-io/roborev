@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -113,10 +114,13 @@ func webSettingsFromConfig(ctx context.Context, cfg *config.Config) WebSettings 
 		WebSettingsUpdate: webSettingsUpdateFromConfig(cfg),
 		Agents:            []WebSettingsAgent{},
 	}
-	ctx = withSignInProbe(ctx)
+	var probes sync.WaitGroup
 	for _, name := range agent.AvailableNamesFromConfig(nil, cfg) {
-		probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{name: name})
+		probes.Go(func() {
+			probeSignInIfRelevant(withSignInProbe(ctx), nil, cfg, signInProbeTarget{name: name})
+		})
 	}
+	probes.Wait()
 	for _, diagnosis := range agent.DiagnoseAll(nil, cfg) {
 		settings.Agents = append(settings.Agents, WebSettingsAgent{diagnosis.Name, diagnosis.Available, diagnosis.SignInNeeded})
 	}
@@ -125,8 +129,8 @@ func webSettingsFromConfig(ctx context.Context, cfg *config.Config) WebSettings 
 
 func (s *Server) humaGetWebSettings(ctx context.Context, _ *struct{}) (*WebSettingsOutput, error) {
 	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
+	s.settingsMu.Unlock()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
@@ -139,6 +143,16 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
 	}
+	cfg, err := s.saveWebSettings(input)
+	if err != nil {
+		return nil, err
+	}
+	settings := webSettingsFromConfig(ctx, cfg)
+	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
+	return &WebSettingsOutput{Body: settings}, nil
+}
+
+func (s *Server) saveWebSettings(input *WebSettingsInput) (*config.Config, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
@@ -165,9 +179,7 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
-	settings := webSettingsFromConfig(ctx, cfg)
-	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
-	return &WebSettingsOutput{Body: settings}, nil
+	return cfg, nil
 }
 
 func webSettingsOverrides(cfg *config.Config) []WebSettingsOverride {

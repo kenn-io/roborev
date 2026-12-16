@@ -1,13 +1,16 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -174,6 +177,41 @@ func TestWebSettingsChecksUnselectedAgent(t *testing.T) {
 	var settings WebSettings
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
 	assert.Contains(t, settings.Agents, WebSettingsAgent{Name: "claude-code", Available: true, SignInNeeded: true})
+}
+
+func TestWebSettingsProbesInParallelWithoutSettingsLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell-script stubs and a FIFO")
+	}
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "wait")
+	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", fifo).Run())
+	for _, name := range []string{"claude", "agy"} {
+		script := "#!/bin/sh\necho started > '" + filepath.Join(dir, name+"-started") + "'\nread value < '" + fifo + "'\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755))
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+	server, _ := settingsTestServer(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = server.humaGetWebSettings(ctx, nil)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	// The markers come from external processes and cannot be observed by synctest.
+	require.Eventually(t, func() bool {
+		_, claudeErr := os.Stat(filepath.Join(dir, "claude-started"))
+		_, agyErr := os.Stat(filepath.Join(dir, "agy-started"))
+		return claudeErr == nil && agyErr == nil
+	}, 3*time.Second, 10*time.Millisecond)
+	locked := server.settingsMu.TryLock()
+	if locked {
+		server.settingsMu.Unlock()
+	}
+	assert.True(t, locked, "settings lock held during sign-in probes")
 }
 
 func TestWebSettingsExposeAndClearOverrides(t *testing.T) {

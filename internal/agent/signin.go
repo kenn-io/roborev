@@ -115,7 +115,7 @@ func IsSignInFailure(stored string) bool {
 }
 
 // MarkSignInNeeded records that name failed with a sign-in error from the
-// executable command. It stays recorded until a run by that agent succeeds.
+// executable command. It stays recorded until a run or sign-in probe succeeds.
 func MarkSignInNeeded(name, command string) {
 	MarkSignInNeededForModel(name, command, "")
 }
@@ -211,7 +211,7 @@ func ProbeSignIn(ctx context.Context, a Agent) {
 	}
 	var exitErr *exec.ExitError
 	if err == nil {
-		SetProbedSignOut(a.Name(), Executable(a), false)
+		ClearSignInNeeded(a.Name())
 	} else if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
 		SetProbedSignOut(a.Name(), Executable(a), true)
 	}
