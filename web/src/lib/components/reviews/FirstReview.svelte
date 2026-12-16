@@ -376,8 +376,6 @@
           Effect.sync(() => {
             repositories = result.repositories;
             path = "";
-            // Only the repository list reports each one's latest commit.
-            load();
             stores.roborevDaemon?.loadStatus();
           }),
         ),
@@ -411,8 +409,6 @@
           Effect.sync(() => {
             repositories = result.repositories;
             hookErrors.delete(rootPath);
-            // Only the repository list reports each one's latest commit.
-            load();
             stores.roborevDaemon?.loadStatus();
           }),
         ),
@@ -454,7 +450,6 @@
           Effect.sync(() => {
             repositories = result.repositories;
             resumeErrors.delete(rootPath);
-            load();
             stores.roborevDaemon?.loadStatus();
           }),
         ),
@@ -481,15 +476,12 @@
     rowRequests.add(req);
   }
 
-  // While setup is incomplete or paused, or a hook install was refused with no
-  // Retry, the fix happens outside the browser (terminal or coding agent). Poll
-  // periodically and refetch on focus so the page updates without a manual
-  // reload.
-  const refused = $derived(
-    [...hookErrors.values()].some((error) => !error.retry),
-  );
+  // Setup, a paused state, a hook install refused with no Retry, and a branch
+  // with no commit are fixed outside the browser (terminal or coding agent),
+  // and a checkout can change under the ready card. Poll periodically and
+  // refetch on focus so the page updates without a manual reload.
   $effect(() => {
-    if ((ready && !refused) || repositories === null || !statusKnown) return;
+    if (repositories === null || !statusKnown) return;
     const onFocus = () => refreshExternalState();
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") refreshExternalState();
@@ -514,6 +506,14 @@
     for (const req of rowRequests) req.interrupt();
   });
 </script>
+
+{#snippet commitGuidance(repo: WebRepository)}
+  {#if repo.no_commits}
+    <span class="commit-guidance"
+      >Commit something to the checked-out branch before starting a review.</span
+    >
+  {/if}
+{/snippet}
 
 {#snippet actionNotice(error: RepositoryReviewFailure)}
   <Notice
@@ -628,7 +628,11 @@
         {@const subtitle = repoSubtitle(repo)}
         <li class="repo-item">
           <div class="row">
-            <FolderIcon size={18} aria-hidden="true" />
+            <FolderIcon
+              size={18}
+              class={repo.no_commits ? "folder-top" : undefined}
+              aria-hidden="true"
+            />
             <div class="details">
               <div class="name-line">
                 <span class="name">{repo.name}</span>
@@ -639,6 +643,7 @@
                 {/if}
               </div>
               <span class="path" title={subtitle}>{subtitle}</span>
+              {@render commitGuidance(repo)}
             </div>
             {#if local}
               <div class="row-actions">
@@ -663,7 +668,7 @@
                     onclick={() => installHook(repo.root_path)}
                   />
                 {/if}
-                {#if !manualNoAgent}
+                {#if !manualNoAgent && !repo.no_commits}
                   <Button
                     size="sm"
                     tone={repositories.length === 1 ? "info" : "neutral"}
@@ -727,10 +732,15 @@
         {@const subtitle = repoSubtitle(repo)}
         <li class="repo-item">
           <div class="row">
-            <FolderIcon size={18} aria-hidden="true" />
+            <FolderIcon
+              size={18}
+              class={repo.no_commits ? "folder-top" : undefined}
+              aria-hidden="true"
+            />
             <div class="details">
               <span class="name">{repo.name}</span>
               <span class="path" title={subtitle}>{subtitle}</span>
+              {@render commitGuidance(repo)}
             </div>
             {#if local && repo.paused}
               <Button
@@ -941,6 +951,7 @@
                         <span class="path" title={repo.root_path}
                           >{repo.root_path}</span
                         >
+                        {@render commitGuidance(repo)}
                       </div>
                       {#if local}
                         <Button
@@ -983,6 +994,7 @@
                           <span class="path" title={repo.root_path}
                             >{repo.root_path}</span
                           >
+                          {@render commitGuidance(repo)}
                         </div>
                         {#if repo.paused}
                           <Button
@@ -1009,6 +1021,14 @@
                 </p>
               {/if}
             {/if}
+            {#each reviewing as repo (repo.root_path)}
+              {#if repo.no_commits}
+                <div class="details">
+                  <span class="name">{repo.name}</span>
+                  {@render commitGuidance(repo)}
+                </div>
+              {/if}
+            {/each}
           {/if}
         </div>
       </li>
@@ -1107,6 +1127,10 @@
   .row {
     align-items: center;
   }
+  .row > :global(.folder-top) {
+    align-self: flex-start;
+    margin-top: 1px;
+  }
   .row-actions {
     display: flex;
     flex-shrink: 0;
@@ -1144,6 +1168,10 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .commit-guidance {
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
   }
   .badge {
     flex-shrink: 0;

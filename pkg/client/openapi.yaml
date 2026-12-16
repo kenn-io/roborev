@@ -6544,6 +6544,8 @@ components:
           type: string
         name:
           type: string
+        no_commits:
+          type: boolean
         paused:
           type: boolean
         post_commit_hook:
