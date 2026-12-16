@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -10,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -184,10 +184,14 @@ func TestWebSettingsProbesInParallelWithoutSettingsLock(t *testing.T) {
 		t.Skip("uses shell-script stubs and a FIFO")
 	}
 	dir := t.TempDir()
-	fifo := filepath.Join(dir, "wait")
-	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", fifo).Run())
+	fifo := filepath.Join(dir, "started")
+	wait := filepath.Join(dir, "wait")
+	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", fifo, wait).Run())
+	started, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = started.Close() })
 	for _, name := range []string{"claude", "agy"} {
-		script := "#!/bin/sh\necho started > '" + filepath.Join(dir, name+"-started") + "'\nread value < '" + fifo + "'\n"
+		script := "#!/bin/sh\necho $$ > '" + fifo + "'\nread value < '" + wait + "'\n"
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755))
 	}
 	t.Setenv("PATH", dir)
@@ -201,12 +205,24 @@ func TestWebSettingsProbesInParallelWithoutSettingsLock(t *testing.T) {
 		_, _ = server.humaGetWebSettings(ctx, nil)
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	// The markers come from external processes and cannot be observed by synctest.
-	require.Eventually(t, func() bool {
-		_, claudeErr := os.Stat(filepath.Join(dir, "claude-started"))
-		_, agyErr := os.Stat(filepath.Join(dir, "agy-started"))
-		return claudeErr == nil && agyErr == nil
-	}, 3*time.Second, 10*time.Millisecond)
+	pids := make(chan []string, 1)
+	go func() {
+		scanner := bufio.NewScanner(started)
+		var found []string
+		for len(found) < 2 && scanner.Scan() {
+			found = append(found, scanner.Text())
+		}
+		pids <- found
+	}()
+	select {
+	case found := <-pids:
+		require.Len(t, found, 2)
+		for _, pid := range found {
+			require.NoError(t, exec.CommandContext(t.Context(), "/bin/sh", "-c", "kill -0 \"$1\"", "sh", pid).Run(), "probe exited before both started")
+		}
+	case <-done:
+		t.Fatal("settings returned before both probes started")
+	}
 	locked := server.settingsMu.TryLock()
 	if locked {
 		server.settingsMu.Unlock()

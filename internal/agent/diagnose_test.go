@@ -74,6 +74,15 @@ func TestDiagnose(t *testing.T) {
 			assert.Equal(!tt.available, got.Error != "", "error: %q", got.Error)
 		})
 	}
+	MarkSignInNeeded("claude-code", "claude")
+	t.Cleanup(func() { ClearSignInNeeded("claude-code") })
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "claude-code"
+	cfg.ClaudeCodeCmd = fakeCodex
+	cfg.DefaultModel = "model@http://127.0.0.1:1234"
+	assert.False(t, Diagnose(nil, "claude-code", cfg).SignInNeeded)
+	cfg.DefaultModel = ""
+	assert.True(t, Diagnose(nil, "claude-code", cfg).SignInNeeded)
 }
 
 func TestDiagnoseAllSkipsTestAgent(t *testing.T) {

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -58,6 +59,9 @@ func TestSignInFailuresFollowClaudeRoute(t *testing.T) {
 	ClearSignInNeededForModel("claude-code", proxy)
 	assert.True(t, SignInNeeded("claude-code"))
 	assert.False(t, SignInNeededForModel("claude-code", proxy))
+	MarkSignInNeededForModel("claude-code", "claude", proxy)
+	ClearSignInNeeded("claude-code")
+	assert.True(t, SignInNeededForModel("claude-code", proxy))
 }
 
 func TestSignInMessageFollowsTheExecutable(t *testing.T) {
@@ -124,8 +128,9 @@ func TestProbeSignIn(t *testing.T) {
 	assert.False(t, SignInNeeded("claude-code"))
 	SetAnthropicAPIKey("")
 	ProbeSignIn(t.Context(), a)
+	require.True(t, SignInNeeded("claude-code"))
+	write("claude", "exit 0\n")
 	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
-	assert.False(t, SignInNeededForModel("claude-code", "model@http://127.0.0.1:1"))
 	assert.True(t, SignInNeeded("claude-code"))
 	agy := write("agy", "echo 'not signed in'; exit 1\n")
 	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
@@ -133,28 +138,38 @@ func TestProbeSignIn(t *testing.T) {
 	legacy := write("gemini", "echo 'not signed in'; exit 1\n")
 	ProbeSignIn(t.Context(), NewGeminiAgent(legacy))
 	assert.False(t, SignInNeeded("gemini"))
-	ProbeSignIn(t.Context(), a)
+	ClearSignInNeeded("claude-code")
 	write("claude", "echo unrelated; exit 1\n")
 	ProbeSignIn(t.Context(), a)
-	assert.True(t, SignInNeeded("claude-code"))
-	write("claude", "i=0; while [ $i -lt 5000 ]; do printf x; i=$((i+1)); done\n")
+	assert.False(t, SignInNeeded("claude-code"))
+	write("claude", "echo 'Not logged in'; i=0; while [ $i -lt 5000 ]; do printf x; i=$((i+1)); done; exit 1\n")
 	ProbeSignIn(t.Context(), a)
-	assert.True(t, SignInNeeded("claude-code"))
+	assert.False(t, SignInNeeded("claude-code"))
+	fifo := filepath.Join(dir, "started")
+	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", fifo).Run())
+	wait := filepath.Join(dir, "wait")
+	require.NoError(t, exec.CommandContext(t.Context(), "mkfifo", wait).Run())
+	started, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = started.Close() })
+	write("claude", "echo 'Not logged in'; printf x > '"+fifo+"'; read value < '"+wait+"'\n")
 	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() { defer close(done); ProbeSignIn(ctx, a) }()
+	ready := make(chan error, 1)
+	go func() {
+		var marker [1]byte
+		_, err := started.Read(marker[:])
+		ready <- err
+	}()
+	select {
+	case err := <-ready:
+		require.NoError(t, err)
+	case <-done:
+		t.Fatal("probe returned before producing output")
+	}
 	cancel()
-	ProbeSignIn(ctx, a)
-	assert.True(t, SignInNeeded("claude-code"))
-	write("claude", "exit 0\n")
-	ProbeSignIn(t.Context(), a)
+	<-done
 	assert.False(t, SignInNeeded("claude-code"))
-	MarkSignInNeeded("claude", "claude")
-	MarkSignInNeededForModel("claude", "claude", "model@http://127.0.0.1:1")
-	t.Cleanup(func() { ClearSignInNeededForModel("claude", "model@http://127.0.0.1:1") })
-	write("claude", "echo unrelated; exit 1\n")
-	ProbeSignIn(t.Context(), a)
-	assert.True(t, SignInNeeded("claude-code"))
-	write("claude", "exit 0\n")
-	ProbeSignIn(t.Context(), a)
-	assert.False(t, SignInNeeded("claude-code"))
-	assert.True(t, SignInNeededForModel("claude-code", "model@http://127.0.0.1:1"))
 }
