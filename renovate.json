@@ -4,7 +4,6 @@
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
   "enabledManagers": ["bun", "custom.regex", "dockerfile", "github-actions", "gomod", "pep621"],
-  "registryAliases": {"mirror.gcr.io": "docker.io"},
   "customManagers": [
     {
       "customType": "regex",
