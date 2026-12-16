@@ -19,7 +19,7 @@ var signInErrorPattern = regexp.MustCompile(
 		`please set an auth method`,
 )
 
-// signedOut maps a canonical agent name to the executable that reported the
+// signedOut maps an agent and route to the executable that reported the
 // failure, which is "" when it is unknown.
 var (
 	signedOut     sync.Map
@@ -62,12 +62,31 @@ func signInMessage(name, command string) string {
 
 // SignInMessage reports the instruction for a failed run or preflight check.
 func SignInMessage(name string) string {
-	command, ok := signedOut.Load(CanonicalName(name))
-	if !ok {
+	return SignInMessageForModel(name, "")
+}
+
+// SignInMessageForModel reports the instruction for the selected route.
+func SignInMessageForModel(name, model string) string {
+	key := signInKey(name, model)
+	command, ok := signedOut.Load(key)
+	if !ok && key.baseURL == "" {
 		command, _ = probedSignOut.Load(CanonicalName(name))
 	}
 	c, _ := command.(string)
 	return signInMessage(name, c)
+}
+
+type signInStateKey struct {
+	name, baseURL string
+}
+
+func signInKey(name, model string) signInStateKey {
+	name = CanonicalName(name)
+	_, baseURL, err := parseModel(model)
+	if name != "claude-code" || err != nil {
+		baseURL = ""
+	}
+	return signInStateKey{name, baseURL}
 }
 
 // SignInErrorText returns the stored job error for a signed-out agent whose
@@ -98,14 +117,28 @@ func IsSignInFailure(stored string) bool {
 // MarkSignInNeeded records that name failed with a sign-in error from the
 // executable command. It stays recorded until a run by that agent succeeds.
 func MarkSignInNeeded(name, command string) {
-	signedOut.Store(CanonicalName(name), command)
+	MarkSignInNeededForModel(name, command, "")
+}
+
+// MarkSignInNeededForModel records a failed run for its route.
+func MarkSignInNeededForModel(name, command, model string) {
+	signedOut.Store(signInKey(name, model), command)
 	signInEpoch.Add(1)
 }
 
 // ClearSignInNeeded forgets a sign-in failure after a successful run.
 func ClearSignInNeeded(name string) {
-	_, failed := signedOut.LoadAndDelete(CanonicalName(name))
-	_, probed := probedSignOut.LoadAndDelete(CanonicalName(name))
+	ClearSignInNeededForModel(name, "")
+}
+
+// ClearSignInNeededForModel clears a successful run's route.
+func ClearSignInNeededForModel(name, model string) {
+	key := signInKey(name, model)
+	_, failed := signedOut.LoadAndDelete(key)
+	probed := false
+	if key.baseURL == "" {
+		_, probed = probedSignOut.LoadAndDelete(key.name)
+	}
 	if failed || probed {
 		signInEpoch.Add(1)
 	}
@@ -113,11 +146,20 @@ func ClearSignInNeeded(name string) {
 
 // SignInNeeded reports a failed run or preflight check that needs sign-in.
 func SignInNeeded(name string) bool {
-	_, ok := signedOut.Load(CanonicalName(name))
+	return SignInNeededForModel(name, "")
+}
+
+// SignInNeededForModel reports sign-in failures for the selected route.
+func SignInNeededForModel(name, model string) bool {
+	key := signInKey(name, model)
+	_, ok := signedOut.Load(key)
 	if ok {
 		return true
 	}
-	_, ok = probedSignOut.Load(CanonicalName(name))
+	if key.baseURL != "" {
+		return false
+	}
+	_, ok = probedSignOut.Load(key.name)
 	return ok
 }
 
@@ -149,6 +191,9 @@ func ProbeSignIn(ctx context.Context, a Agent) {
 	}
 	args, env, ok := p.signInProbe()
 	if !ok {
+		if claude, ok := a.(*ClaudeAgent); ok && signInKey(a.Name(), claude.Model).baseURL != "" {
+			return
+		}
 		SetProbedSignOut(a.Name(), "", false)
 		return
 	}

@@ -41,6 +41,24 @@ func TestSignInNeededClearsAfterSuccess(t *testing.T) {
 	assert.False(t, SignInNeeded("claude"))
 }
 
+func TestSignInFailuresFollowClaudeRoute(t *testing.T) {
+	proxy := "model@http://127.0.0.1:1234"
+	other := "model@http://127.0.0.1:5678"
+	t.Cleanup(func() {
+		ClearSignInNeeded("claude-code")
+		ClearSignInNeededForModel("claude-code", proxy)
+		ClearSignInNeededForModel("claude-code", other)
+	})
+	MarkSignInNeeded("claude-code", "claude")
+	assert.False(t, SignInNeededForModel("claude-code", proxy))
+	MarkSignInNeededForModel("claude-code", "claude", proxy)
+	assert.True(t, SignInNeededForModel("claude-code", proxy))
+	assert.False(t, SignInNeededForModel("claude-code", other))
+	ClearSignInNeededForModel("claude-code", proxy)
+	assert.True(t, SignInNeeded("claude-code"))
+	assert.False(t, SignInNeededForModel("claude-code", proxy))
+}
+
 func TestSignInMessageFollowsTheExecutable(t *testing.T) {
 	for _, tc := range []struct{ name, command, want string }{
 		{"codex", "codex", "codex isn't signed in. Run `codex login`."},
@@ -106,7 +124,8 @@ func TestProbeSignIn(t *testing.T) {
 	SetAnthropicAPIKey("")
 	ProbeSignIn(t.Context(), a)
 	ProbeSignIn(t.Context(), a.WithModel("model@http://127.0.0.1:1"))
-	assert.False(t, SignInNeeded("claude-code"))
+	assert.False(t, SignInNeededForModel("claude-code", "model@http://127.0.0.1:1"))
+	assert.True(t, SignInNeeded("claude-code"))
 	agy := write("agy", "echo 'not signed in'; exit 1\n")
 	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
 	assert.Contains(t, SignInMessage("gemini"), "agy login")

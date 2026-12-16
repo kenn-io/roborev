@@ -1028,10 +1028,16 @@ func TestClaudeSignInHealth(t *testing.T) {
 	health, _ := reviewAgentHealth(t.Context(), cfg)
 	assert.False(t, health.Healthy)
 	assert.Contains(t, health.Message, "claude auth login")
+	agent.MarkSignInNeeded("claude-code", "claude")
 	cfg.DefaultModel = "model@http://127.0.0.1:1234"
 	health, _ = reviewAgentHealth(t.Context(), cfg)
 	assert.True(t, health.Healthy)
+	assert.False(t, agent.Diagnose(nil, "claude-code", cfg).SignInNeeded)
 	cfg.DefaultModel = ""
+	health, _ = reviewAgentHealth(t.Context(), cfg)
+	assert.False(t, health.Healthy)
+	assert.True(t, agent.Diagnose(nil, "claude-code", cfg).SignInNeeded)
+	agent.ClearSignInNeeded("claude-code")
 	write("exit 0\n")
 	health, _ = reviewAgentHealth(t.Context(), cfg)
 	assert.True(t, health.Healthy)
