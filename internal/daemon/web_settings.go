@@ -119,18 +119,12 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 	return settings
 }
 
-func (s *Server) humaGetWebSettings(ctx context.Context, _ *struct{}) (*WebSettingsOutput, error) {
+func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSettingsOutput, error) {
 	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
-	s.settingsMu.Unlock()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
-	}
-	ctx = withSignInProbe(ctx)
-	for _, diagnosis := range agent.DiagnoseAll(nil, cfg) {
-		if diagnosis.Available {
-			probeSignInIfRelevant(ctx, nil, cfg, signInProbeTarget{name: diagnosis.Name})
-		}
 	}
 	settings := webSettingsFromConfig(cfg)
 	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers

@@ -219,153 +219,13 @@ synthesis_agent = "test"
 `), 0o600))
 	repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
 	require.NoError(t, err)
-	agent.MarkSignInNeeded("test", "", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("test", "") })
+	agent.MarkSignInNeeded("test", "")
+	t.Cleanup(func() { agent.ClearSignInNeeded("test") })
 
 	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, config.DefaultConfig())
 	require.NoError(t, err)
 	require.Len(t, panels, 1)
 	assert.Contains(t, panels[0].Error, "sign-in needed")
-}
-
-func TestResolveDoctorPanelsProbesGemini(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "agy")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'not signed in; run agy login'; exit 1\n"), 0o755))
-	cfg := config.DefaultConfig()
-	cfg.GeminiCmd = path
-	repo := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(`
-[review]
-hook_review_panel = "solo"
-[review.subagents.only]
-agent = "gemini"
-[review.panels.solo]
-members = ["only"]
-`), 0o600))
-	repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
-	require.NoError(t, err)
-	agent.ClearSignInNeeded("gemini", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("gemini", "") })
-	panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, cfg)
-	require.NoError(t, err)
-	require.Len(t, panels, 1)
-	assert.Contains(t, panels[0].Error, "sign-in needed")
-}
-
-func TestDoctorPanelInconclusiveSignedOutAgentWithBackup(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "agy")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho unexpected; exit 1\n"), 0o755))
-	t.Setenv("PATH", t.TempDir())
-	cfg := config.DefaultConfig()
-	cfg.GeminiCmd = path
-	t.Cleanup(func() {
-		agent.ClearSignInNeeded("gemini", "")
-	})
-	for _, tc := range []struct {
-		name, members, synthesis string
-		signedOut, backupMissing bool
-		wantError                string
-	}{
-		{"member backup works", `["primary"]`, "", true, false, ""},
-		{"member backup missing", `["primary"]`, "", true, true, "sign-in needed"},
-		{"member sign-in unknown", `["primary"]`, "", false, false, "could not check"},
-		{"synthesis backup works", `["one", "two"]`, "synthesis_agent = \"gemini\"", true, false, ""},
-		{"synthesis backup missing", `["one", "two"]`, "synthesis_agent = \"gemini\"", true, true, "sign-in needed"},
-		{"synthesis sign-in unknown", `["one", "two"]`, "synthesis_agent = \"gemini\"", false, false, "could not check"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			agent.ClearSignInNeeded("gemini", "")
-			if tc.signedOut {
-				agent.MarkSignInNeeded("gemini", "agy", "")
-			}
-			backup := "test"
-			if tc.backupMissing {
-				backup = "codex"
-			}
-			repo := t.TempDir()
-			contents := fmt.Sprintf(`
-review_backup_agent = %q
-[review.subagents.primary]
-agent = "gemini"
-[review.subagents.one]
-agent = "test"
-[review.subagents.two]
-agent = "test"
-[review.panels.panel]
-members = %s
-%s
-synthesis_backup_agent = %q
-`, backup, tc.members, tc.synthesis, backup)
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(contents), 0o600))
-			repoCfg, _, err := config.LoadRepoConfigWithRaw(repo)
-			require.NoError(t, err)
-			p := planDoctorPanel(withSignInProbe(t.Context()), repo, "panel", repoCfg, cfg)
-			problem := p.Error
-			if tc.synthesis != "" {
-				assert.Empty(t, p.Error)
-				problem = p.Synthesis.Error
-				assert.Equal(t, tc.wantError == "", p.Synthesis.Available)
-			}
-			if tc.wantError == "" {
-				assert.Empty(t, problem)
-			} else {
-				assert.Contains(t, problem, tc.wantError)
-			}
-		})
-	}
-}
-
-func TestResolveDoctorPanelsClaudeProxy(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o755))
-	cfg := config.DefaultConfig()
-	cfg.ClaudeCodeCmd = path
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
-	for _, tc := range []struct {
-		name, members, model, synthesis string
-		checkSynthesis                  bool
-	}{
-		{"member", `members = ["claude"]`, `model = "model@http://127.0.0.1:1234"`, `synthesis_agent = "test"`, false},
-		{"synthesis", `members = ["one", "two"]`, "", "synthesis_agent = \"claude-code\"\nsynthesis_model = \"model@http://127.0.0.1:1234\"", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			agent.MarkSignInNeeded("claude-code", "claude", "")
-			repo := t.TempDir()
-			contents := fmt.Sprintf(`
-[review]
-hook_review_panel = "panel"
-[review.subagents.claude]
-agent = "claude-code"
-%s
-[review.subagents.one]
-agent = "test"
-[review.subagents.two]
-agent = "test"
-[review.panels.panel]
-%s
-%s
-`, tc.model, tc.members, tc.synthesis)
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(contents), 0o600))
-			repoCfg, rawRepo, err := config.LoadRepoConfigWithRaw(repo)
-			require.NoError(t, err)
-			panels, err := ResolveDoctorPanels(repo, repoCfg, rawRepo, cfg)
-			require.NoError(t, err)
-			require.Len(t, panels, 1)
-			assert.Empty(t, panels[0].Error)
-			if tc.checkSynthesis {
-				assert.True(t, panels[0].Synthesis.Available)
-			}
-		})
-	}
 }
 
 func TestDoctorAgentsUsageProvider(t *testing.T) {
@@ -474,22 +334,6 @@ synthesis_instructions = %q
 			}
 		})
 	}
-}
-
-func TestDoctorSynthesisRejectsSameAgentBackup(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	cfg := config.DefaultConfig()
-	cfg.ClaudeCodeCmd = path
-	agent.MarkSignInNeeded("claude-code", "claude", "")
-	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code", "") })
-	ctx := withSignInProbe(t.Context())
-	d := doctorSynthesis(ctx, "", "claude-code", "", "claude", "model@http://127.0.0.1:1234", cfg)
-	assert.False(t, d.Available)
-	assert.Contains(t, d.Error, "isn't signed in")
 }
 
 // With the connection on, the daemon files through the API, so a kata hook
@@ -690,4 +534,26 @@ func TestDoctorRubricSetupDaemonProbe(t *testing.T) {
 	out = get()
 	require.NotNil(t, out.Body.RubricSetup)
 	assert.Equal(t, "binding_missing", out.Body.RubricSetup.State)
+}
+
+func TestPlanDoctorPanelProbesClaude(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'Not logged in'; exit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`
+[review.subagents.only]
+agent = "claude-code"
+[review.panels.solo]
+members = ["only"]
+`), 0o600))
+	repoCfg, _, err := config.LoadRepoConfigWithRaw(dir)
+	require.NoError(t, err)
+	cfg := config.DefaultConfig()
+	cfg.ClaudeCodeCmd = path
+	t.Cleanup(func() { agent.ClearSignInNeeded("claude-code") })
+	panel := planDoctorPanel(withSignInProbe(t.Context()), dir, "solo", repoCfg, cfg)
+	assert.Contains(t, panel.Error, "claude auth login")
 }

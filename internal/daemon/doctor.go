@@ -220,14 +220,13 @@ func ResolveDoctorPanels(
 		return nil, err
 	}
 	var panels []DoctorPanel
-	ctx := withSignInProbe(context.Background())
 	for _, arm := range arms {
 		for _, src := range doctorPanelSources {
 			name := arm.PanelName(src.source)
 			if name == "" {
 				continue
 			}
-			p := planDoctorPanel(ctx, repo, name, arm.RepoConfig, cfg)
+			p := planDoctorPanel(context.Background(), repo, name, arm.RepoConfig, cfg)
 			if arm.Arm == config.ExperimentArmExperimental {
 				p.Experiment = arm.ExperimentID
 			}
@@ -247,15 +246,10 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 		return p
 	}
 	for _, o := range plan.memberOpts {
-		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model})
+		probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{o.Agent, o.Model}, signInProbeTarget{o.BackupAgent, o.BackupModel})
 		p.Members = append(p.Members, DoctorPanelMember{Name: o.PanelMemberName, Agent: o.Agent})
-		if agent.SignInNeededForModel(o.Agent, o.Model) {
-			if !backupCanRun(ctx, repoCfg, o.Agent, o.BackupAgent, o.BackupModel, cfg) {
-				p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessageForModel(o.Agent, o.Model))
-				return p
-			}
-		} else if problem := signInProbeProblem(ctx, o.Agent, o.Model); problem != "" {
-			p.Error = fmt.Sprintf("panel member %q: %s", o.PanelMemberName, problem)
+		if agent.SignInNeeded(o.Agent) && !backupCanRun(repoCfg, o.BackupAgent, cfg) {
+			p.Error = fmt.Sprintf("panel member %q: %s%s", o.PanelMemberName, signInNeededMarker, agent.SignInMessage(o.Agent))
 			return p
 		}
 	}
@@ -275,13 +269,13 @@ func planDoctorPanel(ctx context.Context, repo, name string, repoCfg *config.Rep
 			return p
 		}
 	}
-	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model})
-	p.Synthesis = doctorSynthesis(ctx, repo, plan.synthOpts.Agent, plan.synthOpts.Model, plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel, cfg)
+	probeSignInIfRelevant(ctx, repoCfg, cfg, signInProbeTarget{plan.synthOpts.Agent, plan.synthOpts.Model}, signInProbeTarget{plan.synthOpts.BackupAgent, plan.synthOpts.BackupModel})
+	p.Synthesis = doctorSynthesis(ctx, repo, plan.synthOpts.Agent, plan.synthOpts.BackupAgent, cfg)
 	return p
 }
 
 // doctorSynthesis resolves the synthesis agent the way the worker does.
-func doctorSynthesis(ctx context.Context, repo, name, model, backup, backupModel string, cfg *config.Config) agent.Diagnosis {
+func doctorSynthesis(ctx context.Context, repo, name, backup string, cfg *config.Config) agent.Diagnosis {
 	d := agent.Diagnosis{Name: name}
 	var synthRepoCfg *config.RepoConfig
 	if strings.TrimSpace(repo) != "" {
@@ -291,18 +285,9 @@ func doctorSynthesis(ctx context.Context, repo, name, model, backup, backupModel
 		d.Error = err.Error()
 	} else {
 		d.Available = true
-		if agent.CanonicalName(a.Name()) != agent.CanonicalName(name) {
-			model = backupModel
-			probeSignInIfRelevant(ctx, synthRepoCfg, cfg, signInProbeTarget{a.Name(), backupModel})
-		}
-		if agent.SignInNeededForModel(a.Name(), model) {
-			if !backupCanRun(ctx, synthRepoCfg, a.Name(), backup, backupModel, cfg) {
-				d.Available = false
-				d.Error = signInNeededMarker + agent.SignInMessageForModel(a.Name(), model)
-			}
-		} else if problem := signInProbeProblem(ctx, a.Name(), model); problem != "" {
+		if agent.SignInNeeded(a.Name()) && !backupCanRun(synthRepoCfg, backup, cfg) {
 			d.Available = false
-			d.Error = problem
+			d.Error = signInNeededMarker + agent.SignInMessage(a.Name())
 		}
 		if ca, ok := a.(agent.CommandAgent); ok {
 			d.Command = ca.CommandName()

@@ -29,11 +29,6 @@
     (stores.roborevJobs?.isFirstReviewEligible() ?? false) &&
       daemon?.getAutomaticReviewAgentsAvailable() === false,
   );
-  // The first-review page already spells out the same instruction, so the bar
-  // keeps to the short label rather than repeat it on a narrow screen.
-  const pageShowsSignIn = $derived(
-    firstReviewHasRecheck && daemon?.getAutomaticReviewAgentSignIn() === signIn,
-  );
   // Either review mode lacking an agent calls for a recheck.
   const checking = $derived(daemon?.getReviewAgentsChecking() ?? false);
   const needsAgent = $derived(
@@ -84,7 +79,7 @@
         title={connection}
       >
         <span class="conn-dot"></span>
-        {#if connection === "Sign-in needed" && !pageShowsSignIn}
+        {#if connection === "Sign-in needed"}
           <span><CodeText text={signIn} /></span>
         {:else}
           {connection}

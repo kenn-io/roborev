@@ -1989,7 +1989,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		log.Printf("[%s] Agent error on job %d: %v",
 			workerID, job.ID, err)
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), job.Model, err)
+		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
 		return
 	}
 	if wp.handleUpdateInterruption(ctx, workerID, job) {
@@ -2108,7 +2108,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 				return
 			} else {
 				completed = true
-				agent.ClearSignInNeeded(agentName, job.Model)
+				agent.ClearSignInNeeded(agentName)
 			}
 		}
 
@@ -2387,7 +2387,6 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	job *storage.ReviewJob,
 	agentName string,
 	executable string,
-	model string,
 	executionErr error,
 ) {
 	if ctx.Err() == context.DeadlineExceeded {
@@ -2412,7 +2411,7 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
 		(classification.SignIn || agent.IsSignInError(errorMsg)) {
 		// Retrying cannot help until the person signs in.
-		agent.MarkSignInNeeded(agentName, executable, model)
+		agent.MarkSignInNeeded(agentName, executable)
 		wp.failoverOrFailNonRetryableAgentContext(
 			ctx, workerID, job, agentName, agent.SignInErrorText(agentName, executable, errorMsg),
 		)

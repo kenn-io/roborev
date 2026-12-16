@@ -1909,7 +1909,7 @@ func TestRequiredMemberFailuresMatchesCICommitStatus(t *testing.T) {
 func TestSynthesisSignInFailureMarksAgentAndSuccessClearsIt(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	const synthAgent = "synth-signed-out"
-	t.Cleanup(func() { agent.ClearSignInNeeded(synthAgent, "") })
+	t.Cleanup(func() { agent.ClearSignInNeeded(synthAgent) })
 	signedIn := false
 	agent.RegisterForTest(t, &agent.FakeAgent{
 		NameStr: synthAgent,
