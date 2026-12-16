@@ -1107,12 +1107,7 @@ echo 'Not logged in'; exit 1
 	assert.True(t, pending.checking)
 	assert.False(t, pending.automatic)
 	cache.wait()
-	// The changed sign-in epoch requires one follow-up check before availability is current.
 	availability := cache.observeAvailability(cfg)
-	if availability.checking {
-		cache.wait()
-		availability = cache.observeAvailability(cfg)
-	}
 	assert.False(t, availability.checking)
 	assert.False(t, availability.automatic)
 	assert.Contains(t, availability.automaticSignIn, "claude auth login")

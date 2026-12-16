@@ -142,14 +142,10 @@ func PreflightSignInNeeded() bool {
 // SetProbedSignOut records a preflight result without changing a failed run.
 func SetProbedSignOut(name, command string, missing bool) {
 	name = CanonicalName(name)
-	previous, wasOut := probedSignOut.Load(name)
 	if missing {
 		probedSignOut.Store(name, command)
 	} else {
 		probedSignOut.Delete(name)
-	}
-	if wasOut != missing || (missing && previous != command) {
-		signInEpoch.Add(1)
 	}
 }
 
