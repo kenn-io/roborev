@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
@@ -20,11 +19,11 @@ import (
 func TestGitUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	assert.NoError(t, git.GitUnavailable(ctx, exec.ErrNotFound))
+	require.NoError(t, git.GitUnavailable(ctx, exec.ErrNotFound))
 	err := git.GitUnavailable(t.Context(), fmt.Errorf("lookup: %w", exec.ErrNotFound))
-	assert.ErrorContains(t, err, "can't run Git")
-	assert.ErrorContains(t, err, "git-scm.com/downloads")
-	assert.NoError(t, git.GitUnavailable(t.Context(), errors.New("other error")))
+	require.ErrorContains(t, err, "can't run Git")
+	require.ErrorContains(t, err, "git-scm.com/downloads")
+	require.NoError(t, git.GitUnavailable(t.Context(), errors.New("other error")))
 
 	for _, tc := range []struct {
 		name, script            string
@@ -48,9 +47,9 @@ func TestGitUnavailable(t *testing.T) {
 			_, err := gitrepo.Root(t.Context(), dir)
 			require.Error(t, err)
 			if tc.unavailable {
-				assert.ErrorContains(t, git.GitUnavailable(t.Context(), err), "can't run Git")
+				require.ErrorContains(t, git.GitUnavailable(t.Context(), err), "can't run Git")
 			} else {
-				assert.NoError(t, git.GitUnavailable(t.Context(), err))
+				require.NoError(t, git.GitUnavailable(t.Context(), err))
 			}
 		})
 	}
@@ -61,5 +60,5 @@ func TestGitUnavailableMissingDirectoryAndGit(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	_, err := gitrepo.Root(t.Context(), dir)
 	require.Error(t, err)
-	assert.NoError(t, git.GitUnavailable(t.Context(), err))
+	require.NoError(t, git.GitUnavailable(t.Context(), err))
 }
