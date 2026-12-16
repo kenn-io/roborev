@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,9 +16,9 @@ func TestMCPInstallPreservesModeOnUpdate(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "skills")
 			_, err := InstallToPath(agent, dir, new(true))
 			require.NoError(t, err)
+			require.True(t, installedMCPMode(dir))
 			fix, err := os.ReadFile(skillInstallPath(dir, "roborev-fix"))
 			require.NoError(t, err)
-			assert.Contains(t, string(fix), mcpModeMarker)
 			assert.Contains(t, string(fix), "roborev_complete_fix")
 			assert.Contains(t, string(fix), "roborev_add_comment")
 			_, err = InstallToPath(agent, dir, nil)
@@ -29,72 +28,10 @@ func TestMCPInstallPreservesModeOnUpdate(t *testing.T) {
 			assert.Equal(t, fix, updated)
 			_, err = InstallToPath(agent, dir, new(false))
 			require.NoError(t, err)
+			assert.False(t, installedMCPMode(dir))
 			cli, err := os.ReadFile(skillInstallPath(dir, "roborev-fix"))
 			require.NoError(t, err)
-			assert.NotContains(t, string(cli), mcpModeMarker)
 			assert.Contains(t, string(cli), "roborev job show --from-skill --job")
-		})
-	}
-}
-
-func TestMCPModeIgnoresEditedSkills(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		edit    func([]byte) []byte
-		mode    *bool
-		wantMCP bool
-	}{
-		{"edit drops the marker", func([]byte) []byte { return []byte("custom skill") }, nil, true},
-		{"edit keeps the marker after a switch to CLI", func(b []byte) []byte { return append(b, "\ncustom"...) }, new(false), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "skills")
-			_, err := InstallToPath(AgentClaude, dir, new(true))
-			require.NoError(t, err)
-			fixPath := skillInstallPath(dir, "roborev-fix")
-			fix, err := os.ReadFile(fixPath)
-			require.NoError(t, err)
-			edited := tc.edit(fix)
-			require.NoError(t, os.WriteFile(fixPath, edited, 0o644))
-			if tc.mode != nil {
-				_, err = InstallToPath(AgentClaude, dir, tc.mode)
-				require.NoError(t, err)
-			}
-			_, err = InstallToPath(AgentClaude, dir, nil)
-			require.NoError(t, err)
-			got, err := os.ReadFile(fixPath)
-			require.NoError(t, err)
-			assert.Equal(t, edited, got)
-			review, err := os.ReadFile(skillInstallPath(dir, "roborev-review"))
-			require.NoError(t, err)
-			assert.Equal(t, tc.wantMCP, strings.Contains(string(review), mcpModeMarker))
-		})
-	}
-}
-
-func TestReplacePreservesEditedMCPMode(t *testing.T) {
-	for _, partial := range []bool{false, true} {
-		t.Run(map[bool]string{false: "all skills edited", true: "one skill remains"}[partial], func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "skills")
-			_, err := InstallToPath(AgentClaude, dir, new(true))
-			require.NoError(t, err)
-			entries, err := os.ReadDir(dir)
-			require.NoError(t, err)
-			for _, entry := range entries {
-				path := skillInstallPath(dir, entry.Name())
-				if partial && entry.Name() != "roborev-fix" {
-					require.NoError(t, os.Remove(path))
-					continue
-				}
-				content, err := os.ReadFile(path)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(path, append(content, "\ncustom"...), 0o644))
-			}
-			_, err = InstallToPath(AgentClaude, dir, nil, Replace)
-			require.NoError(t, err)
-			fix, err := os.ReadFile(skillInstallPath(dir, "roborev-fix"))
-			require.NoError(t, err)
-			assert.Contains(t, string(fix), mcpModeMarker)
 		})
 	}
 }

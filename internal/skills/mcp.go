@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"embed"
 	"os"
-	"slices"
 	"strings"
 )
 
@@ -13,18 +12,9 @@ var mcpInstructions embed.FS
 
 const mcpModeMarker = "<!-- roborev transport: mcp -->"
 
-// installedMCPMode prefers an installed CLI skill over markers in edited skills.
-func installedMCPMode(skillsDir string, skills []embeddedSkill) bool {
-	if slices.ContainsFunc(skills, func(s embeddedSkill) bool {
-		content, err := os.ReadFile(skillInstallPath(skillsDir, s.DirName))
-		return err == nil && !bytes.Equal(s.Content, renderMCPSkill(s.Content)) && bytes.Equal(content, s.Content)
-	}) {
-		return false
-	}
-	return slices.ContainsFunc(skills, func(s embeddedSkill) bool {
-		content, err := os.ReadFile(skillInstallPath(skillsDir, s.DirName))
-		return err == nil && bytes.Contains(content, []byte(mcpModeMarker))
-	})
+func installedMCPMode(skillsDir string) bool {
+	content, err := os.ReadFile(skillInstallPath(skillsDir, "roborev-fix"))
+	return err == nil && bytes.Contains(content, []byte(mcpModeMarker))
 }
 
 func renderMCPSkill(content []byte) []byte {

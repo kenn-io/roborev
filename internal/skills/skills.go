@@ -482,7 +482,7 @@ func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) 
 		return result, err
 	}
 
-	useMCP := installedMCPMode(skillsDir, skills)
+	useMCP := installedMCPMode(skillsDir)
 	if mcp != nil {
 		useMCP = *mcp
 	}
@@ -666,7 +666,7 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 	}
 
 	skillsDir := filepath.Join(configDir, "skills")
-	status.MCP = installedMCPMode(skillsDir, embedded)
+	status.MCP = installedMCPMode(skillsDir)
 	for _, skill := range embedded {
 		installedPath := skillInstallPath(skillsDir, skill.DirName)
 

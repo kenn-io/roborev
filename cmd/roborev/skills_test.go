@@ -86,7 +86,13 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			var stderr strings.Builder
 			root := newRootCmd()
 			root.SetErr(&stderr)
-			require.Equal(t, 1, executeCLI(root, args))
+			output := captureStdout(t, func() {
+				require.Equal(t, 1, executeCLI(root, args))
+			})
+			if operation == "install" {
+				assert.True(t, strings.HasSuffix(output, "\n\n"), "a blank line separates the list from the error")
+				assert.NotContains(t, output, "Skills installed! Try:")
+			}
 			lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 			last := lines[len(lines)-1]
 			assert.Contains(t, last, agent+" roborev-review")
@@ -98,23 +104,6 @@ func TestSkillsReportsKeptInLastLine(t *testing.T) {
 			assert.NotEqual(t, "personal", string(data))
 		})
 	}
-}
-
-func TestSkillsInstallPartialSuccessDoesNotReportSuccess(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "roborev-review", "SKILL.md")
-	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
-	require.NoError(t, os.WriteFile(file, []byte("personal"), 0o644))
-	var stderr strings.Builder
-	root := newRootCmd()
-	root.SetErr(&stderr)
-	output := captureStdout(t, func() {
-		assert.Equal(t, 1, executeCLI(root, []string{"skills", "install", "--path", dir}))
-	})
-	assert.Contains(t, output, "installed")
-	assert.True(t, strings.HasSuffix(output, "\n\n"), "a blank line separates the list from the error")
-	assert.NotContains(t, output, "Skills installed! Try:")
-	assert.Contains(t, stderr.String(), "roborev-review")
 }
 
 func TestSkillsReportsKeptAfterWriteFailure(t *testing.T) {
