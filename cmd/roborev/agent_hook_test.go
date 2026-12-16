@@ -502,6 +502,9 @@ func TestRunAgentHookReportsCodexFixSkillStateInTriggeredReminder(t *testing.T) 
 			}
 			assert.Contains(t, reason, tc.wantWarning)
 			assert.Contains(t, reason, agentHookSkillInstallCommand)
+			if tc.name == "outdated" {
+				assert.Contains(t, reason, "roborev skills install --replace")
+			}
 		})
 	}
 }

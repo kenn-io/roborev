@@ -176,7 +176,7 @@ func prependAgentHookFixSkillWarning(agent kitagenthook.Agent, mcp bool, instruc
 		)
 	case skills.SkillOutdated:
 		return fmt.Sprintf(
-			"Warning: the installed roborev-fix skill is outdated. Run '%s' before following this reminder.\n\n%s",
+			"Warning: the installed roborev-fix skill is outdated. Run '%s --replace' before following this reminder.\n\n%s",
 			installCommand, instruction,
 		)
 	default:
