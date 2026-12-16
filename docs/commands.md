@@ -2185,7 +2185,9 @@ roborev agent skills install           # Install skills for agents
 roborev agent skills update            # Update installed skills
 ```
 
-Differing skills are kept. To replace one, run `roborev agent skills update --agent claude --replace roborev-review`, choosing the agent and skill named in the reported conflict.
+Differing skills are kept. To replace one, run
+`roborev agent skills update --agent claude --replace roborev-review`, choosing
+the agent and skill named in the reported conflict.
 
 Bundled skills pass the hidden `--from-skill` flag on the roborev commands they
 run. Eligible calls count as agent activity instead of app opens.
