@@ -640,34 +640,22 @@ jobs:
     if: needs.go-changes.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 14
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18-alpine
+        env:
+          POSTGRES_USER: roborev_test
+          POSTGRES_PASSWORD: roborev_test_password
+          POSTGRES_DB: roborev_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U roborev_test -d roborev_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v7.0.1
-
-      - name: Start PostgreSQL
-        run: |
-          # renovate: datasource=docker depName=postgres
-          PG_TAG=18-alpine
-          image=mirror.gcr.io/library/postgres:$PG_TAG
-          if ! docker pull "$image"; then
-            image=postgres:$PG_TAG
-            docker pull "$image"
-          fi
-          docker run -d --name roborev-postgres --pull never \
-            -e POSTGRES_USER=roborev_test \
-            -e POSTGRES_PASSWORD=roborev_test_password \
-            -e POSTGRES_DB=roborev_test \
-            -p 5433:5432 \
-            --health-cmd "pg_isready -U roborev_test -d roborev_test" \
-            --health-interval 10s --health-timeout 5s --health-retries 5 \
-            "$image"
-          for i in {1..30}; do
-            status=$(docker inspect --format '{{.State.Health.Status}}' roborev-postgres)
-            if [ "$status" = healthy ]; then exit 0; fi
-            if [ "$status" = unhealthy ]; then break; fi
-            sleep 2
-          done
-          docker logs roborev-postgres
-          exit 1
 
       - uses: actions/setup-go@v7.0.0
         with:
@@ -702,10 +690,6 @@ jobs:
           path: gotestsum/postgres-daemon.json
           retention-days: 14
           if-no-files-found: ignore
-
-      - name: Stop PostgreSQL
-        if: always()
-        run: docker rm --force roborev-postgres || true
 
   lint:
     needs: go-changes

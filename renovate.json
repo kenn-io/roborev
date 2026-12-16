@@ -3,14 +3,8 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["bun", "custom.regex", "dockerfile", "github-actions", "gomod", "pep621"],
-  "customManagers": [
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
-      "matchStrings": ["# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+PG_TAG=(?<currentValue>\\S+)"]
-    }
-  ],
+  "enabledManagers": ["bun", "dockerfile", "github-actions", "gomod", "pep621"],
+  "registryAliases": {"mirror.gcr.io": "docker.io"},
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
