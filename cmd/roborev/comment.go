@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,10 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -36,6 +39,7 @@ Using job IDs is recommended since they are displayed in the TUI.
 
 Examples:
   roborev comment 42 "Fixed the null pointer issue"
+  roborev comment 42 "Fixed in abc123" --close
   roborev comment 42 -m "Added missing error handling"
   roborev comment abc123 "Addressed by refactoring"
   roborev comment 42     # Opens editor for message
@@ -52,18 +56,23 @@ Examples:
 			var jobID int64
 			var sha string
 
-			if forceJobID || rebuttalOpts.enabled {
-				// Both explicit job mode and rebuttals require a job ID.
+			if forceJobID || rebuttalOpts.enabled || rebuttalOpts.close {
 				id, err := strconv.ParseInt(ref, 10, 64)
 				if err != nil {
 					if rebuttalOpts.enabled {
 						return validationErr(cmd, fmt.Errorf("--rebuttal requires a numeric review job ID, got %q", ref))
+					}
+					if rebuttalOpts.close {
+						return validationErr(cmd, fmt.Errorf("--close requires a numeric review job ID, got %q", ref))
 					}
 					return validationErr(cmd, fmt.Errorf("--job requires numeric job ID, got %q", ref))
 				}
 				if id <= 0 {
 					if rebuttalOpts.enabled {
 						return validationErr(cmd, fmt.Errorf("--rebuttal requires a positive job ID"))
+					}
+					if rebuttalOpts.close {
+						return validationErr(cmd, fmt.Errorf("--close requires a positive job ID"))
 					}
 					return validationErr(cmd, fmt.Errorf("--job requires a positive job ID"))
 				}
@@ -141,6 +150,9 @@ Examples:
 			if rebuttalOpts.enabled {
 				return runCommentRebuttal(cmd, jobID, commenter, message, rebuttalOpts)
 			}
+			if rebuttalOpts.close {
+				return commentAndClose(cmd, jobID, commenter, message)
+			}
 
 			// Build request with either job_id or sha
 			reqData := map[string]any{
@@ -178,9 +190,45 @@ Examples:
 
 	cmd.Flags().BoolVar(&rebuttalOpts.enabled, "rebuttal", false, "re-evaluate one finding in the original agent session and wait")
 	cmd.Flags().StringVar(&rebuttalOpts.finding, "finding", "", "original review excerpt to re-evaluate (requires --rebuttal)")
-	cmd.Flags().BoolVar(&rebuttalOpts.close, "close", false, "close the whole review after recording the rebuttal assessment")
+	cmd.Flags().BoolVar(&rebuttalOpts.close, "close", false, "close the review after recording the comment or rebuttal assessment")
 
 	return cmd
+}
+
+func commentAndClose(cmd *cobra.Command, jobID int64, commenter, message string) error {
+	ctx := cmd.Context()
+	ep := getDaemonEndpoint()
+	review, err := daemon.NewHTTPClient(ep).GetReviewByJobID(ctx, jobID)
+	if err != nil {
+		return fmt.Errorf("get review for job %d: %w", jobID, err)
+	}
+	if review == nil {
+		return fmt.Errorf("job %d has no review to close", jobID)
+	}
+	if review.UUID == nil || *review.UUID == (uuid.UUID{}) {
+		return fmt.Errorf("job %d has no review UUID for a safe close", jobID)
+	}
+	api := ep.APIClient(5 * time.Second)
+	var statusErr *daemon.StatusError
+	if err := postRebuttalAPI(ctx, api.AddCommentRaw, daemon.AddCommentRequest{
+		JobID: jobID, Commenter: commenter, Comment: message, ExpectedReviewUUID: review.UUID,
+	}, nil); err != nil {
+		if errors.As(err, &statusErr) && statusErr.Code == http.StatusConflict {
+			return fmt.Errorf("review changed since you read it; nothing recorded")
+		}
+		return fmt.Errorf("failed to add comment: %w", err)
+	}
+	if err := postRebuttalAPI(ctx, api.CloseReviewRaw, daemon.CloseReviewRequest{
+		JobID: jobID, Closed: true, ExpectedReviewUUID: review.UUID,
+	}, nil); err != nil {
+		if errors.As(err, &statusErr) && statusErr.Code == http.StatusConflict {
+			return fmt.Errorf("comment recorded on job %d but the review changed; not closed", jobID)
+		}
+		return fmt.Errorf("comment recorded on job %d but close failed: %w", jobID, err)
+	}
+	cmd.Printf("Job %d closed\n", jobID)
+	reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventReviewClosed)
+	return nil
 }
 
 // respondCmd returns an alias for commentCmd

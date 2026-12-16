@@ -135,12 +135,7 @@ func TestCommentRebuttalRejectsIncompleteOptions(t *testing.T) {
 		{
 			name: "finding requires rebuttal",
 			opts: rebuttalOptions{finding: "finding"},
-			want: "--finding and --close require --rebuttal",
-		},
-		{
-			name: "close requires rebuttal",
-			opts: rebuttalOptions{close: true},
-			want: "--finding and --close require --rebuttal",
+			want: "--finding requires --rebuttal",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

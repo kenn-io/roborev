@@ -25,8 +25,8 @@ type rebuttalOptions struct {
 }
 
 func (o rebuttalOptions) validate() error {
-	if !o.enabled && (o.close || o.finding != "") {
-		return fmt.Errorf("--finding and --close require --rebuttal")
+	if !o.enabled && o.finding != "" {
+		return fmt.Errorf("--finding requires --rebuttal")
 	}
 	if o.enabled && strings.TrimSpace(o.finding) == "" {
 		return fmt.Errorf("--rebuttal requires --finding with an excerpt of the original review")
@@ -54,7 +54,7 @@ func postRebuttalAPI[O any](ctx context.Context, call rawDaemonCall[O], body, re
 		if readErr != nil {
 			return fmt.Errorf("%s (read response body: %w)", resp.Status, readErr)
 		}
-		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		return &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("%s: %s", resp.Status, strings.TrimSpace(string(msg)))}
 	}
 	if result == nil {
 		return nil

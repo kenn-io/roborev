@@ -888,6 +888,7 @@ the specified number of days (default: 7).
 
 ```bash
 roborev job comment 42 "message"   # Add comment with message
+roborev job comment 42 "message" --close # Add comment and close review
 roborev job comment 42             # Opens editor
 roborev job close 42               # Mark as closed
 roborev job close 42 --reopen      # Reopen a closed review
@@ -900,7 +901,7 @@ roborev job close 42 --reopen      # Reopen a closed review
 | `--job` | Force interpretation as job ID |
 | `--rebuttal` | Re-evaluate one finding in its original agent session and wait |
 | `--finding` | Excerpt of the original review to re-evaluate |
-| `--close` | Close the whole review after recording the assessment (requires `--rebuttal`) |
+| `--close` | Close the whole review after recording the comment or assessment; requires a job ID |
 
 !!! note
 

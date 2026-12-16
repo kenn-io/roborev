@@ -73,6 +73,12 @@ modal:
 roborev job comment <review-id> "Your comment text"
 ```
 
+To record a comment and close the review in one command:
+
+```bash
+roborev job comment 42 "Fixed and verified" --close
+```
+
 Or interactively:
 
 ```bash
