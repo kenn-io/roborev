@@ -66,7 +66,8 @@ then sets `DOCS_SCREENSHOTS_OUTPUT` to a new directory, `DOCS_SCREENSHOTS_CORPUS
 to the generation's `manifest.json`, and `DOCS_SCREENSHOTS_DATE` to the
 corpus reference time, and runs `make docs-screenshots`. The target checks the
 database against the manifest before it builds anything, labels the build `dev`
-so screenshots do not change at each release, measures the web view's relative times from the
-reference time, and writes every file of the `docs-generated-assets` branch
-under `assets/` in the output directory. The host needs Bash, Git, Python 3 and
-Docker.
+so screenshots do not change at each release, pins the daemon and browser clocks
+to the reference time (or derives one from the newest review when unset), runs
+the capture container without external network access, and writes every file of
+the `docs-generated-assets` branch under `assets/` in the output directory. The
+host needs Bash, Git, Python 3 and Docker.
