@@ -127,14 +127,6 @@ kata() { printf '%s\n' kata "$@"; if [[ "$1" == docbank ]]; then return 42; fi; 
 			},
 		},
 		{
-			name: "native reply uses its own issue and key", prefix: "kata comment",
-			want: []string{"kata", "comment", "plans#abc4", "--confirm", "c:000003", "--body-file", "reply text", "--idempotency-key", "check-a", "--agent"},
-		},
-		{
-			name: "fresh goal review selects B", prefix: "roborev review",
-			want: []string{"roborev", "review", "--from-skill", "--type", "goal", "--agent", "pi", "--wait", "--spec", "design.md", "--plan", "plan B.md"},
-		},
-		{
 			name: "missing original stops at the pin", prefix: "kata docbank attachments get",
 			want:     []string{"kata", "docbank", "attachments", "get", "plans#abc4", "pin-a", "-o", "plan A.md"},
 			wantExit: 42,

@@ -174,8 +174,8 @@ $roborev-kata-evidence Did the revised plan address the objection to the origina
 Show what the reviewer saw and leave the discussion unchanged.
 ```
 
-The skill reports its findings. Ask separately to record a typed reply or
-request a fresh review. See
+The skill reports its findings. Ask in the invocation or later to record a typed
+reply or request a fresh review. See
 [Check pinned evidence](../integrations/kata.md#check-pinned-evidence).
 
 ### Set up a Kata finding-verification swarm
