@@ -160,7 +160,7 @@ func (c SyncConfig) ForTarget(name string) SyncConfig {
 }
 
 // TargetFor fails closed if an identity matches more than one destination.
-func (c SyncConfig) TargetFor(identity string) string {
+func (c SyncConfig) TargetFor(identity, source string) string {
 	if identity == "" {
 		return ""
 	}
@@ -168,7 +168,7 @@ func (c SyncConfig) TargetFor(identity string) string {
 	for name, target := range c.Targets {
 		for _, repo := range target.Repos {
 			repo = strings.TrimSpace(repo)
-			if repo == identity || SameRemoteIdentity(repo, identity) {
+			if repo == identity || (source == "remote" && SameRemoteIdentity(repo, identity)) {
 				if match != "" {
 					return ""
 				}

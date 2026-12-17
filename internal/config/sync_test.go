@@ -28,13 +28,15 @@ repos = ["custom-id"]
 	a := assert.New(t)
 	a.True(IsSensitiveKey("sync.targets"))
 	a.Empty(c.Validate())
-	a.Equal("one", c.TargetFor("git@example.test:org/project.git"))
-	a.Equal("one", c.TargetFor("local://project"))
-	a.Equal("two", c.TargetFor("custom-id"))
+	a.Equal("one", c.TargetFor("git@example.test:org/project.git", "remote"))
+	a.Empty(c.TargetFor("git@example.test:org/project.git", "explicit"))
+	a.Equal("one", c.TargetFor("https://example.test/org/project", "explicit"))
+	a.Equal("one", c.TargetFor("local://project", "local"))
+	a.Equal("two", c.TargetFor("custom-id", "explicit"))
 	c.Targets["two"] = SyncTarget{PostgresURL: "postgres://example.test/two", Repos: []string{" custom-id "}}
 	require.NoError(t, c.ValidateTargets())
-	a.Equal("two", c.TargetFor("custom-id"))
-	a.Empty(c.TargetFor("unknown"))
+	a.Equal("two", c.TargetFor("custom-id", "explicit"))
+	a.Empty(c.TargetFor("unknown", "explicit"))
 	a.Equal("postgres://example.test/two", c.ForTarget("two").PostgresURL)
 	c.PostgresURL = "postgres://example.test/legacy"
 	require.Error(t, c.ValidateTargets())
@@ -55,7 +57,7 @@ repos = ["custom-id"]
 		require.ErrorContains(t, c.ValidateTargets(), tc.want)
 	}
 	c.Targets["three"] = SyncTarget{PostgresURL: "url", Repos: []string{"git@example.test:org/project.git"}}
-	a.Empty(c.TargetFor("https://example.test/org/project"))
+	a.Empty(c.TargetFor("https://example.test/org/project", "remote"))
 	delete(c.Targets, "three")
 	c.Targets["bad.name"] = SyncTarget{PostgresURL: "url", Repos: []string{"other"}}
 	require.Error(t, c.ValidateTargets())

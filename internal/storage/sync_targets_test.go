@@ -342,3 +342,60 @@ func TestNamedSyncScheduledPendingCounts(t *testing.T) {
 		assert.Equal(t, []int{0, 0, 0}, []int{jobs, reviews, comments}, target)
 	}
 }
+
+func TestNamedSyncIdentitySourceRouting(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h, cfg, q := targetFixture(t)
+	cfg.Targets["one"] = config.SyncTarget{PostgresURL: "url", Repos: []string{"git@example.test:org/project.git"}}
+	require.NoError(t, h.db.EnableSyncTargets(ctx, cfg))
+	setIdentity := func(identity, source string) {
+		t.Helper()
+		_, err := h.db.ExecContext(ctx, `UPDATE repos SET identity = ?, identity_source = ? WHERE id = ?`, identity, source, h.repo.ID)
+		require.NoError(t, err)
+	}
+	setIdentity("https://example.test/org/project", "explicit")
+	unbound := h.createCompletedJob("explicit-equivalent")
+	var binding *string
+	require.NoError(t, h.db.QueryRowContext(ctx, `SELECT sync_target FROM review_jobs WHERE id = ?`, unbound.ID).Scan(&binding))
+	assert.Nil(t, binding)
+	_, err := h.db.ExecContext(ctx, `UPDATE review_jobs SET sync_target = NULL WHERE id = ?`, unbound.ID)
+	require.NoError(t, err)
+
+	setIdentity("git@example.test:org/project.git", "explicit")
+	bound := h.createCompletedJob("explicit-exact")
+	_, err = h.db.AddCommentToJob(bound.ID, "author", "comment")
+	require.NoError(t, err)
+	jobs, err := q.jobs(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NoError(t, q.acknowledge(ctx, "job", []targetAck{{jobs[0].UUID, jobs[0].revision}}))
+	setIdentity("https://example.test/org/project", "explicit")
+	reviews, err := q.reviews(ctx, 0, math.MaxInt64, 10)
+	require.NoError(t, err)
+	assert.Empty(t, reviews)
+	responses, err := q.responses(ctx, 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, responses)
+
+	setIdentity("https://example.test/org/project", "remote")
+	reviews, err = q.reviews(ctx, 0, math.MaxInt64, 10)
+	require.NoError(t, err)
+	assert.Len(t, reviews, 1)
+	responses, err = q.responses(ctx, 0, 10)
+	require.NoError(t, err)
+	assert.Len(t, responses, 1)
+	remote := h.createCompletedJob("remote-equivalent")
+	require.NoError(t, h.db.QueryRowContext(ctx, `SELECT sync_target FROM review_jobs WHERE id = ?`, remote.ID).Scan(&binding))
+	require.NotNil(t, binding)
+	assert.Equal(t, "one", *binding)
+	_, err = h.db.ExecContext(ctx, `UPDATE review_jobs SET token_usage = '{}' WHERE id = ?`, bound.ID)
+	require.NoError(t, err)
+	jobs, err = q.jobs(ctx, 0, 10)
+	require.NoError(t, err)
+	assert.Len(t, jobs, 2)
+	setIdentity("https://example.test/org/project", "explicit")
+	jobs, err = q.jobs(ctx, 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+}

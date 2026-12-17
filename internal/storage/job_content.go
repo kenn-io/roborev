@@ -51,7 +51,7 @@ func newContentEncoder() (*zstd.Encoder, error) {
 // the flag requires.
 var registerContentFunctions = sync.OnceValue(func() error {
 	if err := sqlite.RegisterFunction("roborev_sync_target", &sqlite.FunctionImpl{
-		NArgs: 2, Deterministic: true, VolatileArgs: true, Scalar: sqlSyncTarget,
+		NArgs: 3, Deterministic: true, VolatileArgs: true, Scalar: sqlSyncTarget,
 	}); err != nil {
 		return err
 	}

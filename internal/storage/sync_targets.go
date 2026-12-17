@@ -34,7 +34,7 @@ func (db *DB) EnableSyncTargets(ctx context.Context, cfg config.SyncConfig) erro
 
 // Resolve inside the INSERT so a concurrent identity change can never
 // separate the binding from the repository snapshot at enqueue.
-const enqueueTargetSQL = `(SELECT roborev_sync_target(?, identity) FROM repos WHERE id = ?)`
+const enqueueTargetSQL = `(SELECT roborev_sync_target(?, identity, identity_source) FROM repos WHERE id = ?)`
 
 func sqlSyncTarget(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 	rules, _ := args[0].(string)
@@ -46,7 +46,7 @@ func sqlSyncTarget(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value
 	if err := json.Unmarshal([]byte(rules), &cfg.Targets); err != nil {
 		return nil, err
 	}
-	return nullString(cfg.TargetFor(identity)), nil
+	return nullString(cfg.TargetFor(identity, fmt.Sprint(args[2]))), nil
 }
 
 // The shared legacy and named attempt revision includes same-second changes.
@@ -88,7 +88,7 @@ const pendingResponseSQL = `r.uuid IS NOT NULL AND r.source_machine_id = ?3
 // Resolve each current repo once per query, before LIMIT and before sending
 // any metadata. A missing or reassigned route leaves the binding dormant.
 const targetRoutesSQL = `WITH routes AS MATERIALIZED (
-	SELECT id, roborev_sync_target(?1, identity) AS target FROM repos
+	SELECT id, roborev_sync_target(?1, identity, identity_source) AS target FROM repos
  WHERE id IN (SELECT DISTINCT repo_id FROM review_jobs
  WHERE sync_target IS NOT NULL AND (?2 = '' OR sync_target = ?2))
 )`
