@@ -319,7 +319,7 @@ func TestRepoIdentity(t *testing.T) {
 	})
 
 	t.Run("multiple clones with same identity allowed", func(t *testing.T) {
-		// This tests the fix for https://github.com/roborev-dev/roborev/issues/131
+		// This tests the fix for https://github.com/kenn-io/roborev/issues/131
 		// Multiple clones of the same repo (e.g., ~/project-1 and ~/project-2 both
 		// cloned from the same remote) should be allowed and share the same identity.
 		db := openTestDB(t)

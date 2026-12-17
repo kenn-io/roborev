@@ -138,9 +138,9 @@ func TestUpdaterCheckForUpdateUsesKitConventionalReleaseDiscovery(t *testing.T) 
 
 	apiBaseURL := "https://api.example.test"
 	ghBaseURL := "https://github.example.test"
-	latestPageURL := ghBaseURL + "/roborev-dev/roborev/releases/latest"
-	tagPageURL := ghBaseURL + "/roborev-dev/roborev/releases/tag/" + releaseTag
-	downloadBase := ghBaseURL + "/roborev-dev/roborev/releases/download/" + releaseTag
+	latestPageURL := ghBaseURL + "/kenn-io/roborev/releases/latest"
+	tagPageURL := ghBaseURL + "/kenn-io/roborev/releases/tag/" + releaseTag
+	downloadBase := ghBaseURL + "/kenn-io/roborev/releases/download/" + releaseTag
 	downloadURL := downloadBase + "/" + assetName
 	checksumsURL := downloadBase + "/SHA256SUMS"
 	seen := []string{}
@@ -192,7 +192,7 @@ func TestUpdaterCheckForUpdateUsesKitConventionalReleaseDiscovery(t *testing.T) 
 		http.MethodHead + " " + downloadURL + ".sig",
 		http.MethodGet + " " + checksumsURL,
 	}, seen)
-	assert.Equal(t, "roborev-dev", info.Owner)
+	assert.Equal(t, "kenn-io", info.Owner)
 	assert.Equal(t, "roborev", info.Repo)
 	assert.Equal(t, "windows", info.GOOS)
 	assert.Equal(t, "amd64", info.GOARCH)
@@ -211,11 +211,11 @@ func TestUpdaterCheckForUpdateUsesReleasePageBeforeAPI(t *testing.T) {
 
 	apiBaseURL := "https://api.example.test"
 	ghBaseURL := "https://github.example.test"
-	releaseAPIURL := apiBaseURL + "/repos/roborev-dev/roborev/releases/latest"
-	latestPageURL := ghBaseURL + "/roborev-dev/roborev/releases/latest"
-	renamedPageURL := ghBaseURL + "/kenn-io/roborev/releases/latest"
-	tagPageURL := ghBaseURL + "/kenn-io/roborev/releases/tag/v1.3.0"
-	downloadBase := ghBaseURL + "/roborev-dev/roborev/releases/download/v1.3.0"
+	releaseAPIURL := apiBaseURL + "/repos/kenn-io/roborev/releases/latest"
+	latestPageURL := ghBaseURL + "/kenn-io/roborev/releases/latest"
+	renamedPageURL := ghBaseURL + "/renamed-owner/roborev/releases/latest"
+	tagPageURL := ghBaseURL + "/renamed-owner/roborev/releases/tag/v1.3.0"
+	downloadBase := ghBaseURL + "/kenn-io/roborev/releases/download/v1.3.0"
 	seen := []string{}
 
 	t.Setenv("GH_TOKEN", "")
@@ -267,7 +267,7 @@ func TestUpdaterCheckForUpdateUsesReleasePageBeforeAPI(t *testing.T) {
 	assert.Equal(t, downloadBase+"/"+assetName, info.DownloadURL)
 	assert.Equal(t, checksum, info.Checksum)
 	assert.Equal(t, int64(42), info.Size)
-	assert.Equal(t, "roborev-dev", info.Owner)
+	assert.Equal(t, "kenn-io", info.Owner)
 	assert.Equal(t, "roborev", info.Repo)
 	assert.False(t, info.IsDevBuild)
 	assert.Equal(t, []string{
@@ -285,7 +285,7 @@ func TestUpdaterCheckForUpdateUsesReleasePageBeforeAPI(t *testing.T) {
 func TestUpdaterCheckForUpdateFallbackReturnsNilWhenUpToDate(t *testing.T) {
 	apiBaseURL := "https://api.example.test"
 	ghBaseURL := "https://github.example.test"
-	tagPageURL := ghBaseURL + "/roborev-dev/roborev/releases/tag/v1.2.0"
+	tagPageURL := ghBaseURL + "/kenn-io/roborev/releases/tag/v1.2.0"
 
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
@@ -293,9 +293,9 @@ func TestUpdaterCheckForUpdateFallbackReturnsNilWhenUpToDate(t *testing.T) {
 		Client: &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				switch req.URL.String() {
-				case apiBaseURL + "/repos/roborev-dev/roborev/releases/latest":
+				case apiBaseURL + "/repos/kenn-io/roborev/releases/latest":
 					return newHTTPResponse(http.StatusForbidden, "rate limited"), nil
-				case ghBaseURL + "/roborev-dev/roborev/releases/latest":
+				case ghBaseURL + "/kenn-io/roborev/releases/latest":
 					return newRedirectResponse(http.StatusFound, tagPageURL), nil
 				case tagPageURL:
 					return newHTTPResponse(http.StatusOK, "release page"), nil
@@ -328,9 +328,9 @@ func TestUpdaterCheckForUpdateReturnsBothErrorsWhenFallbackFails(t *testing.T) {
 		Client: &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				switch req.URL.String() {
-				case apiBaseURL + "/repos/roborev-dev/roborev/releases/latest":
+				case apiBaseURL + "/repos/kenn-io/roborev/releases/latest":
 					return newHTTPResponse(http.StatusForbidden, "rate limited"), nil
-				case ghBaseURL + "/roborev-dev/roborev/releases/latest":
+				case ghBaseURL + "/kenn-io/roborev/releases/latest":
 					return newHTTPResponse(http.StatusNotFound, "not found"), nil
 				default:
 					return nil, fmt.Errorf("unexpected request to %s", req.URL.String())
@@ -361,8 +361,8 @@ func TestUpdaterCheckForUpdateSendsTokenToAPIHostOnly(t *testing.T) {
 
 	apiBaseURL := "https://api.example.test"
 	ghBaseURL := "https://github.example.test"
-	latestPageURL := ghBaseURL + "/roborev-dev/roborev/releases/latest"
-	releaseURL := apiBaseURL + "/repos/roborev-dev/roborev/releases/latest"
+	latestPageURL := ghBaseURL + "/kenn-io/roborev/releases/latest"
+	releaseURL := apiBaseURL + "/repos/kenn-io/roborev/releases/latest"
 	checksumsURL := "https://downloads.example.test/SHA256SUMS"
 	downloadURL := "https://downloads.example.test/" + assetName
 

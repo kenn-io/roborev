@@ -70,7 +70,7 @@ nfpms:
     package_name: roborev
     file_name_template: "{{ .ProjectName }}_{{ .Version }}_linux_{{ .Arch }}"
     vendor: roborev
-    homepage: https://github.com/roborev-dev/roborev
+    homepage: https://github.com/kenn-io/roborev
     maintainer: roborev contributors
     description: Continuous code review for AI coding agents.
     license: MIT

@@ -313,7 +313,7 @@ func TestDuplicateRepoIdentity_MigrationSuccess(t *testing.T) {
 	t.Parallel()
 	// This test verifies that migration succeeds even when duplicate
 	// repos.identity values exist. Multiple clones of the same repo
-	// should be allowed (fix for https://github.com/roborev-dev/roborev/issues/131).
+	// should be allowed (fix for https://github.com/kenn-io/roborev/issues/131).
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 
 	rawDB, err := openRawDB(dbPath)
@@ -353,7 +353,7 @@ func TestUniqueIndexMigration(t *testing.T) {
 	t.Parallel()
 	// This test verifies that an existing database with the old UNIQUE index
 	// on repos.identity is properly migrated to a non-unique index.
-	// See: https://github.com/roborev-dev/roborev/issues/131
+	// See: https://github.com/kenn-io/roborev/issues/131
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 
 	rawDB, err := openRawDB(dbPath)
