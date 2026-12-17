@@ -1059,9 +1059,9 @@ jobs and exits; plans still print with `--quiet`. Plan-only processing stops at
 the first job or planning error; remaining reviews stay open. Planning errors
 stop implementation. Both phases use the complete prompt file transport when
 their context exceeds the configured inline threshold. `--list` is incompatible
-with either planning flag. Use `--resume` with an implementation run.
-`--resume-session` is incompatible with `--list` and `--plan-only`. With
-`--plan`, session resume applies to implementation.
+with either planning flag and with `--resume-session`. `--resume` and
+`--resume-session` are incompatible with `--plan-only`. With `--plan`, only
+implementation resumes a session.
 
 Planning adds Superpowers guidance when it finds both `brainstorming` and
 `writing-plans` skills in immediate subdirectories of the repository's
