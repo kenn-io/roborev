@@ -1574,7 +1574,8 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `daemon_managed` | bool | false | A service manager (launchd, systemd) owns the daemon: commands never start a detached daemon, and `roborev update` skips the restart. `ROBOREV_NO_AUTOSTART=1` does the same | No |
 | `daemon_service_unit` | string | empty | Service started when a managed daemon is down: a launchd label (macOS) or systemd user unit (Linux) | No |
 | `server_addr` | string | 127.0.0.1:7373 | Daemon listen address. Use `unix://` for Unix domain socket (see [Unix Domain Socket](#unix-domain-socket)) | No |
-| `auth_key` | string | empty | Shared Bearer key for native daemon APIs; see [Daemon authentication](#daemon-authentication) | No |
+| `auth_key` | string | empty | Inline shared key for native daemon APIs. Takes precedence over file and environment sources | No |
+| `auth_key_file` | string | empty | Owner-only file containing the shared key. See [Daemon authentication](#daemon-authentication) | No |
 | `daemon_tls.*` | table | empty | Mutual TLS files for the daemon's TCP listener; see [Transport security](#transport-security) | No |
 | `web.enabled` | bool | true | Serve the embedded browser application on a separate listener | No |
 | `web.listen` | string | 127.0.0.1:0 | Loopback browser listener address. Port 0 selects an available ephemeral port | No |
@@ -2026,41 +2027,55 @@ startup. The socket is removed on graceful shutdown.
 
 ### Daemon authentication
 
-Set a shared key in the daemon owner's global config to require authentication
-for all native daemon APIs, including reads, shutdown, streaming, profiling, MCP
-and the OpenAPI document. Authentication is disabled when `auth_key` is empty
-(the default). This key is global-only; repo config cannot override it.
+Set a shared key to require authentication for native daemon APIs, including
+reads, shutdown, streaming, profiling, MCP and the OpenAPI document. With no key
+source configured, authentication stays disabled. Repo config cannot override
+the key.
 
-Generate 32 random bytes encoded as 64 lowercase hex characters:
+To keep the key out of your global config, create a private file in your
+existing roborev directory. On Unix, generate 32 random bytes as 64 lowercase
+hex characters in a new file.
 
 ```bash
-openssl rand -hex 32
+(set -C && umask 077 && openssl rand -hex 32 > ~/.roborev/auth.key)
 ```
 
-Paste the output into the global config:
+Point your global config at the file.
 
 ```toml
 # ~/.roborev/config.toml
-auth_key = "<paste-generated-key>"
+auth_key_file = "~/.roborev/auth.key"
 ```
 
-Nonempty keys must use this format. Short keys and other encodings are rejected.
-Generate a new key rather than padding or repeating a password to fit the
-required length; format validation cannot verify randomness.
+The daemon, CLI, hooks and TUI choose the first configured source in this order.
 
-Keep this file readable only by the account that owns the daemon
-(`chmod 600 ~/.roborev/config.toml` on Unix). Roborev's global config writes use
-`0600`. `roborev config get auth_key --global` and config lists mask the key.
-Invalid keys or malformed config prevent daemon startup. An explicitly supplied
-`daemon run --config` path must exist.
+1. A nonempty inline `auth_key` in global config. An empty string counts as unset.
+2. A nonempty `auth_key_file` in global config.
+3. Either `ROBOREV_AUTH_KEY` (the key) or `ROBOREV_AUTH_KEY_FILE` (the path).
+    If roborev reaches this step, setting both variables is an error, even if
+    one is empty. A service-managed daemon needs the variable in its service
+    environment.
 
-The CLI, hooks and TUI read the key from their global config automatically,
-including for `--server` addresses and Unix sockets. See
-[Transport security](#transport-security) for how they choose a transport. To
-allow a different account, give it the same `auth_key` in its own global config.
-When the daemon uses a custom `--config` file, configure the matching key in
-each client's usual global config too. `ROBOREV_DATA_DIR` changes the global
-config directory as usual. The key is not published in daemon runtime files.
+Use an absolute path or a path starting with `~/` for either file setting.
+Follow the [private secret file rules](#secret-files). On macOS and Linux,
+even root-owned key files must deny all group and other access. A missing,
+unreadable or empty file, an empty selected variable, or a key outside the
+64-character lowercase hex format stops daemon startup and blocks native client
+requests. Roborev never falls back to a lower-priority source after an error.
+
+If you use an inline key, keep the global config private. On Unix, run
+`chmod 600 ~/.roborev/config.toml`. Roborev writes it with mode `0600`.
+`roborev config get auth_key --global` and config lists mask inline keys.
+Config writes preserve file references and never copy resolved keys into the
+config.
+
+Give each client account the same key through its own config or environment.
+An explicit `daemon run --config` file must exist. Clients still use their usual
+global config under `ROBOREV_DATA_DIR`. The key stays out of daemon runtime files.
+Native `--server` addresses and Unix sockets follow the same rules. See
+[Transport security](#transport-security). Remote `--server https://…` requests
+ignore these sources and use [request signing](advanced/request-signing.md)
+with `[remote_client]` credentials for the `[remote]` listener.
 
 If posting a fix comment or enqueueing its follow-up review returns HTTP 401,
 the CLI reports access denied and directs you to check `auth_key` in the global
@@ -2074,26 +2089,24 @@ reverse proxy must supply `Authorization: Bearer <key>` to the backend
 headers alone cannot authenticate the proxy on a shared host. Browser
 authentication keeps its existing session, origin and CSRF checks.
 
-Auth changes require a daemon restart. Stop the daemon while the old key is
-still configured, update the key in the daemon and client config files, then
-start it again:
+To rotate the key, stop the daemon while the old key is still configured.
+If the daemon and clients share one key file, replace its contents once and
+keep the permissions private. Otherwise, update each account's key source.
 
 ```bash
 roborev daemon stop
-# Edit auth_key in the daemon and client global config files.
+# Update the shared key file or other key sources.
 roborev daemon start
 ```
 
-For a service-managed daemon, stop the service, update the configs, then start
-the service. Editing or deleting config while the daemon is running does not
-change its active key. Existing CLI/TUI HTTP clients reread their config for
-later requests, so they use the updated key after restart. If discovery failed
-before a client selected a daemon, restart that client after correcting its
-config so it can discover the endpoint again.
+For a service-managed daemon, stop and start the service instead. The daemon
+keeps its startup key. Native clients reread config and key files for later
+requests. Restart clients to pick up changes to their environment or to retry
+failed discovery after correcting their config.
 
-Daemon HTTP clients validate `auth_key` separately from other settings. An
+Native HTTP clients validate key sources separately from other settings. An
 unrelated invalid setting does not prevent them from using a valid key.
-Malformed TOML or an invalid `auth_key` prevents requests from being sent.
+Malformed TOML prevents requests from being sent.
 
 MCP installers do not configure HTTP authentication headers. Use the default
 stdio transport when `auth_key` is set; see
@@ -2109,9 +2122,9 @@ curl -H "Authorization: Bearer $ROBOREV_AUTH_KEY" \
 With `[daemon_tls]` configured, use `https://` and add
 `--cacert ca.pem --cert client.pem --key client-key.pem`.
 
-`ROBOREV_AUTH_KEY` above is a shell variable for curl, not a roborev config
-override. Missing or incorrect credentials return HTTP 401. Query-string keys
-are not accepted.
+The curl example reads `ROBOREV_AUTH_KEY` directly. Exporting it also makes it
+available to roborev as an environment source. Missing or incorrect credentials
+return HTTP 401. Query-string keys are not accepted.
 
 Two routes answer callers that send no key, so a monitor or another account can
 confirm that the daemon is running:
@@ -2481,7 +2494,8 @@ default_model = "anthropic/claude-opus-4-8"
 
 ### Secret Files
 
-`agentsview.token_file`, `web.auth_token_file`,
+`auth_key_file`, `ROBOREV_AUTH_KEY_FILE`, `agentsview.token_file`,
+`web.auth_token_file`,
 `integrations.kata.api_key_file`, a `ci.github_app_private_key` file, a
 `${file:...}` reference in `sync.postgres_url`, request-signing `secret_file`
 settings, `daemon_tls.key_file`, `daemon_tls.client_key_file`, and
@@ -2497,8 +2511,9 @@ directory. Each file:
     an ACL, so run `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`;
 - is not empty and is at most 64 KiB. Trailing newlines are ignored.
 
-roborev refuses any other file, and the error names the setting without the path
-or the secret.
+Daemon shared key files also require owner-only access when owned by root.
+If roborev refuses a file, the error names the setting without the path or
+the secret.
 
 ### AgentsView
 

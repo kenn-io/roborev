@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -86,6 +87,24 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 				return []string{"--config", configPath, "--db", filepath.Join(dir, "missing", "nested", "reviews.db"), "--addr", "127.0.0.1:0"}
 			},
 			takeover: true,
+		},
+		{
+			name: "selected auth key file",
+			args: func(t *testing.T, dir string) []string {
+				path := filepath.Join(dir, "auth.key")
+				require.NoError(t, secretref.WriteFile(path, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
+				configPath := writeConfig(t, dir, fmt.Sprintf("auth_key_file = %q\n", path))
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
+			},
+			takeover: true,
+		},
+		{
+			name: "missing auth key file",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, fmt.Sprintf("auth_key_file = %q\n", filepath.Join(dir, "missing")))
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
+			},
+			wantError: "auth_key_file",
 		},
 		{
 			name: "invalid database directory",

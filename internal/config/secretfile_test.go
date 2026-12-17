@@ -29,6 +29,10 @@ func TestSecretFilesReadableByOthersAreRefused(t *testing.T) {
 	require.NoError(t, os.Chmod(path, 0o644))
 
 	readers := map[string]func() error{
+		"auth_key_file": func() error {
+			cfg := Config{AuthKeyFile: path}
+			return cfg.ResolveAuthKey()
+		},
 		"agentsview.token_file": func() error {
 			_, err := AgentsViewConfig{TokenFile: path}.ResolveToken()
 			return err
@@ -56,6 +60,10 @@ func TestSecretFilesReadableByOthersAreRefused(t *testing.T) {
 		t.Run(setting, func(t *testing.T) {
 			err := read()
 			require.ErrorContains(t, err, setting)
+			if setting == "auth_key_file" {
+				// Refuse access before checking the format of the shared fixture.
+				require.ErrorAs(t, err, new(*secretref.SourceError))
+			}
 			assert.NotContains(t, err.Error(), path)
 		})
 	}

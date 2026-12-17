@@ -271,6 +271,7 @@ type Config struct {
 	// project holds the remote-specific defaults selected by ForRepo.
 	project                   ProjectConfig
 	daemonErrs                []error
+	resolvedAuthKey           string
 	legacyAPIKeyEnv           string
 	legacyAPIKeyEnvNote       string
 	legacyAPIKeyEnvRaw        any
@@ -278,7 +279,8 @@ type Config struct {
 	deprecationWarnings       []string
 
 	Projects                   map[string]ProjectConfig        `toml:"projects"`
-	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared key for daemon API access: 64 lowercase hex characters from openssl rand -hex 32. Empty disables authentication. Requires daemon restart."`
+	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared daemon key (64 lowercase hex characters). Takes precedence over auth_key_file, then ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE. Requires daemon restart."`
+	AuthKeyFile                string                          `toml:"auth_key_file" comment:"Owner-only file holding the shared daemon key. Use an absolute path or ~/."`
 	Remote                     RemoteConfig                    `toml:"remote"`
 	RemoteClient               RemoteClientConfig              `toml:"remote_client"`
 	DaemonTLS                  DaemonTLSConfig                 `toml:"daemon_tls"`
@@ -681,6 +683,11 @@ func validateConfig(cfg any, acp ACPAgentConfigs) error {
 	if global, ok := cfg.(*Config); ok {
 		if err := ValidateAuthKey(global.AuthKey); err != nil {
 			return err
+		}
+		if global.AuthKey == "" && global.AuthKeyFile != "" {
+			if err := validateAuthKeyPath(global.AuthKeyFile); err != nil {
+				return fmt.Errorf("auth_key_file: %w", err)
+			}
 		}
 		if err := global.DaemonTLS.Validate(); err != nil {
 			return err
@@ -1336,7 +1343,7 @@ func applyDaemonSections(c *Config) []error {
 		{"schedule", c.Schedule.Validate},
 		{"search", func() error { return validateSearchConfig(c.Search) }},
 		{"remote", func() error { return validateRemoteConfig(c.Remote) }},
-		{"web", func() error { return normalizeWebConfig(&c.Web, c.AuthKey) }},
+		{"web", func() error { return normalizeWebConfig(&c.Web, c.authKeyConfigured()) }},
 		{"integrations.kata", c.Integrations.Kata.Validate},
 	} {
 		if err := section.validate(); err != nil {
@@ -1346,7 +1353,7 @@ func applyDaemonSections(c *Config) []error {
 	return errs
 }
 
-func normalizeWebConfig(web *WebConfig, authKey string) error {
+func normalizeWebConfig(web *WebConfig, authKeyConfigured bool) error {
 	if !web.Enabled {
 		return nil
 	}
@@ -1397,7 +1404,7 @@ func normalizeWebConfig(web *WebConfig, authKey string) error {
 		if web.AuthMode == WebAuthModeProxy && parsedOrigin.Scheme != "https" {
 			return fmt.Errorf("web proxy auth mode requires an HTTPS public origin")
 		}
-		if web.AuthMode == "" && !isLoopbackHost(parsedOrigin.Hostname()) && resolvedToken == "" && authKey == "" {
+		if web.AuthMode == "" && !isLoopbackHost(parsedOrigin.Hostname()) && resolvedToken == "" && !authKeyConfigured {
 			return fmt.Errorf("web auth token or auth_key is required for a non-loopback public origin")
 		}
 	}

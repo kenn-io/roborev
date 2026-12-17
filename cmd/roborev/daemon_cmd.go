@@ -372,6 +372,9 @@ func daemonRunCmd() *cobra.Command {
 			if err := cfg.Validate(); err != nil {
 				return fmt.Errorf("validate daemon config: %w", err)
 			}
+			if err := cfg.ResolveAuthKey(); err != nil {
+				return fmt.Errorf("resolve auth_key: %w", err)
+			}
 			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
 				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
 				if err := globalHeuristics.Validate(); err != nil {
@@ -386,7 +389,7 @@ func daemonRunCmd() *cobra.Command {
 			if err := checkDaemonDatabasePath(dbPath); err != nil {
 				return fmt.Errorf("check database path: %w", err)
 			}
-			clientAuth := config.ClientAuth{Key: cfg.AuthKey, TLS: cfg.DaemonTLS}
+			clientAuth := config.ClientAuth{Key: cfg.EffectiveAuthKey(), TLS: cfg.DaemonTLS}
 			if err := takeOverUnmanagedDaemons(cmd.Context(), func(info *daemon.RuntimeInfo) error {
 				return killDaemonWithAuth(info, clientAuth)
 			}); err != nil {

@@ -240,7 +240,7 @@ func newServerWithLogs(
 	}
 
 	s := &Server{
-		authKey:            cfg.AuthKey,
+		authKey:            cfg.EffectiveAuthKey(),
 		syncEnabledAtStart: cfg.Sync.Enabled,
 		goalGate:           newGoalGate(),
 		hookBinary:         daemonHookBinary,
@@ -292,7 +292,7 @@ func newServerWithLogs(
 	requestContext, cancelRequests := context.WithCancel(context.Background())
 	s.httpServer = &http.Server{
 		Addr:    cfg.ServerAddr,
-		Handler: withAPIAuthentication(mux, cfg.AuthKey),
+		Handler: withAPIAuthentication(mux, s.authKey),
 		BaseContext: func(net.Listener) context.Context {
 			return requestContext
 		},
