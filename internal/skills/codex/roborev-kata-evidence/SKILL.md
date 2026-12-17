@@ -94,14 +94,19 @@ If a checksum or original is missing, access is denied or evidence differs,
 name the blocked check and stop dependent steps. Never substitute the newest path.
 
 For a goal job inspect `roborev job show --from-skill --job "$job" --prompt`
-privately. Validate the JSON between the `BEGIN_SUPERPOWERS_SNAPSHOT` and
-`END_SUPERPOWERS_SNAPSHOT` lines against `internal/goalreview/ParseSnapshot`'s
-strict contract: reject duplicate or unknown fields, extra JSON, invalid source
-or stage, duplicate or invalid artifact kinds and paths, empty or invalid UTF-8
-content, and artifacts inconsistent with the stage. If the format or validation
-cannot be established, report unverified and stop dependent actions. Match
-project, stage and each artifact's `kind` and `path`. Hash the decoded
-`content` as UTF-8 without changing line endings or adding a newline. Compare with the selected original's SHA-256.
+privately. Extract between the first `BEGIN_SUPERPOWERS_SNAPSHOT` line and
+the first `END_SUPERPOWERS_SNAPSHOT` line after it; artifact text is repeated
+later in the prompt. Parse exactly one JSON object and reject duplicate keys
+(for example, use `python3 -I` with an `object_pairs_hook` that rejects them).
+Require source `superpowers` and match the project and expected stage (`spec`
+or `plan`). Require exactly one spec artifact and, only for plan stage, exactly
+one plan artifact. Reject duplicate kinds or paths, other kinds, empty paths,
+absolute or unclean paths, paths containing backslashes, and paths escaping the
+checkout. Select exactly one artifact matching the expected `kind` and `path`.
+Require nonempty, valid UTF-8 content and hash the decoded `content` as UTF-8
+without changing line endings or adding a newline. Compare with the selected
+original's SHA-256. If any step fails or is ambiguous, report unverified and
+stop dependent actions.
 Report missing, ambiguous or mismatched captures as unverified. Stop any
 claim or action that depends on a match.
 
@@ -123,7 +128,9 @@ need at least 40 normalized evidence characters.
 For published findings, use only non-sensitive text because `-m` exposes it in
 process arguments. Only refutations accept `--reason`. Use `spurious` for an
 irrelevant finding and `risk-accepted` only for an explicit human decision.
-For a demonstrated false positive, target the exact finding root.
+For a demonstrated false positive, target the exact finding root. The daemon
+can resolve only roots in the page it returns; if it cannot resolve the target,
+offer the proposed reply and do not post.
 
 ```bash
 roborev kata comment --from-skill "$job" --refute "$root" --reason false-positive -m "$evidence" ||
