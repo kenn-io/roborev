@@ -23,12 +23,15 @@ type targetQueue struct {
 func (q targetQueue) jobs(ctx context.Context, after int64, limit int) ([]SyncableJob, error) {
 	return q.db.syncJobs(ctx, q.name, q.databaseID, q.machineID, after, limit)
 }
+
 func (q targetQueue) reviews(ctx context.Context, after, through int64, limit int) ([]SyncableReview, error) {
 	return q.db.syncReviews(ctx, q.name, q.databaseID, q.machineID, after, through, limit)
 }
+
 func (q targetQueue) responses(ctx context.Context, after int64, limit int) ([]SyncableResponse, error) {
 	return q.db.syncResponses(ctx, q.name, q.databaseID, q.machineID, after, limit)
 }
+
 func (q targetQueue) acknowledge(ctx context.Context, kind string, records []targetAck) error {
 	return q.db.acknowledgeTarget(ctx, q.name, q.databaseID, kind, records)
 }
@@ -50,7 +53,6 @@ func TestNamedSyncRouting(t *testing.T) {
 	ctx := t.Context()
 	h, cfg, one := targetFixture(t)
 	db := h.db
-	require.NoError(t, migrateSyncTargets(ctx, db))
 	first := h.createCompletedJob("first")
 	other, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
@@ -87,6 +89,18 @@ func TestNamedSyncRouting(t *testing.T) {
 		require.Len(t, comments, 1)
 		a.Equal(j.ID, comments[0].JobID)
 	}
+	_, err = db.ExecContext(ctx, "UPDATE review_jobs SET token_usage='{}' WHERE id=?", first.ID)
+	require.NoError(t, err)
+	filtered, err := one.jobs(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, filtered, 1)
+	_, err = db.ExecContext(ctx, "UPDATE review_jobs SET source_machine_id=? WHERE id=?", uuid.New(), first.ID)
+	require.NoError(t, err)
+	filtered, err = one.jobs(ctx, 0, 10)
+	require.NoError(t, err)
+	a.Empty(filtered)
+	_, err = db.ExecContext(ctx, "UPDATE review_jobs SET source_machine_id=? WHERE id=?", h.machineID, first.ID)
+	require.NoError(t, err)
 	var unbound bool
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT sync_target IS NULL FROM review_jobs WHERE id=?", local.ID).Scan(&unbound))
 	a.True(unbound)
@@ -96,8 +110,9 @@ func TestNamedSyncRouting(t *testing.T) {
 	require.NoError(t, db.EnableSyncTargets(ctx, cfg))
 	checkDormant := func() {
 		t.Helper()
-		_, reviews, comments, err := db.PendingSync(ctx, h.machineID, "", -1)
+		jobs, reviews, comments, err := db.PendingSync(ctx, h.machineID, "", -1)
 		require.NoError(t, err)
+		a.Equal(1, jobs)
 		a.Equal(1, reviews)
 		a.Equal(1, comments)
 		rr, err := one.reviews(ctx, 0, math.MaxInt64, 10)
@@ -185,26 +200,12 @@ func TestNamedSyncRevisionAndRetention(t *testing.T) {
 	require.Len(t, rr, 1)
 	a.False(rr[0].MetadataOnly)
 	require.NoError(t, q.acknowledge(ctx, "review", []targetAck{{r.UUID, rr[0].revision}}))
-	q.databaseID = "replacement"
-	jobs, err = q.jobs(ctx, 0, 10)
-	require.NoError(t, err)
-	a.Empty(jobs)
-	_, err = db.AddCommentToJob(j.ID, "author", "new")
-	require.NoError(t, err)
-	jobs, err = q.jobs(ctx, 0, 10)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	a.Empty(jobs[0].Prompt)
-	require.NoError(t, q.acknowledge(ctx, "job", []targetAck{{j.UUID, j.revision}}))
-	rr, err = q.reviews(ctx, 0, math.MaxInt64, 10)
-	require.NoError(t, err)
-	a.Empty(rr)
 }
 
 func TestNamedSyncInsertPaths(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	h, _, q := targetFixture(t)
+	h, _, _ := targetFixture(t)
 	db := h.db
 	id, err := db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: h.repo.ID, GitRef: "auto", Agent: "test", ReviewType: "design"})
 	require.NoError(t, err)
@@ -213,12 +214,6 @@ func TestNamedSyncInsertPaths(t *testing.T) {
 	var bound int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM review_jobs WHERE sync_target='one'").Scan(&bound))
 	assert.Equal(t, 2, bound)
-	_, err = db.ExecContext(ctx, "UPDATE review_jobs SET status='done', source_machine_id=? WHERE id=?", uuid.New(), id)
-	require.NoError(t, err)
-	jobs, err := q.jobs(ctx, 0, 10)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal(t, "skipped", jobs[0].GitRef)
 }
 
 func TestNamedSyncDormantAfterLastRemoval(t *testing.T) {
@@ -244,23 +239,16 @@ func TestNamedSyncDormantAfterLastRemoval(t *testing.T) {
 	assert.Equal(t, "pending", jobs[0].Prompt)
 }
 
-func TestNamedSyncDestinationRevisionAndBacklog(t *testing.T) {
+func TestNamedSyncDestinationRevision(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	h, cfg, q := targetFixture(t)
+	h, _, q := targetFixture(t)
 	job := h.createCompletedJob("pending")
 	_, err := h.db.AddCommentToJob(job.ID, "author", "comment")
 	require.NoError(t, err)
 	jobs, reviews, comments, err := h.db.PendingSync(ctx, h.machineID, "one", 10)
 	require.NoError(t, err)
 	assert.Equal(t, []int{1, 1, 1}, []int{jobs, reviews, comments})
-	delete(cfg.Targets, "one")
-	require.NoError(t, h.db.EnableSyncTargets(ctx, cfg))
-	jobs, reviews, comments, err = h.db.PendingSync(ctx, h.machineID, "", 10)
-	require.NoError(t, err)
-	assert.Equal(t, []int{1, 1, 1}, []int{jobs, reviews, comments})
-	cfg.Targets["one"] = config.SyncTarget{PostgresURL: "url", Repos: []string{"repo-one"}}
-	require.NoError(t, h.db.EnableSyncTargets(ctx, cfg))
 	js, err := q.jobs(ctx, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, js, 1)
@@ -270,6 +258,25 @@ func TestNamedSyncDestinationRevisionAndBacklog(t *testing.T) {
 	require.Len(t, rs, 1)
 	require.NoError(t, q.acknowledge(ctx, "review", []targetAck{{rs[0].UUID, rs[0].revision}}))
 	cs, err := q.responses(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, cs, 1)
+	require.NoError(t, q.acknowledge(ctx, "response", []targetAck{{cs[0].UUID, cs[0].revision}}))
+	// A new comment requires its parent even after the prompt is pruned.
+	require.NoError(t, h.db.SaveJobPrompt(job.ID, "pending prompt"))
+	_, err = h.db.PruneJobPrompts(ctx, time.Now().Add(time.Hour), true)
+	require.NoError(t, err)
+	q.databaseID = "replacement"
+	_, err = h.db.AddCommentToJob(job.ID, "author", "new")
+	require.NoError(t, err)
+	js, err = q.jobs(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, js, 1)
+	assert.Empty(t, js[0].Prompt)
+	require.NoError(t, q.acknowledge(ctx, "job", []targetAck{{js[0].UUID, js[0].revision}}))
+	rs, err = q.reviews(ctx, 0, math.MaxInt64, 10)
+	require.NoError(t, err)
+	assert.Empty(t, rs)
+	cs, err = q.responses(ctx, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, cs, 1)
 	require.NoError(t, q.acknowledge(ctx, "response", []targetAck{{cs[0].UUID, cs[0].revision}}))

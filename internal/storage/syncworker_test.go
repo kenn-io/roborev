@@ -704,7 +704,7 @@ func TestSyncPassWithRejectedRowsArmsOutages(t *testing.T) {
 	assert.Equal(t, []string{"network"}, reasons, "a swallowed source failure keeps the outage open")
 }
 
-func TestNamedSyncRefusalDoesNotMarkConnectionUnhealthy(t *testing.T) {
+func TestNamedSyncSuccessfulPassClearsPreviousFailure(t *testing.T) {
 	t.Parallel()
 	worker := NewTargetSyncWorker(nil, config.SyncConfig{}, "example")
 	worker.uploadMessage = "previous failure"

@@ -604,14 +604,17 @@ func TestMaintenanceAcceptsDatabaseAlias(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 
-func TestNamedSyncStatusAndManualFailure(t *testing.T) {
+func namedSyncStatusFixture(t *testing.T) (*Server, *storage.DB) {
+	t.Helper()
 	server, db, dir := newTestServer(t)
 	cfg := config.SyncConfig{Enabled: true, Targets: map[string]config.SyncTarget{
 		"one": {PostgresURL: "url", Repos: []string{"one", "removed"}},
 		"two": {PostgresURL: "url", Repos: []string{"two"}},
 	}}
 	require.NoError(t, db.EnableSyncTargets(t.Context(), cfg))
-	server.configWatcher.Config().Sync = cfg
+	server.configWatcher.cfgMu.Lock()
+	server.configWatcher.cfg.Sync = cfg
+	server.configWatcher.cfgMu.Unlock()
 	for _, name := range []string{"one", "removed", "other"} {
 		repo, err := db.GetOrCreateRepo(filepath.Join(dir, name), name)
 		require.NoError(t, err)
@@ -625,11 +628,20 @@ func TestNamedSyncStatusAndManualFailure(t *testing.T) {
 		server.SetSyncWorker(storage.NewTargetSyncWorker(db, cfg, name))
 	}
 	server.syncEnabledAtStart = true
+	return server, db
+}
+
+func TestNamedSyncRetentionSkipsHealthGate(t *testing.T) {
+	server, db := namedSyncStatusFixture(t)
 	server.prunePrompts(t.Context(), time.Now().Add(time.Hour), 1)
 	var prompts int
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM job_content WHERE prompt IS NOT NULL").Scan(&prompts))
+	assert.Equal(t, 2, prompts)
+}
+
+func TestNamedSyncStatus(t *testing.T) {
+	server, _ := namedSyncStatusFixture(t)
 	a := assert.New(t)
-	a.Equal(2, prompts)
 	status, err := server.humaSyncStatus(t.Context(), nil)
 	require.NoError(t, err)
 	require.Len(t, status.Body.Targets, 2)
@@ -639,6 +651,11 @@ func TestNamedSyncStatusAndManualFailure(t *testing.T) {
 	a.Equal(1, status.Body.Targets[0].PendingPush.Jobs)
 	a.Equal(0, status.Body.Targets[1].PendingPush.Jobs)
 	a.False(status.Body.Targets[0].Connected)
+}
+
+func TestNamedSyncManualFailure(t *testing.T) {
+	server, _ := namedSyncStatusFixture(t)
+	a := assert.New(t)
 	for _, stream := range []bool{true, false} {
 		path := "/api/sync/now"
 		if stream {

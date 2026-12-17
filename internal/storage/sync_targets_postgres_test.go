@@ -189,7 +189,8 @@ func TestIntegrationNamedSyncTargets(t *testing.T) { //nolint:paralleltest // sh
 	returnToFirst.ConfirmDatabaseID = fmt.Sprint(oldID)
 	cfg.Targets["one"] = returnToFirst
 	back := start(NewTargetSyncWorker(db, cfg, "one"))
-	publish(back, 0, 1, 0)
+	_, err = back.SyncNow()
+	require.NoError(t, err)
 	first.assertPgCount("responses", 1)
 	replacement.assertPgCount("responses", 2)
 	var closed bool
@@ -200,6 +201,36 @@ func TestIntegrationNamedSyncTargets(t *testing.T) { //nolint:paralleltest // sh
 	cursor, err := db.GetSyncState(SyncStateLastJobCursor)
 	require.NoError(t, err)
 	a.Equal("preserve", cursor)
+}
+
+func TestIntegrationNamedSyncLegacyGuard(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	ctx := t.Context()
+	replacement := newIntegrationEnv(t)
+	h, cfg, _ := targetFixture(t)
+	db := h.db
+	h.createCompletedJob("first")
+	h.createCompletedJob("second")
+	id, err := replacement.Pool.GetDatabaseID(ctx)
+	require.NoError(t, err)
+	fullID := fmt.Sprint(id)
+	start := func(w *SyncWorker) *SyncWorker {
+		t.Helper()
+		require.NoError(t, w.SetSkipInitialSync(true))
+		require.NoError(t, w.Start())
+		t.Cleanup(w.Stop)
+		return w
+	}
+
+	one := cfg.Targets["one"]
+	one.PostgresURL = replacement.pgURL
+	cfg.Targets["one"] = one
+	named := start(NewTargetSyncWorker(db, cfg, "one"))
+	_, err = named.SyncNow()
+	require.NoError(t, err)
+	named.Stop()
+	require.NoError(t, db.SetRepoIdentity(h.repo.ID, "local"))
+	h.createCompletedJob("local")
+	require.NoError(t, db.SetRepoIdentity(h.repo.ID, "repo-one"))
 
 	// A fresh daemon using a single URL cannot implicitly upload local work.
 	db.syncTargets = ""
@@ -209,14 +240,17 @@ func TestIntegrationNamedSyncTargets(t *testing.T) { //nolint:paralleltest // sh
 	require.ErrorContains(t, err, "uploads all local history")
 	require.ErrorContains(t, err, fullID)
 	guard.Stop()
-	replacement.assertPgCount("review_jobs", 1)
+	replacement.assertPgCount("review_jobs", 2)
 	legacy.ConfirmDatabaseID = fullID
 	confirmed := start(NewSyncWorker(db, legacy))
 	_, err = confirmed.SyncNow()
 	require.NoError(t, err)
 	confirmed.Stop()
-	replacement.assertPgCount("review_jobs", 5)
+	replacement.assertPgCount("review_jobs", 3)
 	require.NoError(t, db.EnableSyncTargets(ctx, cfg))
 	again := start(NewTargetSyncWorker(db, cfg, "one"))
-	publish(again, 0, 0, 0)
+	stats, err := again.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, 0, stats.PushedJobs)
+	assert.Equal(t, 0, stats.PushedReviews)
 }

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -37,19 +38,23 @@ repos = ["custom-id"]
 	a.Equal("postgres://example.test/two", c.ForTarget("two").PostgresURL)
 	c.PostgresURL = "postgres://example.test/legacy"
 	require.Error(t, c.ValidateTargets())
-	a.NotEmpty(applyDaemonSections(&Config{Sync: c}))
+	require.ErrorContains(t, errors.Join(applyDaemonSections(&Config{Sync: c})...), "[sync]: postgres_url and named targets cannot be used together")
 	c.PostgresURL = ""
-	for _, target := range []SyncTarget{
-		{Repos: []string{"one"}},
-		{PostgresURL: "url"},
-		{PostgresURL: "url", Repos: []string{" "}},
-		{PostgresURL: "url", Repos: []string{"custom-id"}},
-		{PostgresURL: "url", Repos: []string{"a", "a"}},
-		{PostgresURL: "url", Repos: []string{"git@example.test:org/project.git"}},
+	for _, tc := range []struct {
+		target SyncTarget
+		want   string
+	}{
+		{SyncTarget{Repos: []string{"one"}}, "requires postgres_url and a nonempty repos list"},
+		{SyncTarget{PostgresURL: "url"}, "requires postgres_url and a nonempty repos list"},
+		{SyncTarget{PostgresURL: "url", Repos: []string{" "}}, "empty repository identity"},
+		{SyncTarget{PostgresURL: "url", Repos: []string{"custom-id"}}, "targets.three and targets.two"},
+		{SyncTarget{PostgresURL: "url", Repos: []string{"a", "a"}}, "targets.three and targets.three"},
+		{SyncTarget{PostgresURL: "url", Repos: []string{"git@example.test:org/project.git"}}, "targets.one and targets.three"},
 	} {
-		c.Targets["three"] = target
-		require.Error(t, c.ValidateTargets())
+		c.Targets["three"] = tc.target
+		require.ErrorContains(t, c.ValidateTargets(), tc.want)
 	}
+	c.Targets["three"] = SyncTarget{PostgresURL: "url", Repos: []string{"git@example.test:org/project.git"}}
 	a.Empty(c.TargetFor("https://example.test/org/project"))
 	delete(c.Targets, "three")
 	c.Targets["bad.name"] = SyncTarget{PostgresURL: "url", Repos: []string{"other"}}

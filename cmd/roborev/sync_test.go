@@ -83,11 +83,6 @@ func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
 	}
 }
 
-func TestSyncNamedResultOmitsPullTotals(t *testing.T) {
-	out := captureStdout(t, func() { (syncResult{Name: "example", Message: "Done"}).print() })
-	assert.Equal(t, "Done\nPushed: 0 jobs, 0 reviews, 0 comments\n", out)
-}
-
 func TestSyncStatusUsesDaemon(t *testing.T) {
 	machineID := uuid.New()
 	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -166,9 +161,9 @@ func TestNamedSyncStatus(t *testing.T) {
 }
 
 func TestNamedSyncNow(t *testing.T) {
-	for _, tc := range []struct{ name, end string }{
-		{"failure", `{"type":"error","error":"one: offline; synced: two"}`},
-		{"success", `{"type":"complete","targets":[{"name":"one","message":"Sync completed","pushed":{"jobs":2}},{"name":"two","message":"Sync completed","pushed":{"reviews":1}}]}`},
+	for _, tc := range []struct{ name, end, wantError string }{
+		{"failure", `{"type":"error","error":"one: offline; synced: two"}`, "one: offline; synced: two"},
+		{"success", `{"type":"complete","targets":[{"name":"one","message":"Sync completed","pushed":{"jobs":2}},{"name":"two","message":"Sync completed","pushed":{"reviews":1}}]}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -184,10 +179,11 @@ func TestNamedSyncNow(t *testing.T) {
 			a := assert.New(t)
 			a.Contains(out, "[one] Pushing: batch 1")
 			a.Contains(out, "[two] Pushing: batch 1")
-			if tc.name == "failure" {
-				require.ErrorContains(t, err, "one: offline; synced: two")
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
 			} else {
 				require.NoError(t, err)
+				a.NotContains(out, "Pulled")
 				a.Contains(out, "Target one\nSync completed\nPushed: 2 jobs")
 				a.Contains(out, "Target two\nSync completed\nPushed: 0 jobs, 1 reviews")
 			}
