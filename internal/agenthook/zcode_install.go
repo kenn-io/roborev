@@ -104,7 +104,7 @@ func planZcodeInstall(opts InstallOptions) (kitagenthook.Result, error) {
 	if err := registerZcodePluginDir(root, plan.root, path); err != nil {
 		return kitagenthook.Result{}, err
 	}
-	if err := removeLegacyZcodeHooks(root, path); err != nil {
+	if _, err := removeLegacyZcodeHooks(root, path); err != nil {
 		return kitagenthook.Result{}, err
 	}
 	after, err := marshalHooksConfig(root)
@@ -237,25 +237,26 @@ func registerZcodePluginDir(root map[string]any, pluginRoot, path string) error 
 // removeLegacyZcodeHooks removes roborev-owned registrations from
 // hooks.events, the configuration-hook form that ZCode does not load on the
 // versions tested. Unrelated hooks are preserved.
-func removeLegacyZcodeHooks(root map[string]any, path string) error {
+func removeLegacyZcodeHooks(root map[string]any, path string) (bool, error) {
 	rawHooks, ok := root["hooks"]
 	if !ok || rawHooks == nil {
-		return nil
+		return false, nil
 	}
 	hooks, ok := rawHooks.(map[string]any)
 	if !ok {
-		return fmt.Errorf("invalid ZCode config %s: field %q must be an object", path, "hooks")
+		return false, fmt.Errorf("invalid ZCode config %s: field %q must be an object", path, "hooks")
 	}
 	rawEvents, ok := hooks["events"]
 	if !ok || rawEvents == nil {
-		return nil
+		return false, nil
 	}
 	events, ok := rawEvents.(map[string]any)
 	if !ok {
-		return fmt.Errorf("invalid ZCode config %s: field %q must be an object", path, "hooks.events")
+		return false, fmt.Errorf("invalid ZCode config %s: field %q must be an object", path, "hooks.events")
 	}
-	if err := removeOwnedHooks(events, path, "ZCode"); err != nil {
-		return err
+	changed, err := removeOwnedHooks(events, path, AgentZcode)
+	if err != nil || !changed {
+		return false, err
 	}
 	if len(events) == 0 {
 		delete(hooks, "events")
@@ -263,7 +264,7 @@ func removeLegacyZcodeHooks(root map[string]any, path string) error {
 	if len(hooks) == 0 {
 		delete(root, "hooks")
 	}
-	return nil
+	return true, nil
 }
 
 // zcodeDumpPayload renders the complete dump document for ZCode: the

@@ -23,11 +23,13 @@ import (
 func agentHookCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agent-hook",
-		Short: "Install and run optional agent harness hooks for roborev",
+		Short: "Manage and run optional agent harness hooks for roborev",
 	}
 	cmd.AddCommand(
 		agentHookRunCmd(),
 		agentHookInstallCmd(),
+		agentHookCheckCmd(),
+		agentHookUninstallCmd(),
 		agentHookDumpCmd(),
 		agentHookStatusCmd(),
 		agentHookResetCmd(),
@@ -252,6 +254,61 @@ func agentHookDumpCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.ConfigPath, "config", opts.ConfigPath, "config path to read and merge into; defaults to the agent's standard path")
 	cmd.Flags().Var(&agentHookSecondsOrDuration{d: &opts.Timeout}, "timeout", "hook timeout (e.g. 10s, 1m, or bare integer seconds)")
 	cmd.Flags().BoolVar(&opts.StopForm, "stop-form", opts.StopForm, "dump ZCode's Stop/PreToolUse/PostToolUse hook form instead of UserPromptSubmit/SessionStart")
+	return cmd
+}
+
+func agentHookRegistrationArgs(cmd *cobra.Command, args []string) error {
+	if err := cobra.NoArgs(cmd, args); err != nil {
+		return err
+	}
+	// A blank override must never redirect removal to the default config.
+	if cmd.Flags().Changed("config") {
+		path, _ := cmd.Flags().GetString("config")
+		if strings.TrimSpace(path) == "" {
+			return fmt.Errorf("--config requires a path")
+		}
+	}
+	return nil
+}
+
+func agentHookCheckCmd() *cobra.Command {
+	opts := agenthook.InstallOptions{Timeout: 10 * time.Second}
+	cmd := &cobra.Command{
+		Use:                   "check",
+		Short:                 "Check coding-agent hook registrations and readiness",
+		Args:                  agentHookRegistrationArgs,
+		DisableFlagsInUseLine: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			binary, err := githook.ResolveRoborevPath("")
+			if err != nil {
+				return fmt.Errorf("resolve roborev binary: %w", err)
+			}
+			opts.Executable = binary.Path
+			return agenthook.RunCheck(cmd.Context(), opts, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVar(&opts.Agent, "agent", "", "agent profile to check, all, or empty to detect installed agents")
+	cmd.Flags().StringVar(&opts.ConfigPath, "config", "", "hook config path for a single selected agent")
+	cmd.Flags().BoolVar(&opts.MCP, "mcp", false, "expect hooks installed with MCP tools")
+	cmd.Flags().StringVar(&opts.RoborevServerAddr, "roborev-server", "", "daemon address expected in the installed hook")
+	cmd.Flags().Var(&agentHookSecondsOrDuration{d: &opts.Timeout}, "timeout", "expected hook timeout (duration or seconds)")
+	return cmd
+}
+
+func agentHookUninstallCmd() *cobra.Command {
+	opts := agenthook.InstallOptions{}
+	cmd := &cobra.Command{
+		Use:                   "uninstall",
+		Short:                 "Remove roborev's agent hook registrations",
+		Args:                  agentHookRegistrationArgs,
+		DisableFlagsInUseLine: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return agenthook.RunUninstall(opts, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVar(&opts.Agent, "agent", "", "agent profile to remove hooks from, or all")
+	cmd.Flags().StringVar(&opts.ConfigPath, "config", "", "hook config path for a single selected agent")
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "print what would change without writing files")
 	return cmd
 }
 

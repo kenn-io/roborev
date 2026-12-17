@@ -101,11 +101,39 @@ func hookEventEntries(events map[string]any, event, path, display string) ([]any
 	return entries, nil
 }
 
-func removeOwnedHooks(events map[string]any, path, display string) error {
+// Local profiles have no Kit ownership record. Require a direct invocation
+// for this profile with an exact source argument, never just a substring.
+func ownedLocalHandler(agent kitagenthook.Agent, entry, handler map[string]any) bool {
+	if entry["_managedBy"] != nil || handler["_managedBy"] != nil || handler["type"] != "command" {
+		return false
+	}
+	command, _ := handler["command"].(string)
+	fields, err := splitHookCommand(command)
+	if err != nil {
+		return false
+	}
+	if selected, err := commandAgentFromFields(fields); err != nil || selected != agent {
+		return false
+	}
+	marked := false
+	for _, arg := range fields[3:] {
+		if arg == "--source" || strings.HasPrefix(arg, "--source=") {
+			if marked || arg != agentHookMarker {
+				return false
+			}
+			marked = true
+		}
+	}
+	return marked
+}
+
+func removeOwnedHooks(events map[string]any, path string, agent kitagenthook.Agent) (bool, error) {
+	display := profileDisplayName(agent)
+	changed := false
 	for event, rawEntries := range events {
 		entries, ok := rawEntries.([]any)
 		if !ok {
-			return fmt.Errorf("invalid %s hook config %s: event %q must be an array", display, path, event)
+			return false, fmt.Errorf("invalid %s hook config %s: event %q must be an array", display, path, event)
 		}
 		keptEntries := make([]any, 0, len(entries))
 		for _, rawEntry := range entries {
@@ -117,30 +145,30 @@ func removeOwnedHooks(events map[string]any, path, display string) error {
 			}
 			handlers, ok := rawHandlers.([]any)
 			if !ok {
-				return fmt.Errorf("invalid %s hook config %s: event %q entry hooks must be an array", display, path, event)
+				return false, fmt.Errorf("invalid %s hook config %s: event %q entry hooks must be an array", display, path, event)
 			}
 			keptHandlers := make([]any, 0, len(handlers))
 			for _, rawHandler := range handlers {
 				handler, _ := rawHandler.(map[string]any)
-				command, _ := handler["command"].(string)
-				if strings.Contains(command, agentHookMarker) {
+				if ownedLocalHandler(agent, entry, handler) {
+					changed = true
 					continue
 				}
 				keptHandlers = append(keptHandlers, rawHandler)
 			}
-			if len(keptHandlers) == 0 {
+			if len(handlers) > 0 && len(keptHandlers) == 0 {
 				continue
 			}
 			entry["hooks"] = keptHandlers
 			keptEntries = append(keptEntries, entry)
 		}
-		if len(keptEntries) == 0 {
+		if len(entries) > 0 && len(keptEntries) == 0 {
 			delete(events, event)
 		} else {
 			events[event] = keptEntries
 		}
 	}
-	return nil
+	return changed, nil
 }
 
 func hookRunCommand(agent kitagenthook.Agent, opts InstallOptions) (string, error) {

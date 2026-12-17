@@ -399,6 +399,10 @@ func commandAgent(command string) (kitagenthook.Agent, error) {
 	if err != nil {
 		return "", err
 	}
+	return commandAgentFromFields(fields)
+}
+
+func commandAgentFromFields(fields []string) (kitagenthook.Agent, error) {
 	if len(fields) < 3 || fields[1] != "agent-hook" || fields[2] != "run" {
 		return "", fmt.Errorf("hook command must invoke %s", agentHookRunner)
 	}
