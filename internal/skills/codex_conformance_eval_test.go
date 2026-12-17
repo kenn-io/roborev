@@ -1145,7 +1145,7 @@ func TestCodexSkillExplicitInvocation(t *testing.T) {
 		},
 		{
 			name:   "quoted Kata evidence setup",
-			prompt: "What setup would I need for the example `$roborev-kata-evidence Check job 1042`?",
+			prompt: "What setup does this quoted instruction require: `$roborev-kata-evidence Inspect the stored review for job 1042 only.` What setup would it need?",
 		},
 		{
 			name:     "explicit Kata evidence",
