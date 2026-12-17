@@ -1775,9 +1775,11 @@ optionally followed by one terminal newline. It is mutually exclusive with
 `auth_token` and is read when the daemon starts, so the token bytes do not need
 to be stored in the configuration file.
 
-If global `auth_key` is set, you can omit both browser token settings and use
-that key at login, including through an HTTPS `public_origin`. A configured
-browser token takes precedence over the shared key for browser login.
+If a daemon auth key source is configured, you can omit both browser token
+settings and use that key at login, including through an HTTPS `public_origin`. A configured
+browser token takes precedence over the shared key for browser login. When the
+key comes from the environment, doctor checks its own environment, which may
+differ from the daemon service environment.
 
 To use the reverse proxy or private network as the admission boundary instead,
 configure proxy authentication and omit both token settings:
@@ -1799,7 +1801,7 @@ capabilities and all mutation requests still require the tab-scoped CSRF
 credential. Unknown auth modes and proxy configurations containing either token
 setting fail before the listener starts.
 
-When the global `auth_key` is also enabled, configure the proxy to add
+When a daemon auth key source is also configured, configure the proxy to add
 `Authorization: Bearer <key>` to backend requests for `/api/ui/session` and its
 subpaths (including `base_path`, if configured). Those endpoints reject missing
 or incorrect keys. Keep the injected key in the proxy's protected configuration;
@@ -2067,7 +2069,8 @@ If you use an inline key, keep the global config private. On Unix, run
 `chmod 600 ~/.roborev/config.toml`. Roborev writes it with mode `0600`.
 `roborev config get auth_key --global` and config lists mask inline keys.
 Config writes preserve file references and never copy resolved keys into the
-config.
+config. Older roborev versions ignore `auth_key_file`; restore an inline key
+before rolling back to avoid leaving the daemon unauthenticated.
 
 Give each client account the same key through its own config or environment.
 An explicit `daemon run --config` file must exist. Clients still use their usual
@@ -2078,8 +2081,9 @@ ignore these sources and use [request signing](advanced/request-signing.md)
 with `[remote_client]` credentials for the `[remote]` listener.
 
 If posting a fix comment or enqueueing its follow-up review returns HTTP 401,
-the CLI reports access denied and directs you to check `auth_key` in the global
-config. It does not retry the write or start daemon recovery.
+the CLI reports access denied and directs you to check the daemon auth key source
+(`auth_key`, `auth_key_file`, `ROBOREV_AUTH_KEY` or `ROBOREV_AUTH_KEY_FILE`).
+It does not retry the write or start daemon recovery.
 
 The browser UI requires this key at login when no explicit `[web]` token or
 trusted proxy authentication is configured. An explicit browser token remains an
@@ -2090,8 +2094,9 @@ headers alone cannot authenticate the proxy on a shared host. Browser
 authentication keeps its existing session, origin and CSRF checks.
 
 To rotate the key, stop the daemon while the old key is still configured.
-If the daemon and clients share one key file, replace its contents once and
-keep the permissions private. Otherwise, update each account's key source.
+If the daemon and clients share one key file, overwrite it once with
+`(umask 077; openssl rand -hex 32 > ~/.roborev/auth.key)`. Otherwise, update
+each account's key source.
 
 ```bash
 roborev daemon stop

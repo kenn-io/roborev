@@ -22,9 +22,16 @@ func ValidateAuthKey(key string) error {
 
 const authKeyEnv = "ROBOREV_AUTH_KEY"
 
-func validateAuthKeyPath(path string) error {
+func validateAuthKeyPathShape(path string) error {
 	if !filepath.IsAbs(path) && !strings.HasPrefix(path, "~/") {
 		return errors.New("must be an absolute path or start with ~/")
+	}
+	return nil
+}
+
+func validateAuthKeyPath(path string) error {
+	if err := validateAuthKeyPathShape(path); err != nil {
+		return err
 	}
 	return secretfile.CheckPath(path)
 }
@@ -80,7 +87,7 @@ func resolveAuthKey(inline, file string) (string, error) {
 		if file == "" {
 			source = authKeyEnv + "_FILE"
 		}
-		if err := validateAuthKeyPath(ref.File); err != nil {
+		if err := validateAuthKeyPathShape(ref.File); err != nil {
 			return "", fmt.Errorf("%s: %w", source, err)
 		}
 		// Keep the original path for the trusted walker, including any "..".

@@ -480,3 +480,24 @@ func envKeys(env []string) []string {
 	}
 	return keys
 }
+
+func TestSpawnPathsStripDaemonAuthEnv(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		configure func(*exec.Cmd)
+	}{
+		{"Subprocess", func(cmd *exec.Cmd) { configureSubprocess(t.Context(), cmd) }},
+		{"CapabilityProbe", func(cmd *exec.Cmd) { configureCapabilityProbe(t.Context(), cmd) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ROBOREV_AUTH_KEY", "synthetic-key")
+			t.Setenv("ROBOREV_AUTH_KEY_FILE", "/synthetic/key")
+			t.Setenv("SYNTHETIC_UNRELATED", "kept")
+			cmd := exec.CommandContext(t.Context(), "does-not-run")
+			tt.configure(cmd)
+			assert.NotContains(t, envKeys(cmd.Env), "ROBOREV_AUTH_KEY")
+			assert.NotContains(t, envKeys(cmd.Env), "ROBOREV_AUTH_KEY_FILE")
+			assert.Contains(t, cmd.Env, "SYNTHETIC_UNRELATED=kept")
+		})
+	}
+}
