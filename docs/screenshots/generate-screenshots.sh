@@ -59,9 +59,8 @@ wait_stable() {
 poll_pane() {
     local timeout="$1"
     local error_msg="$2"
-    local dump_pane="$3"
-    local predicate="$4"
-    shift 4
+    local predicate="$3"
+    shift 3
     local elapsed=0
     local text
     while true; do
@@ -73,9 +72,7 @@ poll_pane() {
         elapsed=$((elapsed + 1))
         if [[ $elapsed -ge $((timeout * 10)) ]]; then
             echo "ERROR: $error_msg" >&2
-            if [[ "$dump_pane" == true ]]; then
-                printf '%s\n' "$text" >&2
-            fi
+            printf '%s\n' "$text" >&2
             return 1
         fi
     done
@@ -119,37 +116,37 @@ pane_at_shell_prompt() {
 wait_until_all() {
     local timeout="$1"
     shift
-    poll_pane "$timeout" "timed out waiting for pane patterns: $*" true pane_has_all "$@"
+    poll_pane "$timeout" "timed out waiting for pane patterns: $*" pane_has_all "$@"
 }
 
 # Helper: poll tmux pane until none of the given substrings are present.
 wait_until_absent() {
     local timeout="$1"
     shift
-    poll_pane "$timeout" "timed out waiting for patterns to clear: $*" true pane_has_none "$@"
+    poll_pane "$timeout" "timed out waiting for patterns to clear: $*" pane_has_none "$@"
 }
 
 # Helper: poll tmux pane until it differs from a prior snapshot.
 wait_until_changed() {
     local before="$1"
     local timeout="${2:-15}"
-    poll_pane "$timeout" "timed out waiting for tmux pane to change" false pane_differs "$before"
+    poll_pane "$timeout" "timed out waiting for tmux pane to change" pane_differs "$before"
 }
 
 # Helper: poll tmux pane until it matches an expected snapshot.
 wait_until_exact() {
     local expected="$1"
     local timeout="${2:-15}"
-    poll_pane "$timeout" "timed out waiting for tmux pane to restore prior state" false pane_equals "$expected"
+    poll_pane "$timeout" "timed out waiting for tmux pane to restore prior state" pane_equals "$expected"
 }
 
 # Helper: wait for a shell command in tmux to finish and show a fresh "$ " prompt line.
 wait_shell_prompt() {
     local timeout="${1:-30}"
-    poll_pane "$timeout" "timed out waiting for shell prompt" true pane_at_shell_prompt
+    poll_pane "$timeout" "timed out waiting for shell prompt" pane_at_shell_prompt
 }
 
-# Helper: return "<job_id> <true|false>" for the first job shown in the TUI queue.
+# Helper: return "<job_id> <closed> <toggled_closed>" for the first job shown in the TUI queue.
 first_queue_job_state() {
     node -e '
       (async () => {
@@ -160,7 +157,7 @@ first_queue_job_state() {
         if (!job || typeof job.id !== "number" || typeof job.closed !== "boolean") {
           throw new Error("first queue job missing id or closed state");
         }
-        console.log(job.id + " " + job.closed);
+        console.log(job.id + " " + job.closed + " " + !job.closed);
       })().catch((err) => {
         console.error(err.message || err);
         process.exit(1);
@@ -338,16 +335,9 @@ wait_shell_prompt
 send "roborev daemon run --fixed-now '$ROBOREV_SCREENSHOT_NOW' >/tmp/roborev-daemon.log 2>&1 &" Enter
 wait_daemon_settled "$ROBOREV_DATA_DIR" "daemon"
 
-TUI_LOADING_PLACEHOLDERS=(
-    "Loading..."
-    "Loading review..."
-    "Loading more..."
-    "Loading commit message..."
-)
-
 send "roborev tui" Enter
 wait_until_all 30 "JobID" "Review #" "Queued:"
-wait_until_absent 15 "${TUI_LOADING_PLACEHOLDERS[@]}" "Config reloaded"
+wait_until_absent 15 "Config reloaded"
 wait_stable
 
 # 1. Hero (taller window for landing page)
@@ -364,12 +354,7 @@ capture "tui-queue"
 
 # 3. Close: toggle closed on first job, then restore it cleanly
 first_job_state="$(first_queue_job_state)"
-read -r first_job_id first_job_closed <<<"$first_job_state"
-if [[ "$first_job_closed" == true ]]; then
-    toggled_job_closed=false
-else
-    toggled_job_closed=true
-fi
+read -r first_job_id first_job_closed toggled_job_closed <<<"$first_job_state"
 queue_before_close="$(pane_text)"
 send "a"
 wait_until_changed "$queue_before_close"
@@ -386,7 +371,6 @@ send "j"
 wait_until_changed "$queue_before_down"
 send "Enter"
 wait_until_all 30 "Review #" "Queued:" "esc back"
-wait_until_absent 15 "${TUI_LOADING_PLACEHOLDERS[@]}"
 wait_stable
 capture "tui-review"
 
