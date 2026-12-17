@@ -89,17 +89,6 @@ pane_has_all() {
     done
 }
 
-pane_has_none() {
-    local text="$1"
-    shift
-    local pattern
-    for pattern in "$@"; do
-        if printf '%s\n' "$text" | grep -qF -- "$pattern"; then
-            return 1
-        fi
-    done
-}
-
 pane_differs() {
     [[ "$1" != "$2" ]]
 }
@@ -117,13 +106,6 @@ wait_until_all() {
     local timeout="$1"
     shift
     poll_pane "$timeout" "timed out waiting for pane patterns: $*" pane_has_all "$@"
-}
-
-# Helper: poll tmux pane until none of the given substrings are present.
-wait_until_absent() {
-    local timeout="$1"
-    shift
-    poll_pane "$timeout" "timed out waiting for patterns to clear: $*" pane_has_none "$@"
 }
 
 # Helper: poll tmux pane until it differs from a prior snapshot.
@@ -337,7 +319,6 @@ wait_daemon_settled "$ROBOREV_DATA_DIR" "daemon"
 
 send "roborev tui" Enter
 wait_until_all 30 "JobID" "Review #" "Queued:"
-wait_until_absent 15 "Config reloaded"
 wait_stable
 
 # 1. Hero (taller window for landing page)
@@ -346,7 +327,6 @@ capture "tui-hero"
 # Resize to standard 40 rows for remaining screenshots
 tmux resize-window -t "$SESSION" -x 120 -y 40
 wait_until_all 15 "Workers: 0/4" "Review Type" "Closed"
-wait_until_absent 15 "Config reloaded"
 wait_stable
 
 # 2. Queue view (standard size)
