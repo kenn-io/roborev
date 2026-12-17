@@ -54,112 +54,152 @@ wait_stable() {
     done
 }
 
-# Helper: poll tmux pane (plain text, no ANSI) until every pattern matches.
-wait_until_all() {
+# Helper: poll tmux pane (plain text, no ANSI) at 0.1s intervals until
+# predicate "$predicate" "$text" "$@" succeeds.
+poll_pane() {
     local timeout="$1"
-    shift
+    local error_msg="$2"
+    local dump_pane="$3"
+    local predicate="$4"
+    shift 4
     local elapsed=0
     local text
     while true; do
         text="$(pane_text)"
-        local ok=true
-        local pattern
-        for pattern in "$@"; do
-            if ! printf '%s\n' "$text" | grep -qF -- "$pattern"; then
-                ok=false
-                break
-            fi
-        done
-        if [[ "$ok" == true ]]; then
+        if "$predicate" "$text" "$@"; then
             return 0
         fi
         sleep 0.1
         elapsed=$((elapsed + 1))
         if [[ $elapsed -ge $((timeout * 10)) ]]; then
-            echo "ERROR: timed out waiting for pane patterns: $*" >&2
-            printf '%s\n' "$text" >&2
+            echo "ERROR: $error_msg" >&2
+            if [[ "$dump_pane" == true ]]; then
+                printf '%s\n' "$text" >&2
+            fi
             return 1
         fi
     done
+}
+
+pane_has_all() {
+    local text="$1"
+    shift
+    local pattern
+    for pattern in "$@"; do
+        if ! printf '%s\n' "$text" | grep -qF -- "$pattern"; then
+            return 1
+        fi
+    done
+}
+
+pane_has_none() {
+    local text="$1"
+    shift
+    local pattern
+    for pattern in "$@"; do
+        if printf '%s\n' "$text" | grep -qF -- "$pattern"; then
+            return 1
+        fi
+    done
+}
+
+pane_differs() {
+    [[ "$1" != "$2" ]]
+}
+
+pane_equals() {
+    [[ "$1" == "$2" ]]
+}
+
+pane_at_shell_prompt() {
+    printf '%s\n' "$1" | sed '/^[[:space:]]*$/d' | tail -n 1 | grep -qE '^\$[[:space:]]*$'
+}
+
+# Helper: poll tmux pane (plain text, no ANSI) until every pattern matches.
+wait_until_all() {
+    local timeout="$1"
+    shift
+    poll_pane "$timeout" "timed out waiting for pane patterns: $*" true pane_has_all "$@"
 }
 
 # Helper: poll tmux pane until none of the given substrings are present.
 wait_until_absent() {
     local timeout="$1"
     shift
-    local elapsed=0
-    local text
-    while true; do
-        text="$(pane_text)"
-        local present=false
-        local pattern
-        for pattern in "$@"; do
-            if printf '%s\n' "$text" | grep -qF -- "$pattern"; then
-                present=true
-                break
-            fi
-        done
-        if [[ "$present" == false ]]; then
-            return 0
-        fi
-        sleep 0.1
-        elapsed=$((elapsed + 1))
-        if [[ $elapsed -ge $((timeout * 10)) ]]; then
-            echo "ERROR: timed out waiting for patterns to clear: $*" >&2
-            printf '%s\n' "$text" >&2
-            return 1
-        fi
-    done
+    poll_pane "$timeout" "timed out waiting for patterns to clear: $*" true pane_has_none "$@"
 }
 
 # Helper: poll tmux pane until it differs from a prior snapshot.
 wait_until_changed() {
     local before="$1"
     local timeout="${2:-15}"
-    local elapsed=0
-    while [[ "$(pane_text)" == "$before" ]]; do
-        sleep 0.1
-        elapsed=$((elapsed + 1))
-        if [[ $elapsed -ge $((timeout * 10)) ]]; then
-            echo "ERROR: timed out waiting for tmux pane to change" >&2
-            return 1
-        fi
-    done
+    poll_pane "$timeout" "timed out waiting for tmux pane to change" false pane_differs "$before"
 }
 
 # Helper: poll tmux pane until it matches an expected snapshot.
 wait_until_exact() {
     local expected="$1"
     local timeout="${2:-15}"
-    local elapsed=0
-    while [[ "$(pane_text)" != "$expected" ]]; do
-        sleep 0.1
-        elapsed=$((elapsed + 1))
-        if [[ $elapsed -ge $((timeout * 10)) ]]; then
-            echo "ERROR: timed out waiting for tmux pane to restore prior state" >&2
-            return 1
-        fi
-    done
+    poll_pane "$timeout" "timed out waiting for tmux pane to restore prior state" false pane_equals "$expected"
 }
 
 # Helper: wait for a shell command in tmux to finish and show a fresh "$ " prompt line.
 wait_shell_prompt() {
     local timeout="${1:-30}"
-    local elapsed=0
-    local text
-    while true; do
-        text="$(pane_text)"
-        if printf '%s\n' "$text" | sed '/^[[:space:]]*$/d' | tail -n 1 | grep -qE '^\$[[:space:]]*$'; then
-            return 0
-        fi
-        sleep 0.1
-        elapsed=$((elapsed + 1))
-        if [[ $elapsed -ge $((timeout * 10)) ]]; then
-            echo "ERROR: timed out waiting for shell prompt" >&2
-            printf '%s\n' "$text" >&2
-            return 1
-        fi
-    done
+    poll_pane "$timeout" "timed out waiting for shell prompt" true pane_at_shell_prompt
+}
+
+# Helper: return "<job_id> <true|false>" for the first job shown in the TUI queue.
+first_queue_job_state() {
+    node -e '
+      (async () => {
+        const res = await fetch("http://127.0.0.1:7373/api/jobs?exclude_job_type=fix&hide_classify_jobs=true&omit_prompt=true&limit=1");
+        if (!res.ok) throw new Error("GET /api/jobs failed: " + res.status);
+        const data = await res.json();
+        const job = Array.isArray(data.jobs) ? data.jobs[0] : null;
+        if (!job || typeof job.id !== "number" || typeof job.closed !== "boolean") {
+          throw new Error("first queue job missing id or closed state");
+        }
+        console.log(job.id + " " + job.closed);
+      })().catch((err) => {
+        console.error(err.message || err);
+        process.exit(1);
+      });
+    '
+}
+
+# Helper: poll the daemon API until a job reaches the expected closed state.
+wait_job_closed() {
+    local job_id="$1"
+    local expected="$2"
+    local timeout="${3:-15}"
+    node -e '
+      const jobId = process.argv[1];
+      const expected = process.argv[2] === "true";
+      const deadline = Date.now() + Number(process.argv[3]) * 1000;
+      (async () => {
+        let lastState = "unknown";
+        while (true) {
+          const res = await fetch("http://127.0.0.1:7373/api/jobs?id=" + encodeURIComponent(jobId) + "&omit_prompt=true");
+          if (res.ok) {
+            const data = await res.json();
+            const job = Array.isArray(data.jobs) ? data.jobs[0] : null;
+            if (job && typeof job.closed === "boolean") {
+              if (job.closed === expected) process.exit(0);
+              lastState = String(job.closed);
+            }
+          }
+          if (Date.now() >= deadline) {
+            console.error("ERROR: timed out waiting for job " + jobId + " closed=" + expected + " (last=" + lastState + ")");
+            process.exit(1);
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      })().catch((err) => {
+        console.error(err.message || err);
+        process.exit(1);
+      });
+    ' "$job_id" "$expected" "$timeout"
 }
 
 # Resolve a canonical UTC RFC3339 reference timestamp. When ROBOREV_SCREENSHOT_NOW
@@ -298,9 +338,16 @@ wait_shell_prompt
 send "roborev daemon run --fixed-now '$ROBOREV_SCREENSHOT_NOW' >/tmp/roborev-daemon.log 2>&1 &" Enter
 wait_daemon_settled "$ROBOREV_DATA_DIR" "daemon"
 
+TUI_LOADING_PLACEHOLDERS=(
+    "Loading..."
+    "Loading review..."
+    "Loading more..."
+    "Loading commit message..."
+)
+
 send "roborev tui" Enter
 wait_until_all 30 "JobID" "Review #" "Queued:"
-wait_until_absent 15 "Loading" "Config reloaded"
+wait_until_absent 15 "${TUI_LOADING_PLACEHOLDERS[@]}" "Config reloaded"
 wait_stable
 
 # 1. Hero (taller window for landing page)
@@ -316,13 +363,22 @@ wait_stable
 capture "tui-queue"
 
 # 3. Close: toggle closed on first job, then restore it cleanly
+first_job_state="$(first_queue_job_state)"
+read -r first_job_id first_job_closed <<<"$first_job_state"
+if [[ "$first_job_closed" == true ]]; then
+    toggled_job_closed=false
+else
+    toggled_job_closed=true
+fi
 queue_before_close="$(pane_text)"
 send "a"
 wait_until_changed "$queue_before_close"
+wait_job_closed "$first_job_id" "$toggled_job_closed"
 wait_stable
 capture "tui-address"
 send "a"
 wait_until_exact "$queue_before_close"
+wait_job_closed "$first_job_id" "$first_job_closed"
 
 # 4. Review detail view: navigate down and open
 queue_before_down="$(pane_text)"
@@ -330,7 +386,7 @@ send "j"
 wait_until_changed "$queue_before_down"
 send "Enter"
 wait_until_all 30 "Review #" "Queued:" "esc back"
-wait_until_absent 15 "Loading"
+wait_until_absent 15 "${TUI_LOADING_PLACEHOLDERS[@]}"
 wait_stable
 capture "tui-review"
 
@@ -433,7 +489,6 @@ wait_daemon_settled "$SETUP_DATA_DIR" "setup daemon"
 
 ROBOREV_SCREENSHOT_ORIGIN="http://127.0.0.1:7374" \
 ROBOREV_SCREENSHOT_SETUP_ORIGIN="http://127.0.0.1:7376" \
-ROBOREV_SCREENSHOT_NOW="$ROBOREV_SCREENSHOT_NOW" \
 SCREENSHOT_DIR="$OUTPUT_DIR" \
 npx playwright test --config /screenshots/playwright.config.ts --reporter=list
 CAPTURED=$((CAPTURED + 3))
