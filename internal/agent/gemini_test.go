@@ -868,6 +868,37 @@ func TestGeminiAntigravityExplicitModelNeedsModelFlagSupport(t *testing.T) {
 	assert.NoFileExists(t, argsFile, "agy must not run a review on the wrong model")
 }
 
+func TestGeminiAntigravityReportsFailedVersionProbe(t *testing.T) {
+	tests := []struct {
+		name      string
+		probe     string
+		wantError string
+	}{
+		{name: "probe exits with an error", probe: "echo 'settings file is invalid' >&2; exit 5", wantError: "exit status 5: settings file is invalid"},
+		{name: "probe prints no version", probe: "echo 'starting up'; exit 0", wantError: `no version in output "starting up"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			script := writeGeminiTempCommand(t, `#!/bin/sh
+if [ "$1" = "--version" ]; then `+tc.probe+`; fi
+echo 'Plain review'
+`)
+			agyPath := filepath.Join(filepath.Dir(script), "agy")
+			require.NoError(t, os.Rename(script, agyPath))
+			a := NewGeminiAgent(agyPath)
+
+			_, modelErr := a.WithModel("gemini-4-neon-high").Review(t.Context(), t.TempDir(), "sha", "prompt", &bytes.Buffer{})
+			_, schemaErr := a.ReviewWithSchema(t.Context(), t.TempDir(), "sha", "prompt", jsontext.Value(testReviewSchema), &bytes.Buffer{})
+
+			for _, err := range []error{modelErr, schemaErr} {
+				require.ErrorContains(t, err, "could not read the antigravity CLI version")
+				require.ErrorContains(t, err, tc.wantError)
+				assert.NotContains(t, err.Error(), "antigravity CLI before")
+			}
+		})
+	}
+}
+
 const testReviewSchema = `{"type":"object","required":["verdict"],"properties":{"verdict":{"type":"string"}}}`
 
 func TestGeminiAntigravityReviewWithSchemaReturnsStructuredOutput(t *testing.T) {
