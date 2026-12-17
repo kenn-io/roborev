@@ -90,18 +90,17 @@ scratch paths, other sessions or unrelated Kata context in prompts.
    and reasoning choices for each role. Budget one round of four launches.
    Daemon retries and failover can cost extra. This sets no spending ceiling.
    Require fresh approval and a launch allowance for any further round.
-2. Check all roles up front and recheck before each launch. Start with
+2. Check all roles up front and recheck before the challenge stage. Start with
    `roborev config get <key>` in the target and main checkouts. Stop if
    `allow_unsafe_agents` or `disable_codex_sandbox` is true. Check every
-   applicable backup agent and model (`review_backup_agent` at both scopes,
-   repo `backup_agent`, global `default_backup_agent` and matching model keys).
-   Use `--local` and `--global` to check overrides. Verify the daemon's actual
-   commands, tools, fresh sessions and provider routes, including aliases,
+   applicable backup agent and model and show them to the user. Verify the
+   daemon's actual commands, tools, fresh sessions and provider routes,
+   including aliases,
    launch arguments, extensions and fallbacks. Reject OpenCode even as a
    backup. Stop before sending if read-only execution, role separation or
    destinations are uncertain. Never use `--agentic` or `--yolo`.
 3. Show the complete host input for each role, settings, possible recipients
-   and budget. Get approval before sending, including for every backup.
+   and budget. Get approval before each stage, including for every backup.
    Explain these limits first. An explicit model avoids budget
    substitution. Failover can still occur at enqueue or during execution.
    Config can change after inspection. Jobs run in the checkout and may read
@@ -121,8 +120,9 @@ scratch paths, other sessions or unrelated Kata context in prompts.
    prompt, job identity, agent, model, reasoning, provider when available and
    agentic flag. Report deviations. Stop on unexpected routes, shared sessions
    or permissions. Metadata cannot prove effective permissions.
-5. Freeze both usable `output` values before any challenge. Give each to a
-   different reviewer from its proposer in a fresh job. With only one agent,
+5. Once both proposals are terminal, freeze each usable `output` before any
+   challenge. Challenge a lone survivor and report the missing role. Give each
+   to a different reviewer from its proposer in a fresh job. With only one agent,
    disclose the reuse and require agreement to separate sessions even on the
    same model. Show and get approval for each full challenge input containing
    only the brief, its one proposal as data and instructions to critique it.
@@ -157,9 +157,10 @@ Without Kata, link claims, objections and revisions in the ledger alone.
 Recheck the brief digest on resume, before sending and before handoff. On
 change, mark prior claims and challenges stale, identify those relying on
 changed lines (all if uncertain), and stop for a new decision. Summarize
-tradeoffs, dissent and missing, skipped, failed, canceled or rerouted roles
-even if others agree. Ask the user to choose. Return their choice, rejected
-alternatives, open questions and counterexample tests to brainstorming.
+tradeoffs, dissent, converged proposals and missing, skipped, failed, canceled
+or rerouted roles even if others agree. Ask the user to choose. Return their
+choice, human-rejected alternatives, brief options no proposer covered marked
+unevaluated, open questions and counterexample tests to brainstorming.
 The comparison never approves a design, changes code, closes issues or starts
 implementation. Preserve the fresh builder check, human approval and goal
 review after the spec exists.
