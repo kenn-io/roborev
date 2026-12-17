@@ -559,7 +559,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	server.configWatcher.cfgMu.Lock()
 	server.configWatcher.cfg = cfg
 	server.configWatcher.cfgMu.Unlock()
-	server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+	server.SetSyncWorker(storage.NewSyncWorker(db, cfg.Sync))
 
 	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
 	require.NoError(t, err)
@@ -602,4 +602,104 @@ func TestMaintenanceAcceptsDatabaseAlias(t *testing.T) {
 	}
 	response := maintenanceRequest(t, server, "/api/maintenance/legacy/export", map[string]any{"db": alias})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}
+
+func TestNamedSyncStatusAndManualFailure(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	cfg := config.SyncConfig{Enabled: true, Targets: map[string]config.SyncTarget{
+		"one": {PostgresURL: "url", Repos: []string{"one", "removed"}},
+		"two": {PostgresURL: "url", Repos: []string{"two"}},
+	}}
+	require.NoError(t, db.EnableSyncTargets(t.Context(), cfg))
+	for _, name := range []string{"one", "removed", "other"} {
+		repo, err := db.GetOrCreateRepo(filepath.Join(dir, name), name)
+		require.NoError(t, err)
+		job := testutil.CreateCompletedReview(t, db, repo.ID, name, "test", "No issues found.")
+		if name == "removed" {
+			require.NoError(t, db.SetRepoIdentity(repo.ID, "different"))
+		}
+		require.NoError(t, db.SaveJobPrompt(job.ID, "retain until pushed"))
+	}
+	for _, name := range []string{"one", "two"} {
+		server.SetSyncWorker(storage.NewTargetSyncWorker(db, cfg, name))
+	}
+	server.syncEnabledAtStart = true
+	server.prunePrompts(t.Context(), time.Now().Add(time.Hour), 1)
+	var prompts int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM job_content WHERE prompt IS NOT NULL").Scan(&prompts))
+	a := assert.New(t)
+	a.Equal(2, prompts)
+	status, err := server.humaSyncStatus(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, status.Body.Targets, 2)
+	a.Equal(1, status.Body.DormantPending)
+	a.Equal("one", status.Body.Targets[0].Name)
+	a.Equal(1, status.Body.Targets[0].PendingPush.Jobs)
+	a.Equal(0, status.Body.Targets[1].PendingPush.Jobs)
+	a.False(status.Body.Targets[0].Connected)
+	for _, stream := range []bool{true, false} {
+		path := "/api/sync/now"
+		if stream {
+			path += "?stream=1"
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil)
+		recorder := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(recorder, req)
+		want := "one: sync worker not running; two: sync worker not running"
+		if stream {
+			require.Equal(t, http.StatusOK, recorder.Code)
+			a.JSONEq(`{"type":"error","error":"`+want+`"}`, recorder.Body.String())
+		} else {
+			a.Equal(http.StatusInternalServerError, recorder.Code)
+			a.Equal(want+"\n", recorder.Body.String())
+		}
+	}
+}
+
+type successfulSyncWorker struct {
+	*storage.SyncWorker
+}
+
+func (w successfulSyncWorker) SyncNowWithProgress(progress func(storage.SyncProgress) bool) (*storage.SyncStats, error) {
+	if progress != nil {
+		progress(storage.SyncProgress{Phase: "push", BatchNum: 1, BatchJobs: 2, TotalJobs: 2})
+	}
+	return &storage.SyncStats{PushedJobs: 2}, nil
+}
+
+func TestNamedSyncNowContinuesAfterFailure(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	create := func(name string) *storage.SyncWorker {
+		return storage.NewTargetSyncWorker(db, config.SyncConfig{}, name)
+	}
+	server.syncWorkers = []syncWorker{create("offline"), successfulSyncWorker{create("online")}}
+	stream := func() []string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/sync/now?stream=1", nil)
+		server.httpServer.Handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		return strings.Split(strings.TrimSpace(rec.Body.String()), "\n")
+	}
+	a := assert.New(t)
+	lines := stream()
+	require.Len(t, lines, 2)
+	a.Contains(lines[0], `"target":"online"`)
+	a.JSONEq(`{"type":"error","error":"offline: sync worker not running; synced: online"}`, lines[1])
+	server.syncWorkers[0] = successfulSyncWorker{create("another")}
+	lines = stream()
+	require.Len(t, lines, 3)
+	var result struct {
+		Type    string         `json:"type"`
+		Pushed  map[string]int `json:"pushed"`
+		Targets []struct {
+			Name string `json:"name"`
+		} `json:"targets"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(lines[2]), &result))
+	a.Equal("complete", result.Type)
+	a.Equal(4, result.Pushed["jobs"])
+	require.Len(t, result.Targets, 2)
+	a.Equal("another", result.Targets[0].Name)
+	a.Equal("online", result.Targets[1].Name)
 }

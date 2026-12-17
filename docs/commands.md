@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-19
+last_edited: 2026-12-16
 title: Command Cheat Sheet
 description: Quick reference for all roborev commands and flags
 ---
@@ -2244,8 +2244,12 @@ roborev job stream                   # Stream all events (JSONL)
 roborev job stream --repo .          # Filter to current repo
 ```
 
-See: [PostgreSQL Sync](/docs/advanced/postgres-sync/),
-[Event Streaming](/docs/advanced/streaming/)
+With [named targets](/docs/advanced/postgres-sync/#named-targets), `sync status`
+shows pending work and connection state per target, including the full database
+ID needed to confirm a change. `sync now` tries each target even if one fails.
+
+See [PostgreSQL Sync](/docs/advanced/postgres-sync/) and
+[Event Streaming](/docs/advanced/streaming/).
 
 ## Multi-Repo Workspaces
 

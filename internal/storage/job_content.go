@@ -43,14 +43,20 @@ func newContentEncoder() (*zstd.Encoder, error) {
 	return enc, nil
 }
 
-// registerContentFunctions makes the content and job sort SQL functions
+// registerContentFunctions makes the content, sync and job sort SQL functions
 // available to every connection the sqlite driver opens
 // afterwards. VolatileArgs makes the driver pass TEXT arguments with their
 // full length; without it, text is copied as a C string and a prompt is cut at
 // its first NUL byte. No function keeps its argument after returning, which
 // the flag requires.
 var registerContentFunctions = sync.OnceValue(func() error {
+	if err := sqlite.RegisterFunction("roborev_sync_target", &sqlite.FunctionImpl{
+		NArgs: 2, Deterministic: true, VolatileArgs: true, Scalar: sqlSyncTarget,
+	}); err != nil {
+		return err
+	}
 	for name, scalar := range map[string]func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error){
+		"roborev_sync_revision":         sqlSyncRevision,
 		"zstd_compress":                 sqlZstdCompress,
 		"zstd_decompress":               sqlZstdDecompress,
 		"roborev_parse_verdict":         sqlParseVerdict,
@@ -147,15 +153,18 @@ func clearJobContent(ctx context.Context, exec execer, jobID int64, column jobCo
 // so retention cannot remove a prompt before PostgreSQL has a copy. It returns
 // the number of prompts removed.
 func (db *DB) PruneJobPrompts(ctx context.Context, cutoff time.Time, keepUnpushed bool) (int64, error) {
-	pushedFilter := ""
-	if keepUnpushed {
+	var pushedFilter string
+	// Dormant bindings also survive removing every target and disabling sync.
+	if db.syncTargets != "" || !keepUnpushed {
+		pushedFilter = `AND (j.sync_target IS NULL OR ` + jobAcknowledgedSQL + `)`
+	} else {
 		pushedFilter = `AND synced_at IS NOT NULL
 			  AND ` + sqliteNormalizedTimestampExpr("updated_at") + ` <= ` + sqliteNormalizedTimestampExpr("synced_at")
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE job_content SET prompt = NULL
 		WHERE prompt IS NOT NULL AND job_id IN (
-			SELECT id FROM review_jobs
+			SELECT id FROM review_jobs j
 			WHERE job_type IN ('review', 'range')
 			  AND COALESCE(source, '') != ?
 			  AND status NOT IN ('queued', 'running')

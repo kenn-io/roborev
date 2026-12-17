@@ -137,3 +137,55 @@ func TestSyncStatusReportsDaemonProblemDetail(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "could not read pending sync work")
 }
+
+func TestNamedSyncStatus(t *testing.T) {
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		response := daemon.SyncStatusOutput{}
+		response.Body.Enabled = true
+		response.Body.Interval = "1h"
+		response.Body.PendingLimit = 1000
+		response.Body.DormantPending = 3
+		response.Body.Targets = []daemon.SyncTargetStatus{
+			{Name: "one", Connected: true, Message: "connected", PendingPush: daemon.SyncPendingCounts{Jobs: 1000}},
+			{Name: "two", Paused: true, Message: "confirm database", PendingIncomplete: true},
+		}
+		assert.NoError(t, json.MarshalWrite(w, response.Body))
+	}))
+	var out bytes.Buffer
+	cmd := syncStatusCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "Sync: enabled\nInterval: 1h\n\nDormant pending: 3\n\nTarget one\n  Pending push: >=1000 jobs, 0 reviews, 0 comments\n  PostgreSQL: connected\n\nTarget two\n  Warning: pending counts may be incomplete\n  Pending push: 0 jobs, 0 reviews, 0 comments\n  PostgreSQL: paused\n  confirm database\n", out.String())
+}
+
+func TestNamedSyncNow(t *testing.T) {
+	for _, tc := range []struct{ name, end string }{
+		{"failure", `{"type":"error","error":"one: offline; synced: two"}`},
+		{"success", `{"type":"complete","targets":[{"name":"one","message":"Sync completed","pushed":{"jobs":2}},{"name":"two","message":"Sync completed","pushed":{"reviews":1}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, name := range []string{"one", "two"} {
+					_, err := fmt.Fprintf(w, "{\"type\":\"progress\",\"phase\":\"push\",\"target\":%q,\"batch\":1}\n", name)
+					assert.NoError(t, err)
+				}
+				_, err := fmt.Fprintln(w, tc.end)
+				assert.NoError(t, err)
+			}))
+			var err error
+			out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+			a := assert.New(t)
+			a.Contains(out, "[one] Pushing: batch 1")
+			a.Contains(out, "[two] Pushing: batch 1")
+			if tc.name == "failure" {
+				require.ErrorContains(t, err, "one: offline; synced: two")
+			} else {
+				require.NoError(t, err)
+				a.Contains(out, "Target one\nSync completed\nPushed: 2 jobs")
+				a.Contains(out, "Target two\nSync completed\nPushed: 0 jobs, 1 reviews")
+			}
+		})
+	}
+}

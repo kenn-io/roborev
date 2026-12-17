@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -451,7 +453,7 @@ func daemonRunCmd() *cobra.Command {
 			defer telemetryReporter.Close()
 
 			// Start sync worker if enabled
-			var syncWorker *storage.SyncWorker
+			var syncWorkers []*storage.SyncWorker
 			if cfg.Sync.Enabled {
 				// Validate sync config
 				warnings := cfg.Sync.Validate()
@@ -459,21 +461,31 @@ func daemonRunCmd() *cobra.Command {
 					log.Printf("Sync warning: %s", w)
 				}
 
-				// Backfill machine IDs on existing rows
-				if err := db.BackfillSourceMachineID(); err != nil {
-					log.Printf("Warning: failed to backfill source_machine_id: %v", err)
-				}
+				if cfg.Sync.Named() {
+					if err := db.EnableSyncTargets(cmd.Context(), cfg.Sync); err != nil {
+						return fmt.Errorf("enable named sync targets: %w", err)
+					}
+					for _, name := range slices.Sorted(maps.Keys(cfg.Sync.Targets)) {
+						syncWorkers = append(syncWorkers, storage.NewTargetSyncWorker(db, cfg.Sync, name))
+					}
+				} else {
+					// Backfill machine IDs on existing rows
+					if err := db.BackfillSourceMachineID(); err != nil {
+						log.Printf("Warning: failed to backfill source_machine_id: %v", err)
+					}
 
-				// Backfill repo identities from git remotes
-				if count, err := db.BackfillRepoIdentities(); err != nil {
-					log.Printf("Warning: failed to backfill repo identities: %v", err)
-				} else if count > 0 {
-					log.Printf("Backfilled %d repo identities from git remotes", count)
-				}
+					// Backfill repo identities from git remotes
+					if count, err := db.BackfillRepoIdentities(); err != nil {
+						log.Printf("Warning: failed to backfill repo identities: %v", err)
+					} else if count > 0 {
+						log.Printf("Backfilled %d repo identities from git remotes", count)
+					}
 
-				syncWorker = storage.NewSyncWorker(db, cfg.Sync)
-				search.reconciler.ShareVectors(syncWorker)
-				syncWorker.SetAfterReviewPush(search.reconciler.ReviewsPushed)
+					syncWorker := storage.NewSyncWorker(db, cfg.Sync)
+					syncWorkers = append(syncWorkers, syncWorker)
+					search.reconciler.ShareVectors(syncWorker)
+					syncWorker.SetAfterReviewPush(search.reconciler.ReviewsPushed)
+				}
 			}
 
 			// Create context for config watcher
@@ -492,7 +504,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			server := daemon.NewServer(db, cfg, configPath, serverOptions...)
 			server.SetTelemetry(telemetryReporter)
-			if syncWorker != nil {
+			for _, syncWorker := range syncWorkers {
 				server.SetSyncWorker(syncWorker)
 				if err := syncWorker.Start(); err != nil {
 					log.Printf("Warning: failed to start sync worker: %v", err)

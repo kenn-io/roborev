@@ -52,6 +52,10 @@ type SyncWorker struct {
 	cfg             config.SyncConfig
 	pgPool          *PgPool
 	connectMessage  string
+	target          string
+	paused          error // set once under mu, requires a new daemon configuration
+	pauseCh         chan struct{}
+	uploadMessage   string
 	pgReachable     bool
 	healthCheckedAt time.Time
 	healthPinging   bool
@@ -85,6 +89,11 @@ func (w *SyncWorker) SetOnSyncFailed(fn func(string)) {
 // A source failure already saved in the pass still reports when the pass
 // stops for another reason.
 func (w *SyncWorker) observeFailure(err error) {
+	if w.target != "" && (err != nil || w.passError != nil) {
+		w.mu.Lock()
+		w.uploadMessage = uploadFailureMessage(errors.Join(err, w.passError))
+		w.mu.Unlock()
+	}
 	if !reportableSyncError(err) {
 		err = w.passError
 	}
@@ -103,9 +112,14 @@ func (w *SyncWorker) observeFailure(err error) {
 // observePass records a completed push and pull. Rejected rows still show
 // that PostgreSQL answered, so only swallowed source failures count.
 func (w *SyncWorker) observePass() {
-	if reportableSyncError(w.passError) {
+	if reportableSyncError(w.passError) || (w.target != "" && w.passError != nil) {
 		w.observeFailure(w.passError)
 		return
+	}
+	if w.target != "" && w.passError == nil {
+		w.mu.Lock()
+		w.uploadMessage = ""
+		w.mu.Unlock()
 	}
 	w.working = true
 }
@@ -251,12 +265,42 @@ func (w *SyncWorker) PublishSearchVectors(
 // NewSyncWorker creates a new sync worker
 func NewSyncWorker(db *DB, cfg config.SyncConfig) *SyncWorker {
 	return &SyncWorker{
-		db:     db,
-		cfg:    cfg,
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
-		syncMu: semaphore.NewWeighted(1),
+		db:      db,
+		cfg:     cfg,
+		pauseCh: make(chan struct{}),
+		stopCh:  make(chan struct{}),
+		doneCh:  make(chan struct{}),
+		syncMu:  semaphore.NewWeighted(1),
 	}
+}
+
+// NewTargetSyncWorker shares the global timing and machine settings only.
+func NewTargetSyncWorker(db *DB, cfg config.SyncConfig, name string) *SyncWorker {
+	w := NewSyncWorker(db, cfg.ForTarget(name))
+	w.target = name
+	return w
+}
+
+func (w *SyncWorker) Target() string { return w.target }
+
+func (w *SyncWorker) Paused() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.paused != nil
+}
+
+func (w *SyncWorker) pause(oldID, newID string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.paused == nil {
+		if w.target == "" {
+			w.paused = fmt.Errorf("paused: switching to database %s uploads all local history, including work kept local by targets; set confirm_database_id = %q under [sync] and restart the daemon", newID, newID)
+		} else {
+			w.paused = fmt.Errorf("paused: database changed (was %s, now %s); set confirm_database_id = %q under [sync.targets.%s] and restart the daemon", oldID, newID, newID, w.target)
+		}
+		close(w.pauseCh)
+	}
+	return w.paused
 }
 
 // SetSkipInitialSync disables the immediate doSync that normally
@@ -367,6 +411,10 @@ type SyncStats struct {
 // Does not pull changes since we're shutting down.
 func (w *SyncWorker) FinalPush() error {
 	w.mu.Lock()
+	if w.paused != nil {
+		w.mu.Unlock()
+		return w.paused
+	}
 	pool := w.pgPool
 	w.mu.Unlock()
 
@@ -388,6 +436,9 @@ func (w *SyncWorker) FinalPush() error {
 	for {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
+		if w.Paused() {
+			return w.paused
+		}
 		if err != nil {
 			return fmt.Errorf("final push: %w", err)
 		}
@@ -433,6 +484,10 @@ func (w *SyncWorker) SyncNow() (*SyncStats, error) {
 // If not connected, attempts to connect first.
 func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*SyncStats, error) {
 	w.mu.Lock()
+	if w.paused != nil {
+		w.mu.Unlock()
+		return nil, w.paused
+	}
 	if !w.running {
 		w.mu.Unlock()
 		return nil, fmt.Errorf("sync worker not running")
@@ -444,6 +499,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	if pool == nil {
 		connectTimeout := 30 * time.Second
 		if _, err := w.connect(connectTimeout); err != nil {
+			if w.Paused() {
+				return nil, w.paused
+			}
 			// Log full error server-side, return generic error to caller
 			// (connection errors may contain credentials or host details)
 			log.Printf("Sync: connection failed: %v", err)
@@ -490,6 +548,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	for batchNum < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
+		if w.Paused() {
+			return nil, w.paused
+		}
 		if err != nil {
 			if reportableSyncError(w.passError) && reportableSyncError(err) {
 				break
@@ -552,7 +613,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
-		stats.UploadsRemaining, err = w.uploadsRemaining(machineID, &cur)
+		stats.UploadsRemaining, err = w.uploadsRemaining(ctx, machineID, &cur)
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
@@ -585,7 +646,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 			return stats, nil
 		}
 	}
-	if reportableSyncError(w.passError) {
+	if reportableSyncError(w.passError) || (w.target != "" && w.passError != nil) {
 		return nil, fmt.Errorf("%s; some work wasn't uploaded", uploadFailureMessage(w.passError))
 	}
 
@@ -635,7 +696,11 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 				return false, backoff.Permanent(context.Canceled)
 			default:
 			}
-			return w.connect(connectTimeout)
+			connected, err := w.connect(connectTimeout)
+			if err != nil && w.Paused() {
+				return false, backoff.Permanent(err)
+			}
+			return connected, err
 		}, backoff.WithBackOff(policy), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 			backoff.WithNotify(func(err error, delay time.Duration) {
 				log.Printf("Sync: connection failed: %v (retry in %v)", err, delay)
@@ -678,6 +743,10 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 
 	// Check if already connected (another goroutine may have connected while we waited)
 	w.mu.Lock()
+	if w.paused != nil {
+		w.mu.Unlock()
+		return false, w.paused
+	}
 	if w.pgPool != nil {
 		w.mu.Unlock()
 		return false, nil
@@ -697,6 +766,33 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 
 	cfg := DefaultPgPoolConfig()
 	cfg.ConnectTimeout = timeout
+	// pgx can reconnect underneath a live pool. Check the physical connection
+	// before any payload, including RegisterMachine. Only schema setup and
+	// discovery run before the expected ID is known.
+	var expected string
+	if w.target != "" {
+		cfg.prepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+			if expected == "" {
+				return true, nil
+			}
+			if w.Paused() {
+				return false, w.paused
+			}
+			var actual string
+			if err := conn.QueryRow(ctx, "SELECT value FROM sync_metadata WHERE key = 'database_id'").Scan(&actual); err != nil {
+				return false, err
+			}
+			id, err := uuid.Parse(actual) //nolint:forbidigo // PostgreSQL sync_metadata TEXT boundary.
+			if err != nil {
+				return false, err
+			}
+			actual = id.String() //nolint:forbidigo // sync_state TEXT value boundary.
+			if actual != expected {
+				return false, w.pause(expected, actual)
+			}
+			return true, nil
+		}
+	}
 
 	pool, err := NewPgPool(ctx, url, cfg)
 	if err != nil {
@@ -717,13 +813,20 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 	}
 	dbIDText := dbID.String() //nolint:forbidigo // sync_state TEXT value boundary.
 
-	lastTargetID, err := w.db.GetSyncState(SyncStateSyncTargetID)
+	key := targetStateKey(w.target)
+	lastTargetID, err := getSyncState(ctx, w.db, key)
 	if err != nil {
 		pool.Close()
 		return false, fmt.Errorf("get sync target ID: %w", err)
 	}
 
-	if lastTargetID != "" && lastTargetID != dbIDText {
+	changed := lastTargetID != "" && lastTargetID != dbIDText
+	if changed && (w.target != "" || lastTargetID == namedSyncMode) &&
+		!strings.EqualFold(strings.TrimSpace(w.cfg.ConfirmDatabaseID), dbIDText) {
+		pool.Close()
+		return false, w.pause(lastTargetID, dbIDText)
+	}
+	if changed && w.target == "" {
 		// Different database - clear all synced_at and pull cursors for full re-sync
 		oldID, newID := lastTargetID, dbIDText
 		if len(oldID) > 8 {
@@ -752,11 +855,12 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 	}
 
 	// Update the sync target ID
-	if err := w.db.SetSyncState(SyncStateSyncTargetID, dbIDText); err != nil {
+	if err := setSyncState(ctx, w.db, key, dbIDText); err != nil {
 		pool.Close()
 		return false, fmt.Errorf("set sync target ID: %w", err)
 	}
 
+	expected = dbIDText
 	// Register this machine
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
@@ -770,6 +874,7 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 	}
 
 	w.mu.Lock()
+	pool.syncDatabaseID = dbIDText
 	w.pgPool = pool
 	w.connectMessage = ""
 	w.pgReachable = true
@@ -818,7 +923,7 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	if pool, err := w.currentPool(); err == nil {
+	if pool, err := w.currentPool(); err == nil && w.target == "" {
 		maintCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -854,6 +959,8 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	for {
 		select {
 		case <-stopCh:
+			return
+		case <-w.pauseCh:
 			return
 		case <-ticker.C:
 			if err := w.doSync(); err != nil {
@@ -949,7 +1056,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 			err = ctx.Err()
 		}
 		w.observeFailure(err)
-		batchFailed := reportableSyncError(w.passError)
+		batchFailed := reportableSyncError(w.passError) || (w.target != "" && w.passError != nil)
 		failed = failed || batchFailed
 		w.syncMu.Release(1)
 		if err != nil {
@@ -1123,31 +1230,36 @@ func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int
 func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur *pushCursor) (pushPullStats, error) {
 	stats := pushPullStats{}
 
-	if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
-		return stats, fmt.Errorf("backfill job identity sources: %w", err)
+	if w.target == "" {
+		if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
+			return stats, fmt.Errorf("backfill job identity sources: %w", err)
+		}
 	}
 
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
 		return stats, fmt.Errorf("get machine ID: %w", err)
 	}
-	definitions, err := w.db.GetExperimentDefinitionsToSync(machineID)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment definitions to sync: %w", err)
-	}
-	for _, definition := range definitions {
-		if err := pool.UpsertExperimentDefinition(ctx, definition); err != nil {
-			return stats, fmt.Errorf("push experiment definition %s: %w", definition.ExperimentID, &syncSourceError{err})
+	q := targetQueue{w.db, w.target, pool.syncDatabaseID, machineID}
+	if w.target == "" {
+		definitions, err := w.db.GetExperimentDefinitionsToSync(machineID)
+		if err != nil {
+			return stats, fmt.Errorf("get experiment definitions to sync: %w", err)
 		}
-		if err := w.db.MarkExperimentDefinitionSynced(definition.ExperimentID); err != nil {
-			return stats, fmt.Errorf("mark experiment definition synced: %w", err)
+		for _, definition := range definitions {
+			if err := pool.UpsertExperimentDefinition(ctx, definition); err != nil {
+				return stats, fmt.Errorf("push experiment definition %s: %w", definition.ExperimentID, &syncSourceError{err})
+			}
+			if err := w.db.MarkExperimentDefinitionSynced(definition.ExperimentID); err != nil {
+				return stats, fmt.Errorf("mark experiment definition synced: %w", err)
+			}
 		}
 	}
 
 	// Push jobs - need to resolve repo/commit IDs first, then batch insert
 	var jobs []SyncableJob
 	if !cur.commentsStarted {
-		jobs, err = w.db.jobsToSync(machineID, cur.job, syncBatchSize)
+		jobs, err = q.jobs(ctx, cur.job, syncBatchSize)
 		if err != nil {
 			return stats, fmt.Errorf("get jobs to sync: %w", err)
 		}
@@ -1180,12 +1292,21 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			// capture that lands after the job went terminal, or an attempt reset
 			// in the same second).
 			var syncedMarks []JobSyncMark
+			var acks []targetAck
 			for i, ok := range success {
 				if ok {
 					delete(cur.unsentJobs, preparedJobs[i].Job.ID)
-					syncedMarks = append(syncedMarks, NewJobSyncMark(preparedJobs[i].Job))
+					job := preparedJobs[i].Job
+					if w.target != "" {
+						acks = append(acks, targetAck{job.UUID, job.revision})
+					} else {
+						syncedMarks = append(syncedMarks, NewJobSyncMark(job))
+					}
 					stats.Jobs++
 				}
+			}
+			if err := q.acknowledge(ctx, "job", acks); err != nil {
+				return stats, err
 			}
 			if len(syncedMarks) > 0 {
 				if err := w.db.MarkJobsSynced(syncedMarks); err != nil {
@@ -1195,17 +1316,19 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 
-	assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment assignments to sync: %w", err)
-	}
-	for _, assignment := range assignments {
-		if err := pool.UpsertExperimentAssignment(ctx, assignment); err != nil {
-			return stats, fmt.Errorf("push experiment assignment %s/%s: %w",
-				assignment.ReviewUnitKind, assignment.ReviewUnitUUID, &syncSourceError{err})
+	if w.target == "" {
+		assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)
+		if err != nil {
+			return stats, fmt.Errorf("get experiment assignments to sync: %w", err)
 		}
-		if err := w.db.MarkExperimentAssignmentSynced(assignment); err != nil {
-			return stats, fmt.Errorf("mark experiment assignment synced: %w", err)
+		for _, assignment := range assignments {
+			if err := pool.UpsertExperimentAssignment(ctx, assignment); err != nil {
+				return stats, fmt.Errorf("push experiment assignment %s/%s: %w",
+					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, &syncSourceError{err})
+			}
+			if err := w.db.MarkExperimentAssignmentSynced(assignment); err != nil {
+				return stats, fmt.Errorf("mark experiment assignment synced: %w", err)
+			}
 		}
 	}
 
@@ -1216,7 +1339,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if len(jobs) == syncBatchSize {
 		throughJobID = cur.job
 	}
-	reviews, err := w.db.reviewsToSync(machineID, cur.reviewJob, throughJobID, syncBatchSize)
+	reviews, err := q.reviews(ctx, cur.reviewJob, throughJobID, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get reviews to sync: %w", err)
 	}
@@ -1235,14 +1358,22 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 		// Only mark successfully synced reviews
 		var syncedReviews []SyncableReview
+		var acks []targetAck
 		var syncedReviewUUIDs []string
 		for i, ok := range success {
 			if ok {
 				delete(cur.unsentReviews, reviews[i].ID)
-				syncedReviews = append(syncedReviews, reviews[i])
-				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
+				if w.target != "" {
+					acks = append(acks, targetAck{reviews[i].UUID, reviews[i].revision})
+				} else {
+					syncedReviews = append(syncedReviews, reviews[i])
+					syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
+				}
 				stats.Reviews++
 			}
+		}
+		if err := q.acknowledge(ctx, "review", acks); err != nil {
+			return stats, err
 		}
 		if len(syncedReviews) > 0 {
 			if err := w.db.MarkReviewsSynced(syncedReviews); err != nil {
@@ -1259,7 +1390,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	cur.commentsStarted = true
 
-	rows, err := w.db.commentsToSync(machineID, cur.comment, syncBatchSize)
+	rows, err := q.responses(ctx, cur.comment, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get comments to sync: %w", err)
 	}
@@ -1286,13 +1417,21 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 		// Only mark successfully synced responses
 		var syncedResponseIDs []int64
+		var acks []targetAck
 		for i, ok := range success {
 			if ok {
-				syncedResponseIDs = append(syncedResponseIDs, responses[i].ID)
+				if w.target != "" {
+					acks = append(acks, targetAck{responses[i].UUID, responses[i].revision})
+				} else {
+					syncedResponseIDs = append(syncedResponseIDs, responses[i].ID)
+				}
 				stats.Responses++
 			} else if syncDataError(err) {
 				cur.refusedComments[responses[i].ID] = struct{}{}
 			}
+		}
+		if err := q.acknowledge(ctx, "response", acks); err != nil {
+			return stats, err
 		}
 		if len(syncedResponseIDs) > 0 {
 			if err := w.db.MarkCommentsSynced(syncedResponseIDs); err != nil {
@@ -1311,7 +1450,11 @@ func uploadFailureMessage(err error) string {
 	return syncConnectMessage(err)
 }
 
-func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (bool, error) {
+func (w *SyncWorker) uploadsRemaining(ctx context.Context, machineID uuid.UUID, cur *pushCursor) (bool, error) {
+	if w.target != "" {
+		jobs, reviews, comments, err := w.db.PendingSync(ctx, machineID, w.target, 1)
+		return jobs+reviews+comments != 0, err
+	}
 	jobs, err := w.db.jobsToSync(machineID, 0, len(cur.unsentJobs)+1)
 	if err != nil {
 		return false, err
@@ -1420,6 +1563,9 @@ func (w *SyncWorker) pullChanges(ctx context.Context, pool *PgPool) error {
 
 // pullChangesWithStats pulls remote changes and returns statistics
 func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pushPullStats, error) {
+	if w.target != "" {
+		return pushPullStats{}, nil
+	}
 	stats := pushPullStats{}
 
 	machineID, err := w.db.GetMachineID()
@@ -1754,6 +1900,9 @@ func (w *SyncWorker) HealthCheck() (healthy bool, message string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	if w.paused != nil {
+		return false, w.paused.Error()
+	}
 	if !w.running {
 		return false, "not running"
 	}
@@ -1774,5 +1923,8 @@ func (w *SyncWorker) HealthCheck() (healthy bool, message string) {
 		return false, "connection lost"
 	}
 
+	if w.uploadMessage != "" {
+		return false, w.uploadMessage
+	}
 	return true, "connected"
 }
