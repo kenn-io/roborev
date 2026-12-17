@@ -1856,7 +1856,11 @@ func (db *DB) ReenqueueJobWithRequest(
 	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && hasReview {
 		return 0, false, ErrAccountableCompactRerun
 	}
-	// Delete any existing review for this job (for done jobs being rerun)
+	// Delete any existing review for this job (for done jobs being rerun).
+	// The rerun's review gets a new UUID, so the old review's acks are dead.
+	if err := deleteTargetAcks(ctx, conn.ExecContext, "j.id = ?1", false, jobID); err != nil {
+		return 0, false, err
+	}
 	_, err = conn.ExecContext(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID)
 	if err != nil {
 		return 0, false, err

@@ -1145,6 +1145,9 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		// Retire a different attempt, but retain the same canonical review
 		// and its archive during historical association repair.
 		if !keepReview {
+			if err := deleteTargetAcks(ctx, s.exec, "j.uuid = ?1", false, j.UUID); err != nil {
+				return false, fmt.Errorf("clear previous attempt review acks: %w", err)
+			}
 			if _, err := s.exec(ctx, `DELETE FROM reviews WHERE job_id = (SELECT id FROM review_jobs WHERE uuid = ?)`, j.UUID); err != nil {
 				return false, fmt.Errorf("clear previous attempt review: %w", err)
 			}
@@ -1273,6 +1276,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if hasReview && !sameReview {
 		// Validate before deleting: an ignored Markdown-only row must leave
 		// the existing review intact even when other rows share this transaction.
+		if err := deleteTargetAcks(ctx, s.exec, "j.id = ?1", false, jobID); err != nil {
+			return false, fmt.Errorf("replace pulled review attempt acks: %w", err)
+		}
 		if _, err := s.exec(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID); err != nil {
 			return false, fmt.Errorf("replace pulled review attempt: %w", err)
 		}
