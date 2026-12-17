@@ -1776,10 +1776,10 @@ optionally followed by one terminal newline. It is mutually exclusive with
 to be stored in the configuration file.
 
 If a daemon auth key source is configured, you can omit both browser token
-settings and use that key at login, including through an HTTPS `public_origin`. A configured
-browser token takes precedence over the shared key for browser login. When the
-key comes from the environment, doctor checks its own environment, which may
-differ from the daemon service environment.
+settings and use that key at login, including through an HTTPS `public_origin`.
+A configured browser token takes precedence over the shared key for browser
+login. When the key comes from the environment, doctor checks its own
+environment, which may differ from the daemon service environment.
 
 To use the reverse proxy or private network as the admission boundary instead,
 configure proxy authentication and omit both token settings:
@@ -2042,7 +2042,8 @@ hex characters in a new file.
 (set -C && umask 077 && openssl rand -hex 32 > ~/.roborev/auth.key)
 ```
 
-Point your global config at the file.
+Point your global config at the file. If replacing an inline `auth_key`, remove
+it from the config so that the file takes effect.
 
 ```toml
 # ~/.roborev/config.toml
@@ -2051,12 +2052,20 @@ auth_key_file = "~/.roborev/auth.key"
 
 The daemon, CLI, hooks and TUI choose the first configured source in this order.
 
-1. A nonempty inline `auth_key` in global config. An empty string counts as unset.
-2. A nonempty `auth_key_file` in global config.
-3. Either `ROBOREV_AUTH_KEY` (the key) or `ROBOREV_AUTH_KEY_FILE` (the path).
-    If roborev reaches this step, setting both variables is an error, even if
-    one is empty. A service-managed daemon needs the variable in its service
-    environment.
+1. A nonempty inline `auth_key` in global config. An empty string counts as
+    unset.
+
+1. A nonempty `auth_key_file` in global config.
+
+1. Either `ROBOREV_AUTH_KEY` (the key) or `ROBOREV_AUTH_KEY_FILE` (the path). If
+    roborev reaches this step, setting both variables is an error, even if one
+    is empty. A service-managed daemon needs the variable in its service
+    environment. An exported `ROBOREV_AUTH_KEY` is now an active auth source;
+    remove it if you do not intend to enable daemon authentication.
+
+    Hooks launched without your shell environment, such as commits from a GUI or
+    IDE, do not receive environment-sourced keys. Use `auth_key_file` for those
+    clients.
 
     Roborev removes both variables from agent processes and commands they run,
     including post-commit hooks triggered by an agent's `git commit`. If agents
@@ -2065,31 +2074,31 @@ The daemon, CLI, hooks and TUI choose the first configured source in this order.
     file; `ROBOREV_DATA_DIR` is passed through to agent processes.
 
 Use an absolute path or a path starting with `~/` for either file setting.
-Follow the [private secret file rules](#secret-files). On macOS and Linux,
-even root-owned key files must deny all group and other access. A missing,
-unreadable or empty file, an empty selected variable, or a key outside the
-64-character lowercase hex format stops daemon startup and blocks native client
-requests. Roborev never falls back to a lower-priority source after an error.
+Follow the [private secret file rules](#secret-files). On macOS and Linux, even
+root-owned key files must deny all group and other access. A missing, unreadable
+or empty file, an empty selected variable, or a key outside the 64-character
+lowercase hex format stops daemon startup and blocks native client requests.
+Roborev never falls back to a lower-priority source after an error.
 
 If you use an inline key, keep the global config private. On Unix, run
 `chmod 600 ~/.roborev/config.toml`. Roborev writes it with mode `0600`.
-`roborev config get auth_key --global` and config lists mask inline keys.
-Config writes preserve file references and never copy resolved keys into the
-config. Older roborev versions ignore `auth_key_file`; restore an inline key
-before rolling back to avoid leaving the daemon unauthenticated.
+`roborev config get auth_key --global` and config lists mask inline keys. Config
+writes preserve file references and never copy resolved keys into the config.
+Older roborev versions ignore `auth_key_file`; restore an inline key before
+rolling back to avoid leaving the daemon unauthenticated.
 
-Give each client account the same key through its own config or environment.
-An explicit `daemon run --config` file must exist. Clients still use their usual
-global config under `ROBOREV_DATA_DIR`. The key stays out of daemon runtime files.
-Native `--server` addresses and Unix sockets follow the same rules. See
+Give each client account the same key through its own config or environment. An
+explicit `daemon run --config` file must exist. Clients still use their usual
+global config under `ROBOREV_DATA_DIR`. The key stays out of daemon runtime
+files. Native `--server` addresses and Unix sockets follow the same rules. See
 [Transport security](#transport-security). Remote `--server https://…` requests
-ignore these sources and use [request signing](advanced/request-signing.md)
-with `[remote_client]` credentials for the `[remote]` listener.
+ignore these sources and use [request signing](advanced/request-signing.md) with
+`[remote_client]` credentials for the `[remote]` listener.
 
 If posting a fix comment or enqueueing its follow-up review returns HTTP 401,
-the CLI reports access denied and directs you to check the daemon auth key source
-(`auth_key`, `auth_key_file`, `ROBOREV_AUTH_KEY` or `ROBOREV_AUTH_KEY_FILE`).
-It does not retry the write or start daemon recovery.
+the CLI reports access denied and directs you to check the daemon auth key
+source (`auth_key`, `auth_key_file`, `ROBOREV_AUTH_KEY` or
+`ROBOREV_AUTH_KEY_FILE`). It does not retry the write or start daemon recovery.
 
 The browser UI requires this key at login when no explicit `[web]` token or
 trusted proxy authentication is configured. An explicit browser token remains an
@@ -2099,8 +2108,8 @@ reverse proxy must supply `Authorization: Bearer <key>` to the backend
 headers alone cannot authenticate the proxy on a shared host. Browser
 authentication keeps its existing session, origin and CSRF checks.
 
-To rotate the key, stop the daemon while the old key is still configured.
-If the daemon and clients share one key file, overwrite it once with
+To rotate the key, stop the daemon while the old key is still configured. If the
+daemon and clients share one key file, overwrite it once with
 `(umask 077; openssl rand -hex 32 > ~/.roborev/auth.key)`. Otherwise, update
 each account's key source.
 
@@ -2506,12 +2515,11 @@ default_model = "anthropic/claude-opus-4-8"
 ### Secret Files
 
 `auth_key_file`, `ROBOREV_AUTH_KEY_FILE`, `agentsview.token_file`,
-`web.auth_token_file`,
-`integrations.kata.api_key_file`, a `ci.github_app_private_key` file, a
-`${file:...}` reference in `sync.postgres_url`, request-signing `secret_file`
-settings, `daemon_tls.key_file`, `daemon_tls.client_key_file`, and
-`remote.tls_key_file` name files that hold secrets. A leading `~/` is your home
-directory. Each file:
+`web.auth_token_file`, `integrations.kata.api_key_file`, a
+`ci.github_app_private_key` file, a `${file:...}` reference in
+`sync.postgres_url`, request-signing `secret_file` settings,
+`daemon_tls.key_file`, `daemon_tls.client_key_file`, and `remote.tls_key_file`
+name files that hold secrets. A leading `~/` is your home directory. Each file:
 
 - on macOS and Linux, is owned by you with mode `0600` or `0400`, or owned by
     root and not writable by group or others. Every parent directory up to `/`
@@ -2522,9 +2530,9 @@ directory. Each file:
     an ACL, so run `icacls <file> /inheritance:r /grant:r "%USERNAME%:F"`;
 - is not empty and is at most 64 KiB. Trailing newlines are ignored.
 
-Daemon shared key files also require owner-only access when owned by root.
-If roborev refuses a file, the error names the setting without the path or
-the secret.
+Daemon shared key files also require owner-only access when owned by root. If
+roborev refuses a file, the error names the setting without the path or the
+secret.
 
 ### AgentsView
 

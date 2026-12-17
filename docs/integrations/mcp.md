@@ -165,10 +165,10 @@ enabled = true
 
 With the default `server_addr` the endpoint is `http://127.0.0.1:7373/mcp`. The
 daemon only listens on loopback. If a daemon auth key source is configured,
-`/mcp` requires `Authorization: Bearer <key>` on every request, like the other daemon APIs.
-Without it, clients receive HTTP 401. Use stdio with the installers, or
-configure that header manually in an MCP client that supports it. See
-[Daemon authentication](/docs/configuration/#daemon-authentication) for key
+`/mcp` requires `Authorization: Bearer <key>` on every request, like the other
+daemon APIs. Without it, clients receive HTTP 401. Use stdio with the
+installers, or configure that header manually in an MCP client that supports it.
+See [Daemon authentication](/docs/configuration/#daemon-authentication) for key
 setup and rotation. With `[daemon_tls]` configured, the endpoint uses `https://`
 and the MCP client must present a client certificate. When the daemon listens on
 a Unix domain socket, most MCP clients cannot reach it over HTTP; use stdio

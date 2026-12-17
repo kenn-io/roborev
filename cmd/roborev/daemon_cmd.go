@@ -369,11 +369,8 @@ func daemonRunCmd() *cobra.Command {
 			if workers > 0 {
 				cfg.MaxWorkers = workers
 			}
-			if err := cfg.Validate(); err != nil {
+			if err := cfg.ValidateAndResolveAuthKey(); err != nil {
 				return fmt.Errorf("validate daemon config: %w", err)
-			}
-			if err := cfg.ResolveAuthKey(); err != nil {
-				return fmt.Errorf("resolve auth_key: %w", err)
 			}
 			if cfg.AutoDesignReview.Enabled || cfg.AutoDesignReview.HookEnabled {
 				globalHeuristics := config.ResolveGlobalAutoDesignHeuristics(cfg)
