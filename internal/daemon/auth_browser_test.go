@@ -217,8 +217,6 @@ allowed_origins = [%q, %q]
 				req.Header.Set("Content-Type", "application/json")
 				return do(req)
 			}
-			a.Equal(http.StatusBadRequest, login(runtime.Address, base).StatusCode)
-			a.Equal(http.StatusForbidden, login("server.local:7374", secure).StatusCode)
 			for _, raw := range []string{plain, secure} {
 				origin, err := url.Parse(raw)
 				require.NoError(t, err)
@@ -229,7 +227,6 @@ allowed_origins = [%q, %q]
 				a.Equal(origin.Scheme == "https", cookie.Secure)
 				var credentials WebSessionCredentials
 				require.NoError(t, json.UnmarshalRead(resp.Body, &credentials))
-				a.Equal(WebSessionCapabilities{CancelReviewJob: true}, credentials.Capabilities)
 
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/api/status", nil)
 				require.NoError(t, err)

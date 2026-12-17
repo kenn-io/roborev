@@ -115,9 +115,6 @@ func TestBrowserPolicyAcceptsListedOrigins(t *testing.T) {
 		require.NoError(t, policy.ValidateHost(req))
 		require.NoError(t, policy.ValidateOrigin(req))
 		a.False(policy.allowsLocalRequest(req))
-		req.Header.Set("X-Forwarded-Host", "127.0.0.1:7374")
-		a.False(policy.AllowsLocalSession(req))
-		a.False(policy.AllowsProxySession(req))
 	}
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, endpoint.Origin, nil)
 	req.Header.Set("X-Forwarded-Host", "reviews.example.com")

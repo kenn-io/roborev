@@ -380,9 +380,9 @@ commands report `Web UI: unavailable` explicitly.
 In Docker Compose, put the proxy and Roborev on a private network. Point the
 proxy at `http://roborev:7374` if the service is named `roborev`. Publish only
 the proxy port. Mount the [browser token file](#token-authentication) in the
-Roborev container and list the exact origins users open in their browsers.
-When `public_origin` is unset, list the origin opened by `roborev ui` first.
-Use one origin per hostname and a fixed backend port.
+Roborev container and list the exact origins users open in their browsers. When
+`public_origin` is unset, list the origin opened by `roborev ui` first. Use one
+origin per hostname and a fixed backend port.
 
 ```toml
 [web]
