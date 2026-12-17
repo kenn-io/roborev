@@ -62,6 +62,7 @@ func fixCmd() *cobra.Command {
 		resume      bool
 		plan        bool
 		planOnly    bool
+		goal        bool
 	)
 
 	cmd := &cobra.Command{
@@ -73,6 +74,8 @@ This is a single-pass fix: the agent applies changes and commits, but
 does not re-review or iterate. Use 'roborev refine' for an automated
 loop that re-reviews fixes and retries until reviews pass.
 
+With --goal, Codex can continue across turns until its goal is complete.
+
 The agent runs synchronously in your terminal, streaming output as it
 works. The review output is printed first so you can see what needs
 fixing. When complete, the job is closed.
@@ -83,6 +86,7 @@ current branch.
 Examples:
   roborev fix                            # 1 review per agent call (default)
   roborev fix 123                        # Fix a single job
+  roborev fix --agent codex --goal 123    # Use Codex Goal mode
   roborev fix 123 124 125                # Fix multiple jobs sequentially
   roborev fix --agent claude-code 123    # Use a specific agent
   roborev fix --branch main              # Fix all open jobs on main
@@ -110,6 +114,9 @@ Examples:
 			}
 			if planOnly && resume {
 				return usageErr(cmd, fmt.Errorf("--resume cannot be used with --plan-only"))
+			}
+			if goal && (list || planOnly) {
+				return usageErr(cmd, fmt.Errorf("--goal cannot be used with --list or --plan-only"))
 			}
 			if allBranches && branch != "" {
 				return usageErr(cmd, fmt.Errorf("--all-branches and --branch are mutually exclusive"))
@@ -160,6 +167,7 @@ Examples:
 				resume:      resume,
 				plan:        plan,
 				planOnly:    planOnly,
+				goal:        goal,
 				classify:    agent.ClassifyLimit,
 			}
 
@@ -240,6 +248,7 @@ Examples:
 	cmd.Flags().BoolVar(&list, "list", false, "list open jobs without fixing")
 	cmd.Flags().BoolVar(&plan, "plan", false, "plan fixes in read-only mode before implementing")
 	cmd.Flags().BoolVar(&planOnly, "plan-only", false, "print and store fix plans without editing or closing reviews")
+	cmd.Flags().BoolVar(&goal, "goal", false, "continue in Codex Goal mode until the fix goal is complete")
 	cmd.Flags().BoolVar(&resume, "resume", false, "resume the agent's session ID across calls within this run")
 	_ = cmd.Flags().MarkHidden("open")
 	_ = cmd.Flags().MarkHidden("unaddressed")
@@ -258,6 +267,7 @@ type fixOptions struct {
 	resume      bool
 	plan        bool
 	planOnly    bool
+	goal        bool
 
 	// classify is the rate-limit classifier. Defaults to
 	// agent.ClassifyLimit in the production cobra command's RunE; tests
@@ -341,11 +351,51 @@ type fixJobParams struct {
 	Agent    agent.Agent
 	Output   io.Writer // agent streaming output (nil = discard)
 	Metadata config.FixCommitMetadata
+	Goal     bool
 	// FixGuidelines is trusted user policy applied to any commit retry.
 	FixGuidelines string
 	// Classify is the rate-limit classifier used for the commit-retry
 	// path. nil defaults to agent.ClassifyLimit. Tests inject a stub.
 	Classify agent.LimitClassifier
+}
+
+const (
+	fixGoalObjective    = "Address the findings in the most recent RoboRev fix request in this thread, verify the result, and follow its commit instructions."
+	commitGoalObjective = "Review and commit the pending changes according to the most recent RoboRev commit request in this thread."
+)
+
+func (p fixJobParams) runAgent(ctx context.Context, a agent.Agent, objective, prompt string, out io.Writer) (string, error) {
+	if p.Goal {
+		codex, ok := a.(*agent.CodexAgent)
+		if !ok {
+			return "", fmt.Errorf("--goal requires the codex CLI agent (resolved %s)", a.Name())
+		}
+		report, err := codex.RunFixGoal(ctx, p.RepoRoot, objective, prompt, out)
+		if err != nil {
+			warnUncommittedFixChanges(ctx, p.RepoRoot, "Warning: The working tree has uncommitted changes. Inspect them before retrying.", out)
+		}
+		return report, err
+	}
+	return a.Review(ctx, p.RepoRoot, "HEAD", prompt, out)
+}
+
+func warnUncommittedFixChanges(ctx context.Context, repoRoot, warning string, out io.Writer) {
+	if hasChanges, _ := gitrepo.HasUncommittedChanges(ctx, repoRoot); hasChanges {
+		fmt.Fprintln(out, warning)
+	}
+}
+
+func classifyFixAgentError(a agent.Agent, err error, classify agent.LimitClassifier) agent.LimitClassification {
+	if classification, ok := agent.LimitClassificationFromError(err); ok {
+		if classification.Message == "" {
+			classification.Message = err.Error()
+		}
+		return classification
+	}
+	if classify == nil {
+		classify = agent.ClassifyLimit
+	}
+	return classify(agent.CanonicalName(a.Name()), err.Error())
 }
 
 // fixJobResult contains the outcome of a fix operation.
@@ -384,7 +434,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 			return nil, fmt.Errorf("resolve HEAD: %w", err)
 		}
 		// Unborn HEAD (empty repo) - run agent and check outcome
-		agentOutput, agentErr := params.Agent.Review(ctx, params.RepoRoot, "HEAD", fixPrompt, out)
+		agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
 		if agentErr != nil {
 			return nil, fmt.Errorf("fix agent failed: %w", agentErr)
 		}
@@ -400,7 +450,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return &fixJobResult{NoChanges: !hasChanges, AgentOutput: agentOutput}, nil
 	}
 
-	agentOutput, agentErr := params.Agent.Review(ctx, params.RepoRoot, "HEAD", fixPrompt, out)
+	agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
 	if agentErr != nil {
 		return nil, fmt.Errorf("fix agent failed: %w", agentErr)
 	}
@@ -430,7 +480,8 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 			}
 		}
 	}
-	retryOutput, retryErr := retryAgent.Review(ctx, params.RepoRoot, "HEAD", buildGenericCommitPromptWithMetadata(params.Metadata, params.FixGuidelines), out)
+	commitPrompt := buildGenericCommitPromptWithMetadata(params.Metadata, params.FixGuidelines)
+	retryOutput, retryErr := params.runAgent(ctx, retryAgent, commitGoalObjective, commitPrompt, out)
 	if retryReport := strings.TrimSpace(retryOutput); retryReport != "" {
 		if initialReport := strings.TrimSpace(agentOutput); initialReport != "" {
 			agentOutput = "Initial fix report:\n" + initialReport +
@@ -444,23 +495,15 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		// instead of being demoted to a warning — otherwise the fix
 		// loop keeps invoking the exhausted agent on every following
 		// job until the queue is empty.
-		classify := params.Classify
-		if classify == nil {
-			classify = agent.ClassifyLimit
-		}
-		cls := classify(agent.CanonicalName(retryAgent.Name()), retryErr.Error())
+		cls := classifyFixAgentError(retryAgent, retryErr, params.Classify)
 		if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
-			// The first agent call left uncommitted changes; the
-			// retry that would have committed them was aborted by
-			// the limit. Surface the dirty-tree state so the user
-			// can decide whether to commit manually before the
-			// cooldown expires — the success path emits the same
-			// warning, and bare cooldown text would otherwise hide
-			// the regression.
-			if hasChanges, _ := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot); hasChanges {
-				fmt.Fprintln(out, "Warning: Changes were made but not committed. Please review and commit manually.")
+			if !params.Goal {
+				warnUncommittedFixChanges(ctx, params.RepoRoot, "Warning: Changes were made but not committed. Please review and commit manually.", out)
 			}
 			return nil, &agentLimitError{Classification: cls}
+		}
+		if params.Goal {
+			return nil, fmt.Errorf("commit goal failed: %w", retryErr)
 		}
 		fmt.Fprintf(out, "Warning: commit agent failed: %v\n", retryErr)
 	}
@@ -524,6 +567,9 @@ func resolveFixAgent(repoPath string, opts fixOptions) (agent.Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get agent: %w", err)
 	}
+	if _, ok := a.(*agent.CodexAgent); opts.goal && !ok {
+		return nil, fmt.Errorf("--goal requires the codex CLI agent (resolved %s)", a.Name())
+	}
 
 	modelStr := resolution.ModelForSelectedAgent(
 		a.Name(), opts.model,
@@ -578,11 +624,9 @@ func runFixWithSeen(cmd *cobra.Command, jobIDs []int64, opts fixOptions, seen ma
 			if _, ok := errors.AsType[*planningStateError](err); ok {
 				return err
 			}
-			// Discovery mode skips failures for best-effort processing,
-			// except --plan-only, which aborts rather than return a partial
-			// planning snapshot. Explicit job IDs also return the error so
-			// the CLI exits non-zero.
-			if seen != nil && !opts.planOnly {
+			// Keep discovery best-effort for ordinary fixes. Plan-only
+			// and Goal mode runs surface failures and stop discovery.
+			if seen != nil && !opts.planOnly && !opts.goal {
 				cmd.Printf("Warning: error fixing job %d: %v\n", jobID, err)
 				seen[jobID] = true
 				continue
@@ -1131,7 +1175,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		if !opts.quiet {
 			cmd.Printf("Job %d: review passed, skipping fix\n", jobID)
 		}
-		if !opts.planOnly {
+		if !opts.planOnly && !opts.goal {
 			if err := markJobClosed(ctx, addr, jobID); err != nil && !opts.quiet {
 				cmd.Printf("Warning: could not close job %d: %v\n", jobID, err)
 			}
@@ -1250,6 +1294,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		Agent:         currentAgent,
 		Output:        capture,
 		Metadata:      metadata,
+		Goal:          opts.goal,
 		FixGuidelines: fixCfg.FixGuidelines,
 		Classify:      opts.classify,
 	}, implementationPrompt)
@@ -1266,7 +1311,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		if _, ok := errors.AsType[*agentLimitError](err); ok {
 			return err
 		}
-		cls := opts.classify(agent.CanonicalName(currentAgent.Name()), err.Error())
+		cls := classifyFixAgentError(currentAgent, err, opts.classify)
 		switch cls.Kind {
 		case agent.LimitKindQuota, agent.LimitKindSession:
 			return &agentLimitError{Classification: cls}
@@ -1476,7 +1521,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			if !opts.quiet {
 				cmd.Printf("Skipping job %d (review passed)\n", id)
 			}
-			if !opts.planOnly {
+			if !opts.planOnly && !opts.goal {
 				if err := markJobClosed(ctx, batchAddr, id); err != nil && !opts.quiet {
 					cmd.Printf("Warning: could not close job %d: %v\n", id, err)
 				}
@@ -1627,6 +1672,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			Agent:         currentAgent,
 			Output:        capture,
 			Metadata:      metadata,
+			Goal:          opts.goal,
 			FixGuidelines: cfg.FixGuidelines,
 			Classify:      opts.classify,
 		}, fixPrompt)
@@ -1645,7 +1691,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			if _, ok := errors.AsType[*agentLimitError](err); ok {
 				return err
 			}
-			cls := opts.classify(agent.CanonicalName(currentAgent.Name()), err.Error())
+			cls := classifyFixAgentError(currentAgent, err, opts.classify)
 			switch cls.Kind {
 			case agent.LimitKindQuota, agent.LimitKindSession:
 				return &agentLimitError{Classification: cls}
@@ -1658,6 +1704,9 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 						truncateString(flat, 200),
 					)
 				}
+			}
+			if opts.goal {
+				return fmt.Errorf("error in batch %d: %w", i+1, err)
 			}
 			cmd.Printf("Warning: error in batch %d: %v\n", i+1, err)
 			continue
