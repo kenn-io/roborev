@@ -142,8 +142,12 @@ func TestAuthKeySourceNotPersisted(t *testing.T) {
 			a.Equal(key, cfg.EffectiveAuthKey())
 			a.Empty(cfg.AuthKey)
 			require.NoError(t, SaveGlobalTo(GlobalConfigPath(), cfg))
+			saved, err := os.ReadFile(GlobalConfigPath())
+			require.NoError(t, err)
+			a.NotContains(string(saved), key)
 			reloaded, err := LoadGlobalFrom(GlobalConfigPath())
 			require.NoError(t, err)
+			a.Empty(reloaded.AuthKey)
 			a.Equal(cfg.AuthKeyFile, reloaded.AuthKeyFile)
 		})
 	}
