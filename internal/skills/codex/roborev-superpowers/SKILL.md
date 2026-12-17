@@ -33,9 +33,9 @@ If Superpowers, Kata, or a goal-capable reviewer is unavailable, report the
 missing prerequisite and the work that remains unverified. The optional
 brainstorming comparison can run without Kata or a goal reviewer.
 
-For goal reviews, select a configured Pi (`pi`) or supported bare-mode Claude
-(`claude`) reviewer and use its name as `<reviewer>` below. The implementing
-agent can be Codex or another agent.
+Select a configured Pi (`pi`) or supported bare-mode Claude (`claude`) reviewer
+and use its name as `<reviewer>` below. The implementing agent can be Codex or
+another agent; goal review currently supports only Pi and Claude.
 
 ## Connect intent to tracked work
 
@@ -96,14 +96,12 @@ scratch paths, other sessions or unrelated Kata context in prompts.
 2. Check all roles up front and recheck before the challenge stage. Start with
    `roborev config get <key>` in the target and main checkouts. Stop if
    `allow_unsafe_agents` or `disable_codex_sandbox` is true. Check every
-   applicable backup agent and model and show them to the user. Verify the
-   daemon's actual commands, tools, fresh sessions and provider routes,
-   including aliases,
-   launch arguments, extensions and fallbacks. Reject OpenCode even as a
-   backup. Stop before sending if read-only execution, role separation or
-   destinations are uncertain. Never use `--agentic` or `--yolo`.
+   applicable backup agent and model and show them to the user. Reject
+   OpenCode even as a backup. Stop before sending if read-only execution,
+   role separation or destinations are uncertain. Never use `--agentic` or
+   `--yolo`.
 3. Show the complete host input for each role, settings, possible recipients
-   and launch cap. Get approval before each stage, including for every backup.
+   and launch cap. Get approval before each stage.
    Explain these limits first. An explicit model avoids budget
    substitution. Failover can still occur at enqueue or during execution.
    Config can change after inspection. Jobs run in the checkout and may read
@@ -118,11 +116,11 @@ scratch paths, other sessions or unrelated Kata context in prompts.
    Save each receipt (`job_id`, `job_uuid`, `git_ref`, `status`) or skip reason.
    Launch both proposals in separate sessions from the same file before
    reading either answer. Never pass one proposer's output to the other.
-   Wait with `roborev job wait --from-skill --job <id>`. For done jobs check
-   `roborev job show --from-skill --job <id> --json` against the ledger, including stored
-   prompt, job identity, agent, model, reasoning, provider when available and
-   agentic flag. Report deviations. Stop on unexpected routes, shared sessions
-   or permissions. Metadata cannot prove effective permissions.
+   Wait with `roborev job wait --from-skill --job <id>`. For done jobs compare
+   agent, model, reasoning and agentic flag in
+   `roborev job show --from-skill --job <id> --json` with the ledger. Report
+   deviations as reroutes. Stop on unexpected routes or permissions. Metadata
+   cannot prove effective permissions.
 5. Once both proposals are terminal, freeze each usable `output` before any
    challenge. Challenge a lone survivor and report the missing role. Give each
    to a different reviewer from its proposer in a fresh job. With only one agent,
@@ -201,7 +199,5 @@ Leave both attention state and an explanation current for unfinished handoffs.
 roborev uses a local daemon. If a command fails with `permission denied`, the
 sandbox may be blocking its loopback port or Unix socket. Retry the same command
 with `sandbox_permissions: "require_escalated"` when supported and authorized.
-For comparison launches, always reconcile receipts first and never retry an
-uncertain launch.
 Do not start or restart the daemon because a sandboxed status probe cannot reach
 it. Never replace a user's installed roborev binary to run this workflow.
