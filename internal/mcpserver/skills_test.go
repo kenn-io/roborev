@@ -29,16 +29,14 @@ func TestSkillsDiscoveryAndGuideContents(t *testing.T) {
 	for _, entry := range output.Skills {
 		names = append(names, entry.Name)
 	}
-	assert.Equal([]string{
-		"workflow", "roborev-design-review", "roborev-design-review-branch",
-		"roborev-fix", "roborev-kata-evidence", "roborev-kata-swarm",
-		"roborev-lookahead-review", "roborev-lookahead-review-branch",
-		"roborev-refine", "roborev-respond", "roborev-review", "roborev-review-branch",
-		"roborev-setup-review", "roborev-snooze", "roborev-superpowers",
-	}, names)
-
 	guides, err := skills.MCPGuides()
 	require.NoError(t, err)
+	wantNames := []string{"workflow"}
+	for _, guide := range guides {
+		wantNames = append(wantNames, guide.Name)
+	}
+	assert.Equal(wantNames, names)
+
 	for _, guide := range guides {
 		t.Run(guide.Name, func(t *testing.T) {
 			result := callTool(t, session, "roborev_skills", map[string]any{"name": guide.Name})

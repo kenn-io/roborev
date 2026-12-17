@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -108,19 +109,23 @@ func TestKataEvidenceSkillCommands(t *testing.T) {
 	require.NoError(t, err)
 	fences := regexp.MustCompile("(?s)```bash\n(.*?)\n```")
 	blocks := fences.FindAllStringSubmatch(strings.ReplaceAll(string(content), "\r\n", "\n"), -1)
-	// Simulate a lost reply response and an unavailable original with an
-	// empty PATH so the examples cannot resolve installed CLIs.
+	// Simulate a lost reply response and an unavailable original without
+	// resolving installed CLIs. A readable copy makes unguarded reads observable.
 	const stubs = `
 roborev() { printf '%s\n' roborev "$@"; [[ "$1 $2" != "kata comment" ]]; }
 kata() { printf '%s\n' kata "$@"; if [[ "$1" == docbank ]]; then return 42; fi; }
+wc() { printf '%s\n' unexpected-read; }
+shasum() { printf '%s\n' unexpected-hash; }
 `
 	for _, tc := range []struct {
 		name, prefix string
 		want         []string
+		wantStderr   string
 		wantExit     int
 	}{
 		{
 			name: "lost response reads back the same job once", prefix: "roborev kata comment",
+			wantStderr: "Reply unverified. Check the thread before retrying.\n",
 			want: []string{
 				"roborev", "kata", "comment", "--from-skill", "42", "--refute", "c:000003", "--reason", "false-positive", "-m", "The save test disproves the finding on plan A.",
 				"roborev", "kata", "show", "--from-skill", "42", "--json",
@@ -140,14 +145,17 @@ kata() { printf '%s\n' kata "$@"; if [[ "$1" == docbank ]]; then return 42; fi; 
 				}
 			}
 			require.Len(t, scripts, 1)
-			cmd := exec.CommandContext(t.Context(), bash, "-eu", "-c", stubs+scripts[0])
+			cmd := exec.CommandContext(t.Context(), bash, "-u", "-c", stubs+scripts[0])
 			cmd.Dir = t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(cmd.Dir, "plan A.md"), []byte("synthetic original"), 0600))
 			cmd.Env = []string{
 				"PATH=" + cmd.Dir, "job=42", "root=c:000003", "issue=plans#abc4",
-				"evidence=The save test disproves the finding on plan A.", "body=reply text", "key=check-a",
-				"reviewer=pi", "spec=design.md", "plan=plan B.md", "full_id=pin-a", "copy=plan A.md",
+				"evidence=The save test disproves the finding on plan A.", "full_id=pin-a", "copy=plan A.md",
 			}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
 			out, err := cmd.Output()
+			assert.Equal(t, tc.wantStderr, stderr.String())
 			require.NotNil(t, cmd.ProcessState, "%v", err)
 			assert.Equal(t, tc.wantExit, cmd.ProcessState.ExitCode(), "%v", err)
 			assert.Equal(t, tc.want, strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"))
@@ -969,9 +977,7 @@ func TestDerivedExplicitInvocationWordingUsesTargetAgent(t *testing.T) {
 		text := strings.Join(strings.Fields(string(content)), " ")
 		skillName := path.Base(path.Dir(relPath))
 		assert.NotContains(t, text, "structured Codex skill selection", "%s retains Codex-specific wording", relPath)
-		if relPath != "claude/roborev-kata-evidence/SKILL.md" {
-			assert.NotContains(t, text, "roborev:", "%s retains Codex plugin namespace", relPath)
-		}
+		assert.NotContains(t, text, "$roborev:", "%s retains Codex plugin namespace", relPath)
 		switch {
 		case strings.HasPrefix(relPath, "droid/"):
 			assert.Contains(t, text, "`/"+skillName+"`, or structured Factory skill selection", relPath)
@@ -991,8 +997,16 @@ func TestDerivedExplicitInvocationWordingUsesTargetAgent(t *testing.T) {
 				assert.Contains(t, text, "disable-model-invocation: true", "%s missing frontmatter policy", relPath)
 			}
 		default:
-			if skillName == "roborev-kata-evidence" {
-				assert.Contains(t, text, "`/roborev-kata-evidence`, plugin `/roborev:roborev-kata-evidence`, or structured Claude Code skill selection", relPath)
+			pluginPhrase := false
+			for _, derivation := range skillDerivations() {
+				if derivation.TargetAgent == AgentClaude && derivation.SkillName == skillName {
+					for _, replacement := range derivation.Replacements {
+						pluginPhrase = pluginPhrase || strings.Contains(replacement.New, "plugin\n`/roborev:")
+					}
+				}
+			}
+			if pluginPhrase {
+				assert.Contains(t, text, "`/"+skillName+"`, plugin `/roborev:"+skillName+"`, or structured Claude Code skill selection", relPath)
 			} else {
 				assert.Contains(t, text, "`/"+skillName+"`, or structured Claude Code skill selection", relPath)
 			}
