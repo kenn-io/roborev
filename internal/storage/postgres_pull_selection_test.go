@@ -192,6 +192,48 @@ func TestIntegration_PullSelectionRemoteSource(t *testing.T) { //nolint:parallel
 	assert.Equal(t, pushPullStats{Jobs: 3, Reviews: 3, Responses: 3}, stats)
 }
 
+func TestIntegration_PullSelectionAliasClassificationSwap(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := seedPullSelection(t, 2)
+	ctx := t.Context()
+	_, err := env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET
+		repo_id = (SELECT id FROM repos WHERE identity = 'https://example.test/team/service'),
+		repo_identity_source = CASE WHEN id IN (1, 4) THEN 'remote' ELSE NULL END`)
+	require.NoError(t, err)
+	db := env.openDB("alias-swap.db")
+	w := env.pullWorker(db, []string{serviceRepo})
+	stats, err := w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 2, Reviews: 2, Responses: 2}, stats)
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET
+		repo_identity_source = CASE WHEN id IN (2, 3) THEN 'remote' ELSE NULL END`)
+	require.NoError(t, err)
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 2, Reviews: 2, Responses: 2}, stats)
+	var jobs int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM review_jobs`).Scan(&jobs))
+	assert.Equal(t, 4, jobs)
+}
+
+func TestIntegration_PullSelectionAliasUnclassifiedHigh(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := seedPullSelection(t, 1)
+	ctx := t.Context()
+	_, err := env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET
+		repo_id = (SELECT id FROM repos WHERE identity = 'https://example.test/team/service'),
+		repo_identity_source = CASE WHEN id = 1 THEN 'remote' ELSE NULL END`)
+	require.NoError(t, err)
+	db := env.openDB("alias-high.db")
+	w := env.pullWorker(db, []string{serviceRepo})
+	stats, err := w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 1, Reviews: 1, Responses: 1}, stats)
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = 'remote' WHERE id = 2`)
+	require.NoError(t, err)
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 2, Reviews: 2, Responses: 2}, stats)
+}
+
 func TestIntegration_PullSelectionLateAliasClassification(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
 	env := seedPullSelection(t, 2)
 	ctx := t.Context()

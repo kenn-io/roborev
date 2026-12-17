@@ -1602,19 +1602,19 @@ func (w *SyncWorker) prepareSelectedAliases(ctx context.Context, pool *PgPool) e
 		return err
 	}
 	var old aliasMarker
-	valid := previous != "" && json.Unmarshal([]byte(previous), &old) == nil && old.V == 1 && old.Sum != ""
+	valid := previous != "" && json.Unmarshal([]byte(previous), &old) == nil && old.V == 2 && old.Sum != ""
 	if !valid {
 		old = aliasMarker{}
 	}
 	var count int64
 	var sum string
-	next := aliasMarker{V: 1}
+	next := aliasMarker{V: 2}
 	err = pool.pool.QueryRow(ctx, `SELECT
-  count(*) FILTER (WHERE id <= $2 AND repo_id = ANY($1) AND repo_identity_source = 'remote'),
-  COALESCE(sum(id::numeric) FILTER (WHERE id <= $2 AND repo_id = ANY($1) AND repo_identity_source = 'remote'), 0)::text,
-  count(*) FILTER (WHERE repo_id = ANY($1) AND repo_identity_source = 'remote'),
-  COALESCE(sum(id::numeric) FILTER (WHERE repo_id = ANY($1) AND repo_identity_source = 'remote'), 0)::text,
-  COALESCE(max(id), 0) FROM review_jobs`, aliases, old.High).Scan(&count, &sum, &next.Count, &next.Sum, &next.High)
+  count(*) FILTER (WHERE id <= $2 AND repo_identity_source = 'remote'),
+  COALESCE(sum(hashtextextended(id::text, 0)::numeric) FILTER (WHERE id <= $2 AND repo_identity_source = 'remote'), 0)::text,
+  count(*) FILTER (WHERE repo_identity_source = 'remote'),
+  COALESCE(sum(hashtextextended(id::text, 0)::numeric) FILTER (WHERE repo_identity_source = 'remote'), 0)::text,
+  COALESCE(max(id), 0) FROM review_jobs WHERE repo_id = ANY($1)`, aliases, old.High).Scan(&count, &sum, &next.Count, &next.Sum, &next.High)
 	if err != nil {
 		return fmt.Errorf("read selected alias marker: %w", err)
 	}
