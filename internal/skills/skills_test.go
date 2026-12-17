@@ -969,7 +969,9 @@ func TestDerivedExplicitInvocationWordingUsesTargetAgent(t *testing.T) {
 		text := strings.Join(strings.Fields(string(content)), " ")
 		skillName := path.Base(path.Dir(relPath))
 		assert.NotContains(t, text, "structured Codex skill selection", "%s retains Codex-specific wording", relPath)
-		assert.NotContains(t, text, "roborev:", "%s retains Codex plugin namespace", relPath)
+		if relPath != "claude/roborev-kata-evidence/SKILL.md" {
+			assert.NotContains(t, text, "roborev:", "%s retains Codex plugin namespace", relPath)
+		}
 		switch {
 		case strings.HasPrefix(relPath, "droid/"):
 			assert.Contains(t, text, "`/"+skillName+"`, or structured Factory skill selection", relPath)
@@ -989,7 +991,11 @@ func TestDerivedExplicitInvocationWordingUsesTargetAgent(t *testing.T) {
 				assert.Contains(t, text, "disable-model-invocation: true", "%s missing frontmatter policy", relPath)
 			}
 		default:
-			assert.Contains(t, text, "`/"+skillName+"`, or structured Claude Code skill selection", relPath)
+			if skillName == "roborev-kata-evidence" {
+				assert.Contains(t, text, "`/roborev-kata-evidence`, plugin `/roborev:roborev-kata-evidence`, or structured Claude Code skill selection", relPath)
+			} else {
+				assert.Contains(t, text, "`/"+skillName+"`, or structured Claude Code skill selection", relPath)
+			}
 			if skillName == "roborev-fix" {
 				assert.NotContains(t, text, "disable-model-invocation",
 					"roborev-fix must stay model-invocable for the agent-hook instruction")
