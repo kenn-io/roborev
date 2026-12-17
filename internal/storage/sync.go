@@ -593,7 +593,7 @@ const syncJobFrom = `
 		AND COALESCE(j.source, '') != '` + JobSourceScheduled + `'`
 
 // idx_review_jobs_sync_pending covers the candidates; scheduled jobs stay local.
-var jobsToSyncQuery = syncJobColumns("NULLIF(j.resume_source_job_uuid, '')") + `, ''` + syncJobFrom + `
+var jobsToSyncQuery = syncJobColumns("NULLIF(j.resume_source_job_uuid, '')") + `, ` + jobRevisionSQL + syncJobFrom + `
 		AND j.source_machine_id = ?
 		AND j.id > ?
 		AND (j.synced_at IS NULL OR ` + sqliteNormalizedTimestampExpr("j.updated_at") + ` > ` + sqliteNormalizedTimestampExpr("j.synced_at") + `)
@@ -687,44 +687,13 @@ func (db *DB) MarkJobSynced(jobID int64) error {
 // the exact terminal attempt that was pushed. MarkJobsSynced restores synced_at
 // only when the row still matches all of them.
 type JobSyncMark struct {
-	RubricSHA256    *string
-	EnqueuedAtRaw   string
-	SourceMachineID uuid.UUID
-	ID              int64
-	UpdatedAt       string // raw updated_at string from the pushed snapshot
-	TokenUsage      string // token_usage from the pushed snapshot ("" when NULL)
-	Status          string // status from the pushed snapshot (always terminal)
-	SessionID       string // session_id from the pushed snapshot ("" when NULL)
-	AgentInvoked    bool   // agent_invoked from the pushed snapshot
-	Agent           string // agent from the pushed snapshot
-	Model           string // model from the pushed snapshot ("" when NULL)
-	Provider        string // provider from the pushed snapshot ("" when NULL)
-	Error           string // error from the pushed snapshot ("" when NULL)
-	StartedAtRaw    string // raw started_at string from the pushed snapshot ("" when NULL)
-	FinishedAtRaw   string // raw finished_at string from the pushed snapshot ("" when NULL)
+	ID       int64
+	revision string
 }
 
-// NewJobSyncMark captures the snapshot fields MarkJobsSynced compares to confirm
-// a row still matches what was pushed. Keeping the field set in one place keeps
-// the push loop and the WHERE clause in agreement.
+// NewJobSyncMark captures the exact revision sent to the destination.
 func NewJobSyncMark(j SyncableJob) JobSyncMark {
-	return JobSyncMark{
-		RubricSHA256:    j.RubricSHA256,
-		EnqueuedAtRaw:   j.EnqueuedAtRaw,
-		SourceMachineID: j.SourceMachineID,
-		ID:              j.ID,
-		UpdatedAt:       j.UpdatedAtRaw,
-		TokenUsage:      j.TokenUsage,
-		Status:          j.Status,
-		SessionID:       j.SessionID,
-		AgentInvoked:    j.AgentInvoked,
-		Agent:           j.Agent,
-		Model:           j.Model,
-		Provider:        j.Provider,
-		Error:           j.Error,
-		StartedAtRaw:    j.StartedAtRaw,
-		FinishedAtRaw:   j.FinishedAtRaw,
-	}
+	return JobSyncMark{ID: j.ID, revision: j.revision}
 }
 
 // MarkJobsSynced advances synced_at only for jobs whose pushed snapshot still
@@ -766,31 +735,17 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(
-		`UPDATE review_jobs SET synced_at = ?
-		 WHERE id = ? AND updated_at = ? AND COALESCE(token_usage, '') = ?
-		   AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ?
-		   AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
-		   AND COALESCE(error, '') = ? AND COALESCE(started_at, '') = ?
-		   AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?
-		   AND rubric_sha256 IS ?`)
+	stmt, err := tx.Prepare(`UPDATE review_jobs AS j SET synced_at = ? WHERE j.id = ? AND ` + jobRevisionSQL + ` = ?`)
 	if err != nil {
 		return fmt.Errorf("prepare mark jobs synced: %w", err)
 	}
 	defer stmt.Close()
-
 	for _, m := range marks {
-		invoked := 0
-		if m.AgentInvoked {
-			invoked = 1
-		}
-		if _, err := stmt.Exec(
-			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked,
-			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256,
-		); err != nil {
+		if _, err := stmt.Exec(now, m.ID, m.revision); err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
 		}
 	}
+
 	return tx.Commit()
 }
 

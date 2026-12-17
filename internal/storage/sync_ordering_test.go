@@ -276,8 +276,10 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 	assert.Len(t, stillToSync, 1, "changed job must remain eligible for the next push")
 
 	// Marking with the current updated_at advances the cursor as normal.
-	currentMark := NewJobSyncMark(snapshot[0])
-	currentMark.UpdatedAt = laterUpdatedAt
+	current, err := h.db.GetJobsToSync(h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, current, 1)
+	currentMark := NewJobSyncMark(current[0])
 	require.NoError(t, h.db.MarkJobsSynced([]JobSyncMark{currentMark}))
 	done, err := h.db.GetJobsToSync(h.machineID, 100)
 	require.NoError(t, err)

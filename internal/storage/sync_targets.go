@@ -49,8 +49,8 @@ func sqlSyncTarget(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value
 	return nullString(cfg.TargetFor(identity)), nil
 }
 
-// Pin the same attempt fields as NewJobSyncMark, including same-second
-// changes. Prompt retention must never invalidate a job acknowledgment.
+// The shared legacy and named attempt revision includes same-second changes.
+// Prompt retention must never invalidate a job acknowledgment.
 const jobRevisionSQL = `json_array(
  j.updated_at, j.token_usage, j.status, j.session_id, j.agent_invoked,
  j.agent, j.model, j.provider, j.error, j.started_at, j.finished_at,
@@ -125,41 +125,35 @@ const targetChildSQL = ` JOIN review_jobs j ON r.job_id = j.id
 	WHERE j.source_machine_id = ?3 AND j.uuid IS NOT NULL AND ` + activeRouteSQL + `
 	AND EXISTS (` + jobAckSQL + ` AND a.database_id = ?4 AND a.revision = ` + jobRevisionSQL + `)`
 
-type targetQueue struct {
-	db               *DB
-	name, databaseID string
-	machineID        uuid.UUID
-}
-
-func (q targetQueue) jobs(ctx context.Context, after int64, limit int) ([]SyncableJob, error) {
-	if q.name == "" {
-		return q.db.jobsToSync(q.machineID, after, limit)
+func (db *DB) syncJobs(ctx context.Context, target, databaseID string, machineID uuid.UUID, after int64, limit int) ([]SyncableJob, error) {
+	if target == "" {
+		return db.jobsToSync(machineID, after, limit)
 	}
-	return scanSyncJobs(q.db.QueryContext(ctx, targetRoutesSQL+syncJobColumns(targetResumeSQL)+", "+
+	return scanSyncJobs(db.QueryContext(ctx, targetRoutesSQL+syncJobColumns(targetResumeSQL)+", "+
 		jobRevisionSQL+syncJobFrom+`
 		AND j.source_machine_id = ?3 AND `+activeRouteSQL+`
 		AND j.id > ?5 AND `+targetJobPendingSQL+`
-		ORDER BY j.id LIMIT ?6`, q.db.syncTargets, q.name, q.machineID, q.databaseID, after, limit))
+		ORDER BY j.id LIMIT ?6`, db.syncTargets, target, machineID, databaseID, after, limit))
 }
 
-func (q targetQueue) reviews(ctx context.Context, after, through int64, limit int) ([]SyncableReview, error) {
-	if q.name == "" {
-		return q.db.reviewsToSync(q.machineID, after, through, limit)
+func (db *DB) syncReviews(ctx context.Context, target, databaseID string, machineID uuid.UUID, after, through int64, limit int) ([]SyncableReview, error) {
+	if target == "" {
+		return db.reviewsToSync(machineID, after, through, limit)
 	}
-	return scanSyncReviews(q.db.QueryContext(ctx, targetRoutesSQL+syncReviewColumns+currentReviewAcknowledgedSQL+", "+
+	return scanSyncReviews(db.QueryContext(ctx, targetRoutesSQL+syncReviewColumns+currentReviewAcknowledgedSQL+", "+
 		reviewRevisionSQL+" FROM reviews r"+targetChildSQL+`
 		AND r.job_id > ?5 AND r.job_id <= ?6 AND `+targetReviewPendingSQL+`
-		ORDER BY r.job_id LIMIT ?7`, q.db.syncTargets, q.name, q.machineID, q.databaseID, after, through, limit))
+		ORDER BY r.job_id LIMIT ?7`, db.syncTargets, target, machineID, databaseID, after, through, limit))
 }
 
-func (q targetQueue) responses(ctx context.Context, after int64, limit int) ([]SyncableResponse, error) {
-	if q.name == "" {
-		return q.db.commentsToSync(q.machineID, after, limit)
+func (db *DB) syncResponses(ctx context.Context, target, databaseID string, machineID uuid.UUID, after int64, limit int) ([]SyncableResponse, error) {
+	if target == "" {
+		return db.commentsToSync(machineID, after, limit)
 	}
-	return scanSyncResponses(q.db.QueryContext(ctx, targetRoutesSQL+syncResponseColumns+", "+
+	return scanSyncResponses(db.QueryContext(ctx, targetRoutesSQL+syncResponseColumns+", "+
 		responseRevisionSQL+" FROM responses r"+targetChildSQL+`
 		AND r.id > ?5 AND `+pendingResponseSQL+`
-		ORDER BY r.id LIMIT ?6`, q.db.syncTargets, q.name, q.machineID, q.databaseID, after, limit))
+		ORDER BY r.id LIMIT ?6`, db.syncTargets, target, machineID, databaseID, after, limit))
 }
 
 type targetAck struct {
@@ -167,7 +161,7 @@ type targetAck struct {
 	revision string
 }
 
-func (q targetQueue) acknowledge(ctx context.Context, kind string, records []targetAck) error {
+func (db *DB) acknowledgeTarget(ctx context.Context, target, databaseID, kind string, records []targetAck) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -182,7 +176,7 @@ func (q targetQueue) acknowledge(ctx context.Context, kind string, records []tar
 	default:
 		return fmt.Errorf("unknown sync record type %q", kind)
 	}
-	tx, err := q.db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -199,7 +193,7 @@ func (q targetQueue) acknowledge(ctx context.Context, kind string, records []tar
 	defer stmt.Close()
 	now := preciseTimestampAt(time.Now())
 	for _, record := range records {
-		if _, err := stmt.ExecContext(ctx, q.name, q.databaseID, kind, record.id, record.revision, now); err != nil {
+		if _, err := stmt.ExecContext(ctx, target, databaseID, kind, record.id, record.revision, now); err != nil {
 			return err
 		}
 	}

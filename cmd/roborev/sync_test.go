@@ -83,6 +83,11 @@ func TestSyncNowPrintsTotalsOnCompletion(t *testing.T) {
 	}
 }
 
+func TestSyncNamedResultOmitsPullTotals(t *testing.T) {
+	out := captureStdout(t, func() { (syncResult{Name: "example", Message: "Done"}).print() })
+	assert.Equal(t, "Done\nPushed: 0 jobs, 0 reviews, 0 comments\n", out)
+}
+
 func TestSyncStatusUsesDaemon(t *testing.T) {
 	machineID := uuid.New()
 	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

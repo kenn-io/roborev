@@ -204,7 +204,7 @@ func findingReviewsQuery(opts SummaryOptions) (string, []any) {
  COALESCE(j.review_type,''), COALESCE(j.source,''), COALESCE(j.ci_base_branch,''),
  j.finished_at, j.enqueued_at, COALESCE(rv.closed,0),
  COALESCE(rv.verdict_bool=0 AND COALESCE(j.error,'')='',0), COALESCE(rv.kata_policy,''), COALESCE(rv.kata_issue_uid,''),
- (COALESCE(rv.synced_at,'')!='' OR COALESCE(j.synced_at,'')!='' OR (COALESCE(j.source_machine_id,'')!='' AND j.source_machine_id!=COALESCE((SELECT value FROM sync_state WHERE key='machine_id'),'')) OR (COALESCE(rv.updated_by_machine_id,'')!='' AND rv.updated_by_machine_id!=COALESCE((SELECT value FROM sync_state WHERE key='machine_id'),''))),
+ (COALESCE(rv.synced_at,'')!='' OR COALESCE(j.synced_at,'')!='' OR EXISTS (SELECT 1 FROM sync_target_acks a WHERE a.target=j.sync_target AND ((a.record_type='job' AND a.record_uuid=j.uuid) OR (a.record_type='review' AND a.record_uuid=rv.uuid))) OR (COALESCE(j.source_machine_id,'')!='' AND j.source_machine_id!=COALESCE((SELECT value FROM sync_state WHERE key='machine_id'),'')) OR (COALESCE(rv.updated_by_machine_id,'')!='' AND rv.updated_by_machine_id!=COALESCE((SELECT value FROM sync_state WHERE key='machine_id'),''))),
  rv.structured_output
  FROM review_jobs j INDEXED BY idx_review_jobs_analytics JOIN repos r ON r.id=j.repo_id LEFT JOIN reviews rv ON rv.job_id=j.id WHERE ` + conditions + ` ORDER BY j.id`
 	return query, args

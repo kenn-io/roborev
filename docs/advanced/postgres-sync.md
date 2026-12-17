@@ -87,10 +87,12 @@ succeeded or failed; an offline target can delay later targets.
 
 The daemon records the database ID on first connection and tracks acknowledged
 revisions by target, database, record type and UUID. If the ID changes, that
-target pauses before uploading. Verify the new database, copy the full ID from
-`roborev sync status` into the affected target section and restart the daemon
-with `roborev daemon restart`. For example, inside `[sync.targets.company]` add
-the following line using the ID shown for your database.
+target pauses before machine registration or uploading records and metadata.
+Connecting runs roborev’s normal schema upgrade on the new database before that
+pause. Verify the new database, copy the full ID from `roborev sync status` into
+the affected target section and restart the daemon with
+`roborev daemon restart`. For example, inside `[sync.targets.company]` add the
+following line using the ID shown for your database.
 
 ```toml
 confirm_database_id = "11111111-2222-4333-8444-555555555555"
@@ -98,7 +100,9 @@ confirm_database_id = "11111111-2222-4333-8444-555555555555"
 
 The replacement receives only pending work and the parent jobs needed for edited
 reviews or new comments. A parent whose prompt has expired arrives without that
-prompt. Acknowledged history stays on the previous database.
+prompt. When returning to a previous database, pending records and edits to
+records it already acknowledged are sent. Records written only to the
+replacement database and already published there stay there.
 
 ### Return to a single database
 

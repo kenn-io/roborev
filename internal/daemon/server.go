@@ -93,7 +93,7 @@ type Server struct {
 	browserStopping         bool
 	allowWebCompilationStub bool
 	webDevOrigin            string
-	syncWorkers             []syncWorker
+	syncWorkers             []*storage.SyncWorker
 	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
 	ciPoller                *CIPoller
 	hookRunner              *HookRunner
@@ -894,12 +894,16 @@ func (s *Server) stopOnce0() error {
 	if s.hookRunner != nil {
 		s.hookRunner.Shutdown()
 	}
+	var syncShutdown sync.WaitGroup
 	for _, worker := range s.syncWorkers {
-		if err := worker.FinalPush(); err != nil {
-			log.Printf("Final sync push error: %v", err)
-		}
-		worker.Stop()
+		syncShutdown.Go(func() {
+			if err := worker.FinalPush(); err != nil {
+				log.Printf("Final sync push error: %v", err)
+			}
+			worker.Stop()
+		})
 	}
+	syncShutdown.Wait()
 
 	// Clean up Unix domain sockets after the server stops accepting requests.
 	s.endpointMu.Lock()
@@ -1100,15 +1104,6 @@ func (s *Server) telemetryProperties(ctx context.Context, cfg *config.Config) ma
 	}
 
 	return props
-}
-
-type syncWorker interface {
-	Target() string
-	Paused() bool
-	HealthCheck() (bool, string)
-	SyncNowWithProgress(func(storage.SyncProgress) bool) (*storage.SyncStats, error)
-	FinalPush() error
-	Stop()
 }
 
 // SetSyncWorker registers a worker before startup, in target name order.

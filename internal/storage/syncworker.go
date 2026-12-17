@@ -89,7 +89,7 @@ func (w *SyncWorker) SetOnSyncFailed(fn func(string)) {
 // A source failure already saved in the pass still reports when the pass
 // stops for another reason.
 func (w *SyncWorker) observeFailure(err error) {
-	if w.target != "" && (err != nil || w.passError != nil) {
+	if w.target != "" && ((err != nil && !syncDataError(err)) || reportableSyncError(w.passError)) {
 		w.mu.Lock()
 		w.uploadMessage = uploadFailureMessage(errors.Join(err, w.passError))
 		w.mu.Unlock()
@@ -112,11 +112,11 @@ func (w *SyncWorker) observeFailure(err error) {
 // observePass records a completed push and pull. Rejected rows still show
 // that PostgreSQL answered, so only swallowed source failures count.
 func (w *SyncWorker) observePass() {
-	if reportableSyncError(w.passError) || (w.target != "" && w.passError != nil) {
+	if reportableSyncError(w.passError) {
 		w.observeFailure(w.passError)
 		return
 	}
-	if w.target != "" && w.passError == nil {
+	if w.target != "" {
 		w.mu.Lock()
 		w.uploadMessage = ""
 		w.mu.Unlock()
@@ -296,7 +296,7 @@ func (w *SyncWorker) pause(oldID, newID string) error {
 		if w.target == "" {
 			w.paused = fmt.Errorf("paused: switching to database %s uploads all local history, including work kept local by targets; set confirm_database_id = %q under [sync] and restart the daemon", newID, newID)
 		} else {
-			w.paused = fmt.Errorf("paused: database changed (was %s, now %s); set confirm_database_id = %q under [sync.targets.%s] and restart the daemon", oldID, newID, newID, w.target)
+			w.paused = fmt.Errorf("paused: database changed (was %s, now %s); set confirm_database_id = %q under [sync.targets.%s] and restart the daemon; pending records and edits to records this database already acknowledged will be sent; records written and already published only to the other database stay there", oldID, newID, newID, w.target)
 		}
 		close(w.pauseCh)
 	}
@@ -646,7 +646,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 			return stats, nil
 		}
 	}
-	if reportableSyncError(w.passError) || (w.target != "" && w.passError != nil) {
+	if reportableSyncError(w.passError) {
 		return nil, fmt.Errorf("%s; some work wasn't uploaded", uploadFailureMessage(w.passError))
 	}
 
@@ -1056,7 +1056,7 @@ func (w *SyncWorker) syncPass(timeout time.Duration, cur *pushCursor) error {
 			err = ctx.Err()
 		}
 		w.observeFailure(err)
-		batchFailed := reportableSyncError(w.passError) || (w.target != "" && w.passError != nil)
+		batchFailed := reportableSyncError(w.passError)
 		failed = failed || batchFailed
 		w.syncMu.Release(1)
 		if err != nil {
@@ -1240,7 +1240,6 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if err != nil {
 		return stats, fmt.Errorf("get machine ID: %w", err)
 	}
-	q := targetQueue{w.db, w.target, pool.syncDatabaseID, machineID}
 	if w.target == "" {
 		definitions, err := w.db.GetExperimentDefinitionsToSync(machineID)
 		if err != nil {
@@ -1259,7 +1258,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	// Push jobs - need to resolve repo/commit IDs first, then batch insert
 	var jobs []SyncableJob
 	if !cur.commentsStarted {
-		jobs, err = q.jobs(ctx, cur.job, syncBatchSize)
+		jobs, err = w.db.syncJobs(ctx, w.target, pool.syncDatabaseID, machineID, cur.job, syncBatchSize)
 		if err != nil {
 			return stats, fmt.Errorf("get jobs to sync: %w", err)
 		}
@@ -1305,7 +1304,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 					stats.Jobs++
 				}
 			}
-			if err := q.acknowledge(ctx, "job", acks); err != nil {
+			if err := w.db.acknowledgeTarget(ctx, w.target, pool.syncDatabaseID, "job", acks); err != nil {
 				return stats, err
 			}
 			if len(syncedMarks) > 0 {
@@ -1339,7 +1338,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if len(jobs) == syncBatchSize {
 		throughJobID = cur.job
 	}
-	reviews, err := q.reviews(ctx, cur.reviewJob, throughJobID, syncBatchSize)
+	reviews, err := w.db.syncReviews(ctx, w.target, pool.syncDatabaseID, machineID, cur.reviewJob, throughJobID, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get reviews to sync: %w", err)
 	}
@@ -1372,7 +1371,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 				stats.Reviews++
 			}
 		}
-		if err := q.acknowledge(ctx, "review", acks); err != nil {
+		if err := w.db.acknowledgeTarget(ctx, w.target, pool.syncDatabaseID, "review", acks); err != nil {
 			return stats, err
 		}
 		if len(syncedReviews) > 0 {
@@ -1390,7 +1389,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	cur.commentsStarted = true
 
-	rows, err := q.responses(ctx, cur.comment, syncBatchSize)
+	rows, err := w.db.syncResponses(ctx, w.target, pool.syncDatabaseID, machineID, cur.comment, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get comments to sync: %w", err)
 	}
@@ -1430,7 +1429,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 				cur.refusedComments[responses[i].ID] = struct{}{}
 			}
 		}
-		if err := q.acknowledge(ctx, "response", acks); err != nil {
+		if err := w.db.acknowledgeTarget(ctx, w.target, pool.syncDatabaseID, "response", acks); err != nil {
 			return stats, err
 		}
 		if len(syncedResponseIDs) > 0 {

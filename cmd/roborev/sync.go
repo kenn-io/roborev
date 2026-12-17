@@ -135,8 +135,10 @@ func (r syncResult) print() {
 	fmt.Println(r.Message)
 	fmt.Printf("Pushed: %d jobs, %d reviews, %d comments\n",
 		r.Pushed.Jobs, r.Pushed.Reviews, r.Pushed.Responses)
-	fmt.Printf("Pulled: %d jobs, %d reviews, %d comments\n",
-		r.Pulled.Jobs, r.Pulled.Reviews, r.Pulled.Responses)
+	if r.Name == "" {
+		fmt.Printf("Pulled: %d jobs, %d reviews, %d comments\n",
+			r.Pulled.Jobs, r.Pulled.Reviews, r.Pulled.Responses)
+	}
 }
 
 func syncNowCmd() *cobra.Command {

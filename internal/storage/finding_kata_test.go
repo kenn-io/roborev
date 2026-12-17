@@ -34,6 +34,21 @@ func kataOutcomeFixture(t *testing.T) (*DB, *FindingStats, FindingKataReview) {
 	}
 }
 
+func TestFindingKataNamedSyncAcknowledgment(t *testing.T) {
+	t.Parallel()
+	db, stats, input := kataOutcomeFixture(t)
+	assert.False(t, input.Source.Synced)
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET sync_target='example' WHERE id=?`, input.Source.JobID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO sync_target_acks (target, database_id, record_type, record_uuid, revision, acked_at) SELECT 'example', 'database', 'job', uuid, 'revision', '2026-01-01' FROM review_jobs WHERE id=?`, input.Source.JobID)
+	require.NoError(t, err)
+	stats, err = db.GetFindingStats(t.Context(), SummaryOptions{}, "severity")
+	require.NoError(t, err)
+	sources := stats.KataSources()
+	require.Len(t, sources, 1)
+	assert.True(t, sources[0].Synced)
+}
+
 func kataOutcomeReply(uid, kind, reason string) FindingKataReply {
 	state := "explicit"
 	if kind != "refute" || reason == "unspecified" {

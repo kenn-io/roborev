@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"math"
 	"testing"
 	"time"
@@ -11,6 +12,26 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 )
+
+// Test helper groups the selector arguments for each synthetic destination.
+type targetQueue struct {
+	db               *DB
+	name, databaseID string
+	machineID        uuid.UUID
+}
+
+func (q targetQueue) jobs(ctx context.Context, after int64, limit int) ([]SyncableJob, error) {
+	return q.db.syncJobs(ctx, q.name, q.databaseID, q.machineID, after, limit)
+}
+func (q targetQueue) reviews(ctx context.Context, after, through int64, limit int) ([]SyncableReview, error) {
+	return q.db.syncReviews(ctx, q.name, q.databaseID, q.machineID, after, through, limit)
+}
+func (q targetQueue) responses(ctx context.Context, after int64, limit int) ([]SyncableResponse, error) {
+	return q.db.syncResponses(ctx, q.name, q.databaseID, q.machineID, after, limit)
+}
+func (q targetQueue) acknowledge(ctx context.Context, kind string, records []targetAck) error {
+	return q.db.acknowledgeTarget(ctx, q.name, q.databaseID, kind, records)
+}
 
 func targetFixture(t *testing.T) (*syncTestHelper, config.SyncConfig, targetQueue) {
 	t.Helper()
@@ -268,13 +289,21 @@ func TestNamedSyncDestinationRevisionAndBacklog(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rs, 1)
 	require.NoError(t, q.acknowledge(ctx, "review", []targetAck{{rs[0].UUID, rs[0].revision}}))
+	// A response written and acknowledged only on B stays there on return to A.
+	_, err = h.db.AddCommentToJob(job.ID, "author", "B-only comment")
+	require.NoError(t, err)
+	cs, err = q.responses(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, cs, 1)
+	require.NoError(t, q.acknowledge(ctx, "response", []targetAck{{cs[0].UUID, cs[0].revision}}))
 	// Returning to the first database must deliver its stale review.
 	q.databaseID = "first"
 	require.NoError(t, h.db.SetSyncState(targetStateKey("one"), "first"))
-	jobs, reviews, _, err = h.db.PendingSync(ctx, h.machineID, "one", 10)
+	jobs, reviews, comments, err = h.db.PendingSync(ctx, h.machineID, "one", 10)
 	require.NoError(t, err)
 	assert.Equal(t, 1, jobs)
 	assert.Equal(t, 1, reviews)
+	assert.Zero(t, comments)
 	js, err = q.jobs(ctx, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, js, 1)
@@ -283,4 +312,7 @@ func TestNamedSyncDestinationRevisionAndBacklog(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rs, 1)
 	assert.False(t, rs[0].MetadataOnly)
+	cs, err = q.responses(ctx, 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, cs)
 }
