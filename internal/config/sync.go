@@ -30,7 +30,7 @@ type SyncConfig struct {
 	PostgresURL string `toml:"postgres_url" sensitive:"true"`
 
 	// PullRepos limits imports by repository identity. Nil pulls all, [] publishes only.
-	PullRepos []string `toml:"pull_repos"`
+	PullRepos []string `toml:"pull_repos,omitzero"`
 
 	ConfirmDatabaseID string                `toml:"confirm_database_id"`
 	Targets           map[string]SyncTarget `toml:"targets" sensitive:"true"`

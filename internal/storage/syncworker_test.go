@@ -772,37 +772,45 @@ func TestPreparePullSelectionTransitions(t *testing.T) {
 	db := openTestDB(t)
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	ctx := t.Context()
-	keys := []string{SyncStateLastJobCursor, SyncStateLastExperimentAssignmentCursor, SyncStateLastReviewCursor, SyncStateLastResponseID}
-	setCursors := func() {
+	keys := []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID}
+	set := func(selected bool, value string) {
 		t.Helper()
 		for _, key := range keys {
-			require.NoError(t, setSyncState(ctx, db, key, "cursor"))
+			if selected {
+				key = selectedPullCursor(key)
+			}
+			require.NoError(t, setSyncState(ctx, db, key, value))
 		}
 	}
-	checkCursors := func(want string) {
+	check := func(selected bool, want string) {
 		t.Helper()
 		for _, key := range keys {
+			if selected {
+				key = selectedPullCursor(key)
+			}
 			got, err := getSyncState(ctx, db, key)
 			require.NoError(t, err)
 			assert.Equal(t, want, got, key)
 		}
 	}
-	setCursors()
+	set(false, "legacy")
+	set(true, "old selection")
 	require.NoError(t, worker.preparePullSelection(ctx, nil))
-	checkCursors("cursor")
+	check(false, "legacy")
 	require.NoError(t, worker.preparePullSelection(ctx, []string{"b", "a"}))
-	checkCursors("")
-	setCursors()
+	check(false, "legacy") // A downgraded binary still sees its unrestricted position.
+	check(true, "")
+	set(true, "selected")
 	_, err := worker.pullChangesWithStats(ctx, &PgPool{pullRepos: []string{}})
 	require.NoError(t, err)
 	require.NoError(t, worker.preparePullSelection(ctx, []string{" a ", "b", "a"}))
-	checkCursors("cursor")
+	check(true, "selected")
 	require.NoError(t, worker.preparePullSelection(ctx, nil))
-	checkCursors("")
-	setCursors()
+	check(false, "")
+	check(true, "selected")
 	require.NoError(t, worker.preparePullSelection(ctx, []string{"a\nb"}))
-	checkCursors("")
-	setCursors()
+	check(true, "")
+	set(true, "selected")
 	require.NoError(t, worker.preparePullSelection(ctx, []string{"a", "b"}))
-	checkCursors("")
+	check(true, "")
 }

@@ -75,9 +75,13 @@ including when you remove the list to pull everything again. Publish-only
 sync preserves your last pull position. Narrowing the list leaves existing
 local history in place.
 
-Older versions ignore `pull_repos` and can resume unrestricted pulls from a
-selection-scoped cursor, missing older history. Before downgrading, remove the
-selection and let a full pull complete with this version.
+Selected pulls use separate cursors, so older versions resume from the last
+unrestricted position. Older versions ignore `pull_repos` and pull all repositories.
+
+Changing an identity to an equivalent SSH or HTTPS spelling restarts the pull.
+Each selected page resolves repository identities again so newly appearing
+repositories can be found during catch-up. Sparse selections can also rescan
+unselected history on each poll, especially when no selected rows match.
 
 This client-side filter leaves PostgreSQL permissions unchanged. See
 [database credentials](https://github.com/kenn-io/roborev/issues/1995).

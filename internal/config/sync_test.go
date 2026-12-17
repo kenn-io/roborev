@@ -100,3 +100,30 @@ func TestPullReposConfig(t *testing.T) {
 	assert.True(IdentityListed(repos, "https://example.test/team/service"))
 	assert.False(IdentityListed(repos, "other@example.test:team/service.git"))
 }
+
+func TestPullReposSaveGlobalRoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		repos []string
+		named bool
+	}{
+		{name: "nil"},
+		{name: "empty", repos: []string{}},
+		{name: "list", repos: []string{"git@example.test:team/project.git"}},
+		{name: "named", named: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Sync.PullRepos = tc.repos
+			if tc.named {
+				cfg.Sync.Targets = map[string]SyncTarget{"hub": {PostgresURL: "postgres://example.test/hub", Repos: []string{"project"}}}
+			}
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, SaveGlobalTo(path, cfg))
+			loaded, err := LoadGlobalFrom(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.repos, loaded.Sync.PullRepos)
+		})
+	}
+}

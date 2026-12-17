@@ -73,6 +73,7 @@ func TestIntegration_PullSelectionChanges(t *testing.T) { //nolint:paralleltest 
 		for _, key := range []string{
 			SyncStatePullSelection, SyncStateLastJobCursor, SyncStateLastReviewCursor,
 			SyncStateLastResponseID, SyncStateLastExperimentAssignmentCursor,
+			selectedPullCursor(SyncStateLastJobCursor), selectedPullCursor(SyncStateLastReviewCursor), selectedPullCursor(SyncStateLastResponseID),
 		} {
 			value, err := db.GetSyncState(key)
 			require.NoError(t, err)
@@ -85,6 +86,10 @@ func TestIntegration_PullSelectionChanges(t *testing.T) { //nolint:paralleltest 
 	pull([]string{serviceRepo}, 1)
 	before := state()
 	assert.JSONEq(` ["git@example.test:team/service.git"] `, before[SyncStatePullSelection])
+	for _, key := range []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID} {
+		assert.Empty(before[key])
+		assert.NotEmpty(before[selectedPullCursor(key)])
+	}
 	pull([]string{}, 0)
 	assert.Equal(before, state())
 	pull([]string{serviceRepo}, 0)

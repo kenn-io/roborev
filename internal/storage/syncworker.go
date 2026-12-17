@@ -1555,6 +1555,9 @@ func (w *SyncWorker) clearPullCursors(ctx context.Context) error {
 		SyncStateLastExperimentAssignmentCursor,
 		SyncStateLastReviewCursor,
 		SyncStateLastResponseID,
+		selectedPullCursor(SyncStateLastJobCursor),
+		selectedPullCursor(SyncStateLastReviewCursor),
+		selectedPullCursor(SyncStateLastResponseID),
 	} {
 		if err := setSyncState(ctx, w.db, key, ""); err != nil {
 			return err
@@ -1562,6 +1565,8 @@ func (w *SyncWorker) clearPullCursors(ctx context.Context) error {
 	}
 	return nil
 }
+
+func selectedPullCursor(key string) string { return "selected_" + key }
 
 // Clear first so an interrupted change can only repeat the reset.
 func (w *SyncWorker) preparePullSelection(ctx context.Context, repos []string) error {
@@ -1585,8 +1590,13 @@ func (w *SyncWorker) preparePullSelection(ctx context.Context, repos []string) e
 	if selection == previous {
 		return nil
 	}
-	if err := w.clearPullCursors(ctx); err != nil {
-		return err
+	for _, key := range []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID} {
+		if repos != nil {
+			key = selectedPullCursor(key)
+		}
+		if err := setSyncState(ctx, w.db, key, ""); err != nil {
+			return err
+		}
 	}
 	return setSyncState(ctx, w.db, SyncStatePullSelection, selection)
 }
@@ -1631,8 +1641,13 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	defer session.close()
 	session.notify = w.notifyAfterPullWrite
 
+	jobKey, reviewKey, responseKey := SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID
+	if pool.pullRepos != nil {
+		jobKey, reviewKey, responseKey = selectedPullCursor(jobKey), selectedPullCursor(reviewKey), selectedPullCursor(responseKey)
+	}
+
 	// Pull jobs
-	jobCursor, err := w.db.GetSyncState(SyncStateLastJobCursor)
+	jobCursor, err := w.db.GetSyncState(jobKey)
 	if err != nil {
 		return stats, fmt.Errorf("get job cursor: %w", err)
 	}
@@ -1662,7 +1677,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 		jobQueryCursor = newCursor
 		maxJobCursor = maxTimestampIDCursor(maxJobCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastJobCursor, maxJobCursor); err != nil {
+		if err := w.db.SetSyncState(jobKey, maxJobCursor); err != nil {
 			return stats, fmt.Errorf("save job cursor: %w", err)
 		}
 
@@ -1710,7 +1725,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	// Pull reviews - only for jobs we have locally.
 	// Note: knownJobUUIDs is fetched AFTER pulling all jobs above, so it includes
 	// any jobs we just pulled in this sync cycle.
-	reviewCursor, err := w.db.GetSyncState(SyncStateLastReviewCursor)
+	reviewCursor, err := w.db.GetSyncState(reviewKey)
 	if err != nil {
 		return stats, fmt.Errorf("get review cursor: %w", err)
 	}
@@ -1745,7 +1760,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 		reviewQueryCursor = newCursor
 		maxReviewCursor = maxTimestampIDCursor(maxReviewCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastReviewCursor, maxReviewCursor); err != nil {
+		if err := w.db.SetSyncState(reviewKey, maxReviewCursor); err != nil {
 			return stats, fmt.Errorf("save review cursor: %w", err)
 		}
 
@@ -1755,7 +1770,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	}
 
 	// Pull responses
-	responseIDStr, err := w.db.GetSyncState(SyncStateLastResponseID)
+	responseIDStr, err := w.db.GetSyncState(responseKey)
 	if err != nil {
 		return stats, fmt.Errorf("get response cursor: %w", err)
 	}
@@ -1794,7 +1809,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 		responseQueryCursor = newCursor
 		maxResponseCursor = maxTimestampIDCursor(maxResponseCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastResponseID, maxResponseCursor); err != nil {
+		if err := w.db.SetSyncState(responseKey, maxResponseCursor); err != nil {
 			return stats, fmt.Errorf("save response cursor: %w", err)
 		}
 
