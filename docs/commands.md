@@ -957,6 +957,11 @@ roborev refine --min-severity high  # Only fix high and critical findings
 of a fix that changes only documentation and tests. See
 [skipping trivial re-reviews](/docs/guides/auto-fixing/#skipping-trivial-re-reviews).
 
+`refine`, `--list`, `--plan-only`, and `--all-branches` share committed reviews
+across clones of the same repository. Branch discovery checks that the local
+branch contains the reviewed commit or range endpoint. Uncommitted reviews stay
+with their checkout.
+
 `--plan-only` snapshots completed failed reviews in the selected branch or
 `--since` range, including range reviews. Single-branch selection uses commit
 ancestry, so reviews remain eligible after a branch rename or when a side branch

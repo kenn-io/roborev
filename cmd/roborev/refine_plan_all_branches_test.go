@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -138,4 +139,78 @@ func TestRefineAllBranchesPreservesCallerChangesDuringPlanning(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	repo.Run("branch", "-M", "main")
+	base := repo.HeadSHA()
+	repo.CheckoutNewBranch("feature")
+	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	repo.AddRemote("origin", "https://example.com/team/project.git")
+	chdir(t, repo.Dir)
+	db := testutil.OpenTestDB(t)
+	other, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project", "remote")
+	require.NoError(t, err)
+	fork, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/fork/project.git", "remote")
+	require.NoError(t, err)
+	fail := func(owner int64, ref, branch string) int64 {
+		t.Helper()
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: owner, GitRef: ref, Branch: branch, JobType: storage.JobTypeReview, Agent: "test"})
+		require.NoError(t, err)
+		_, err = db.ClaimJob("worker")
+		require.NoError(t, err)
+		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", "High: missing cancellation check"))
+		return job.ID
+	}
+	fail(fork.ID, head, "feature")
+	want := fail(other.ID, head, "feature")
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	daemonFromHandler(t, server.Handler())
+	client, err := daemon.NewHTTPClientFromRuntime(t.Context())
+	require.NoError(t, err)
+	review, err := findFailedReviewForBranch(t.Context(), client, repo.Dir, []string{head}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, review)
+	require.Equal(t, want, review.JobID)
+
+	// The other clone has a private commit, a branch missing locally,
+	// and a main branch that already contains the feature.
+	fail(other.ID, "0123456789012345678901234567890123456789", "feature")
+	fail(other.ID, head, "missing")
+	fail(other.ID, head, "main")
+	for _, all := range []bool{false, true} {
+		cmd, out := newTestCmd(t)
+		cmd.SetContext(t.Context())
+		require.NoError(t, runRefineList(cmd, refineOptions{allBranches: all}))
+		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", want))
+		assert.Contains(t, out.String(), "Found 1 failed review")
+	}
+
+	const name = "refine-shared-test"
+	agent.Register(&agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, sha, _ string, _ io.Writer) (string, error) {
+		assert.Equal(t, head, sha)
+		return "Check cancellation before starting work", nil
+	}})
+	t.Cleanup(func() { agent.Unregister(name) })
+	for _, opts := range []refineOptions{{since: base}, {allBranches: true}} {
+		opts.planOnly, opts.agentName, opts.quiet = true, name, true
+		cmd, out := newTestCmd(t)
+		cmd.SetContext(t.Context())
+		require.NoError(t, runRefinePlanOnly(cmd, opts))
+		assert.Contains(t, out.String(), "Check cancellation before starting work")
+	}
+
+	// Stop at discovery without allowing a fix iteration.
+	cmd, _ := newTestCmd(t)
+	cmd.SetContext(t.Context())
+	previous := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+	output := captureOutput(t, func() error {
+		err = runRefineAllBranches(cmd, refineOptions{allBranches: true, agentName: name, maxIterations: 0, unsafeFlagChanged: true})
+		return nil
+	})
+	assert.Contains(t, output, "Found 1 branch(es) with failed reviews: feature")
+	assert.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
 }

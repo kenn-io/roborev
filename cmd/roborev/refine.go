@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
+	"go.kenn.io/roborev/pkg/client/generated"
 )
 
 // postCommitWaitDelay is the delay after creating a commit before checking
@@ -1085,6 +1086,45 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 	return fmt.Errorf("max iterations (%d) reached without all reviews passing", opts.maxIterations)
 }
 
+// Refine discovers failures in the same committed history as its per-SHA
+// lookup. The daemon keeps uncommitted reviews scoped to this checkout.
+func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
+	// The worktree supplies the branch, but the main checkout owns its jobs.
+	if mainRoot, err := gitrepo.MainRoot(ctx, root); err == nil {
+		root = mainRoot
+	}
+	jobs, err := queryOpenJobMetadata(ctx, root, branch, generated.ListJobsQuery{SharedHistory: new(true)})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(jobs, func(j storage.ReviewJob) bool {
+		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || !isFixCandidateJob(j)
+	}), nil
+}
+
+// A branch recorded by a review may be absent or point to unrelated work
+// here. Preview and branch discovery must agree before attempting checkout.
+func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
+	jobs, err := queryRefineFailures(ctx, root, branch)
+	if err != nil {
+		return nil, err
+	}
+	eligible := jobs[:0]
+	for _, job := range jobs {
+		if job.Branch != "" && !job.IsDirtyJob() {
+			target, err := refineBranchTarget(ctx, root, job)
+			if err != nil {
+				return nil, err
+			}
+			if target == "" {
+				continue
+			}
+		}
+		eligible = append(eligible, job)
+	}
+	return eligible, nil
+}
+
 // runRefineList lists reviews that would be refined, without running.
 // Filters to failed verdicts only (refine only cares about failures).
 func runRefineList(
@@ -1100,42 +1140,19 @@ func runRefineList(
 		return fmt.Errorf("get working directory: %w", err)
 	}
 
-	// Use the current worktree root for branch detection (so linked
-	// worktrees resolve their own branch, not the main worktree's).
-	// Use the main repo root for daemon API queries (jobs are stored
-	// under the main repo path).
 	worktreeRoot, err := gitrepo.Root(ctx, workDir)
 	if err != nil {
 		return fmt.Errorf("not in a git repository: %w", err)
 	}
-	apiRoot := worktreeRoot
-	if root, err := gitrepo.MainRoot(ctx, workDir); err == nil {
-		apiRoot = root
-	}
-
-	// Determine effective branch filter
-	effectiveBranch := opts.branch
-	if !opts.allBranches && effectiveBranch == "" {
-		effectiveBranch = gitrepo.CurrentBranch(ctx, worktreeRoot)
-	}
-
-	// Empty string for allBranches means no branch filter
-	queryBranch := effectiveBranch
+	branch := opts.branch
 	if opts.allBranches {
-		queryBranch = ""
+		branch = ""
+	} else if branch == "" {
+		branch = gitrepo.CurrentBranch(ctx, worktreeRoot)
 	}
-
-	jobs, err := queryOpenJobs(ctx, apiRoot, queryBranch)
+	failed, err := queryRefineBranchFailures(ctx, worktreeRoot, branch)
 	if err != nil {
 		return err
-	}
-
-	// Filter to failed verdicts only
-	var failed []storage.ReviewJob
-	for _, j := range jobs {
-		if j.Verdict != nil && *j.Verdict == "F" {
-			failed = append(failed, j)
-		}
 	}
 
 	// Reverse for oldest-first by default (API returns newest first)
@@ -1225,11 +1242,6 @@ func runRefineAllBranches(
 	if err := ensureDaemon(); err != nil {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
-	// Use main repo root for API queries
-	apiRepoRoot := repoPath
-	if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-		apiRepoRoot = root
-	}
 
 	originalBranch := gitrepo.CurrentBranch(ctx, repoPath)
 	var originalHEAD string
@@ -1248,7 +1260,7 @@ func runRefineAllBranches(
 	}
 
 	// Query all open jobs (no branch filter)
-	jobs, err := queryOpenJobs(ctx, apiRepoRoot, "")
+	jobs, err := queryRefineBranchFailures(ctx, repoPath, "")
 	if err != nil {
 		return err
 	}
@@ -1257,7 +1269,7 @@ func runRefineAllBranches(
 	// sort by recency rather than alphabetically.
 	branchNewest := make(map[string]time.Time)
 	for _, j := range jobs {
-		if j.Branch == "" || j.Verdict == nil || *j.Verdict != "F" {
+		if j.Branch == "" {
 			continue
 		}
 		var ts time.Time
