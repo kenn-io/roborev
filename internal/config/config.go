@@ -1512,16 +1512,17 @@ func ValidateWebAuthToken(token string) error {
 func normalizeWebOrigin(raw string, listed bool) (string, error) {
 	origin, err := url.Parse(raw)
 	if err != nil || origin.Scheme == "" || origin.Host == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
-		return "", fmt.Errorf("web public origin must be an exact HTTP or HTTPS origin")
+		return "", fmt.Errorf("web origin must be an exact HTTP or HTTPS origin")
 	}
 	scheme := strings.ToLower(origin.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return "", fmt.Errorf("web public origin must use HTTP or HTTPS")
+		return "", fmt.Errorf("web origin must use HTTP or HTTPS")
 	}
 	hostname := strings.ToLower(origin.Hostname())
 	if hostname == "" {
-		return "", fmt.Errorf("web public origin must include a hostname")
+		return "", fmt.Errorf("web origin must include a hostname")
 	}
+	port := origin.Port()
 	if listed {
 		if addr, err := netip.ParseAddr(hostname); err == nil {
 			hostname = addr.String()
@@ -1535,15 +1536,16 @@ func normalizeWebOrigin(raw string, listed bool) (string, error) {
 		if strings.ContainsAny(raw, "*?#") || strings.HasSuffix(origin.Host, ":") {
 			return "", fmt.Errorf("expected an exact HTTP or HTTPS origin")
 		}
-		if port := origin.Port(); port != "" {
-			if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		if port != "" {
+			number, err := strconv.ParseUint(port, 10, 16)
+			if err != nil {
 				return "", fmt.Errorf("invalid web origin port")
 			}
+			port = strconv.FormatUint(number, 10)
 		}
 	} else if scheme == "http" && !isLoopbackHost(hostname) {
 		return "", fmt.Errorf("web public origin must use HTTPS unless it is loopback")
 	}
-	port := origin.Port()
 	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 		port = ""
 	}

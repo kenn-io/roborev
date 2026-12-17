@@ -516,7 +516,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 				err = ErrWebSessionRequired
 			}
 			if err == nil {
-				policy.setCookie(w, request, sessions.Cookie(credentials.Ambient))
+				http.SetCookie(w, sessions.Cookie(credentials.Ambient))
 			}
 		}
 		if err != nil {

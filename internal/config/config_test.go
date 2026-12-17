@@ -5427,6 +5427,20 @@ func TestWebConfigDefaultsAndSensitiveToken(t *testing.T) {
 	assert.Equal(t, "****cret", MaskValue("test-secret"))
 }
 
+func TestNormalizeListedOriginLeadingZeroPorts(t *testing.T) {
+	for _, tt := range []struct{ raw, want string }{
+		{"http://server.local:08080", "http://server.local:8080"},
+		{"http://server.local:080", "http://server.local"},
+		{"https://server.local:0443", "https://server.local"},
+	} {
+		t.Run(tt.raw, func(t *testing.T) {
+			got, err := normalizeWebOrigin(tt.raw, true)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestWebConfigNormalization(t *testing.T) {
 	const strongToken = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
 	const remote = "[web]\nlisten = '0.0.0.0:7374'\n"
