@@ -120,16 +120,16 @@ func TestBrowserPolicyAcceptsListedOrigins(t *testing.T) {
 	req.Header.Set("X-Forwarded-Host", "reviews.example.com")
 	for _, host := range []string{endpoint.Address, "127.0.0.1:7374", "server.local", "other.example.com"} {
 		req.Host = host
-		a.Error(policy.ValidateHost(req), host)
+		require.Error(t, policy.ValidateHost(req), host)
 	}
 	req.Host = "reviews.example.com"
 	for _, origin := range []string{"http://127.0.0.1:7374", "http://reviews.example.com", "https://192.0.2.10", "https://other.example.com"} {
 		req.Header.Set("Origin", origin)
-		a.Error(policy.ValidateOrigin(req), origin)
+		require.Error(t, policy.ValidateOrigin(req), origin)
 	}
 	req.Header.Set("Origin", endpoint.Origin)
 	req.Header.Add("Origin", "https://other.example.com")
-	a.Error(policy.ValidateOrigin(req))
+	require.Error(t, policy.ValidateOrigin(req))
 
 	// Even an explicitly configured loopback public origin on a wildcard
 	// listener must never grant a shared-key login local privileges.
