@@ -1787,11 +1787,10 @@ For a [proxy in another container](web-ui.md#proxy-in-another-container), set
 a nonempty list of exact origins without paths or wildcards. The list requires a
 browser token or daemon auth key and cannot be combined with
 `auth_mode = "proxy"`. Roborev also accepts `public_origin` if configured. On a
-non-loopback listener, the first listed origin provides the browser URL when
-`public_origin` is absent. On a non-loopback listener, every session is remote.
-List the origin opened by `roborev ui` first when `public_origin` is unset, use
-one origin per hostname, and use a fixed backend port. Use a trusted network
-because plain HTTP exposes credentials and session data.
+non-loopback listener, every session is remote, and without `public_origin`
+Roborev advertises the first listed origin, so list the origin opened by
+`roborev ui` first. Use one origin per hostname, a fixed backend port, and a
+trusted network, because plain HTTP exposes credentials and session data.
 
 To use the reverse proxy or private network as the admission boundary instead,
 configure proxy authentication and omit both token settings:

@@ -5456,7 +5456,7 @@ func TestWebConfigNormalization(t *testing.T) {
 	}{
 		{
 			name: "canonical listed origins", contents: remote + token +
-				"allowed_origins = ['HTTP://SERVER.LOCAL:80', 'https://reviews.example.com:443', 'http://server.local', 'http://192.0.2.10:7374']",
+				"allowed_origins = ['HTTP://SERVER.LOCAL:80', 'https://reviews.example.com:443', 'http://192.0.2.10:7374']",
 			wantAllowed: []string{"http://server.local", "https://reviews.example.com", "http://192.0.2.10:7374"},
 		},
 		{

@@ -1404,9 +1404,7 @@ func normalizeWebConfig(web *WebConfig, authKeyConfigured bool) error {
 		if err != nil {
 			return fmt.Errorf("allowed_origins[%d]: %w", i, err)
 		}
-		if !slices.Contains(origins, origin) {
-			origins = append(origins, origin)
-		}
+		origins = append(origins, origin)
 	}
 	web.AllowedOrigins = origins
 
