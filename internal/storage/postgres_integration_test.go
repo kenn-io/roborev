@@ -976,6 +976,21 @@ func TestIntegration_RecoveryOfSyncedRepositoryIdentity(t *testing.T) { //nolint
 	ids, err := db.SearchRepoIDs(ctx, ssh)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int64{owner, clones[0], clones[1]}, ids)
+
+	// Identity alone cannot recover the source once both kinds of jobs exist.
+	explicit := env.setupNodeNoSync("explicit", ssh, "1h")
+	_, err = explicit.DB.GetOrCreateRepo(explicit.Repo.RootPath, ssh, "explicit")
+	require.NoError(t, err)
+	createCompletedReview(t, explicit.DB, explicit.Repo.ID, "abcdef1234567890", "Test", "Other", "prompt", "review")
+	_, err = explicit.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE repos SET identity_source = '' WHERE id = ?`, owner)
+	require.NoError(t, err)
+	session := newNotifyingPullSession(t, restarted)
+	require.NoError(t, restarted.recoverPlaceholderSources(ctx, env.Pool, session))
+	placeholder, err := db.GetRepoByID(owner)
+	require.NoError(t, err)
+	assert.Empty(t, placeholder.IdentitySource)
 }
 
 func TestIntegration_SearchWakeFollowsCommittedPullsWithoutPostgresSidecars(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL

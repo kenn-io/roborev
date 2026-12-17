@@ -338,8 +338,8 @@ func TestPlaceholderIdentitySource(t *testing.T) {
 		{"", "", false},
 		{"remote", "remote", true},
 		{"", "remote", true},
-		{"explicit", "explicit", false},
-		{"remote", "explicit", false},
+		{"explicit", "remote", true},
+		{"remote", "remote", true},
 	} {
 		_, err := db.GetOrCreateRepoByIdentity(ssh, step.incoming)
 		require.NoError(t, err)
@@ -353,5 +353,55 @@ func TestPlaceholderIdentitySource(t *testing.T) {
 			want = append(want, placeholder)
 		}
 		assert.ElementsMatch(t, want, ids)
+	}
+}
+
+func TestPullKeepsConflictingPlaceholderSourcesSeparate(t *testing.T) {
+	t.Parallel()
+	const identity = "git@example.com:team/project.git"
+	for _, sources := range [][]string{{"remote", "explicit"}, {"explicit", "remote"}} {
+		t.Run(sources[0]+" first", func(t *testing.T) {
+			t.Parallel()
+			h := newSyncTestHelper(t)
+			ctx := t.Context()
+			worker := NewSyncWorker(h.db, testSyncConfig())
+			s := newNotifyingPullSession(t, worker)
+			now := time.Now().UTC().Truncate(time.Second)
+			for _, source := range sources {
+				job := PulledJob{
+					UUID: testUUID(source + "-job"), RepoIdentity: identity, RepoIdentitySource: source,
+					GitRef: "abc123", Agent: "test", JobType: JobTypeReview, Status: "done",
+					EnqueuedAt: now, UpdatedAt: now, SourceMachineID: testUUID(source + "-peer"),
+				}
+				require.NoError(t, worker.pullJob(ctx, s, job))
+				require.NoError(t, worker.pullReview(ctx, s, PulledReview{
+					UUID: testUUID(source + "-review"), JobUUID: job.UUID, Agent: job.Agent,
+					StructuredOutput: reviewFixtureJSON(source), CreatedAt: now, UpdatedAt: now,
+					JobEnqueuedAt: now, JobSourceMachineID: job.SourceMachineID, UpdatedByMachineID: job.SourceMachineID,
+				}))
+			}
+			local, err := h.db.GetRepoByIdentityCaseInsensitive(identity)
+			require.NoError(t, err)
+			assert.Nil(t, local)
+			for _, source := range sources {
+				owner, err := h.db.GetOrCreateRepoByIdentity(identity, source)
+				require.NoError(t, err)
+				value := identity
+				if source == "remote" {
+					value = "https://example.com/team/project"
+				}
+				clone, err := h.db.GetOrCreateRepo(t.TempDir(), value, source)
+				require.NoError(t, err)
+				ids, err := h.db.HistoryRepoIDs(ctx, *clone)
+				require.NoError(t, err)
+				assert.ElementsMatch(t, []int64{owner, clone.ID}, ids)
+				review, err := h.db.ReviewByRef(ctx, "abc123", ids)
+				require.NoError(t, err)
+				assert.Equal(t, new(testUUID(source+"-review")), review.UUID)
+				next, err := h.db.GetOrCreateRepoByIdentity(identity, source)
+				require.NoError(t, err)
+				assert.Equal(t, clone.ID, next)
+			}
+		})
 	}
 }

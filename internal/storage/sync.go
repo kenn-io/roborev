@@ -417,16 +417,25 @@ func (db *DB) GetRepoByIdentity(identity string) (*Repo, error) {
 	return found, rows.Err()
 }
 
+// Sync-only owners historically used the identity as their unique root.
+// If that root is taken, use a synthetic root outside the absolute paths
+// used by checkouts. Ownership is determined by identity and source.
+const syncRootPrefix = "sync://"
+const placeholderSQL = "(root_path = identity OR root_path GLOB '" + syncRootPrefix + "*')"
+
+// IsSyncPlaceholder reports whether the repository has no local checkout.
+func (r Repo) IsSyncPlaceholder() bool {
+	return r.RootPath == r.Identity || strings.HasPrefix(r.RootPath, syncRootPrefix)
+}
+
 // GetRepoByIdentityCaseInsensitive is like GetRepoByIdentity but uses
 // case-insensitive comparison. Used by the CI poller since GitHub
 // owner/repo names are case-insensitive.
-// Excludes sync placeholders (root_path == identity) which don't have
-// a real local checkout.
+// Excludes sync placeholders without a real local checkout.
 func (db *DB) GetRepoByIdentityCaseInsensitive(identity string) (*Repo, error) {
 	rows, err := db.Query(`
 		SELECT `+repoColumns+`
-		FROM repos WHERE LOWER(identity) = LOWER(?) AND root_path != identity
-	`, identity)
+		FROM repos WHERE LOWER(identity) = LOWER(?) AND NOT `+placeholderSQL, identity)
 	if err != nil {
 		return nil, fmt.Errorf("query repo by identity (ci): %w", err)
 	}
@@ -456,12 +465,12 @@ func (db *DB) GetRepoByIdentityCaseInsensitive(identity string) (*Repo, error) {
 // It prefers auto-clones (root_path under {DataDir}/clones/) since CI
 // manages those and they won't have dirty working tree state.
 // If no auto-clone is found, it returns the most recently created repo.
-// Sync placeholders (root_path == identity) are skipped defensively.
+// Sync placeholders are skipped defensively.
 func PreferAutoClone(repos []Repo) *Repo {
 	// Filter out sync placeholders that don't have a real checkout.
 	filtered := repos[:0:0]
 	for _, r := range repos {
-		if r.RootPath != r.Identity {
+		if !r.IsSyncPlaceholder() {
 			filtered = append(filtered, r)
 		}
 	}
@@ -1467,7 +1476,9 @@ func (s *pullSession) resolvePulledRepo(ctx context.Context, id repoIdentity, ow
 
 	var created int64
 	err = s.queryRow(ctx, `INSERT INTO repos (root_path, name, identity, identity_source)
-		VALUES (?, ?, ?, ?) RETURNING id`, id.value, ExtractRepoNameFromIdentity(id.value), id.value, id.source).Scan(&created)
+		VALUES (CASE WHEN EXISTS (SELECT 1 FROM repos WHERE root_path = ?) THEN ? ELSE ? END,
+			?, ?, ?) RETURNING id`, id.value, syncRootPrefix+uuid.New().String(), id.value,
+		ExtractRepoNameFromIdentity(id.value), id.value, id.source).Scan(&created)
 	if err != nil {
 		return 0, fmt.Errorf("create placeholder repo: %w", err)
 	}
@@ -1479,11 +1490,14 @@ func (s *pullSession) observePlaceholder(ctx context.Context, id repoIdentity) (
 	var placeholder int64
 	var source string
 	err := s.queryRow(ctx, `SELECT id, identity_source FROM repos
-		WHERE root_path = ? AND identity = ?`, id.value, id.value).Scan(&placeholder, &source)
+		WHERE identity = ? AND `+placeholderSQL+`
+		AND (identity_source = ? OR identity_source = '' OR ? = '')
+		ORDER BY identity_source = ? DESC, id LIMIT 1`,
+		id.value, id.source, id.source, id.source).Scan(&placeholder, &source)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("find placeholder repo: %w", err)
 	}
-	if placeholder != 0 && id.supersedes(source) {
+	if placeholder != 0 && source == "" && id.source != "" {
 		if _, err := s.exec(ctx, `UPDATE repos SET identity_source = ? WHERE id = ?`, id.source, placeholder); err != nil {
 			return 0, fmt.Errorf("update placeholder identity: %w", err)
 		}
@@ -1498,7 +1512,7 @@ func (s *pullSession) matchCheckout(ctx context.Context, id repoIdentity) (int64
 	var count int
 	var checkout int64
 	err := s.queryRow(ctx, `SELECT count(*), COALESCE(MIN(id), 0) FROM repos
-		WHERE identity = ? AND root_path != identity
+		WHERE identity = ? AND NOT `+placeholderSQL+`
 		AND (identity_source = ? OR ? = '')`, id.value, id.source, id.source).Scan(&count, &checkout)
 	if err != nil {
 		return 0, fmt.Errorf("find repos by identity: %w", err)
@@ -1510,7 +1524,7 @@ func (s *pullSession) matchCheckout(ctx context.Context, id repoIdentity) (int64
 		return 0, nil
 	}
 
-	rows, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity_source = 'remote' AND root_path != identity`)
+	rows, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity_source = 'remote' AND NOT `+placeholderSQL)
 	if err != nil {
 		return 0, fmt.Errorf("find repos by remote: %w", err)
 	}

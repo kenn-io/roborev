@@ -1012,7 +1012,7 @@ func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPoo
 		rows, err := w.db.QueryContext(ctx, `SELECT j.id, j.uuid, r.identity, r.identity_source
 			FROM review_jobs j JOIN repos r ON r.id = j.repo_id
 			WHERE j.id > ? AND j.source_machine_id = ? AND j.synced_at IS NOT NULL
-			AND j.uuid IS NOT NULL AND r.identity_source != '' AND r.root_path != r.identity
+			AND j.uuid IS NOT NULL AND r.identity_source != '' AND NOT `+placeholderSQL+`
 			ORDER BY j.id LIMIT ?`, after, machineID, syncBatchSize)
 		if err != nil {
 			return err
@@ -1714,7 +1714,7 @@ func formatTimestampIDCursor(cursorTime time.Time, cursorID int64) string {
 // worker, before incremental sync takes over.
 func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool, s *pullSession) error {
 	rows, err := w.db.QueryContext(ctx, `SELECT identity FROM repos
-		WHERE root_path = identity AND identity_source = ''`)
+		WHERE `+placeholderSQL+` AND identity_source = ''`)
 	if err != nil {
 		return err
 	}
@@ -1731,9 +1731,10 @@ func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool
 		return err
 	}
 
-	remote, err := pool.pool.Query(ctx, `SELECT DISTINCT r.identity, j.repo_identity_source
+	remote, err := pool.pool.Query(ctx, `SELECT r.identity, MIN(j.repo_identity_source)
 		FROM repos r JOIN review_jobs j ON j.repo_id = r.id
-		WHERE r.identity = ANY($1) AND j.repo_identity_source IN ('remote', 'explicit')`, missing)
+		WHERE r.identity = ANY($1) AND j.repo_identity_source IN ('remote', 'explicit')
+		GROUP BY r.identity HAVING COUNT(DISTINCT j.repo_identity_source) = 1`, missing)
 	if err != nil {
 		return &syncSourceError{err}
 	}

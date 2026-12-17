@@ -1603,15 +1603,11 @@ func TestCIPollerFindLocalRepo_PartialIdentityFallback(t *testing.T) {
 func TestCIPollerFindLocalRepo_SkipsPlaceholders(t *testing.T) {
 	db := testutil.OpenTestDB(t)
 
-	// Create a sync placeholder (root_path == identity)
 	identity := "git@github.com:acme/api.git"
-	_, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name, identity) VALUES (?, ?, ?)`,
-		identity, "api", identity)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "insert placeholder: %v", err)
-	}
+	_, err := db.GetOrCreateRepoByIdentity(identity, "remote")
+	require.NoError(t, err)
+	_, err = db.GetOrCreateRepoByIdentity(identity, "explicit")
+	require.NoError(t, err)
 
 	cfg := config.DefaultConfig()
 	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
