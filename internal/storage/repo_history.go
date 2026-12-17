@@ -9,22 +9,31 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-// Keep checkout ownership intact. Only committed review history follows the
-// repository identity. An explicit ID is opaque, even when it resembles a URL.
-func historyKey(r Repo) string {
+// The job owner and the key used to share committed history are independent.
+// Deriving a key must never change the recorded identity source.
+type historyRepo struct {
+	*Repo
+	key historyKey
+}
+
+type historyKey struct {
+	checkout, remote, exact string
+}
+
+func (r Repo) historyKey() historyKey {
 	switch {
 	case r.Identity == "" || r.IdentitySource != "explicit" && strings.HasPrefix(r.Identity, "local://"):
-		return "path:" + r.RootPath
+		return historyKey{checkout: r.RootPath}
 	case r.IdentitySource == "remote":
 		if key := config.HistoryRemoteIdentity(r.Identity); key != "" {
-			return "remote:" + key
+			return historyKey{remote: key}
 		}
 		// Relative filesystem remotes are relative to each clone.
 		if !filepath.IsAbs(r.Identity) && !strings.Contains(r.Identity, ":") {
-			return "path:" + r.RootPath
+			return historyKey{checkout: r.RootPath}
 		}
 	}
-	return "exact:" + r.Identity
+	return historyKey{exact: r.Identity}
 }
 
 type historyQuerier interface {
@@ -33,38 +42,39 @@ type historyQuerier interface {
 
 // Read the registry once, including sync-only rows. Hook deduplication uses
 // the same connection as the insert so concurrent hooks cannot both win.
-func historyRepos(ctx context.Context, q historyQuerier) ([]Repo, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, root_path, name, COALESCE(identity,''), identity_source FROM repos ORDER BY root_path`)
+func historyRepos(ctx context.Context, q historyQuerier) ([]historyRepo, error) {
+	rows, err := q.QueryContext(ctx, "SELECT "+repoColumns+" FROM repos ORDER BY root_path")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var repos []Repo
-	remotes := make(map[string]bool)
+	var repos []historyRepo
+	remotes := make(map[string]historyKey)
 	for rows.Next() {
-		var r Repo
-		if err := rows.Scan(&r.ID, &r.RootPath, &r.Name, &r.Identity, &r.IdentitySource); err != nil {
+		r, err := scanRepo(rows)
+		if err != nil {
 			return nil, err
 		}
-		if r.IdentitySource == "remote" {
-			remotes[r.Identity] = true
+		key := r.historyKey()
+		if key.remote != "" {
+			remotes[r.Identity] = key
 		}
-		repos = append(repos, r)
+		repos = append(repos, historyRepo{r, key})
 	}
-	// Sync placeholders and older records can lack a source. Include them
-	// when a registered remote vouches for the exact stored identity.
+	// Legacy rows can join an exact registered URL. Only verified remotes
+	// supply keys for matching other spellings of that URL.
 	for i, r := range repos {
-		if r.IdentitySource == "" && remotes[r.Identity] {
-			repos[i].IdentitySource = "remote"
+		if key, ok := remotes[r.Identity]; ok && r.IdentitySource == "" {
+			repos[i].key = key
 		}
 	}
 	return repos, rows.Err()
 }
 
-func historyIDs(repos []Repo, key string) []int64 {
+func historyIDs(repos []historyRepo, key historyKey) []int64 {
 	ids := []int64{}
 	for _, r := range repos {
-		if historyKey(r) == key {
+		if r.key == key {
 			ids = append(ids, r.ID)
 		}
 	}
@@ -86,11 +96,11 @@ func repoHistoryIDs(ctx context.Context, q historyQuerier, checkout Repo) ([]int
 		if checkout.RootPath == "" {
 			return nil, sql.ErrNoRows
 		}
-		return historyIDs(repos, historyKey(checkout)), nil
+		return historyIDs(repos, checkout.historyKey()), nil
 	}
 	for _, r := range repos {
 		if r.ID == checkout.ID {
-			return historyIDs(repos, historyKey(r)), nil
+			return historyIDs(repos, r.key), nil
 		}
 	}
 	return nil, sql.ErrNoRows
@@ -104,7 +114,7 @@ func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, er
 		return nil, err
 	}
 	path := normalizeRepoPathBestEffort(identifier)
-	var named, exact []Repo
+	var named, exact []historyRepo
 	for _, r := range repos {
 		if r.RootPath == path {
 			return []int64{r.ID}, nil
@@ -118,13 +128,13 @@ func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, er
 	}
 	// Preserve path, name, then identity precedence. A display name shared
 	// by distinct repositories still needs an explicit checkout path.
-	for _, matches := range [][]Repo{named, exact} {
+	for _, matches := range [][]historyRepo{named, exact} {
 		if len(matches) == 0 {
 			continue
 		}
-		key := historyKey(matches[0])
+		key := matches[0].key
 		for _, r := range matches[1:] {
-			if historyKey(r) != key {
+			if r.key != key {
 				paths := make([]string, len(matches))
 				for i, match := range matches {
 					paths[i] = match.RootPath
@@ -138,7 +148,7 @@ func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, er
 	if remote == "" {
 		remote = identifier
 	}
-	if ids := historyIDs(repos, "remote:"+remote); len(ids) > 0 {
+	if ids := historyIDs(repos, historyKey{remote: remote}); len(ids) > 0 {
 		return ids, nil
 	}
 	return nil, sql.ErrNoRows

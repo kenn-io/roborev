@@ -404,6 +404,10 @@ func TestSyncRemoteIdentityMatching(t *testing.T) {
 		{"explicit job", "remote", "explicit", []string{"git@example.com:team/project.git"}, false, true, 0},
 		{"unknown job", "remote", "", []string{"git@example.com:team/project.git"}, false, true, 0},
 		{"exact unknown", "explicit", "", []string{incoming}, false, false, 0},
+		{"unverified checkout cannot retain source", "", "remote", []string{incoming}, false, true, 0},
+		{"explicit URL is opaque", "remote", "explicit", []string{incoming}, false, true, 0},
+		{"remote cannot claim explicit ID", "explicit", "remote", []string{incoming}, false, true, 0},
+		{"user-relative SSH path", "remote", "remote", []string{"alice@example.com:team/project.git"}, false, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)

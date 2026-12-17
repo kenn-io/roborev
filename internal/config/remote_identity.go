@@ -17,18 +17,8 @@ func TrackedIdentityMatches(stored, current string) bool {
 
 // SameRemoteIdentity reports whether two supported remotes name the same repository.
 func SameRemoteIdentity(a, b string) bool {
-	if TrackedIdentityMatches(a, b) {
-		return true
-	}
-	same := isHTTPSRemote(a) && isHTTPSRemote(b) ||
-		isSSHRemote(a) && isSSHRemote(b) &&
-			strings.HasPrefix(a, "ssh://") == strings.HasPrefix(b, "ssh://")
-	// SCP paths are relative to the SSH user's home directory.
-	if same && isSSHRemote(a) && !strings.HasPrefix(a, "ssh://") && scpUser(a) != scpUser(b) {
-		return false
-	}
-	id := RemoteIdentity(a)
-	return same && id != "" && id == RemoteIdentity(b)
+	key := HistoryRemoteIdentity(a)
+	return key != "" && key == HistoryRemoteIdentity(b)
 }
 
 func scpUser(remote string) string {

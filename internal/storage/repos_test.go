@@ -362,6 +362,18 @@ func TestMoveRepo(t *testing.T) {
 		assert.Equal(t, repo.ID, fetched.ID)
 	})
 
+	t.Run("preserves the source of an unchanged identity", func(t *testing.T) {
+		db := openTestDB(t)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		repo, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:org/project.git", "remote")
+		require.NoError(t, err)
+		require.NoError(t, db.MoveRepo(repo.ID, t.TempDir(), repo.Identity))
+		moved, err := db.GetRepoByIdentity(repo.Identity)
+		require.NoError(t, err)
+		require.NotNil(t, moved)
+		assert.Equal(t, "remote", moved.IdentitySource)
+	})
+
 	t.Run("preserves jobs after move", func(t *testing.T) {
 		db, repo := setupDBAndRepo(t, "move-jobs-test")
 		commit := createCommit(t, db, repo.ID, "abc123")
