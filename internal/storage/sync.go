@@ -420,8 +420,10 @@ func (db *DB) GetRepoByIdentity(identity string) (*Repo, error) {
 // Sync-only owners historically used the identity as their unique root.
 // If that root is taken, use a synthetic root outside the absolute paths
 // used by checkouts. Ownership is determined by identity and source.
-const syncRootPrefix = "sync://"
-const placeholderSQL = "(root_path = identity OR root_path GLOB '" + syncRootPrefix + "*')"
+const (
+	syncRootPrefix = "sync://"
+	placeholderSQL = "(root_path = identity OR root_path GLOB '" + syncRootPrefix + "*')"
+)
 
 // IsSyncPlaceholder reports whether the repository has no local checkout.
 func (r Repo) IsSyncPlaceholder() bool {
