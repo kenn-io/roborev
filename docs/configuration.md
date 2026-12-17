@@ -1578,8 +1578,9 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `auth_key_file` | string | empty | Owner-only file containing the shared key. See [Daemon authentication](#daemon-authentication) | No |
 | `daemon_tls.*` | table | empty | Mutual TLS files for the daemon's TCP listener; see [Transport security](#transport-security) | No |
 | `web.enabled` | bool | true | Serve the embedded browser application on a separate listener | No |
-| `web.listen` | string | 127.0.0.1:0 | Loopback browser listener address. Port 0 selects an available ephemeral port | No |
+| `web.listen` | string | 127.0.0.1:0 | Browser listener address. Port 0 selects an available port. A non-loopback address requires `web.allowed_origins` and a browser token or daemon auth key | No |
 | `web.public_origin` | string | - | Exact HTTPS origin exposed by a reverse proxy | No |
+| `web.allowed_origins` | array | `[]` | Exact non-loopback HTTP or HTTPS origins for token or shared-key login | No |
 | `web.base_path` | string | - | Optional canonical routing prefix, without a trailing slash; not a same-origin security boundary | No |
 | `web.auth_mode` | string | - | Browser admission mode; set `proxy` to delegate admission to an external access boundary | No |
 | `web.auth_token` | string | - | Base64url-encoded 32-byte random token exchanged for a process-local browser session | No |
@@ -1742,10 +1743,10 @@ the loopback CLI API. Local browser access works without additional
 configuration: `roborev ui` starts the daemon when needed and opens the
 runtime-advertised browser origin.
 
-To expose that listener through an HTTPS reverse proxy, keep the daemon-side
-listener on loopback and configure an exact public origin. Roborev can either
-authenticate browsers with its own token or delegate admission to the proxy and
-private network.
+To use an HTTPS reverse proxy on the same host, keep the daemon-side listener on
+loopback and configure an exact public origin. Roborev can either authenticate
+browsers with its own token or delegate admission to the proxy and private
+network.
 
 For Roborev token authentication, generate a compatible base64url value with:
 
@@ -1781,6 +1782,15 @@ A configured browser token takes precedence over the shared key for browser
 login. When the key comes from the environment, doctor checks its own
 environment, which may differ from the daemon service environment.
 
+For a [proxy in another container](web-ui.md#proxy-in-another-container), set
+`web.listen` to an address the proxy can reach and set `web.allowed_origins` to
+a nonempty list of exact origins without paths or wildcards. The list requires a
+browser token or daemon auth key and cannot be combined with
+`auth_mode = "proxy"`. Roborev also accepts `public_origin` if configured. On a
+non-loopback listener, the first listed origin provides the browser URL when
+`public_origin` is absent. All sessions on that listener are remote. Use a
+trusted network because plain HTTP exposes credentials and session data.
+
 To use the reverse proxy or private network as the admission boundary instead,
 configure proxy authentication and omit both token settings:
 
@@ -1809,10 +1819,8 @@ the browser uses its normal session credentials afterward.
 
 The proxy must preserve the public `Host`, set conventional forwarding headers,
 and avoid buffering `/api/stream/events` and streamed `/api/job/output`
-responses. The public origin must match the browser origin exactly and must use
-HTTPS for remote access. Roborev rejects non-loopback browser listener addresses
-so credentials are never sent over a plaintext network hop. The CLI API remains
-private on its original listener.
+responses. Proxy authentication requires a loopback listener and an exact HTTPS
+`public_origin`. The CLI API remains private on its original listener.
 
 The browser session cookie uses `/` when `base_path` is empty and
 `base_path + "/"` when a prefix is configured. That path scope reduces

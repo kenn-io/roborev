@@ -249,7 +249,7 @@ func (cw *ConfigWatcher) reloadConfig() error {
 
 	// Log what changed (for debugging)
 	logConfigChanges(oldCfg, newCfg)
-	if requestedWeb != oldCfg.Web {
+	if !reflect.DeepEqual(requestedWeb, oldCfg.Web) {
 		log.Printf("Config change: [web] settings changed (requires daemon restart to take effect)")
 	}
 	if requestedMCP != oldCfg.MCP {

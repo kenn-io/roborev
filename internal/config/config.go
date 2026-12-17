@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -187,13 +188,14 @@ type TUIConfig struct {
 }
 
 type WebConfig struct {
-	Enabled       bool   `toml:"enabled" comment:"Serve the browser application on a separate listener."`
-	Listen        string `toml:"listen" comment:"Loopback browser listener address. Port 0 selects an ephemeral port."`
-	PublicOrigin  string `toml:"public_origin" comment:"Exact HTTPS browser origin used by a reverse proxy."`
-	BasePath      string `toml:"base_path" comment:"Optional browser routing prefix; not a same-origin security boundary."`
-	AuthMode      string `toml:"auth_mode" comment:"Browser admission mode. Set proxy to trust an external access boundary."`
-	AuthToken     string `toml:"auth_token" sensitive:"true" comment:"Token exchanged for a process-local browser session."`
-	AuthTokenFile string `toml:"auth_token_file" comment:"Host-local file containing the browser auth token."`
+	Enabled        bool     `toml:"enabled" comment:"Serve the browser application on a separate listener."`
+	Listen         string   `toml:"listen" comment:"Browser listener address. Port 0 selects an ephemeral port. Non-loopback requires allowed_origins and a token or auth_key."`
+	PublicOrigin   string   `toml:"public_origin" comment:"Exact HTTPS browser origin used by a reverse proxy."`
+	AllowedOrigins []string `toml:"allowed_origins" comment:"Exact non-loopback HTTP or HTTPS browser origins. Requires a token or auth_key."`
+	BasePath       string   `toml:"base_path" comment:"Optional browser routing prefix; not a same-origin security boundary."`
+	AuthMode       string   `toml:"auth_mode" comment:"Browser admission mode. Set proxy to trust an external access boundary."`
+	AuthToken      string   `toml:"auth_token" sensitive:"true" comment:"Token exchanged for a process-local browser session."`
+	AuthTokenFile  string   `toml:"auth_token_file" comment:"Host-local file containing the browser auth token."`
 }
 
 // DaemonTLSConfig enables mutual TLS on the daemon's TCP API listener with
@@ -1368,9 +1370,8 @@ func normalizeWebConfig(web *WebConfig, authKeyConfigured bool) error {
 	if err != nil {
 		return fmt.Errorf("web listen address: %w", err)
 	}
-	loopback := isLoopbackHost(host)
-	if !loopback {
-		return fmt.Errorf("web listener must use a loopback address")
+	if !isLoopbackHost(host) && len(web.AllowedOrigins) == 0 {
+		return fmt.Errorf("non-loopback web listener requires allowed_origins")
 	}
 
 	if web.BasePath != "" {
@@ -1386,16 +1387,33 @@ func normalizeWebConfig(web *WebConfig, authKeyConfigured bool) error {
 	if web.AuthMode == WebAuthModeProxy && (web.AuthToken != "" || web.AuthTokenFile != "") {
 		return fmt.Errorf("web proxy auth mode must not configure auth_token or auth_token_file")
 	}
+	if web.AuthMode == WebAuthModeProxy && len(web.AllowedOrigins) != 0 {
+		return fmt.Errorf("web proxy auth mode must not configure allowed_origins")
+	}
 	resolvedToken, err := web.ResolveAuthToken()
 	if err != nil {
 		return err
 	}
+	if len(web.AllowedOrigins) != 0 && resolvedToken == "" && !authKeyConfigured {
+		return fmt.Errorf("web auth token or auth_key is required for allowed_origins")
+	}
+	var origins []string
+	for i, raw := range web.AllowedOrigins {
+		origin, err := normalizeWebOrigin(raw, true)
+		if err != nil {
+			return fmt.Errorf("allowed_origins[%d]: %w", i, err)
+		}
+		if !slices.Contains(origins, origin) {
+			origins = append(origins, origin)
+		}
+	}
+	web.AllowedOrigins = origins
 
 	if web.AuthMode == WebAuthModeProxy && web.PublicOrigin == "" {
 		return fmt.Errorf("web proxy auth mode requires a public origin")
 	}
 	if web.PublicOrigin != "" {
-		origin, err := normalizeWebOrigin(web.PublicOrigin)
+		origin, err := normalizeWebOrigin(web.PublicOrigin, false)
 		if err != nil {
 			return err
 		}
@@ -1490,7 +1508,7 @@ func ValidateWebAuthToken(token string) error {
 	return nil
 }
 
-func normalizeWebOrigin(raw string) (string, error) {
+func normalizeWebOrigin(raw string, listed bool) (string, error) {
 	origin, err := url.Parse(raw)
 	if err != nil || origin.Scheme == "" || origin.Host == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
 		return "", fmt.Errorf("web public origin must be an exact HTTP or HTTPS origin")
@@ -1503,7 +1521,19 @@ func normalizeWebOrigin(raw string) (string, error) {
 	if hostname == "" {
 		return "", fmt.Errorf("web public origin must include a hostname")
 	}
-	if scheme == "http" && !isLoopbackHost(hostname) {
+	if listed {
+		if isLoopbackHost(hostname) {
+			return "", fmt.Errorf("listed web origins must be non-loopback")
+		}
+		if strings.ContainsAny(raw, "*?#") || strings.HasSuffix(origin.Host, ":") {
+			return "", fmt.Errorf("expected an exact HTTP or HTTPS origin")
+		}
+		if port := origin.Port(); port != "" {
+			if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+				return "", fmt.Errorf("invalid web origin port")
+			}
+		}
+	} else if scheme == "http" && !isLoopbackHost(hostname) {
 		return "", fmt.Errorf("web public origin must use HTTPS unless it is loopback")
 	}
 	port := origin.Port()

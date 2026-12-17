@@ -82,6 +82,10 @@ func (s *Server) newBrowserHandler(
 			writeBrowserError(w, http.StatusBadRequest, "invalid_host")
 			return
 		}
+		if policy.matchOriginHost && request.Header.Values("Origin") != nil && policy.ValidateOrigin(request) != nil {
+			writeBrowserError(w, http.StatusForbidden, "invalid_origin")
+			return
+		}
 		normalizedPath, redirect, err := normalizeBrowserPath(request.URL.Path, basePath)
 		if err != nil {
 			http.NotFound(w, request)
@@ -452,6 +456,16 @@ func copyBrowserHeaders(destination, source http.Header) {
 	}
 }
 
+// For a list of origins the validated browser scheme can differ from the
+// advertised URL. The connection from the reverse proxy is always plain HTTP.
+func (p BrowserPolicy) setCookie(w http.ResponseWriter, request *http.Request, cookie *http.Cookie) {
+	if p.matchOriginHost {
+		scheme, _, _ := strings.Cut(request.Header.Get("Origin"), "://")
+		cookie.Secure = strings.EqualFold(scheme, "https")
+	}
+	http.SetCookie(w, cookie)
+}
+
 func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy BrowserPolicy, sessions *BrowserSessionManager) {
 	switch {
 	case request.Method == http.MethodPost && request.URL.Path == "/api/ui/session/login":
@@ -478,7 +492,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 			writeBrowserError(w, http.StatusUnauthorized, "web_session_required")
 			return
 		}
-		http.SetCookie(w, sessions.Cookie(credentials.Ambient))
+		policy.setCookie(w, request, sessions.Cookie(credentials.Ambient))
 		writeBrowserCredentials(w, credentials)
 	case request.Method == http.MethodPost && request.URL.Path == "/api/ui/session/bootstrap":
 		if !browserBootstrapOriginAllowed(request, policy) {
@@ -506,7 +520,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 				err = ErrWebSessionRequired
 			}
 			if err == nil {
-				http.SetCookie(w, sessions.Cookie(credentials.Ambient))
+				policy.setCookie(w, request, sessions.Cookie(credentials.Ambient))
 			}
 		}
 		if err != nil {
@@ -529,7 +543,7 @@ func handleBrowserSession(w http.ResponseWriter, request *http.Request, policy B
 			return
 		}
 		sessions.Logout(ambient)
-		http.SetCookie(w, sessions.ExpiredCookie())
+		policy.setCookie(w, request, sessions.ExpiredCookie())
 		w.WriteHeader(http.StatusNoContent)
 	case request.Method == http.MethodGet && request.URL.Path == "/api/ui/session":
 		writeBrowserSessionStatus(w, request, policy, sessions)

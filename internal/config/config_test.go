@@ -5377,11 +5377,19 @@ func TestSaveGlobalToRejectsInvalidWebConfig(t *testing.T) {
 			wantErr: "base64url-encoded 32-byte",
 		},
 		{
-			name: "non-loopback listener",
+			name: "non-loopback listener without origins",
 			mutate: func(web *WebConfig) {
 				web.Listen = "0.0.0.0:7374"
 			},
-			wantErr: "loopback",
+			wantErr: "allowed_origins",
+		},
+		{
+			name: "non-loopback listener without credentials",
+			mutate: func(web *WebConfig) {
+				web.Listen = "0.0.0.0:7374"
+				web.AllowedOrigins = []string{"http://server.local:7374"}
+			},
+			wantErr: "auth token",
 		},
 		{
 			name: "unauthenticated public origin",
@@ -5421,18 +5429,41 @@ func TestWebConfigDefaultsAndSensitiveToken(t *testing.T) {
 
 func TestWebConfigNormalization(t *testing.T) {
 	const strongToken = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
+	const remote = "[web]\nlisten = '0.0.0.0:7374'\n"
+	const token = "auth_token = '" + strongToken + "'\n"
+	const listed = "allowed_origins = ['http://server.local:7374']\n"
 	tests := []struct {
 		name         string
 		contents     string
 		wantOrigin   string
+		wantAllowed  []string
 		wantAuthMode string
 		wantErr      string
 	}{
+		{
+			name: "canonical listed origins", contents: remote + token +
+				"allowed_origins = ['HTTP://SERVER.LOCAL:80', 'https://reviews.example.com:443', 'http://server.local', 'http://192.0.2.10:7374']",
+			wantAllowed: []string{"http://server.local", "https://reviews.example.com", "http://192.0.2.10:7374"},
+		},
+		{
+			name: "shared key remote bind", contents: "auth_key = '" + strings.Repeat("a", 64) + "'\n" + remote + listed,
+			wantAllowed: []string{"http://server.local:7374"},
+		},
+		{name: "no credential", contents: remote + listed, wantErr: "auth token"},
+		{name: "empty list", contents: remote + token + "allowed_origins = []", wantErr: "allowed_origins"},
+		{name: "loopback bind without token", contents: "[web]\n" + listed, wantErr: "auth token"},
+		{name: "https without token", contents: remote + "allowed_origins = ['https://reviews.example.com']", wantErr: "auth token"},
+		{name: "proxy with list", contents: "[web]\nauth_mode = 'proxy'\npublic_origin = 'https://reviews.example.com'\n" + listed, wantErr: "allowed_origins"},
+		{name: "listed loopback", contents: remote + token + "allowed_origins = ['http://[::1]']", wantErr: "non-loopback"},
+		{name: "listed path", contents: remote + token + "allowed_origins = ['http://server.local/path']", wantErr: "allowed_origins"},
+		{name: "listed wildcard", contents: remote + token + "allowed_origins = ['https://*.example.com']", wantErr: "allowed_origins"},
+		{name: "listed invalid port", contents: remote + token + "allowed_origins = ['http://server.local:65536']", wantErr: "port"},
+		{name: "list keeps public origin HTTPS", contents: remote + token + listed + "public_origin = 'http://server.local'", wantErr: "HTTPS"},
 		{name: "loopback defaults", contents: "[web]\nlisten = \"127.0.0.1:0\"\n"},
 		{name: "canonical public origin", contents: "[web]\npublic_origin = \"HTTPS://REVIEWS.EXAMPLE.COM:443\"\nauth_token = \"" + strongToken + "\"\n", wantOrigin: "https://reviews.example.com"},
 		{name: "shared key public origin", contents: "auth_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n[web]\npublic_origin = \"https://reviews.example.com\"\n", wantOrigin: "https://reviews.example.com"},
 		{name: "reject shared key remote HTTP", contents: "auth_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n[web]\npublic_origin = \"http://reviews.example.com\"\n", wantErr: "HTTPS"},
-		{name: "reject shared key remote bind", contents: "auth_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\n", wantErr: "loopback"},
+		{name: "reject shared key remote bind without origins", contents: "auth_key = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\n", wantErr: "allowed_origins"},
 		{name: "proxy authentication", contents: "[web]\nlisten = \"127.0.0.1:7374\"\npublic_origin = \"https://reviews.example.com\"\nauth_mode = \"proxy\"\n", wantOrigin: "https://reviews.example.com", wantAuthMode: WebAuthModeProxy},
 		{name: "reject unknown auth mode", contents: "[web]\nauth_mode = \"trusted\"\n", wantErr: "auth mode"},
 		{name: "reject proxy mode without origin", contents: "[web]\nauth_mode = \"proxy\"\n", wantErr: "public origin"},
@@ -5443,9 +5474,9 @@ func TestWebConfigNormalization(t *testing.T) {
 		{name: "reject origin userinfo", contents: "[web]\npublic_origin = \"https://user@reviews.example.com\"\n", wantErr: "origin"},
 		{name: "reject remote HTTP", contents: "[web]\npublic_origin = \"http://reviews.example.com\"\n", wantErr: "HTTPS"},
 		{name: "reject unauthenticated proxy origin", contents: "[web]\nlisten = \"127.0.0.1:7374\"\npublic_origin = \"https://reviews.example.com\"\n", wantErr: "auth token"},
-		{name: "reject unauthenticated remote bind", contents: "[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\n", wantErr: "loopback"},
+		{name: "reject unauthenticated remote bind", contents: "[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\n", wantErr: "allowed_origins"},
 		{name: "reject weak remote token", contents: "[web]\nlisten = \"127.0.0.1:7374\"\npublic_origin = \"https://reviews.example.com\"\nauth_token = \"secret\"\n", wantErr: "base64url-encoded 32-byte"},
-		{name: "reject authenticated remote bind", contents: "[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\nauth_token = \"" + strongToken + "\"\n", wantErr: "loopback"},
+		{name: "reject authenticated remote bind without origins", contents: "[web]\nlisten = \"0.0.0.0:7374\"\npublic_origin = \"https://reviews.example.com\"\nauth_token = \"" + strongToken + "\"\n", wantErr: "allowed_origins"},
 		{name: "reject empty origin hostname", contents: "[web]\npublic_origin = \"https://:443\"\nauth_token = \"" + strongToken + "\"\n", wantErr: "origin"},
 	}
 	for _, tt := range tests {
@@ -5459,7 +5490,35 @@ func TestWebConfigNormalization(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantOrigin, cfg.Web.PublicOrigin)
+			assert.Equal(t, tt.wantAllowed, cfg.Web.AllowedOrigins)
 			assert.Equal(t, tt.wantAuthMode, cfg.Web.AuthMode)
+		})
+	}
+}
+
+func TestWebAllowedOriginsCredentialSources(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	keyFile := filepath.Join(dir, "key")
+	key := strings.Repeat("a", 64)
+	writeSecretFixture(t, tokenFile, "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY")
+	writeSecretFixture(t, keyFile, key)
+	for _, tc := range []struct{ name, global, web string }{
+		{"token file", "", fmt.Sprintf("auth_token_file = %q", tokenFile)},
+		{"key file", fmt.Sprintf("auth_key_file = %q", keyFile), ""},
+		{"environment", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "environment" {
+				t.Setenv("ROBOREV_AUTH_KEY", key)
+			}
+			path := filepath.Join(t.TempDir(), "config.toml")
+			contents := tc.global + "\n[web]\nlisten = '0.0.0.0:7374'\nallowed_origins = ['http://server.local']\n" + tc.web
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+			cfg, err := LoadGlobalFrom(path)
+			require.NoError(t, err)
+			require.NoError(t, cfg.ResolveAuthKey())
+			assert.Equal(t, []string{"http://server.local"}, cfg.Web.AllowedOrigins)
 		})
 	}
 }

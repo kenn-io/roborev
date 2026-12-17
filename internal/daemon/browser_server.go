@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"go.kenn.io/roborev/internal/config"
@@ -35,7 +36,7 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	if authToken == "" && web.AuthMode != config.WebAuthModeProxy {
 		sharedKey = s.authKey
 	}
-	endpoint, err := ResolveBrowserEndpoint(ctx, web)
+	endpoint, err := ResolveBrowserEndpoint(ctx, web, authToken != "" || sharedKey != "")
 	if err != nil {
 		return nil, err
 	}
@@ -48,9 +49,6 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 	fail := func(err error) (*BrowserRuntimeInfo, error) {
 		_ = endpoint.Listener.Close()
 		return nil, err
-	}
-	if sharedKey != "" {
-		endpoint.authentication = "token"
 	}
 	policy, err := NewBrowserPolicy(endpoint, s.webDevOrigin)
 	if err != nil {
@@ -129,7 +127,21 @@ func (s *Server) startBrowserServer(ctx context.Context, web config.WebConfig) (
 }
 
 func waitForBrowserReady(endpoint BrowserEndpoint, basePath string, serveErrCh <-chan error, startupKey string) error {
-	client, err := roborevclient.NewWithHTTPClient("http://"+endpoint.DialAddress+basePath, &http.Client{Timeout: 200 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
+	host := endpoint.Address
+	if endpoint.nonLoopback {
+		// The bind address isn't implicitly trusted as a browser Host.
+		origin, err := url.Parse(endpoint.Origin)
+		if err != nil {
+			return err
+		}
+		host = origin.Host
+	}
+	client, err := roborevclient.NewWithHTTPClient("http://"+endpoint.DialAddress+basePath, &http.Client{
+		// Never send the startup key through an environment HTTP proxy.
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		Timeout:       200 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	})
 	if err != nil {
 		return err
 	}
@@ -144,7 +156,7 @@ func waitForBrowserReady(endpoint BrowserEndpoint, basePath string, serveErrCh <
 		default:
 		}
 		response, err := client.PingRaw(context.Background(), func(_ context.Context, req *http.Request) error {
-			req.Host = endpoint.Address
+			req.Host = host
 			if startupKey != "" {
 				req.Header.Set("Authorization", "Bearer "+startupKey)
 			}

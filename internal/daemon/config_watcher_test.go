@@ -269,18 +269,23 @@ func TestConfigWatcherPreservesRestartRequiredWebConfig(t *testing.T) {
 	h := newConfigWatcherHarness(t, `[web]
 listen = "127.0.0.1:7400"
 public_origin = "https://reviews.example.com"
+allowed_origins = ["http://server.local:7374"]
 auth_token = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY"
 `)
 
 	h.updateConfigAndWait(t, `[web]
 listen = "127.0.0.1:7500"
 public_origin = "https://review-ui.example.com"
+allowed_origins = ["http://192.0.2.10:7374"]
 auth_token = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU"
 `)
 
-	assert.Equal(t, "127.0.0.1:7400", h.Watcher.Config().Web.Listen)
-	assert.Equal(t, "https://reviews.example.com", h.Watcher.Config().Web.PublicOrigin)
-	assert.Equal(t, testBrowserAuthToken, h.Watcher.Config().Web.AuthToken)
+	a := assert.New(t)
+	web := h.Watcher.Config().Web
+	a.Equal("127.0.0.1:7400", web.Listen)
+	a.Equal("https://reviews.example.com", web.PublicOrigin)
+	a.Equal([]string{"http://server.local:7374"}, web.AllowedOrigins)
+	a.Equal(testBrowserAuthToken, web.AuthToken)
 }
 
 func TestConfigWatcherPreservesRestartRequiredMCPConfig(t *testing.T) {
