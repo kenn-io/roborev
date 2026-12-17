@@ -214,3 +214,58 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	assert.Contains(t, output, "Found 1 branch(es) with failed reviews: feature")
 	assert.ErrorContains(t, err, "refine failed on 1 branch(es): feature")
 }
+
+func TestRefineReusesOpenRangeFailureAcrossClones(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	repo.CheckoutNewBranch("feature")
+	head := repo.CommitFile("next.go", "package source\n", "Feature")
+	repo.AddRemote("origin", "https://example.com/team/project.git")
+	chdir(t, repo.Dir)
+	db := testutil.OpenTestDB(t)
+	other, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project", "remote")
+	require.NoError(t, err)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	handler := server.Handler()
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/enqueue" {
+			http.Error(w, "requested fresh review", http.StatusConflict)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+
+	for _, tc := range []struct {
+		name, output string
+		closed       bool
+		wantFixes    int
+	}{
+		{"open failure", "High: missing cancellation check", false, 1},
+		{"closed failure", "High: missing cancellation check", true, 0},
+		{"pass", "No issues found.", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: other.ID, GitRef: base + ".." + head, Branch: "feature", JobType: storage.JobTypeRange, Agent: "test"})
+			require.NoError(t, err)
+			_, err = db.ClaimJob("worker")
+			require.NoError(t, err)
+			require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "", tc.output))
+			if tc.closed {
+				require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+			}
+			fixes := 0
+			err = runRefineHistoryTest(t, repo, base, 2, &agent.FakeAgent{
+				NameStr: "refine-range-test",
+				ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+					fixes++
+					assert.Contains(t, prompt, "missing cancellation check")
+					return "No changes", nil
+				},
+			})
+			// A no-op fix skips this review on the next iteration.
+			require.ErrorContains(t, err, "requested fresh review")
+			assert.Equal(t, tc.wantFixes, fixes)
+		})
+	}
+}

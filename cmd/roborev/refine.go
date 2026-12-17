@@ -685,15 +685,20 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					// exact same HEAD - if HEAD has moved, we want a fresh review.
 					fmt.Printf("Waiting for in-progress branch review (job %d)...\n", existingJob.ID)
 					jobID = existingJob.ID
-				} else if stall.pendingFixSHA != "" {
-					// A completed range review is no longer a pending job. Read it
-					// after the pending lookup so a result completed between the two
-					// queries is recovered before the iteration limit or another enqueue.
+				} else {
+					// Check the exact range after pending jobs so we also catch
+					// a review that finished between the two lookups.
 					review, err = client.GetReviewBySHA(ctx, repoPath, rangeRef)
 					if err != nil {
-						return fmt.Errorf("fetch pending branch review: %w", err)
+						return fmt.Errorf("fetch branch review: %w", err)
 					}
-					if review != nil && review.Closed && review.Verdict() != "P" {
+					if review != nil && stall.pendingFixSHA == "" {
+						// Only a pending fix can be confirmed by a previous pass.
+						if review.Closed || skippedReviews[review.ID] || review.Verdict() != "F" ||
+							review.Job == nil || !isFixCandidateJob(*review.Job) {
+							review = nil
+						}
+					} else if review != nil && review.Closed && review.Verdict() != "P" {
 						stall.reset()
 						review = nil
 					}
