@@ -56,7 +56,6 @@ var registerContentFunctions = sync.OnceValue(func() error {
 		return err
 	}
 	for name, scalar := range map[string]func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error){
-		"roborev_sync_revision":         sqlSyncRevision,
 		"zstd_compress":                 sqlZstdCompress,
 		"zstd_decompress":               sqlZstdDecompress,
 		"roborev_parse_verdict":         sqlParseVerdict,

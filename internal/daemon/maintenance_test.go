@@ -611,6 +611,7 @@ func TestNamedSyncStatusAndManualFailure(t *testing.T) {
 		"two": {PostgresURL: "url", Repos: []string{"two"}},
 	}}
 	require.NoError(t, db.EnableSyncTargets(t.Context(), cfg))
+	server.configWatcher.Config().Sync = cfg
 	for _, name := range []string{"one", "removed", "other"} {
 		repo, err := db.GetOrCreateRepo(filepath.Join(dir, name), name)
 		require.NoError(t, err)
@@ -632,7 +633,8 @@ func TestNamedSyncStatusAndManualFailure(t *testing.T) {
 	status, err := server.humaSyncStatus(t.Context(), nil)
 	require.NoError(t, err)
 	require.Len(t, status.Body.Targets, 2)
-	a.Equal(1, status.Body.DormantPending)
+	a.Equal(2, status.Body.DormantPending)
+	a.Equal("1h", status.Body.Interval)
 	a.Equal("one", status.Body.Targets[0].Name)
 	a.Equal(1, status.Body.Targets[0].PendingPush.Jobs)
 	a.Equal(0, status.Body.Targets[1].PendingPush.Jobs)

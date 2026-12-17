@@ -4650,6 +4650,11 @@ func (s *Server) humaSyncStatus(
 	resp := &SyncStatusOutput{}
 	cfg := s.configWatcher.Config()
 	resp.Body.Interval = cfg.Sync.Interval
+	if cfg.Sync.Named() {
+		if interval, err := time.ParseDuration(resp.Body.Interval); err != nil || interval <= 0 {
+			resp.Body.Interval = "1h"
+		}
+	}
 	resp.Body.MachineName = cfg.Sync.MachineName
 	resp.Body.Warnings = cfg.Sync.Validate()
 	dormant, dormantErr := s.db.DormantSyncCount(ctx)

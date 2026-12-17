@@ -167,6 +167,7 @@ func (c SyncConfig) TargetFor(identity string) string {
 	var match string
 	for name, target := range c.Targets {
 		for _, repo := range target.Repos {
+			repo = strings.TrimSpace(repo)
 			if repo == identity || SameRemoteIdentity(repo, identity) {
 				if match != "" {
 					return ""
@@ -195,7 +196,8 @@ func (c SyncConfig) ValidateTargets() error {
 			return fmt.Errorf("targets.%s requires postgres_url and a nonempty repos list", name)
 		}
 		for _, repo := range target.Repos {
-			if strings.TrimSpace(repo) == "" {
+			repo = strings.TrimSpace(repo)
+			if repo == "" {
 				return fmt.Errorf("targets.%s has an empty repository identity", name)
 			}
 			for previous, other := range seen {

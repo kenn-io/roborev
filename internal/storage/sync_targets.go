@@ -2,9 +2,7 @@ package storage
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql/driver"
-	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"time"
@@ -51,26 +49,15 @@ func sqlSyncTarget(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value
 	return nullString(cfg.TargetFor(identity)), nil
 }
 
-func sqlSyncRevision(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-	value, ok := args[0].(string)
-	if !ok {
-		return nil, fmt.Errorf("expected sync revision text")
-	}
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:]), nil
-}
-
 // Pin the same attempt fields as NewJobSyncMark, including same-second
-// changes. Hash the canonical tuple to avoid storing review text in the
-// ledger. Prompt retention itself must never invalidate a job acknowledgment.
-const jobRevisionSQL = `roborev_sync_revision(json_array(
-	j.updated_at, j.token_usage, j.status, j.session_id, j.agent_invoked,
-	j.agent, j.model, j.provider, j.error, j.started_at, j.finished_at,
-	j.enqueued_at, j.source_machine_id, j.rubric_sha256))`
+// changes. Prompt retention must never invalidate a job acknowledgment.
+const jobRevisionSQL = `json_array(
+ j.updated_at, j.token_usage, j.status, j.session_id, j.agent_invoked,
+ j.agent, j.model, j.provider, j.error, j.started_at, j.finished_at,
+ j.enqueued_at, j.source_machine_id, j.rubric_sha256)`
 
-const reviewRevisionSQL = `roborev_sync_revision(json_array(
-	r.updated_at, r.closed, r.updated_by_machine_id, j.enqueued_at, j.source_machine_id,
-	r.output, CAST(r.structured_output AS TEXT), r.verdict_bool, r.reviewed_file_count, r.excluded_file_count))`
+const reviewRevisionSQL = `json_array(
+ r.updated_at, r.closed, r.updated_by_machine_id, j.enqueued_at, j.source_machine_id)`
 
 // Responses are immutable. Their UUID alone identifies the revision.
 const responseRevisionSQL = `r.uuid`
@@ -78,11 +65,17 @@ const responseRevisionSQL = `r.uuid`
 const jobAckSQL = `SELECT 1 FROM sync_target_acks a WHERE a.target = j.sync_target
 	AND a.record_type = 'job' AND a.record_uuid = j.uuid`
 
-const (
-	jobAcknowledgedSQL    = `EXISTS (` + jobAckSQL + ` AND a.revision = ` + jobRevisionSQL + `)`
-	reviewAcknowledgedSQL = `EXISTS (SELECT 1 FROM sync_target_acks a WHERE a.target = j.sync_target
-	AND a.record_type = 'review' AND a.record_uuid = r.uuid AND a.revision = ` + reviewRevisionSQL + `)`
-)
+const jobAcknowledgedSQL = `EXISTS (` + jobAckSQL + ` AND a.revision = ` + jobRevisionSQL + `)`
+
+// A database previously used by this target must receive its own latest
+// revision. A new database inherits the any-database baseline, avoiding backfill.
+const currentJobAcknowledgedSQL = `EXISTS (` + jobAckSQL + ` AND a.revision = ` + jobRevisionSQL + `
+ AND (a.database_id = ?4 OR NOT EXISTS (` + jobAckSQL + ` AND a.database_id = ?4)))`
+const currentReviewAcknowledgedSQL = `EXISTS (SELECT 1 FROM sync_target_acks a
+ WHERE a.target = j.sync_target AND a.record_type = 'review' AND a.record_uuid = r.uuid
+ AND a.revision = ` + reviewRevisionSQL + ` AND (a.database_id = ?4 OR NOT EXISTS
+ (SELECT 1 FROM sync_target_acks prior WHERE prior.target = j.sync_target
+ AND prior.database_id = ?4 AND prior.record_type = 'review' AND prior.record_uuid = r.uuid)))`
 
 const eligibleReviewSQL = `r.uuid IS NOT NULL AND (r.structured_output IS NOT NULL
 	OR j.job_type NOT IN ('review','range','dirty','synthesis','compact','goal_review'))`
@@ -95,6 +88,8 @@ const pendingResponseSQL = `r.uuid IS NOT NULL AND r.source_machine_id = ?3
 // any metadata. A missing or reassigned route leaves the binding dormant.
 const targetRoutesSQL = `WITH routes AS MATERIALIZED (
 	SELECT id, roborev_sync_target(?1, identity) AS target FROM repos
+ WHERE id IN (SELECT DISTINCT repo_id FROM review_jobs
+ WHERE sync_target IS NOT NULL AND (?2 = '' OR sync_target = ?2))
 )`
 
 const (
@@ -110,15 +105,15 @@ const targetResumeSQL = `(SELECT parent.uuid FROM review_jobs parent
 
 // A replacement receives only pending revisions. Select a previously sent
 // parent in the same batch scan only if a pending child needs it for its FK.
-const targetJobPendingSQL = `(NOT ` + jobAcknowledgedSQL + ` OR (
+const targetJobPendingSQL = `(NOT ` + currentJobAcknowledgedSQL + ` OR (
 	NOT EXISTS (` + jobAckSQL + ` AND a.database_id = ?4)
 	AND (EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = j.id AND ` + eligibleReviewSQL + `
-		AND NOT ` + reviewAcknowledgedSQL + `)
+		AND NOT ` + currentReviewAcknowledgedSQL + `)
 	OR EXISTS (SELECT 1 FROM responses r WHERE r.job_id = j.id AND ` + pendingResponseSQL + `))))`
 
 // Repair attempt metadata only for reviews already sent to this database.
 // A parent required by a new comment must not replay an unchanged review.
-const targetReviewPendingSQL = eligibleReviewSQL + ` AND (NOT ` + reviewAcknowledgedSQL + `
+const targetReviewPendingSQL = eligibleReviewSQL + ` AND (NOT ` + currentReviewAcknowledgedSQL + `
 	OR EXISTS (SELECT 1 FROM sync_target_acks ja JOIN sync_target_acks ra
 		ON ra.target = ja.target AND ra.database_id = ja.database_id
 		WHERE ja.target = j.sync_target AND ja.database_id = ?4
@@ -150,7 +145,7 @@ func (q targetQueue) reviews(ctx context.Context, after, through int64, limit in
 	if q.name == "" {
 		return q.db.reviewsToSync(q.machineID, after, through, limit)
 	}
-	return scanSyncReviews(q.db.QueryContext(ctx, targetRoutesSQL+syncReviewColumns+reviewAcknowledgedSQL+", "+
+	return scanSyncReviews(q.db.QueryContext(ctx, targetRoutesSQL+syncReviewColumns+currentReviewAcknowledgedSQL+", "+
 		reviewRevisionSQL+" FROM reviews r"+targetChildSQL+`
 		AND r.job_id > ?5 AND r.job_id <= ?6 AND `+targetReviewPendingSQL+`
 		ORDER BY r.job_id LIMIT ?7`, q.db.syncTargets, q.name, q.machineID, q.databaseID, after, through, limit))
@@ -219,9 +214,9 @@ func (db *DB) PendingSync(ctx context.Context, machineID uuid.UUID, target strin
 	}
 	// Child counts include work waiting for a replacement to receive its parent.
 	base := " AND j.source_machine_id = ?3 AND " + route
-	child := " JOIN review_jobs j ON r.job_id = j.id WHERE j.uuid IS NOT NULL" + base + " AND EXISTS (" + jobAckSQL + ") AND "
+	child := " JOIN review_jobs j ON r.job_id = j.id WHERE j.uuid IS NOT NULL" + base + " AND "
 	query := targetRoutesSQL + ` SELECT
-		(SELECT count(*) FROM (SELECT 1 ` + syncJobFrom + base + ` AND NOT ` + jobAcknowledgedSQL + ` LIMIT ?5)),
+		(SELECT count(*) FROM (SELECT 1 ` + syncJobFrom + base + ` AND NOT ` + currentJobAcknowledgedSQL + ` LIMIT ?5)),
 		(SELECT count(*) FROM (SELECT 1 FROM reviews r` + child + targetReviewPendingSQL + ` LIMIT ?5)),
 		(SELECT count(*) FROM (SELECT 1 FROM responses r` + child + pendingResponseSQL + ` LIMIT ?5))`
 	id, err := getSyncState(ctx, db, targetStateKey(target))

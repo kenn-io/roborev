@@ -30,6 +30,9 @@ repos = ["custom-id"]
 	a.Equal("one", c.TargetFor("git@example.test:org/project.git"))
 	a.Equal("one", c.TargetFor("local://project"))
 	a.Equal("two", c.TargetFor("custom-id"))
+	c.Targets["two"] = SyncTarget{PostgresURL: "postgres://example.test/two", Repos: []string{" custom-id "}}
+	a.NoError(c.ValidateTargets())
+	a.Equal("two", c.TargetFor("custom-id"))
 	a.Empty(c.TargetFor("unknown"))
 	a.Equal("postgres://example.test/two", c.ForTarget("two").PostgresURL)
 	c.PostgresURL = "postgres://example.test/legacy"
