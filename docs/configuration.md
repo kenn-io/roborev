@@ -2058,6 +2058,12 @@ The daemon, CLI, hooks and TUI choose the first configured source in this order.
     one is empty. A service-managed daemon needs the variable in its service
     environment.
 
+    Roborev removes both variables from agent processes and commands they run,
+    including post-commit hooks triggered by an agent's `git commit`. If agents
+    run roborev commands or commit with the hook, use `auth_key_file` in global
+    config. The agent needs the same global config and read access to the key
+    file; `ROBOREV_DATA_DIR` is passed through to agent processes.
+
 Use an absolute path or a path starting with `~/` for either file setting.
 Follow the [private secret file rules](#secret-files). On macOS and Linux,
 even root-owned key files must deny all group and other access. A missing,
