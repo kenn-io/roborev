@@ -147,7 +147,7 @@ shasum() { printf '%s\n' unexpected-hash; }
 			require.Len(t, scripts, 1)
 			cmd := exec.CommandContext(t.Context(), bash, "-u", "-c", stubs+scripts[0])
 			cmd.Dir = t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(cmd.Dir, "plan A.md"), []byte("synthetic original"), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(cmd.Dir, "plan A.md"), []byte("synthetic original"), 0o600))
 			cmd.Env = []string{
 				"PATH=" + cmd.Dir, "job=42", "root=c:000003", "issue=plans#abc4",
 				"evidence=The save test disproves the finding on plan A.", "full_id=pin-a", "copy=plan A.md",
