@@ -74,6 +74,7 @@ func TestCodexSkillsEmbedInvocationPolicies(t *testing.T) {
 		"roborev-design-review",
 		"roborev-design-review-branch",
 		"roborev-fix",
+		"roborev-kata-evidence",
 		"roborev-kata-swarm",
 		"roborev-lookahead-review",
 		"roborev-lookahead-review-branch",
@@ -95,6 +96,70 @@ func TestCodexSkillsEmbedInvocationPolicies(t *testing.T) {
 		content, err := fs.ReadFile(codexSkills, path.Join("codex", skill, "agents", "openai.yaml"))
 		require.NoError(t, err, "read policy for %s", skill)
 		assert.Equal(t, wantPolicy, string(content), "policy for %s", skill)
+	}
+}
+
+func TestKataEvidenceSkillCommands(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	content, err := fs.ReadFile(codexSkills, "codex/roborev-kata-evidence/SKILL.md")
+	require.NoError(t, err)
+	fences := regexp.MustCompile("(?s)```bash\n(.*?)\n```")
+	blocks := fences.FindAllStringSubmatch(strings.ReplaceAll(string(content), "\r\n", "\n"), -1)
+	// Simulate a lost reply response and an unavailable original with an
+	// empty PATH so the examples cannot resolve installed CLIs.
+	const stubs = `
+roborev() { printf '%s\n' roborev "$@"; [[ "$1 $2" != "kata comment" ]]; }
+kata() { printf '%s\n' kata "$@"; if [[ "$1" == docbank ]]; then return 42; fi; }
+`
+	for _, tc := range []struct {
+		name, prefix string
+		want         []string
+		wantExit     int
+	}{
+		{
+			name: "lost response reads back the same job once", prefix: "roborev kata comment",
+			want: []string{
+				"roborev", "kata", "comment", "--from-skill", "42", "--refute", "c:000003", "--reason", "false-positive", "-m", "The save test disproves the finding on plan A.",
+				"roborev", "kata", "show", "--from-skill", "42", "--json",
+			},
+		},
+		{
+			name: "native reply uses its own issue and key", prefix: "kata comment",
+			want: []string{"kata", "comment", "plans#abc4", "--confirm", "c:000003", "--body-file", "reply text", "--idempotency-key", "check-a", "--agent"},
+		},
+		{
+			name: "fresh goal review selects B", prefix: "roborev review",
+			want: []string{"roborev", "review", "--from-skill", "--type", "goal", "--agent", "pi", "--wait", "--spec", "design.md", "--plan", "plan B.md"},
+		},
+		{
+			name: "missing original stops at the pin", prefix: "kata docbank attachments get",
+			want:     []string{"kata", "docbank", "attachments", "get", "plans#abc4", "pin-a", "-o", "plan A.md"},
+			wantExit: 42,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var scripts []string
+			for _, block := range blocks {
+				if strings.HasPrefix(block[1], tc.prefix) {
+					scripts = append(scripts, block[1])
+				}
+			}
+			require.Len(t, scripts, 1)
+			cmd := exec.CommandContext(t.Context(), bash, "-eu", "-c", stubs+scripts[0])
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{
+				"PATH=" + cmd.Dir, "job=42", "root=c:000003", "issue=plans#abc4",
+				"evidence=The save test disproves the finding on plan A.", "body=reply text", "key=check-a",
+				"reviewer=pi", "spec=design.md", "plan=plan B.md", "full_id=pin-a", "copy=plan A.md",
+			}
+			out, err := cmd.Output()
+			require.NotNil(t, cmd.ProcessState, "%v", err)
+			assert.Equal(t, tc.wantExit, cmd.ProcessState.ExitCode(), "%v", err)
+			assert.Equal(t, tc.want, strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"))
+		})
 	}
 }
 

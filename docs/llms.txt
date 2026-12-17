@@ -63,7 +63,8 @@ as raw Markdown at /docs/<page>.md.
   comments, finding reassessment, closing, and the review ledger
 - [Agent skills](https://roborev.io/docs/guides/agent-skills.md): the
   `/roborev-fix`, `/roborev-refine`, `/roborev-superpowers`,
-  `/roborev-setup-review`, `/roborev-kata-swarm`, and review skills
+  `/roborev-setup-review`, `/roborev-kata-evidence`, `/roborev-kata-swarm`,
+  and review skills
 - [Code analysis and refactoring](https://roborev.io/docs/guides/assisted-refactoring.md):
   `roborev analyze` types and `roborev fix`
 - [Auto-fix with refine](https://roborev.io/docs/guides/auto-fixing.md): the
@@ -89,8 +90,8 @@ as raw Markdown at /docs/<page>.md.
   HTTP API and server-sent events
 - [Kata integration](https://roborev.io/docs/integrations/kata.md): explicit
   API connection, task context in prompts, findings filed as kata issues or
-  per-finding comments with typed replies, custom rubric archiving, and
-  finding-verification swarms
+  per-finding comments with typed replies, pinned Docbank evidence, custom
+  rubric archiving, and finding-verification swarms
 - [Superpowers and Kata](https://roborev.io/docs/integrations/goal-review.md):
   review specifications, linked plans, and open tasks; carry a feature through
   implementation and verification

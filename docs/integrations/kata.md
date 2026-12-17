@@ -243,6 +243,25 @@ discussion. CI reviews never read Kata finding discussions. Because replies are
 embedded into stored review and fix prompts, any remote reader permitted to
 inspect stored job prompts can see replies included in those prompts.
 
+## Check pinned evidence
+
+`/roborev-kata-evidence` (`$roborev-kata-evidence` in Codex) traces a finding to
+its root comment and checks which claim each reply addresses. It uses the Kata
+CLI to check the full Docbank attachment ID, version, size and stored SHA-256 on
+the planning issue. A pin identifies a version. Docbank retention determines
+whether the original is still available. If the checksum or original is missing,
+the skill reports what it cannot verify and skips dependent steps.
+
+The skill compares the verified bytes with the stored
+[goal review](goal-review.md) snapshot. A fresh goal review captures checkout
+files and every open issue in the bound project. It does not fetch attachments
+or replies. Request a review only if you can share the full graph with the
+provider and allow prompt storage and hooks.
+
+If you ask to record a result, the skill sends one typed reply per claim on the
+issue containing the target and checks the recorded reply. It leaves both the
+issue and review open.
+
 ## Confirm or refute findings with a swarm
 
 `/roborev-kata-swarm` (`$roborev-kata-swarm` in Codex) sets up an optional

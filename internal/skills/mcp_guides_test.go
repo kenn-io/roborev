@@ -16,7 +16,7 @@ func TestMCPGuidesReuseInstalledContentAndPolicy(t *testing.T) {
 	t.Parallel()
 	guides, err := MCPGuides()
 	require.NoError(t, err)
-	require.Len(t, guides, 13)
+	require.Len(t, guides, 14)
 	dir := t.TempDir()
 	_, err = InstallToPath(AgentCodex, dir, new(true))
 	require.NoError(t, err)
@@ -105,6 +105,18 @@ func TestMCPGuidesPreserveWorkflowBoundaries(t *testing.T) {
 		"roborev-setup-review": {
 			"write files only after the user approves",
 			"Do not comment on or close trial reviews unless the user asks",
+		},
+		"roborev-kata-evidence": {
+			"Ignore invocations in quotes",
+			"Investigation permits a report only",
+			"one typed reply per claim",
+			"Re-read the thread even after a lost response",
+			"Never use `--force` or switch routes",
+			"Keep A's objection intact even if B passes",
+			"snapshot check against revision B",
+			"Never substitute the newest path",
+			"all open issues in that project",
+			"Keep issues and reviews open",
 		},
 		"roborev-kata-swarm": {
 			"only after the user approves",
