@@ -3,6 +3,9 @@
   import type { Component } from "svelte";
   import { Button } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
+  import { canRerunJob } from "../../utils/roborev-panel";
+  import { reviewTypeLabel } from "../../utils/roborev-review-type";
+  import AgentOffer from "./AgentOffer.svelte";
   import CodeText from "./CodeText.svelte";
 
   type RichReviewContentComponent = Component<{
@@ -31,6 +34,29 @@
   );
   const failureSummary = $derived(signInFailure?.[1] ?? failureReason);
   const failureDetails = $derived(signInFailure?.[2] ?? "");
+  // The failed review that another agent could rerun: an ordinary review that
+  // failed sign-in. Other reruns keep their agent, and security and design
+  // reviews can have their own.
+  const offerJob = $derived(
+    signInFailure &&
+      selectedJob &&
+      stores.getCapabilities().rerunJob &&
+      canRerunJob(selectedJob) &&
+      ["review", "range", "dirty"].includes(selectedJob.job_type) &&
+      selectedJob.source !== "review_prompt" &&
+      ["default", "exhaustive"].includes(
+        reviewTypeLabel(selectedJob.review_type),
+      ) &&
+      !selectedJob.experiments?.length
+      ? selectedJob
+      : undefined,
+  );
+  function rerunWith(jobId: number): (agent: string) => void {
+    return (agent) => {
+      stores.roborevJobs.rerunJob(jobId, agent);
+      void stores.roborevDaemon?.recheckAgents();
+    };
+  }
   const pending = $derived.by(() => {
     if (!stores.roborevReview?.isReviewNotFound()) return false;
     const status = selectedJob?.status;
@@ -115,6 +141,16 @@
           text={failureSummary}
         />{:else}{failureSummary}{/if}
     </p>
+    {#if offerJob}
+      {#key offerJob.id}
+        <div class="review-offer">
+          <AgentOffer
+            signIn={failureSummary}
+            onswitched={rerunWith(offerJob.id)}
+          />
+        </div>
+      {/key}
+    {/if}
     {#if failureDetails}
       <details>
         <summary>Details</summary>
@@ -174,8 +210,25 @@
     overflow-wrap: anywhere;
   }
 
+  .review-offer {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-4);
+  }
+
+  /* Holds nothing until the settings allow an offer. */
+  .review-offer:empty {
+    display: none;
+  }
+
   .review-failure details {
     margin-top: var(--space-2);
+  }
+
+  .review-offer:not(:empty) + details {
+    margin-top: var(--space-4);
   }
 
   .review-failure summary {

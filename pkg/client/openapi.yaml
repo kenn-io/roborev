@@ -6753,6 +6753,8 @@ components:
           $ref: "#/components/schemas/WebBackupSettings"
         budget:
           $ref: "#/components/schemas/WebBudgetSettings"
+        default_agent:
+          type: string
         exclude_patterns:
           items:
             type: string
@@ -6792,6 +6794,7 @@ components:
           type: string
       required:
         - agents
+        - default_agent
         - pinned_max_workers
         - max_workers
         - job_timeout_minutes

@@ -48,6 +48,8 @@ const state = vi.hoisted(() => ({
   add: vi.fn(),
   setPaused: vi.fn(),
   loadStatus: vi.fn(),
+  getSettings: vi.fn(),
+  putSettings: vi.fn(),
 }));
 vi.mock("../../stores/context", () => ({
   getReviewStores: () => ({
@@ -63,6 +65,7 @@ vi.mock("../../stores/context", () => ({
       getAutomaticReviewAgentSignIn: () => state.automaticSignIn,
       getWasEverAvailable: () => state.statusKnown,
       loadStatus: state.loadStatus,
+      isRechecking: () => false,
       recheckAgents: state.recheck,
     },
     roborevJobs: jobs,
@@ -74,6 +77,8 @@ vi.mock("../../api/generated/web-ui/web-ui", () => ({
   reviewWebRepository: state.review,
   addWebRepository: state.add,
   setWebRepositoryPaused: state.setPaused,
+  getWebSettings: state.getSettings,
+  putWebSettings: state.putSettings,
 }));
 let runtime: ReturnType<typeof makeTestAppRuntime>;
 let jobs: ReturnType<typeof createJobsStore>;
@@ -102,6 +107,24 @@ async function copiedCommand(name: string): Promise<string | undefined> {
   } finally {
     writeText.mockRestore();
   }
+}
+
+// Codex is signed out and the Reviews default, beside an installed Claude Code.
+function settings(
+  reviewAgent = "codex",
+  offered: Partial<{ available: boolean; sign_in_needed: boolean }> = {},
+) {
+  return {
+    revision: "test-revision",
+    review: { agent: reviewAgent, model: "gpt-test", reasoning: "high" },
+    default_agent: "codex",
+    agents: [
+      { name: "codex", available: true, sign_in_needed: true },
+      { name: "claude-code", available: true, ...offered },
+    ],
+    overrides: [] as { key: string; label: string; value: string }[],
+    pinned_max_workers: 0,
+  };
 }
 
 beforeEach(() => {
@@ -136,6 +159,8 @@ beforeEach(() => {
   state.add.mockReset();
   state.setPaused.mockReset();
   state.loadStatus.mockReset();
+  state.getSettings.mockReset().mockResolvedValue(settings());
+  state.putSettings.mockReset().mockResolvedValue({});
 });
 
 function httpFailure(status: number, detail: string): Response {
@@ -291,6 +316,9 @@ describe("first review", () => {
       expect(
         agentStep.getByRole("button", { name: "Check again" }),
       ).toBeTruthy();
+      // These settings are read-only, so there is no agent to switch to.
+      expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
+      expect(state.getSettings).not.toHaveBeenCalled();
     },
   );
 
@@ -1621,5 +1649,152 @@ describe("first review", () => {
     expect(
       screen.getByRole("button", { name: "Copy command: roborev review" }),
     ).toBeTruthy();
+  });
+
+  function renderSignedOut(signedOut = "codex") {
+    state.automaticAvailable = false;
+    state.automaticSignIn = `${signedOut} isn't signed in. Sign in to its CLI.`;
+    state.repos = [];
+    return render(FirstReview);
+  }
+  const offerButton = (agent = "claude-code") =>
+    screen.findByRole("button", { name: `Review with ${agent}` });
+  const override = (key: string, value: string) => ({ key, label: key, value });
+  // Codex is signed out, and one reasoning level names a third agent.
+  it.each([
+    {
+      from: "codex",
+      offered: "claude-code",
+      current: settings(),
+      model: "",
+      kept: [
+        override("review_agent_low", "gemini"),
+        override("review_backup_agent", "codex"),
+        override("review_backup_model", "gpt-test"),
+        override("fix_model_fast", "gpt-test"),
+        override("fix_agent_high", "codex"),
+      ],
+      dropped: [
+        override("review_model_low", "gemini-test"),
+        override("review_model_medium", "gpt-test"),
+        override("review_model_high", "gpt-test"),
+      ],
+    },
+    {
+      from: "claude-code",
+      offered: "codex",
+      current: {
+        ...settings(""),
+        default_agent: "claude",
+        agents: [
+          { name: "codex", available: true },
+          { name: "claude-code", available: true, sign_in_needed: true },
+        ],
+      },
+      model: "",
+      kept: [
+        override("review_agent_medium", "codex"),
+        override("review_backup_agent", "claude"),
+        override("fix_agent_high", "claude"),
+      ],
+      dropped: [
+        override("review_model_fast", "opus-test"),
+        override("review_model_max", "opus-test"),
+      ],
+    },
+  ])(
+    "switches from $from to $offered, keeping $kept.0.key and $kept.1.key",
+    async ({ from, offered, current, model, kept, dropped }) => {
+      state.editSettings = true;
+      state.getSettings.mockResolvedValue({
+        ...current,
+        overrides: [...kept, ...dropped],
+      });
+      state.recheck.mockResolvedValue(false);
+      state.automaticAgent = from;
+      renderSignedOut(from);
+
+      const button = await offerButton(offered);
+      expect(button).toBeEnabled();
+      expect(
+        screen.getByText(
+          `${offered} is also installed. Reviewing with it makes it your ` +
+            "default review agent and clears your review model settings.",
+        ),
+      ).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Agent settings" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+      await fireEvent.click(button);
+
+      expect(
+        await screen.findByText("Couldn't check for agents. Try again."),
+      ).toBeTruthy();
+      expect(state.putSettings.mock.calls[0]?.[0]).toEqual({
+        revision: "test-revision",
+        review: { agent: offered, model, reasoning: "high" },
+        overrides: kept,
+      });
+      expect(state.putSettings.mock.invocationCallOrder[0]).toBeLessThan(
+        state.recheck.mock.invocationCallOrder[0]!,
+      );
+    },
+  );
+
+  it("says when the switch can't be saved and lets it be retried", async () => {
+    state.editSettings = true;
+    state.putSettings.mockRejectedValue(httpFailure(409, "stale revision"));
+    renderSignedOut();
+
+    await fireEvent.click(await offerButton());
+
+    expect(
+      await screen.findByText("Couldn't switch the review agent. Try again."),
+    ).toBeTruthy();
+    expect(await offerButton()).toBeEnabled();
+    expect(state.recheck).not.toHaveBeenCalled();
+  });
+
+  // One reasoning level still names the signed-out agent.
+  const levelNames = (agent: string, from = agent) => ({
+    ...settings(""),
+    default_agent: from,
+    agents: ["codex", "claude-code"].map((name) => ({
+      name,
+      available: true,
+      sign_in_needed: name === from,
+    })),
+    overrides: [override("review_agent_high", agent)],
+  });
+
+  it.each([
+    ["the other agent is missing", settings("codex", { available: false })],
+    [
+      "the other agent is signed out",
+      settings("codex", { sign_in_needed: true }),
+    ],
+    ["a third agent is the default", settings("gemini")],
+    ["the other agent is already the default", settings("claude-code")],
+    ["the signed-out agent is a third one", settings("gemini"), "gemini"],
+    ["a reasoning level names codex", levelNames("codex")],
+    [
+      "a reasoning level names claude-code",
+      levelNames("claude-code"),
+      "claude-code",
+    ],
+    [
+      "a reasoning level names claude",
+      levelNames("claude", "claude-code"),
+      "claude-code",
+    ],
+  ])("has no switch button when %s", async (_, current, from = "codex") => {
+    state.editSettings = true;
+    state.getSettings.mockResolvedValue(current);
+    state.automaticAgent = from;
+    renderSignedOut(from);
+    await screen.findByText("Sign-in needed");
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
+    expect(screen.queryByText(/is also installed/)).toBeNull();
   });
 });

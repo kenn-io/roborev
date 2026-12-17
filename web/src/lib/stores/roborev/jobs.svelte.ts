@@ -776,12 +776,15 @@ export function createJobsStore(opts: JobsStoreOptions) {
     });
   }
 
-  const rerunJobEffect = (id: number) =>
+  const rerunJobEffect = (id: number, agent?: string) =>
     Effect.gen(function* () {
       const workflow = yield* RoborevWorkflow;
       const requestID = globalThis.crypto.randomUUID();
       const submit = executeRoborevRequest("rerun Roborev job", (signal) =>
-        api.rerunJob({ job_id: id, request_id: requestID }, { signal }),
+        api.rerunJob(
+          { job_id: id, request_id: requestID, ...(agent && { agent }) },
+          { signal },
+        ),
       ).pipe(
         Effect.catchTag("RoborevHTTPError", (cause) =>
           Effect.fail(
@@ -826,10 +829,10 @@ export function createJobsStore(opts: JobsStoreOptions) {
       return response;
     });
 
-  function rerunJob(id: number): void {
+  function rerunJob(id: number, agent?: string): void {
     if (rerunningJobIds.has(id)) return;
     rerunningJobIds = new Set(rerunningJobIds).add(id);
-    const rerun = rerunJobEffect(id).pipe(
+    const rerun = rerunJobEffect(id, agent).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           const next = new Set(rerunningJobIds);

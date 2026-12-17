@@ -5971,6 +5971,7 @@ type WebSettings struct {
 	AutoClosePassingReviews bool                `json:"auto_close_passing_reviews"`
 	Backup                  WebBackupSettings   `json:"backup"`
 	Budget                  WebBudgetSettings   `json:"budget"`
+	DefaultAgent            string              `json:"default_agent" validate:"required"`
 	ExcludePatterns         []string            `json:"exclude_patterns" validate:"required"`
 	Fix                     WebWorkflowSettings `json:"fix"`
 
@@ -6019,6 +6020,9 @@ func (w WebSettings) Validate() error {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Budget", err)
 		}
+	}
+	if err := typesValidator.Var(w.DefaultAgent, "required"); err != nil {
+		errors = errors.Append("DefaultAgent", err)
 	}
 	if err := typesValidator.Var(w.ExcludePatterns, "required"); err != nil {
 		errors = errors.Append("ExcludePatterns", err)
