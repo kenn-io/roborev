@@ -58,11 +58,11 @@ pull_repos = ["git@example.org:team/service.git"]
 - Omit `pull_repos` to pull all repositories.
 - Set `pull_repos = []` to publish only.
 - List repository identities to pull their jobs, prompts, reviews, comments and
-    shared search vectors. Equivalent HTTPS and SSH remotes match. `.roborev-id`
-    and `local://` identities also use this matcher: a custom identity shaped
-    like a remote can match an equivalent remote. Leading and trailing
-    whitespace is trimmed, so identities that depend on that whitespace cannot
-    be selected exactly.
+    shared search vectors. Equivalent HTTPS and SSH remotes match only for jobs
+    recorded with a remote-derived identity. Explicit `.roborev-id` and
+    unknown-source identities require an exact match. Leading and trailing
+    whitespace in selection entries is trimmed, so identities that depend on
+    that whitespace cannot be selected exactly.
 
 When you set `pull_repos`, the daemon skips experiment downloads. You also stop
 receiving comments and edits, including closed state, on your own reviews in

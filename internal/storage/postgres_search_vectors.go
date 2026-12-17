@@ -62,7 +62,7 @@ func (p *PgPool) LookupSearchVectors(
 		uuids[i] = key.ReviewUUID
 		hashes[i] = key.ContentSHA256
 	}
-	ids, err := p.selectedRepoIDs(ctx)
+	ids, aliases, err := p.selectedRepoIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -73,9 +73,9 @@ func (p *PgPool) LookupSearchVectors(
 		    ON v.review_uuid = k.review_uuid AND v.content_sha256 = k.content_sha256
 		 WHERE v.space = $1 AND ($4::int[] IS NULL OR EXISTS (
 		SELECT 1 FROM reviews rv JOIN review_jobs j ON j.uuid = rv.job_uuid
-		WHERE rv.uuid = v.review_uuid AND j.repo_id = ANY($4)
+		WHERE rv.uuid = v.review_uuid AND (j.repo_id = ANY($4) OR (j.repo_id = ANY($5) AND j.repo_identity_source = 'remote'))
 	))`
-	rows, err := p.pool.Query(ctx, query, space, uuids, hashes, ids)
+	rows, err := p.pool.Query(ctx, query, space, uuids, hashes, ids, aliases)
 	if err != nil {
 		return nil, fmt.Errorf("lookup shared search vectors: %w", err)
 	}

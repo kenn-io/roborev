@@ -5,6 +5,7 @@ package storage
 import (
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,7 +27,7 @@ func seedPullSelection(t *testing.T, pairs int) *integrationEnv {
 	_, err := env.Pool.pool.Exec(t.Context(), `UPDATE repos SET identity = $1`, toolsRepo)
 	require.NoError(t, err)
 	id := createTestRepo(t, env.Pool.Pool(), TestRepoOpts{Identity: "https://example.test/team/service"})
-	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE review_jobs SET repo_id = $1, prompt = 'selected' WHERE id % 2 = 0`, id)
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE review_jobs SET repo_id = $1, prompt = 'selected', repo_identity_source = 'remote' WHERE id % 2 = 0`, id)
 	require.NoError(t, err)
 	return env
 }
@@ -118,4 +119,75 @@ func TestIntegration_PullSelectionVectors(t *testing.T) { //nolint:paralleltest 
 	found, err := w.LookupSearchVectors(ctx, "space", keys)
 	require.NoError(t, err)
 	assert.Equal(t, map[SearchVectorKey][]SearchVectorChunk{keys[1]: chunks}, found)
+}
+
+func TestIntegration_PullSelectionRemoteSource(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	var keys []SearchVectorKey
+	known := make(map[uuid.UUID]struct{})
+	chunks := []SearchVectorChunk{{Vector: []float32{1}}}
+	for _, source := range []string{"remote", "explicit", ""} {
+		db := env.openDB("push-" + source + ".db")
+		repo, err := db.GetOrCreateRepo(env.TmpDir+"/"+source, serviceRepo, source)
+		require.NoError(t, err)
+		job, err := tryCreateCompletedReviewWithoutCommit(ctx, db, repo.ID)
+		require.NoError(t, err)
+		known[*job.UUID] = struct{}{}
+		_, err = db.AddCommentToJob(job.ID, "test", "comment")
+		require.NoError(t, err)
+		w := env.pullWorker(db, nil)
+		cursor := &pushCursor{}
+		stats, err := w.pushChangesWithStats(ctx, w.pgPool, cursor)
+		require.NoError(t, err)
+		assert.Equal(t, pushPullStats{Jobs: 1, Reviews: 1}, stats)
+		stats, err = w.pushChangesWithStats(ctx, w.pgPool, cursor)
+		require.NoError(t, err)
+		assert.Equal(t, pushPullStats{Responses: 1}, stats)
+		var identity, storedSource, reviewUUID string
+		require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT r.identity, COALESCE(j.repo_identity_source, ''), rv.uuid::text FROM review_jobs j JOIN repos r ON r.id = j.repo_id JOIN reviews rv ON rv.job_uuid = j.uuid WHERE j.uuid = $1`, *job.UUID).Scan(&identity, &storedSource, &reviewUUID))
+		assert.Equal(t, serviceRepo, identity)
+		assert.Equal(t, source, storedSource)
+		key := SearchVectorKey{ReviewUUID: reviewUUID, ContentSHA256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+		ok, err := w.PublishSearchVectors(ctx, "space", key, chunks)
+		require.NoError(t, err)
+		require.True(t, ok)
+		keys = append(keys, key)
+	}
+	pullDB := env.openDB("selected.db")
+	w := env.pullWorker(pullDB, []string{"https://example.test/team/service"})
+	machineID, err := pullDB.GetMachineID()
+	require.NoError(t, err)
+	jobs, jobCursor, err := w.pgPool.PullJobs(ctx, machineID, "", 1)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, "remote", jobs[0].RepoIdentitySource)
+	jobs, _, err = w.pgPool.PullJobs(ctx, machineID, jobCursor, 1)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+	reviews, reviewCursor, err := w.pgPool.PullReviews(ctx, machineID, known, "", 1)
+	require.NoError(t, err)
+	require.Len(t, reviews, 1)
+	reviews, _, err = w.pgPool.PullReviews(ctx, machineID, known, reviewCursor, 1)
+	require.NoError(t, err)
+	assert.Empty(t, reviews)
+	responses, responseCursor, err := w.pgPool.PullResponses(ctx, machineID, "", 1)
+	require.NoError(t, err)
+	require.Len(t, responses, 1)
+	responses, _, err = w.pgPool.PullResponses(ctx, machineID, responseCursor, 1)
+	require.NoError(t, err)
+	assert.Empty(t, responses)
+	stats, err := w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 1, Reviews: 1, Responses: 1}, stats)
+	found, err := w.LookupSearchVectors(ctx, "space", keys)
+	require.NoError(t, err)
+	assert.Equal(t, map[SearchVectorKey][]SearchVectorChunk{keys[0]: chunks}, found)
+
+	// Exact selection includes all sources, even when the identity looks remote.
+	exactDB := env.openDB("exact.db")
+	exact := env.pullWorker(exactDB, []string{serviceRepo})
+	stats, err = exact.pullChangesWithStats(ctx, exact.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 3, Reviews: 3, Responses: 3}, stats)
 }

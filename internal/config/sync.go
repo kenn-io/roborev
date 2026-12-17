@@ -162,14 +162,6 @@ func (c SyncConfig) ForTarget(name string) SyncConfig {
 	return c
 }
 
-// IdentityListed matches exact repository identities and equivalent remotes.
-func IdentityListed(repos []string, identity string) bool {
-	return slices.ContainsFunc(repos, func(repo string) bool {
-		repo = strings.TrimSpace(repo)
-		return repo == identity || SameRemoteIdentity(repo, identity)
-	})
-}
-
 // TargetFor fails closed if an identity matches more than one destination.
 func (c SyncConfig) TargetFor(identity, source string) string {
 	if identity == "" {
@@ -186,7 +178,6 @@ func (c SyncConfig) TargetFor(identity, source string) string {
 				match = name
 				break
 			}
-			match = name
 		}
 	}
 	return match
