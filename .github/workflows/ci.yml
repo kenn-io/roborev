@@ -248,21 +248,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up image emulation
-        uses: step-security/setup-qemu-action@v4.4.0
-
       - name: Configure Docker Hub mirror
         run: |
           config=$(mktemp)
-          if [ -f /etc/docker/daemon.json ]; then
-            sudo jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' /etc/docker/daemon.json > "$config"
-          else
-            jq -n '{"registry-mirrors": ["https://mirror.gcr.io"]}' > "$config"
-          fi
-          sudo mkdir -p /etc/docker
-          sudo install -m 644 "$config" /etc/docker/daemon.json
+          input=/dev/null
+          if [ -f /etc/docker/daemon.json ]; then input=/etc/docker/daemon.json; fi
+          sudo jq -s '(.[0] // {}) + {"registry-mirrors": ["https://mirror.gcr.io"]}' "$input" > "$config"
+          sudo install -D -m 644 "$config" /etc/docker/daemon.json
           rm "$config"
           sudo systemctl restart docker
+
+      - name: Set up image emulation
+        uses: step-security/setup-qemu-action@v4.4.0
 
       - name: Set up image builder
         uses: step-security/setup-buildx-action@v4.4.1
