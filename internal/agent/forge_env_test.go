@@ -433,6 +433,8 @@ func TestPreloadEnvKeysAreStripped(t *testing.T) {
 		"LD_PRELOAD=/tmp/evil.so",
 		"LD_AUDIT=/tmp/evil.so",
 		"DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
+		"ROBOREV_AUTH_KEY=synthetic-key",
+		"ROBOREV_AUTH_KEY_FILE=/synthetic/key",
 	}
 	env := append([]string{"PATH=/usr/bin"}, preload...)
 
@@ -440,7 +442,7 @@ func TestPreloadEnvKeysAreStripped(t *testing.T) {
 	assert.Contains(stripped, "PATH=/usr/bin", "unrelated variables must survive")
 	for _, entry := range preload {
 		assert.NotContains(stripped, entry,
-			"preload variable %s must be stripped", entry)
+			"untrusted variable %s must be stripped", entry)
 	}
 }
 
@@ -479,25 +481,4 @@ func envKeys(env []string) []string {
 		keys = append(keys, key)
 	}
 	return keys
-}
-
-func TestSpawnPathsStripDaemonAuthEnv(t *testing.T) {
-	for _, tt := range []struct {
-		name      string
-		configure func(*exec.Cmd)
-	}{
-		{"Subprocess", func(cmd *exec.Cmd) { configureSubprocess(t.Context(), cmd) }},
-		{"CapabilityProbe", func(cmd *exec.Cmd) { configureCapabilityProbe(t.Context(), cmd) }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("ROBOREV_AUTH_KEY", "synthetic-key")
-			t.Setenv("ROBOREV_AUTH_KEY_FILE", "/synthetic/key")
-			t.Setenv("SYNTHETIC_UNRELATED", "kept")
-			cmd := exec.CommandContext(t.Context(), "does-not-run")
-			tt.configure(cmd)
-			assert.NotContains(t, envKeys(cmd.Env), "ROBOREV_AUTH_KEY")
-			assert.NotContains(t, envKeys(cmd.Env), "ROBOREV_AUTH_KEY_FILE")
-			assert.Contains(t, cmd.Env, "SYNTHETIC_UNRELATED=kept")
-		})
-	}
 }

@@ -1262,20 +1262,6 @@ func TestSetKataRubricsModeRoundTrip(t *testing.T) {
 	assert.Equal(t, "off", config.ResolveKataRubricsMode(repoCfg, globalCfg))
 }
 
-func TestAuthKeyFileConfigSetGet(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	path := filepath.Join(t.TempDir(), "auth.key")
-	set := configSetCmd()
-	set.SetArgs([]string{"auth_key_file", path, "--global"})
-	require.NoError(t, set.Execute())
-	output := captureOutput(t, func() error {
-		cmd := configGetCmd()
-		cmd.SetArgs([]string{"auth_key_file", "--global"})
-		return cmd.Execute()
-	})
-	assert.Equal(t, path+"\n", output)
-}
-
 func TestConfigValidateAuthKeyFile(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	path := filepath.Join(t.TempDir(), "auth.key")

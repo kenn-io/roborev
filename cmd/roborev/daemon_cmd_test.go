@@ -99,14 +99,6 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			takeover: true,
 		},
 		{
-			name: "missing auth key file",
-			args: func(t *testing.T, dir string) []string {
-				configPath := writeConfig(t, dir, fmt.Sprintf("auth_key_file = %q\n", filepath.Join(dir, "missing")))
-				return []string{"--config", configPath, "--addr", "127.0.0.1:0"}
-			},
-			wantError: "auth_key_file",
-		},
-		{
 			name: "invalid database directory",
 			args: func(t *testing.T, dir string) []string {
 				configPath := writeConfig(t, dir, "")

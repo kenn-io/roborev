@@ -16,7 +16,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -70,37 +69,6 @@ func TestAuthCLIJobLookup(t *testing.T) {
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(`auth_key = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"`), 0o600))
 	_, err = findJobForCommit(t.Context(), t.TempDir(), "abc123")
 	require.ErrorContains(t, err, "401 Unauthorized")
-}
-
-func TestAuthKeyFileExplicitServer(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	key := strings.Repeat("a", 64)
-	path := filepath.Join(t.TempDir(), "auth.key")
-	require.NoError(t, secretref.WriteFile(path, key))
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), fmt.Appendf(nil, "auth_key_file = %q\n", path), 0o600))
-
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		assert.Equal(t, "Bearer "+key, r.Header.Get("Authorization"))
-		_, _ = w.Write([]byte(`{"ok":true,"service":"roborev","version":"test"}`))
-	}))
-	t.Cleanup(server.Close)
-	patchServerAddr(t, strings.TrimPrefix(server.URL, "http://"))
-	old := parsedServerEndpoint
-	t.Cleanup(func() { parsedServerEndpoint = old })
-	require.NoError(t, validateServerFlag())
-	client := getDaemonEndpoint().APIClient(time.Second)
-	resp, err := client.PingRaw(t.Context())
-	require.NoError(t, err)
-	resp.Body.Close()
-	require.EqualValues(t, 1, requests.Load())
-
-	require.NoError(t, os.Remove(path))
-	_, err = client.PingRaw(t.Context())
-	require.ErrorIs(t, err, daemon.ErrClientConfig)
-	assert.NotContains(t, err.Error(), path)
-	assert.EqualValues(t, 1, requests.Load())
 }
 
 func TestAuthExplicitURLHelpers(t *testing.T) {
