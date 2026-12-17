@@ -153,7 +153,7 @@ func (b mcpBackend) Search(
 		Since: query.Since, Verdict: query.Verdict, State: query.State,
 		Limit: searchLimit(strconv.Itoa(query.Limit)),
 	}
-	params, err := b.server.searchParams(input)
+	params, err := b.server.searchParams(ctx, input)
 	if err != nil {
 		message := "search request is invalid"
 		if ambiguity, ok := errors.AsType[*storage.AmbiguousRepoNameError](err); ok {

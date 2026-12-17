@@ -23,7 +23,7 @@ const (
 
 // SearchFilters restrict every retrieval leg to matching mirrored reviews.
 type SearchFilters struct {
-	RepoID  int64
+	RepoIDs []int64
 	Branch  string
 	Since   *time.Time
 	Verdict string
@@ -111,9 +111,13 @@ func finishedTime(expression string) string {
 func filterPredicate(filters SearchFilters) sqlquery.Predicate {
 	var clauses []string
 	var args []any
-	if filters.RepoID != 0 {
-		clauses = append(clauses, "d.repo_id = ?")
-		args = append(args, filters.RepoID)
+	if filters.RepoIDs != nil {
+		marks := make([]string, len(filters.RepoIDs))
+		for i, id := range filters.RepoIDs {
+			marks[i] = "?"
+			args = append(args, id)
+		}
+		clauses = append(clauses, "d.repo_id IN ("+strings.Join(marks, ",")+")")
 	}
 	if filters.Branch != "" {
 		clauses = append(clauses, "d.branch = ?")

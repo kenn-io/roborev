@@ -90,3 +90,13 @@ func scpHostPath(remote string) (string, string, bool) {
 	}
 	return host, path, ok && host != "" && !strings.ContainsAny(host, `@/\`) && path != ""
 }
+
+// HistoryRemoteIdentity gives each supported remote one stable history key.
+// Pairwise SSH/HTTPS matching is not transitive for user-relative SCP paths.
+// Only the conventional git user can share those paths across transports.
+func HistoryRemoteIdentity(remote string) string {
+	if isHTTPSRemote(remote) || strings.HasPrefix(remote, "ssh://") || isSSHRemote(remote) && scpUser(remote) == "git" {
+		return RemoteIdentity(remote)
+	}
+	return ""
+}

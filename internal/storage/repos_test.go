@@ -1321,3 +1321,37 @@ func TestRepoReviewCountsMatchExport(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, page.Reviews, counts[repo.RootPath])
 }
+
+func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	ctx := t.Context()
+	var clones []int64
+	for _, remote := range []string{"https://example.com/org/widgets.git", "git@example.com:org/widgets", "ssh://git@EXAMPLE.com:22/org/widgets.git"} {
+		r, err := db.GetOrCreateRepo(t.TempDir(), remote, "remote")
+		require.NoError(t, err)
+		clones = append(clones, r.ID)
+	}
+	for _, other := range []string{"alice@example.com:org/widgets", "https://example.com/org/Widgets.git", "https://example.com:8443/org/widgets"} {
+		_, err := db.GetOrCreateRepo(t.TempDir(), other, "remote")
+		require.NoError(t, err)
+	}
+	for _, id := range clones {
+		ids, err := db.HistoryRepoIDs(ctx, Repo{ID: id})
+		require.NoError(t, err)
+		assert.ElementsMatch(t, clones, ids)
+	}
+	dirty, err := db.EnqueueJob(EnqueueOpts{RepoID: clones[0], Agent: "test", JobType: JobTypeDirty, GitRef: "dirty", DiffContent: "example diff"})
+	require.NoError(t, err)
+	for _, id := range clones {
+		jobs, err := db.ListJobs("", "", 0, 0, WithRepoIDs(clones), WithHistoryCheckout(id))
+		require.NoError(t, err)
+		if id == dirty.RepoID {
+			require.Len(t, jobs, 1)
+			assert.Equal(t, dirty.ID, jobs[0].ID)
+		} else {
+			assert.Empty(t, jobs)
+		}
+	}
+}

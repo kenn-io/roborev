@@ -55,7 +55,7 @@ const (
 type SearchParams struct {
 	Query   string
 	Mode    SearchMode
-	RepoID  int64
+	RepoIDs []int64
 	Branch  string
 	Since   *time.Time
 	Verdict string
@@ -298,7 +298,7 @@ func normalizeSearchParams(params SearchParams) SearchParams {
 
 func filtersForParams(params SearchParams) SearchFilters {
 	return SearchFilters{
-		RepoID: params.RepoID, Branch: params.Branch, Since: params.Since,
+		RepoIDs: params.RepoIDs, Branch: params.Branch, Since: params.Since,
 		Verdict: params.Verdict, State: params.State,
 	}
 }
@@ -715,7 +715,7 @@ func searchHit(
 }
 
 func sourceMatchesFilters(source storage.SearchReviewSource, filters SearchFilters) bool {
-	if filters.RepoID != 0 && source.RepoID != filters.RepoID {
+	if filters.RepoIDs != nil && !slices.Contains(filters.RepoIDs, source.RepoID) {
 		return false
 	}
 	if filters.Branch != "" && source.Branch != filters.Branch {
