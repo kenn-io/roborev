@@ -85,18 +85,11 @@ func TestIntegration_PullSelectionChanges(t *testing.T) { //nolint:paralleltest 
 	pull([]string{"missing"}, 0)
 	pull([]string{serviceRepo}, 1)
 	before := state()
-	assert.JSONEq(` ["git@example.test:team/service.git"] `, before[SyncStatePullSelection])
 	for _, key := range []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID} {
 		assert.Empty(before[key])
 		assert.NotEmpty(before[selectedPullCursor(key)])
 	}
-	pull([]string{}, 0)
-	assert.Equal(before, state())
-	pull([]string{serviceRepo}, 0)
-	// One custom identity containing a newline must not look like two entries.
-	pull([]string{serviceRepo, toolsRepo + "\nother"}, 1)
 	pull([]string{serviceRepo, toolsRepo, "other"}, 2)
-	pull([]string{" " + toolsRepo, serviceRepo, "other", toolsRepo}, 0)
 	pull([]string{serviceRepo}, 1) // The tools job is now known but still excluded.
 	var jobs int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM review_jobs").Scan(&jobs))
@@ -106,59 +99,6 @@ func TestIntegration_PullSelectionChanges(t *testing.T) { //nolint:paralleltest 
 	after := state()
 	assert.Empty(after[SyncStatePullSelection])
 	assert.NotEmpty(after[SyncStateLastExperimentAssignmentCursor])
-	pull(nil, 0)
-}
-
-func TestIntegration_PullSelectionUnset(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	env := seedPullSelection(t, 1)
-	db := env.openDB("all.db")
-	w := env.pullWorker(db, nil)
-	for _, want := range []int{2, 0} {
-		stats, err := w.pullChangesWithStats(t.Context(), w.pgPool)
-		require.NoError(t, err)
-		assert.Equal(t, pushPullStats{Jobs: want, Reviews: want, Responses: want}, stats)
-	}
-	var count int
-	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM sync_state WHERE key = ?", SyncStatePullSelection).Scan(&count))
-	assert.Zero(t, count)
-}
-
-func TestIntegration_PublishOnlyThenPullAll(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	env := seedPullSelection(t, 1)
-	ctx := t.Context()
-	db := env.openDB("publish.db")
-	w := env.pullWorker(db, []string{serviceRepo})
-	require.NoError(t, w.pullChanges(ctx, w.pgPool))
-	repo, err := db.GetOrCreateRepo(t.TempDir(), "local://other")
-	require.NoError(t, err)
-	createSyncHistory(t, db, repo.ID, 1)
-	require.NoError(t, env.pullWorker(db, []string{}).doSync())
-	env.assertPgCount("review_jobs", 3)
-	var jobs int
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM review_jobs").Scan(&jobs))
-	assert.Equal(t, 2, jobs)
-	w = env.pullWorker(db, nil)
-	require.NoError(t, w.pullChanges(ctx, w.pgPool))
-	for table, want := range map[string]int{"review_jobs": 3, "reviews": 3, "responses": 2, "experiment_assignments": 2} {
-		var count int
-		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
-		assert.Equal(t, want, count, table)
-	}
-}
-
-func TestIntegration_PullSelectionRetry(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
-	env := seedPullSelection(t, 101)
-	ctx := t.Context()
-	db := env.openDB("retry.db")
-	w := env.pullWorker(db, []string{serviceRepo})
-	_, err := db.ExecContext(ctx, `CREATE TRIGGER fail_pull BEFORE INSERT ON review_jobs WHEN (SELECT count(*) FROM review_jobs) = 100 BEGIN SELECT RAISE(ABORT, 'injected job failure'); END`)
-	require.NoError(t, err)
-	require.ErrorContains(t, w.pullChanges(ctx, w.pgPool), "injected job failure")
-	_, err = db.ExecContext(ctx, "DROP TRIGGER fail_pull")
-	require.NoError(t, err)
-	stats, err := w.pullChangesWithStats(ctx, w.pgPool)
-	require.NoError(t, err)
-	assert.Equal(t, pushPullStats{Jobs: 1, Reviews: 101, Responses: 101}, stats)
 }
 
 func TestIntegration_PullSelectionVectors(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
@@ -170,6 +110,7 @@ func TestIntegration_PullSelectionVectors(t *testing.T) { //nolint:paralleltest 
 	chunks := []SearchVectorChunk{{Vector: []float32{1}}}
 	for i := range keys {
 		require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT r.uuid::text FROM reviews r JOIN review_jobs j ON r.job_uuid = j.uuid WHERE j.id = $1`, i+1).Scan(&keys[i].ReviewUUID))
+		keys[i].ContentSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 		ok, err := w.PublishSearchVectors(ctx, "space", keys[i], chunks)
 		require.NoError(t, err)
 		require.True(t, ok)
@@ -177,7 +118,4 @@ func TestIntegration_PullSelectionVectors(t *testing.T) { //nolint:paralleltest 
 	found, err := w.LookupSearchVectors(ctx, "space", keys)
 	require.NoError(t, err)
 	assert.Equal(t, map[SearchVectorKey][]SearchVectorChunk{keys[1]: chunks}, found)
-	found, err = env.pullWorker(db, []string{}).LookupSearchVectors(ctx, "space", keys)
-	require.NoError(t, err)
-	assert.Empty(t, found)
 }

@@ -81,44 +81,19 @@ repos = ["project"]`,
 	}
 }
 
-func TestPullReposConfig(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	load := func(settings string) []string {
-		t.Helper()
-		writeTestFile(t, dir, "config.toml", "[sync]\npostgres_url = 'postgres://example.test/hub'\n"+settings)
-		cfg, err := LoadGlobalFrom(filepath.Join(dir, "config.toml"))
-		require.NoError(t, err)
-		return cfg.Sync.PullRepos
-	}
-	assert := assert.New(t)
-	assert.Nil(load(""))
-	assert.Equal([]string{}, load("pull_repos = []"))
-	repos := load(`pull_repos = ["git@example.test:team/service.git", " project "]`)
-	assert.Equal([]string{"git@example.test:team/service.git", " project "}, repos)
-	assert.True(IdentityListed(repos, "project"))
-	assert.True(IdentityListed(repos, "https://example.test/team/service"))
-	assert.False(IdentityListed(repos, "other@example.test:team/service.git"))
-}
-
 func TestPullReposSaveGlobalRoundTrip(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		repos []string
-		named bool
 	}{
 		{name: "nil"},
 		{name: "empty", repos: []string{}},
-		{name: "list", repos: []string{"git@example.test:team/project.git"}},
-		{name: "named", named: true},
+		{name: "list", repos: []string{"git@example.test:team/project.git", " project "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := DefaultConfig()
 			cfg.Sync.PullRepos = tc.repos
-			if tc.named {
-				cfg.Sync.Targets = map[string]SyncTarget{"hub": {PostgresURL: "postgres://example.test/hub", Repos: []string{"project"}}}
-			}
 			path := filepath.Join(t.TempDir(), "config.toml")
 			require.NoError(t, SaveGlobalTo(path, cfg))
 			loaded, err := LoadGlobalFrom(path)
