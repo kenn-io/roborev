@@ -58,6 +58,11 @@ Agent Hook tracks three signals per session:
     failing, and so from counting, set
     [`review_min_severity`](configuration.md#per-repository-options) to `medium`.
 
+When a post-commit hook reuses a review from another clone of the same
+repository, Agent Hook can wait for that review and report its findings. It
+checks the session's commits against the local Git history. Branch names can
+differ between clones.
+
 Existing sessions start collecting newly observed commits after an upgrade.
 
 New commit discovery follows the hook caller's cancellation and deadline. Slow

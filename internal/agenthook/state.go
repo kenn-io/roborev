@@ -632,26 +632,30 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 		if !ok {
 			return
 		}
-		current := map[int64]storage.JobStatus{}
-		for _, job := range ownedLiveJobs(ctx, scope.TrackedRepoRoot, jobs, live) {
+		// Each checkout can report its last attempt for the same ref.
+		// Only the newest can end a wait before the first observation.
+		jobs = ownedLiveJobs(ctx, scope.TrackedRepoRoot, jobs, live)
+		latest := make(map[string]int64)
+		for _, job := range jobs {
 			if countsAsFailedReview(job) {
-				current[job.ID] = job.Status
+				latest[job.GitRef] = max(latest[job.GitRef], job.ID)
 			}
 		}
-		for id, status := range current {
-			switch status {
+		pending := make(map[int64]bool)
+		for _, job := range jobs {
+			if !countsAsFailedReview(job) {
+				continue
+			}
+			switch job.Status {
 			case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
-				return
+				if baseline[job.ID] || latest[job.GitRef] == job.ID {
+					return
+				}
 			case storage.JobStatusQueued, storage.JobStatusRunning:
-				baseline[id] = true
+				pending[job.ID] = true
 			}
 		}
-		for id := range baseline {
-			// A job the listing no longer returns has no status and leaves.
-			if status := current[id]; status != storage.JobStatusQueued && status != storage.JobStatusRunning {
-				delete(baseline, id)
-			}
-		}
+		baseline = pending
 		if len(baseline) == 0 {
 			return
 		}

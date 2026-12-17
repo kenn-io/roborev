@@ -3783,6 +3783,7 @@ func TestStopWaitsForOwnedReviews(t *testing.T) {
 		{"failure while running", "running", 1, 4, 1, true},
 		{"wait then act", "until done", 3, 4, 3, true},
 		{"queued during wait", "queued", 3, 4, 3, true},
+		{"retry in another checkout", "retry", 2, 4, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFirstFailedReviewFixture(t, true)
@@ -3798,6 +3799,12 @@ func TestStopWaitsForOwnedReviews(t *testing.T) {
 					if call <= 2 {
 						return f.running(f.own)
 					}
+				case "retry":
+					old := reviewJob(1, f.own, storage.JobStatusCanceled)
+					old.RepoID = 1
+					retry := reviewJob(2, f.own, storage.JobStatusQueued)
+					retry.RepoID = 2
+					return []storage.ReviewJob{retry, old}
 				case "queued":
 					if call == 1 {
 						return f.running(f.own)
