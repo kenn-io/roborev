@@ -72,10 +72,10 @@ and comments follow it. Unmatched jobs and earlier history stay local, even if
 you add a matching target later. Removing a target or reassigning a repository
 leaves pending work dormant until you restore the original mapping. Pending jobs
 keep their prompts through outages and pauses; dormant jobs cannot be rebound.
-Jobs queued while sync is disabled are unbound and remain local after re-enabling.
-A repository first reviewed without a remote retains its `local://` identity;
-run `roborev repo move . .` from its main checkout after adding a remote to
-record the new identity for future jobs.
+Jobs queued while sync is disabled are unbound and remain local after
+re-enabling. A repository first reviewed without a remote retains its `local://`
+identity; run `roborev repo move . .` from its main checkout after adding a
+remote to record the new identity for future jobs.
 
 Named targets only push. They leave search vectors and experiments local. Each
 worker retries independently. Run `roborev sync status` to see pending counts,

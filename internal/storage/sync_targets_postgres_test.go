@@ -4,6 +4,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -28,6 +30,10 @@ func additionalSyncHub(t *testing.T, env *integrationEnv) *integrationEnv {
 	name := fmt.Sprintf("hub_%s", uuid.New())
 	quoted := pgx.Identifier{name}.Sanitize()
 	_, err = env.Pool.pool.Exec(ctx, "CREATE DATABASE "+quoted)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		t.Skip("multi-hub integration requires PostgreSQL CREATEDB privilege")
+	}
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		// Cleanup runs after the test context is canceled and workers stop.

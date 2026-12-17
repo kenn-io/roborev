@@ -71,6 +71,7 @@ const jobAcknowledgedSQL = `EXISTS (` + jobAckSQL + ` AND a.revision = ` + jobRe
 // revision. A new database inherits the any-database baseline, avoiding backfill.
 const currentJobAcknowledgedSQL = `EXISTS (` + jobAckSQL + ` AND a.revision = ` + jobRevisionSQL + `
  AND (a.database_id = ?4 OR NOT EXISTS (` + jobAckSQL + ` AND a.database_id = ?4)))`
+
 const currentReviewAcknowledgedSQL = `EXISTS (SELECT 1 FROM sync_target_acks a
  WHERE a.target = j.sync_target AND a.record_type = 'review' AND a.record_uuid = r.uuid
  AND a.revision = ` + reviewRevisionSQL + ` AND (a.database_id = ?4 OR NOT EXISTS

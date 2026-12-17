@@ -126,6 +126,9 @@ CLI / Agent hooks -> HTTP API -> Daemon (roborev daemon run) -> Worker Pool -> A
 | `pkg/structuredreview/document.go` | Canonical JSON review document (public API; no `internal/` or third-party imports) |
 | `pkg/client/openapi.yaml` | Canonical daemon OpenAPI contract and generated Go client |
 
+The multi-hub PostgreSQL integration test requires the test database role to
+have `CREATEDB` privilege so it can create separate destination databases.
+
 ## Adding a New Agent
 
 The `Agent` interface is in `internal/agent/agent.go`:

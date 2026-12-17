@@ -31,12 +31,12 @@ repos = ["custom-id"]
 	a.Equal("one", c.TargetFor("local://project"))
 	a.Equal("two", c.TargetFor("custom-id"))
 	c.Targets["two"] = SyncTarget{PostgresURL: "postgres://example.test/two", Repos: []string{" custom-id "}}
-	a.NoError(c.ValidateTargets())
+	require.NoError(t, c.ValidateTargets())
 	a.Equal("two", c.TargetFor("custom-id"))
 	a.Empty(c.TargetFor("unknown"))
 	a.Equal("postgres://example.test/two", c.ForTarget("two").PostgresURL)
 	c.PostgresURL = "postgres://example.test/legacy"
-	a.Error(c.ValidateTargets())
+	require.Error(t, c.ValidateTargets())
 	a.NotEmpty(applyDaemonSections(&Config{Sync: c}))
 	c.PostgresURL = ""
 	for _, target := range []SyncTarget{
@@ -48,11 +48,11 @@ repos = ["custom-id"]
 		{PostgresURL: "url", Repos: []string{"git@example.test:org/project.git"}},
 	} {
 		c.Targets["three"] = target
-		a.Error(c.ValidateTargets())
+		require.Error(t, c.ValidateTargets())
 	}
 	a.Empty(c.TargetFor("https://example.test/org/project"))
 	delete(c.Targets, "three")
 	c.Targets["bad.name"] = SyncTarget{PostgresURL: "url", Repos: []string{"other"}}
-	a.Error(c.ValidateTargets())
-	a.NoError(SyncConfig{PostgresURL: "url"}.ValidateTargets())
+	require.Error(t, c.ValidateTargets())
+	require.NoError(t, SyncConfig{PostgresURL: "url"}.ValidateTargets())
 }
