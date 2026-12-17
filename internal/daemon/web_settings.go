@@ -69,9 +69,12 @@ type WebSettingsAgent struct {
 
 type WebSettings struct {
 	WebSettingsUpdate
-	Agents           []WebSettingsAgent `json:"agents"`
-	DefaultAgent     string             `json:"default_agent"`
-	PinnedMaxWorkers int                `json:"pinned_max_workers"`
+	Agents                      []WebSettingsAgent  `json:"agents"`
+	DefaultAgent                string              `json:"default_agent"`
+	PinnedMaxWorkers            int                 `json:"pinned_max_workers"`
+	ModelSuggestions            map[string][]string `json:"model_suggestions,omitempty" doc:"Suggested model IDs by agent from its catalog or RoboRev settings and job history, supplied for local sessions."`
+	InheritedAnalysisModelAgent string              `json:"inherited_analysis_model_agent,omitempty" doc:"Agent for a shared analysis model when Analysis uses Default."`
+	AnalysisModelOverrideAgents []string            `json:"analysis_model_override_agents,omitempty" doc:"Agents pinned by analysis types that use the shared analysis model."`
 }
 
 type WebSettingsInput struct {
@@ -124,35 +127,41 @@ func webSettingsFromConfig(cfg *config.Config) WebSettings {
 	return settings
 }
 
-func (s *Server) humaGetWebSettings(_ context.Context, _ *struct{}) (*WebSettingsOutput, error) {
+func (s *Server) humaGetWebSettings(ctx context.Context, _ *struct{}) (*WebSettingsOutput, error) {
 	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
+	s.settingsMu.Unlock()
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
-	settings := webSettingsFromConfig(cfg)
-	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
-	return &WebSettingsOutput{Body: settings}, nil
+	return &WebSettingsOutput{Body: s.webSettingsWithSuggestions(ctx, cfg)}, nil
 }
 
 func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput) (*WebSettingsOutput, error) {
 	if err := requireLocalPrincipal(ctx); err != nil {
 		return nil, err
 	}
+	cfg, err := s.saveWebSettings(input.Body)
+	if err != nil {
+		return nil, err
+	}
+	return &WebSettingsOutput{Body: s.webSettingsWithSuggestions(ctx, cfg)}, nil
+}
+
+func (s *Server) saveWebSettings(update WebSettingsUpdate) (*config.Config, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	cfg, err := config.LoadGlobalClientFrom(s.configWatcher.configPath)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
-	if input.Body.Revision != webSettingsUpdateFromConfig(cfg).Revision {
+	if update.Revision != webSettingsUpdateFromConfig(cfg).Revision {
 		return nil, huma.Error409Conflict("Settings changed since you opened this page. Reload to see the latest values.")
 	}
-	if s.configWatcher.pinnedMaxWorkers > 0 && input.Body.MaxWorkers != cfg.MaxWorkers {
+	if s.configWatcher.pinnedMaxWorkers > 0 && update.MaxWorkers != cfg.MaxWorkers {
 		return nil, huma.Error400BadRequest("The worker count is set by the startup option.")
 	}
-	fields, err := applyWebSettings(cfg, input.Body)
+	fields, err := applyWebSettings(cfg, update)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
@@ -166,9 +175,7 @@ func (s *Server) humaPutWebSettings(ctx context.Context, input *WebSettingsInput
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load settings: %v", err))
 	}
-	settings := webSettingsFromConfig(cfg)
-	settings.PinnedMaxWorkers = s.configWatcher.pinnedMaxWorkers
-	return &WebSettingsOutput{Body: settings}, nil
+	return cfg, nil
 }
 
 func webSettingsOverrides(cfg *config.Config) []WebSettingsOverride {

@@ -4,6 +4,7 @@
 import type { WebBackupSettings } from "./webBackupSettings";
 import type { WebBudgetSettings } from "./webBudgetSettings";
 import type { WebSettingsAgent } from "./webSettingsAgent";
+import type { WebSettingsModelSuggestions } from "./webSettingsModelSuggestions";
 import type { WebSettingsOverride } from "./webSettingsOverride";
 import type { WebWorkflowSettings } from "./webWorkflowSettings";
 
@@ -12,18 +13,24 @@ export interface WebSettings {
   readonly $schema?: string;
   agents: WebSettingsAgent[];
   analysis: WebWorkflowSettings;
+  /** Agents pinned by analysis types that use the shared analysis model. */
+  analysis_model_override_agents?: string[];
   auto_close_passing_reviews: boolean;
   backup: WebBackupSettings;
   budget: WebBudgetSettings;
   default_agent: string;
   exclude_patterns: string[];
   fix: WebWorkflowSettings;
+  /** Agent for a shared analysis model when Analysis uses Default. */
+  inherited_analysis_model_agent?: string;
   /** Days to keep job logs; zero keeps them forever. */
   job_log_retention_days: number;
   /** Changed values must be between 1 and 153722867 minutes. An existing value outside that range can be left unchanged. */
   job_timeout_minutes: number;
   /** Changed values must be at least 1. */
   max_workers: number;
+  /** Suggested model IDs by agent from its catalog or RoboRev settings and job history, supplied for local sessions. */
+  model_suggestions?: WebSettingsModelSuggestions;
   overrides: WebSettingsOverride[];
   pinned_max_workers: number;
   /** Days to keep prompts; zero keeps them forever. */
