@@ -104,7 +104,7 @@ func planZcodeInstall(opts InstallOptions) (kitagenthook.Result, error) {
 	if err := registerZcodePluginDir(root, plan.root, path); err != nil {
 		return kitagenthook.Result{}, err
 	}
-	if _, err := removeLegacyZcodeHooks(root, path); err != nil {
+	if _, err := removeLegacyZcodeHooks(root, path, nil); err != nil {
 		return kitagenthook.Result{}, err
 	}
 	after, err := marshalHooksConfig(root)
@@ -237,7 +237,7 @@ func registerZcodePluginDir(root map[string]any, pluginRoot, path string) error 
 // removeLegacyZcodeHooks removes roborev-owned registrations from
 // hooks.events, the configuration-hook form that ZCode does not load on the
 // versions tested. Unrelated hooks are preserved.
-func removeLegacyZcodeHooks(root map[string]any, path string) (bool, error) {
+func removeLegacyZcodeHooks(root map[string]any, path string, preview *[]string) (bool, error) {
 	rawHooks, ok := root["hooks"]
 	if !ok || rawHooks == nil {
 		return false, nil
@@ -254,7 +254,7 @@ func removeLegacyZcodeHooks(root map[string]any, path string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("invalid ZCode config %s: field %q must be an object", path, "hooks.events")
 	}
-	changed, err := removeOwnedHooks(events, path, AgentZcode)
+	changed, err := removeOwnedHooks(events, path, AgentZcode, preview)
 	if err != nil || !changed {
 		return false, err
 	}

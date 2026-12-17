@@ -57,7 +57,7 @@ func planGrokInstall(opts InstallOptions) (kitagenthook.Result, error) {
 	if err != nil {
 		return kitagenthook.Result{}, err
 	}
-	if _, err := removeOwnedHooks(hooks, path, AgentGrok); err != nil {
+	if _, err := removeOwnedHooks(hooks, path, AgentGrok, nil); err != nil {
 		return kitagenthook.Result{}, err
 	}
 	if err := appendHookEntries(hooks, path, "Grok Build", command, opts.Timeout, []hookSpec{

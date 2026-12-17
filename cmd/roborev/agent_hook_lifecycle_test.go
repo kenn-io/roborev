@@ -141,3 +141,26 @@ func TestAgentHookCheckActiveClaudeConfig(t *testing.T) {
 	_, err = runHookCommand(t, "check", "--agent", "claude", "--config", path, "--timeout", "0")
 	require.ErrorContains(t, err, "outdated")
 }
+
+func TestAgentHookCheckCustomCommand(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Chdir(t.TempDir())
+	path := filepath.Join(dir, "settings.json")
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	command := "'" + exe + "' agent-hook run --agent=claude --turn-threshold=7"
+	opts, err := agenthook.KitInstallOptions(kitagenthook.AgentClaude, agenthook.InstallOptions{
+		ConfigPath: path, Command: command,
+	})
+	require.NoError(t, err)
+	_, err = kitagenthook.Install(kitagenthook.AgentClaude, opts)
+	require.NoError(t, err)
+	out, err := runHookCommand(t, "check", "--agent", "claude", "--config", path, "--timeout", "0", "--command", command)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, ": ok ")
+	_, err = runHookCommand(t, "check", "--agent", "all", "--command", command)
+	require.ErrorContains(t, err, "--command requires one explicit agent")
+	_, err = runHookCommand(t, "check", "--agent", "claude", "--command", "other")
+	require.ErrorContains(t, err, "hook command must invoke")
+}

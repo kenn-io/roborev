@@ -19,14 +19,19 @@ func TestGrokUninstallRequiresOwnedCommand(t *testing.T) {
 		{"type":"command","command":"roborev agent-hook run --agent grok"},
 		{"type":"command","command":"roborev agent-hook run --agent zcode --source=roborev-agent-hook"},
 		{"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook-other"},
-		{"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook","_managedBy":"other"}
+		{"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook","_managedBy":"other"},
+        {"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook","_managedBy":null},
+        {"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook --source=other"}
 	]}]}}`
 	body := bytes.Replace([]byte(other), []byte(`"hooks":[`), []byte(`"hooks":[
-		{"type":"command","command":"'/gone/old binary' agent-hook run --agent grok --source=roborev-agent-hook --mcp"},`), 1)
+		{"type":"command","command":"'/gone/old binary' agent-hook run --agent grok --source=roborev-agent-hook --source=roborev-agent-hook --mcp"},`), 1)
 	require.NoError(t, os.WriteFile(path, body, 0o600))
 	opts := InstallOptions{Agent: "grok", ConfigPath: path, DryRun: true}
 	require.NoError(t, RunCheck(t.Context(), opts, io.Discard))
-	require.NoError(t, RunUninstall(opts, io.Discard))
+	var output bytes.Buffer
+	require.NoError(t, RunUninstall(opts, &output))
+	assert.Contains(t, output.String(), "event Stop entry 1 handler 1")
+	assert.NotContains(t, output.String(), "--source")
 	preview, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, body, preview)
@@ -56,7 +61,10 @@ func TestZcodeUninstallTargetsSelectedRegistration(t *testing.T) {
 
 	require.NoError(t, RunCheck(t.Context(), opts, io.Discard))
 	opts.DryRun = true
-	require.NoError(t, RunUninstall(opts, io.Discard))
+	var output bytes.Buffer
+	require.NoError(t, RunUninstall(opts, &output))
+	assert.Contains(output.String(), "plugin path "+plugin)
+	assert.Contains(output.String(), "event Stop entry")
 	preview, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(before, preview)

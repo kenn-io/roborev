@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	kitagenthook "go.kenn.io/kit/agenthook"
@@ -104,7 +106,9 @@ func hookEventEntries(events map[string]any, event, path, display string) ([]any
 // Local profiles have no Kit ownership record. Require a direct invocation
 // for this profile with an exact source argument, never just a substring.
 func ownedLocalHandler(agent kitagenthook.Agent, entry, handler map[string]any) bool {
-	if entry["_managedBy"] != nil || handler["_managedBy"] != nil || handler["type"] != "command" {
+	_, entryManaged := entry["_managedBy"]
+	_, handlerManaged := handler["_managedBy"]
+	if entryManaged || handlerManaged || handler["type"] != "command" {
 		return false
 	}
 	command, _ := handler["command"].(string)
@@ -118,7 +122,7 @@ func ownedLocalHandler(agent kitagenthook.Agent, entry, handler map[string]any) 
 	marked := false
 	for _, arg := range fields[3:] {
 		if arg == "--source" || strings.HasPrefix(arg, "--source=") {
-			if marked || arg != agentHookMarker {
+			if arg != agentHookMarker {
 				return false
 			}
 			marked = true
@@ -127,16 +131,17 @@ func ownedLocalHandler(agent kitagenthook.Agent, entry, handler map[string]any) 
 	return marked
 }
 
-func removeOwnedHooks(events map[string]any, path string, agent kitagenthook.Agent) (bool, error) {
+func removeOwnedHooks(events map[string]any, path string, agent kitagenthook.Agent, preview *[]string) (bool, error) {
 	display := profileDisplayName(agent)
 	changed := false
-	for event, rawEntries := range events {
+	for _, event := range slices.Sorted(maps.Keys(events)) {
+		rawEntries := events[event]
 		entries, ok := rawEntries.([]any)
 		if !ok {
 			return false, fmt.Errorf("invalid %s hook config %s: event %q must be an array", display, path, event)
 		}
 		keptEntries := make([]any, 0, len(entries))
-		for _, rawEntry := range entries {
+		for entryIndex, rawEntry := range entries {
 			entry, ok := rawEntry.(map[string]any)
 			rawHandlers, hasHandlers := entry["hooks"]
 			if !ok || !hasHandlers || rawHandlers == nil {
@@ -148,10 +153,13 @@ func removeOwnedHooks(events map[string]any, path string, agent kitagenthook.Age
 				return false, fmt.Errorf("invalid %s hook config %s: event %q entry hooks must be an array", display, path, event)
 			}
 			keptHandlers := make([]any, 0, len(handlers))
-			for _, rawHandler := range handlers {
+			for handlerIndex, rawHandler := range handlers {
 				handler, _ := rawHandler.(map[string]any)
 				if ownedLocalHandler(agent, entry, handler) {
 					changed = true
+					if preview != nil {
+						*preview = append(*preview, fmt.Sprintf("event %s entry %d handler %d", event, entryIndex+1, handlerIndex+1))
+					}
 					continue
 				}
 				keptHandlers = append(keptHandlers, rawHandler)

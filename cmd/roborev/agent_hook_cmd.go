@@ -279,15 +279,18 @@ func agentHookCheckCmd() *cobra.Command {
 		Args:                  agentHookRegistrationArgs,
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			binary, err := githook.ResolveRoborevPath("")
-			if err != nil {
-				return fmt.Errorf("resolve roborev binary: %w", err)
+			if opts.Command == "" {
+				binary, err := githook.ResolveRoborevPath("")
+				if err != nil {
+					return fmt.Errorf("resolve roborev binary: %w", err)
+				}
+				opts.Executable = binary.Path
 			}
-			opts.Executable = binary.Path
 			return agenthook.RunCheck(cmd.Context(), opts, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().StringVar(&opts.Agent, "agent", "", "agent profile to check, all, or empty to detect installed agents")
+	cmd.Flags().StringVar(&opts.Command, "command", "", "hook command expected from installation")
 	cmd.Flags().StringVar(&opts.ConfigPath, "config", "", "hook config path for a single selected agent")
 	cmd.Flags().BoolVar(&opts.MCP, "mcp", false, "expect hooks installed with MCP tools")
 	cmd.Flags().StringVar(&opts.RoborevServerAddr, "roborev-server", "", "daemon address expected in the installed hook")

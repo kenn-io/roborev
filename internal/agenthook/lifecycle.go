@@ -23,6 +23,9 @@ func RunCheck(ctx context.Context, opts InstallOptions, stdout io.Writer) error 
 	if opts.Timeout < 0 {
 		return errors.New("timeout must be >= 0")
 	}
+	if opts.Command != "" && (strings.TrimSpace(opts.Agent) == "" || strings.EqualFold(strings.TrimSpace(opts.Agent), "all")) {
+		return errors.New("--command requires one explicit agent")
+	}
 	agents, err := registrationProfiles(opts)
 	if err != nil {
 		return err
@@ -62,6 +65,11 @@ func registrationStatus(agent kitagenthook.Agent, path string, present bool) kit
 
 func checkRegistration(ctx context.Context, agent kitagenthook.Agent, opts InstallOptions) (kitagenthook.CheckResult, error) {
 	if _, local := localProfile(string(agent)); local {
+		if opts.Command != "" {
+			if _, err := hookRunCommand(agent, opts); err != nil {
+				return kitagenthook.CheckResult{}, err
+			}
+		}
 		return checkLocalRegistration(agent, opts)
 	}
 	kitOpts, err := KitInstallOptions(agent, opts)
@@ -104,7 +112,17 @@ func RunUninstall(opts InstallOptions, stdout io.Writer) error {
 	}
 	var errs []error
 	for _, agent := range agents {
-		result, err := uninstallRegistration(agent, opts)
+		var preview []string
+		var collector *[]string
+		if opts.DryRun {
+			collector = &preview
+		}
+		result, err := uninstallRegistration(agent, opts, collector)
+		if err == nil && opts.DryRun {
+			for _, item := range preview {
+				fmt.Fprintf(stdout, "  %s: %s\n", result.ConfigPath, item)
+			}
+		}
 		if err != nil {
 			errs = append(errs, profileError(agent, opts.ConfigPath, err))
 			if !errors.Is(err, kitagenthook.ErrForeignHook) {
@@ -126,9 +144,9 @@ func RunUninstall(opts InstallOptions, stdout io.Writer) error {
 	return errors.Join(errs...)
 }
 
-func uninstallRegistration(agent kitagenthook.Agent, opts InstallOptions) (kitagenthook.Result, error) {
+func uninstallRegistration(agent kitagenthook.Agent, opts InstallOptions, preview *[]string) (kitagenthook.Result, error) {
 	if _, local := localProfile(string(agent)); local {
-		return uninstallLocalRegistration(agent, opts)
+		return uninstallLocalRegistration(agent, opts, preview)
 	}
 	kitOpts, err := KitInstallOptions(agent, opts)
 	if err != nil {
