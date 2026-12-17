@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -45,10 +44,7 @@ func syncStatusCmd() *cobra.Command {
 					cmd.Printf("Dormant pending: %d\n", *status.DormantPending)
 				}
 				cmd.Println()
-				cmd.Println("Enable in ~/.roborev/config.toml:")
-				cmd.Println("  [sync]")
-				cmd.Println("  enabled = true")
-				cmd.Println("  postgres_url = \"postgres://...\"")
+				cmd.Println("Enable in ~/.roborev/config.toml: set enabled = true under [sync], then use either postgres_url or [sync.targets.NAME] tables, not both. Restart the daemon.")
 				return nil
 			}
 			cmd.Println("Sync: enabled")
@@ -154,8 +150,8 @@ func syncNowCmd() *cobra.Command {
 
 			ep := getDaemonEndpoint()
 			addr := ep.BaseURL()
-			// Use longer timeout since sync operations can take up to 5 minutes
-			client := ep.HTTPClient(6 * time.Minute)
+			// Each target has its own timeout; command cancellation still ends the request.
+			client := ep.HTTPClient(0)
 
 			// Use streaming endpoint to show progress
 			resp, err := newDaemonAPI(addr, client).SyncNowRaw(cmd.Context(), &generated.SyncNowRequestOptions{Query: &generated.SyncNowQuery{Stream: new("1")}})

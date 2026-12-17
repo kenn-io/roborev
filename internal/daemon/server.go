@@ -5028,19 +5028,31 @@ func (s *Server) humaJobPatch(
 // Finish all destinations before emitting the single terminal stream record.
 // Clients stop reading at the first error.
 func (s *Server) syncNowPayload(ctx context.Context, progress func(string, storage.SyncProgress) bool) (map[string]any, error) {
+	workers := make(map[string]*storage.SyncWorker, len(s.syncWorkers))
+	names := make([]string, 0, len(s.syncWorkers))
+	for _, worker := range s.syncWorkers {
+		name := worker.Target()
+		names = append(names, name)
+		workers[name] = worker
+	}
+	return syncNowPayloadWorkers(ctx, names, func(name string, report func(storage.SyncProgress) bool) (*storage.SyncStats, error) {
+		return workers[name].SyncNowWithProgress(report)
+	}, progress)
+}
+
+func syncNowPayloadWorkers(ctx context.Context, names []string, syncWorker func(string, func(storage.SyncProgress) bool) (*storage.SyncStats, error), progress func(string, storage.SyncProgress) bool) (map[string]any, error) {
 	var total storage.SyncStats
 	var targets []map[string]any
-	var failed, succeeded []string
-	for _, worker := range s.syncWorkers {
+	var failed, succeeded, incomplete []string
+	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		name := worker.Target()
 		var report func(storage.SyncProgress) bool
 		if progress != nil {
 			report = func(p storage.SyncProgress) bool { return progress(name, p) }
 		}
-		stats, err := worker.SyncNowWithProgress(report)
+		stats, err := syncWorker(name, report)
 		if name == "" {
 			if err != nil {
 				return nil, err
@@ -5051,24 +5063,39 @@ func (s *Server) syncNowPayload(ctx context.Context, progress func(string, stora
 			failed = append(failed, name+": "+err.Error())
 			continue
 		}
-		succeeded = append(succeeded, name)
-		total.UploadsRemaining = total.UploadsRemaining || stats.UploadsRemaining
-		total.PushedJobs += stats.PushedJobs
-		total.PushedReviews += stats.PushedReviews
-		total.PushedResponses += stats.PushedResponses
+		if stats.UploadsRemaining {
+			incomplete = append(incomplete, name)
+		} else {
+			succeeded = append(succeeded, name)
+		}
+		addSyncPushStats(&total, stats)
 		result := syncCompletePayload(stats, false)
 		result["name"] = name
 		targets = append(targets, result)
 	}
 	if len(failed) > 0 {
-		if len(succeeded) > 0 {
-			failed = append(failed, "synced: "+strings.Join(succeeded, ", "))
-		}
-		return nil, errors.New(strings.Join(failed, "; "))
+		return nil, syncTargetsError(failed, succeeded, incomplete)
 	}
 	payload := syncCompletePayload(&total, progress != nil)
 	payload["targets"] = targets
 	return payload, nil
+}
+
+func addSyncPushStats(total, stats *storage.SyncStats) {
+	total.UploadsRemaining = total.UploadsRemaining || stats.UploadsRemaining
+	total.PushedJobs += stats.PushedJobs
+	total.PushedReviews += stats.PushedReviews
+	total.PushedResponses += stats.PushedResponses
+}
+
+func syncTargetsError(failed, succeeded, incomplete []string) error {
+	if len(succeeded) > 0 {
+		failed = append(failed, "synced: "+strings.Join(succeeded, ", "))
+	}
+	if len(incomplete) > 0 {
+		failed = append(failed, "incomplete: "+strings.Join(incomplete, ", ")+" (run sync now again or wait for background sync)")
+	}
+	return errors.New(strings.Join(failed, "; "))
 }
 
 func (s *Server) humaSyncNow(

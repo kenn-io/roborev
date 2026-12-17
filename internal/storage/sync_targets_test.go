@@ -323,3 +323,22 @@ func TestNamedSyncDestinationRevision(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, cs)
 }
+
+func TestNamedSyncScheduledPendingCounts(t *testing.T) {
+	t.Parallel()
+	h, cfg, _ := targetFixture(t)
+	job := h.createCompletedJob("scheduled")
+	_, err := h.db.ExecContext(t.Context(), "UPDATE review_jobs SET source=? WHERE id=?", JobSourceScheduled, job.ID)
+	require.NoError(t, err)
+	_, err = h.db.AddCommentToJob(job.ID, "author", "comment")
+	require.NoError(t, err)
+	for _, target := range []string{"one", ""} {
+		if target == "" {
+			delete(cfg.Targets, "one")
+			require.NoError(t, h.db.EnableSyncTargets(t.Context(), cfg))
+		}
+		jobs, reviews, comments, err := h.db.PendingSync(t.Context(), h.machineID, target, -1)
+		require.NoError(t, err)
+		assert.Equal(t, []int{0, 0, 0}, []int{jobs, reviews, comments}, target)
+	}
+}

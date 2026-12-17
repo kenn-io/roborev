@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -121,7 +122,7 @@ func TestSyncStatusDisabled(t *testing.T) {
 	command.SetOut(&out)
 	command.SetArgs([]string{})
 	require.NoError(t, command.Execute())
-	assert.Equal(t, "Sync: disabled\n\nEnable in ~/.roborev/config.toml:\n  [sync]\n  enabled = true\n  postgres_url = \"postgres://...\"\n", out.String())
+	assert.Equal(t, "Sync: disabled\n\nEnable in ~/.roborev/config.toml: set enabled = true under [sync], then use either postgres_url or [sync.targets.NAME] tables, not both. Restart the daemon.\n", out.String())
 }
 
 func TestSyncStatusReportsDaemonProblemDetail(t *testing.T) {
@@ -162,7 +163,7 @@ func TestNamedSyncStatus(t *testing.T) {
 
 func TestNamedSyncNow(t *testing.T) {
 	for _, tc := range []struct{ name, end, wantError string }{
-		{"failure", `{"type":"error","error":"one: offline; synced: two"}`, "one: offline; synced: two"},
+		{"failure", `{"type":"error","error":"one: offline; incomplete: two (run sync now again or wait for background sync)"}`, "one: offline; incomplete: two (run sync now again or wait for background sync)"},
 		{"success", `{"type":"complete","targets":[{"name":"one","message":"Sync completed","pushed":{"jobs":2}},{"name":"two","message":"Sync completed","pushed":{"reviews":1}}]}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,4 +190,31 @@ func TestNamedSyncNow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSyncNowTimeoutAndCancellation(t *testing.T) {
+	observed := make(chan bool, 1)
+	daemon.SetClientResponseObserver(func(_ daemon.DaemonEndpoint, req *http.Request, _ *http.Response) {
+		if req.URL.Path == "/api/sync/now" {
+			_, hasDeadline := req.Context().Deadline()
+			observed <- hasDeadline
+		}
+	})
+	t.Cleanup(func() { daemon.SetClientResponseObserver(nil) })
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	cmd := syncNowCmd()
+	cmd.SetContext(ctx)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Execute() }()
+	hasDeadline := <-observed
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	assert.False(t, hasDeadline, "sync request must not impose a total deadline")
 }

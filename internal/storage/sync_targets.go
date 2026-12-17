@@ -209,7 +209,7 @@ func (db *DB) PendingSync(ctx context.Context, machineID uuid.UUID, target strin
 	}
 	// Child counts include work waiting for a replacement to receive its parent.
 	base := " AND j.source_machine_id = ?3 AND " + route
-	child := " JOIN review_jobs j ON r.job_id = j.id WHERE j.uuid IS NOT NULL" + base + " AND "
+	child := " JOIN review_jobs j ON r.job_id = j.id WHERE j.uuid IS NOT NULL AND COALESCE(j.source, '') != '" + JobSourceScheduled + "'" + base + " AND "
 	query := targetRoutesSQL + ` SELECT
 		(SELECT count(*) FROM (SELECT 1 ` + syncJobFrom + base + ` AND NOT ` + currentJobAcknowledgedSQL + ` LIMIT ?5)),
 		(SELECT count(*) FROM (SELECT 1 FROM reviews r` + child + targetReviewPendingSQL + ` LIMIT ?5)),

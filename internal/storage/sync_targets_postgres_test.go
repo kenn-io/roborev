@@ -181,21 +181,19 @@ func TestIntegrationNamedSyncTargets(t *testing.T) { //nolint:paralleltest // sh
 	// edits to A's acknowledged review are delivered to A.
 	_, err = db.AddCommentToJob(job.ID, "author", "replacement-only")
 	require.NoError(t, err)
-	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, false))
-	publish(resumed, 0, 1, 1)
+	publish(resumed, 0, 0, 1)
 	resumed.Stop()
 	returnToFirst := one
 	returnToFirst.PostgresURL = first.pgURL
 	returnToFirst.ConfirmDatabaseID = fmt.Sprint(oldID)
 	cfg.Targets["one"] = returnToFirst
 	back := start(NewTargetSyncWorker(db, cfg, "one"))
-	_, err = back.SyncNow()
-	require.NoError(t, err)
+	publish(back, 0, 1, 0)
 	first.assertPgCount("responses", 1)
 	replacement.assertPgCount("responses", 2)
 	var closed bool
 	require.NoError(t, first.Pool.pool.QueryRow(ctx, "SELECT closed FROM reviews WHERE job_uuid = $1", job.UUID).Scan(&closed))
-	a.False(closed)
+	a.True(closed)
 	back.Stop()
 	cfg.Targets["one"] = one
 	cursor, err := db.GetSyncState(SyncStateLastJobCursor)
