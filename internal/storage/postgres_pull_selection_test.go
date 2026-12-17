@@ -249,3 +249,46 @@ func TestIntegration_PullSelectionLateAliasClassification(t *testing.T) { //noli
 	require.NoError(t, err)
 	assert.Empty(t, marker)
 }
+
+func TestIntegration_PullSelectionAliasMarkerAndPause(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := seedPullSelection(t, 2)
+	ctx := t.Context()
+	db := env.openDB("marker.db")
+	exact := env.pullWorker(db, []string{"https://example.test/team/service"})
+	_, err := exact.pullChangesWithStats(ctx, exact.pgPool)
+	require.NoError(t, err)
+	marker, err := getSyncState(ctx, db, selectedAliasMarker)
+	require.NoError(t, err)
+	assert.Empty(t, marker)
+
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = NULL WHERE id = 2`)
+	require.NoError(t, err)
+	w := env.pullWorker(db, []string{serviceRepo})
+	stats, err := w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 1, Reviews: 1, Responses: 1}, stats)
+	cursor, err := getSyncState(ctx, db, selectedPullCursor(SyncStateLastJobCursor))
+	require.NoError(t, err)
+
+	pause := env.pullWorker(db, []string{})
+	_, err = pause.pullChangesWithStats(ctx, pause.pgPool)
+	require.NoError(t, err)
+	after, err := getSyncState(ctx, db, selectedPullCursor(SyncStateLastJobCursor))
+	require.NoError(t, err)
+	assert.Equal(t, cursor, after)
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = 'remote' WHERE id = 2`)
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(ctx, `INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, enqueued_at, updated_at, source_machine_id, repo_identity_source)
+		SELECT gen_random_uuid(), repo_id, git_ref, agent, status, now(), now(), source_machine_id, 'remote' FROM review_jobs WHERE id = 2`)
+	require.NoError(t, err)
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 3, Reviews: 2, Responses: 2}, stats)
+
+	for _, invalid := range []string{`{"V":99}`, `{broken`} {
+		require.NoError(t, setSyncState(ctx, db, selectedAliasMarker, invalid))
+		stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+		require.NoError(t, err)
+		assert.Equal(t, pushPullStats{Jobs: 3, Reviews: 2, Responses: 2}, stats)
+	}
+}

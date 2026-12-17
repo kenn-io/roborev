@@ -1572,8 +1572,10 @@ func selectedPullCursor(key string) string { return "selected_" + key }
 const selectedAliasMarker = "selected_alias_marker"
 
 type aliasMarker struct {
-	Digest string
-	High   int64
+	V     int
+	Count int64
+	Sum   string
+	High  int64
 }
 
 func (w *SyncWorker) resetSelectedCursors(ctx context.Context) error {
@@ -1588,31 +1590,36 @@ func (w *SyncWorker) resetSelectedCursors(ctx context.Context) error {
 // Track remote-classified alias jobs through the previous high water mark.
 // New jobs do not force a replay; classification changes to old jobs do.
 func (w *SyncWorker) prepareSelectedAliases(ctx context.Context, pool *PgPool) error {
+	_, aliases, err := pool.selectedRepoIDs(ctx)
+	if err != nil {
+		return err
+	}
+	if len(aliases) == 0 {
+		return nil
+	}
 	previous, err := getSyncState(ctx, w.db, selectedAliasMarker)
 	if err != nil {
 		return err
 	}
 	var old aliasMarker
-	if previous != "" {
-		if err := json.Unmarshal([]byte(previous), &old); err != nil {
-			return fmt.Errorf("decode alias marker: %w", err)
-		}
+	valid := previous != "" && json.Unmarshal([]byte(previous), &old) == nil && old.V == 1 && old.Sum != ""
+	if !valid {
+		old = aliasMarker{}
 	}
-	_, aliases, err := pool.selectedRepoIDs(ctx)
-	if err != nil {
-		return err
-	}
-	var digest string
-	var next aliasMarker
+	var count int64
+	var sum string
+	next := aliasMarker{V: 1}
 	err = pool.pool.QueryRow(ctx, `SELECT
-  COALESCE(md5(string_agg(id::text, ',' ORDER BY id) FILTER (WHERE id <= $2 AND repo_id = ANY($1) AND repo_identity_source = 'remote')), ''),
-  COALESCE(md5(string_agg(id::text, ',' ORDER BY id) FILTER (WHERE repo_id = ANY($1) AND repo_identity_source = 'remote')), ''),
-  COALESCE(max(id), 0) FROM review_jobs`, aliases, old.High).Scan(&digest, &next.Digest, &next.High)
+  count(*) FILTER (WHERE id <= $2 AND repo_id = ANY($1) AND repo_identity_source = 'remote'),
+  COALESCE(sum(id::numeric) FILTER (WHERE id <= $2 AND repo_id = ANY($1) AND repo_identity_source = 'remote'), 0)::text,
+  count(*) FILTER (WHERE repo_id = ANY($1) AND repo_identity_source = 'remote'),
+  COALESCE(sum(id::numeric) FILTER (WHERE repo_id = ANY($1) AND repo_identity_source = 'remote'), 0)::text,
+  COALESCE(max(id), 0) FROM review_jobs`, aliases, old.High).Scan(&count, &sum, &next.Count, &next.Sum, &next.High)
 	if err != nil {
 		return fmt.Errorf("read selected alias marker: %w", err)
 	}
 	// Initialize by replaying too: cursors may predate this marker on upgrade.
-	if previous == "" || digest != old.Digest {
+	if !valid || count != old.Count || sum != old.Sum {
 		if err := w.resetSelectedCursors(ctx); err != nil {
 			return err
 		}
