@@ -42,6 +42,7 @@ type InstallOptions struct {
 	ConfigPath        string
 	Timeout           time.Duration
 	DryRun            bool
+	ReplaceForeign    bool
 	// StopForm registers ZCode's lifecycle-control hook form (Stop,
 	// PreToolUse, PostToolUse) instead of the scheduled-event form. ZCode
 	// does not dispatch those events on the versions tested; the switch
@@ -89,6 +90,9 @@ func RunInstall(opts InstallOptions, stdout io.Writer) error {
 	}
 	if opts.Command != "" && !explicit {
 		return fmt.Errorf("--command requires one explicit agent")
+	}
+	if _, local := LocalProfile(opts.Agent); opts.ReplaceForeign && (!explicit || local) {
+		return fmt.Errorf("--replace requires one explicit Kit agent profile")
 	}
 	agents, err := SelectProfiles(opts.Agent)
 	if err != nil {
@@ -153,7 +157,24 @@ func planNativeHooks(agent kitagenthook.Agent, opts InstallOptions) (kitagenthoo
 	if err != nil {
 		return kitagenthook.Result{}, err
 	}
-	return kitagenthook.PlanInstall(agent, kitOpts)
+	result, err := kitagenthook.PlanInstall(agent, kitOpts)
+	return result, hookOwnershipError(result, err)
+}
+
+// Report who manages each conflicting hook without echoing command arguments.
+func hookOwnershipError(result kitagenthook.Result, err error) error {
+	if !errors.Is(err, kitagenthook.ErrForeignHook) || len(result.Foreign) == 0 {
+		return err
+	}
+	details := make([]string, 0, len(result.Foreign))
+	for _, hook := range result.Foreign {
+		detail := fmt.Sprintf("%q", hook.Event)
+		if hook.ManagedBy != "" {
+			detail += fmt.Sprintf(" (managed by %q)", hook.ManagedBy)
+		}
+		details = append(details, detail)
+	}
+	return fmt.Errorf("%w: %s; to take over these hooks, repeat the install for --agent %s with the same options and --replace", err, strings.Join(details, ", "), result.Agent)
 }
 
 func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer) (kitagenthook.Result, error) {
@@ -241,8 +262,8 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 		if err != nil {
 			return planned, err
 		}
-		if _, err := kitagenthook.Install(agent, kitOpts); err != nil {
-			return planned, err
+		if result, err := kitagenthook.Install(agent, kitOpts); err != nil {
+			return planned, hookOwnershipError(result, err)
 		}
 		if !shared {
 			return planned, nil
@@ -343,10 +364,11 @@ func kitInstallOptions(agent kitagenthook.Agent, opts InstallOptions) kitagentho
 		}
 	}
 	kitOpts := kitagenthook.InstallOptions{
-		ConfigPath: opts.ConfigPath,
-		Executable: opts.Executable,
-		Command:    command,
-		Marker:     agentHookMarker,
+		ConfigPath:     opts.ConfigPath,
+		ReplaceForeign: opts.ReplaceForeign,
+		Executable:     opts.Executable,
+		Command:        command,
+		Marker:         agentHookMarker,
 		Hooks: []kitagenthook.Hook{
 			{Event: kitagenthook.EventPreToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout},
 			{Event: kitagenthook.EventPostToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout},
