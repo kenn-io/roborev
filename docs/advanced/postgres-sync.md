@@ -58,11 +58,15 @@ pull_repos = ["git@example.org:team/service.git"]
 - Omit `pull_repos` to pull all repositories.
 - Set `pull_repos = []` to publish only.
 - List repository identities to pull their jobs, prompts, reviews, comments
-    and shared search vectors. Equivalent HTTPS and SSH remotes match. Use
-    exact identities for `.roborev-id` and `local://` repositories.
+    and shared search vectors. Equivalent HTTPS and SSH remotes match.
+    `.roborev-id` and `local://` identities also use this matcher: a custom
+    identity shaped like a remote can match an equivalent remote. Leading and
+    trailing whitespace is trimmed, so identities that depend on that
+    whitespace cannot be selected exactly.
 
 When you set `pull_repos`, the daemon skips experiment downloads. You also
-stop receiving comments on your own reviews in repositories outside the list.
+stop receiving comments and edits, including closed state, on your own reviews
+in repositories outside the list.
 The daemon rejects blank entries and the use of `pull_repos` with named targets.
 
 Restart the daemon with `roborev daemon restart` after editing the list.
@@ -70,6 +74,10 @@ Changing which repositories you pull starts the next pull from the beginning,
 including when you remove the list to pull everything again. Publish-only
 sync preserves your last pull position. Narrowing the list leaves existing
 local history in place.
+
+Older versions ignore `pull_repos` and can resume unrestricted pulls from a
+selection-scoped cursor, missing older history. Before downgrading, remove the
+selection and let a full pull complete with this version.
 
 This client-side filter leaves PostgreSQL permissions unchanged. See
 [database credentials](https://github.com/kenn-io/roborev/issues/1995).

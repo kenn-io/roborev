@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1562,9 +1563,6 @@ func (w *SyncWorker) clearPullCursors(ctx context.Context) error {
 	return nil
 }
 
-// Custom identities can contain the newline used to separate entries.
-var pullSelectionEscape = strings.NewReplacer(`\`, `\\`, "\n", `\n`)
-
 // Clear first so an interrupted change can only repeat the reset.
 func (w *SyncWorker) preparePullSelection(ctx context.Context, repos []string) error {
 	previous, err := getSyncState(ctx, w.db, SyncStatePullSelection)
@@ -1573,10 +1571,17 @@ func (w *SyncWorker) preparePullSelection(ctx context.Context, repos []string) e
 	}
 	names := slices.Clone(repos)
 	for i, name := range names {
-		names[i] = pullSelectionEscape.Replace(strings.TrimSpace(name))
+		names[i] = strings.TrimSpace(name)
 	}
 	slices.Sort(names)
-	selection := strings.Join(slices.Compact(names), "\n")
+	selection := ""
+	if repos != nil {
+		encoded, err := json.Marshal(slices.Compact(names))
+		if err != nil {
+			return err
+		}
+		selection = string(encoded)
+	}
 	if selection == previous {
 		return nil
 	}
@@ -1594,7 +1599,7 @@ func (w *SyncWorker) pullChanges(ctx context.Context, pool *PgPool) error {
 
 // pullChangesWithStats pulls remote changes and returns statistics
 func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pushPullStats, error) {
-	if w.target != "" || (pool.pullRepos != nil && len(pool.pullRepos) == 0) {
+	if w.target != "" || pool.publishOnly() {
 		return pushPullStats{}, nil
 	}
 	stats := pushPullStats{}

@@ -1383,23 +1383,12 @@ func (p *PgPool) selectedRepoIDs(ctx context.Context) ([]int32, error) {
 	return ids, err
 }
 
-// Keep the original query plans for unrestricted pulls. The selected query
-// takes the same arguments followed by the repository IDs.
-func (p *PgPool) queryPull(ctx context.Context, ids []int32, all, selected string, args ...any) (pgx.Rows, error) {
-	if ids == nil {
-		return p.pool.Query(ctx, all, args...)
-	}
-	return p.pool.Query(ctx, selected, append(args, ids)...)
+func (p *PgPool) publishOnly() bool {
+	return p.pullRepos != nil && len(p.pullRepos) == 0
 }
 
 // OFFSET 0 keeps the generic plan from sorting every remaining job before LIMIT.
-var (
-	pgPullJobsQuery         = pgPullJobsSQL("")
-	pgPullSelectedJobsQuery = pgPullJobsSQL(" AND r.id = ANY($5)")
-)
-
-func pgPullJobsSQL(filter string) string {
-	return `
+var pgPullJobsQuery = `
 		SELECT
 			j.uuid, parent.identity, COALESCE(j.repo_identity_source, ''), COALESCE(parent.sha, ''), COALESCE(parent.author, ''), COALESCE(parent.subject, ''), COALESCE(parent.timestamp, '1970-01-01'::timestamptz),
 			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, '')::uuid, j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, COALESCE(j.agent_invoked, FALSE),
@@ -1417,7 +1406,8 @@ func pgPullJobsSQL(filter string) string {
 			SELECT r.identity, c.sha, c.author, c.subject, c.timestamp
 			FROM repos r
 			LEFT JOIN commits c ON c.id = j.commit_id
-			WHERE r.id = j.repo_id` + filter + `
+			WHERE r.id = j.repo_id
+			AND ($5::int[] IS NULL OR r.id = ANY($5))
 			AND (j.source_machine_id IS NULL OR j.source_machine_id != $1)
 			OFFSET 0
 		) parent
@@ -1425,7 +1415,6 @@ func pgPullJobsSQL(filter string) string {
 		ORDER BY j.updated_at, j.id
 		LIMIT $4
 	`
-}
 
 // PullJobs fetches jobs from PostgreSQL updated after the given cursor.
 // Cursor format: "updated_at id" (space-separated) or empty for first pull.
@@ -1446,8 +1435,8 @@ func (p *PgPool) PullJobs(ctx context.Context, excludeMachineID uuid.UUID, curso
 	if err != nil {
 		return nil, cursor, err
 	}
-	rows, err := p.queryPull(ctx, ids, pgPullJobsQuery, pgPullSelectedJobsQuery,
-		excludeMachineID, cursorTime, cursorID, limit)
+	rows, err := p.pool.Query(ctx, pgPullJobsQuery,
+		excludeMachineID, cursorTime, cursorID, limit, ids)
 	if err != nil {
 		return nil, cursor, fmt.Errorf("query jobs: %w", err)
 	}
@@ -1519,13 +1508,7 @@ type PulledReview struct {
 }
 
 // OFFSET 0 keeps the planner from hashing every job.
-var (
-	pgPullReviewsQuery         = pgPullReviewsSQL("")
-	pgPullSelectedReviewsQuery = pgPullReviewsSQL(" AND j.repo_id = ANY($5)")
-)
-
-func pgPullReviewsSQL(filter string) string {
-	return `
+var pgPullReviewsQuery = `
 		SELECT
 			r.uuid, r.job_uuid, r.agent, r.output, r.closed,
 			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
@@ -1534,7 +1517,8 @@ func pgPullReviewsSQL(filter string) string {
 		CROSS JOIN LATERAL (
 			SELECT ` + pgPulledJobPromptExpr + ` AS prompt
 			FROM review_jobs j
-			WHERE j.uuid = r.job_uuid` + filter + `
+			WHERE j.uuid = r.job_uuid
+			AND ($5::int[] IS NULL OR j.repo_id = ANY($5))
 			AND (r.updated_by_machine_id IS NULL OR r.updated_by_machine_id != $1 OR j.source_machine_id != $1)
 			AND r.job_enqueued_at = j.enqueued_at AND r.job_source_machine_id = j.source_machine_id
 			AND j.status IN ('done', 'applied', 'rebased')
@@ -1549,7 +1533,6 @@ func pgPullReviewsSQL(filter string) string {
 		ORDER BY r.updated_at, r.id
 		LIMIT $4
 	`
-}
 
 // PullReviews fetches reviews from PostgreSQL updated after the given cursor.
 // Only fetches reviews for jobs in knownJobUUIDs to avoid cursor advancement past unknown jobs.
@@ -1580,8 +1563,8 @@ func (p *PgPool) PullReviews(ctx context.Context, excludeMachineID uuid.UUID, kn
 	for {
 		// Include this machine's edits to imported jobs. Pulling a repaired
 		// parent can retire its old local review before this phase restores it.
-		rows, err := p.queryPull(ctx, ids, pgPullReviewsQuery, pgPullSelectedReviewsQuery,
-			excludeMachineID, cursorTime, cursorID, limit)
+		rows, err := p.pool.Query(ctx, pgPullReviewsQuery,
+			excludeMachineID, cursorTime, cursorID, limit, ids)
 		if err != nil {
 			return nil, cursor, fmt.Errorf("query reviews: %w", err)
 		}
@@ -1640,22 +1623,16 @@ type PulledResponse struct {
 	InsertedAt      time.Time
 }
 
-var (
-	pgPullResponsesQuery         = pgPullResponsesSQL("")
-	pgPullSelectedResponsesQuery = pgPullResponsesSQL(" AND EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = r.job_uuid AND j.repo_id = ANY($5))")
-)
-
-func pgPullResponsesSQL(filter string) string {
-	return `
+var pgPullResponsesQuery = `
 		SELECT
 			r.uuid, r.job_uuid, r.responder, r.response, r.source, r.source_machine_id, r.created_at, r.inserted_at, r.id
 		FROM responses r
 		WHERE (r.source_machine_id IS NULL OR r.source_machine_id != $1)
-		AND (r.inserted_at, r.id) > ($2, $3)` + filter + `
+		AND (r.inserted_at, r.id) > ($2, $3)
+		AND ($5::int[] IS NULL OR EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = r.job_uuid AND j.repo_id = ANY($5)))
 		ORDER BY r.inserted_at, r.id
 		LIMIT $4
 	`
-}
 
 // PullResponses fetches responses from PostgreSQL inserted after the given cursor.
 // Cursor format: "inserted_at id" (space-separated) or empty for first pull.
@@ -1674,8 +1651,8 @@ func (p *PgPool) PullResponses(ctx context.Context, excludeMachineID uuid.UUID, 
 	if err != nil {
 		return nil, cursor, err
 	}
-	rows, err := p.queryPull(ctx, ids, pgPullResponsesQuery, pgPullSelectedResponsesQuery,
-		excludeMachineID, cursorTime, cursorID, limit)
+	rows, err := p.pool.Query(ctx, pgPullResponsesQuery,
+		excludeMachineID, cursorTime, cursorID, limit, ids)
 	if err != nil {
 		return nil, cursor, fmt.Errorf("query responses: %w", err)
 	}

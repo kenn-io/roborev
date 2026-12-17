@@ -84,7 +84,7 @@ func TestIntegration_PullSelectionChanges(t *testing.T) { //nolint:paralleltest 
 	pull([]string{"missing"}, 0)
 	pull([]string{serviceRepo}, 1)
 	before := state()
-	assert.Equal(serviceRepo, before[SyncStatePullSelection])
+	assert.JSONEq(` ["git@example.test:team/service.git"] `, before[SyncStatePullSelection])
 	pull([]string{}, 0)
 	assert.Equal(before, state())
 	pull([]string{serviceRepo}, 0)

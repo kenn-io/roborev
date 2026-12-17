@@ -766,3 +766,43 @@ func TestSyncConnectStopsOnRefusedPasswordFile(t *testing.T) {
 	_, err := worker.connect(time.Second)
 	require.ErrorContains(t, err, "sync.postgres_url: secretref: file: file is missing")
 }
+
+func TestPreparePullSelectionTransitions(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	ctx := t.Context()
+	keys := []string{SyncStateLastJobCursor, SyncStateLastExperimentAssignmentCursor, SyncStateLastReviewCursor, SyncStateLastResponseID}
+	setCursors := func() {
+		t.Helper()
+		for _, key := range keys {
+			require.NoError(t, setSyncState(ctx, db, key, "cursor"))
+		}
+	}
+	checkCursors := func(want string) {
+		t.Helper()
+		for _, key := range keys {
+			got, err := getSyncState(ctx, db, key)
+			require.NoError(t, err)
+			assert.Equal(t, want, got, key)
+		}
+	}
+	setCursors()
+	require.NoError(t, worker.preparePullSelection(ctx, nil))
+	checkCursors("cursor")
+	require.NoError(t, worker.preparePullSelection(ctx, []string{"b", "a"}))
+	checkCursors("")
+	setCursors()
+	_, err := worker.pullChangesWithStats(ctx, &PgPool{pullRepos: []string{}})
+	require.NoError(t, err)
+	require.NoError(t, worker.preparePullSelection(ctx, []string{" a ", "b", "a"}))
+	checkCursors("cursor")
+	require.NoError(t, worker.preparePullSelection(ctx, nil))
+	checkCursors("")
+	setCursors()
+	require.NoError(t, worker.preparePullSelection(ctx, []string{"a\nb"}))
+	checkCursors("")
+	setCursors()
+	require.NoError(t, worker.preparePullSelection(ctx, []string{"a", "b"}))
+	checkCursors("")
+}

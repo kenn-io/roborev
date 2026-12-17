@@ -53,7 +53,7 @@ func (p *PgPool) ensureSearchVectorsSchema(ctx context.Context) {
 func (p *PgPool) LookupSearchVectors(
 	ctx context.Context, space string, keys []SearchVectorKey,
 ) (map[SearchVectorKey][]SearchVectorChunk, error) {
-	if len(keys) == 0 || (p.pullRepos != nil && len(p.pullRepos) == 0) {
+	if len(keys) == 0 || p.publishOnly() {
 		return nil, nil
 	}
 	uuids := make([]string, len(keys))
@@ -71,12 +71,11 @@ func (p *PgPool) LookupSearchVectors(
 		  FROM review_search_vectors v
 		  JOIN unnest($2::uuid[], $3::text[]) AS k(review_uuid, content_sha256)
 		    ON v.review_uuid = k.review_uuid AND v.content_sha256 = k.content_sha256
-		 WHERE v.space = $1`
-	const selected = query + ` AND EXISTS (
+		 WHERE v.space = $1 AND ($4::int[] IS NULL OR EXISTS (
 		SELECT 1 FROM reviews rv JOIN review_jobs j ON j.uuid = rv.job_uuid
 		WHERE rv.uuid = v.review_uuid AND j.repo_id = ANY($4)
-	)`
-	rows, err := p.queryPull(ctx, ids, query, selected, space, uuids, hashes)
+	))`
+	rows, err := p.pool.Query(ctx, query, space, uuids, hashes, ids)
 	if err != nil {
 		return nil, fmt.Errorf("lookup shared search vectors: %w", err)
 	}
