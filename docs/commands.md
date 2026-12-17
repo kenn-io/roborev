@@ -1039,7 +1039,8 @@ roborev fix --min-severity medium  # Skip low-severity findings
 For `--resume-session`, use the session ID from the agent that created it. Pass
 `--agent` if that agent differs from your configured fix agent. The selected
 agent must support session resume. Availability and checkout requirements depend
-on the agent.
+on the agent. If the adapter reports that the supplied session cannot resume,
+the fix exits with an error.
 
 Planned fixes require a clean working tree. Each planning call uses a fresh
 session in a disposable worktree using the agent's planning or read-only

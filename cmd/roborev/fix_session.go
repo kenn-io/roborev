@@ -68,6 +68,17 @@ func (t *fixSessionTracker) NextAgent(dir string) (agent.Agent, bool, error) {
 	return sa.WithSessionID(t.last), true, nil
 }
 
+// CaptureWriter keeps an adapter from switching to a fresh session during
+// the first call when the user supplied an existing session ID.
+func (t *fixSessionTracker) CaptureWriter(out io.Writer) *agent.SessionCaptureWriter {
+	if t.initial {
+		return agent.NewSessionCaptureWriter(out, nil, func() error {
+			return fmt.Errorf("agent %s did not resume the supplied session", t.base.Name())
+		})
+	}
+	return agent.NewSessionCaptureWriter(out, nil, nil)
+}
+
 // Capture stores a non-empty provider session ID.
 func (t *fixSessionTracker) Capture(id string) {
 	t.initial = false

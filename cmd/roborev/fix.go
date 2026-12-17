@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -116,6 +117,9 @@ Examples:
 			if cmd.Flags().Changed("resume-session") {
 				if strings.TrimSpace(resumeSession) == "" {
 					return validationErr(cmd, fmt.Errorf("--resume-session requires a non-empty session ID"))
+				}
+				if strings.HasPrefix(resumeSession, "-") || strings.ContainsFunc(resumeSession, unicode.IsControl) {
+					return validationErr(cmd, fmt.Errorf("--resume-session requires an ID without a leading dash or control characters"))
 				}
 				if list || planOnly {
 					return usageErr(cmd, fmt.Errorf("--resume-session cannot be used with --list or --plan-only"))
@@ -1265,7 +1269,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		)
 		underlying = fmtr
 	}
-	capture := agent.NewSessionCaptureWriter(underlying, nil, nil)
+	capture := tracker.CaptureWriter(underlying)
 
 	result, err := fixJobDirect(ctx, fixJobParams{
 		RepoRoot:      repoRoot,
@@ -1645,7 +1649,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			)
 			underlying = fmtr
 		}
-		capture := agent.NewSessionCaptureWriter(underlying, nil, nil)
+		capture := tracker.CaptureWriter(underlying)
 
 		result, err := fixJobDirect(ctx, fixJobParams{
 			RepoRoot:      roots.worktreeRoot,

@@ -113,6 +113,14 @@ func TestFixSessionTracker_RejectsUnusableExplicitSession(t *testing.T) {
 	}
 }
 
+func TestFixSessionTracker_FreshFallbackRequiresAnEstablishedFixSession(t *testing.T) {
+	tr := &fixSessionTracker{enabled: true, base: agent.NewTestAgent(), last: "existing-session", initial: true}
+	require.ErrorContains(t, tr.CaptureWriter(io.Discard).ResetSessionID(), "did not resume the supplied session")
+
+	tr.Capture("existing-session")
+	require.NoError(t, tr.CaptureWriter(io.Discard).ResetSessionID())
+}
+
 func TestFixSessionTracker_DisabledAlwaysReturnsBase(t *testing.T) {
 	base := agent.NewTestAgent()
 	logged := &strings.Builder{}

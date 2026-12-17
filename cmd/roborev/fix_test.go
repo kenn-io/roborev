@@ -1341,6 +1341,16 @@ func TestFixCmdFlagValidation(t *testing.T) {
 			wantErr: "--resume-session requires a non-empty session ID",
 		},
 		{
+			name:    "--resume-session with a CLI option as ID",
+			args:    []string{"--resume-session=--last"},
+			wantErr: "--resume-session requires an ID without a leading dash or control characters",
+		},
+		{
+			name:    "--resume-session with a terminal escape in the ID",
+			args:    []string{"--resume-session", "existing\x1b[2J"},
+			wantErr: "--resume-session requires an ID without a leading dash or control characters",
+		},
+		{
 			name:    "--resume-session with --list",
 			args:    []string{"--resume-session", "existing", "--list"},
 			wantErr: "--resume-session cannot be used with --list or --plan-only",
