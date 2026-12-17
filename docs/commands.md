@@ -2110,13 +2110,12 @@ with `roborev agent hook install --agent claude --replace --dry-run` and omit
 `--dry-run` to apply. Keep the same config and command overrides.
 
 Install and check detect agents by executable or existing config directory.
-Uninstall requires a profile or `--agent all`, which skips detection.
-See [checking and removing registrations](/docs/agent-hook/#check-and-remove-registrations)
-for readiness states and what uninstall preserves.
-Factory Droid remains user-scoped and rejects
-project `.factory/hooks.json` paths. Hermes queues post-tool reminders for a
-later `Stop`. Cursor records the same events as other profiles but emits no
-control response.
+Uninstall requires a profile or `--agent all`, which skips detection. See
+[checking and removing registrations](/docs/agent-hook/#check-and-remove-registrations)
+for readiness states and what uninstall preserves. Factory Droid remains
+user-scoped and rejects project `.factory/hooks.json` paths. Hermes queues
+post-tool reminders for a later `Stop`. Cursor records the same events as other
+profiles but emits no control response.
 
 See [Agent Hook](/docs/agent-hook/) for profile detection, threshold
 configuration, the exact-ID fix workflow, and declarative config details.

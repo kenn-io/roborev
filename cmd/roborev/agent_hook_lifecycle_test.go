@@ -98,7 +98,7 @@ func TestAgentHookRegistrationKeepsForeignHooks(t *testing.T) {
 		if args[0] == "check" || len(args) > 1 {
 			assert.Equal(string(body), readFile(t, path))
 		} else {
-			assert.ErrorIs(err, kitagenthook.ErrForeignHook)
+			require.ErrorIs(t, err, kitagenthook.ErrForeignHook)
 			assert.Contains(readFile(t, path), foreign)
 			assert.NotContains(readFile(t, path), "missing-roborev")
 		}

@@ -402,14 +402,14 @@ Like install, check detects agents by default. Select `--agent all` to check
 every supported profile. For active Claude Code and Codex configs, check
 compares hooks with the expected install settings. Pass `--mcp`, `--timeout`,
 `--roborev-server`, or `--command` if you used them at install time. Codex may
-start its app-server and update its own state. Roborev never grants trust during a
-check. Review untrusted or modified hooks with `/hooks` in Codex.
+start its app-server and update its own state. Roborev never grants trust during
+a check. Review untrusted or modified hooks with `/hooks` in Codex.
 
 `ok` means the available readiness checks passed. Other profiles report
 `registered` when roborev finds its registration, without verifying that the
 agent loads or trusts it. Check exits nonzero for any other state, including
-`missing` and `unknown`. A Claude Code or Codex config outside the active
-config directory can show a registration with `unknown` readiness.
+`missing` and `unknown`. A Claude Code or Codex config outside the active config
+directory can show a registration with `unknown` readiness.
 
 Preview removal, then repeat without `--dry-run` to apply it.
 
@@ -423,16 +423,15 @@ single profile. Uninstall removes roborev registrations even if the old binary
 is gone. It keeps unrelated hooks, MCP settings, skills, trust, session data,
 Git hooks and `AGENTS.md`. For ZCode it removes the selected plugin directory
 from `plugins.dirs` and clears legacy roborev hooks, leaving plugin files on
-disk. ZCode removal uses the current Roborev data directory; if it changed
-since installation, restore the previous `ROBOREV_DATA_DIR` to find the
-registration. Kit-managed hooks without an ownership record may require
-manual removal. For Grok and legacy ZCode, an entry is owned when it directly
-runs `agent-hook run` with the matching `--agent`, exact
-`--source=roborev-agent-hook`, and no other manager marker, regardless of the
-binary name or whether it exists. The preview lists each matching entry and
-selected plugin path; identical hand-entered commands also match.
-When Kit reports foreign hooks, uninstall keeps them and exits nonzero even if
-it removed owned hooks from the same file.
+disk. ZCode removal uses the current Roborev data directory; if it changed since
+installation, restore the previous `ROBOREV_DATA_DIR` to find the registration.
+Kit-managed hooks without an ownership record may require manual removal. For
+Grok and legacy ZCode, an entry is owned when it directly runs `agent-hook run`
+with the matching `--agent`, exact `--source=roborev-agent-hook`, and no other
+manager marker, regardless of the binary name or whether it exists. The preview
+lists each matching entry and selected plugin path; identical hand-entered
+commands also match. When Kit reports foreign hooks, uninstall keeps them and
+exits nonzero even if it removed owned hooks from the same file.
 
 ## Declarative Config
 
