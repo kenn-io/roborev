@@ -86,14 +86,12 @@ can add provider calls and cost. A further round needs your approval and a new
 job allowance.
 
 Before sending anything, the host uses `roborev config get <key>` in the current
-and main checkouts and repeats these checks before each launch.
+and main checkouts and repeats these checks before the challenge stage.
 
 - Both `allow_unsafe_agents` and `disable_codex_sandbox` must be off.
-- Check `review_backup_agent` at both scopes, local `backup_agent`, global
-    `default_backup_agent` and the corresponding model keys. Use `--local` and
-    `--global` to distinguish scopes. Only an explicitly unset key or absent
-    local config counts as missing. An explicit model avoids budget
-    substitution, but a backup can take over at enqueue or after failure.
+- As in the skill, show any backup agent or model that applies to a role. An
+    explicit model avoids budget substitution, but a backup can take over at
+    enqueue or after failure.
 - Verify the daemon's commands, permissions and provider routes, including
     backups. Here that includes Codex's read-only sandbox and provider
     overrides, Pi's read-only tools, `agent.pi.launch_args` and extensions. Stop
@@ -132,8 +130,9 @@ Save each receipt's `job_id`, `job_uuid`, `git_ref` and `status`. A
 and the nested `job` fields in `roborev job show --job "$id" --json` with the
 record. Check UUID, label, agent, model, reasoning, provider when available and
 `agentic`. Report reroutes and stop on unexpected destinations or permissions.
-Freeze each `output` before starting either challenge. These are illustrative
-answers.
+Once both proposals are terminal, freeze each usable `output` before starting
+any challenge. Challenge a lone survivor and report the missing role. These are
+illustrative answers.
 
 - **A** — “1. Scan once a minute to recover every save without changing how
     writers work. Assume a document stays on disk until the next scan.”
@@ -166,6 +165,8 @@ receipt. Report missing, skipped, canceled and failed challenges alongside
 disagreements, even if everyone else agrees.
 
 ### Keep the counterexamples
+
+The evidence below is illustrative.
 
 | Claim | Evidence | Smallest test to carry into the plan |
 | --- | --- | --- |
@@ -202,16 +203,19 @@ objection the revision answers.
 Scanning takes no action from the writer but can miss saves. Capturing every
 save requires observing writes. Checkpoints give writers control but leave
 unmarked edits at risk. A preference for convenience cannot decide the recovery
-guarantee. If you change the brief, mark all prior conclusions stale and pause.
-For example, requiring only checkpoints changes A1's relevance. B1 still needs a
-byte limit under the unchanged disk constraint.
+guarantee. If you change the brief, mark conclusions that rely on changed lines
+stale (all if uncertain) and pause. For example, requiring only checkpoints
+changes A1's relevance. B1 still needs a byte limit under the unchanged disk
+constraint.
 
-If you choose checkpoints with a byte limit, return that choice, the two
-rejected alternatives, the open eviction policy and both tests to brainstorming.
-Checkpoint A before replacing it with B and deleting the file. Expect A to
-survive and make no promise about B. The comparison changes no code, closes no
-issue and starts no implementation. Keep the fresh builder check, your design
-approval and the goal review once a spec exists.
+If you choose checkpoints with a byte limit, return that choice, the challenged
+alternative, capture-every-save as unevaluated (no proposer covered it), the
+open eviction policy and both tests to brainstorming. Record whether you
+rejected the challenged alternative. Checkpoint A before replacing it with B and
+deleting the file. Expect A to survive and make no promise about B. The
+comparison changes no code, closes no issue and starts no implementation. Keep
+the fresh builder check, your design approval and the goal review once a spec
+exists.
 
 ## Review a spec or plan
 
