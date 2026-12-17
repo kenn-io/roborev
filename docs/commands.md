@@ -2121,6 +2121,10 @@ and daemon. Doctor reports the daemon's state before and after those checks.
 Each check reports `ok`, `info`, `warn`, or `fail`. The command exits `1` when
 any check fails and `0` otherwise, including when there are only warnings.
 
+In a terminal, `doctor` colors the status labels and summary. Set `NO_COLOR=1`
+or `ROBOREV_COLOR_MODE=none` to disable color. Redirected output and `--json`
+always use plain text.
+
 When CI polling is enabled, doctor checks the last 7 days of CI panel runs
 across all repositories, including when `--repo` selects a repository. The
 `integrations.ci_bursts` check warns when any PR started more than 10 runs
