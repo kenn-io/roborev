@@ -556,6 +556,13 @@ func browserBootstrapOriginAllowed(request *http.Request, policy BrowserPolicy) 
 	if policy.ValidateOrigin(request) != nil {
 		return false
 	}
+	_, sitePresent := request.Header["Sec-Fetch-Site"]
+	_, modePresent := request.Header["Sec-Fetch-Mode"]
+	_, destPresent := request.Header["Sec-Fetch-Dest"]
+	if !sitePresent && !modePresent && !destPresent && policy.matchOriginHost && policy.authentication == "token" {
+		scheme, authority, _ := strings.Cut(request.Header.Get("Origin"), "://")
+		return strings.EqualFold(scheme, "http") && !isLoopbackAuthority(authority)
+	}
 	return request.Header.Get("Sec-Fetch-Site") == "same-origin" &&
 		request.Header.Get("Sec-Fetch-Mode") == "cors" &&
 		request.Header.Get("Sec-Fetch-Dest") == "empty"
