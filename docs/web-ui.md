@@ -136,6 +136,10 @@ model. In an owner-local browser session, the Prompt tab shows the recorded
 agent command above the prompt; click it to copy. Remote token and proxy
 sessions omit command lines because agent arguments can contain credentials.
 
+With **Follow** enabled in the **Log** tab, the view stays at the bottom as new
+lines arrive. Scroll up to read earlier output without losing your place. Scroll
+back to the bottom or select **Follow** to catch up.
+
 The Type column identifies standard reviews as `default` and shows the
 configured name for specialized or custom reviews. The detail drawer repeats
 that value in its header. Panel synthesis rows show `panel`, while expanded
