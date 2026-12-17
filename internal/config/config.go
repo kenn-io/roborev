@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -191,7 +192,7 @@ type WebConfig struct {
 	Enabled        bool     `toml:"enabled" comment:"Serve the browser application on a separate listener."`
 	Listen         string   `toml:"listen" comment:"Browser listener address. Port 0 selects an ephemeral port. Non-loopback requires allowed_origins and a token or auth_key."`
 	PublicOrigin   string   `toml:"public_origin" comment:"Exact HTTPS browser origin used by a reverse proxy."`
-	AllowedOrigins []string `toml:"allowed_origins" comment:"Exact non-loopback HTTP or HTTPS browser origins. Requires a token or auth_key."`
+	AllowedOrigins []string `toml:"allowed_origins" comment:"Exact HTTP or HTTPS browser origins. Requires a token or auth_key."`
 	BasePath       string   `toml:"base_path" comment:"Optional browser routing prefix; not a same-origin security boundary."`
 	AuthMode       string   `toml:"auth_mode" comment:"Browser admission mode. Set proxy to trust an external access boundary."`
 	AuthToken      string   `toml:"auth_token" sensitive:"true" comment:"Token exchanged for a process-local browser session."`
@@ -1522,8 +1523,14 @@ func normalizeWebOrigin(raw string, listed bool) (string, error) {
 		return "", fmt.Errorf("web public origin must include a hostname")
 	}
 	if listed {
-		if isLoopbackHost(hostname) {
-			return "", fmt.Errorf("listed web origins must be non-loopback")
+		if addr, err := netip.ParseAddr(hostname); err == nil {
+			hostname = addr.String()
+		} else {
+			for _, r := range hostname {
+				if r > unicode.MaxASCII {
+					return "", fmt.Errorf("use the punycode form for web origin hostnames")
+				}
+			}
 		}
 		if strings.ContainsAny(raw, "*?#") || strings.HasSuffix(origin.Host, ":") {
 			return "", fmt.Errorf("expected an exact HTTP or HTTPS origin")

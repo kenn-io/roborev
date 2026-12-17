@@ -103,12 +103,12 @@ func TestBrowserPolicyAcceptsListedOrigins(t *testing.T) {
 	endpoint := BrowserEndpoint{
 		Address: "0.0.0.0:7374", nonLoopback: true, authentication: "token",
 		Origin:         "https://reviews.example.com",
-		AllowedOrigins: []string{"http://server.local:7374", "https://192.0.2.10"},
+		AllowedOrigins: []string{"http://server.local:7374", "https://192.0.2.10", "http://localhost:8080"},
 	}
 	policy, err := NewBrowserPolicy(endpoint, "")
 	require.NoError(t, err)
 	a := assert.New(t)
-	for _, origin := range []string{endpoint.Origin, "http://server.local:7374", "https://192.0.2.10"} {
+	for _, origin := range []string{endpoint.Origin, "http://server.local:7374", "https://192.0.2.10", "http://localhost:8080"} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin, nil)
 		req.RemoteAddr = "127.0.0.1:50000"
 		req.Header.Set("Origin", origin)

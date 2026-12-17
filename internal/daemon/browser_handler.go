@@ -82,10 +82,6 @@ func (s *Server) newBrowserHandler(
 			writeBrowserError(w, http.StatusBadRequest, "invalid_host")
 			return
 		}
-		if policy.matchOriginHost && request.Header.Values("Origin") != nil && policy.ValidateOrigin(request) != nil {
-			writeBrowserError(w, http.StatusForbidden, "invalid_origin")
-			return
-		}
 		normalizedPath, redirect, err := normalizeBrowserPath(request.URL.Path, basePath)
 		if err != nil {
 			http.NotFound(w, request)

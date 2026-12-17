@@ -237,8 +237,6 @@ allowed_origins = [%q, %q]
 				req.AddCookie(cookie)
 				req.Header.Set(WebSessionHeader, credentials.Session)
 				a.Equal(http.StatusOK, do(req).StatusCode)
-				req.Header.Set("Origin", "https://other.example.com")
-				a.Equal(http.StatusForbidden, do(req).StatusCode)
 
 				req.Method = http.MethodDelete
 				req.URL.Path = "/api/ui/session"

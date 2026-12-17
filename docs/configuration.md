@@ -1580,7 +1580,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `web.enabled` | bool | true | Serve the embedded browser application on a separate listener | No |
 | `web.listen` | string | 127.0.0.1:0 | Browser listener address. Port 0 selects an available port. A non-loopback address requires `web.allowed_origins` and a browser token or daemon auth key | No |
 | `web.public_origin` | string | - | Exact HTTPS origin exposed by a reverse proxy | No |
-| `web.allowed_origins` | array | `[]` | Exact non-loopback HTTP or HTTPS origins for token or shared-key login | No |
+| `web.allowed_origins` | array | `[]` | Exact HTTP or HTTPS origins for token or shared-key login | No |
 | `web.base_path` | string | - | Optional canonical routing prefix, without a trailing slash; not a same-origin security boundary | No |
 | `web.auth_mode` | string | - | Browser admission mode; set `proxy` to delegate admission to an external access boundary | No |
 | `web.auth_token` | string | - | Base64url-encoded 32-byte random token exchanged for a process-local browser session | No |
@@ -1788,8 +1788,10 @@ a nonempty list of exact origins without paths or wildcards. The list requires a
 browser token or daemon auth key and cannot be combined with
 `auth_mode = "proxy"`. Roborev also accepts `public_origin` if configured. On a
 non-loopback listener, the first listed origin provides the browser URL when
-`public_origin` is absent. All sessions on that listener are remote. Use a
-trusted network because plain HTTP exposes credentials and session data.
+`public_origin` is absent. On a non-loopback listener, every session is remote.
+List the origin opened by `roborev ui` first when `public_origin` is unset, use
+one origin per hostname, and use a fixed backend port. Use a trusted network
+because plain HTTP exposes credentials and session data.
 
 To use the reverse proxy or private network as the admission boundary instead,
 configure proxy authentication and omit both token settings:
