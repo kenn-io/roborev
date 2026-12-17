@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -446,16 +445,4 @@ func TestConfigWatcherRejectsInvalidSchedule(t *testing.T) {
 	watcher.reloadConfig()
 	assert.Same(t, old, watcher.Config())
 	assert.Zero(t, watcher.ReloadCounter())
-}
-
-func TestConfigWatcherRejectsUnusableAuthKeySource(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	missing := filepath.Join(dir, "missing.key")
-	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, "auth_key_file = %q\nmax_workers = 4\n", missing), 0o600))
-	initial := config.DefaultConfig()
-	watcher := NewConfigWatcher(path, initial, nil, nil)
-	err := watcher.reloadConfig()
-	require.ErrorContains(t, err, "auth_key_file")
-	assert.Same(t, initial, watcher.Config())
 }

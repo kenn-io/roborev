@@ -772,16 +772,7 @@ func analyzeReasoningValues(configs map[string]AnalyzeConfig) []namedConfigValue
 
 // Validate checks global values that cannot be constrained by TOML decoding
 // alone, including the effective global review configuration.
-func (c *Config) Validate() error {
-	return c.validate(false)
-}
-
-// ValidateAndResolveAuthKey validates daemon startup settings and pins its key.
-func (c *Config) ValidateAndResolveAuthKey() error {
-	return c.validate(true)
-}
-
-func (c *Config) validate(pinAuthKey bool) (err error) {
+func (c *Config) Validate() (err error) {
 	if c == nil {
 		return nil
 	}
@@ -809,8 +800,7 @@ func (c *Config) validate(pinAuthKey bool) (err error) {
 	if err := validateConfig(c, c.ACP); err != nil {
 		return err
 	}
-	key, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile)
-	if err != nil {
+	if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
 		return err
 	}
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
@@ -860,13 +850,7 @@ func (c *Config) validate(pinAuthKey bool) (err error) {
 	if err := validateCICommentMaxFindings(c.CI.CommentMaxFindings); err != nil {
 		return err
 	}
-	if err := ValidateEffectiveReviewConfig(c, nil); err != nil {
-		return err
-	}
-	if pinAuthKey {
-		c.resolvedAuthKey = key
-	}
-	return nil
+	return ValidateEffectiveReviewConfig(c, nil)
 }
 
 // RepoAgentHookConfig holds optional repository reminder settings.

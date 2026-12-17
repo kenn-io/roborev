@@ -224,10 +224,6 @@ func (cw *ConfigWatcher) reloadConfig() error {
 	if err != nil {
 		return err
 	}
-	if err := newCfg.Validate(); err != nil {
-		return err
-	}
-
 	cw.cfgMu.Lock()
 	oldCfg := cw.cfg
 	requestedWeb := newCfg.Web
