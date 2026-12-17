@@ -85,29 +85,13 @@ higher effort. Approve up to four launches in one round. Retries and failover
 can add provider calls and cost. A further round needs your approval and a new
 job allowance.
 
-Before sending anything, the host uses `roborev config get <key>` in the current
-and main checkouts and repeats these checks before the challenge stage.
-
-- Both `allow_unsafe_agents` and `disable_codex_sandbox` must be off.
-- As in the skill, show any backup agent or model that applies to a role. An
-    explicit model avoids budget substitution, but a backup can take over at
-    enqueue or after failure.
-- Verify the daemon's commands, permissions and provider routes, including
-    backups. Here that includes Codex's read-only sandbox and provider
-    overrides, Pi's read-only tools, `agent.pi.launch_args` and extensions. Stop
-    if any route uses OpenCode, allows writes, shares a session or cannot be
-    verified.
-
-The host shows the full input and every possible destination for your approval
-at each stage. Keep credentials, scratch paths and unrelated project data out of
-every input. `--no-context` omits Roborev's repository introduction and
-guidelines. Jobs may still read the checkout and other files, including each
-other's results. The host separates sessions and inputs but cannot enforce
-filesystem isolation. Configuration can change after inspection. Roborev retains
-prompts and results. `job show --prompt` shows stored text. Gemini can receive a
-preamble, Pi gets an extra instruction and large prompts can travel by file. The
-host cannot verify the final bytes delivered or enforce a monetary cap. Skip the
-round if you need those guarantees.
+Before sending anything, the host checks the daemon's read-only configuration,
+including any backup agent or model, and stops if it cannot verify it. The host
+shows the full input and every possible destination for approval at each stage.
+Keep credentials, scratch paths and unrelated project data out of every input.
+Jobs can read the checkout and each other's results. The host separates sessions
+and inputs but cannot enforce filesystem isolation. It cannot enforce a monetary
+cap. Skip the round if you need either guarantee.
 
 ### Propose, then challenge
 
@@ -124,15 +108,9 @@ roborev run --no-context --json --agent codex --model "${proposal_model:?}" \
   --reasoning standard --label "$round-propose-b" < "$dir/brief"
 ```
 
-Save each receipt's `job_id`, `job_uuid`, `git_ref` and `status`. A
-`skipped: true` response means no job. After both launches, use
-`roborev job wait --job "$id"` for each ID. For completed jobs, compare `prompt`
-and the nested `job` fields in `roborev job show --job "$id" --json` with the
-record. Check UUID, label, agent, model, reasoning, provider when available and
-`agentic`. Report reroutes and stop on unexpected destinations or permissions.
-Once both proposals are terminal, freeze each usable `output` before starting
-any challenge. Challenge a lone survivor and report the missing role. These are
-illustrative answers.
+After both launches, wait for each job. Once both proposals are terminal, freeze
+each usable `output` before starting any challenge. Challenge a lone survivor
+and report the missing role. These are illustrative answers.
 
 - **A** — “1. Scan once a minute to recover every save without changing how
     writers work. Assume a document stays on disk until the next scan.”
@@ -156,13 +134,9 @@ roborev run --no-context --json --agent pi --model "${challenge_model:?}" \
   --reasoning high --label "$round-challenge-b" < "$dir/challenge-b"
 ```
 
-Use the same receipt and result checks. If the second wait is interrupted, run
-`roborev job list --all-branches --limit 0 --json` in the same repository. Match
-the exact `git_ref` and saved UUID. Recover a lost receipt only from a unique
-matching task label. Resume waiting or reuse the result. To stop a job, use
-`roborev job cancel "$id"` and verify its status. Never relaunch on an uncertain
-receipt. Report missing, skipped, canceled and failed challenges alongside
-disagreements, even if everyone else agrees.
+After an interruption, the host reconciles with `job list` and never relaunches
+on an uncertain receipt. Report missing, skipped, canceled and failed challenges
+alongside disagreements, even if everyone else agrees.
 
 ### Keep the counterexamples
 
@@ -180,11 +154,8 @@ include the full digest, proposal job UUID and claim. Start `objection` with
 `$key:challenge-a:refute:1`, then include the challenge UUID and at least 40
 characters of evidence from the missed-save case.
 
-Before each write, scan `kata show "$issue" --json`, continuing with
-`--since "$last_handle"` while `comments_truncated` is true. Save the claim's
-UID as `root` before replying. After an interruption, reuse an exact match on
-marker, body, author, teammate, kind and target. Retry only a missing entry with
-the same body and key. Stop on conflicts or incomplete history.
+Before every write or retry, read `kata show "$issue" --json`. Save the claim's
+UID as `root` before replying.
 
 ```bash
 kata --teammate=propose-a comment "$issue" --body-file "$dir/claim" \
@@ -193,10 +164,6 @@ kata --teammate=propose-a comment "$issue" --body-file "$dir/claim" \
 kata --teammate=challenge-a comment "$issue" --refute "$root" \
   --body-file "$dir/objection" --idempotency-key "$key:challenge-a:refute:1"
 ```
-
-Use `--confirm` with evidence for a supported claim and `--supersede` on the
-prior comment for a revision. Give each a distinct key and cite the root and the
-objection the revision answers.
 
 ### Decide what must survive
 
