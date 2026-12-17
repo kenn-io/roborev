@@ -70,8 +70,8 @@ List `kata docbank attachments ls "$issue" --json` and check the full ID,
 version UUID, size, stored SHA-256 and origin. A standalone attachment may omit
 origin; verify the expected origin for a shared attachment and reject conflicts.
 A pin selects a version, not a retention guarantee. Download only an authorized
-pinned version to a fresh path in a private temporary directory, checking help
-and size limits first:
+pinned version to a fresh path in a private temporary directory, checking size
+limits first:
 
 ```bash
 kata docbank attachments get "$issue" "$full_id" -o "$copy" &&
@@ -113,8 +113,7 @@ For published findings, use only non-sensitive text because `-m` exposes it in
 process arguments. Only refutations accept `--reason`. Use `spurious` for an
 irrelevant finding and `risk-accepted` only for an explicit human decision.
 For a demonstrated false positive, target the exact finding root. The daemon
-can resolve only roots in the page it returns; if it cannot resolve the target,
-offer the proposed reply and do not post.
+can resolve only roots in the page it returns.
 
 ```bash
 roborev kata comment --from-skill "$job" --refute "$root" --reason false-positive -m "$evidence" ||
@@ -145,9 +144,7 @@ any fallback, stored prompts, hooks and **all open issues in that project**.
 If disclosure is blocked, name the blocker and do not submit. Offer a
 separately authorized brief for external originals or selected replies.
 
-Inspect the checkout files the daemon may discover, including out-of-scope
-files, and obtain authorization for each before submission. Verify their bytes.
-Use a configured `pi` or supported bare-mode `claude-code` reviewer.
+Verify checkout bytes before submission. Use a configured `pi` or supported bare-mode `claude-code` reviewer.
 
 ```bash
 roborev review --from-skill --type goal --agent "$reviewer" --wait \
