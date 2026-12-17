@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -96,4 +97,46 @@ func TestSharedRepositoryHistory(t *testing.T) {
 	byID, err := server.humaGetReview(ctx, &GetReviewInput{JobID: first.ID, Repo: fork.RootPath})
 	require.NoError(t, err)
 	assert.Equal(t, first.ID, byID.Body.JobID)
+}
+
+func TestFreshCloneFindsExactLegacyHistory(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	ctx := t.Context()
+	const origin = "https://example.com/team/widgets.git"
+	fresh := testutil.NewGitRepo(t)
+	fresh.AddRemote("origin", origin)
+	sha := fresh.CommitFile("shared.txt", "text", "shared")
+
+	legacy, err := db.GetOrCreateRepoByIdentity(origin, "")
+	require.NoError(t, err)
+	want := testutil.CreateCompletedReview(t, db, legacy, sha, "test", "synced")
+	other, err := db.GetOrCreateRepoByIdentity("git@example.com:team/widgets.git", "")
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, other, sha, "test", "unknown SSH identity")
+	explicit, err := db.GetOrCreateRepo(t.TempDir(), origin, "explicit")
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, explicit.ID, sha, "test", "explicit identity")
+
+	lookup := func() {
+		t.Helper()
+		list, err := server.humaListJobs(ctx, &ListJobsInput{ID: -1, Repo: []string{fresh.Root}, SharedHistory: true, GitRef: sha})
+		require.NoError(t, err)
+		if assert.Len(t, list.Body.Jobs, 1) {
+			assert.Equal(t, want.ID, list.Body.Jobs[0].ID)
+		}
+		review, err := server.humaGetReview(ctx, &GetReviewInput{JobID: -1, SHA: sha, Repo: fresh.Root})
+		if assert.NoError(t, err) {
+			assert.Equal(t, want.ID, review.Body.JobID)
+		}
+	}
+	lookup()
+	_, err = db.GetRepoByPath(fresh.Root)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	owner, err := db.GetRepoByID(legacy)
+	require.NoError(t, err)
+	assert.Empty(t, owner.IdentitySource)
+
+	_, err = db.GetOrCreateRepo(fresh.Root, origin, "remote")
+	require.NoError(t, err)
+	lookup()
 }

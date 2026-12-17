@@ -42,7 +42,7 @@ type historyQuerier interface {
 
 // Read the registry once, including sync-only rows. Hook deduplication uses
 // the same connection as the insert so concurrent hooks cannot both win.
-func historyRepos(ctx context.Context, q historyQuerier) ([]historyRepo, error) {
+func historyRepos(ctx context.Context, q historyQuerier, checkout Repo) ([]historyRepo, error) {
 	rows, err := q.QueryContext(ctx, "SELECT "+repoColumns+" FROM repos ORDER BY root_path")
 	if err != nil {
 		return nil, err
@@ -50,6 +50,11 @@ func historyRepos(ctx context.Context, q historyQuerier) ([]historyRepo, error) 
 	defer rows.Close()
 	var repos []historyRepo
 	remotes := make(map[string]historyKey)
+	// A fresh checkout supplies the same remote evidence as a registered
+	// one for this lookup, without creating a row or changing the source.
+	if key := checkout.historyKey(); checkout.ID <= 0 && key.remote != "" {
+		remotes[checkout.Identity] = key
+	}
 	for rows.Next() {
 		r, err := scanRepo(rows)
 		if err != nil {
@@ -61,7 +66,7 @@ func historyRepos(ctx context.Context, q historyQuerier) ([]historyRepo, error) 
 		}
 		repos = append(repos, historyRepo{r, key})
 	}
-	// Legacy rows can join an exact registered URL. Only verified remotes
+	// Legacy rows can join an exact remote URL. Only verified remotes
 	// supply keys for matching other spellings of that URL.
 	for i, r := range repos {
 		if key, ok := remotes[r.Identity]; ok && r.IdentitySource == "" {
@@ -88,7 +93,7 @@ func (db *DB) HistoryRepoIDs(ctx context.Context, checkout Repo) ([]int64, error
 }
 
 func repoHistoryIDs(ctx context.Context, q historyQuerier, checkout Repo) ([]int64, error) {
-	repos, err := historyRepos(ctx, q)
+	repos, err := historyRepos(ctx, q, checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +114,7 @@ func repoHistoryIDs(ctx context.Context, q historyQuerier, checkout Repo) ([]int
 // SearchRepoIDs keeps an explicit path exact. Names may span checkouts,
 // but must still identify one repository.
 func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, error) {
-	repos, err := historyRepos(ctx, db)
+	repos, err := historyRepos(ctx, db, Repo{})
 	if err != nil {
 		return nil, err
 	}
