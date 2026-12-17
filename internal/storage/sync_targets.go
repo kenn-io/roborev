@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json/v2"
 	"fmt"
@@ -198,6 +199,28 @@ func (db *DB) acknowledgeTarget(ctx context.Context, target, databaseID, kind st
 		}
 	}
 	return tx.Commit()
+}
+
+// deleteTargetAcks drops the acks of records about to be deleted for good: the
+// reviews of the jobs matching jobWhere (a condition on review_jobs j that may
+// use ?1), and with wholeJobs the jobs, their archived reviews and their
+// comments too. Archiving alone keeps a review's acks: restoring it reuses its
+// UUID. Acks have no
+// foreign key. An ack's target is always its job's sync_target, which never
+// changes, so each lookup uses the ack's primary key.
+func deleteTargetAcks(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), jobWhere string, wholeJobs bool, args ...any) error {
+	records := []string{`SELECT j.sync_target, 'review', r.uuid FROM reviews r JOIN review_jobs j ON j.id = r.job_id`}
+	if wholeJobs {
+		records = append(records, `SELECT j.sync_target, 'job', j.uuid FROM review_jobs j`,
+			`SELECT j.sync_target, 'review', r.uuid FROM legacy_reviews r JOIN review_jobs j ON j.id = r.job_id`,
+			`SELECT j.sync_target, 'response', r.uuid FROM responses r JOIN review_jobs j ON j.id = r.job_id`)
+	}
+	for _, from := range records {
+		if _, err := exec(ctx, `DELETE FROM sync_target_acks WHERE (target, record_type, record_uuid) IN (`+from+` WHERE `+jobWhere+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PendingSync counts eligible records without reading or decompressing prompts.

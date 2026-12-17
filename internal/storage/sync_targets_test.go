@@ -258,21 +258,91 @@ func TestNamedSyncDeleteRepoRemovesAcks(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cs, 1)
 	require.NoError(t, q.acknowledge(ctx, "response", []targetAck{{cs[0].UUID, cs[0].revision}}))
-	_, err = h.db.ExecContext(ctx, `INSERT INTO sync_target_acks VALUES ('one', 'first', 'job', 'other-repo-job', 'r', 't')`)
+	_, err = h.db.ExecContext(ctx, `INSERT INTO legacy_reviews (job_id, agent, output, created_at, closed, uuid, migration_error)
+		VALUES (?, 'test', 'archived', datetime('now'), 0, 'archived-review', '')`, js[0].ID)
+	require.NoError(t, err)
+	_, err = h.db.ExecContext(ctx, `INSERT INTO sync_target_acks VALUES ('one', 'first', 'job', 'other-repo-job', 'r', 't'),
+		('one', 'first', 'review', 'archived-review', 'r', 't')`)
 	require.NoError(t, err)
 
 	require.NoError(t, h.db.DeleteRepo(h.repo.ID, true))
-	var remaining []string
-	rows, err := h.db.QueryContext(ctx, "SELECT record_uuid FROM sync_target_acks")
+	assert.Equal(t, []string{"other-repo-job"}, ackedRecords(t, h.db))
+}
+
+func ackedRecords(t *testing.T, db *DB) []string {
+	t.Helper()
+	var acked []string
+	rows, err := db.QueryContext(t.Context(), "SELECT record_uuid FROM sync_target_acks ORDER BY record_type, record_uuid")
 	require.NoError(t, err)
 	defer rows.Close()
 	for rows.Next() {
 		var id string
 		require.NoError(t, rows.Scan(&id))
-		remaining = append(remaining, id)
+		acked = append(acked, id)
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, []string{"other-repo-job"}, remaining)
+	return acked
+}
+
+// A replaced review's UUID never returns, so its acks go with it. The job
+// keeps its UUID, and its ack still records what the target already has.
+func TestNamedSyncReplacedReviewDropsAcks(t *testing.T) {
+	t.Parallel()
+	remote := testUUID("remote-machine")
+	attempt := func(job *ReviewJob, current uuid.UUID) PulledJob {
+		return PulledJob{
+			UUID: *job.UUID, CurrentReviewUUID: &current, SourceMachineID: remote,
+			GitRef: job.GitRef, Agent: "test", JobType: job.JobType, Status: "done",
+			EnqueuedAt: time.Now().Add(time.Hour).Truncate(time.Microsecond).UTC(), UpdatedAt: time.Now(),
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		replace func(t *testing.T, h *syncTestHelper, job *ReviewJob, review uuid.UUID)
+	}{
+		{"local rerun", func(t *testing.T, h *syncTestHelper, job *ReviewJob, _ uuid.UUID) {
+			require.NoError(t, h.db.ReenqueueJob(job.ID, ReenqueueOpts{}))
+		}},
+		{"pulled attempt", func(t *testing.T, h *syncTestHelper, job *ReviewJob, _ uuid.UUID) {
+			changed, err := h.db.upsertPulledJob(attempt(job, testUUID("remote-review")), h.repo.ID, job.CommitID)
+			require.NoError(t, err)
+			require.True(t, changed)
+		}},
+		{"pulled review", func(t *testing.T, h *syncTestHelper, job *ReviewJob, review uuid.UUID) {
+			// The pulled attempt adopts the local review; a later remote
+			// review for that attempt then replaces it.
+			pulled := attempt(job, review)
+			changed, err := h.db.upsertPulledJob(pulled, h.repo.ID, job.CommitID)
+			require.NoError(t, err)
+			require.True(t, changed)
+			changed, err = h.db.upsertPulledReview(PulledReview{
+				UUID: testUUID("remote-review"), JobUUID: pulled.UUID, Agent: "test",
+				JobEnqueuedAt: pulled.EnqueuedAt, JobSourceMachineID: remote, UpdatedByMachineID: remote,
+				StructuredOutput: reviewFixtureJSON("remote"), CreatedAt: time.Now().Add(time.Hour), UpdatedAt: time.Now().Add(time.Hour),
+			})
+			require.NoError(t, err)
+			require.True(t, changed)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			h, _, _ := targetFixture(t)
+			job := h.createCompletedJob("replaced")
+			var review uuid.UUID
+			require.NoError(t, h.db.QueryRowContext(ctx, "SELECT uuid FROM reviews WHERE job_id = ?", job.ID).Scan(&review))
+			_, err := h.db.ExecContext(ctx, `INSERT INTO sync_target_acks VALUES
+				('one', 'first', 'job', ?1, 'r', 't'), ('one', 'first', 'review', ?2, 'r', 't')`, *job.UUID, review)
+			require.NoError(t, err)
+			require.Len(t, ackedRecords(t, h.db), 2)
+
+			tc.replace(t, h, job, review)
+			var remaining int
+			require.NoError(t, h.db.QueryRowContext(ctx, "SELECT count(*) FROM reviews WHERE uuid = ?", review).Scan(&remaining))
+			require.Zero(t, remaining)
+			assert.Equal(t, []string{job.UUID.String()}, ackedRecords(t, h.db))
+		})
+	}
 }
 
 func TestNamedSyncDestinationRevision(t *testing.T) {

@@ -771,13 +771,7 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 
 	if cascade {
 		// Target acks have no foreign key; remove those for the deleted records.
-		if _, err := conn.ExecContext(ctx, `
-			DELETE FROM sync_target_acks WHERE record_uuid IN (
-				SELECT uuid FROM review_jobs WHERE repo_id = ?1
-				UNION ALL SELECT r.uuid FROM reviews r JOIN review_jobs j ON j.id = r.job_id WHERE j.repo_id = ?1
-				UNION ALL SELECT r.uuid FROM responses r JOIN review_jobs j ON j.id = r.job_id WHERE j.repo_id = ?1
-			)
-		`, repoID); err != nil {
+		if err := deleteTargetAcks(ctx, conn.ExecContext, "j.repo_id = ?1", true, repoID); err != nil {
 			return err
 		}
 
