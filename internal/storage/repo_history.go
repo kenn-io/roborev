@@ -17,7 +17,11 @@ type historyRepo struct {
 }
 
 type historyKey struct {
-	checkout, remote, exact string
+	checkout, remote, exactRemote, exact string
+}
+
+func (k historyKey) isRemote() bool {
+	return k.remote != "" || k.exactRemote != ""
 }
 
 func (r Repo) historyKey() historyKey {
@@ -32,6 +36,9 @@ func (r Repo) historyKey() historyKey {
 		if !filepath.IsAbs(r.Identity) && !strings.Contains(r.Identity, ":") {
 			return historyKey{checkout: r.RootPath}
 		}
+		// Keep literal remotes (such as HTTP) separate from both normalized
+		// host/path keys and identically spelled .roborev-id values.
+		return historyKey{exactRemote: r.Identity}
 	}
 	return historyKey{exact: r.Identity}
 }
@@ -52,7 +59,7 @@ func historyRepos(ctx context.Context, q historyQuerier, checkout Repo) ([]histo
 	remotes := make(map[string]historyKey)
 	// A fresh checkout supplies the same remote evidence as a registered
 	// one for this lookup, without creating a row or changing the source.
-	if key := checkout.historyKey(); checkout.ID <= 0 && key.remote != "" {
+	if key := checkout.historyKey(); checkout.ID <= 0 && key.isRemote() {
 		remotes[checkout.Identity] = key
 	}
 	for rows.Next() {
@@ -61,7 +68,7 @@ func historyRepos(ctx context.Context, q historyQuerier, checkout Repo) ([]histo
 			return nil, err
 		}
 		key := r.historyKey()
-		if key.remote != "" {
+		if key.isRemote() {
 			remotes[r.Identity] = key
 		}
 		repos = append(repos, historyRepo{r, key})

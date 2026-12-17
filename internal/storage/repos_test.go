@@ -1367,3 +1367,41 @@ func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteHistoryIsSeparateFromIdenticalExplicitID(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	ctx := t.Context()
+	const origin = "http://example.com/team/project.git"
+	legacy, err := db.GetOrCreateRepoByIdentity(origin, "")
+	require.NoError(t, err)
+	explicit, err := db.GetOrCreateRepo(t.TempDir(), origin, "explicit")
+	require.NoError(t, err)
+	_, err = db.EnqueueJob(EnqueueOpts{RepoID: explicit.ID, GitRef: "abc123", Agent: "test", JobType: JobTypeReview})
+	require.NoError(t, err)
+
+	fresh := Repo{RootPath: t.TempDir(), Identity: origin, IdentitySource: "remote"}
+	ids, err := db.HistoryRepoIDs(ctx, fresh)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{legacy}, ids)
+	remote, err := db.GetOrCreateRepo(fresh.RootPath, origin, "remote")
+	require.NoError(t, err)
+	clone, err := db.GetOrCreateRepo(t.TempDir(), origin, "remote")
+	require.NoError(t, err)
+	ids, err = db.HistoryRepoIDs(ctx, *remote)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{legacy, remote.ID, clone.ID}, ids)
+	ids, err = db.HistoryRepoIDs(ctx, *explicit)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{explicit.ID}, ids)
+
+	opts := EnqueueOpts{RepoID: remote.ID, GitRef: "abc123", Agent: "test", JobType: JobTypeReview}
+	_, duplicate, err := db.EnqueuePostCommitJob(ctx, opts)
+	require.NoError(t, err)
+	assert.False(t, duplicate)
+	opts.RepoID = clone.ID
+	_, duplicate, err = db.EnqueuePostCommitJob(ctx, opts)
+	require.NoError(t, err)
+	assert.True(t, duplicate)
+}
