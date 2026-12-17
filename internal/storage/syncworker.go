@@ -1555,6 +1555,7 @@ func (w *SyncWorker) clearPullCursors(ctx context.Context) error {
 		SyncStateLastExperimentAssignmentCursor,
 		SyncStateLastReviewCursor,
 		SyncStateLastResponseID,
+		selectedAliasMarker,
 		selectedPullCursor(SyncStateLastJobCursor),
 		selectedPullCursor(SyncStateLastReviewCursor),
 		selectedPullCursor(SyncStateLastResponseID),
@@ -1567,6 +1568,61 @@ func (w *SyncWorker) clearPullCursors(ctx context.Context) error {
 }
 
 func selectedPullCursor(key string) string { return "selected_" + key }
+
+const selectedAliasMarker = "selected_alias_marker"
+
+type aliasMarker struct {
+	Digest string
+	High   int64
+}
+
+func (w *SyncWorker) resetSelectedCursors(ctx context.Context) error {
+	for _, key := range []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID} {
+		if err := setSyncState(ctx, w.db, selectedPullCursor(key), ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Track remote-classified alias jobs through the previous high water mark.
+// New jobs do not force a replay; classification changes to old jobs do.
+func (w *SyncWorker) prepareSelectedAliases(ctx context.Context, pool *PgPool) error {
+	previous, err := getSyncState(ctx, w.db, selectedAliasMarker)
+	if err != nil {
+		return err
+	}
+	var old aliasMarker
+	if previous != "" {
+		if err := json.Unmarshal([]byte(previous), &old); err != nil {
+			return fmt.Errorf("decode alias marker: %w", err)
+		}
+	}
+	_, aliases, err := pool.selectedRepoIDs(ctx)
+	if err != nil {
+		return err
+	}
+	var digest string
+	var next aliasMarker
+	err = pool.pool.QueryRow(ctx, `SELECT
+  COALESCE(md5(string_agg(id::text, ',' ORDER BY id) FILTER (WHERE id <= $2 AND repo_id = ANY($1) AND repo_identity_source = 'remote')), ''),
+  COALESCE(md5(string_agg(id::text, ',' ORDER BY id) FILTER (WHERE repo_id = ANY($1) AND repo_identity_source = 'remote')), ''),
+  COALESCE(max(id), 0) FROM review_jobs`, aliases, old.High).Scan(&digest, &next.Digest, &next.High)
+	if err != nil {
+		return fmt.Errorf("read selected alias marker: %w", err)
+	}
+	// Initialize by replaying too: cursors may predate this marker on upgrade.
+	if previous == "" || digest != old.Digest {
+		if err := w.resetSelectedCursors(ctx); err != nil {
+			return err
+		}
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	return setSyncState(ctx, w.db, selectedAliasMarker, string(encoded))
+}
 
 // Clear first so an interrupted change can only repeat the reset.
 func (w *SyncWorker) preparePullSelection(ctx context.Context, repos []string) error {
@@ -1598,6 +1654,9 @@ func (w *SyncWorker) preparePullSelection(ctx context.Context, repos []string) e
 			return err
 		}
 	}
+	if err := setSyncState(ctx, w.db, selectedAliasMarker, ""); err != nil {
+		return err
+	}
 	return setSyncState(ctx, w.db, SyncStatePullSelection, selection)
 }
 
@@ -1615,6 +1674,11 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	stats := pushPullStats{}
 	if err := w.preparePullSelection(ctx, pool.pullRepos); err != nil {
 		return stats, err
+	}
+	if pool.pullRepos != nil {
+		if err := w.prepareSelectedAliases(ctx, pool); err != nil {
+			return stats, err
+		}
 	}
 
 	machineID, err := w.db.GetMachineID()

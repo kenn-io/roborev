@@ -191,3 +191,61 @@ func TestIntegration_PullSelectionRemoteSource(t *testing.T) { //nolint:parallel
 	require.NoError(t, err)
 	assert.Equal(t, pushPullStats{Jobs: 3, Reviews: 3, Responses: 3}, stats)
 }
+
+func TestIntegration_PullSelectionLateAliasClassification(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := seedPullSelection(t, 2)
+	ctx := t.Context()
+	_, err := env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = NULL WHERE id = 2`)
+	require.NoError(t, err)
+	db := env.openDB("late-alias.db")
+	w := env.pullWorker(db, []string{serviceRepo})
+	stats, err := w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 1, Reviews: 1, Responses: 1}, stats)
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{}, stats)
+
+	// An ordinary new unknown job must not replay the old selected history.
+	_, err = env.Pool.pool.Exec(ctx, `INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, enqueued_at, updated_at, source_machine_id)
+		SELECT gen_random_uuid(), repo_id, git_ref, agent, status, now(), now(), source_machine_id FROM review_jobs WHERE id = 2`)
+	require.NoError(t, err)
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{}, stats)
+
+	// A simultaneous new unknown cannot mask an old row becoming remote.
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = 'remote' WHERE id = 2`)
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(ctx, `INSERT INTO review_jobs (uuid, repo_id, git_ref, agent, status, enqueued_at, updated_at, source_machine_id)
+		SELECT gen_random_uuid(), repo_id, git_ref, agent, status, now(), now(), source_machine_id FROM review_jobs WHERE id = 2`)
+	require.NoError(t, err)
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 2, Reviews: 2, Responses: 2}, stats)
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{}, stats)
+
+	// An upgrade with existing cursors and no marker must replay once.
+	require.NoError(t, setSyncState(ctx, db, selectedAliasMarker, ""))
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 2, Reviews: 2, Responses: 2}, stats)
+
+	// Changes from explicit to remote also make old alias history eligible.
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = 'explicit' WHERE id = 2`)
+	require.NoError(t, err)
+	_, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = 'remote' WHERE id = 2`)
+	require.NoError(t, err)
+	stats, err = w.pullChangesWithStats(ctx, w.pgPool)
+	require.NoError(t, err)
+	assert.Equal(t, pushPullStats{Jobs: 2, Reviews: 2, Responses: 2}, stats)
+
+	require.NoError(t, w.clearPullCursors(ctx))
+	marker, err := getSyncState(ctx, db, selectedAliasMarker)
+	require.NoError(t, err)
+	assert.Empty(t, marker)
+}
