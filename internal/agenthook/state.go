@@ -632,13 +632,19 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 		if !ok {
 			return
 		}
-		// Each checkout can report its last attempt for the same ref.
-		// Only the newest can end a wait before the first observation.
+		// Sync assigns local IDs in arrival order. Compare queue times
+		// across checkouts and use the ID only to break ties.
 		jobs = ownedLiveJobs(ctx, scope.TrackedRepoRoot, jobs, live)
-		latest := make(map[string]int64)
-		for _, job := range jobs {
-			if countsAsFailedReview(job) {
-				latest[job.GitRef] = max(latest[job.GitRef], job.ID)
+		latest := make(map[string]*storage.ReviewJob)
+		for i := range jobs {
+			job := &jobs[i]
+			if !countsAsFailedReview(*job) {
+				continue
+			}
+			prev := latest[job.GitRef]
+			if prev == nil || job.EnqueuedAt.After(prev.EnqueuedAt) ||
+				job.EnqueuedAt.Equal(prev.EnqueuedAt) && job.ID > prev.ID {
+				latest[job.GitRef] = job
 			}
 		}
 		pending := make(map[int64]bool)
@@ -648,7 +654,7 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 			}
 			switch job.Status {
 			case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
-				if baseline[job.ID] || latest[job.GitRef] == job.ID {
+				if baseline[job.ID] || latest[job.GitRef].ID == job.ID {
 					return
 				}
 			case storage.JobStatusQueued, storage.JobStatusRunning:

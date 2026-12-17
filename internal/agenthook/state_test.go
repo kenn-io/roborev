@@ -3624,7 +3624,8 @@ func TestStopWaitEndsWhenAReviewEndsWithoutResult(t *testing.T) {
 			f.pendingFor = func(call int) []storage.ReviewJob {
 				jobs := []storage.ReviewJob{reviewJob(2, f.own, storage.JobStatusRunning), reviewJob(3, f.own, storage.JobStatusRunning)}
 				if call > 2 {
-					jobs[1].Status = status
+					// Even the older attempt ends the wait if we saw it running.
+					jobs[0].Status = status
 				}
 				return jobs
 			}
@@ -3784,6 +3785,7 @@ func TestStopWaitsForOwnedReviews(t *testing.T) {
 		{"wait then act", "until done", 3, 4, 3, true},
 		{"queued during wait", "queued", 3, 4, 3, true},
 		{"retry in another checkout", "retry", 2, 4, 2, true},
+		{"older cancellation synced after retry", "imported", 2, 4, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFirstFailedReviewFixture(t, true)
@@ -3799,11 +3801,16 @@ func TestStopWaitsForOwnedReviews(t *testing.T) {
 					if call <= 2 {
 						return f.running(f.own)
 					}
-				case "retry":
+				case "retry", "imported":
 					old := reviewJob(1, f.own, storage.JobStatusCanceled)
 					old.RepoID = 1
 					retry := reviewJob(2, f.own, storage.JobStatusQueued)
 					retry.RepoID = 2
+					if tc.mode == "imported" {
+						old.ID = 3
+						old.EnqueuedAt = time.Unix(100, 0)
+						retry.EnqueuedAt = old.EnqueuedAt.Add(time.Second)
+					}
 					return []storage.ReviewJob{retry, old}
 				case "queued":
 					if call == 1 {

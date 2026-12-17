@@ -309,6 +309,12 @@ func TestAgentHookListJobsForCommitsShowsReviewCanceledBeforeFirstLook(t *testin
 	superseded := enqueue("aaa")
 	require.NoError(t, db.CancelJob(superseded.ID))
 	rerun := enqueue("aaa")
+	// Sync assigns a higher local ID to this earlier attempt.
+	older := rerun.EnqueuedAt.Add(-time.Hour)
+	require.NoError(t, db.UpsertPulledJob(storage.PulledJob{
+		UUID: uuid.New(), SourceMachineID: uuid.New(), GitRef: "aaa", Branch: "main",
+		Agent: "test", JobType: storage.JobTypeRange, Status: "canceled", EnqueuedAt: older, UpdatedAt: older,
+	}, repo.ID, nil))
 	canceled := enqueue("aaa..bbb")
 	require.NoError(t, db.CancelJob(canceled.ID))
 	design, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "aaa..bbb", Branch: "main", Agent: "test", JobType: storage.JobTypeRange, ReviewType: "design", Prompt: "design prompt"})
