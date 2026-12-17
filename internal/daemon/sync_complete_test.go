@@ -27,6 +27,6 @@ func TestNamedSyncFailureReportsIncomplete(t *testing.T) {
 		}
 	}, nil)
 	require.ErrorContains(t, err, "offline: unavailable")
-	assert.ErrorContains(t, err, "synced: complete")
-	assert.ErrorContains(t, err, "incomplete: partial (run sync now again or wait for background sync)")
+	require.ErrorContains(t, err, "synced: complete")
+	require.ErrorContains(t, err, "incomplete: partial (run sync now again or wait for background sync)")
 }
