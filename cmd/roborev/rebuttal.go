@@ -25,8 +25,8 @@ type rebuttalOptions struct {
 }
 
 func (o rebuttalOptions) validate() error {
-	if !o.enabled && (o.close || o.finding != "") {
-		return fmt.Errorf("--finding and --close require --rebuttal")
+	if !o.enabled && o.finding != "" {
+		return fmt.Errorf("--finding requires --rebuttal")
 	}
 	if o.enabled && strings.TrimSpace(o.finding) == "" {
 		return fmt.Errorf("--rebuttal requires --finding with an excerpt of the original review")
