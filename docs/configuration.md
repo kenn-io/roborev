@@ -1876,7 +1876,10 @@ export ROBOREV_DATA_DIR=/custom/path
 
 Set `[sync].enabled = true` and choose one `postgres_url` for bidirectional sync
 or a `postgres_url` and `repos` list per `[sync.targets.<name>]` for push-only
-publishing. Restart the daemon after changes. See
+publishing. With a single URL, use
+[`pull_repos`](/docs/advanced/postgres-sync/#pull-selection) to download only
+listed repositories or set it to `[]` to publish only. Restart the daemon
+after changes. See
 [named targets](/docs/advanced/postgres-sync/#named-targets) for repository
 matching and the `confirm_database_id` steps for replacing a database or
 returning to a single URL.

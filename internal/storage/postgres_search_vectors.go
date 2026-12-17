@@ -53,7 +53,7 @@ func (p *PgPool) ensureSearchVectorsSchema(ctx context.Context) {
 func (p *PgPool) LookupSearchVectors(
 	ctx context.Context, space string, keys []SearchVectorKey,
 ) (map[SearchVectorKey][]SearchVectorChunk, error) {
-	if len(keys) == 0 {
+	if len(keys) == 0 || (p.pullRepos != nil && len(p.pullRepos) == 0) {
 		return nil, nil
 	}
 	uuids := make([]string, len(keys))
@@ -62,12 +62,21 @@ func (p *PgPool) LookupSearchVectors(
 		uuids[i] = key.ReviewUUID
 		hashes[i] = key.ContentSHA256
 	}
-	rows, err := p.pool.Query(ctx, `
+	ids, err := p.selectedRepoIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	const query = `
 		SELECT v.review_uuid::text, v.content_sha256, v.chunk_indexes, v.vectors
 		  FROM review_search_vectors v
 		  JOIN unnest($2::uuid[], $3::text[]) AS k(review_uuid, content_sha256)
 		    ON v.review_uuid = k.review_uuid AND v.content_sha256 = k.content_sha256
-		 WHERE v.space = $1`, space, uuids, hashes)
+		 WHERE v.space = $1`
+	const selected = query + ` AND EXISTS (
+		SELECT 1 FROM reviews rv JOIN review_jobs j ON j.uuid = rv.job_uuid
+		WHERE rv.uuid = v.review_uuid AND j.repo_id = ANY($4)
+	)`
+	rows, err := p.queryPull(ctx, ids, query, selected, space, uuids, hashes)
 	if err != nil {
 		return nil, fmt.Errorf("lookup shared search vectors: %w", err)
 	}

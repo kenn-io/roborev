@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -62,4 +63,40 @@ repos = ["custom-id"]
 	c.Targets["bad.name"] = SyncTarget{PostgresURL: "url", Repos: []string{"other"}}
 	require.Error(t, c.ValidateTargets())
 	require.NoError(t, SyncConfig{PostgresURL: "url"}.ValidateTargets())
+}
+
+func TestPullReposValidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, settings := range []string{
+		`pull_repos = ["ok", "  "]`,
+		`pull_repos = []
+[sync.targets.one]
+postgres_url = "postgres://example.test/one"
+repos = ["project"]`,
+	} {
+		writeTestFile(t, dir, "config.toml", "[sync]\nenabled = true\n"+settings)
+		_, err := LoadGlobalFrom(filepath.Join(dir, "config.toml"))
+		assert.ErrorContains(t, err, "pull_repos")
+	}
+}
+
+func TestPullReposConfig(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	load := func(settings string) []string {
+		t.Helper()
+		writeTestFile(t, dir, "config.toml", "[sync]\npostgres_url = 'postgres://example.test/hub'\n"+settings)
+		cfg, err := LoadGlobalFrom(filepath.Join(dir, "config.toml"))
+		require.NoError(t, err)
+		return cfg.Sync.PullRepos
+	}
+	assert := assert.New(t)
+	assert.Nil(load(""))
+	assert.Equal([]string{}, load("pull_repos = []"))
+	repos := load(`pull_repos = ["git@example.test:team/service.git", " project "]`)
+	assert.Equal([]string{"git@example.test:team/service.git", " project "}, repos)
+	assert.True(IdentityListed(repos, "project"))
+	assert.True(IdentityListed(repos, "https://example.test/team/service"))
+	assert.False(IdentityListed(repos, "other@example.test:team/service.git"))
 }

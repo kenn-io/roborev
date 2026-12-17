@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -840,17 +841,9 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 			pool.Close()
 			return false, fmt.Errorf("clear synced_at: %w", err)
 		}
-		// Also clear pull cursors so we pull all data from the new database
-		for _, key := range []string{
-			SyncStateLastJobCursor,
-			SyncStateLastExperimentAssignmentCursor,
-			SyncStateLastReviewCursor,
-			SyncStateLastResponseID,
-		} {
-			if err := w.db.SetSyncState(key, ""); err != nil {
-				pool.Close()
-				return false, fmt.Errorf("clear %s: %w", key, err)
-			}
+		if err := w.clearPullCursors(ctx); err != nil {
+			pool.Close()
+			return false, err
 		}
 	}
 
@@ -875,6 +868,7 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 
 	w.mu.Lock()
 	pool.syncDatabaseID = dbIDText
+	pool.pullRepos = w.cfg.PullRepos
 	w.pgPool = pool
 	w.connectMessage = ""
 	w.pgReachable = true
@@ -1554,6 +1548,44 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 	return prepared
 }
 
+func (w *SyncWorker) clearPullCursors(ctx context.Context) error {
+	for _, key := range []string{
+		SyncStateLastJobCursor,
+		SyncStateLastExperimentAssignmentCursor,
+		SyncStateLastReviewCursor,
+		SyncStateLastResponseID,
+	} {
+		if err := setSyncState(ctx, w.db, key, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Custom identities can contain the newline used to separate entries.
+var pullSelectionEscape = strings.NewReplacer(`\`, `\\`, "\n", `\n`)
+
+// Clear first so an interrupted change can only repeat the reset.
+func (w *SyncWorker) preparePullSelection(ctx context.Context, repos []string) error {
+	previous, err := getSyncState(ctx, w.db, SyncStatePullSelection)
+	if err != nil {
+		return err
+	}
+	names := slices.Clone(repos)
+	for i, name := range names {
+		names[i] = pullSelectionEscape.Replace(strings.TrimSpace(name))
+	}
+	slices.Sort(names)
+	selection := strings.Join(slices.Compact(names), "\n")
+	if selection == previous {
+		return nil
+	}
+	if err := w.clearPullCursors(ctx); err != nil {
+		return err
+	}
+	return setSyncState(ctx, w.db, SyncStatePullSelection, selection)
+}
+
 // pullChanges pulls remote changes from PostgreSQL
 func (w *SyncWorker) pullChanges(ctx context.Context, pool *PgPool) error {
 	_, err := w.pullChangesWithStats(ctx, pool)
@@ -1562,23 +1594,28 @@ func (w *SyncWorker) pullChanges(ctx context.Context, pool *PgPool) error {
 
 // pullChangesWithStats pulls remote changes and returns statistics
 func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pushPullStats, error) {
-	if w.target != "" {
+	if w.target != "" || (pool.pullRepos != nil && len(pool.pullRepos) == 0) {
 		return pushPullStats{}, nil
 	}
 	stats := pushPullStats{}
+	if err := w.preparePullSelection(ctx, pool.pullRepos); err != nil {
+		return stats, err
+	}
 
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
 		return stats, fmt.Errorf("get machine ID: %w", err)
 	}
 
-	definitions, err := pool.PullExperimentDefinitions(ctx, machineID)
-	if err != nil {
-		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
-	}
-	for _, definition := range definitions {
-		if err := w.db.UpsertPulledExperimentDefinition(definition); err != nil {
-			return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)
+	if pool.pullRepos == nil {
+		definitions, err := pool.PullExperimentDefinitions(ctx, machineID)
+		if err != nil {
+			return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
+		}
+		for _, definition := range definitions {
+			if err := w.db.UpsertPulledExperimentDefinition(definition); err != nil {
+				return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)
+			}
 		}
 	}
 
@@ -1629,37 +1666,39 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		}
 	}
 
-	assignmentCursor, err := w.db.GetSyncState(SyncStateLastExperimentAssignmentCursor)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment assignment cursor: %w", err)
-	}
-	assignmentQueryCursor := rewindTimestampIDCursor(assignmentCursor, syncCursorLookback())
-	maxAssignmentCursor := assignmentCursor
-	for {
-		assignments, newCursor, err := pool.PullExperimentAssignments(
-			ctx, machineID, assignmentQueryCursor, 100,
-		)
+	if pool.pullRepos == nil {
+		assignmentCursor, err := w.db.GetSyncState(SyncStateLastExperimentAssignmentCursor)
 		if err != nil {
-			return stats, fmt.Errorf("pull experiment assignments: %w", &syncSourceError{err})
+			return stats, fmt.Errorf("get experiment assignment cursor: %w", err)
 		}
-		if len(assignments) == 0 {
-			break
-		}
-		for _, assignment := range assignments {
-			if err := w.db.UpsertPulledExperimentAssignment(assignment); err != nil {
-				return stats, fmt.Errorf("store experiment assignment %s/%s: %w",
-					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
+		assignmentQueryCursor := rewindTimestampIDCursor(assignmentCursor, syncCursorLookback())
+		maxAssignmentCursor := assignmentCursor
+		for {
+			assignments, newCursor, err := pool.PullExperimentAssignments(
+				ctx, machineID, assignmentQueryCursor, 100,
+			)
+			if err != nil {
+				return stats, fmt.Errorf("pull experiment assignments: %w", &syncSourceError{err})
 			}
-		}
-		assignmentQueryCursor = newCursor
-		maxAssignmentCursor = maxTimestampIDCursor(maxAssignmentCursor, newCursor)
-		if err := w.db.SetSyncState(
-			SyncStateLastExperimentAssignmentCursor, maxAssignmentCursor,
-		); err != nil {
-			return stats, fmt.Errorf("save experiment assignment cursor: %w", err)
-		}
-		if len(assignments) < 100 {
-			break
+			if len(assignments) == 0 {
+				break
+			}
+			for _, assignment := range assignments {
+				if err := w.db.UpsertPulledExperimentAssignment(assignment); err != nil {
+					return stats, fmt.Errorf("store experiment assignment %s/%s: %w",
+						assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
+				}
+			}
+			assignmentQueryCursor = newCursor
+			maxAssignmentCursor = maxTimestampIDCursor(maxAssignmentCursor, newCursor)
+			if err := w.db.SetSyncState(
+				SyncStateLastExperimentAssignmentCursor, maxAssignmentCursor,
+			); err != nil {
+				return stats, fmt.Errorf("save experiment assignment cursor: %w", err)
+			}
+			if len(assignments) < 100 {
+				break
+			}
 		}
 	}
 

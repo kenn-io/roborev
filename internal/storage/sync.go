@@ -18,6 +18,7 @@ import (
 // Sync state keys
 const (
 	SyncStateMachineID                      = "machine_id"
+	SyncStatePullSelection                  = "pull_selection"
 	SyncStateLastJobCursor                  = "last_job_cursor" // ID of last synced job
 	SyncStateLastExperimentAssignmentCursor = "last_experiment_assignment_cursor"
 	SyncStateLastReviewCursor               = "last_review_cursor" // Composite cursor for reviews (updated_at,id)

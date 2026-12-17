@@ -43,6 +43,37 @@ machine_name = "laptop"   # Friendly name for this machine
     `config.toml`, restart the daemon with `roborev daemon restart` for changes to
     take effect.
 
+## Pull selection
+
+With a single database, set `pull_repos` under `[sync]` to download only the
+repositories you work on. The daemon still publishes every eligible repository.
+
+```toml
+[sync]
+enabled = true
+postgres_url = "${POSTGRES_URL}"
+pull_repos = ["git@example.org:team/service.git"]
+```
+
+- Omit `pull_repos` to pull all repositories.
+- Set `pull_repos = []` to publish only.
+- List repository identities to pull their jobs, prompts, reviews, comments
+    and shared search vectors. Equivalent HTTPS and SSH remotes match. Use
+    exact identities for `.roborev-id` and `local://` repositories.
+
+When you set `pull_repos`, the daemon skips experiment downloads. You also
+stop receiving comments on your own reviews in repositories outside the list.
+The daemon rejects blank entries and the use of `pull_repos` with named targets.
+
+Restart the daemon with `roborev daemon restart` after editing the list.
+Changing which repositories you pull starts the next pull from the beginning,
+including when you remove the list to pull everything again. Publish-only
+sync preserves your last pull position. Narrowing the list leaves existing
+local history in place.
+
+This client-side filter leaves PostgreSQL permissions unchanged. See
+[database credentials](https://github.com/kenn-io/roborev/issues/1995).
+
 ## Named targets
 
 Use a separate list of repository identities for each destination. Remove
@@ -214,8 +245,8 @@ database, roborev automatically detects this and performs a full resync:
     table
 - On connection, roborev compares this ID with the last synced database
 - If different, all local `synced_at` timestamps and pull cursors are cleared
-- This triggers a complete bidirectional sync: all local data is pushed, and all
-    remote data is pulled
+- The daemon pushes all eligible local data and pulls remote data according
+    to your [pull selection](#pull-selection)
 
 For separate repository lists and independent delivery, configure
 [named targets](#named-targets) instead of alternating URLs.

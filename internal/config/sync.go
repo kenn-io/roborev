@@ -29,6 +29,9 @@ type SyncConfig struct {
 	// that set the env still resolve the password.
 	PostgresURL string `toml:"postgres_url" sensitive:"true"`
 
+	// PullRepos limits imports by repository identity. Nil pulls all, [] publishes only.
+	PullRepos []string `toml:"pull_repos"`
+
 	ConfirmDatabaseID string                `toml:"confirm_database_id"`
 	Targets           map[string]SyncTarget `toml:"targets" sensitive:"true"`
 
@@ -159,6 +162,14 @@ func (c SyncConfig) ForTarget(name string) SyncConfig {
 	return c
 }
 
+// IdentityListed matches exact repository identities and equivalent remotes.
+func IdentityListed(repos []string, identity string) bool {
+	return slices.ContainsFunc(repos, func(repo string) bool {
+		repo = strings.TrimSpace(repo)
+		return repo == identity || SameRemoteIdentity(repo, identity)
+	})
+}
+
 // TargetFor fails closed if an identity matches more than one destination.
 func (c SyncConfig) TargetFor(identity, source string) string {
 	if identity == "" {
@@ -175,6 +186,7 @@ func (c SyncConfig) TargetFor(identity, source string) string {
 				match = name
 				break
 			}
+			match = name
 		}
 	}
 	return match
@@ -183,6 +195,14 @@ func (c SyncConfig) TargetFor(identity, source string) string {
 var syncTargetName = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
 func (c SyncConfig) ValidateTargets() error {
+	if c.Named() && c.PullRepos != nil {
+		return fmt.Errorf("pull_repos cannot be used with named targets because they are push only")
+	}
+	for _, repo := range c.PullRepos {
+		if strings.TrimSpace(repo) == "" {
+			return fmt.Errorf("pull_repos has an empty repository identity")
+		}
+	}
 	if c.Named() && c.PostgresURL != "" {
 		return fmt.Errorf("postgres_url and named targets cannot be used together")
 	}
