@@ -361,6 +361,7 @@ max_prompt_size = 204800
 | `--batch` | Concatenate multiple reviews into a single agent prompt instead of fixing one at a time |
 | `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
 | `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |
+| `--resume-session <id>` | Start fixing in an existing agent session and reuse it across calls |
 | `--branch <name>` | Filter by branch (requires `--open` or `--batch`) |
 | `--all-branches` | Include jobs from all branches (requires `--open` or `--batch`) |
 | `--newest-first` | Process jobs newest first (requires `--open` or `--batch`) |
