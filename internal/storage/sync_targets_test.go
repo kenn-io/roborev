@@ -239,6 +239,42 @@ func TestNamedSyncDormantAfterLastRemoval(t *testing.T) {
 	assert.Equal(t, "pending", jobs[0].Prompt)
 }
 
+func TestNamedSyncDeleteRepoRemovesAcks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h, _, q := targetFixture(t)
+	job := h.createCompletedJob("deleted")
+	_, err := h.db.AddCommentToJob(job.ID, "author", "comment")
+	require.NoError(t, err)
+	js, err := q.jobs(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, js, 1)
+	require.NoError(t, q.acknowledge(ctx, "job", []targetAck{{js[0].UUID, js[0].revision}}))
+	rs, err := q.reviews(ctx, 0, math.MaxInt64, 10)
+	require.NoError(t, err)
+	require.Len(t, rs, 1)
+	require.NoError(t, q.acknowledge(ctx, "review", []targetAck{{rs[0].UUID, rs[0].revision}}))
+	cs, err := q.responses(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, cs, 1)
+	require.NoError(t, q.acknowledge(ctx, "response", []targetAck{{cs[0].UUID, cs[0].revision}}))
+	_, err = h.db.ExecContext(ctx, `INSERT INTO sync_target_acks VALUES ('one', 'first', 'job', 'other-repo-job', 'r', 't')`)
+	require.NoError(t, err)
+
+	require.NoError(t, h.db.DeleteRepo(h.repo.ID, true))
+	var remaining []string
+	rows, err := h.db.QueryContext(ctx, "SELECT record_uuid FROM sync_target_acks")
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		remaining = append(remaining, id)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []string{"other-repo-job"}, remaining)
+}
+
 func TestNamedSyncDestinationRevision(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

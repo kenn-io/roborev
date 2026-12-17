@@ -520,10 +520,8 @@ func migrateSyncTargets(ctx context.Context, db *DB) error {
 			record_uuid TEXT NOT NULL,
 			revision TEXT NOT NULL,
 			acked_at TEXT NOT NULL,
-			PRIMARY KEY(target, database_id, record_type, record_uuid)
+			PRIMARY KEY(target, record_type, record_uuid, database_id)
 		);
-		CREATE INDEX IF NOT EXISTS idx_sync_target_acks_record
-			ON sync_target_acks(target, record_type, record_uuid);
 	`)
 	return err
 }
