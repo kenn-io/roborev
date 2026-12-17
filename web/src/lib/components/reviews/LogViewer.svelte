@@ -11,7 +11,10 @@
   const stores = getReviewStores();
   const logStore = stores.roborevLog;
   let viewer = $state<HTMLDivElement>();
-  let container: HTMLElement | undefined;
+  let container = $state<HTMLDivElement>();
+  let atBottom = $state(true);
+  let wasFollowing = false;
+  let scrollAfterRender = false;
   const lines = $derived(logStore?.getLines() ?? []);
   const lineCount = $derived(lines.length);
   const isStreaming = $derived(logStore?.isStreaming() ?? false);
@@ -27,13 +30,36 @@
     return () => logStore.stopStreaming(logOwner);
   });
 
+  // Measure against the old content before the next batch of lines is rendered.
+  $effect.pre(() => {
+    void lines;
+    scrollAfterRender =
+      followMode &&
+      container !== undefined &&
+      (!wasFollowing || isAtBottom(container));
+    wasFollowing = followMode;
+  });
+
   $effect(() => {
-    if (!logStore || !container) return;
-    void lineCount;
-    if (followMode) {
+    void lines;
+    void followMode;
+    if (scrollAfterRender && container) {
       container.scrollTop = container.scrollHeight;
     }
   });
+
+  function isAtBottom(element: HTMLElement): boolean {
+    // scrollTop can be fractional even though the element heights are integers.
+    return element.scrollHeight - element.clientHeight - element.scrollTop <= 1;
+  }
+
+  function toggleFollow() {
+    if (followMode && container && !isAtBottom(container)) {
+      container.scrollTop = container.scrollHeight;
+      return;
+    }
+    logStore?.toggleFollow();
+  }
 
   function lineClass(lineType: string): string {
     if (lineType === "stderr") return "line-stderr";
@@ -53,8 +79,9 @@
     </span>
     <button
       class="follow-btn"
-      class:active={followMode}
-      onclick={() => logStore?.toggleFollow()}
+      class:active={followMode && atBottom}
+      aria-pressed={followMode && atBottom}
+      onclick={toggleFollow}
       title="Auto-scroll to bottom"
     >
       Follow
@@ -63,6 +90,7 @@
   <div
     class="log-container"
     bind:this={container}
+    onscroll={(event) => (atBottom = isAtBottom(event.currentTarget))}
     {@attach overlayScrollbars({ axis: "y", host: viewer })}
   >
     {#if logStore}
