@@ -34,6 +34,9 @@ func initCmd() *cobra.Command {
 			// 1. Ensure we're in a git repo
 			root, err := gitrepo.Root(ctx, ".")
 			if err != nil {
+				if unavailable := git.GitUnavailable(ctx, err); unavailable != nil {
+					return withHint(unavailable, "then run 'roborev init' again")
+				}
 				return withHint(invalidValue(fmt.Errorf("not a git repository - run this from inside a git repo")), "run 'git init' first, or change into an existing repository")
 			}
 

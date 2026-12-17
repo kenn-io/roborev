@@ -32,6 +32,10 @@
   let path = $state("");
   let adding = $state(false);
   let addError = $state<string | null>(null);
+  // The daemon's Git-missing message names the download URL for the CLI; the
+  // page shows it as a link on "install Git" instead.
+  const gitDownload = /install Git from (https:\/\/git-scm\.com\/downloads)/;
+  let addParts = $derived(addError === null ? [] : addError.split(gitDownload));
   // In-flight requests and inline errors, keyed by root_path.
   let pending = $state<Record<string, boolean>>({});
   let rowPending = $derived(Object.keys(pending).length > 0);
@@ -211,7 +215,17 @@
     />
   </form>
   {#if addError}
-    <Notice tone="error" variant="inline" message={addError} />
+    <Notice tone="error" variant="inline">
+      <p class="notice-line">
+        {#each addParts as part, i (i)}
+          {#if i % 2 === 1}
+            <a href={part} target="_blank" rel="noopener">install Git</a>
+          {:else}
+            {part}
+          {/if}
+        {/each}
+      </p>
+    </Notice>
   {/if}
 
   {#if repositories === null}

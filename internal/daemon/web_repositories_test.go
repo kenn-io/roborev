@@ -611,13 +611,34 @@ func TestWebRepositoriesExactRoot(t *testing.T) {
 
 func TestWebRepositoriesRejectInvalidPaths(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
-	for _, path := range []string{"", "relative/path", t.TempDir()} {
+	for _, path := range []string{"", "relative/path", t.TempDir(), filepath.Join(t.TempDir(), "missing")} {
 		_, err := addWebRepository(ctx, server, path)
 		assert.Equal(t, http.StatusBadRequest, errorStatus(err), path)
+		if filepath.IsAbs(path) {
+			require.ErrorContains(t, err, "is not inside a Git checkout")
+		}
 	}
 	repos, err := server.db.ListRepos()
 	require.NoError(t, err)
 	assert.Empty(t, repos)
+}
+
+func TestWebRepositoriesExplainGitUnavailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stub")
+	}
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	t.Cleanup(testutil.MockExecutableIsolated(t, "git", 1))
+	for _, exact := range []bool{false, true} {
+		input := &WebRepositoryAddInput{}
+		input.Body.Path, input.Body.ExactRoot = repo.Path(), exact
+		_, err := server.humaAddWebRepository(ctx, input)
+		require.Equal(t, http.StatusBadRequest, errorStatus(err))
+		require.ErrorContains(t, err, "can't run Git")
+		require.ErrorContains(t, err, "then restart the daemon with roborev daemon restart and try again")
+		assert.NotContains(t, err.Error(), "not inside a Git checkout")
+	}
 }
 
 func TestWebRepositoriesRefuseHooksAddCantOwn(t *testing.T) {

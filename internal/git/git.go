@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -97,6 +99,33 @@ func newGitCmdContext(ctx context.Context, args ...string) *exec.Cmd {
 func gitOutput(cmd *exec.Cmd) ([]byte, error) {
 	out, err := cmd.Output()
 	return out, procutil.WithStderr(err)
+}
+
+// GitUnavailable diagnoses a failed repository lookup without running Git again.
+func GitUnavailable(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return nil
+	}
+	var gitErr *gitcmd.GitError
+	if errors.As(err, &gitErr) && gitErr.Dir != "" {
+		if _, statErr := os.Stat(gitErr.Dir + string(filepath.Separator) + "."); statErr != nil {
+			return nil
+		}
+	}
+	if !errors.Is(err, exec.ErrNotFound) {
+		if gitErr == nil {
+			return nil
+		}
+		if code, ok := gitErr.ExitCode(); (ok && (code <= 0 || code == 128)) ||
+			(!ok && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) && !errors.Is(err, syscall.ENOEXEC)) {
+			return nil
+		}
+	}
+	hint := "install Git from https://git-scm.com/downloads"
+	if runtime.GOOS == "darwin" {
+		hint = "install Apple's command line developer tools with 'xcode-select --install', or " + hint
+	}
+	return fmt.Errorf("RoboRev can't run Git: %s", hint)
 }
 
 // gitLocalEnvKeys matches the local repository environment reported by

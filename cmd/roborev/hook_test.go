@@ -465,6 +465,24 @@ func setupMockServer(t *testing.T, handler http.HandlerFunc) {
 	t.Cleanup(func() { serverAddr = oldAddr })
 }
 
+func TestInitExplainsGitUnavailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stub")
+	}
+	repo := testutil.NewGitRepo(t)
+	t.Cleanup(repo.Chdir())
+	t.Cleanup(testutil.MockExecutableIsolated(t, "git", 1))
+	cmd := initCmd()
+	cmd.SetArgs([]string{"--no-daemon"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "can't run Git")
+	var exit *exitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, 1, exit.code)
+	assert.Contains(t, exit.hint, "roborev init")
+	assert.NotContains(t, exit.hint, "git init")
+}
+
 func TestInitNoDaemon(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("skipping on Windows due to shell script stubs")
