@@ -770,6 +770,7 @@ func TestSyncConnectStopsOnRefusedPasswordFile(t *testing.T) {
 func TestPreparePullSelectionTransitions(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
 	worker := NewSyncWorker(db, config.SyncConfig{})
 	ctx := t.Context()
 	keys := []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID}
