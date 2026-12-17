@@ -1336,6 +1336,21 @@ func TestFixCmdFlagValidation(t *testing.T) {
 			wantErr: "--list cannot be used with positional job IDs",
 		},
 		{
+			name:    "--resume-session with an empty ID",
+			args:    []string{"--resume-session= "},
+			wantErr: "--resume-session requires a non-empty session ID",
+		},
+		{
+			name:    "--resume-session with --list",
+			args:    []string{"--resume-session", "existing", "--list"},
+			wantErr: "--resume-session cannot be used with --list or --plan-only",
+		},
+		{
+			name:    "--resume-session with --plan-only",
+			args:    []string{"--resume-session", "existing", "--plan-only"},
+			wantErr: "--resume-session cannot be used with --list or --plan-only",
+		},
+		{
 			name:    "--list with --batch",
 			args:    []string{"--list", "--batch"},
 			wantErr: "--list and --batch are mutually exclusive",
