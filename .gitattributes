@@ -28,6 +28,7 @@ web/src/lib/api/generated/** linguist-generated=true
 packages/roborev-ui/src/generated/** linguist-generated=true
 
 # go generate ./internal/skills/: skills derived from the codex sources.
+internal/skills/claude/roborev-kata-evidence/SKILL.md linguist-generated=true
 internal/skills/claude/roborev-fix/SKILL.md linguist-generated=true
 internal/skills/claude/roborev-refine/SKILL.md linguist-generated=true
 internal/skills/claude/roborev-respond/SKILL.md linguist-generated=true
