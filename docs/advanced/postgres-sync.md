@@ -99,10 +99,9 @@ confirm_database_id = "11111111-2222-4333-8444-555555555555"
 ```
 
 The replacement receives only pending work and the parent jobs needed for edited
-reviews or new comments. A parent whose prompt has expired arrives without that
-prompt. When returning to a previous database, pending records and edits to
-records it already acknowledged are sent. Records written only to the
-replacement database and already published there stay there.
+reviews or new comments. When returning to a previous database, pending records
+and edits to records it already acknowledged are sent. Records written only to
+the replacement database and already published there stay there.
 
 ### Return to a single database
 
