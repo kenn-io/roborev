@@ -134,17 +134,6 @@ func (m model) closeReviewInBackground(msg closedResultMsg) tea.Cmd {
 	}
 }
 
-func (m model) toggleClosedForJob(jobID int64, currentState *bool) tea.Cmd {
-	return func() tea.Msg {
-		newState := currentState == nil || !*currentState
-
-		if err := m.postClosed(jobID, newState, "no review for this job"); err != nil {
-			return errMsg(err)
-		}
-		return closedMsg(newState)
-	}
-}
-
 // markParentClosed marks the parent review job as closed after a fix is applied.
 func (m model) markParentClosed(parentJobID int64) tea.Cmd {
 	return func() tea.Msg {

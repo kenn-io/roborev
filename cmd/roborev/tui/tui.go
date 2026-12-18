@@ -1282,8 +1282,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		result, cmd = m.handlePaneLogOutputMsg(msg)
 	case paneLogTickMsg:
 		result, cmd = m.handlePaneLogTickMsg(msg)
-	case closedMsg:
-		result, cmd = m.handleClosedToggleMsg(msg)
 	case closedResultMsg:
 		result, cmd = m.handleClosedResultMsg(msg)
 	case cancelResultMsg:

@@ -339,46 +339,6 @@ func TestTUIGetVisibleJobs(t *testing.T) {
 	assert.Empty(t, visible, "Filter repo-xyz: expected 0 visible, got %d", len(visible))
 }
 
-func TestTUIGetVisibleSelectedIdx(t *testing.T) {
-	t.Parallel()
-	// Shared setup
-	jobs := []storage.ReviewJob{
-		makeJob(1, withRepoName("repo-a"), withRepoPath("/path/to/repo-a")),
-		makeJob(2, withRepoName("repo-b"), withRepoPath("/path/to/repo-b")),
-		makeJob(3, withRepoName("repo-a"), withRepoPath("/path/to/repo-a")),
-	}
-
-	tests := []struct {
-		name        string
-		selectedIdx int
-		filter      []string
-		want        int
-	}{
-		{"No filter, valid selection", 1, nil, 1},
-		{"No filter, no selection", -1, nil, -1},
-		{"Filter active, valid visible selection", 2, []string{"/path/to/repo-a"}, 1}, // index 2 is job ID 3, which is 2nd in filtered list (index 1)
-		{"Filter active, selection hidden", 1, []string{"/path/to/repo-a"}, -1},       // index 1 is job ID 2, not in repo-a
-		{"Filter active, selectedIdx -1", -1, []string{"/path/to/repo-a"}, -1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := newModel(testEndpoint, withExternalIODisabled())
-			m.jobs = jobs
-			m.selectedIdx = tt.selectedIdx
-			if tt.filter != nil {
-				m.activeRepoFilter = tt.filter
-			}
-
-			if got := m.getVisibleSelectedIdx(); got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "getVisibleSelectedIdx() = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestTUITickNoRefreshWhileLoadingJobs(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())

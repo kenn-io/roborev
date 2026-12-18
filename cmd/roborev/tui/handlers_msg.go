@@ -1775,16 +1775,6 @@ func (m model) handleClosedResultMsg(msg closedResultMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(followCmd, actionCmd)
 }
 
-// handleClosedToggleMsg processes closed state toggle messages.
-func (m model) handleClosedToggleMsg(
-	msg closedMsg,
-) (tea.Model, tea.Cmd) {
-	if m.currentReview != nil {
-		m.currentReview.Closed = bool(msg)
-	}
-	return m, nil
-}
-
 // handleCancelResultMsg processes job cancellation results.
 func (m model) handleCancelResultMsg(
 	msg cancelResultMsg,

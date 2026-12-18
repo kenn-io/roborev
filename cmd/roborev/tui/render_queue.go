@@ -237,25 +237,6 @@ func visibleSelectedRowIndex(rows []queueRow, selectedJobID int64) int {
 	return -1
 }
 
-func (m model) getVisibleSelectedIdx() int {
-	if m.selectedIdx < 0 {
-		return -1
-	}
-	if len(m.activeRepoFilter) == 0 && m.activeBranchFilter == "" && !m.hideClosed {
-		return m.selectedIdx
-	}
-	count := 0
-	for i, job := range m.jobs {
-		if m.isJobVisible(job) {
-			if i == m.selectedIdx {
-				return count
-			}
-			count++
-		}
-	}
-	return -1
-}
-
 // Queue table column indices.
 const (
 	colSel               = iota // "> " selection indicator

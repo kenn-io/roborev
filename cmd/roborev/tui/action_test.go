@@ -73,29 +73,6 @@ func TestTUICloseReviewNotFound(t *testing.T) {
 	}
 }
 
-func TestTUIToggleClosedForJobSuccess(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, expectJSONPost(t, "/api/review/close", closeRequest{JobID: 1, Closed: true}, map[string]bool{"success": true}))
-	currentState := false
-	cmd := m.toggleClosedForJob(1, &currentState)
-	msg := cmd()
-
-	closed := assertMsgType[closedMsg](t, msg)
-	require.True(t, bool(closed), "Expected closed to be true")
-}
-
-func TestTUIToggleClosedNoReview(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-	cmd := m.toggleClosedForJob(999, nil)
-	msg := cmd()
-
-	errMsg := assertMsgType[errMsg](t, msg)
-	assert.Equal(t, "no review for this job", errMsg.Error(), "Expected 'no review for this job', got: %v", errMsg)
-}
-
 func TestTUICloseFromReviewView_Navigation(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
