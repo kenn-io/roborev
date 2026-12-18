@@ -267,10 +267,10 @@ they do not tokenize or enforce per-input admission.
 `batch_size = 4` is a CPU starting point, not a tested performance guarantee.
 Two deadlines apply:
 
-- Indexing: each background pass stops after **30 seconds** and keeps the
-    reviews it finished. When a pass finishes none, the next pass embeds the
-    review it was working on by itself without the 30-second limit, so a long
-    review still gets indexed. Each embedding request must still finish within
+- Indexing: a normal background pass stops after **30 seconds** and keeps the
+    reviews it finished. If the pass reaches that deadline without finishing
+    a review, the next pass retries the interrupted review alone without the
+    30-second limit. Each embedding request must still finish within
     `timeout_seconds`. A request that takes longer fails as a provider error on
     every attempt, so the replacement generation never activates and `auto`
     stays on lexical search. Lower `batch_size` until one batch finishes well
