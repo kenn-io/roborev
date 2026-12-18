@@ -556,6 +556,17 @@ func TestWaitForPromptJob(t *testing.T) {
 			expectError: "not found",
 		},
 		{
+			// No review is served, so fetching one would fail the wait.
+			name:      "skipped job",
+			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+			expectOut: []string{"Skipped: no changes"},
+		},
+		{
+			name:  "quiet mode skipped job",
+			jobs:  []storage.ReviewJob{{ID: 123, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+			quiet: true,
+		},
+		{
 			name:      "quiet mode success",
 			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusDone}},
 			review:    &review,

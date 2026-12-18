@@ -632,7 +632,9 @@ func (service *Service) page(
 		var chosen []choice
 		var chunkDocs []string
 		for _, group := range batch {
-			found := false
+			if len(group.Members) == 0 {
+				staleChanges = true
+			}
 			for _, member := range group.Members {
 				if !live(member) {
 					markStaleJob(member.JobID)
@@ -642,11 +644,7 @@ func (service *Service) page(
 				if _, lexical := group.LexicalExcerpts[member.DocKey]; member.Semantic && !lexical {
 					chunkDocs = append(chunkDocs, member.DocKey)
 				}
-				found = true
 				break
-			}
-			if !found && len(group.Members) == 0 {
-				staleChanges = true
 			}
 		}
 		contents, err := service.index.mirrorContents(ctx, chunkDocs)
