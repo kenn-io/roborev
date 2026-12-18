@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it } from "vitest";
 
-import StatusBadge from "./StatusBadge.svelte";
+import StatusBadge from "@kenn-io/roborev-ui/status-badge";
 
 describe("StatusBadge", () => {
   afterEach(() => {

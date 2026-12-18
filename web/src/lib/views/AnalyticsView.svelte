@@ -3,6 +3,8 @@
     Button,
     Card,
     FilterDropdown,
+    MetricCard,
+    Notice,
     RefreshControl,
     SegmentedControl,
     SelectDropdown,
@@ -24,7 +26,6 @@
   import BreakdownTable, {
     type BreakdownRow,
   } from "../components/analytics/BreakdownTable.svelte";
-  import MetricCard from "../components/analytics/MetricCard.svelte";
   import type { AnalyticsTimeBucket } from "../api/generated/models";
   import {
     createAnalyticsStore,
@@ -417,16 +418,12 @@
       </div>
 
       {#if stale && snapshot}
-        <div class="stale-notice" role="status">
-          <span
-            >Showing earlier analytics because the latest refresh failed{error
-              ? `: ${error}`
-              : "."}</span
-          >
-          <Button size="sm" onclick={() => void analytics.refresh()}
-            >Retry</Button
-          >
-        </div>
+        <Notice
+          tone="warning"
+          message={`Showing earlier analytics because the latest refresh failed${error ? `: ${error}` : "."}`}
+          actionLabel="Retry"
+          onaction={() => void analytics.refresh()}
+        />
       {/if}
 
       {#if snapshot === null && loading}
@@ -451,12 +448,16 @@
           <MetricCard
             label="Reviews"
             value={formatNumber(snapshot.summary.reviews.total)}
-            detail={`${countLabel(snapshot.summary.reviews.run_errors, "run error")} · ${snapshot.summary.reviews.canceled} canceled · ${snapshot.summary.reviews.skipped} skipped`}
-          />
+          >
+            {#snippet footer()}
+              {countLabel(snapshot.summary.reviews.run_errors, "run error")} · {snapshot
+                .summary.reviews.canceled} canceled · {snapshot.summary.reviews
+                .skipped} skipped
+            {/snippet}
+          </MetricCard>
           <MetricCard
             label="Failure rate"
             value={percentage(verdicts.failure_rate)}
-            detail={`${failedVerdicts} failed reviews out of ${verdicts.rated} reviews with a verdict`}
           >
             {#if verdicts.rated > 0}
               <div
@@ -495,16 +496,24 @@
                 </div>
               </dl>
             {/if}
+            {#snippet footer()}
+              {failedVerdicts} failed reviews out of {verdicts.rated} reviews with
+              a verdict
+            {/snippet}
           </MetricCard>
           <MetricCard
             label="Median review latency"
             value={seconds(snapshot.summary.review_latency.p50_secs)}
-            detail={`p90 ${seconds(snapshot.summary.review_latency.p90_secs)} · p99 ${seconds(snapshot.summary.review_latency.p99_secs)}`}
-          />
+          >
+            {#snippet footer()}
+              p90 {seconds(snapshot.summary.review_latency.p90_secs)} · p99 {seconds(
+                snapshot.summary.review_latency.p99_secs,
+              )}
+            {/snippet}
+          </MetricCard>
           <MetricCard
             label="Estimated cost"
             value={formatCost(snapshot.summary.cost.total_usd)}
-            detail={`${snapshot.summary.cost.priced_attempts} of ${snapshot.summary.cost.eligible_attempts} eligible attempts priced`}
           >
             <span
               class="coverage"
@@ -514,6 +523,10 @@
                 ? "All eligible attempts priced"
                 : "Estimated cost is a lower bound"}
             </span>
+            {#snippet footer()}
+              {snapshot.summary.cost.priced_attempts} of {snapshot.summary.cost
+                .eligible_attempts} eligible attempts priced
+            {/snippet}
           </MetricCard>
         </div>
 
@@ -738,20 +751,6 @@
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
     white-space: nowrap;
-  }
-
-  .stale-notice {
-    display: flex;
-    padding: var(--space-4) var(--space-6);
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-6);
-    border: 1px solid
-      color-mix(in srgb, var(--accent-amber) 45%, var(--border-default));
-    border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-surface));
-    color: var(--text-secondary);
-    font-size: var(--font-size-sm);
   }
 
   .state-panel {

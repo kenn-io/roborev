@@ -8,7 +8,6 @@
     "generate": "bun run scripts/generate-api.ts",
     "generate:check": "bun run scripts/generate-api.ts --check",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "check:svelte": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
