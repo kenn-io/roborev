@@ -552,22 +552,10 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("enqueue failed: %s", body)
-	}
-
-	var job storage.ReviewJob
-	if err := json.Unmarshal(body, &job); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
 	return &job, nil
 }
 
@@ -877,15 +865,7 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 			return struct{}{}, err
 		}
 		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized {
-			return struct{}{}, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-		}
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return struct{}{}, fmt.Errorf("close job failed: %s", body)
-		}
-		return struct{}{}, nil
+		return struct{}{}, checkDaemonResponse(resp, "close job failed")
 	})
 	return err
 }

@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"net/http"
 	"os"
 	"time"
 
@@ -76,15 +75,9 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("daemon returned %s", resp.Status)
-			}
-
-			var cost storage.CostAggregate
-			if err := json.UnmarshalRead(resp.Body, &cost); err != nil {
-				return fmt.Errorf("failed to parse response: %w", err)
+			cost, err := decodeDaemonResponse[storage.CostAggregate](resp, "fetch cost")
+			if err != nil {
+				return err
 			}
 
 			if jsonOutput {

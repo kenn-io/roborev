@@ -2466,7 +2466,7 @@ func TestEnqueueIfNeededReturnsAuthDeniedDuringJobProbe(t *testing.T) {
 	assert.Zero(enqueueCalls.Load())
 }
 
-func TestVerifyJobForSHAContextReturnsAccessDeniedOnUnauthorized(t *testing.T) {
+func TestHasJobForSHAContextReturnsAccessDeniedOnUnauthorized(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "true", r.URL.Query().Get("omit_stats"))
 		w.WriteHeader(http.StatusUnauthorized)
@@ -2474,7 +2474,7 @@ func TestVerifyJobForSHAContextReturnsAccessDeniedOnUnauthorized(t *testing.T) {
 	defer ts.Close()
 	patchServerAddr(t, ts.URL)
 
-	_, err := verifyJobForSHAContext(t.Context(), ts.URL, "synthetic-sha")
+	_, err := hasJobForSHAContext(t.Context(), ts.URL, "synthetic-sha")
 	require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
 }
 

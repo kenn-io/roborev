@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -181,17 +179,9 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query for %s: server returned %s", sha, resp.Status)
-	}
-
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("query for %s: decode error: %w", sha, err)
+	result, err := decodeDaemonResponse[jobsResponse](resp, "query for "+sha)
+	if err != nil {
+		return nil, err
 	}
 
 	for i := range result.Jobs {
@@ -209,17 +199,9 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}
-	defer fallbackResp.Body.Close()
-
-	if fallbackResp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fallback query for %s: server returned %s", sha, fallbackResp.Status)
-	}
-
-	var fallbackResult struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(fallbackResp.Body, &fallbackResult); err != nil {
-		return nil, fmt.Errorf("fallback query for %s: decode error: %w", sha, err)
+	fallbackResult, err := decodeDaemonResponse[jobsResponse](fallbackResp, "fallback query for "+sha)
+	if err != nil {
+		return nil, err
 	}
 
 	// Filter client-side: find a job whose repo path matches when normalized
@@ -261,20 +243,8 @@ func getCommentsForJob(jobID int64) ([]storage.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch comments: %s", resp.Status)
-	}
-
-	var result struct {
-		Responses []storage.Response `json:"responses"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return nil, err
-	}
-
-	return result.Responses, nil
+	result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments")
+	return result.Responses, err
 }
 
 func daemonRequestError(action string, err error) error {

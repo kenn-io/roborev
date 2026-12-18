@@ -887,23 +887,8 @@ func queryOpenJobMetadata(
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf(
-				"server error (%d): %s", resp.StatusCode, body,
-			)
-		}
-
-		var jobsResp struct {
-			Jobs []storage.ReviewJob `json:"jobs"`
-		}
-		if err := json.UnmarshalRead(resp.Body, &jobsResp); err != nil {
-			return nil, fmt.Errorf("decode response: %w", err)
-		}
-
-		return jobsResp.Jobs, nil
+		jobsResp, err := decodeDaemonResponse[jobsResponse](resp, "server error")
+		return jobsResp.Jobs, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("query jobs: %w", err)
@@ -1858,24 +1843,10 @@ func fetchJob(ctx context.Context, serverAddr string, jobID int64) (*storage.Rev
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf("server error (%d): %s", resp.StatusCode, body)
-		}
-
-		var jobsResp struct {
-			Jobs []storage.ReviewJob `json:"jobs"`
-		}
-		if err := json.UnmarshalRead(resp.Body, &jobsResp); err != nil {
+		jobsResp, err := decodeDaemonResponse[jobsResponse](resp, "server error")
+		if err != nil {
 			return nil, err
 		}
-
 		if len(jobsResp.Jobs) == 0 {
 			return nil, fmt.Errorf("job %d not found", jobID)
 		}
@@ -1893,22 +1864,10 @@ func fetchReview(ctx context.Context, serverAddr string, jobID int64) (*storage.
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf("server error (%d): %s", resp.StatusCode, body)
-		}
-
-		var review storage.Review
-		if err := json.UnmarshalRead(resp.Body, &review); err != nil {
+		review, err := decodeDaemonResponse[storage.Review](resp, "server error")
+		if err != nil {
 			return nil, err
 		}
-
 		return &review, nil
 	})
 }
@@ -1925,21 +1884,8 @@ func fetchComments(ctx context.Context, serverAddr string, jobID, commitID int64
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf("server error (%d): %s", resp.StatusCode, body)
-		}
-
-		var result struct {
-			Responses []storage.Response `json:"responses"`
-		}
-		if err := json.UnmarshalRead(resp.Body, &result); err != nil {
+		result, err := decodeDaemonResponse[commentsResponse](resp, "server error")
+		if err != nil {
 			return nil, err
 		}
 		responses := result.Responses
@@ -1960,17 +1906,12 @@ func fetchComments(ctx context.Context, serverAddr string, jobID, commitID int64
 				return nil, err
 			}
 			if err == nil {
-				defer legacyResp.Body.Close()
-				if legacyResp.StatusCode == http.StatusUnauthorized {
-					return nil, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, legacyResp.StatusCode)
+				legacyResult, err := decodeDaemonResponse[commentsResponse](legacyResp, "server error")
+				if daemon.IsDaemonAccessError(err) {
+					return nil, err
 				}
-				if legacyResp.StatusCode == http.StatusOK {
-					var legacyResult struct {
-						Responses []storage.Response `json:"responses"`
-					}
-					if json.UnmarshalRead(legacyResp.Body, &legacyResult) == nil {
-						responses = storage.MergeResponses(responses, legacyResult.Responses)
-					}
+				if err == nil {
+					responses = storage.MergeResponses(responses, legacyResult.Responses)
 				}
 			}
 		}
@@ -2257,7 +2198,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		if shouldStopFixDaemonRetry(ctx) {
 			return ctx.Err()
 		}
-		exists, verifyErr := verifyJobForSHAContext(ctx, currentAddr, sha)
+		exists, verifyErr := hasJobForSHAContext(ctx, currentAddr, sha)
 		if verifyErr != nil {
 			return fmt.Errorf("verify enqueue after retryable failure: %w", verifyErr)
 		}
@@ -2280,51 +2221,14 @@ func refreshFixDaemonAddr(ctx context.Context) (string, error) {
 	return getDaemonEndpoint().BaseURL(), nil
 }
 
+// hasJobForSHAContext reports whether a job already exists for sha.
 func hasJobForSHAContext(ctx context.Context, serverAddr, sha string) (bool, error) {
 	resp, err := newDaemonAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(1))}})
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return false, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return false, nil
-	}
-	var result struct {
-		Jobs []struct {
-			ID int64 `json:"id"`
-		} `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return false, nil
-	}
-	return len(result.Jobs) > 0, nil
-}
-
-func verifyJobForSHAContext(ctx context.Context, serverAddr, sha string) (bool, error) {
-	resp, err := newDaemonAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(1))}})
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return false, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return false, fmt.Errorf("fetch jobs failed (%d): %s", resp.StatusCode, body)
-	}
-	var result struct {
-		Jobs []struct {
-			ID int64 `json:"id"`
-		} `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return false, err
-	}
-	return len(result.Jobs) > 0, nil
+	result, err := decodeDaemonResponse[jobsResponse](resp, "fetch jobs failed")
+	return len(result.Jobs) > 0, err
 }
 
 func hasJobResponseContext(ctx context.Context, serverAddr string, jobID int64, commenter, response string) (bool, error) {
@@ -2332,18 +2236,8 @@ func hasJobResponseContext(ctx context.Context, serverAddr string, jobID int64, 
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return false, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return false, fmt.Errorf("fetch comments failed (%d): %s", resp.StatusCode, body)
-	}
-	var result struct {
-		Responses []storage.Response `json:"responses"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
+	result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments failed")
+	if err != nil {
 		return false, err
 	}
 	for _, existing := range result.Responses {
