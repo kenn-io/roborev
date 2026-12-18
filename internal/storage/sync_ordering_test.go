@@ -258,12 +258,13 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 	cases := []struct {
 		name    string
 		diverge func(*testing.T, *syncTestHelper, int64)
-		// requeued rows leave the terminal set GetJobsToSync pushes.
-		requeued bool
+		// unpushed changes take the row out of what GetJobsToSync pushes,
+		// terminal jobs this machine produced.
+		unpushed bool
 	}{
 		{name: "updated_at changed", diverge: set(`updated_at = '2026-06-08T00:00:00Z'`)},
 		{name: "cost captured", diverge: set(`token_usage = '{"has_cost":true,"total_cost_usd":0.5}'`)},
-		{name: "re-enqueued", requeued: true, diverge: func(t *testing.T, h *syncTestHelper, jobID int64) {
+		{name: "re-enqueued", unpushed: true, diverge: func(t *testing.T, h *syncTestHelper, jobID int64) {
 			// ReenqueueJob also sets updated_at; pin it back to the same second.
 			require.NoError(t, h.db.ReenqueueJob(jobID, ReenqueueOpts{}))
 			set(`updated_at = ?`, second)(t, h, jobID)
@@ -271,7 +272,7 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 		{name: "session_id changed", diverge: set(`session_id = 's2'`)},
 		{name: "agent_invoked changed", diverge: set(`agent_invoked = 0`)},
 		{name: "enqueue time changed", diverge: set(`enqueued_at = ?`, preciseTimestampAt(time.Now().Add(time.Hour)))},
-		{name: "producing machine changed", diverge: set(`source_machine_id = ?`, testUUID("other-executor"))},
+		{name: "producing machine changed", unpushed: true, diverge: set(`source_machine_id = ?`, testUUID("other-executor"))},
 		{name: "agent changed", diverge: set(`agent = 'claude'`)},
 		{name: "model changed", diverge: set(`model = 'gpt-5'`)},
 		{name: "provider changed", diverge: set(`provider = 'anthropic'`)},
@@ -302,7 +303,7 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 			require.NoError(t, h.db.QueryRowContext(t.Context(),
 				`SELECT synced_at FROM review_jobs WHERE id = ?`, job.ID).Scan(&syncedAt))
 			assert.False(t, syncedAt.Valid, "synced_at must stay NULL when %s since the snapshot", tc.name)
-			if tc.requeued {
+			if tc.unpushed {
 				return
 			}
 			next, err := h.db.GetJobsToSync(h.machineID, 100)
