@@ -757,7 +757,7 @@ func TestInstall(t *testing.T) {
 
 			if tc.expectedError != nil {
 				require.Error(t, err)
-				assert.ErrorIs(t, err, tc.expectedError)
+				require.ErrorIs(t, err, tc.expectedError)
 			} else if err != nil {
 				require.Condition(t, func() bool {
 					return false
@@ -894,7 +894,7 @@ func assertInstallResult(t *testing.T, hookPath string, tc installTestCase) {
 	}
 	if len(tc.orderedChecks) > 1 {
 		content, err := os.ReadFile(hookPath)
-		require.NoError(t, err, err)
+		require.NoError(t, err)
 		assertSubstringsInOrder(t, string(content), tc.orderedChecks...)
 	}
 }

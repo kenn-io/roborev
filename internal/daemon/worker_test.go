@@ -300,7 +300,7 @@ func TestWorkerPoolPendingCancellationAfterDBCancel(t *testing.T) {
 	}
 
 	jobAfterDBCancel := tc.assertJobStatus(t, job.ID, storage.JobStatusCanceled)
-	require.NotEqual(t, "", jobAfterDBCancel.WorkerID)
+	require.NotEmpty(t, jobAfterDBCancel.WorkerID)
 
 	assert.True(t, tc.Pool.CancelJob(job.ID), "CancelJob should return true for canceled-but-claimed job")
 
@@ -2840,7 +2840,7 @@ func TestResolveBackupAgent_AliasMatchesPrimary(t *testing.T) {
 	// Should return "" because claude == claude-code after alias
 	// resolution. (May also return "" if claude-code binary is not
 	// installed, which is fine — both reasons are correct.)
-	assert.Equal(t, "", got, "resolveBackupAgent() = %q, want empty (alias match)", got)
+	assert.Empty(t, got, "resolveBackupAgent() = %q, want empty (alias match)", got)
 }
 
 func TestResolveBackupIgnoresMalformedRepoConfig(t *testing.T) {
@@ -3839,10 +3839,10 @@ func TestFailoverWorkflow_FixJobDoesNotUseReviewBackup(t *testing.T) {
 	}
 
 	gotAgent := pool.resolveBackupAgent(job)
-	assert.Equal(t, "", gotAgent, "resolveBackupAgent(fix job) = %q, want empty (no fix-specific backup)", gotAgent)
+	assert.Empty(t, gotAgent, "resolveBackupAgent(fix job) = %q, want empty (no fix-specific backup)", gotAgent)
 
 	gotModel := pool.resolveBackupModel(job)
-	assert.Equal(t, "", gotModel, "resolveBackupModel(fix job) = %q, want empty", gotModel)
+	assert.Empty(t, gotModel, "resolveBackupModel(fix job) = %q, want empty", gotModel)
 }
 
 func TestFailOrRetryInner_RetryExhaustedPassesBackupModel(t *testing.T) {

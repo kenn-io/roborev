@@ -128,7 +128,7 @@ func TestConfigWatcher_NoConfigPath(t *testing.T) {
 	ctx := t.Context()
 
 	err := cw.Start(ctx)
-	assert.NoError(t, err, "Start with empty configPath should not error, got")
+	require.NoError(t, err, "Start with empty configPath should not error, got")
 
 	// Stop should not panic
 	cw.Stop()

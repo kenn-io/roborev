@@ -104,7 +104,7 @@ func TestFindAvailablePort(t *testing.T) {
 	addr, port, err := FindAvailablePort(t.Context(), defaultTestAddr)
 	require.NoError(t, err, "FindAvailablePort failed")
 
-	assert.NotEqual(t, "", addr)
+	assert.NotEmpty(t, addr)
 	assert.GreaterOrEqual(t, port, defaultTestPort)
 }
 
@@ -113,7 +113,7 @@ func TestFindAvailablePort_Ephemeral(t *testing.T) {
 	addr, port, err := FindAvailablePort(t.Context(), "127.0.0.1:0")
 	require.NoError(t, err, "FindAvailablePort failed for ephemeral port")
 
-	assert.NotEqual(t, "", addr)
+	assert.NotEmpty(t, addr)
 	assert.NotEqual(t, 0, port)
 	expectedAddr := fmt.Sprintf("127.0.0.1:%d", port)
 	assert.Equal(t, expectedAddr, addr)

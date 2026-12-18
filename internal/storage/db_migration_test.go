@@ -422,7 +422,7 @@ func TestMigrationFromOldSchema(t *testing.T) {
 
 	// Verify constraint still rejects invalid status
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'invalid' WHERE id = ?`, jobID)
-	assert.Error(t, err)
+	require.Error(t, err)
 
 	// Verify FK enforcement works after migration
 	// Note: SQLite FKs are OFF by default per-connection, so we can't test that the migration

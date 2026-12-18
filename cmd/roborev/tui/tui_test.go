@@ -336,7 +336,7 @@ func TestTUIGetVisibleJobs(t *testing.T) {
 	// Filter to non-existent repo
 	m.activeRepoFilter = []string{"/path/to/repo-xyz"}
 	visible = m.getVisibleJobs()
-	assert.Len(t, visible, 0, "Filter repo-xyz: expected 0 visible, got %d", len(visible))
+	assert.Empty(t, visible, "Filter repo-xyz: expected 0 visible, got %d", len(visible))
 }
 
 func TestTUIGetVisibleSelectedIdx(t *testing.T) {
@@ -841,7 +841,7 @@ func TestTUIConfigReloadFlash(t *testing.T) { //nolint:paralleltest // os.Setenv
 
 		m2, _ := updateModel(t, m, status1)
 
-		assert.Equal(t, "", m2.flashMessage)
+		assert.Empty(t, m2.flashMessage)
 		assert.True(t, m2.statusFetchedOnce, "Expected statusFetchedOnce to be true after first fetch")
 		assert.Equal(t, uint64(1), m2.lastConfigReloadCounter)
 	})
@@ -894,7 +894,7 @@ func TestTUIConfigReloadFlash(t *testing.T) { //nolint:paralleltest // os.Setenv
 
 		m2, _ := updateModel(t, m, status)
 
-		assert.Equal(t, "", m2.flashMessage)
+		assert.Empty(t, m2.flashMessage)
 	})
 }
 
@@ -1060,7 +1060,7 @@ func TestTUIStatusDisplaysCorrectly(t *testing.T) {
 	m.selectedIdx = 0
 
 	output := m.View().Content
-	assert.NotEqual(t, 0, len(output))
+	assert.NotEmpty(t, output)
 
 	// Verify all status strings appear in output
 	for _, status := range []string{"Running", "Queued", "Done", "Error", "Canceled"} {
@@ -1654,7 +1654,7 @@ func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROB
 		assert.True(t, m2.hideClosed, "hideClosed should still be true after clearing repo filter")
 
 		// Filter stack should be empty
-		assert.Len(t, m2.filterStack, 0)
+		assert.Empty(t, m2.filterStack)
 
 		assert.Empty(t, m2.jobs)
 

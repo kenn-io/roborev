@@ -1523,7 +1523,7 @@ func TestHandleListJobsByID(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		assert.Len(t, response.Jobs, 0, "Expected 0 jobs for non-existent ID, got %d", len(response.Jobs))
+		assert.Empty(t, response.Jobs, "Expected 0 jobs for non-existent ID, got %d", len(response.Jobs))
 	})
 
 	t.Run("returns error for invalid job ID", func(t *testing.T) {

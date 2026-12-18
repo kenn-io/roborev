@@ -158,7 +158,7 @@ func TestHandleListRepos(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		assert.Len(t, response.Repos, 0, "Expected 0 repos, got %d", len(response.Repos))
+		assert.Empty(t, response.Repos, "Expected 0 repos, got %d", len(response.Repos))
 		assert.Equal(t, 0, response.TotalCount)
 	})
 
@@ -362,7 +362,7 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 0, "Expected 0 repos for nonexistent prefix, got %d", len(response.Repos))
+		assert.Empty(t, response.Repos, "Expected 0 repos for nonexistent prefix, got %d", len(response.Repos))
 	})
 
 	// Set branches on workspace repos: repo1 jobs 1,2=main, 3=feature; repo2 jobs 4,5=main
@@ -597,7 +597,7 @@ func TestHandleRegisterRepo(t *testing.T) {
 		var repo storage.Repo
 		testutil.DecodeJSON(t, w, &repo)
 		assert.NotEqual(t, int64(0), repo.ID)
-		assert.NotEqual(t, "", repo.Identity)
+		assert.NotEmpty(t, repo.Identity)
 
 		// Verify repo is in the DB
 		repos, err := db.ListRepos()

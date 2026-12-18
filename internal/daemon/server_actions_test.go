@@ -59,7 +59,7 @@ func TestHandleStatus(t *testing.T) {
 		testutil.DecodeJSON(t, w, &status)
 
 		// Version should be set (non-empty)
-		assert.NotEqual(t, "", status.Version)
+		assert.NotEmpty(t, status.Version)
 	})
 
 	t.Run("wrong method fails", func(t *testing.T) {
@@ -108,7 +108,7 @@ func TestHandleStatus(t *testing.T) {
 		testutil.DecodeJSON(t, w, &status)
 
 		// ConfigReloadedAt should be empty when no reload has occurred
-		assert.Equal(t, "", status.ConfigReloadedAt)
+		assert.Empty(t, status.ConfigReloadedAt)
 	})
 }
 
@@ -148,7 +148,7 @@ func TestHandlePing(t *testing.T) {
 		var ping PingInfo
 		testutil.DecodeJSON(t, w, &ping)
 		require.Equal(t, daemonServiceName, ping.Service)
-		require.NotEqual(t, "", ping.Version)
+		require.NotEmpty(t, ping.Version)
 		require.NotEqual(t, 0, ping.PID)
 	})
 

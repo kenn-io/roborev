@@ -456,7 +456,7 @@ func TestBeadsCommand(t *testing.T) {
 	}
 
 	cmd := beadsCommand(event)
-	require.NotEqual(t, "", cmd)
+	require.NotEmpty(t, cmd)
 	assert.Contains(t, cmd, "bd create")
 	assert.Contains(t, cmd, "roborev show 7")
 
@@ -464,12 +464,12 @@ func TestBeadsCommand(t *testing.T) {
 	event.Type = "review.completed"
 	event.Verdict = "P"
 	cmd = beadsCommand(event)
-	assert.Equal(t, "", cmd)
+	assert.Empty(t, cmd)
 
 	// Completed with fail should return a command
 	event.Verdict = "F"
 	cmd = beadsCommand(event)
-	require.NotEqual(t, "", cmd)
+	require.NotEmpty(t, cmd)
 	assert.Contains(t, cmd, "-p 2")
 	assert.Contains(t, cmd, "roborev fix 7")
 }
@@ -529,7 +529,7 @@ func TestResolveCommand(t *testing.T) {
 		Type:  "beads",
 	}
 	cmd = resolveCommand(hook, event)
-	assert.NotEqual(t, "", cmd)
+	assert.NotEmpty(t, cmd)
 }
 
 func TestHookRunnerFiresHooks(t *testing.T) {

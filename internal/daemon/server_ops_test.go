@@ -29,7 +29,7 @@ func TestHandleBatchJobs(t *testing.T) {
 
 	// Job 1: with review
 	job1, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Agent: "test"})
-	require.NoError(t, err, err)
+	require.NoError(t, err)
 	setJobStatus(t, db, job1.ID, storage.JobStatusRunning)
 	if err := testutil.CompleteReviewFixture(db, job1.ID, "test", "p1", "o1"); err != nil {
 		require.Condition(t, func() bool {
@@ -39,7 +39,7 @@ func TestHandleBatchJobs(t *testing.T) {
 
 	// Job 2: no review
 	job2, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "def456", Agent: "test"})
-	require.NoError(t, err, err)
+	require.NoError(t, err)
 
 	nonExistentJobID := int64(9999)
 
@@ -156,9 +156,9 @@ func TestHandleRemap(t *testing.T) {
 	}
 
 	repo, err := db.GetOrCreateRepo(resolvedDir)
-	require.NoError(t, err, err)
+	require.NoError(t, err)
 	commit, err := db.GetOrCreateCommit(repo.ID, "oldsha111", "Test", "old commit", time.Now())
-	require.NoError(t, err, err)
+	require.NoError(t, err)
 	_, err = db.EnqueueJob(storage.EnqueueOpts{
 		RepoID:   repo.ID,
 		CommitID: commit.ID,
@@ -166,7 +166,7 @@ func TestHandleRemap(t *testing.T) {
 		Agent:    "test",
 		PatchID:  "patchXYZ",
 	})
-	require.NoError(t, err, err)
+	require.NoError(t, err)
 
 	t.Run("remap updates job", func(t *testing.T) {
 		reqData := RemapRequest{
@@ -862,7 +862,7 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		var fixJob storage.ReviewJob
 		testutil.DecodeJSON(t, w, &fixJob)
 
-		assert.NotEqual(t, "", fixJob.GitRef, "Fix job git_ref must not be empty for compact parent")
+		assert.NotEmpty(t, fixJob.GitRef, "Fix job git_ref must not be empty for compact parent")
 		assert.Equal(t, "main", fixJob.GitRef)
 	})
 

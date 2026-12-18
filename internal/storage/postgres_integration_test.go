@@ -2009,7 +2009,7 @@ func TestIntegration_SyncNowPushesAllBatches(t *testing.T) { //nolint:parallelte
 
 	pendingJobsAfter, err := db.GetJobsToSync(machineID, 1000)
 	require.NoError(t, err, "Failed to get pending jobs after sync")
-	assert.LessOrEqual(t, len(pendingJobsAfter), 0)
+	assert.Empty(t, pendingJobsAfter)
 
 	t.Logf("Batch sync test passed: %d jobs and %d reviews pushed in batches of %d",
 		stats.PushedJobs, stats.PushedReviews, syncBatchSize)

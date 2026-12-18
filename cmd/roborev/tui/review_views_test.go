@@ -73,7 +73,7 @@ func TestTUICommitMsgViewNavigationFromQueue(t *testing.T) {
 	m3, _ := pressSpecial(m2, tea.KeyEscape)
 
 	assert.Equal(t, viewQueue, m3.currentView)
-	assert.Equal(t, "", m3.commitMsgContent)
+	assert.Empty(t, m3.commitMsgContent)
 }
 
 func TestTUICommitMsgViewNavigationFromReview(t *testing.T) {

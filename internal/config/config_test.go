@@ -348,7 +348,7 @@ func TestLoadRepoConfigNoGuidelines(t *testing.T) {
 	cfg, err := LoadRepoConfig(tmpDir)
 	require.NoError(t, err, "LoadRepoConfig failed")
 	require.NotNil(t, cfg)
-	assert.Equal(t, "", cfg.ReviewGuidelines)
+	assert.Empty(t, cfg.ReviewGuidelines)
 }
 
 func TestLoadRepoConfigMissing(t *testing.T) {
@@ -788,7 +788,7 @@ func TestFixEmptyReasoningSelectsStandardAgent(t *testing.T) {
 	assert.Equal(t, "claude", agent)
 
 	model := ResolveModelForWorkflow("", tmpDir, nil, "fix", reasoning)
-	assert.Equal(t, "", model)
+	assert.Empty(t, model)
 }
 
 func TestIsBranchExcluded(t *testing.T) {
@@ -1230,7 +1230,7 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 		cfg := SyncConfig{}
 		got, err := cfg.PostgresURLExpanded()
 		require.NoError(t, err)
-		assert.Equal(t, "", got)
+		assert.Empty(t, got)
 	})
 
 	t.Run("URL without env vars unchanged", func(t *testing.T) {
@@ -1392,7 +1392,7 @@ func TestSyncConfigValidate(t *testing.T) {
 	t.Run("disabled returns no warnings", func(t *testing.T) {
 		cfg := SyncConfig{Enabled: false}
 		warnings := cfg.Validate()
-		assert.Len(t, warnings, 0)
+		assert.Empty(t, warnings)
 	})
 
 	t.Run("enabled without URL warns", func(t *testing.T) {
@@ -1408,7 +1408,7 @@ func TestSyncConfigValidate(t *testing.T) {
 			PostgresURL: "postgres://user:pass@localhost:5432/db",
 		}
 		warnings := cfg.Validate()
-		assert.Len(t, warnings, 0)
+		assert.Empty(t, warnings)
 	})
 
 	t.Run("unexpanded env var warns", func(t *testing.T) {
@@ -1430,7 +1430,7 @@ func TestSyncConfigValidate(t *testing.T) {
 			PostgresURL: "postgres://user:${TEST_PG_PASS2}@localhost:5432/db",
 		}
 		warnings := cfg.Validate()
-		assert.Len(t, warnings, 0)
+		assert.Empty(t, warnings)
 	})
 }
 
@@ -1464,13 +1464,13 @@ func TestGetDisplayName(t *testing.T) {
 	t.Run("no config file", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		name := GetDisplayName(tmpDir, nil)
-		assert.Equal(t, "", name)
+		assert.Empty(t, name)
 	})
 
 	t.Run("display_name not set", func(t *testing.T) {
 		tmpDir := newTempRepo(t, `agent = "codex"`)
 		name := GetDisplayName(tmpDir, nil)
-		assert.Equal(t, "", name)
+		assert.Empty(t, name)
 	})
 
 	t.Run("display_name is set", func(t *testing.T) {
@@ -1528,8 +1528,8 @@ func TestReadRoborevID(t *testing.T) {
 	t.Run("file does not exist", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		id, err := ReadRoborevID(tmpDir)
-		assert.NoError(t, err)
-		assert.Equal(t, "", id)
+		require.NoError(t, err)
+		assert.Empty(t, id)
 	})
 
 	t.Run("valid file", func(t *testing.T) {
@@ -1540,7 +1540,7 @@ func TestReadRoborevID(t *testing.T) {
 			}, err)
 		}
 		id, err := ReadRoborevID(tmpDir)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, "my-project", id)
 	})
 
@@ -1552,7 +1552,7 @@ func TestReadRoborevID(t *testing.T) {
 			}, err)
 		}
 		id, err := ReadRoborevID(tmpDir)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, "my-project", id)
 	})
 
@@ -1564,8 +1564,8 @@ func TestReadRoborevID(t *testing.T) {
 			}, err)
 		}
 		id, err := ReadRoborevID(tmpDir)
-		assert.Error(t, err)
-		assert.Equal(t, "", id)
+		require.Error(t, err)
+		assert.Empty(t, id)
 	})
 
 	t.Run("empty file", func(t *testing.T) {
@@ -1576,8 +1576,8 @@ func TestReadRoborevID(t *testing.T) {
 			}, err)
 		}
 		id, err := ReadRoborevID(tmpDir)
-		assert.Error(t, err)
-		assert.Equal(t, "", id)
+		require.Error(t, err)
+		assert.Empty(t, id)
 	})
 }
 
@@ -2922,9 +2922,9 @@ reasoning = "standard"
 		tmpDir := newTempRepo(t, `agent = "codex"`)
 		cfg, err := LoadRepoConfig(tmpDir)
 		require.NoError(t, err, "LoadRepoConfig")
-		assert.Len(t, cfg.CI.Agents, 0)
-		assert.Len(t, cfg.CI.ReviewTypes, 0)
-		assert.Equal(t, "", cfg.CI.Reasoning)
+		assert.Empty(t, cfg.CI.Agents)
+		assert.Empty(t, cfg.CI.ReviewTypes)
+		assert.Empty(t, cfg.CI.Reasoning)
 	})
 }
 
@@ -3068,7 +3068,7 @@ github_app_private_key = "~/.roborev/app.pem"
 Wesm = 111111
 RoboRev-Dev = 222222
 `), 0o644)
-		require.NoError(t, err, err)
+		require.NoError(t, err)
 	}
 
 	cfg, err := LoadGlobalFrom(configPath)
@@ -3143,14 +3143,14 @@ func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 	t.Run("inline PEM returned directly", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: pemContent}
 		got, err := ci.GitHubAppPrivateKeyResolved()
-		require.NoError(t, err, err)
+		require.NoError(t, err)
 		assert.Equal(t, pemContent, got)
 	})
 
 	t.Run("absolute path reads file", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: pemFile}
 		got, err := ci.GitHubAppPrivateKeyResolved()
-		require.NoError(t, err, err)
+		require.NoError(t, err)
 		assert.Equal(t, pemContent, got)
 	})
 
@@ -3643,7 +3643,7 @@ func TestRepoCIConfigResolvedReviewMatrix(t *testing.T) {
 		}
 		matrix := ci.ResolvedReviewMatrix()
 		require.NotNil(t, matrix)
-		assert.Len(t, matrix, 0, "expected 0 entries, got %d", len(matrix))
+		assert.Empty(t, matrix, "expected 0 entries, got %d", len(matrix))
 	})
 
 	t.Run("Reviews with all empty lists disables reviews", func(t *testing.T) {
@@ -3652,7 +3652,7 @@ func TestRepoCIConfigResolvedReviewMatrix(t *testing.T) {
 		}
 		matrix := ci.ResolvedReviewMatrix()
 		require.NotNil(t, matrix)
-		assert.Len(t, matrix, 0, "expected 0 entries, got %d", len(matrix))
+		assert.Empty(t, matrix, "expected 0 entries, got %d", len(matrix))
 	})
 }
 
@@ -3955,7 +3955,7 @@ throttle_interval = "30m"
 codex = ["security", "default"]
 gemini = ["default"]
 `), 0o644)
-		require.NoError(t, err, err)
+		require.NoError(t, err)
 	}
 
 	cfg, err := LoadGlobalFrom(configPath)
@@ -4348,10 +4348,10 @@ func TestSeverityInstruction(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := SeverityInstruction(tt.minSeverity)
 			if tt.wantEmpty {
-				assert.Equal(t, "", got, "SeverityInstruction(%q) = %q, want empty", tt.minSeverity, got)
+				assert.Empty(t, got, "SeverityInstruction(%q) = %q, want empty", tt.minSeverity, got)
 				return
 			}
-			require.NotEqual(t, "", got, "SeverityInstruction(%q) = empty, want non-empty", tt.minSeverity)
+			require.NotEmpty(t, got, "SeverityInstruction(%q) = empty, want non-empty", tt.minSeverity)
 			assert.Contains(t, got, tt.wantSubstr, "SeverityInstruction(%q) = %q, missing %q", tt.minSeverity, got, tt.wantSubstr)
 			assert.Contains(t, got, SeverityThresholdMarker, "SeverityInstruction(%q) missing threshold marker %q", tt.minSeverity, SeverityThresholdMarker)
 		})
