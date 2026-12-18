@@ -1983,12 +1983,7 @@ func (p *CIPoller) findLocalRepo(ctx context.Context, ghRepo string) (*storage.R
 		if err != nil {
 			continue // DB errors — try next pattern
 		}
-		if repo != nil {
-			// Skip sync placeholders (root_path == identity) — they don't
-			// have a real checkout the poller can git-fetch or review.
-			if repo.RootPath == repo.Identity {
-				continue
-			}
+		if repo != nil && !repo.IsSyncPlaceholder() {
 			return repo, nil
 		}
 	}
@@ -2310,20 +2305,17 @@ func (p *CIPoller) findRepoByPartialIdentity(ctx context.Context, ghRepo string)
 	var matches []storage.Repo
 	for rows.Next() {
 		var repo storage.Repo
-		var identity string
 		var createdAt string
-		if err := rows.Scan(&repo.ID, &repo.RootPath, &repo.Name, &createdAt, &identity); err != nil {
+		if err := rows.Scan(&repo.ID, &repo.RootPath, &repo.Name, &createdAt, &repo.Identity); err != nil {
 			continue
 		}
-		// Skip sync placeholders (root_path == identity)
-		if repo.RootPath == identity {
+		if repo.IsSyncPlaceholder() {
 			continue
 		}
 		// Check if identity contains the owner/repo pattern (case-insensitive)
 		// Strip .git suffix for comparison
-		normalized := strings.ToLower(strings.TrimSuffix(identity, ".git"))
+		normalized := strings.ToLower(strings.TrimSuffix(repo.Identity, ".git"))
 		if strings.HasSuffix(normalized, "/"+needle) || strings.HasSuffix(normalized, ":"+needle) {
-			repo.Identity = identity
 			if t, err := time.Parse("2006-01-02 15:04:05", createdAt); err == nil {
 				repo.CreatedAt = t
 			} else if t, err := time.Parse(time.RFC3339, createdAt); err == nil {

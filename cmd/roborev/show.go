@@ -264,6 +264,15 @@ Examples:
 				}
 			}
 
+			if query.Has("sha") && !ep.IsRemote() {
+				root, err := gitrepo.MainRoot(ctx, ".")
+				if err != nil {
+					root, _ = gitrepo.Root(ctx, ".")
+				}
+				if root != "" {
+					query.Set("repo", root)
+				}
+			}
 			resp, err := newDaemonAPI(addr, client).GetReviewRaw(ctx, nil, roborevclient.WithQuery(query))
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
@@ -274,6 +283,7 @@ Examples:
 				// the job error below) knows the commit was tried first.
 				fmt.Fprintf(cmd.ErrOrStderr(), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				query.Del("sha")
+				query.Del("repo")
 				query.Set("job_id", numericRefArg)
 				displayRef = "job " + numericRefArg
 				jobIDForPromptFallback = numericRefJobID

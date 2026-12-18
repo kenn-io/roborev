@@ -392,9 +392,15 @@ reporting no review. This works for a job ID, a commit, or no argument (HEAD).
 `--json` returns the job with `status` `skipped`, its `skip_reason`, and no
 verdict.
 
-`roborev job list` filters to the current branch by default. Use
-`--all-branches` to omit the branch filter. `--all-branches` and `--branch`
-cannot be combined.
+Local `job show HEAD` and `job wait HEAD` select the newest review job for that
+commit across checkouts of the
+[same repository](guides/repository-management.md#multiple-clones). Use `--job`
+to select a specific run.
+
+`roborev job list` includes committed reviews from those checkouts. Pass
+`--repo <path>` to list only jobs from one checkout. The list filters to the
+current branch by default. Use `--all-branches` to omit the branch filter.
+`--all-branches` and `--branch` cannot be combined.
 
 `--status` takes one of `queued`, `running`, `done`, `failed`, `canceled`,
 `applied`, `rebased` or `skipped`. An unknown status exits with code `4`. A
@@ -950,6 +956,11 @@ roborev refine --min-severity high  # Only fix high and critical findings
 `--skip-trivial-rereview` stops refine from waiting for the individual re-review
 of a fix that changes only documentation and tests. See
 [skipping trivial re-reviews](/docs/guides/auto-fixing/#skipping-trivial-re-reviews).
+
+`refine`, `--list`, `--plan-only`, and `--all-branches` share committed reviews
+across clones of the same repository. Branch discovery checks that the local
+branch contains the reviewed commit or range endpoint. Uncommitted reviews stay
+with their checkout.
 
 `--plan-only` snapshots completed failed reviews in the selected branch or
 `--since` range, including range reviews. Single-branch selection uses commit

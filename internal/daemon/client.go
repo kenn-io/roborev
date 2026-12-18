@@ -28,7 +28,7 @@ import (
 // This abstraction allows for easy mocking in tests.
 type Client interface {
 	// GetReviewBySHA retrieves a review by commit SHA
-	GetReviewBySHA(ctx context.Context, sha string) (*storage.Review, error)
+	GetReviewBySHA(ctx context.Context, repoPath, sha string) (*storage.Review, error)
 
 	// GetReviewByJobID retrieves a review by job ID
 	GetReviewByJobID(ctx context.Context, jobID int64) (*storage.Review, error)
@@ -203,8 +203,11 @@ func (c *HTTPClient) getReview(ctx context.Context, query *generated.GetReviewQu
 	return &review, nil
 }
 
-func (c *HTTPClient) GetReviewBySHA(ctx context.Context, sha string) (*storage.Review, error) {
-	return c.getReview(ctx, &generated.GetReviewQuery{Sha: &sha})
+func (c *HTTPClient) GetReviewBySHA(ctx context.Context, repoPath, sha string) (*storage.Review, error) {
+	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
+		repoPath = mainRoot
+	}
+	return c.getReview(ctx, &generated.GetReviewQuery{Sha: &sha, Repo: &repoPath})
 }
 
 func (c *HTTPClient) GetReviewByJobID(ctx context.Context, jobID int64) (*storage.Review, error) {
@@ -364,7 +367,13 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 	}
 
 	// Query by git_ref and repo to avoid matching jobs from different repos
-	resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(1))}})
+	resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
+		OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
+		GitRef:        &sha,
+		Repo:          []string{normalizedRepo},
+		SharedHistory: new(true),
+		Limit:         new(int64(1)),
+	}})
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +449,14 @@ func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef 
 	// Use server-side status filtering to find pending jobs.
 	// Query for queued first, then running - this avoids pagination issues.
 	for _, status := range []string{"queued", "running"} {
-		resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &gitRef, Repo: []string{normalizedRepo}, Status: &status, Limit: new(int64(1))}})
+		resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
+			OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
+			GitRef:        &gitRef,
+			Repo:          []string{normalizedRepo},
+			SharedHistory: new(true),
+			Status:        &status,
+			Limit:         new(int64(1)),
+		}})
 		if err != nil {
 			return nil, err
 		}
@@ -496,10 +512,11 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 		for {
 			omitPrompt := generated.ListJobsQueryOmitPromptTrue
 			query := &generated.ListJobsQuery{
-				Repo:       []string{normalizedRepo},
-				Branch:     &branch,
-				JobType:    &jobType,
-				OmitPrompt: &omitPrompt,
+				Repo:          []string{normalizedRepo},
+				SharedHistory: new(true),
+				Branch:        &branch,
+				JobType:       &jobType,
+				OmitPrompt:    &omitPrompt,
 			}
 			if cursor != "" {
 				query.Cursor = &cursor

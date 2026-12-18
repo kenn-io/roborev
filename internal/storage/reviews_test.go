@@ -638,7 +638,7 @@ func TestReviewLoadersUseStoredStructuredVerdict(t *testing.T) {
 		{
 			name: "all for ref",
 			load: func(t *testing.T) *Review {
-				reviews, err := db.GetAllReviewsForGitRef(job.GitRef)
+				reviews, err := db.GetAllReviewsForGitRef(t.Context(), job.GitRef, []int64{repo.ID})
 				require.NoError(t, err)
 				require.Len(t, reviews, 1)
 				return &reviews[0]
@@ -851,7 +851,7 @@ func TestGetAllReviewsForGitRefExcludesPanelMembers(t *testing.T) {
 		PanelRole:    PanelRoleSynthesis,
 	}, "synthesis output")
 
-	reviews, err := db.GetAllReviewsForGitRef("panel-ref")
+	reviews, err := db.GetAllReviewsForGitRef(t.Context(), "panel-ref", []int64{repo.ID})
 	require.NoError(t, err)
 
 	require.Len(t, reviews, 1, "panel member reviews must not feed sibling prompts")

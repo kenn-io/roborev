@@ -28,7 +28,10 @@ roborev job search "deadlock" --json
 
 Search is global by default. Roborev does not infer a repository from the
 current directory. Use `--repo` with a registered repository path, name, or
-identity when you want a narrower scope.
+identity when you want a narrower scope. An identity searches all checkouts of
+that repository. A name works the same way unless it refers to different
+repositories, in which case search lists the matching paths. Pass a checkout
+path to search just that checkout.
 
 The available filters are:
 

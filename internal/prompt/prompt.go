@@ -1418,7 +1418,11 @@ func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext 
 		return nil
 	}
 
-	reviews, err := b.db.GetAllReviewsForGitRef(gitRef)
+	ids, err := b.db.HistoryRepoIDs(b.context(), storage.Repo{ID: b.repoID})
+	if err != nil {
+		return nil
+	}
+	reviews, err := b.db.GetAllReviewsForGitRef(b.context(), gitRef, ids)
 	if err != nil || len(reviews) == 0 {
 		return nil
 	}
@@ -1457,9 +1461,13 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 	if b.db == nil {
 		return nil
 	}
+	ids, err := b.db.HistoryRepoIDs(b.context(), storage.Repo{ID: b.repoID})
+	if err != nil {
+		return nil
+	}
 	var contexts []HistoricalReviewContext
 	for _, sha := range shas {
-		review, err := b.db.GetReviewByCommitSHA(sha)
+		review, err := b.db.ReviewByRef(b.context(), sha, ids)
 		if err != nil {
 			if skipMissing {
 				continue

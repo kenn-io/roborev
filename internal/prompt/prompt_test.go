@@ -1455,3 +1455,23 @@ func TestBuildCanceledContextFails(t *testing.T) {
 	_, err = b.Build(firstSHA+".."+sha, 1, "test", "", "")
 	require.Error(t, err, "range prompt build must abort on canceled context even with review context enabled")
 }
+
+func TestPreviousAttemptsFollowRepositoryIdentity(t *testing.T) {
+	path, commits := setupTestRepo(t)
+	db := testutil.OpenTestDB(t)
+	repo, err := db.GetOrCreateRepo(path, "shared", "explicit")
+	require.NoError(t, err)
+	clone, err := db.GetOrCreateRepo(t.TempDir(), "shared", "explicit")
+	require.NoError(t, err)
+	fork, err := db.GetOrCreateRepo(t.TempDir(), "fork", "explicit")
+	require.NoError(t, err)
+	for _, sha := range commits[4:] {
+		testutil.CreateCompletedReview(t, db, clone.ID, sha, "test", "shared feedback "+sha)
+		testutil.CreateCompletedReview(t, db, fork.ID, sha, "test", "unrelated feedback")
+	}
+	body, err := NewBuilder(db).ForRepo(path, repo.ID).Build(commits[5], 1, "", "", "")
+	require.NoError(t, err)
+	assert.Contains(t, body, "shared feedback "+commits[4])
+	assert.Contains(t, body, "shared feedback "+commits[5])
+	assert.NotContains(t, body, "unrelated feedback")
+}

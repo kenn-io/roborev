@@ -107,6 +107,7 @@ type RemapMapping struct {
 //     values like -1 are treated as unlimited, matching legacy)
 //   - Offset: default -1 (negative offsets clamp to 0)
 type ListJobsInput struct {
+	SharedHistory       bool      `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
 	ID                  int64     `query:"id" default:"-1" doc:"Return a single job by ID"`
 	Status              string    `query:"status" doc:"Filter by job status"`
 	Repo                []string  `query:"repo,explode" doc:"Filter by repo root path (repeatable)"`
@@ -151,6 +152,7 @@ type ListJobsOutput struct {
 
 // GetReviewInput holds query parameters for fetching a review.
 type GetReviewInput struct {
+	Repo  string `query:"repo" doc:"Scope SHA lookup to the review history of this local repository path"`
 	JobID int64  `query:"job_id" default:"-1" doc:"Look up review by job ID"`
 	SHA   string `query:"sha" doc:"Look up review by commit SHA"`
 }

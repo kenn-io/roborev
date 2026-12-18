@@ -371,7 +371,7 @@ func TestMCPBackendSearchPreservesParametersAndHint(t *testing.T) {
 	params := searcher.lastParams(t)
 	assert.Equal("needle", params.Query)
 	assert.Equal(searchindex.ModeHybrid, params.Mode)
-	assert.Equal(repo.ID, params.RepoID)
+	assert.Equal([]int64{repo.ID}, params.RepoIDs)
 	assert.Equal("Feature/Search", params.Branch)
 	require.NotNil(params.Since)
 	assert.Equal(now.Add(-24*time.Hour), *params.Since)

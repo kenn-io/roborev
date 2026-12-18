@@ -4,6 +4,10 @@
 
 export type GetReviewParams = {
   /**
+   * Scope SHA lookup to the review history of this local repository path
+   */
+  repo?: string;
+  /**
    * Look up review by job ID
    */
   job_id?: number;
