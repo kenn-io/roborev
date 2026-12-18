@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -1082,8 +1084,13 @@ func TestHumaOpenAPISpec(t *testing.T) {
 // the 405 contract for every route.
 func TestRoutesRejectUnregisteredMethods(t *testing.T) {
 	srv, _, _ := newTestServer(t)
-	paths := (&Server{}).registerHumaAPI(http.NewServeMux()).OpenAPI().Paths
+	paths := maps.Clone((&Server{}).registerHumaAPI(http.NewServeMux()).OpenAPI().Paths)
 	require.NotEmpty(t, paths)
+	// Agent-hook operations live on their own Huma API.
+	hookAPI := humago.New(http.NewServeMux(), humaConfig("roborev-agent-hook"))
+	(&Server{}).registerAgentHookOperations(hookAPI)
+	require.NotEmpty(t, hookAPI.OpenAPI().Paths)
+	maps.Copy(paths, hookAPI.OpenAPI().Paths)
 	for path, item := range paths {
 		method, registered := http.MethodDelete, item.Delete
 		switch {
