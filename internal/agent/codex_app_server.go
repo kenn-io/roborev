@@ -105,7 +105,7 @@ func readCodexModelCatalog(in io.Writer, reader *bufio.Reader) ([]string, error)
 			return nil, err
 		}
 		if page.Data == nil {
-			return nil, fmt.Errorf("Codex model catalog has no model list")
+			return nil, fmt.Errorf("codex model catalog has no model list")
 		}
 		for _, entry := range page.Data {
 			model := strings.TrimSpace(entry.Model)
@@ -118,7 +118,7 @@ func readCodexModelCatalog(in io.Writer, reader *bufio.Reader) ([]string, error)
 			return models, nil
 		}
 		if seenCursors[page.NextCursor] {
-			return nil, fmt.Errorf("Codex model catalog repeated a page")
+			return nil, fmt.Errorf("codex model catalog repeated a page")
 		}
 		seenCursors[page.NextCursor] = true
 		params.Cursor = page.NextCursor
@@ -140,7 +140,7 @@ func readCodexProbeReply(reader *bufio.Reader, id string, result any) error {
 			continue
 		}
 		if len(reply.Error) != 0 || len(reply.Result) == 0 || string(reply.Result) == "null" {
-			return fmt.Errorf("Codex app-server returned no result for %s", id)
+			return fmt.Errorf("codex app-server returned no result for %s", id)
 		}
 		if result == nil {
 			return nil
