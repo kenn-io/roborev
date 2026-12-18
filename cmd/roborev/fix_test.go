@@ -86,7 +86,7 @@ func TestBuildGenericFixPrompt(t *testing.T) {
 - Long function in main.go:50
 - Missing error handling`
 
-	prompt := buildGenericFixPrompt(analysisOutput, "", nil)
+	prompt := buildGenericFixPromptWithMetadataForRef(analysisOutput, "", nil, "", config.FixCommitMetadata{}, "", "")
 
 	// Should include the analysis output
 	assert.Contains(t, prompt, "Issues Found")
@@ -100,7 +100,7 @@ func TestBuildGenericFixPrompt(t *testing.T) {
 }
 
 func TestBuildGenericFixPromptIncludesRestorationHistoryGuidance(t *testing.T) {
-	prompt := buildGenericFixPrompt("Restore the removed constraint", "", nil)
+	prompt := buildGenericFixPromptWithMetadataForRef("Restore the removed constraint", "", nil, "", config.FixCommitMetadata{}, "", "")
 
 	assert.Contains(t, prompt, "inspect the relevant repository history")
 	assert.Contains(t, prompt, "Preserve established identifiers")
@@ -121,7 +121,7 @@ func TestBuildGenericFixPromptWithComments(t *testing.T) {
 	comments := []storage.Response{
 		{Responder: "dev", Response: "Don't touch the helper function", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
 	}
-	p := buildGenericFixPrompt("Found bug in foo.go", "", comments)
+	p := buildGenericFixPromptWithMetadataForRef("Found bug in foo.go", "", comments, "", config.FixCommitMetadata{}, "", "")
 
 	assert.Contains(t, p, "User Comments")
 	assert.Contains(t, p, "Don't touch the helper function")
@@ -133,7 +133,7 @@ func TestBuildGenericFixPromptSplitsMixedResponses(t *testing.T) {
 		{Responder: "roborev-fix", Response: "Fix applied (commit: abc123)", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
 		{Responder: "alice", Response: "This is a false positive", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
 	}
-	p := buildGenericFixPrompt("Found bug in foo.go", "", responses)
+	p := buildGenericFixPromptWithMetadataForRef("Found bug in foo.go", "", responses, "", config.FixCommitMetadata{}, "", "")
 
 	// Tool attempts should appear under "Previous Addressing Attempts"
 	assert.Contains(t, p, "Previous Addressing Attempts")
@@ -160,7 +160,7 @@ func TestBuildBatchFixPromptSplitsMixedResponses(t *testing.T) {
 			},
 		},
 	}
-	p := buildBatchFixPrompt(entries, "")
+	p := buildBatchFixPromptWithMetadata(entries, "", config.FixCommitMetadata{}, "")
 
 	// Tool attempts should appear under "Previous Addressing Attempts"
 	assert.Contains(t, p, "Previous Addressing Attempts")
@@ -184,7 +184,7 @@ func TestBuildGenericFixPromptWithCommitMetadata(t *testing.T) {
 		},
 	}
 
-	p := buildGenericFixPromptWithMetadata("Found bug in foo.go", "", nil, metadata, "")
+	p := buildGenericFixPromptWithMetadataForRef("Found bug in foo.go", "", nil, "", metadata, "", "")
 
 	assert.Contains(t, p, "## Commit Metadata")
 	assert.Contains(t, p, "Use this commit author: `Fix Author <fix-author@example.com>`")
@@ -193,7 +193,7 @@ func TestBuildGenericFixPromptWithCommitMetadata(t *testing.T) {
 }
 
 func TestBuildGenericFixPromptOmitsEmptyCommitMetadata(t *testing.T) {
-	p := buildGenericFixPromptWithMetadata("Found bug in foo.go", "", nil, config.FixCommitMetadata{}, "")
+	p := buildGenericFixPromptWithMetadataForRef("Found bug in foo.go", "", nil, "", config.FixCommitMetadata{}, "", "")
 
 	assert.NotContains(t, p, "## Commit Metadata")
 }
@@ -269,8 +269,8 @@ func TestBuildGenericCommitPromptWithCommitMetadata(t *testing.T) {
 // every review suggestion.
 func TestBuildGenericFixPromptWithFixGuidelines(t *testing.T) {
 	policy := "Verify the premise before changing code."
-	got := buildGenericFixPromptWithMetadata(
-		"Finding text", "", nil, config.FixCommitMetadata{}, policy,
+	got := buildGenericFixPromptWithMetadataForRef(
+		"Finding text", "", nil, "", config.FixCommitMetadata{}, policy, "",
 	)
 
 	assert.Contains(t, got, "Evaluate each finding against the autofix guidelines")
@@ -2162,7 +2162,7 @@ func TestBuildBatchFixPrompt(t *testing.T) {
 		},
 	}
 
-	prompt := buildBatchFixPrompt(entries, "")
+	prompt := buildBatchFixPromptWithMetadata(entries, "", config.FixCommitMetadata{}, "")
 
 	// Header
 	assert.Contains(t, prompt, "# Batch Fix Request")
@@ -2259,7 +2259,7 @@ func TestSplitIntoBatches(t *testing.T) {
 		maxSize := 1000
 		batches := splitIntoBatches(entries, batchSplitOptions{MaxSize: maxSize})
 		for _, batch := range batches {
-			prompt := buildBatchFixPrompt(batch, "")
+			prompt := buildBatchFixPromptWithMetadata(batch, "", config.FixCommitMetadata{}, "")
 			// Single-entry batches that are inherently oversized are allowed to exceed.
 			assert.False(t, len(batch) > 1 && len(prompt) > maxSize)
 		}
@@ -2292,7 +2292,7 @@ func TestSplitIntoBatches(t *testing.T) {
 			"without=%d, with=%d", len(batchesNoSev), len(batchesWithSev))
 		// Verify the prompt respects the size estimate
 		for i, batch := range batchesWithSev {
-			p := buildBatchFixPrompt(batch, "high")
+			p := buildBatchFixPromptWithMetadata(batch, "high", config.FixCommitMetadata{}, "")
 			assert.False(t, len(batch) > 1 && len(p) > 1200, "batch %d prompt size %d exceeds limit 1200", i, len(p))
 		}
 	})
@@ -2716,7 +2716,7 @@ func TestHasJobForSHADoesNotTriggerDaemonRecovery(t *testing.T) {
 		return fmt.Errorf("hasJobForSHA should not attempt daemon recovery")
 	})
 
-	found, err := hasJobForSHA("http://127.0.0.1:1", "abc123def456")
+	found, err := hasJobForSHAContext(t.Context(), "http://127.0.0.1:1", "abc123def456")
 	require.Error(t, err)
 
 	assert.Zero(t, ensureCalls.Load(), "hasJobForSHA should not attempt daemon recovery")
@@ -2725,7 +2725,7 @@ func TestHasJobForSHADoesNotTriggerDaemonRecovery(t *testing.T) {
 
 func TestQueryOpenJobIDsDeadlineExceededCancelsRequest(t *testing.T) {
 	patchFixDaemonRetryForTest(t, func() error {
-		return fmt.Errorf("queryOpenJobIDs should not attempt daemon recovery after request deadline exceeded")
+		return fmt.Errorf("queryOpenJobs should not attempt daemon recovery after request deadline exceeded")
 	})
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2744,7 +2744,7 @@ func TestQueryOpenJobIDsDeadlineExceededCancelsRequest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the handler blocks until the request context ends
 	defer cancel()
 
-	_, err := queryOpenJobIDs(ctx, "/tmp/repo", "")
+	_, err := queryOpenJobs(ctx, "/tmp/repo", "")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
@@ -3674,20 +3674,20 @@ func TestBuildGenericFixPromptMinSeverity(t *testing.T) {
 	output := "Found bug in foo.go"
 
 	t.Run("no filter", func(t *testing.T) {
-		p := buildGenericFixPrompt(output, "", nil)
+		p := buildGenericFixPromptWithMetadataForRef(output, "", nil, "", config.FixCommitMetadata{}, "", "")
 		assert.NotContains(t, p, "Severity filter", "empty minSeverity should not inject filter")
 		assert.Contains(t, p, output, "prompt should contain the analysis output")
 	})
 
 	t.Run("high filter", func(t *testing.T) {
-		p := buildGenericFixPrompt(output, "high", nil)
+		p := buildGenericFixPromptWithMetadataForRef(output, "high", nil, "", config.FixCommitMetadata{}, "", "")
 		assert.Contains(t, p, "Severity filter", "high minSeverity should inject filter")
 		assert.Contains(t, p, "High and Critical", "instruction should mention High and Critical")
 		assert.Contains(t, p, output, "prompt should still contain the analysis output")
 	})
 
 	t.Run("low filter is no-op", func(t *testing.T) {
-		p := buildGenericFixPrompt(output, "low", nil)
+		p := buildGenericFixPromptWithMetadataForRef(output, "low", nil, "", config.FixCommitMetadata{}, "", "")
 		assert.NotContains(t, p, "Severity filter", "low minSeverity should not inject filter")
 	})
 }
@@ -3704,12 +3704,12 @@ func TestBuildBatchFixPromptMinSeverity(t *testing.T) {
 	}
 
 	t.Run("no filter", func(t *testing.T) {
-		p := buildBatchFixPrompt(entries, "")
+		p := buildBatchFixPromptWithMetadata(entries, "", config.FixCommitMetadata{}, "")
 		assert.NotContains(t, p, "Severity filter", "empty minSeverity should not inject filter")
 	})
 
 	t.Run("critical filter", func(t *testing.T) {
-		p := buildBatchFixPrompt(entries, "critical")
+		p := buildBatchFixPromptWithMetadata(entries, "critical", config.FixCommitMetadata{}, "")
 		assert.Contains(t, p, "Severity filter", "critical minSeverity should inject filter")
 		assert.Contains(t, p, "Only include Critical", "instruction should mention Critical only")
 	})

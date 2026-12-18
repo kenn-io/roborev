@@ -720,7 +720,7 @@ func TestRefinePatchPreservesGlobalLineEndings(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "before\r\ncontext\r\n", string(before))
 
-	wt, err := createRefineWorktree(t.Context(), parent.Dir)
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		assert.NoError(t, wt.Close(context.WithoutCancel(t.Context())))
@@ -777,7 +777,7 @@ func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *te
 	config = exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "core.hooksPath", ".githooks")
 	require.NoError(t, config.Run())
 
-	wt, err := createRefineWorktree(t.Context(), parent.Dir)
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
 	require.NoError(t, err)
 	require.NotNil(t, wt)
 	defer func() { assert.NoError(t, wt.Close(t.Context())) }()
@@ -801,7 +801,7 @@ func TestCreateRefineWorktreeIgnoresInheritedGitEnvironment(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "not-a-repo"))
 	t.Setenv("GIT_WORK_TREE", t.TempDir())
 
-	wt, err := createRefineWorktree(t.Context(), parent.Dir)
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
 	require.NoError(t, err)
 	require.NotNil(t, wt)
 	defer func() { assert.NoError(t, wt.Close(t.Context())) }()
@@ -826,7 +826,7 @@ func TestCreateRefineWorktreeDoesNotRunUserHooksOnWorktreeAdd(t *testing.T) {
 	config := exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "core.hooksPath", hookDir)
 	require.NoError(t, config.Run())
 
-	wt, err := createRefineWorktree(t.Context(), parent.Dir)
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
 	require.NoError(t, err)
 	require.NotNil(t, wt)
 	require.NoError(t, wt.Close(t.Context()))
@@ -894,7 +894,7 @@ func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
 	config = exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "credential.helper", "")
 	require.NoError(t, config.Run())
 
-	wt, err := createRefineWorktree(t.Context(), parent.Dir)
+	wt, err := createRefineWorktreeAtRef(t.Context(), parent.Dir, "HEAD")
 	require.Error(t, err)
 	assert.Nil(t, wt)
 	assert.Contains(t, err.Error(), "git submodule update")

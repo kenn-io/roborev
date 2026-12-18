@@ -375,8 +375,6 @@ type MockServerState struct {
 }
 
 func (s *MockServerState) Enqueues() int32 { return atomic.LoadInt32(&s.EnqueueCount) }
-func (s *MockServerState) Jobs() int32     { return atomic.LoadInt32(&s.JobsCount) }
-func (s *MockServerState) Reviews() int32  { return atomic.LoadInt32(&s.ReviewCount) }
 func (s *MockServerState) Closes() int32   { return atomic.LoadInt32(&s.CloseCount) }
 func (s *MockServerState) Comments() int32 { return atomic.LoadInt32(&s.CommentCount) }
 

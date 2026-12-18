@@ -38,8 +38,8 @@ func TestFixPromptsSeparatePreviousPlans(t *testing.T) {
 	responses := []storage.Response{{Responder: "roborev-plan", Response: "Proposed cancellation check"}}
 	entry := batchEntry{jobID: 7, job: &storage.ReviewJob{ID: 7}, review: &storage.Review{Output: "Missing cancellation"}, comments: responses}
 	for _, body := range []string{
-		buildGenericFixPrompt("Missing cancellation", "", responses),
-		buildBatchFixPrompt([]batchEntry{entry}, ""),
+		buildGenericFixPromptWithMetadataForRef("Missing cancellation", "", responses, "", config.FixCommitMetadata{}, "", ""),
+		buildBatchFixPromptWithMetadata([]batchEntry{entry}, "", config.FixCommitMetadata{}, ""),
 	} {
 		assert.Contains(body, "## Previous Plans")
 		assert.Contains(body, "Proposed cancellation check")

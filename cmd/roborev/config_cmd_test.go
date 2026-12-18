@@ -914,40 +914,6 @@ func TestSetConfigKeyGlobalWritesComments(t *testing.T) {
 	}
 }
 
-func TestSetRawMapKey(t *testing.T) {
-	tests := []struct {
-		name string
-		key  string
-		val  any
-		path string // dot-path to check in the resulting map
-		want any
-	}{
-		{
-			name: "SimpleKey",
-			key:  "foo",
-			val:  "bar",
-			path: "foo",
-			want: "bar",
-		},
-		{
-			name: "NestedKey",
-			key:  "a.b.c",
-			val:  42,
-			path: "a.b.c",
-			want: 42,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := make(map[string]any)
-			setRawMapKey(m, tt.key, tt.val)
-			got := getNestedValue(t, m, tt.path)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestGetValueForScopeMergedMalformedLocalConfig(t *testing.T) {
 	env := setupConfigEnv(t, `review_agent = "codex"\n`, "invalid toml [[[")
 

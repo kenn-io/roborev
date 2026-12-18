@@ -953,21 +953,6 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
-func queryOpenJobIDs(
-	ctx context.Context,
-	repoRoot, branch string,
-) ([]int64, error) {
-	jobs, err := queryOpenJobs(ctx, repoRoot, branch)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, len(jobs))
-	for i, j := range jobs {
-		ids[i] = j.ID
-	}
-	return ids, nil
-}
-
 // runFixList prints open jobs with detailed information without running any agent.
 func runFixList(
 	cmd *cobra.Command,
@@ -1826,13 +1811,6 @@ func splitIntoBatches(
 	return batches
 }
 
-// buildBatchFixPrompt creates a concatenated prompt from multiple reviews.
-// When minSeverity is non-empty, a severity filtering instruction is injected.
-// User comments attached to each entry are included inline.
-func buildBatchFixPrompt(entries []batchEntry, minSeverity string) string {
-	return buildBatchFixPromptWithMetadata(entries, minSeverity, config.FixCommitMetadata{}, "")
-}
-
 func buildBatchFixPromptWithMetadata(
 	entries []batchEntry,
 	minSeverity string,
@@ -2010,25 +1988,6 @@ func legacyCommentLookupTarget(commitID int64, gitRef string) (int64, string) {
 		CommitID: commitIDPtr,
 		GitRef:   gitRef,
 	}.LegacyCommentLookupTarget()
-}
-
-// buildGenericFixPrompt creates a fix prompt without knowing the analysis type.
-// When minSeverity is non-empty, a severity filtering instruction is prepended.
-// Responses are split into tool attempts and user comments so each type
-// receives appropriate framing in the prompt.
-func buildGenericFixPrompt(analysisOutput, minSeverity string, responses []storage.Response) string {
-	return buildGenericFixPromptWithMetadata(analysisOutput, minSeverity, responses, config.FixCommitMetadata{}, "")
-}
-
-func buildGenericFixPromptWithMetadata(
-	analysisOutput, minSeverity string,
-	responses []storage.Response,
-	metadata config.FixCommitMetadata,
-	fixGuidelines string,
-) string {
-	return buildGenericFixPromptWithMetadataForRef(
-		analysisOutput, minSeverity, responses, "", metadata, fixGuidelines, "",
-	)
 }
 
 func buildGenericFixPromptWithMetadataForRef(
@@ -2319,11 +2278,6 @@ func refreshFixDaemonAddr(ctx context.Context) (string, error) {
 		return getDaemonEndpoint().BaseURL(), ctx.Err()
 	}
 	return getDaemonEndpoint().BaseURL(), nil
-}
-
-// hasJobForSHA checks if a review job already exists for the given commit SHA.
-func hasJobForSHA(serverAddr, sha string) (bool, error) {
-	return hasJobForSHAContext(context.Background(), serverAddr, sha)
 }
 
 func hasJobForSHAContext(ctx context.Context, serverAddr, sha string) (bool, error) {

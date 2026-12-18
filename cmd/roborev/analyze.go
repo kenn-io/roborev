@@ -745,11 +745,6 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 	}
 }
 
-// buildFixPrompt constructs a prompt for the fixer agent
-func buildFixPrompt(analysisType *analyze.AnalysisType, analysisOutput string) string {
-	return buildFixPromptWithMetadata(analysisType, analysisOutput, config.FixCommitMetadata{})
-}
-
 func buildFixPromptWithMetadata(
 	analysisType *analyze.AnalysisType,
 	analysisOutput string,
@@ -772,11 +767,6 @@ func buildFixPromptWithMetadata(
 	sb.WriteString("3. Create a git commit with a descriptive message summarizing the changes\n")
 	sb.WriteString(formatFixCommitMetadataInstructions(metadata))
 	return sb.String()
-}
-
-// buildCommitPrompt constructs a prompt to commit uncommitted changes
-func buildCommitPrompt(analysisType *analyze.AnalysisType) string {
-	return buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{})
 }
 
 func buildCommitPromptWithMetadata(

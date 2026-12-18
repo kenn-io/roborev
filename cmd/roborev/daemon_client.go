@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/telemetry"
-	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
@@ -251,49 +249,6 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 // produce no review of that commit.
 func reviewsCommit(job storage.ReviewJob) bool {
 	return job.JobType != storage.JobTypeFix && job.JobType != storage.JobTypeTask
-}
-
-// waitForReview waits for a review to complete and returns it
-func waitForReview(ctx context.Context, jobID int64) (*storage.Review, error) {
-	return waitForReviewWithInterval(ctx, jobID, pollStartInterval)
-}
-
-func waitForReviewWithInterval(ctx context.Context, jobID int64, pollInterval time.Duration) (*storage.Review, error) {
-	client, err := daemon.NewHTTPClientFromRuntime(ctx)
-	if err != nil {
-		return nil, err
-	}
-	client.SetPollInterval(pollInterval)
-	return client.WaitForReview(ctx, jobID)
-}
-
-// enqueueReview enqueues a review job and returns the job ID
-func enqueueReview(ctx context.Context, repoPath, gitRef, agentName string) (int64, error) {
-	ep := getDaemonEndpoint()
-
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
-		RepoPath: repoPath,
-		GitRef:   gitRef,
-		Agent:    agentName,
-	})
-
-	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(resp.Body)
-		return 0, fmt.Errorf("enqueue failed: %s", body)
-	}
-
-	var job storage.ReviewJob
-	if err := json.UnmarshalRead(resp.Body, &job); err != nil {
-		return 0, err
-	}
-
-	return job.ID, nil
 }
 
 // getCommentsForJob fetches comments for a job

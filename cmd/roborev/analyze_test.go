@@ -206,7 +206,7 @@ func TestBuildFixPrompt(t *testing.T) {
 ## REFACTORING SUGGESTIONS
 - Extract method for repeated code`
 
-	prompt := buildFixPrompt(analysisType, analysisOutput)
+	prompt := buildFixPromptWithMetadata(analysisType, analysisOutput, config.FixCommitMetadata{})
 
 	assertContains(t, prompt, "refactor", "prompt should include analysis type name")
 	assertContains(t, prompt, "CODE SMELLS", "prompt should include analysis output")
@@ -335,7 +335,7 @@ func TestBuildCommitPrompt(t *testing.T) {
 		Description: "Find code duplication",
 	}
 
-	prompt := buildCommitPrompt(analysisType)
+	prompt := buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{})
 
 	// Should mention the analysis type
 	assert.Contains(t, prompt, "duplication", "prompt should reference the analysis type")
