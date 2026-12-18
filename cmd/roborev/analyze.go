@@ -17,7 +17,6 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -778,44 +777,9 @@ func buildCommitPromptWithMetadata(
 
 // runFixAgent runs an agent locally in agentic mode to apply fixes
 func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prompt string, quiet bool) error {
-	// Load config
-	cfg, err := loadClientConfig()
+	a, err := resolveFixAgent(repoPath, fixOptions{agentName: agentName, model: model, reasoning: reasoning})
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
-
-	// Resolve reasoning level (defaults to "standard" for fix)
-	reasoning, reasonErr := config.ResolveFixReasoning(reasoning, repoPath, cfg)
-	if reasonErr != nil {
-		return fmt.Errorf("resolve fix reasoning: %w", reasonErr)
-	}
-	if err := config.ValidateRepoConfig(repoPath); err != nil {
-		return fmt.Errorf("resolve workflow config: %w", err)
-	}
-
-	// Resolve agent and model via fix workflow config.
-	resolution, err := agent.ResolveWorkflowConfig(
-		agentName, repoPath, cfg, "fix", reasoning,
-	)
-	if err != nil {
-		return fmt.Errorf("resolve workflow config: %w", err)
-	}
-	agentName = resolution.PreferredAgent
-
-	a, err := agent.GetPreferredOrBackupWithConfig(
-		repoPath, agentName, cfg, resolution.BackupAgent,
-	)
-	if err != nil {
-		return fmt.Errorf("get agent: %w", err)
-	}
-
-	model = resolution.ModelForSelectedAgent(a.Name(), model)
-
-	// Configure agent: agentic mode, with model and reasoning
-	reasoningLevel := agent.ParseReasoningLevel(reasoning)
-	a = a.WithAgentic(true).WithReasoning(reasoningLevel)
-	if model != "" {
-		a = a.WithModel(model)
+		return err
 	}
 
 	// Use stdout for streaming output, with stream formatting for TTY
