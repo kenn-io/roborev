@@ -943,122 +943,51 @@ func TestGetAvailableWithConfigUsesConfigCmdForAvailability(t *testing.T) {
 }
 
 func TestGetAvailableWithConfigBackupUsesConfigCmd(t *testing.T) {
-	// Neither default "codex" nor "claude" in PATH, but the configured
-	// claude_code_cmd is. Preferred=codex should fall back to the
-	// backup claude-code via its configured command.
-	fakeBin := t.TempDir()
-	wrapper := "my-claude"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex":       NewCodexAgent(""),
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig(
-		"", "codex", cfg, "claude-code",
-	)
-	require.NoError(t, err,
-		"backup agent should be available via configured command")
-	assert.Equal(t, "claude-code", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigACPFallbackBackupUsesConfigCmd(t *testing.T) {
-	// Configured ACP alias is requested but ACP command is
-	// unavailable. The backup agent's default command is also
-	// unavailable, but its *_cmd override points to a real binary.
-	// The config-aware backup path should find it.
-	fakeBin := t.TempDir()
-	wrapper := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ACP: config.ACPAgentConfigs{
-			"my-acp": {
-				Command: "nonexistent-acp-binary",
+	tests := []struct {
+		name      string
+		preferred string
+		reg       func() map[string]Agent
+		acpCfg    config.ACPAgentConfigs
+	}{
+		{
+			name:      "preferred built-in unavailable falls back to backup config cmd",
+			preferred: "codex",
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent(""), "claude-code": NewClaudeAgent("")}
 			},
 		},
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
+		{
+			name:      "preferred ACP unavailable falls back to backup config cmd",
+			preferred: "acp.my-acp",
+			reg:       func() map[string]Agent { return map[string]Agent{"claude-code": NewClaudeAgent("")} },
+			acpCfg:    config.ACPAgentConfigs{"my-acp": {Command: "nonexistent-acp-binary"}},
+		},
+		{
+			name:      "empty preferred uses backup config cmd",
+			preferred: "",
+			reg:       func() map[string]Agent { return map[string]Agent{"claude-code": NewClaudeAgent("")} },
+		},
 	}
 
-	resolved, err := GetAvailableWithConfig(
-		"", "acp.my-acp", cfg, "claude-code",
-	)
-	require.NoError(t, err,
-		"backup should resolve via config cmd when ACP is unavailable")
-	assert.Equal(t, "claude-code", resolved.Name())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeBin := installFakePathBins(t, "claude-wrapper")
+			wrapper := "claude-wrapper"
+			if runtime.GOOS == "windows" {
+				wrapper += ".exe"
+			}
+			wrapperPath := filepath.Join(fakeBin, wrapper)
+			withIsolatedRegistry(t, tt.reg())
 
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigEmptyPreferredBackupUsesConfigCmd(t *testing.T) {
-	// preferred="" with a backup agent whose default command isn't in
-	// PATH but whose configured command is. The backup should still
-	// be resolved via the config override.
-	fakeBin := t.TempDir()
-	wrapper := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
+			cfg := &config.Config{ACP: tt.acpCfg, ClaudeCodeCmd: wrapperPath}
+			resolved, err := GetAvailableWithConfig("", tt.preferred, cfg, "claude-code")
+			require.NoError(t, err)
+			assert.Equal(t, "claude-code", resolved.Name())
+			ca, ok := resolved.(CommandAgent)
+			require.True(t, ok)
+			assert.Equal(t, wrapperPath, ca.CommandName())
+		})
 	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "", cfg, "claude-code")
-	require.NoError(t, err,
-		"backup agent should be available via config cmd even with empty preferred")
-	assert.Equal(t, "claude-code", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
 }
 
 func TestACPTerminalOnlyLimitsOutputWhenRequested(t *testing.T) {

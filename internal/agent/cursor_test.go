@@ -65,30 +65,6 @@ func TestCursorBuildArgs_Table(t *testing.T) {
 	}
 }
 
-func setupMockCursorAgent(t *testing.T, opts MockCLIOpts) (*cliAgent, *MockCLIResult) {
-	t.Helper()
-	skipIfWindows(t)
-	mock := mockAgentCLI(t, opts)
-	return NewCursorAgent(mock.CmdPath), mock
-}
-
-func TestCursorReviewPassesModelFlag(t *testing.T) {
-	a, mock := setupMockCursorAgent(t, MockCLIOpts{
-		CaptureArgs: true,
-		StdoutLines: []string{`{"type":"result","result":"ok"}`},
-	})
-
-	b := a.WithModel("test-model")
-	cursor, ok := b.(*cliAgent)
-	require.True(t, ok, "expected *cliAgent, got %T", b)
-
-	_, err := cursor.Review(t.Context(), t.TempDir(), "head", "test prompt", nil)
-	require.NoError(t, err, "Review failed: %v")
-
-	args := readMockArgs(t, mock.ArgsFile)
-	assertArgsContainContiguous(t, args, []string{"--model", "test-model"})
-}
-
 func TestCursorParseStreamJSON(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -117,94 +93,116 @@ func TestCursorParseStreamJSON(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			res, err := parseStreamJSON(strings.NewReader(tt.input), nil)
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectedResult, res, "expected %q, got %q", tt.expectedResult, res)
+			assert.Equal(t, tt.expectedResult, res)
 		})
 	}
 }
 
-func TestCursorReviewPipesPromptViaStdin(t *testing.T) {
-	a, mock := setupMockCursorAgent(t, MockCLIOpts{
-		CaptureArgs:  true,
-		CaptureStdin: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
+func TestCursorReview(t *testing.T) {
+	skipIfWindows(t)
+
+	tests := []struct {
+		name         string
+		model        string
+		prompt       string
+		mock         MockCLIOpts
+		wantArgPair  []string
+		checkStdin   bool
+		wantResult   string
+		wantStreamed []string
+		wantErrSubs  []string
+	}{
+		{
+			name:        "passes model flag",
+			model:       "test-model",
+			mock:        MockCLIOpts{CaptureArgs: true, StdoutLines: []string{`{"type":"result","result":"ok"}`}},
+			wantArgPair: []string{"--model", "test-model"},
+			wantResult:  "ok",
 		},
-	})
-
-	prompt := "Review this commit carefully"
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", prompt, nil,
-	)
-	require.NoError(t, err, "Review failed: %v")
-
-	assertFileContent(t, mock.StdinFile, prompt)
-
-	assertFileNotContains(t, mock.ArgsFile, prompt)
-}
-
-func TestCursorReviewEmptyOutput(t *testing.T) {
-	a, _ := setupMockCursorAgent(t, MockCLIOpts{
-		StdoutLines: []string{`{"type":"system","subtype":"init"}`},
-	})
-
-	result, err := a.Review(
-		t.Context(), t.TempDir(), "abc123", "review this", nil,
-	)
-	require.NoError(t, err)
-
-	assert.Equal(t, "No review output generated", result)
-}
-
-func TestCursorReviewStreamsProgressToOutput(t *testing.T) {
-	a, _ := setupMockCursorAgent(t, MockCLIOpts{
-		StdoutLines: []string{
-			`{"type":"assistant","message":{"content":[{"type":"text","text":"Reviewing..."}]}}`,
-			`{"type":"result","result":"ok"}`,
+		{
+			name:       "pipes prompt via stdin",
+			prompt:     "Review this commit carefully",
+			mock:       MockCLIOpts{CaptureArgs: true, CaptureStdin: true, StdoutLines: []string{`{"type":"result","result":"ok"}`}},
+			checkStdin: true,
+			wantResult: "ok",
 		},
-	})
-
-	var output strings.Builder
-	result, err := a.Review(
-		t.Context(), t.TempDir(), "abc123", "review this", &output,
-	)
-	require.NoError(t, err)
-
-	assert.Equal(t, "ok", result)
-	assert.Contains(t, output.String(), `"type":"assistant"`)
-	assert.Contains(t, output.String(), `"Reviewing..."`)
-}
-
-func TestCursorReviewErrorResult(t *testing.T) {
-	a, _ := setupMockCursorAgent(t, MockCLIOpts{
-		StdoutLines: []string{
-			`{"type":"system","subtype":"init"}`,
-			`{"type":"result","is_error":true,"result":"","error":{"message":"Invalid API key"}}`,
+		{
+			name:       "empty output",
+			mock:       MockCLIOpts{StdoutLines: []string{`{"type":"system","subtype":"init"}`}},
+			wantResult: "No review output generated",
 		},
-	})
-
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "abc123", "review this", nil,
-	)
-	require.Error(t, err)
-
-	assert.Contains(t, err.Error(), "Invalid API key")
-}
-
-func TestCursorReviewErrorResultNonZeroExit(t *testing.T) {
-	a, _ := setupMockCursorAgent(t, MockCLIOpts{
-		StdoutLines: []string{
-			`{"type":"system","subtype":"init"}`,
-			`{"type":"result","is_error":true,"result":"","error":{"message":"quota exceeded"}}`,
+		{
+			name: "streams progress to output",
+			mock: MockCLIOpts{StdoutLines: []string{
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"Reviewing..."}]}}`,
+				`{"type":"result","result":"ok"}`,
+			}},
+			wantResult:   "ok",
+			wantStreamed: []string{`"type":"assistant"`, `"Reviewing..."`},
 		},
-		ExitCode: 1,
-	})
+		{
+			name: "error result",
+			mock: MockCLIOpts{StdoutLines: []string{
+				`{"type":"system","subtype":"init"}`,
+				`{"type":"result","is_error":true,"result":"","error":{"message":"Invalid API key"}}`,
+			}},
+			wantErrSubs: []string{"Invalid API key"},
+		},
+		{
+			name: "error result non-zero exit",
+			mock: MockCLIOpts{
+				StdoutLines: []string{
+					`{"type":"system","subtype":"init"}`,
+					`{"type":"result","is_error":true,"result":"","error":{"message":"quota exceeded"}}`,
+				},
+				ExitCode: 1,
+			},
+			wantErrSubs: []string{"quota exceeded", "failed"},
+		},
+	}
 
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "abc123", "review this", nil,
-	)
-	require.Error(t, err)
-
-	errStr := err.Error()
-	assert.Contains(t, errStr, "quota exceeded")
-	assert.Contains(t, errStr, "failed")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := mockAgentCLI(t, tt.mock)
+			var a Agent = NewCursorAgent(mock.CmdPath)
+			if tt.model != "" {
+				a = a.WithModel(tt.model)
+			}
+			prompt := tt.prompt
+			if prompt == "" {
+				prompt = "review this"
+			}
+			var streamed strings.Builder
+			var out *strings.Builder
+			if len(tt.wantStreamed) > 0 {
+				out = &streamed
+			}
+			var result string
+			var err error
+			if out != nil {
+				result, err = a.Review(t.Context(), t.TempDir(), "abc123", prompt, out)
+			} else {
+				result, err = a.Review(t.Context(), t.TempDir(), "abc123", prompt, nil)
+			}
+			if len(tt.wantErrSubs) > 0 {
+				require.Error(t, err)
+				for _, sub := range tt.wantErrSubs {
+					assert.Contains(t, err.Error(), sub)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantResult, result)
+			for _, sub := range tt.wantStreamed {
+				assert.Contains(t, streamed.String(), sub)
+			}
+			if len(tt.wantArgPair) > 0 {
+				assertArgsContainContiguous(t, readMockArgs(t, mock.ArgsFile), tt.wantArgPair)
+			}
+			if tt.checkStdin {
+				assertFileContent(t, mock.StdinFile, prompt)
+				assertFileNotContains(t, mock.ArgsFile, prompt)
+			}
+		})
+	}
 }

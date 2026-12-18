@@ -88,98 +88,132 @@ func TestCodex_buildArgs(t *testing.T) {
 	}
 }
 
-func TestCodexBuildArgsWithSessionResume(t *testing.T) {
-	a := NewCodexAgent("codex").
-		WithSessionID("session-123").
-		WithModel("o4-mini").
-		WithReasoning(ReasoningThorough).(*CodexAgent)
+func TestCodexBuildArgsOptions(t *testing.T) {
+	tests := []struct {
+		name        string
+		setup       func(*CodexAgent) *CodexAgent
+		wantExact   []string
+		wantPresent []string
+		wantAbsent  []string
+		checkOrder  [2]string
+	}{
+		{
+			name: "session resume with model and reasoning",
+			setup: func(a *CodexAgent) *CodexAgent {
+				return a.WithSessionID("session-123").WithModel("o4-mini").WithReasoning(ReasoningThorough).(*CodexAgent)
+			},
+			wantExact: []string{
+				"exec", "resume", "--json", "--thread-source", "roborev",
+				"-c", codexReadOnlySandboxConfig, "-m", "o4-mini",
+				"-c", codexDisableHooksConfig, "-c", `model_reasoning_effort="high"`,
+				"session-123", "-",
+			},
+			wantAbsent: []string{"--sandbox", "-C", "--add-dir"},
+		},
+		{
+			name:       "omits thread-source when unsupported",
+			setup:      func(a *CodexAgent) *CodexAgent { a.omitThreadSource = true; return a },
+			wantAbsent: []string{"--thread-source", "roborev"},
+		},
+		{
+			name:        "disables skills when requested",
+			setup:       func(a *CodexAgent) *CodexAgent { return WithCodexSkillsDisabled(a, true).(*CodexAgent) },
+			wantPresent: []string{"-c", "skills.include_instructions=false"},
+		},
+		{
+			name:       "leaves skills enabled by default",
+			wantAbsent: []string{"skills.include_instructions=false"},
+		},
+		{
+			name:        "ignores user config when requested",
+			setup:       func(a *CodexAgent) *CodexAgent { return WithCodexUserConfigIgnored(a, true).(*CodexAgent) },
+			wantPresent: []string{codexIgnoreUserConfigFlag},
+		},
+		{
+			name:       "loads user config by default",
+			wantAbsent: []string{codexIgnoreUserConfigFlag},
+		},
+		{
+			name: "includes config overrides",
+			setup: func(a *CodexAgent) *CodexAgent {
+				a.ConfigOverrides = []string{`model_provider="my-custom"`, `model_providers.my-custom.base_url="https://api.example.com/v1"`}
+				return a
+			},
+			wantPresent: []string{`model_provider="my-custom"`, `model_providers.my-custom.base_url="https://api.example.com/v1"`},
+		},
+		{
+			name: "config overrides precede safety flags",
+			setup: func(a *CodexAgent) *CodexAgent {
+				a = WithCodexSkillsDisabled(a, true).(*CodexAgent)
+				a.ConfigOverrides = []string{`skills.include_instructions=true`}
+				return a
+			},
+			checkOrder: [2]string{`skills.include_instructions=true`, codexDisableSkillsConfig},
+		},
+		{
+			name:        "opaque session resume keeps exec resume prefix",
+			setup:       func(a *CodexAgent) *CodexAgent { return a.WithSessionID("-bad-session").(*CodexAgent) },
+			wantPresent: []string{"exec", "resume", "-bad-session"},
+		},
+	}
 
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	assert.Equal(t, []string{
-		"exec",
-		"resume",
-		"--json",
-		"--thread-source", "roborev",
-		"-c", codexReadOnlySandboxConfig,
-		"-m", "o4-mini",
-		"-c", codexDisableHooksConfig,
-		"-c", `model_reasoning_effort="high"`,
-		"session-123",
-		"-",
-	}, args)
-	assert.NotContains(t, args, "--sandbox")
-	assert.NotContains(t, args, "-C")
-	assert.NotContains(t, args, "--add-dir")
-	assert.Contains(t, args, codexReadOnlySandboxConfig)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := NewCodexAgent("codex")
+			if tt.setup != nil {
+				a = tt.setup(a)
+			}
+			args := a.buildArgsWithSchema("/repo", false, true, false, "")
+			if tt.wantExact != nil {
+				assert.Equal(t, tt.wantExact, args)
+			}
+			for _, w := range tt.wantPresent {
+				assertContainsArg(t, args, w)
+			}
+			for _, ab := range tt.wantAbsent {
+				assert.NotContains(t, args, ab)
+			}
+			if tt.checkOrder[0] != "" {
+				first := slices.Index(args, tt.checkOrder[0])
+				second := slices.Index(args, tt.checkOrder[1])
+				require.GreaterOrEqual(t, first, 0)
+				require.GreaterOrEqual(t, second, 0)
+				assert.Less(t, first, second)
+			}
+		})
+	}
 }
 
-func TestCodexBuildArgsOmitsThreadSourceWhenUnsupported(t *testing.T) {
-	a := NewCodexAgent("codex")
-	a.omitThreadSource = true
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	assert.NotContains(t, args, "--thread-source")
-	assert.NotContains(t, args, "roborev")
-}
-
-func TestCodexSupportsThreadSourceDetectsSupport(t *testing.T) {
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+func TestCodexSupportsThreadSource(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   bool
+	}{
+		{
+			name: "detects support",
+			script: `#!/bin/sh
 case "$*" in
   "exec --thread-source roborev --help") echo "usage --thread-source"; exit 0;;
 esac
 echo "unexpected args: $*" >&2
 exit 1
-`)
-
-	supported, err := codexSupportsThreadSource(t.Context(), cmdPath, false)
-	require.NoError(t, err)
-	assert.True(t, supported, "expected thread-source support")
-}
-
-func TestCodexSupportsThreadSourceTreatsProbeErrorsAsUnsupported(t *testing.T) {
-	cmdPath := writeTempCommand(t, `#!/bin/sh
-echo "unknown flag --thread-source" >&2
-exit 2
-`)
-
-	supported, err := codexSupportsThreadSource(t.Context(), cmdPath, false)
-	require.NoError(t, err)
-	assert.False(t, supported)
-}
-
-func TestCodexBuildArgsCanDisableSkills(t *testing.T) {
-	a := WithCodexSkillsDisabled(NewCodexAgent("codex"), true).(*CodexAgent)
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	assert.Contains(t, args, "-c")
-	assert.Contains(t, args, "skills.include_instructions=false")
-}
-
-func TestCodexBuildArgsLeavesSkillsEnabledByDefault(t *testing.T) {
-	a := NewCodexAgent("codex")
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	assert.NotContains(t, args, "skills.include_instructions=false")
-}
-
-func TestCodexBuildArgsCanIgnoreUserConfig(t *testing.T) {
-	a := WithCodexUserConfigIgnored(NewCodexAgent("codex"), true).(*CodexAgent)
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	assert.Contains(t, args, codexIgnoreUserConfigFlag)
-}
-
-func TestCodexBuildArgsLoadsUserConfigByDefault(t *testing.T) {
-	a := NewCodexAgent("codex")
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	assert.NotContains(t, args, codexIgnoreUserConfigFlag)
+`,
+			want: true,
+		},
+		{
+			name:   "treats probe errors as unsupported",
+			script: "#!/bin/sh\necho \"unknown flag --thread-source\" >&2\nexit 2\n",
+			want:   false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			supported, err := codexSupportsThreadSource(t.Context(), writeTempCommand(t, tt.script), false)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, supported)
+		})
+	}
 }
 
 func TestCodexCommandArgsWindowsSandbox(t *testing.T) {
@@ -280,44 +314,6 @@ func TestCodexCommandArgsUserAuthOverrides(t *testing.T) {
 			codexDisableHooksConfig,
 		}, codexConfigArgs(args))
 	})
-}
-
-func TestCodexBuildArgsIncludesConfigOverrides(t *testing.T) {
-	a := NewCodexAgent("codex")
-	a.ConfigOverrides = []string{
-		`model_provider="my-custom"`,
-		`model_providers.my-custom.base_url="https://api.example.com/v1"`,
-	}
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	for _, override := range a.ConfigOverrides {
-		assertContainsArg(t, args, override)
-	}
-}
-
-func TestCodexBuildArgsConfigOverridesPrecedeSafetyFlags(t *testing.T) {
-	a := WithCodexSkillsDisabled(NewCodexAgent("codex"), true).(*CodexAgent)
-	a.ConfigOverrides = []string{`skills.include_instructions=true`}
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	userIdx := slices.Index(args, `skills.include_instructions=true`)
-	safetyIdx := slices.Index(args, codexDisableSkillsConfig)
-	require.GreaterOrEqual(t, userIdx, 0)
-	require.GreaterOrEqual(t, safetyIdx, 0)
-	assert.Less(t, userIdx, safetyIdx, "roborev safety -c flag must follow user override so roborev wins on conflict")
-}
-
-func TestCodexBuildArgsWithOpaqueSessionResume(t *testing.T) {
-	a := NewCodexAgent("codex").WithSessionID("-bad-session").(*CodexAgent)
-
-	args := a.buildArgsWithSchema("/repo", false, true, false, "")
-
-	require.GreaterOrEqual(t, len(args), 2)
-	assert.Equal(t, "exec", args[0])
-	assert.Equal(t, "resume", args[1])
-	assertContainsArg(t, args, "-bad-session")
 }
 
 func TestCodexCommandLineOmitsRuntimeOnlyArgs(t *testing.T) {
@@ -1078,119 +1074,96 @@ func TestCodexReviewJoinsMessagesWithoutSchema(t *testing.T) {
 	assert.Equal(t, "alpha note\nbeta note", got)
 }
 
-func TestCodexReviewNoValidJSONReturnsError(t *testing.T) {
-	a, _ := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput:  "usage --sandbox",
-		StdoutLines: []string{"plain text output"},
-	})
-
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "did not emit valid --json events")
-	require.ErrorIs(t, err, errNoCodexJSON)
-	assert.True(t, IsUnavailable(err))
-}
-
-func TestCodexReviewMarksNonzeroNoJSONUnavailable(t *testing.T) {
-	a, _ := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput:  "usage --sandbox",
-		ExitCode:    1,
-		StderrLines: []string{"503 Service Unavailable"},
-	})
-
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.Error(t, err)
-	assert.True(t, IsUnavailable(err))
-	require.ErrorIs(t, err, errNoCodexJSON)
-	assert.Contains(t, err.Error(), "503 Service Unavailable")
-}
-
-func TestCodexReviewNoJSONPreservesStdoutClassificationSignals(t *testing.T) {
+func TestCodexReviewNoJSONAndUnavailable(t *testing.T) {
+	longDiagnostic := "503 Service Unavailable " + strings.Repeat("x", 600) + "END-OF-DIAGNOSTIC"
 	tests := []struct {
-		name     string
-		stdout   string
-		wantKind LimitKind
+		name            string
+		opts            MockCLIOpts
+		wantErrContains string
+		wantNoJSON      bool
+		wantUnavailable bool
+		wantKind        LimitKind
+		checkErrLimit   bool
 	}{
 		{
-			name:     "transient",
-			stdout:   "503 Service Unavailable",
-			wantKind: LimitKindTransient,
+			name:            "plain text stdout",
+			opts:            MockCLIOpts{HelpOutput: "usage --sandbox", StdoutLines: []string{"plain text output"}},
+			wantErrContains: "did not emit valid --json events",
+			wantNoJSON:      true,
+			wantUnavailable: true,
 		},
 		{
-			name:     "quota",
-			stdout:   "You've hit your usage limit",
-			wantKind: LimitKindQuota,
+			name:            "nonzero stderr no JSON",
+			opts:            MockCLIOpts{HelpOutput: "usage --sandbox", ExitCode: 1, StderrLines: []string{"503 Service Unavailable"}},
+			wantErrContains: "503 Service Unavailable",
+			wantNoJSON:      true,
+			wantUnavailable: true,
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			a, _ := setupMockCodex(t, false, MockCLIOpts{
-				HelpOutput:  "usage --sandbox",
-				ExitCode:    1,
-				StdoutLines: []string{tt.stdout},
-			})
-
-			_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-			require.Error(t, err)
-			assert.True(t, IsUnavailable(err))
-			assert.Contains(t, err.Error(), tt.stdout)
-			assert.Equal(t, tt.wantKind, ClassifyLimit("codex", err.Error()).Kind)
-		})
-	}
-}
-
-func TestCodexReviewPreservesNoJSONStdoutDiagnostic(t *testing.T) {
-	const diagnosticTail = "END-OF-DIAGNOSTIC"
-	stdout := "503 Service Unavailable " + strings.Repeat("x", 600) + diagnosticTail
-	a, _ := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput:  "usage --sandbox",
-		ExitCode:    1,
-		StdoutLines: []string{stdout},
-	})
-
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.Error(t, err)
-	assert.Equal(t, LimitKindTransient, ClassifyLimit("codex", err.Error()).Kind)
-	assert.Contains(t, err.Error(), stdout)
-}
-
-func TestCodexReviewClassifiesNoJSONSignalsAtEndOfDiagnostics(t *testing.T) {
-	tests := []struct {
-		name     string
-		opts     MockCLIOpts
-		wantKind LimitKind
-	}{
 		{
-			name: "stdout",
+			name:            "stdout transient classification",
+			opts:            MockCLIOpts{HelpOutput: "usage --sandbox", ExitCode: 1, StdoutLines: []string{"503 Service Unavailable"}},
+			wantErrContains: "503 Service Unavailable",
+			wantUnavailable: true,
+			wantKind:        LimitKindTransient,
+		},
+		{
+			name:            "stdout quota classification",
+			opts:            MockCLIOpts{HelpOutput: "usage --sandbox", ExitCode: 1, StdoutLines: []string{"You've hit your usage limit"}},
+			wantErrContains: "You've hit your usage limit",
+			wantUnavailable: true,
+			wantKind:        LimitKindQuota,
+		},
+		{
+			name:            "preserves long stdout diagnostic",
+			opts:            MockCLIOpts{HelpOutput: "usage --sandbox", ExitCode: 1, StdoutLines: []string{longDiagnostic}},
+			wantErrContains: longDiagnostic,
+			wantUnavailable: true,
+			wantKind:        LimitKindTransient,
+		},
+		{
+			name:            "tail signal in stdout",
+			opts:            MockCLIOpts{HelpOutput: "usage --sandbox", ExitCode: 1, StdoutLines: []string{strings.Repeat("launcher warning ", 80) + "503 Service Unavailable"}},
+			wantUnavailable: true,
+			wantKind:        LimitKindTransient,
+			checkErrLimit:   true,
+		},
+		{
+			name:            "tail signal in stderr",
+			opts:            MockCLIOpts{HelpOutput: "usage --sandbox", ExitCode: 1, StderrLines: []string{strings.Repeat("launcher warning ", 80) + "You've hit your usage limit"}},
+			wantUnavailable: true,
+			wantKind:        LimitKindQuota,
+			checkErrLimit:   true,
+		},
+		{
+			name: "nonzero after valid JSON is not unavailable",
 			opts: MockCLIOpts{
 				HelpOutput:  "usage --sandbox",
 				ExitCode:    1,
-				StdoutLines: []string{strings.Repeat("launcher warning ", 80) + "503 Service Unavailable"},
+				StdoutLines: []string{`{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}`},
 			},
-			wantKind: LimitKindTransient,
-		},
-		{
-			name: "stderr",
-			opts: MockCLIOpts{
-				HelpOutput:  "usage --sandbox",
-				ExitCode:    1,
-				StderrLines: []string{strings.Repeat("launcher warning ", 80) + "You've hit your usage limit"},
-			},
-			wantKind: LimitKindQuota,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a, _ := setupMockCodex(t, false, tt.opts)
-
 			_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
 			require.Error(t, err)
-			classification, ok := LimitClassificationFromError(err)
-			require.True(t, ok)
-			assert.Equal(t, tt.wantKind, classification.Kind)
-			assert.Equal(t, tt.wantKind, ClassifyLimit("codex", err.Error()).Kind)
+			assert.Equal(t, tt.wantUnavailable, IsUnavailable(err))
+			if tt.wantNoJSON {
+				require.ErrorIs(t, err, errNoCodexJSON)
+			}
+			if tt.wantErrContains != "" {
+				assert.Contains(t, err.Error(), tt.wantErrContains)
+			}
+			if tt.wantKind != LimitKindNone {
+				assert.Equal(t, tt.wantKind, ClassifyLimit("codex", err.Error()).Kind)
+			}
+			if tt.checkErrLimit {
+				classification, ok := LimitClassificationFromError(err)
+				require.True(t, ok)
+				assert.Equal(t, tt.wantKind, classification.Kind)
+			}
 		})
 	}
 }
@@ -1228,20 +1201,6 @@ func TestCodexDiagnosticCapturePreservesOutputAndClassifiesTail(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestCodexReviewNonzeroAfterValidJSONIsNotUnavailable(t *testing.T) {
-	a, _ := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput: "usage --sandbox",
-		ExitCode:   1,
-		StdoutLines: []string{
-			`{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}`,
-		},
-	})
-
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.Error(t, err)
-	assert.False(t, IsUnavailable(err))
 }
 
 func TestCodexReviewMarksCommandStartupErrorUnavailable(t *testing.T) {

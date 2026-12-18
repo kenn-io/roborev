@@ -187,35 +187,29 @@ func TestCursorNeverReceivesPositionalProbe(t *testing.T) {
 }
 
 func TestCommandIsUsableCursorCandidate_FailClosedOnUnknown(t *testing.T) {
-	clearIdentityProbeCache()
 	dir := t.TempDir()
 
-	t.Run("process error", func(t *testing.T) {
-		clearIdentityProbeCache()
-		bin := writeFailingProbe(t, dir, "err-agent", "error")
-		assert.Equal(t, identityUnknown, resolveCommandIdentity(bin))
-		assert.False(t, commandIsUsableCursorCandidate(bin))
-		assert.NotEqual(t, identityGrok, resolveCommandIdentity(bin))
-	})
-
-	t.Run("empty version output", func(t *testing.T) {
-		clearIdentityProbeCache()
-		bin := writeFailingProbe(t, dir, "empty-agent", "empty")
-		assert.Equal(t, identityUnknown, resolveCommandIdentity(bin))
-		assert.False(t, commandIsUsableCursorCandidate(bin))
-	})
-
-	t.Run("probe timeout", func(t *testing.T) {
-		clearIdentityProbeCache()
-		prev := identityProbeTimeout
-		identityProbeTimeout = 80 * time.Millisecond
-		t.Cleanup(func() { identityProbeTimeout = prev })
-
-		bin := writeFailingProbe(t, dir, "hang-agent", "hang")
-		assert.Equal(t, identityUnknown, resolveCommandIdentity(bin))
-		assert.False(t, commandIsUsableCursorCandidate(bin),
-			"timeout must not classify binary as Cursor")
-	})
+	for _, tc := range []struct {
+		name string
+		bin  string
+		mode string
+	}{
+		{name: "process error", bin: "err-agent", mode: "error"},
+		{name: "empty version output", bin: "empty-agent", mode: "empty"},
+		{name: "probe timeout", bin: "hang-agent", mode: "hang"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearIdentityProbeCache()
+			if tc.mode == "hang" {
+				prev := identityProbeTimeout
+				identityProbeTimeout = 80 * time.Millisecond
+				t.Cleanup(func() { identityProbeTimeout = prev })
+			}
+			bin := writeFailingProbe(t, dir, tc.bin, tc.mode)
+			assert.Equal(t, identityUnknown, resolveCommandIdentity(bin))
+			assert.False(t, commandIsUsableCursorCandidate(bin))
+		})
+	}
 }
 
 func TestIdentityProbeProductionTimeout(t *testing.T) {
@@ -432,108 +426,86 @@ func TestIsAvailable_CursorDoesNotStartAgenticSession(t *testing.T) {
 		"IsAvailable(cursor) must not send positional agent prompts")
 }
 
-func TestIsAvailableWithConfig_CursorCmdPointsToGrok(t *testing.T) {
-	clearIdentityProbeCache()
+func TestIsAvailableWithConfig_CursorIdentityAndBackup(t *testing.T) {
 	dir := t.TempDir()
 	grok := writeProbeScript(t, dir, "grok", "grok 0.2.0")
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"cursor": NewCursorAgent("agent"),
-		"grok":   NewGrokAgent(grok),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{CursorCmd: grok}
-	assert.False(t, isAvailableWithConfig("cursor", cfg),
-		"cursor_cmd pointing at Grok must fail identity validation")
-
-	_, err := GetAvailableExactWithConfigFromConfig(nil, "cursor", cfg)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unavailable")
-}
-
-func TestIsAvailableWithConfig_CursorCmdPointsToCursor(t *testing.T) {
-	clearIdentityProbeCache()
-	dir := t.TempDir()
 	cursorBin := writeProbeScript(t, dir, "agent", "cursor agent 2.0.0")
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"cursor": NewCursorAgent("agent"),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{CursorCmd: cursorBin}
-	assert.True(t, isAvailableWithConfig("cursor", cfg))
-
-	resolved, err := GetAvailableExactWithConfigFromConfig(nil, "cursor", cfg)
-	require.NoError(t, err)
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, cursorBin, ca.CommandName())
-}
-
-func TestIsAvailableWithConfig_PreferredAndBackup(t *testing.T) {
-	clearIdentityProbeCache()
-	dir := t.TempDir()
-	grok := writeProbeScript(t, dir, "grok", "grok 0.2.0")
-	cursorBin := writeProbeScript(t, dir, "agent", "cursor 1.0")
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"cursor": NewCursorAgent("agent"),
-		"grok":   NewGrokAgent(grok),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	// Preferred cursor_cmd is Grok → unavailable; backup grok via GrokCmd works.
-	cfg := &config.Config{
-		CursorCmd: grok,
-		GrokCmd:   grok,
-	}
-	assert.False(t, isAvailableWithConfig("cursor", cfg))
-	assert.True(t, isAvailableWithConfig("grok", cfg))
-
-	// Preferred with genuine cursor override succeeds without falling through.
-	cfgOK := &config.Config{CursorCmd: cursorBin}
-	resolved, err := GetPreferredOrBackupWithConfigFromConfig(nil, "cursor", cfgOK)
-	require.NoError(t, err)
-	assert.Equal(t, "cursor", resolved.Name())
-
-	// Preferred cursor_cmd is Grok → preferred fails; backup grok is selected.
-	resolved, err = GetPreferredOrBackupWithConfigFromConfig(
-		nil, "cursor", cfg, "grok",
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "grok", resolved.Name())
-}
-
-func TestIsAvailableWithConfig_PreferredCursorUnknown_BackupGrok(t *testing.T) {
-	// Inconclusive cursor_cmd (probe error) must fail closed and allow backup.
-	clearIdentityProbeCache()
-	dir := t.TempDir()
 	badCursor := writeFailingProbe(t, dir, "bad-cursor", "error")
-	grok := writeProbeScript(t, dir, "grok", "grok 0.2.0")
 
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"cursor": NewCursorAgent("agent"),
-		"grok":   NewGrokAgent(grok),
+	tests := []struct {
+		name           string
+		cfg            *config.Config
+		wantCursorAvl  bool
+		wantGrokAvl    bool
+		wantExactCmd   string
+		wantExactErr   string
+		backups        []string
+		wantResolved   string
+		checkPreferred bool
+	}{
+		{
+			name:          "cursor_cmd points to grok",
+			cfg:           &config.Config{CursorCmd: grok},
+			wantCursorAvl: false,
+			wantExactErr:  "unavailable",
+		},
+		{
+			name:           "cursor_cmd points to cursor",
+			cfg:            &config.Config{CursorCmd: cursorBin},
+			wantCursorAvl:  true,
+			wantExactCmd:   cursorBin,
+			checkPreferred: true,
+			wantResolved:   "cursor",
+		},
+		{
+			name:           "cursor_cmd is grok falls back to backup grok",
+			cfg:            &config.Config{CursorCmd: grok, GrokCmd: grok},
+			wantCursorAvl:  false,
+			wantGrokAvl:    true,
+			backups:        []string{"grok"},
+			checkPreferred: true,
+			wantResolved:   "grok",
+		},
+		{
+			name:           "inconclusive cursor_cmd fails closed and falls back to grok",
+			cfg:            &config.Config{CursorCmd: badCursor, GrokCmd: grok},
+			wantCursorAvl:  false,
+			backups:        []string{"grok"},
+			checkPreferred: true,
+			wantResolved:   "grok",
+		},
 	}
-	t.Cleanup(func() { registry = originalRegistry })
 
-	cfg := &config.Config{
-		CursorCmd: badCursor,
-		GrokCmd:   grok,
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearIdentityProbeCache()
+			withIsolatedRegistry(t, map[string]Agent{
+				"cursor": NewCursorAgent("agent"),
+				"grok":   NewGrokAgent(grok),
+			})
+
+			assert.Equal(t, tt.wantCursorAvl, isAvailableWithConfig("cursor", tt.cfg))
+			if tt.wantGrokAvl {
+				assert.True(t, isAvailableWithConfig("grok", tt.cfg))
+			}
+			if tt.wantExactErr != "" {
+				_, err := GetAvailableExactWithConfigFromConfig(nil, "cursor", tt.cfg)
+				require.ErrorContains(t, err, tt.wantExactErr)
+			}
+			if tt.wantExactCmd != "" {
+				resolved, err := GetAvailableExactWithConfigFromConfig(nil, "cursor", tt.cfg)
+				require.NoError(t, err)
+				ca, ok := resolved.(CommandAgent)
+				require.True(t, ok)
+				assert.Equal(t, tt.wantExactCmd, ca.CommandName())
+			}
+			if tt.checkPreferred {
+				resolved, err := GetPreferredOrBackupWithConfigFromConfig(nil, "cursor", tt.cfg, tt.backups...)
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantResolved, resolved.Name())
+			}
+		})
 	}
-	assert.False(t, isAvailableWithConfig("cursor", cfg),
-		"inconclusive cursor identity must fail closed")
-	resolved, err := GetPreferredOrBackupWithConfigFromConfig(
-		nil, "cursor", cfg, "grok",
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "grok", resolved.Name())
 }
 
 func TestIdentityProbeCache_AvoidsRepeatedSubprocesses(t *testing.T) {

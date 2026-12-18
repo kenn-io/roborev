@@ -4,8 +4,6 @@ package agent
 
 import (
 	"encoding/json"
-	"encoding/json/jsontext"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -14,256 +12,154 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestKiloReviewModelFlag(t *testing.T) {
+func kiloTextEvent(text string) string {
+	b, err := json.Marshal(text)
+	if err != nil {
+		panic(err)
+	}
+	return `{"type":"text","part":{"type":"text","text":` + string(b) + `}}`
+}
+
+func TestKiloReview(t *testing.T) {
 	t.Parallel()
 	skipIfWindows(t)
+
 	tests := []struct {
-		name      string
-		model     string
-		wantFlag  bool
-		wantModel string
+		name        string
+		model       string
+		sessionID   string
+		prompt      string
+		mock        MockCLIOpts
+		wantArgPair []string
+		notWantArg  string
+		checkStdin  bool
+		wantOut     []string
+		notWantOut  []string
+		wantExact   string
+		wantErr     string
+		notWantErr  string
 	}{
 		{
-			name:     "no model omits --model from args",
-			model:    "",
-			wantFlag: false,
+			name:       "no model omits --model",
+			prompt:     "review this",
+			mock:       MockCLIOpts{CaptureArgs: true, StdoutLines: []string{kiloTextEvent("ok")}},
+			notWantArg: "--model",
 		},
 		{
-			name:      "explicit model passes --model to subprocess",
-			model:     "openai/gpt-4o",
-			wantFlag:  true,
-			wantModel: "openai/gpt-4o",
+			name:        "explicit model passes --model",
+			model:       "openai/gpt-4o",
+			prompt:      "review this",
+			mock:        MockCLIOpts{CaptureArgs: true, StdoutLines: []string{kiloTextEvent("ok")}},
+			wantArgPair: []string{"--model", "openai/gpt-4o"},
+		},
+		{
+			name:       "pipes prompt via stdin",
+			prompt:     "Review this commit carefully",
+			mock:       MockCLIOpts{CaptureArgs: true, CaptureStdin: true, StdoutLines: []string{kiloTextEvent("ok")}},
+			checkStdin: true,
+		},
+		{
+			name:        "session flag",
+			sessionID:   "ses_123",
+			mock:        MockCLIOpts{CaptureArgs: true, StdoutLines: []string{kiloTextEvent("ok")}},
+			wantArgPair: []string{"--session", "ses_123"},
+		},
+		{
+			name:    "extracts text from JSONL",
+			mock:    MockCLIOpts{StdoutLines: []string{kiloTextEvent("**Review:** Fix the typo."), kiloTextEvent("Done.")}},
+			wantOut: []string{"**Review:** Fix the typo.", "Done."},
+		},
+		{
+			name:       "strips ANSI from JSONL",
+			mock:       MockCLIOpts{StdoutLines: []string{kiloTextEvent("\x1b[31mred\x1b[0m text")}},
+			wantOut:    []string{"red text"},
+			notWantOut: []string{"\x1b["},
+		},
+		{
+			name:    "stderr on exit zero",
+			mock:    MockCLIOpts{StderrLines: []string{"Error: Model not found: z-ai/glm-5:free"}, ExitCode: 0},
+			wantErr: "Model not found",
+		},
+		{
+			name:    "non-zero exit surfaces stderr",
+			mock:    MockCLIOpts{StderrLines: []string{"Error: Model not found: z-ai/glm-5:free"}, ExitCode: 1},
+			wantErr: "Model not found",
+		},
+		{
+			name:       "stderr strips ANSI",
+			mock:       MockCLIOpts{StderrLines: []string{"\x1b[0m\x1b[91m\x1b[0m\x1b[1mError: \x1b[0m\x1b[0mModel not found"}, ExitCode: 1},
+			wantErr:    "Error: Model not found",
+			notWantErr: "\x1b[",
+		},
+		{
+			name:    "non-zero exit falls back to stdout",
+			mock:    MockCLIOpts{StdoutLines: []string{"fatal: something went wrong"}, ExitCode: 1},
+			wantErr: "something went wrong",
+		},
+		{
+			name:    "exit zero non-JSON stdout",
+			mock:    MockCLIOpts{StdoutLines: []string{"Error: invalid configuration"}, ExitCode: 0},
+			wantErr: "invalid configuration",
+		},
+		{
+			name:      "exit zero JSON only no text",
+			mock:      MockCLIOpts{StdoutLines: []string{`{"type":"step","part":{"type":"tool","name":"read"}}`}, ExitCode: 0},
+			wantExact: "No review output generated",
 		},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, args, _ := runKiloMockReview(t, tt.model, "review this", nil)
-			if tt.wantFlag {
-				assertArgsContainContiguous(t, args, []string{"--model", tt.wantModel})
-			} else {
-				assert.NotContains(t, args, "--model")
+			mock := mockAgentCLI(t, tt.mock)
+			var a Agent = NewKiloAgent(mock.CmdPath)
+			if tt.model != "" {
+				a = a.WithModel(tt.model)
+			}
+			if tt.sessionID != "" {
+				a = a.(*sessionCLIAgent).WithSessionID(tt.sessionID)
+			}
+			prompt := tt.prompt
+			if prompt == "" {
+				prompt = "prompt"
+			}
+
+			result, err := a.Review(t.Context(), t.TempDir(), "HEAD", prompt, nil)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				if tt.notWantErr != "" {
+					assert.NotContains(t, err.Error(), tt.notWantErr)
+				}
+				return
+			}
+			require.NoError(t, err)
+			if tt.wantExact != "" {
+				assert.Equal(t, tt.wantExact, result)
+			}
+			for _, s := range tt.wantOut {
+				assert.Contains(t, result, s)
+			}
+			for _, s := range tt.notWantOut {
+				assert.NotContains(t, result, s)
+			}
+			if tt.mock.CaptureArgs {
+				args := readMockArgs(t, mock.ArgsFile)
+				if len(tt.wantArgPair) > 0 {
+					assertArgsContainContiguous(t, args, tt.wantArgPair)
+				}
+				if tt.notWantArg != "" {
+					assert.NotContains(t, args, tt.notWantArg)
+				}
+				if tt.checkStdin {
+					assert.NotContains(t, strings.Join(args, "\x00"), prompt)
+				}
+			}
+			if tt.checkStdin {
+				stdinBytes, err := os.ReadFile(mock.StdinFile)
+				require.NoError(t, err)
+				assert.Equal(t, prompt, strings.TrimSpace(string(stdinBytes)))
 			}
 		})
 	}
-}
-
-func TestKiloReviewPipesPromptViaStdin(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	prompt := "Review this commit carefully"
-	_, args, stdin := runKiloMockReview(t, "", prompt, nil)
-	assert.Equal(t, prompt, strings.TrimSpace(stdin), "stdin content = %q, want %q", stdin, prompt)
-
-	assert.NotContains(t, strings.Join(args, "\x00"), prompt)
-}
-
-func TestKiloReviewSessionFlag(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureArgs:  true,
-		CaptureStdin: true,
-		StdoutLines:  []string{kiloTextEvent("ok")},
-	})
-
-	a := NewKiloAgent(mock.CmdPath).WithSessionID("ses_123").(*sessionCLIAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "HEAD", "prompt", nil)
-	require.NoError(t, err)
-
-	args := readMockArgs(t, mock.ArgsFile)
-	assertArgsContainContiguous(t, args, []string{"--session", "ses_123"})
-}
-
-func TestKiloReviewExtractsTextFromJSONL(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		kiloTextEvent("**Review:** Fix the typo."),
-		kiloTextEvent("Done."),
-	}
-
-	result, _, _ := runKiloMockReview(t, "", "prompt", stdoutLines)
-	assertContains(t, result, "**Review:** Fix the typo.")
-	assertContains(t, result, "Done.")
-}
-
-func TestKiloReviewStripsANSIFromJSONL(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stdoutLines := []string{
-		kiloTextEvent("\x1b[31mred\x1b[0m text"),
-	}
-
-	result, _, _ := runKiloMockReview(t, "", "prompt", stdoutLines)
-	assertContains(t, result, "red text")
-	assertNotContains(t, result, "\x1b[")
-}
-
-func TestKiloReviewStderrOnExitZero(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		StderrLines: []string{"Error: Model not found: z-ai/glm-5:free"},
-		ExitCode:    0,
-	})
-
-	a := NewKiloAgent(mock.CmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", "prompt", nil,
-	)
-	require.Error(t, err)
-
-	assertContains(t, err.Error(), "Model not found")
-}
-
-func TestKiloReviewNonZeroExitSurfacesStderr(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		StderrLines: []string{"Error: Model not found: z-ai/glm-5:free"},
-		ExitCode:    1,
-	})
-
-	a := NewKiloAgent(mock.CmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", "prompt", nil,
-	)
-	require.Error(t, err)
-
-	assertContains(t, err.Error(), "Model not found")
-}
-
-func TestKiloReviewStderrStripsANSI(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		StderrLines: []string{
-			"\x1b[0m\x1b[91m\x1b[0m\x1b[1mError: \x1b[0m\x1b[0mModel not found",
-		},
-		ExitCode: 1,
-	})
-
-	a := NewKiloAgent(mock.CmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", "prompt", nil,
-	)
-	require.Error(t, err)
-
-	assertContains(t, err.Error(), "Error: Model not found")
-	assertNotContains(t, err.Error(), "\x1b[")
-}
-
-func TestKiloReviewNonZeroExitFallsBackToStdout(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		StdoutLines: []string{"fatal: something went wrong"},
-		ExitCode:    1,
-	})
-
-	a := NewKiloAgent(mock.CmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", "prompt", nil,
-	)
-	require.Error(t, err)
-
-	assertContains(t, err.Error(), "something went wrong")
-}
-
-func TestKiloReviewExitZeroNonJSONStdout(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		StdoutLines: []string{
-			"Error: invalid configuration",
-		},
-		ExitCode: 0,
-	})
-
-	a := NewKiloAgent(mock.CmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", "prompt", nil,
-	)
-	require.Error(t, err)
-
-	assertContains(t, err.Error(), "invalid configuration")
-}
-
-func TestKiloReviewExitZeroJSONOnlyNoText(t *testing.T) {
-	t.Parallel()
-	skipIfWindows(t)
-
-	stepEvent := `{"type":"step","part":{"type":"tool","name":"read"}}`
-	mock := mockAgentCLI(t, MockCLIOpts{
-		StdoutLines: []string{stepEvent},
-		ExitCode:    0,
-	})
-
-	a := NewKiloAgent(mock.CmdPath)
-	result, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", "prompt", nil,
-	)
-	require.NoError(t, err)
-
-	assertEqual(t, result, "No review output generated")
-}
-
-func kiloTextEvent(text string) string {
-	part := map[string]string{"type": "text", "text": text}
-	partJSON, err := json.Marshal(part)
-	if err != nil {
-		panic(fmt.Sprintf("kiloTextEvent: %v", err))
-	}
-	ev := map[string]jsontext.Value{
-		"type": jsontext.Value(`"text"`),
-		"part": partJSON,
-	}
-	b, err := json.Marshal(ev)
-	if err != nil {
-		panic(fmt.Sprintf("kiloTextEvent: %v", err))
-	}
-	return string(b)
-}
-
-func runKiloMockReview(
-	t *testing.T, model, prompt string, stdoutLines []string,
-) (output string, args []string, stdin string) {
-	t.Helper()
-
-	if stdoutLines == nil {
-		stdoutLines = []string{kiloTextEvent("ok")}
-	}
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureArgs:  true,
-		CaptureStdin: true,
-		StdoutLines:  stdoutLines,
-	})
-
-	a := NewKiloAgent(mock.CmdPath)
-	if model != "" {
-		a.Model = model
-	}
-
-	out, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", prompt, nil,
-	)
-	require.NoError(t, err, "Review failed: %v")
-
-	args = readMockArgs(t, mock.ArgsFile)
-
-	stdinBytes, err := os.ReadFile(mock.StdinFile)
-	require.NoError(t, err, "failed to read stdin file: %v")
-
-	return out, args, string(stdinBytes)
 }

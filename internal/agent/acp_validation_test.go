@@ -15,96 +15,66 @@ import (
 func TestValidateSessionID(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Valid session ID matching agent session", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "test-session-123",
-		}
+	tests := []struct {
+		name           string
+		agentSession   string
+		clientSession  string
+		requestSession string
+		wantErr        string
+	}{
+		{
+			name:           "Valid session ID matching agent session",
+			agentSession:   "test-session-123",
+			requestSession: "test-session-123",
+		},
+		{
+			name:           "Invalid session ID not matching agent session",
+			agentSession:   "test-session-123",
+			requestSession: "wrong-session-456",
+			wantErr:        "session ID mismatch: expected test-session-123, got wrong-session-456",
+		},
+		{
+			name:           "Empty agent session ID rejects non-empty request session ID",
+			requestSession: "any-session-789",
+			wantErr:        "session ID mismatch: no active session, got any-session-789",
+		},
+		{
+			name:         "Empty request session ID with non-empty agent session",
+			agentSession: "test-session-123",
+			wantErr:      "session ID mismatch: expected test-session-123, got ",
+		},
+		{
+			name: "Both session IDs empty",
+		},
+		{
+			name:           "Client session ID matches when overriding agent session",
+			agentSession:   "agent-session",
+			clientSession:  "client-session",
+			requestSession: "client-session",
+		},
+		{
+			name:           "Client session ID rejects agent session when overriding",
+			agentSession:   "agent-session",
+			clientSession:  "client-session",
+			requestSession: "agent-session",
+			wantErr:        "session ID mismatch: expected client-session, got agent-session",
+		},
+	}
 
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("test-session-123")
-		err := client.validateSessionID(sessionID)
-		require.NoError(t, err, "Expected no error for matching session ID")
-	})
-
-	t.Run("Invalid session ID not matching agent session", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "test-session-123",
-		}
-
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("wrong-session-456")
-		err := client.validateSessionID(sessionID)
-		assert.EqualError(t, err, "session ID mismatch: expected test-session-123, got wrong-session-456")
-	})
-
-	t.Run("Empty agent session ID rejects non-empty request session ID", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "",
-		}
-
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("any-session-789")
-		err := client.validateSessionID(sessionID)
-		require.Error(t, err, "Expected error for non-empty request session ID before session is established")
-		assert.EqualError(t, err, "session ID mismatch: no active session, got any-session-789")
-	})
-
-	t.Run("Empty request session ID with non-empty agent session", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "test-session-123",
-		}
-
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("")
-		err := client.validateSessionID(sessionID)
-		require.Error(t, err, "Expected error for empty session ID when agent has session ID")
-		assert.EqualError(t, err, "session ID mismatch: expected test-session-123, got ")
-	})
-
-	t.Run("Both session IDs empty", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "",
-		}
-
-		client := &acpClient{
-			agent: agent,
-		}
-
-		sessionID := acp.SessionId("")
-		err := client.validateSessionID(sessionID)
-		require.NoError(t, err, "Expected no error when both session IDs are empty")
-	})
-
-	t.Run("Client session ID takes precedence over agent session ID", func(t *testing.T) {
-		agent := &ACPAgent{
-			SessionID: "agent-session",
-		}
-		client := &acpClient{
-			agent:     agent,
-			sessionID: "client-session",
-		}
-
-		require.NoError(t, client.validateSessionID(acp.SessionId("client-session")), "Expected client session ID to validate")
-
-		err := client.validateSessionID(acp.SessionId("agent-session"))
-		require.Error(t, err, "Expected mismatch when request matches agent session but not client session")
-
-		if !strings.Contains(err.Error(), "expected client-session") {
-			require.Failf(t, "unexpected error", "Expected error to use client session ID, got: %v", err)
-		}
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &acpClient{
+				agent:     &ACPAgent{SessionID: tt.agentSession},
+				sessionID: tt.clientSession,
+			}
+			err := client.validateSessionID(acp.SessionId(tt.requestSession))
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestValidateAndResolvePathUsesClientRepoRootPrecedence(t *testing.T) {

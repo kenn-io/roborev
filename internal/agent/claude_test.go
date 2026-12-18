@@ -259,235 +259,169 @@ func TestClaudeBuildArgsFallsBackToRawModelOnParseError(t *testing.T) {
 	assert.Equal(t, "sonnet@", args[idx+1])
 }
 
-func TestClaudeReviewProxyEnv(t *testing.T) {
-	// Clear host env and package state so the proxy auth-token assertion is
-	// deterministic regardless of the operator's shell or prior tests.
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "")
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	assert.Contains(env, "ANTHROPIC_BASE_URL=http://127.0.0.1:11434")
-	assert.Contains(env, "ANTHROPIC_AUTH_TOKEN=proxy")
-	assert.Contains(env, "ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.1:cloud")
-	assert.Contains(env, "ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.1:cloud")
-	assert.Contains(env, "ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.1:cloud")
-	assert.Contains(env, "CLAUDE_CODE_SUBAGENT_MODEL=glm-5.1:cloud")
-	// No ANTHROPIC_API_KEY in proxy mode
-	for _, e := range env {
-		assert.False(strings.HasPrefix(e, "ANTHROPIC_API_KEY="), "unexpected ANTHROPIC_API_KEY in proxy mode: %s", e)
-	}
-}
-
-func TestClaudeReviewProxyTokenOptIn(t *testing.T) {
-	// ROBOREV_CLAUDE_PROXY_TOKEN is the only way to forward a real bearer
-	// token to a proxy. Verifies the strip-then-inject ordering in Review()
-	// doesn't accidentally reintroduce ANTHROPIC_API_KEY as
-	// ANTHROPIC_AUTH_TOKEN — defense-in-depth against a future refactor
-	// that might try to reuse the configured Anthropic key.
-	t.Setenv("ANTHROPIC_API_KEY", "sk-real-anthropic-key")
-	SetAnthropicAPIKey("sk-real-anthropic-key")
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "sk-proxy-only")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@https://proxy.example.com").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	assert.Contains(env, "ANTHROPIC_AUTH_TOKEN=sk-proxy-only")
-	for _, e := range env {
-		assert.NotEqual("ANTHROPIC_AUTH_TOKEN=sk-real-anthropic-key", e, "ANTHROPIC_API_KEY must not be forwarded as proxy auth token")
-		assert.False(strings.HasPrefix(e, "ANTHROPIC_API_KEY="), "ANTHROPIC_API_KEY must not be set in proxy mode")
-	}
-}
-
-func TestClaudeReviewProxyDoesNotForwardAPIKey(t *testing.T) {
-	// Even when a real ANTHROPIC_API_KEY is configured and no explicit proxy
-	// token is set, roborev must NOT fall back to forwarding the API key.
-	// It should use the "proxy" placeholder instead.
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "")
-	SetAnthropicAPIKey("sk-real-anthropic-key")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	assert.Contains(env, "ANTHROPIC_AUTH_TOKEN=proxy")
-	for _, e := range env {
-		assert.NotContains(e, "sk-real-anthropic-key", "real API key leaked into proxy env: %s", e)
-	}
-}
-
-func TestClaudeReviewStripsInheritedProxyEnv(t *testing.T) {
-	// If the user has ANTHROPIC_BASE_URL or tier-alias vars exported in their
-	// shell, native-mode Claude must not inherit them — otherwise roborev
-	// silently routes through someone else's proxy. Covers every key in
-	// the strip list so a future refactor that drops one trips this test.
-	t.Setenv("ANTHROPIC_API_KEY", "stale-api-key")
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-	t.Setenv("ANTHROPIC_BASE_URL", "http://stale.example")
-	t.Setenv("ANTHROPIC_AUTH_TOKEN", "stale-token")
-	t.Setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "stale-opus")
-	t.Setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "stale-sonnet")
-	t.Setenv("ANTHROPIC_DEFAULT_HAIKU_MODEL", "stale-haiku")
-	t.Setenv("CLAUDE_CODE_SUBAGENT_MODEL", "stale-subagent")
-	t.Setenv("CLAUDECODE", "1")
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("sonnet").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	leakyPrefixes := []string{
-		"ANTHROPIC_API_KEY=",
-		"ANTHROPIC_BASE_URL=",
-		"ANTHROPIC_AUTH_TOKEN=",
-		"ANTHROPIC_DEFAULT_OPUS_MODEL=",
-		"ANTHROPIC_DEFAULT_SONNET_MODEL=",
-		"ANTHROPIC_DEFAULT_HAIKU_MODEL=",
-		"CLAUDE_CODE_SUBAGENT_MODEL=",
-		"CLAUDECODE=",
-	}
-	for _, e := range env {
-		for _, p := range leakyPrefixes {
-			assert.False(strings.HasPrefix(e, p), "inherited %s leaked: %s", p, e)
-		}
-	}
-}
-
-func TestClaudeReviewProxyModeOverridesInheritedEnv(t *testing.T) {
-	// Even if the parent env has stale proxy vars, proxy mode must end up
-	// with exactly one entry per key, set to roborev's values.
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "")
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-	t.Setenv("ANTHROPIC_BASE_URL", "http://stale.example")
-	t.Setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "stale-opus")
-	t.Setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "stale-sonnet")
-	t.Setenv("ANTHROPIC_DEFAULT_HAIKU_MODEL", "stale-haiku")
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	countBaseURL, countSonnet := 0, 0
-	for _, e := range env {
-		if strings.HasPrefix(e, "ANTHROPIC_BASE_URL=") {
-			countBaseURL++
-			assert.Equal("ANTHROPIC_BASE_URL=http://127.0.0.1:11434", e)
-		}
-		if strings.HasPrefix(e, "ANTHROPIC_DEFAULT_SONNET_MODEL=") {
-			countSonnet++
-			assert.Equal("ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.1:cloud", e)
-		}
-	}
-	assert.Equal(1, countBaseURL, "expected exactly one ANTHROPIC_BASE_URL")
-	assert.Equal(1, countSonnet, "expected exactly one ANTHROPIC_DEFAULT_SONNET_MODEL")
-}
-
-func TestClaudeReviewSetsRoborevEntrypoint(t *testing.T) {
-	// Even when roborev is launched from inside another Claude wrapper
-	// (such as an IDE or T3 Code), Claude subprocesses must receive a
-	// single CLAUDE_CODE_ENTRYPOINT=roborev entry.
-	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("sonnet").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	var entrypoints []string
-	for _, e := range env {
-		if strings.HasPrefix(e, "CLAUDE_CODE_ENTRYPOINT=") {
-			entrypoints = append(entrypoints, e)
-		}
-	}
-	assert.Equal(t, []string{"CLAUDE_CODE_ENTRYPOINT=roborev"}, entrypoints)
-}
-
-func TestClaudeReviewProxyTokenRejectsControlChars(t *testing.T) {
-	// Tokens containing embedded control characters would either be rejected
-	// by exec (NUL) or produce malformed HTTP headers. Fail fast with a clear
-	// error rather than passing them through to the proxy.
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	// NUL is rejected by os.Setenv itself so it's unreachable via the env-var
-	// path, but the validation defends against it for completeness.
+func TestBuildClaudeEnv(t *testing.T) {
 	tests := []struct {
-		name  string
-		token string
+		name          string
+		baseEnv       []string
+		apiKey        string
+		proxyToken    string
+		model         string
+		baseURL       string
+		wantContains  []string
+		wantNoPrefix  []string
+		wantSingle    map[string]string
+		wantErrSubstr string
 	}{
-		{"EmbeddedNewline", "sk-proxy\nbad"},
-		{"EmbeddedCarriageReturn", "sk-proxy\rbad"},
+		{
+			name:    "proxy mode pins tier aliases and defaults token",
+			model:   "glm-5.1:cloud",
+			baseURL: "http://127.0.0.1:11434",
+			wantContains: []string{
+				"ANTHROPIC_BASE_URL=http://127.0.0.1:11434",
+				"ANTHROPIC_AUTH_TOKEN=proxy",
+				"ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.1:cloud",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.1:cloud",
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.1:cloud",
+				"CLAUDE_CODE_SUBAGENT_MODEL=glm-5.1:cloud",
+			},
+			wantNoPrefix: []string{"ANTHROPIC_API_KEY="},
+		},
+		{
+			name:         "proxy token opt-in does not leak ANTHROPIC_API_KEY",
+			baseEnv:      []string{"ANTHROPIC_API_KEY=sk-real-anthropic-key"},
+			apiKey:       "sk-real-anthropic-key",
+			proxyToken:   "sk-proxy-only",
+			model:        "glm-5.1:cloud",
+			baseURL:      "https://proxy.example.com",
+			wantContains: []string{"ANTHROPIC_AUTH_TOKEN=sk-proxy-only"},
+			wantNoPrefix: []string{"ANTHROPIC_API_KEY="},
+		},
+		{
+			name:         "proxy mode does not forward configured API key",
+			apiKey:       "sk-real-anthropic-key",
+			model:        "glm-5.1:cloud",
+			baseURL:      "http://127.0.0.1:11434",
+			wantContains: []string{"ANTHROPIC_AUTH_TOKEN=proxy"},
+			wantNoPrefix: []string{"ANTHROPIC_API_KEY="},
+		},
+		{
+			name: "native mode strips inherited proxy and session vars",
+			baseEnv: []string{
+				"ANTHROPIC_API_KEY=stale-api-key",
+				"ANTHROPIC_BASE_URL=http://stale.example",
+				"ANTHROPIC_AUTH_TOKEN=stale-token",
+				"ANTHROPIC_DEFAULT_OPUS_MODEL=stale-opus",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=stale-sonnet",
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL=stale-haiku",
+				"CLAUDE_CODE_SUBAGENT_MODEL=stale-subagent",
+				"CLAUDECODE=1",
+			},
+			model: "sonnet",
+			wantNoPrefix: []string{
+				"ANTHROPIC_API_KEY=",
+				"ANTHROPIC_BASE_URL=",
+				"ANTHROPIC_AUTH_TOKEN=",
+				"ANTHROPIC_DEFAULT_OPUS_MODEL=",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=",
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL=",
+				"CLAUDE_CODE_SUBAGENT_MODEL=",
+				"CLAUDECODE=",
+			},
+		},
+		{
+			name: "proxy mode replaces inherited stale proxy vars with single entries",
+			baseEnv: []string{
+				"ANTHROPIC_BASE_URL=http://stale.example",
+				"ANTHROPIC_DEFAULT_OPUS_MODEL=stale-opus",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=stale-sonnet",
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL=stale-haiku",
+			},
+			model:   "glm-5.1:cloud",
+			baseURL: "http://127.0.0.1:11434",
+			wantSingle: map[string]string{
+				"ANTHROPIC_BASE_URL=":             "ANTHROPIC_BASE_URL=http://127.0.0.1:11434",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=": "ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.1:cloud",
+			},
+		},
+		{
+			name:    "sets single roborev entrypoint overriding inherited cli",
+			baseEnv: []string{"CLAUDE_CODE_ENTRYPOINT=cli"},
+			model:   "sonnet",
+			wantSingle: map[string]string{
+				"CLAUDE_CODE_ENTRYPOINT=": "CLAUDE_CODE_ENTRYPOINT=roborev",
+			},
+		},
+		{
+			name:          "rejects newline in proxy token",
+			proxyToken:    "sk-proxy\nbad",
+			model:         "glm-5.1:cloud",
+			baseURL:       "http://127.0.0.1:11434",
+			wantErrSubstr: "control characters",
+		},
+		{
+			name:          "rejects carriage return in proxy token",
+			proxyToken:    "sk-proxy\rbad",
+			model:         "glm-5.1:cloud",
+			baseURL:       "http://127.0.0.1:11434",
+			wantErrSubstr: "control characters",
+		},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", tt.token)
-			a := NewClaudeAgent("claude").WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-			_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "control characters")
+			t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", tt.proxyToken)
+			SetAnthropicAPIKey(tt.apiKey)
+			t.Cleanup(func() { SetAnthropicAPIKey("") })
+
+			env, err := buildClaudeEnv(tt.baseEnv, tt.model, tt.baseURL)
+			if tt.wantErrSubstr != "" {
+				require.ErrorContains(t, err, tt.wantErrSubstr)
+				return
+			}
+			require.NoError(t, err)
+			assert := assert.New(t)
+			for _, want := range tt.wantContains {
+				assert.Contains(env, want)
+			}
+			for _, e := range env {
+				for _, prefix := range tt.wantNoPrefix {
+					assert.False(strings.HasPrefix(e, prefix), "unexpected %s in env: %s", prefix, e)
+				}
+				if tt.apiKey != "" && tt.baseURL != "" {
+					assert.NotContains(e, tt.apiKey, "real API key leaked into proxy env: %s", e)
+				}
+			}
+			for prefix, want := range tt.wantSingle {
+				var matches []string
+				for _, e := range env {
+					if strings.HasPrefix(e, prefix) {
+						matches = append(matches, e)
+					}
+				}
+				assert.Equal([]string{want}, matches)
+			}
 		})
 	}
+}
+
+func TestClaudeReviewWiresBuildClaudeEnv(t *testing.T) {
+	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	SetAnthropicAPIKey("")
+	t.Cleanup(func() { SetAnthropicAPIKey("") })
+
+	mock := mockAgentCLI(t, MockCLIOpts{
+		CaptureEnv:  true,
+		StdoutLines: []string{`{"type":"result","result":"ok"}`},
+	})
+	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
+	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
+	require.NoError(t, err)
+
+	env := readMockEnv(t, mock.EnvFile)
+	assert.Contains(t, env, "ANTHROPIC_BASE_URL=http://127.0.0.1:11434")
+	assert.Contains(t, env, "ANTHROPIC_AUTH_TOKEN=proxy")
+	assert.Contains(t, env, "CLAUDE_CODE_ENTRYPOINT=roborev")
 }
 
 func TestClaudeReviewRejectsInvalidSpecs(t *testing.T) {

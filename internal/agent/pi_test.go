@@ -394,76 +394,48 @@ printf '%%s\n' '{"design_review":false,"reason":"pi schema"}' > "$json_output"
 	assert.Equal(t, "classify me", strings.TrimSpace(readTextFile(t, promptFile)))
 }
 
-func TestPiClassifyWithSchemaRejectsInvalidJSONOutput(t *testing.T) {
+func TestPiClassifyWithSchemaErrors(t *testing.T) {
 	skipIfWindows(t)
 
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-json_output=""
-prev=""
+	tests := []struct {
+		name        string
+		script      string
+		wantErrSubs []string
+	}{
+		{
+			name: "invalid JSON output",
+			script: `json_output=""; prev=""
 for arg in "$@"; do
-  if [ "$prev" = "--json-output" ]; then
-    json_output="$arg"
-  fi
+  if [ "$prev" = "--json-output" ]; then json_output="$arg"; fi
   prev="$arg"
 done
-printf '%s\n' 'not json' > "$json_output"
-`
+printf '%s\n' 'not json' > "$json_output"`,
+			wantErrSubs: []string{"not valid JSON"},
+		},
+		{
+			name:        "command failure",
+			script:      `echo "boom" >&2; exit 12`,
+			wantErrSubs: []string{"pi classifier failed", "boom"},
+		},
+		{
+			name:        "missing JSON schema extension hint",
+			script:      `echo "unknown option --json-schema" >&2; exit 2`,
+			wantErrSubs: []string{"Pi JSON Schema extension", "pi install npm:@nqbao/pi-json-schema"},
+		},
+	}
 
-	_, err := NewPiAgent(writeTempCommand(t, script)).ClassifyWithSchema(
-		t.Context(),
-		t.TempDir(),
-		"HEAD",
-		"classify me",
-		jsonRaw(`{"type":"object"}`),
-		nil,
-	)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not valid JSON")
-}
-
-func TestPiClassifyWithSchemaReportsCommandFailure(t *testing.T) {
-	skipIfWindows(t)
-
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-echo "boom" >&2
-exit 12
-`
-
-	_, err := NewPiAgent(writeTempCommand(t, script)).ClassifyWithSchema(
-		t.Context(),
-		t.TempDir(),
-		"HEAD",
-		"classify me",
-		jsonRaw(`{"type":"object"}`),
-		nil,
-	)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "pi classifier failed")
-	assert.Contains(t, err.Error(), "boom")
-}
-
-func TestPiClassifyWithSchemaHintsMissingJSONSchemaExtension(t *testing.T) {
-	skipIfWindows(t)
-
-	script := `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-echo "unknown option --json-schema" >&2
-exit 2
-`
-
-	_, err := NewPiAgent(writeTempCommand(t, script)).ClassifyWithSchema(
-		t.Context(),
-		t.TempDir(),
-		"HEAD",
-		"classify me",
-		jsonRaw(`{"type":"object"}`),
-		nil,
-	)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Pi JSON Schema extension")
-	assert.Contains(t, err.Error(), "pi install npm:@nqbao/pi-json-schema")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := writeTempCommand(t, "#!/bin/sh\ncase \"$1\" in *etxtbsy*) exit 0;; esac\n"+tt.script+"\n")
+			_, err := NewPiAgent(cmd).ClassifyWithSchema(
+				t.Context(), t.TempDir(), "HEAD", "classify me", jsonRaw(`{"type":"object"}`), nil,
+			)
+			require.Error(t, err)
+			for _, sub := range tt.wantErrSubs {
+				assert.Contains(t, err.Error(), sub)
+			}
+		})
+	}
 }
 
 func jsonRaw(s string) []byte {
