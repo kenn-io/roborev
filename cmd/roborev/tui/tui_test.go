@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1106,27 +1107,27 @@ func TestTUIFixTriggerResultMsg(t *testing.T) {
 	})
 }
 
+// openColumnOption opens the column options view and moves the cursor to
+// the option with the given id.
+func openColumnOption(t *testing.T, m model, id int) model {
+	t.Helper()
+	m, _ = updateModel(t, m, keyPressMsg('o'))
+	require.Equal(t, viewColumnOptions, m.currentView)
+	idx := slices.IndexFunc(m.colOptionsList, func(opt columnOption) bool { return opt.id == id })
+	require.GreaterOrEqual(t, idx, 0)
+	m.colOptionsIdx = idx
+	return m
+}
+
 func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	setupTuiTestEnv(t)
 
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
-	require.Equal(t, viewColumnOptions, updated.currentView)
+	updated := openColumnOption(t, m, colOptionTasksWorkflow)
 
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionTasksWorkflow {
-			idx = i
-			break
-		}
-	}
-	require.GreaterOrEqual(t, idx, 0)
-	updated.colOptionsIdx = idx
-
-	result, _ = updated.Update(keySpecialMsg(tea.KeyEnter))
+	result, _ := updated.Update(keySpecialMsg(tea.KeyEnter))
 	toggled := result.(model)
 	require.True(t, toggled.tasksEnabled, "expected tasks workflow to be enabled after toggle")
 
@@ -1134,13 +1135,8 @@ func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) { //nolint:paralle
 	closed := result.(model)
 	require.Equal(t, viewQueue, closed.currentView)
 	require.NotNil(t, cmd)
-	if msg := cmd(); msg != nil {
-		if errMsg, ok := msg.(configSaveErrMsg); ok {
-			require.Condition(t, func() bool {
-				return false
-			}, "save config failed: %v", errMsg.err)
-		}
-	}
+	errMsg, failed := cmd().(configSaveErrMsg)
+	require.False(t, failed, "save config failed: %v", errMsg.err)
 
 	cfg, err := config.LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
@@ -1153,19 +1149,7 @@ func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest /
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
-	require.Equal(t, viewColumnOptions, updated.currentView)
-
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionMouse {
-			idx = i
-			break
-		}
-	}
-	require.GreaterOrEqual(t, idx, 0)
-	updated.colOptionsIdx = idx
+	updated := openColumnOption(t, m, colOptionMouse)
 
 	result, cmd := updated.Update(keySpecialMsg(tea.KeyEnter))
 	toggled := result.(model)
@@ -1177,15 +1161,9 @@ func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest /
 	closed := result.(model)
 	require.Equal(t, viewQueue, closed.currentView)
 	require.NotNil(t, cmd)
-	msgs := collectMsgs(cmd)
-	if len(msgs) > 0 {
-		if last := msgs[len(msgs)-1]; last != nil {
-			if errMsg, ok := last.(configSaveErrMsg); ok {
-				require.Condition(t, func() bool {
-					return false
-				}, "save config failed: %v", errMsg.err)
-			}
-		}
+	for _, msg := range collectMsgs(cmd) {
+		errMsg, failed := msg.(configSaveErrMsg)
+		require.False(t, failed, "save config failed: %v", errMsg.err)
 	}
 
 	cfg, err := config.LoadGlobal()
@@ -1208,20 +1186,9 @@ func TestTUIColumnOptionsCanReEnableMouse(t *testing.T) { //nolint:paralleltest 
 	m.selectedIdx = 0
 	m.selectedJobID = 1
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
+	updated := openColumnOption(t, m, colOptionMouse)
 
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionMouse {
-			idx = i
-			break
-		}
-	}
-	require.GreaterOrEqual(t, idx, 0)
-	updated.colOptionsIdx = idx
-
-	result, _ = updated.Update(keySpecialMsg(tea.KeyEnter))
+	result, _ := updated.Update(keySpecialMsg(tea.KeyEnter))
 	disabled := result.(model)
 	require.False(t, disabled.mouseEnabled, "expected mouse to be disabled after first toggle")
 

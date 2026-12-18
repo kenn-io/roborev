@@ -509,7 +509,7 @@ func TestTUITasksViewShowsQueuedColumn(t *testing.T) {
 func TestTUIQueueNavigationBoundaries(t *testing.T) {
 	t.Parallel()
 	m := newQueueTestModel(
-		withQueueTestJobs(makeJob(1), makeJob(2), makeJob(3)),
+		withTestJobs(makeJob(1), makeJob(2), makeJob(3)),
 		withQueueTestSelection(0),
 		withQueueTestFlags(false, false, false),
 	)
@@ -532,7 +532,7 @@ func TestTUIQueueNavigationBoundaries(t *testing.T) {
 func TestTUIQueueNavigationBoundariesWithMultiRepoFilter(t *testing.T) {
 	t.Parallel()
 	m := newQueueTestModel(
-		withQueueTestJobs(makeJob(1, withRepoPath("/repo1")), makeJob(2, withRepoPath("/repo2"))),
+		withTestJobs(makeJob(1, withRepoPath("/repo1")), makeJob(2, withRepoPath("/repo2"))),
 		withQueueTestSelection(1),
 		withQueueTestFlags(true, false, false),
 	)
@@ -547,7 +547,7 @@ func TestTUIQueueNavigationBoundariesWithMultiRepoFilter(t *testing.T) {
 func TestTUINavigateDownTriggersLoadMore(t *testing.T) {
 	t.Parallel()
 	m := newQueueTestModel(
-		withQueueTestJobs(makeJob(1)),
+		withTestJobs(makeJob(1)),
 		withQueueTestSelection(0),
 		withQueueTestFlags(true, false, false),
 	)
@@ -1061,26 +1061,56 @@ func TestTUIQueueHelpShowsPauseToggleLabel(t *testing.T) {
 		"paused queue should offer a resume action in the help footer")
 }
 
-func TestTUIQueueCollapsedPanelShowsAggregatedMemberCost(t *testing.T) {
+func TestTUIQueueCollapsedPanelCost(t *testing.T) {
 	t.Parallel()
-	parent := makeJob(10, withRef("syn"), withStatus(storage.JobStatusDone),
-		withSynthesis("R", storage.PanelSummary{MembersTotal: 2, MembersTerminal: 2, MembersSucceeded: 2}))
-	memberA := makeJob(11, withPanelMember("R", "default", 0), withStatus(storage.JobStatusDone))
-	memberA.TokenUsage = `{"cost_usd":0.10,"has_cost":true}`
-	memberB := makeJob(12, withPanelMember("R", "security", 1), withStatus(storage.JobStatusDone))
-	memberB.TokenUsage = `{"cost_usd":0.25,"has_cost":true}`
+	const cost10, cost25, cost05 = `{"cost_usd":0.10,"has_cost":true}`, `{"cost_usd":0.25,"has_cost":true}`, `{"cost_usd":0.05,"has_cost":true}`
+	done := storage.PanelSummary{MembersTotal: 2, MembersTerminal: 2, MembersSucceeded: 2}
+	complete := done
+	complete.MembersCostUSD, complete.MembersCostComplete = 0.35, true
+	partial := done
+	partial.MembersWithCost, partial.MembersCostUSD = 1, 0.35
+	tests := []struct {
+		name        string
+		summary     storage.PanelSummary
+		parentUsage string
+		// members holds each cached member's TokenUsage; nil means the
+		// members were never fetched.
+		members []string
+		want    string
+	}{
+		{"summed cached member costs", done, "", []string{cost10, cost25}, "~$0.35"},
+		{"summary cost before member fetch", complete, cost05, nil, "~$0.40"},
+		{"known costs of a partial summary", partial, "", nil, "~$0.35"},
+		{"complete summary wins over stale cached members", complete, cost05, []string{"", ""}, "~$0.40"},
+		{"known costs of partial cached members", done, "", []string{cost10, `{"has_cost":false}`}, "~$0.10"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			parent := makeJob(10, withRef("syn"), withStatus(storage.JobStatusDone),
+				withSynthesis("R", tt.summary))
+			parent.TokenUsage = tt.parentUsage
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.width, m.height = 200, 30
+			m.jobs = []storage.ReviewJob{parent}
+			m.panelMembers = map[uuid.UUID][]storage.ReviewJob{}
+			if tt.members != nil {
+				var members []storage.ReviewJob
+				for i, usage := range tt.members {
+					member := makeJob(int64(11+i), withPanelMember("R", fmt.Sprintf("member-%d", i), i),
+						withStatus(storage.JobStatusDone))
+					member.TokenUsage = usage
+					members = append(members, member)
+				}
+				m.panelMembers[testUUID("R")] = members
+			}
+			m.selectedIdx, m.selectedJobID = 0, parent.ID
 
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
-	m.jobs = []storage.ReviewJob{parent}
-	m.panelMembers = map[uuid.UUID][]storage.ReviewJob{testUUID("R"): {memberA, memberB}}
-	m.selectedIdx = 0
-	m.selectedJobID = parent.ID
-
-	out := stripANSI(m.renderQueueView())
-	assert.False(t, m.expandedPanels[testUUID("R")], "panel remains collapsed")
-	assert.Contains(t, out, "~$0.35", "collapsed parent row shows summed member costs")
+			out := stripANSI(m.renderQueueView())
+			assert.False(t, m.expandedPanels[testUUID("R")], "panel remains collapsed")
+			assert.Contains(t, out, tt.want)
+		})
+	}
 }
 
 func TestTUIQueueCostCellDistinguishesMissingAmountFromZero(t *testing.T) {
@@ -1098,105 +1128,6 @@ func TestTUIQueueCostCellDistinguishesMissingAmountFromZero(t *testing.T) {
 	}
 	assert.Equal(t, "~$0.00", m.jobCostCell(free),
 		"an explicit zero remains a priced free run")
-}
-
-func TestTUIQueueCollapsedPanelShowsSummaryCostBeforeExpansion(t *testing.T) {
-	t.Parallel()
-	parent := makeJob(10, withRef("syn"), withStatus(storage.JobStatusDone),
-		withSynthesis("R", storage.PanelSummary{
-			MembersTotal:        2,
-			MembersTerminal:     2,
-			MembersSucceeded:    2,
-			MembersCostUSD:      0.35,
-			MembersCostComplete: true,
-		}))
-	parent.TokenUsage = `{"cost_usd":0.05,"has_cost":true}`
-
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
-	m.jobs = []storage.ReviewJob{parent}
-	m.panelMembers = map[uuid.UUID][]storage.ReviewJob{}
-	m.selectedIdx = 0
-	m.selectedJobID = parent.ID
-
-	out := stripANSI(m.renderQueueView())
-	assert.False(t, m.expandedPanels[testUUID("R")], "panel remains collapsed")
-	assert.Contains(t, out, "~$0.40", "collapsed parent row uses panel_summary cost before member fetch")
-}
-
-func TestTUIQueueCollapsedPanelShowsPartialSummaryCostBeforeExpansion(t *testing.T) {
-	t.Parallel()
-	parent := makeJob(10, withRef("syn"), withStatus(storage.JobStatusDone),
-		withSynthesis("R", storage.PanelSummary{
-			MembersTotal:        2,
-			MembersTerminal:     2,
-			MembersSucceeded:    2,
-			MembersWithCost:     1,
-			MembersCostUSD:      0.35,
-			MembersCostComplete: false,
-		}))
-
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
-	m.jobs = []storage.ReviewJob{parent}
-	m.panelMembers = map[uuid.UUID][]storage.ReviewJob{}
-	m.selectedIdx = 0
-	m.selectedJobID = parent.ID
-
-	out := stripANSI(m.renderQueueView())
-	assert.False(t, m.expandedPanels[testUUID("R")], "panel remains collapsed")
-	assert.Contains(t, out, "~$0.35", "collapsed parent row shows known member costs even when partial")
-}
-
-func TestTUIQueueCollapsedPanelUsesSummaryCostWhenMemberCacheStale(t *testing.T) {
-	t.Parallel()
-	parent := makeJob(10, withRef("syn"), withStatus(storage.JobStatusDone),
-		withSynthesis("R", storage.PanelSummary{
-			MembersTotal:        2,
-			MembersTerminal:     2,
-			MembersSucceeded:    2,
-			MembersCostUSD:      0.35,
-			MembersCostComplete: true,
-		}))
-	parent.TokenUsage = `{"cost_usd":0.05,"has_cost":true}`
-	memberA := makeJob(11, withPanelMember("R", "default", 0), withStatus(storage.JobStatusDone))
-	memberB := makeJob(12, withPanelMember("R", "security", 1), withStatus(storage.JobStatusDone))
-
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
-	m.jobs = []storage.ReviewJob{parent}
-	m.panelMembers = map[uuid.UUID][]storage.ReviewJob{testUUID("R"): {memberA, memberB}}
-	m.selectedIdx = 0
-	m.selectedJobID = parent.ID
-
-	out := stripANSI(m.renderQueueView())
-	assert.False(t, m.expandedPanels[testUUID("R")], "panel remains collapsed")
-	assert.Contains(t, out, "~$0.40", "complete panel_summary cost wins over stale cached members")
-}
-
-func TestTUIQueueCollapsedPanelShowsPartialCachedMemberCost(t *testing.T) {
-	t.Parallel()
-	parent := makeJob(10, withRef("syn"), withStatus(storage.JobStatusDone),
-		withSynthesis("R", storage.PanelSummary{MembersTotal: 2, MembersTerminal: 2, MembersSucceeded: 2}))
-	memberA := makeJob(11, withPanelMember("R", "default", 0), withStatus(storage.JobStatusDone))
-	memberA.TokenUsage = `{"cost_usd":0.10,"has_cost":true}`
-	memberB := makeJob(12, withPanelMember("R", "security", 1), withStatus(storage.JobStatusDone))
-	memberB.TokenUsage = `{"has_cost":false}`
-
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
-	m.jobs = []storage.ReviewJob{parent}
-	m.panelMembers = map[uuid.UUID][]storage.ReviewJob{testUUID("R"): {memberA, memberB}}
-	m.selectedIdx = 0
-	m.selectedJobID = parent.ID
-
-	out := stripANSI(m.renderQueueView())
-	assert.False(t, m.expandedPanels[testUUID("R")], "panel remains collapsed")
-	assert.Contains(t, out, "~$0.10", "collapsed parent row shows known cached member costs even when partial")
 }
 
 func TestTUIQueueTableRendersWithinWidth(t *testing.T) {
@@ -1365,80 +1296,37 @@ func TestTUILoadingMoreNotClearedOnGenericError(t *testing.T) {
 	require.Error(t, m2.err)
 }
 
-func TestTUIPaginationBlockedWhileLoadingJobs(t *testing.T) {
+func TestTUIPaginationWhileLoadingJobs(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.loadingJobs = true
-	m.hasMore = true
-	m.loadingMore = false
-
-	m.jobs = []storage.ReviewJob{makeJob(1)}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	m2, cmd := pressKey(m, 'j')
-
-	assert.False(t, m2.loadingMore)
-	assert.Nil(t, cmd)
-}
-
-func TestTUIPaginationAllowedWhenNotLoadingJobs(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.loadingJobs = false
-	m.hasMore = true
-	m.loadingMore = false
-
-	m.jobs = []storage.ReviewJob{makeJob(1)}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	m2, cmd := pressKey(m, 'j')
-
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIPaginationAllowedForMultiRepoFilter(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.loadingJobs = false
-	m.hasMore = true
-	m.loadingMore = false
-	m.activeRepoFilter = []string{"/repo/a", "/repo/b"}
-
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRepoPath("/repo/a")),
+	tests := []struct {
+		name        string
+		loadingJobs bool
+		repoFilter  []string
+		key         tea.Msg
+		wantFetch   bool
+	}{
+		{"j blocked while loading jobs", true, nil, keyPressMsg('j'), false},
+		{"j allowed when not loading jobs", false, nil, keyPressMsg('j'), true},
+		{"j allowed for multi-repo filter", false, []string{"/repo/a", "/repo/b"}, keyPressMsg('j'), true},
+		{"page down blocked while loading jobs", true, nil, keySpecialMsg(tea.KeyPgDown), false},
 	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.currentView = viewQueue
+			m.loadingJobs = tt.loadingJobs
+			m.hasMore = true
+			m.height = 30
+			m.activeRepoFilter = tt.repoFilter
+			m.jobs = []storage.ReviewJob{makeJob(1, withRepoPath("/repo/a"))}
+			m.selectedIdx, m.selectedJobID = 0, 1
 
-	m2, cmd := pressKey(m, 'j')
-
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIPageDownBlockedWhileLoadingJobs(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.loadingJobs = true
-	m.hasMore = true
-	m.loadingMore = false
-	m.height = 30
-
-	m.jobs = []storage.ReviewJob{makeJob(1)}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	m2, cmd := pressSpecial(m, tea.KeyPgDown)
-
-	assert.False(t, m2.loadingMore)
-	assert.Nil(t, cmd)
+			m2, cmd := updateModel(t, m, tt.key)
+			assert.Equal(t, tt.wantFetch, m2.loadingMore)
+			assert.Equal(t, tt.wantFetch, cmd != nil)
+		})
+	}
 }
 
 func TestTUIPageUpDownMovesSelection(t *testing.T) {
@@ -1567,7 +1455,7 @@ func TestTUIResizeBehavior(t *testing.T) {
 			}
 
 			m := newQueueTestModel(
-				withQueueTestJobs(jobs...),
+				withTestJobs(jobs...),
 				withQueueTestFlags(true, tt.loadingMore, tt.loadingJobs),
 			)
 			m.activeRepoFilter = tt.activeFilters
@@ -1815,7 +1703,7 @@ func TestTUIQueueNoScrollIndicatorPads(t *testing.T) {
 
 func setupQueue(jobs []storage.ReviewJob, selectedIdx int) model {
 	m := newQueueTestModel(
-		withQueueTestJobs(jobs...),
+		withTestJobs(jobs...),
 		withQueueTestSelection(selectedIdx),
 	)
 	return m
@@ -2073,15 +1961,8 @@ func TestTUIClosedHideClosedStats(t *testing.T) {
 	}
 }
 
-type queueTestModelOption func(*model)
-
-func withQueueTestJobs(jobs ...storage.ReviewJob) queueTestModelOption {
-	return func(m *model) {
-		m.jobs = jobs
-	}
-}
-
-func withQueueTestSelection(idx int) queueTestModelOption {
+// withQueueTestSelection selects the job at idx, deriving its ID.
+func withQueueTestSelection(idx int) testModelOption {
 	return func(m *model) {
 		m.selectedIdx = idx
 		if len(m.jobs) > 0 && idx >= 0 && idx < len(m.jobs) {
@@ -2090,7 +1971,7 @@ func withQueueTestSelection(idx int) queueTestModelOption {
 	}
 }
 
-func withQueueTestFlags(hasMore, loadingMore, loadingJobs bool) queueTestModelOption {
+func withQueueTestFlags(hasMore, loadingMore, loadingJobs bool) testModelOption {
 	return func(m *model) {
 		m.hasMore = hasMore
 		m.loadingMore = loadingMore
@@ -2098,13 +1979,8 @@ func withQueueTestFlags(hasMore, loadingMore, loadingJobs bool) queueTestModelOp
 	}
 }
 
-func newQueueTestModel(opts ...queueTestModelOption) model {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	for _, opt := range opts {
-		opt(&m)
-	}
-	return m
+func newQueueTestModel(opts ...testModelOption) model {
+	return initTestModel(append([]testModelOption{withCurrentView(viewQueue)}, opts...)...)
 }
 
 func assertFlashMessage(t *testing.T, m model, view viewKind, msg string) {
@@ -2440,13 +2316,7 @@ func TestColumnOptionsMouseClickSentinel(t *testing.T) {
 	require.Equal(t, viewColumnOptions, m.currentView)
 
 	// Find the borders option (first sentinel, has a separator line before it).
-	bordersIdx := -1
-	for i, opt := range m.colOptionsList {
-		if opt.id == colOptionBorders {
-			bordersIdx = i
-			break
-		}
-	}
+	bordersIdx := slices.IndexFunc(m.colOptionsList, func(opt columnOption) bool { return opt.id == colOptionBorders })
 	require.NotEqual(t, -1, bordersIdx)
 
 	// Borders is at row = 2 + bordersIdx + 1 (separator line).

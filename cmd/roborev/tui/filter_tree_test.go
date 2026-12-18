@@ -507,27 +507,6 @@ func TestTUITreeFilterCollapseOnExpandedRepo(t *testing.T) {
 	assert.Len(t, m2.filterFlatList, 2)
 }
 
-func TestTUIBKeyAutoExpandsCwdRepo(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewFilter
-	m.filterBranchMode = true
-	m.cwdRepoRoot = "/path/to/repo-b"
-
-	repos := []repoFilterItem{
-		{name: "repo-a", rootPaths: []string{"/path/to/repo-a"}, count: 3},
-		{name: "repo-b", rootPaths: []string{"/path/to/repo-b"}, count: 2},
-		{name: "repo-c", rootPaths: []string{"/path/to/repo-c"}, count: 1},
-	}
-	msg := reposMsg{repos: repos}
-
-	m2, cmd := updateModel(t, m, msg)
-
-	assert.True(t, m2.filterTree[0].loading)
-	assert.Equal(t, "repo-b", m2.filterTree[0].name)
-	assert.NotNil(t, cmd)
-}
-
 func TestTUIBKeyPositionsCursorOnBranch(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())

@@ -221,62 +221,32 @@ func TestTUIBranchFilterCombinedWithRepoFilter(t *testing.T) {
 	assert.False(t, len(visible) > 0 && (visible[0].RepoPath != "/path/to/repo-a" || visible[0].Branch != "main"))
 }
 
-func TestTUINavigateDownLoadsMoreWhenBranchFiltered(t *testing.T) {
+func TestTUINavigateLoadsMoreWhenBranchFiltered(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
+	tests := []struct {
+		name string
+		msg  tea.Msg
+	}{
+		{"down", keySpecialMsg(tea.KeyDown)},
+		{"j", keyPressMsg('j')},
+		{"page down", keySpecialMsg(tea.KeyPgDown)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
+			m.selectedIdx, m.selectedJobID = 0, 1
+			m.hasMore = true
+			m.activeBranchFilter = "feature"
+			m.currentView = viewQueue
+			m.height = 20
 
-	m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.hasMore = true
-	m.loadingMore = false
-	m.loadingJobs = false
-	m.activeBranchFilter = "feature"
-	m.currentView = viewQueue
-
-	m2, cmd := pressSpecial(m, tea.KeyDown)
-
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUINavigateJKeyLoadsMoreWhenBranchFiltered(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.hasMore = true
-	m.loadingMore = false
-	m.loadingJobs = false
-	m.activeBranchFilter = "feature"
-	m.currentView = viewQueue
-
-	m2, cmd := pressKey(m, 'j')
-
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIPageDownLoadsMoreWhenBranchFiltered(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.hasMore = true
-	m.loadingMore = false
-	m.loadingJobs = false
-	m.activeBranchFilter = "feature"
-	m.currentView = viewQueue
-	m.height = 20
-
-	m2, cmd := pressSpecial(m, tea.KeyPgDown)
-
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
+			m2, cmd := updateModel(t, m, tt.msg)
+			assert.True(t, m2.loadingMore)
+			assert.NotNil(t, cmd)
+		})
+	}
 }
 
 func TestTUIBranchFilterClearTriggersRefetch(t *testing.T) {

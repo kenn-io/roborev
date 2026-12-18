@@ -3306,136 +3306,90 @@ func TestPaneLogPaginateNavFailedReviewCarriesJobID(t *testing.T) {
 // followSelectionChange, which it calls itself.
 // ---------------------------------------------------------------------------
 
-// TestPaginationAutoNavClosesStaleFixPanelViewReviewFailedJob covers the
-// viewReview arm's Failed-job sub-case, the one the reviewer named
-// explicitly: pagination lands on a failed job and installs a synthesized
-// review while a fix panel bound to the PREVIOUS job is still open.
-func TestPaginationAutoNavClosesStaleFixPanelViewReviewFailedJob(t *testing.T) {
+func TestPaginationAutoNavFixPanel(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(
-		withCurrentView(viewReview),
-		withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-		withSelection(0, 2),
-	)
-	m.paginateNav = viewReview
-	m.loadingMore = true
-	// A fix panel is open, bound to job 2 -- the job pagination is about to
-	// navigate AWAY from.
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-	m.fixPromptText = "unsubmitted fix prompt"
-
-	res, _ := m.handleJobsMsg(jobsMsg{
-		append: true,
-		jobs: []storage.ReviewJob{
-			{ID: 5, Status: storage.JobStatusFailed, Error: "boom"},
+	tests := []struct {
+		name   string
+		view   viewKind
+		newJob storage.ReviewJob
+		// panelJobID is the job the open fix panel is bound to; job 2 is
+		// the job pagination navigates away from.
+		panelJobID int64
+		wantOpen   bool
+		extra      func(t *testing.T, got model, cmd tea.Cmd)
+	}{
+		{
+			// The Failed sub-case installs a synthesized review and falls
+			// through to the end of handleJobsMsg.
+			name:       "review view failed job",
+			view:       viewReview,
+			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusFailed, Error: "boom"},
+			panelJobID: 2,
+			extra: func(t *testing.T, got model, _ tea.Cmd) {
+				require.NotNil(t, got.currentReview)
+				assert.Equal(t, int64(5), got.currentReview.JobID)
+			},
 		},
-	})
-	got := res.(model)
+		{
+			// The Done sub-case dispatches a fetch and returns early; the
+			// early return must not skip the panel cleanup.
+			name:       "review view done job",
+			view:       viewReview,
+			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
+			panelJobID: 2,
+			extra: func(t *testing.T, _ model, cmd tea.Cmd) {
+				require.NotNil(t, cmd, "the Done sub-case dispatches a review fetch")
+			},
+		},
+		{
+			name:       "prompt view",
+			view:       viewKindPrompt,
+			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
+			panelJobID: 2,
+		},
+		{
+			// A panel already bound to the job pagination selects is left
+			// alone. The prompt arm is used because splitActive() excludes
+			// viewKindPrompt, so the earlier closeFixPanelIfJobChanged call
+			// at the top of handleJobsMsg does not run and the guard in the
+			// pagination block is what is under test.
+			name:       "prompt view keeps panel bound to new selection",
+			view:       viewKindPrompt,
+			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
+			panelJobID: 5,
+			wantOpen:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := splitModel(
+				withCurrentView(tt.view),
+				withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
+				withSelection(0, 2),
+			)
+			m.paginateNav = tt.view
+			m.loadingMore = true
+			m.reviewFixPanelOpen = true
+			m.fixPromptJobID = tt.panelJobID
+			m.fixPromptText = "unsubmitted fix prompt"
 
-	require.Equal(int64(5), got.selectedJobID, "pagination must have navigated to the new job")
-	require.NotNil(got.currentReview)
-	assert.Equal(int64(5), got.currentReview.JobID)
-	assert.False(got.reviewFixPanelOpen,
-		"a fix panel bound to the job pagination navigated AWAY from must not survive the jump")
-	assert.Equal(int64(0), got.fixPromptJobID,
-		"must not stay bound to the stale job -- a later submission would target the wrong review")
-}
+			res, cmd := m.handleJobsMsg(jobsMsg{append: true, jobs: []storage.ReviewJob{tt.newJob}})
+			got := res.(model)
 
-// TestPaginationAutoNavClosesStaleFixPanelViewReviewDoneJob covers the
-// viewReview arm's Done-job sub-case, which dispatches a fetch and RETURNS
-// EARLY -- verifying the fix panel is still closed on that early-return path,
-// not only the Failed sub-case that falls through to the function's end.
-func TestPaginationAutoNavClosesStaleFixPanelViewReviewDoneJob(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(
-		withCurrentView(viewReview),
-		withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-		withSelection(0, 2),
-	)
-	m.paginateNav = viewReview
-	m.loadingMore = true
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-
-	res, cmd := m.handleJobsMsg(jobsMsg{
-		append: true,
-		jobs:   []storage.ReviewJob{{ID: 5, Status: storage.JobStatusDone}},
-	})
-	got := res.(model)
-
-	require.NotNil(cmd, "the Done sub-case dispatches a review fetch and returns early")
-	require.Equal(int64(5), got.selectedJobID)
-	assert.False(got.reviewFixPanelOpen, "the early return must not skip the panel cleanup")
-	assert.Equal(int64(0), got.fixPromptJobID)
-}
-
-// TestPaginationAutoNavClosesStaleFixPanelPromptView covers the
-// viewKindPrompt arm -- the second switch case the reviewer asked to audit
-// alongside viewReview.
-func TestPaginationAutoNavClosesStaleFixPanelPromptView(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(
-		withCurrentView(viewKindPrompt),
-		withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-		withSelection(0, 2),
-	)
-	m.paginateNav = viewKindPrompt
-	m.loadingMore = true
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-
-	res, _ := m.handleJobsMsg(jobsMsg{
-		append: true,
-		jobs:   []storage.ReviewJob{{ID: 5, Status: storage.JobStatusDone}},
-	})
-	got := res.(model)
-
-	require.Equal(int64(5), got.selectedJobID)
-	assert.False(got.reviewFixPanelOpen,
-		"the prompt-view arm must not leave a panel bound to the job pagination navigated away from")
-	assert.Equal(int64(0), got.fixPromptJobID)
-}
-
-// TestPaginationAutoNavKeepsFixPanelBoundToNewSelection is the negative
-// case: a panel already bound to the job pagination is ABOUT TO select must
-// be left alone -- closeFixPanelIfJobChanged only acts when the job actually
-// changed. Uses the viewKindPrompt arm deliberately: splitActive() excludes
-// viewKindPrompt, so the EARLIER splitActive()-gated closeFixPanelIfJobChanged
-// call near the top of handleJobsMsg (which compares against the selection
-// BEFORE this pagination jump, still job 2 here) does not run and cannot
-// interfere -- the panel reaches this block still bound to job 5 so the fix's
-// own guard is what's actually under test.
-func TestPaginationAutoNavKeepsFixPanelBoundToNewSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(
-		withCurrentView(viewKindPrompt),
-		withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-		withSelection(0, 2),
-	)
-	m.paginateNav = viewKindPrompt
-	m.loadingMore = true
-	// Panel already bound to job 5 -- the job pagination is about to select.
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 5
-
-	res, _ := m.handleJobsMsg(jobsMsg{
-		append: true,
-		jobs:   []storage.ReviewJob{{ID: 5, Status: storage.JobStatusDone}},
-	})
-	got := res.(model)
-
-	require.Equal(int64(5), got.selectedJobID)
-	assert.True(got.reviewFixPanelOpen, "a panel already bound to the newly selected job must be left alone")
-	assert.Equal(int64(5), got.fixPromptJobID)
+			require.Equal(t, int64(5), got.selectedJobID, "pagination must have navigated to the new job")
+			assert.Equal(t, tt.wantOpen, got.reviewFixPanelOpen)
+			wantFixJob := int64(0)
+			if tt.wantOpen {
+				wantFixJob = 5
+			}
+			assert.Equal(t, wantFixJob, got.fixPromptJobID,
+				"a panel must not stay bound to the job pagination navigated away from")
+			if tt.extra != nil {
+				tt.extra(t, got, cmd)
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -7785,88 +7739,6 @@ func TestFailedPanelRerunKeepsInterleavedRowState(t *testing.T) {
 	assert.Error(got.err, "the failure itself is still surfaced")
 }
 
-// TestStackedNavigateAwayAndBackAbandonsPendingOpen covers the stacked half
-// of the abandonment rule: followSelectionChange used to early-return
-// outside split layout, so navigating X -> Y -> X in stacked mode left the
-// pending-open intent armed and the original dispatch gen-fresh -- when the
-// abandoned response finally landed, it was accepted and opened X's review
-// with no fresh keypress. The rule is layout-independent: the selection
-// leaving a job abandons its pending requests, whoever moves it.
-func TestStackedNavigateAwayAndBackAbandonsPendingOpen(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
-
-	// Enter on job 2 (done): dispatches the ordinary fetch, arms the
-	// pending-open intent.
-	res, cmd := m.handleEnterKey()
-	got := res.(model)
-	require.NotNil(cmd)
-	require.Equal(int64(2), got.pendingReviewOpenJobID)
-	seqA := got.reviewFetchSeq
-	genA := got.detailFollowGen
-
-	// Away to job 3 and back to job 2, both before the response lands.
-	away, _ := pressSpecial(got, tea.KeyUp)
-	require.Equal(int64(3), away.selectedJobID, "sanity: selection moved away")
-	assert.Equal(int64(0), away.pendingReviewOpenJobID,
-		"navigating away abandons the pending open, in stacked too")
-	back, _ := pressSpecial(away, tea.KeyDown)
-	require.Equal(int64(2), back.selectedJobID, "sanity: selection returned")
-
-	// The abandoned response lands: jobID matches again, but the two
-	// selection changes each bumped the gen, and with the intent disarmed
-	// the response is un-rescuable -- it must not open the review.
-	res2, _ := back.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	final := res2.(model)
-	assert.Equal(viewQueue, final.currentView,
-		"an abandoned request's response must not open the review after navigating back")
-}
-
-// TestStackedNavigateAwayAndBackAbandonsPendingFixPanel is the fix-panel
-// twin: F on X, navigate away and back, X's response arrives -- the panel
-// must not spring open for a request the user walked away from.
-func TestStackedNavigateAwayAndBackAbandonsPendingFixPanel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
-	m.tasksEnabled = true
-
-	res, cmd := m.handleFixKey()
-	got := res.(model)
-	require.NotNil(cmd)
-	require.True(got.reviewFixPanelPending)
-	require.Equal(int64(2), got.fixPromptJobID)
-	seqA := got.reviewFetchSeq
-	genA := got.detailFollowGen
-
-	away, _ := pressSpecial(got, tea.KeyUp)
-	require.Equal(int64(3), away.selectedJobID, "sanity: selection moved away")
-	assert.False(away.reviewFixPanelPending,
-		"navigating away abandons the pending fix panel, in stacked too")
-	assert.Equal(int64(0), away.fixPromptJobID)
-	back, _ := pressSpecial(away, tea.KeyDown)
-	require.Equal(int64(2), back.selectedJobID)
-
-	res2, _ := back.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	final := res2.(model)
-	assert.False(final.reviewFixPanelOpen,
-		"an abandoned F's response must not spring the fix panel open after navigating back")
-	assert.Equal(viewQueue, final.currentView)
-}
-
 // TestSplitBackNormalizesHiddenSelectionAndRefills: the split-specific esc
 // and q shortcuts back to the list used to bypass normalizeSelectionIfHidden,
 // so after closing a review with hideClosed enabled the selection stayed on
@@ -7907,81 +7779,79 @@ func TestSplitBackNormalizesHiddenSelectionAndRefills(t *testing.T) {
 	}
 }
 
-// TestStackedMouseWheelAwayAbandonsPendingOpen is the mouse twin of
-// TestStackedNavigateAwayAndBackAbandonsPendingOpen: mouse events never pass
-// through handleKeyMsg's viewQueue wrapper, so the stacked wheel paths used
-// to move the selection while skipping the abandonment chokepoint -- the
-// pending-open intent stayed armed for a job the cursor already left.
-func TestStackedMouseWheelAwayAbandonsPendingOpen(t *testing.T) {
+// The abandonment rule is layout-independent: the selection leaving a job
+// abandons its pending requests, whoever moves it. followSelectionChange
+// used to early-return outside split layout, and mouse events never pass
+// through handleKeyMsg's viewQueue wrapper, so navigating X -> Y -> X in
+// stacked mode left the pending intent armed and the original dispatch
+// gen-fresh: the abandoned response then opened X's review, or sprang the
+// fix panel open, with no fresh keypress.
+func TestStackedNavigateAwayAndBackAbandonsPendingRequest(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
+	intents := []struct {
+		name  string
+		arm   func(m model) (tea.Model, tea.Cmd)
+		armed func(m model) bool
+	}{
+		{
+			name:  "open",
+			arm:   func(m model) (tea.Model, tea.Cmd) { return m.handleEnterKey() },
+			armed: func(m model) bool { return m.pendingReviewOpenJobID != 0 },
+		},
+		{
+			name: "fix panel",
+			arm: func(m model) (tea.Model, tea.Cmd) {
+				m.tasksEnabled = true
+				return m.handleFixKey()
+			},
+			armed: func(m model) bool { return m.reviewFixPanelPending || m.fixPromptJobID != 0 },
+		},
+	}
+	// Row y math for clicks: 5 chrome rows (title, status, update, header,
+	// separator), then data rows -- job 3 at y=5 (idx 0), job 2 at y=6.
+	moves := []struct {
+		name       string
+		away, back tea.Msg
+	}{
+		{"keys", keySpecialMsg(tea.KeyUp), keySpecialMsg(tea.KeyDown)},
+		{"wheel", mouseWheelAt(0, 0, tea.MouseWheelUp), mouseWheelAt(0, 0, tea.MouseWheelDown)},
+		{"click", mouseLeftClick(4, 5), mouseLeftClick(4, 6)},
+	}
+	for _, intent := range intents {
+		for _, move := range moves {
+			t.Run(intent.name+"/"+move.name, func(t *testing.T) {
+				t.Parallel()
+				m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
+					withTestJobs(testQueueJobs()...), withSelection(1, 2))
+				m.layout = splitlayout.Stacked
 
-	res, cmd := m.handleEnterKey()
-	got := res.(model)
-	require.NotNil(cmd)
-	require.Equal(int64(2), got.pendingReviewOpenJobID)
-	seqA := got.reviewFetchSeq
-	genA := got.detailFollowGen
+				res, cmd := intent.arm(m)
+				got := res.(model)
+				require.NotNil(t, cmd)
+				require.True(t, intent.armed(got))
+				seqA := got.reviewFetchSeq
+				genA := got.detailFollowGen
 
-	away, _ := updateModel(t, got, mouseWheelAt(0, 0, tea.MouseWheelUp))
-	require.Equal(int64(3), away.selectedJobID, "sanity: wheel moved the selection away")
-	assert.Equal(int64(0), away.pendingReviewOpenJobID,
-		"wheel navigation away abandons the pending open, like the arrow keys")
-	back, _ := updateModel(t, away, mouseWheelAt(0, 0, tea.MouseWheelDown))
-	require.Equal(int64(2), back.selectedJobID, "sanity: selection returned")
+				away, _ := updateModel(t, got, move.away)
+				require.Equal(t, int64(3), away.selectedJobID, "sanity: selection moved away")
+				assert.False(t, intent.armed(away), "navigating away abandons the pending request")
+				back, _ := updateModel(t, away, move.back)
+				require.Equal(t, int64(2), back.selectedJobID, "sanity: selection returned")
 
-	res2, _ := back.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	final := res2.(model)
-	assert.Equal(viewQueue, final.currentView,
-		"an abandoned request's response must not open the review after wheeling back")
-}
-
-// TestStackedMouseClickAwayAbandonsPendingFixPanel is the click/fix-panel
-// twin: F on X, click Y's row, click back to X -- clicks bypassed the
-// chokepoint the same way the wheel did, so X's late response sprang the
-// fix panel open for a request the user walked away from.
-func TestStackedMouseClickAwayAbandonsPendingFixPanel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
-	m.tasksEnabled = true
-
-	res, cmd := m.handleFixKey()
-	got := res.(model)
-	require.NotNil(cmd)
-	require.True(got.reviewFixPanelPending)
-	require.Equal(int64(2), got.fixPromptJobID)
-	seqA := got.reviewFetchSeq
-	genA := got.detailFollowGen
-
-	// Row y math: 5 chrome rows (title, status, update, header, separator),
-	// then data rows -- job 3 at y=5 (idx 0), job 2 at y=6 (idx 1).
-	away, _ := updateModel(t, got, mouseLeftClick(4, 5))
-	require.Equal(int64(3), away.selectedJobID, "sanity: click moved the selection away")
-	assert.False(away.reviewFixPanelPending,
-		"click navigation away abandons the pending fix panel, like the arrow keys")
-	assert.Equal(int64(0), away.fixPromptJobID)
-	back, _ := updateModel(t, away, mouseLeftClick(4, 6))
-	require.Equal(int64(2), back.selectedJobID, "sanity: selection returned")
-
-	res2, _ := back.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	final := res2.(model)
-	assert.False(final.reviewFixPanelOpen,
-		"an abandoned F's response must not spring the fix panel open after clicking back")
-	assert.Equal(viewQueue, final.currentView)
+				// The abandoned response lands with a matching jobID, but the
+				// selection changes bumped the gen and the intent is disarmed.
+				res2, _ := back.handleReviewMsg(reviewMsg{
+					review: splitTestReview(), jobID: 2,
+					fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
+				})
+				final := res2.(model)
+				assert.Equal(t, viewQueue, final.currentView,
+					"an abandoned request's response must not open the review")
+				assert.False(t, final.reviewFixPanelOpen,
+					"an abandoned F's response must not spring the fix panel open")
+			})
+		}
+	}
 }
 
 // TestStackedNormalizationDisarmsPendingFixPanel is the stacked twin of
