@@ -30,80 +30,82 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 		cmd.Printf("Waiting for review to complete...")
 	}
 
-	// Poll with exponential backoff
-	pollInterval := pollStartInterval
-	maxInterval := pollMaxInterval
-	unknownStatusCount := 0
-	const maxUnknownRetries = 10 // Give up after 10 consecutive unknown statuses
-
-	for {
+	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollMaxInterval, func() (*storage.ReviewJob, error) {
 		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
 			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
-				return err
+				return nil, err
 			}
-			return fmt.Errorf("failed to check job status: %w", err)
+			return nil, fmt.Errorf("failed to check job status: %w", err)
 		}
+		return job, nil
+	})
+	if err != nil {
+		return err
+	}
 
+	switch job.Status {
+	case storage.JobStatusDone:
+		if !quiet {
+			cmd.Printf(" done!\n\n")
+		}
+		return showReview(cmd, ep, jobID, quiet, all)
+	case storage.JobStatusFailed:
+		if !quiet {
+			cmd.Printf(" failed!\n")
+		}
+		return fmt.Errorf("review failed: %s", job.Error)
+	case storage.JobStatusCanceled:
+		if !quiet {
+			cmd.Printf(" canceled!\n")
+		}
+		return fmt.Errorf("review was canceled")
+	default: // storage.JobStatusSkipped
+		// No agent ran, so there is no verdict to report or fail on.
+		if !quiet {
+			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
+		}
+		return nil
+	}
+}
+
+// pollJobStatus calls getJob until the job is done, failed, canceled or
+// skipped and returns it, backing off 1.5x from interval up to maxInterval.
+// Unknown statuses are polled through for forward compatibility (the daemon
+// may be newer than the CLI), up to 10 in a row.
+func pollJobStatus(
+	ctx context.Context, cmd *cobra.Command, quiet bool,
+	interval, maxInterval time.Duration,
+	getJob func() (*storage.ReviewJob, error),
+) (*storage.ReviewJob, error) {
+	const maxUnknownRetries = 10
+	unknownStatusCount := 0
+	for {
+		job, err := getJob()
+		if err != nil {
+			return nil, err
+		}
 		switch job.Status {
-		case storage.JobStatusDone:
-			if !quiet {
-				cmd.Printf(" done!\n\n")
-			}
-			// Fetch and display the review
-			return showReview(cmd, ep, jobID, quiet, all)
-
-		case storage.JobStatusFailed:
-			if !quiet {
-				cmd.Printf(" failed!\n")
-			}
-			return fmt.Errorf("review failed: %s", job.Error)
-
-		case storage.JobStatusCanceled:
-			if !quiet {
-				cmd.Printf(" canceled!\n")
-			}
-			return fmt.Errorf("review was canceled")
-
-		case storage.JobStatusSkipped:
-			// No agent ran, so there is no verdict to report or fail on.
-			if !quiet {
-				cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
-			}
-			return nil
-
+		case storage.JobStatusDone, storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
+			return job, nil
 		case storage.JobStatusQueued, storage.JobStatusRunning:
-			// Still in progress, continue polling
-			unknownStatusCount = 0 // Reset counter on known status
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(pollInterval):
-			}
-			if pollInterval < maxInterval {
-				pollInterval = min(
-					// 1.5x backoff
-					pollInterval*3/2, maxInterval)
-			}
-
+			unknownStatusCount = 0
 		default:
-			// Unknown status - treat as transient for forward-compatibility
-			// (daemon may add new statuses in the future)
 			unknownStatusCount++
 			if unknownStatusCount >= maxUnknownRetries {
-				return fmt.Errorf("received unknown status %q %d times, giving up (daemon may be newer than CLI)", job.Status, unknownStatusCount)
+				return nil, fmt.Errorf("received unknown status %q %d times, giving up (daemon may be newer than CLI)", job.Status, unknownStatusCount)
 			}
 			if !quiet {
 				cmd.Printf("\n(unknown status %q, continuing to poll...)", job.Status)
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(pollInterval):
-			}
-			if pollInterval < maxInterval {
-				pollInterval = min(pollInterval*3/2, maxInterval)
-			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
+		if interval < maxInterval {
+			interval = min(interval*3/2, maxInterval)
 		}
 	}
 }
