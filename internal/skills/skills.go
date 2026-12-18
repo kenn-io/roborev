@@ -27,12 +27,6 @@ var claudeSkills embed.FS
 //go:embed codex/*/SKILL.md codex/*/agents/openai.yaml
 var codexSkills embed.FS
 
-//go:embed droid/*/SKILL.md
-var droidSkills embed.FS
-
-//go:embed grok/*/SKILL.md
-var grokSkills embed.FS
-
 // Agent represents a supported AI agent
 type Agent string
 
@@ -69,8 +63,8 @@ type embeddedSkill struct {
 var supportedAgents = []agentSpec{
 	{agent: AgentClaude, configDirName: ".claude", configDirEnv: "CLAUDE_CONFIG_DIR", embedFS: claudeSkills, embedDir: "claude"},
 	{agent: AgentCodex, configDirName: ".codex", configDirEnv: "CODEX_HOME", embedFS: codexSkills, embedDir: "codex"},
-	{agent: AgentDroid, configDirName: ".factory", embedFS: droidSkills, embedDir: "droid"},
-	{agent: AgentGrok, configDirName: ".grok", configDirEnv: "GROK_HOME", embedFS: grokSkills, embedDir: "grok"},
+	{agent: AgentDroid, configDirName: ".factory", embedFS: codexSkills, embedDir: "codex"},
+	{agent: AgentGrok, configDirName: ".grok", configDirEnv: "GROK_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentCopilot, configDirName: ".copilot", configDirEnv: "COPILOT_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentCursor, configDirName: ".cursor", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentGemini, configDirName: ".gemini", configDirEnv: "GEMINI_CLI_HOME", embedFS: codexSkills, embedDir: "codex"},
@@ -314,7 +308,7 @@ func embeddedSkillsForAgent(spec agentSpec) ([]embeddedSkill, error) {
 			return nil, fmt.Errorf("read %s/SKILL.md: %w", dirName, err)
 		}
 
-		content = renderAgentSkill(spec, content)
+		content = renderAgentSkill(spec, dirName, content)
 		name, desc := parseFrontmatter(content)
 		if name == "" {
 			name = dirName
@@ -752,9 +746,12 @@ func ConfigDir(agent Agent) (string, error) {
 	return agentConfigDir(home, spec)
 }
 
-func renderAgentSkill(spec agentSpec, content []byte) []byte {
+func renderAgentSkill(spec agentSpec, dirName string, content []byte) []byte {
 	if spec.embedDir != "codex" || spec.agent == AgentCodex {
 		return content
+	}
+	if derivation, ok := lookupDerivationSpec(spec.agent); ok {
+		return applySkillDerivation(derivation, dirName, content)
 	}
 	text := string(content)
 	name, _ := parseFrontmatter(content)
