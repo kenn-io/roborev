@@ -489,22 +489,8 @@ func (m model) handleCtrlCloseReview(
 	restoreSelection := false
 	if m.hideClosed && newState &&
 		m.selectedJobID == params.JobID {
-		idx := m.findPrevVisibleJob(m.selectedIdx)
-		if idx < 0 {
-			idx = m.findNextVisibleJob(m.selectedIdx)
-		}
-		if idx < 0 {
-			idx = m.findFirstVisibleJob()
-		}
-		if idx >= 0 {
-			m.selectedIdx = idx
-			m.updateSelectedJobID()
-			restoreSelection = true
-		} else {
-			m.selectedIdx = -1
-			m.selectedJobID = 0
-			restoreSelection = true
-		}
+		m.selectNearestVisibleOrClear(m.selectedIdx)
+		restoreSelection = true
 	}
 
 	closeCmd := m.closeReviewInBackground(
@@ -566,20 +552,7 @@ func (m model) handleCtrlCancelJob(
 	prevSelected := m.selectedJobID
 	restoreSelection := false
 	if m.hideClosed && m.selectedJobID == params.JobID {
-		idx := m.findPrevVisibleJob(m.selectedIdx)
-		if idx < 0 {
-			idx = m.findNextVisibleJob(m.selectedIdx)
-		}
-		if idx < 0 {
-			idx = m.findFirstVisibleJob()
-		}
-		if idx >= 0 {
-			m.selectedIdx = idx
-			m.updateSelectedJobID()
-		} else {
-			m.selectedIdx = -1
-			m.selectedJobID = 0
-		}
+		m.selectNearestVisibleOrClear(m.selectedIdx)
 		restoreSelection = true
 	}
 

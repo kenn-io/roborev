@@ -219,36 +219,30 @@ func (m *model) normalizeSelectionIfHidden() {
 		return
 	}
 	if m.selectedIdx < 0 || m.selectedIdx >= len(m.jobs) {
-		clamped := max(0, min(len(m.jobs)-1, m.selectedIdx))
-		idx := m.findNearestVisibleJob(clamped)
-		if idx >= 0 {
-			m.selectedIdx = idx
-			m.updateSelectedJobID()
-		} else {
-			m.selectedIdx = -1
-			m.selectedJobID = 0
-		}
+		m.selectNearestVisibleOrClear(max(0, min(len(m.jobs)-1, m.selectedIdx)))
 		return
 	}
 	if !m.isJobVisible(m.jobs[m.selectedIdx]) {
-		idx := m.findNearestVisibleJob(m.selectedIdx)
-		if idx >= 0 {
-			m.selectedIdx = idx
-			m.updateSelectedJobID()
-		} else {
-			// No visible job anywhere (e.g. the last one was just closed
-			// with hide-closed on): clear rather than leave the selection
-			// on a hidden job -- the list shows "No jobs" while the detail
-			// pane would stay actionable for the invisible review. Matches
-			// the out-of-bounds branch above.
-			m.selectedIdx = -1
-			m.selectedJobID = 0
-		}
+		m.selectNearestVisibleOrClear(m.selectedIdx)
 	} else if m.selectedJobID != m.jobs[m.selectedIdx].ID {
 		// Resync stale selectedJobID (e.g., a job was removed from
 		// the middle while in a review-anchored view).
 		m.updateSelectedJobID()
 	}
+}
+
+// selectNearestVisibleOrClear selects the visible job nearest to fromIdx (see
+// findNearestVisibleJob). With no visible job left it clears the selection
+// rather than leave it on a hidden job: the list would show "No jobs" while
+// the detail pane stayed actionable for the invisible review.
+func (m *model) selectNearestVisibleOrClear(fromIdx int) {
+	if idx := m.findNearestVisibleJob(fromIdx); idx >= 0 {
+		m.selectedIdx = idx
+		m.updateSelectedJobID()
+		return
+	}
+	m.selectedIdx = -1
+	m.selectedJobID = 0
 }
 
 // findPrevVisibleJob returns the first visible job at a higher index
