@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json/jsontext"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -286,86 +285,35 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 		TotalCount int                     `json:"total_count"`
 	}
 
-	t.Run("prefix returns only child repos", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos?prefix="+url.QueryEscape(workspace), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 2, "Expected 2 repos under workspace, got %d", len(response.Repos))
-		assert.Equal(t, 5, response.TotalCount)
-	})
-
-	t.Run("prefix excludes non-matching repos", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos?prefix="+url.QueryEscape(filepath.Join(tmpDir, "nonexistent")), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 0, "Expected 0 repos for nonexistent prefix, got %d", len(response.Repos))
-	})
-
-	// Set branches on workspace repos: repo1 jobs 1,2=main, 3=feature; repo2 jobs 4,5=main
+	// repo1 jobs 1,2 = main, 3 = feature; repo2 jobs 4,5 = main
 	setJobBranch(t, db, 1, "main")
 	setJobBranch(t, db, 2, "main")
 	setJobBranch(t, db, 3, "feature")
 	setJobBranch(t, db, 4, "main")
 	setJobBranch(t, db, 5, "main")
 
-	t.Run("prefix + branch combined filter", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(workspace)+"&branch=main", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
+	prefix := "prefix=" + url.QueryEscape(workspace)
+	for _, tc := range []struct {
+		name, query  string
+		repos, total int
+	}{
+		{"prefix returns only child repos", prefix, 2, 5},
+		{"prefix excludes non-matching repos", "prefix=" + url.QueryEscape(filepath.Join(tmpDir, "nonexistent")), 0, 0},
+		{"prefix + branch combined filter", prefix + "&branch=main", 2, 4},
+		{"prefix + feature branch narrows results", prefix + "&branch=feature", 1, 1},
+		{"prefix with trailing slash is normalized", "prefix=" + url.QueryEscape(workspace+"/"), 2, 5},
+		{"prefix with dot-dot is normalized", "prefix=" + url.QueryEscape(workspace+"/../"+filepath.Base(workspace)), 2, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := serveHuma(t, server, http.MethodGet, "/api/repos?"+tc.query, nil)
+			testutil.AssertStatusCode(t, w, http.StatusOK)
 
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 2, "Expected 2 repos with prefix+branch=main, got %d", len(response.Repos))
-		assert.Equal(t, 4, response.TotalCount)
-	})
-
-	t.Run("prefix + feature branch narrows results", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(workspace)+"&branch=feature", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 1, "Expected 1 repo with prefix+branch=feature, got %d", len(response.Repos))
-		assert.Equal(t, 1, response.TotalCount)
-	})
-
-	t.Run("prefix with trailing slash is normalized", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(workspace+"/"), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 2, "Expected 2 repos with trailing-slash prefix, got %d", len(response.Repos))
-	})
-
-	t.Run("prefix with dot-dot is normalized", func(t *testing.T) {
-		dotdotPrefix := workspace + "/../" + filepath.Base(workspace)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(dotdotPrefix), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 2, "Expected 2 repos with dot-dot prefix, got %d", len(response.Repos))
-	})
+			var response reposResponse
+			testutil.DecodeJSON(t, w, &response)
+			assert.Len(t, response.Repos, tc.repos)
+			assert.Equal(t, tc.total, response.TotalCount)
+		})
+	}
 }
 
 func TestHandleListReposSlashNormalization(t *testing.T) {

@@ -504,82 +504,31 @@ func TestHandleJobLogAutoDesignFailoverSignalsReset(t *testing.T) {
 }
 
 func TestJobLogSafeEnd(t *testing.T) {
-	t.Run("empty file", func(t *testing.T) {
-		f := writeTempFile(t, []byte{})
-		if got := jobLogSafeEnd(f, 0, false); got != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 0, got %d", got)
-		}
-	})
-
-	t.Run("ends with newline", func(t *testing.T) {
-		data := []byte("line1\nline2\n")
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), true)
-		assert.Equal(t, int64(len(data)), got, "full data length should be returned when data ends with newline")
-	})
-
-	t.Run("partial line at end", func(t *testing.T) {
-		data := []byte("line1\npartial")
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), false)
-		assert.Equal(t, int64(len(data)), got, "unterminated plain text after a complete line should be tailed")
-	})
-
-	t.Run("json partial line at end", func(t *testing.T) {
-		data := []byte("line1\n{\"type\":\"assistant\"")
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), true)
-		assert.Equal(t, int64(6), got, "unterminated JSONL after a complete line must wait for a newline")
-	})
-
-	t.Run("jsonl stderr partial is served", func(t *testing.T) {
-		data := []byte("line1\nwarning: retrying")
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), true)
-		assert.Equal(t, int64(len(data)), got, "unterminated stderr after a complete JSONL line should be tailed")
-	})
-
-	t.Run("jsonl stderr with no newline is served", func(t *testing.T) {
-		data := []byte("warning: retrying")
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), true)
-		assert.Equal(t, int64(len(data)), got, "unterminated stderr should be tailed while running")
-	})
-
-	t.Run("no newlines at all", func(t *testing.T) {
-		data := []byte("no-newlines-here")
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), false)
-		assert.Equal(t, int64(len(data)), got, "unterminated plain text should be tailed while running")
-	})
-
-	t.Run("json with no newlines stays hidden", func(t *testing.T) {
-		data := []byte(`{"type":"assistant","message":{"content":`)
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), true)
-		assert.Equal(t, int64(0), got, "unterminated JSONL must wait for a newline")
-	})
-
-	t.Run("literal json-looking tail is served", func(t *testing.T) {
-		data := []byte(`{"type":"assistant","message":{"content":`)
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), false)
-		assert.Equal(t, int64(len(data)), got, "literal-text agents must stream a brace-prefixed tail")
-	})
-
-	t.Run("large partial beyond 64KB", func(t *testing.T) {
-		// A complete line followed by a partial JSON line > 64KB.
-		// The chunked backward scan should still find the newline.
-		completeLine := "line1\n"
-		partial := "{" + strings.Repeat("x", 100*1024)
-		data := []byte(completeLine + partial)
-		f := writeTempFile(t, data)
-		got := jobLogSafeEnd(f, int64(len(data)), true)
-		want := int64(len(completeLine))
-		assert.Equal(t, want, got, "partial JSON chunk should align at the end of complete line")
-	})
+	const openJSON = `{"type":"assistant","message":{"content":`
+	for _, tc := range []struct {
+		name   string
+		served string // leading bytes a reader may see
+		held   string // unterminated tail that must wait for its newline
+		jsonl  bool
+	}{
+		{"empty file", "", "", false},
+		{"ends with newline", "line1\nline2\n", "", true},
+		{"plain partial line after a complete line is tailed", "line1\npartial", "", false},
+		{"JSONL partial line after a complete line waits", "line1\n", `{"type":"assistant"`, true},
+		{"stderr partial after a complete JSONL line is tailed", "line1\nwarning: retrying", "", true},
+		{"stderr with no newline is tailed", "warning: retrying", "", true},
+		{"plain text with no newline is tailed", "no-newlines-here", "", false},
+		{"JSONL with no newline stays hidden", "", openJSON, true},
+		{"literal-text agents stream a brace-prefixed tail", openJSON, "", false},
+		// The chunked backward scan must still find the newline.
+		{"JSONL partial beyond 64KB waits", "line1\n", "{" + strings.Repeat("x", 100*1024), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.served + tc.held)
+			f := writeTempFile(t, data)
+			assert.Equal(t, int64(len(tc.served)), jobLogSafeEnd(f, int64(len(data)), tc.jsonl))
+		})
+	}
 }
 
 func TestHandleJobLogRunningPlainText(t *testing.T) {

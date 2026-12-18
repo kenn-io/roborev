@@ -806,35 +806,19 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		assert.Equal(t, "feature/foo", fixJob.GitRef)
 	})
 
-	t.Run("rejects git_ref starting with dash", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(
-			t, http.MethodPost, "/api/job/fix",
-			fixJobRequest{ParentJobID: reviewJob.ID, GitRef: "--option-injection"},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		assertHandlerStatus(t, w, http.StatusBadRequest)
-	})
-
-	t.Run("rejects git_ref with control chars", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(
-			t, http.MethodPost, "/api/job/fix",
-			fixJobRequest{ParentJobID: reviewJob.ID, GitRef: "main\x00injected"},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		assertHandlerStatus(t, w, http.StatusBadRequest)
-	})
-
-	t.Run("rejects whitespace-padded dash ref", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(
-			t, http.MethodPost, "/api/job/fix",
-			fixJobRequest{ParentJobID: reviewJob.ID, GitRef: " --option-injection"},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		assertHandlerStatus(t, w, http.StatusBadRequest)
-	})
+	for name, ref := range map[string]string{
+		"rejects git_ref starting with dash": "--option-injection",
+		"rejects git_ref with control chars": "main\x00injected",
+		"rejects whitespace-padded dash ref": " --option-injection",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := serve(server, testutil.MakeJSONRequest(
+				t, http.MethodPost, "/api/job/fix",
+				fixJobRequest{ParentJobID: reviewJob.ID, GitRef: ref},
+			))
+			assertHandlerStatus(t, w, http.StatusBadRequest)
+		})
+	}
 
 	t.Run("treats whitespace-only git_ref as empty", func(t *testing.T) {
 		w := serve(server, testutil.MakeJSONRequest(
