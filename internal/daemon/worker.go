@@ -203,6 +203,26 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 	return pool
 }
 
+// pollQueue wakes idle workers when a job has become claimable without a
+// wake: a retry delay expired, a session or synthesis was released, a pause
+// or drain was cleared, or another path inserted a job directly. One probe
+// for the pool replaces a claim check per idle worker.
+func (wp *WorkerPool) pollQueue() {
+	claimable, err := wp.db.HasClaimableJob(wp.stopCtx)
+	if err != nil {
+		if wp.stopCtx.Err() == nil {
+			wp.noteClaimError("pool", err)
+		}
+		wp.balanceScheduledWork()
+		return
+	}
+	if claimable {
+		wp.wake()
+		return
+	}
+	wp.balanceScheduledWork()
+}
+
 // wake prompts every idle worker to check for newly claimable jobs.
 func (wp *WorkerPool) wake() {
 	wp.balanceScheduledWork()
@@ -241,7 +261,7 @@ func (wp *WorkerPool) Start() {
 				case <-wp.stopCh:
 					return
 				case <-ticker.C:
-					wp.balanceScheduledWork()
+					wp.pollQueue()
 				}
 			}
 		})
@@ -1049,17 +1069,6 @@ func (wp *WorkerPool) worker(id int) {
 			if err := claimCtx.Err(); err != nil {
 				return nil, backoff.Permanent(err)
 			}
-			paused, err := wp.db.IsQueuePaused()
-			if err != nil {
-				log.Printf("[%s] Error checking queue pause state: %v", workerID, err)
-				if wp.errorLog != nil {
-					wp.errorLog.LogError("worker", fmt.Sprintf("check queue pause state: %v", err), 0)
-				}
-				return nil, err
-			}
-			if paused {
-				return nil, nil
-			}
 			wp.runningJobsMu.Lock()
 			wp.workerJobs[workerID] = workerClaimingJobID
 			wp.runningJobsMu.Unlock()
@@ -1088,13 +1097,13 @@ func (wp *WorkerPool) worker(id int) {
 			continue
 		}
 		if job == nil {
-			// Queue paused or no job available: poll again rather than retry a failure.
+			// Nothing claimable, or the queue is paused or draining. Wait for
+			// a wake; pollQueue wakes the pool when work appears without one.
 			select {
 			case <-wp.stopCh:
 				log.Printf("[%s] Shutting down", workerID)
 				return
 			case <-wakeCh:
-			case <-time.After(2 * time.Second):
 			}
 			continue
 		}

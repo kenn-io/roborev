@@ -356,6 +356,70 @@ func TestClaimJobWithEmptyQueueSkipsWriteLock(t *testing.T) {
 	assert.Nil(t, job)
 }
 
+// HasClaimableJob drives the worker pool's idle poll, so it must agree with
+// the claim: a probe that is false while a claim would succeed strands a job,
+// and one that is true while the claim finds nothing makes every woken worker
+// open a write transaction for nothing.
+func TestHasClaimableJobMatchesClaim(t *testing.T) {
+	t.Parallel()
+	type enqueueFunc func(EnqueueOpts) *ReviewJob
+	for _, test := range []struct {
+		name  string
+		setup func(t *testing.T, db *DB, enqueue enqueueFunc)
+		want  bool
+	}{
+		{name: "empty queue", want: false},
+		{name: "queued job", want: true, setup: func(_ *testing.T, _ *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{})
+		}},
+		{name: "queue paused", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{})
+			require.NoError(t, db.SetQueuePaused(true))
+		}},
+		{name: "shutdown draining", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{})
+			require.NoError(t, db.SetShutdownDraining(true))
+		}},
+		{name: "claim blocked", setup: func(_ *testing.T, _ *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{ClaimBlocked: true})
+		}},
+		{name: "retry delay pending", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
+			job := enqueue(EnqueueOpts{})
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET retry_not_before = ? WHERE id = ?`,
+				preciseTimestampAt(time.Now().Add(time.Hour)), job.ID)
+			require.NoError(t, err)
+		}},
+		{name: "session busy", setup: func(t *testing.T, db *DB, enqueue enqueueFunc) {
+			enqueue(EnqueueOpts{SessionID: "shared", Source: JobSourceRebuttal})
+			claimed, err := db.ClaimJob("writer")
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			enqueue(EnqueueOpts{SessionID: "shared", Source: JobSourceRebuttal})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			repo := createRepo(t, db, t.TempDir())
+			if test.setup != nil {
+				test.setup(t, db, func(opts EnqueueOpts) *ReviewJob {
+					opts.RepoID, opts.Agent, opts.JobType, opts.Prompt = repo.ID, "test", JobTypeTask, "task"
+					job, err := db.EnqueueJob(opts)
+					require.NoError(t, err)
+					return job
+				})
+			}
+			claimable, err := db.HasClaimableJob(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, test.want, claimable)
+			claimed, err := db.ClaimJob("probe")
+			require.NoError(t, err)
+			assert.Equal(t, test.want, claimed != nil, "the claim must agree with the probe")
+		})
+	}
+}
+
 func TestClaimJobSkipsWriteLockWhileQueuedJobWaitsForRetry(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, "/tmp/claim-retry-wait", "claim-retry-wait")

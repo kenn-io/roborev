@@ -4433,6 +4433,36 @@ func TestWorkerPoolNegativeWorkerCount(t *testing.T) {
 	pool.wake()
 }
 
+// Idle workers wait for a wake instead of polling the queue themselves; the
+// pool probes it once per tick. Hiding the jobs table turns every queue query
+// into a logged claim error, so the error log counts the idle queries.
+func TestIdleWorkerPoolProbesQueueOncePerTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := testutil.OpenTestDB(t)
+		db.SetMaxOpenConns(1) // see TestWorkerPoolWakesIdleWorkersOnNewJob
+		errorLog := newTestErrorLog()
+		pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 8, NewBroadcaster(), errorLog, nil)
+		pool.Start()
+		defer pool.Stop()
+		synctest.Wait()
+		_, err := db.ExecContext(t.Context(), `ALTER TABLE review_jobs RENAME TO review_jobs_hidden`)
+		require.NoError(t, err)
+		defer func() {
+			_, err := db.ExecContext(context.WithoutCancel(t.Context()), `ALTER TABLE review_jobs_hidden RENAME TO review_jobs`)
+			require.NoError(t, err)
+		}()
+
+		time.Sleep(9 * time.Second)
+		synctest.Wait()
+
+		entries := errorLog.Recent()
+		assert.Len(t, entries, 4, "one probe per 2s tick, none from the 8 idle workers")
+		for _, entry := range entries {
+			assert.Contains(t, entry.Message, "check for claimable jobs")
+		}
+	})
+}
+
 func TestWorkerPoolDoesNotClaimNewJobsWhenQueuePaused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tc := newWorkerTestContext(t, 1)
@@ -4441,7 +4471,7 @@ func TestWorkerPoolDoesNotClaimNewJobsWhenQueuePaused(t *testing.T) {
 
 		tc.Pool.Start()
 		t.Cleanup(tc.Pool.Stop)
-		// Cover the first pause check and two 2s pause backoffs.
+		// Cover the first claim and two 2s queue polls.
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
 
