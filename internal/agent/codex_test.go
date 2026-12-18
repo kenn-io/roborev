@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -1001,7 +1000,7 @@ func TestCodexParseStreamJSON(t *testing.T) {
 			}
 
 			if tt.notWantErr != nil {
-				require.Condition(t, func() bool { return !errors.Is(err, tt.notWantErr) }, "got unwanted error: %v", err)
+				require.NotErrorIs(t, err, tt.notWantErr)
 			}
 
 			if err == nil {

@@ -70,11 +70,7 @@ func createRuntimeFile(t *testing.T, dir string, pid int, data *runtimeData) str
 		}
 	}
 	bytes, err := json.Marshal(data)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to marshal runtime data: %v", err)
-	}
+	require.NoError(t, err, "Failed to marshal runtime data")
 	path := filepath.Join(dir, fmt.Sprintf("daemon.%d.json", pid))
 	if err := os.WriteFile(path, bytes, 0o644); err != nil {
 		require.Condition(t, func() bool {
@@ -106,49 +102,21 @@ func mockIdentifyProcess(t *testing.T, mock func(int) processIdentity) {
 func TestFindAvailablePort(t *testing.T) {
 	// Test finding an available port
 	addr, port, err := FindAvailablePort(t.Context(), defaultTestAddr)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "FindAvailablePort failed: %v", err)
-	}
+	require.NoError(t, err, "FindAvailablePort failed")
 
-	if addr == "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected non-empty address")
-	}
-	if port < defaultTestPort {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected port >= %d, got %d", defaultTestPort, port)
-	}
+	assert.NotEqual(t, "", addr)
+	assert.GreaterOrEqual(t, port, defaultTestPort)
 }
 
 func TestFindAvailablePort_Ephemeral(t *testing.T) {
 	// Test finding an available port with ephemeral :0
 	addr, port, err := FindAvailablePort(t.Context(), "127.0.0.1:0")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "FindAvailablePort failed for ephemeral port: %v", err)
-	}
+	require.NoError(t, err, "FindAvailablePort failed for ephemeral port")
 
-	if addr == "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected non-empty address")
-	}
-	if port == 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected non-zero port assigned by OS")
-	}
+	assert.NotEqual(t, "", addr)
+	assert.NotEqual(t, 0, port)
 	expectedAddr := fmt.Sprintf("127.0.0.1:%d", port)
-	if addr != expectedAddr {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected address %q, got %q", expectedAddr, addr)
-	}
+	assert.Equal(t, expectedAddr, addr)
 }
 
 func TestFindAvailablePort_IPv6Loopback(t *testing.T) {
@@ -159,28 +127,12 @@ func TestFindAvailablePort_IPv6Loopback(t *testing.T) {
 	ln.Close()
 
 	addr, port, err := FindAvailablePort(t.Context(), "[::1]:0")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "FindAvailablePort failed for IPv6 loopback: %v", err)
-	}
+	require.NoError(t, err, "FindAvailablePort failed for IPv6 loopback")
 
 	host, portText, err := net.SplitHostPort(addr)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "returned address %q is invalid: %v", addr, err)
-	}
-	if host != "::1" {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected host ::1, got %q", host)
-	}
-	if portText == "0" || port == 0 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected an assigned port, got addr=%q port=%d", addr, port)
-	}
+	require.NoError(t, err, "returned address %q is invalid: %v", addr, err)
+	require.Equal(t, "::1", host)
+	require.False(t, portText == "0" || port == 0, "expected an assigned port, got addr=%q port=%d", addr, port)
 }
 
 func TestRuntimeInfoReadWrite(t *testing.T) {
@@ -195,35 +147,15 @@ func TestRuntimeInfoReadWrite(t *testing.T) {
 			"test-version",
 			nil,
 		)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "WriteRuntime failed: %v", err)
-		}
+		require.NoError(t, err, "WriteRuntime failed")
 
 		// Read it back
 		info, err := ReadRuntime()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ReadRuntime failed: %v", err)
-		}
+		require.NoError(t, err, "ReadRuntime failed")
 
-		if info.Address != defaultTestAddr {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected addr '%s', got '%s'", defaultTestAddr, info.Address)
-		}
-		if info.PID == 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected non-zero PID")
-		}
-		if info.Version != "test-version" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected version 'test-version', got '%s'", info.Version)
-		}
+		assert.Equal(t, defaultTestAddr, info.Address)
+		assert.NotEqual(t, 0, info.PID)
+		assert.Equal(t, "test-version", info.Version)
 		assert.Equal(t, "tcp", info.AlternateNetwork)
 		assert.Equal(t, alternate.Address, info.AlternateAddress)
 	})
@@ -234,11 +166,7 @@ func TestRuntimeInfoReadWrite(t *testing.T) {
 
 		// Should fail to read now
 		_, err := ReadRuntime()
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected error after RemoveRuntime")
-		}
+		assert.Error(t, err)
 	})
 }
 
@@ -338,11 +266,7 @@ func TestKillDaemonCleansRuntimeForNonRoborevPIDWithoutShutdown(t *testing.T) {
 	testenv.SetDataDir(t)
 	// Verify that isLoopbackAddr correctly rejects non-loopback addresses,
 	// which prevents KillDaemon from making HTTP requests to them.
-	if isLoopbackAddr("192.168.1.100:7373") {
-		require.Condition(t, func() bool {
-			return false
-		}, "192.168.1.100:7373 should not be identified as loopback")
-	}
+	require.False(t, isLoopbackAddr("192.168.1.100:7373"), "192.168.1.100:7373 should not be identified as loopback")
 
 	// Mock identifyProcess so we don't have to rely on actual OS PID behavior
 	mockIdentifyProcess(t, func(pid int) processIdentity {
@@ -392,23 +316,11 @@ func TestListAllRuntimesSkipsUnreadableFiles(t *testing.T) {
 
 	// ListAllRuntimes should return the readable entry without error
 	runtimes, err := ListAllRuntimes()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ListAllRuntimes should not error on unreadable files: %v", err)
-	}
+	require.NoError(t, err, "ListAllRuntimes should not error on unreadable files")
 
 	// Should have found the valid runtime
-	if len(runtimes) != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected exactly 1 runtime, got %d", len(runtimes))
-	}
-	if runtimes[0].PID != math.MaxInt32 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected PID %d, got %d", math.MaxInt32, runtimes[0].PID)
-	}
+	require.Len(t, runtimes, 1, "Expected exactly 1 runtime, got %d", len(runtimes))
+	assert.Equal(t, math.MaxInt32, runtimes[0].PID)
 }
 
 func TestIdentifyProcessTriState(t *testing.T) {
@@ -418,21 +330,13 @@ func TestIdentifyProcessTriState(t *testing.T) {
 	// or processNotRoborev if the system can confirm no such process
 	result := identifyProcess(math.MaxInt32)
 	// Either unknown or not-roborev is acceptable for non-existent PID
-	if result == processIsRoborev {
-		assert.Condition(t, func() bool {
-			return false
-		}, "identifyProcess(math.MaxInt32) should not return processIsRoborev for non-existent PID")
-	}
+	assert.NotEqual(t, processIsRoborev, result, "identifyProcess(math.MaxInt32) should not return processIsRoborev for non-existent PID")
 
 	// Current process is a test binary, not roborev daemon
 	// Should return processNotRoborev (confirmed not a daemon)
 	currentPID := os.Getpid()
 	result = identifyProcess(currentPID)
-	if result == processIsRoborev {
-		assert.Condition(t, func() bool {
-			return false
-		}, "identifyProcess(%d) should not return processIsRoborev for test process", currentPID)
-	}
+	assert.NotEqual(t, processIsRoborev, result, "identifyProcess(%d) should not return processIsRoborev for test process", currentPID)
 	// On most systems we should be able to identify our own process
 	if result == processUnknown {
 		t.Logf("identifyProcess(%d) returned processUnknown (may be expected on some systems)", currentPID)
@@ -468,11 +372,7 @@ func TestIsLoopbackAddr(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.addr, func(t *testing.T) {
 			got := isLoopbackAddr(tt.addr)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "isLoopbackAddr(%q) = %v, want %v", tt.addr, got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "isLoopbackAddr(%q) = %v, want %v", tt.addr, got, tt.want)
 		})
 	}
 }
@@ -489,21 +389,9 @@ func TestProbeDaemonPrefersPing(t *testing.T) {
 	})
 
 	info, err := ProbeDaemon(DaemonEndpoint{Network: "tcp", Address: addr}, time.Second)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ProbeDaemon failed: %v", err)
-	}
-	if info.Service != daemonServiceName {
-		require.Condition(t, func() bool {
-			return false
-		}, "ProbeDaemon service = %q, want %q", info.Service, daemonServiceName)
-	}
-	if info.Version != "v-test" {
-		require.Condition(t, func() bool {
-			return false
-		}, "ProbeDaemon version = %q, want %q", info.Version, "v-test")
-	}
+	require.NoError(t, err, "ProbeDaemon failed")
+	require.Equal(t, daemonServiceName, info.Service, "ProbeDaemon service = %q, want %q", info.Service, daemonServiceName)
+	require.Equal(t, "v-test", info.Version, "ProbeDaemon version = %q, want %q", info.Version, "v-test")
 }
 
 func TestCleanupZombieDaemonsPreservesTargetSocket(t *testing.T) {
@@ -760,22 +648,10 @@ func TestListAllRuntimesWithGlobMetacharacters(t *testing.T) {
 
 	// ListAllRuntimes should work despite glob metacharacters in path
 	runtimes, err := ListAllRuntimes()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ListAllRuntimes failed with glob metacharacters in path: %v", err)
-	}
+	require.NoError(t, err, "ListAllRuntimes failed with glob metacharacters in path")
 
-	if len(runtimes) != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected exactly 1 runtime, got %d", len(runtimes))
-	}
-	if runtimes[0].PID != math.MaxInt32 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected PID %d, got %d", math.MaxInt32, runtimes[0].PID)
-	}
+	require.Len(t, runtimes, 1, "Expected exactly 1 runtime, got %d", len(runtimes))
+	assert.Equal(t, math.MaxInt32, runtimes[0].PID)
 }
 
 // writeLegacyRuntimeFile writes a pre-v0.57 runtime file (addr/port layout,

@@ -26,18 +26,10 @@ func TestMain(m *testing.M) {
 
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()
-	assert.Condition(t, func() bool {
-		return cfg.ServerAddr == "127.0.0.1:7373"
-	}, "Expected ServerAddr '127.0.0.1:7373', got '%s'", cfg.ServerAddr)
-	assert.Condition(t, func() bool {
-		return cfg.MaxWorkers == 4
-	}, "Expected MaxWorkers 4, got %d", cfg.MaxWorkers)
-	assert.Condition(t, func() bool {
-		return cfg.DefaultAgent == "codex"
-	}, "Expected DefaultAgent 'codex', got '%s'", cfg.DefaultAgent)
-	assert.Condition(t, func() bool {
-		return cfg.MouseEnabled
-	}, "Expected MouseEnabled to default to true")
+	assert.Equal(t, "127.0.0.1:7373", cfg.ServerAddr)
+	assert.Equal(t, 4, cfg.MaxWorkers)
+	assert.Equal(t, "codex", cfg.DefaultAgent)
+	assert.True(t, cfg.MouseEnabled)
 	assert.True(t, cfg.Agent.Codex.DisableReviewSkills, "expected Codex review skills to be disabled by default")
 	assert.True(t, cfg.Agent.Codex.IgnoreReviewUserConfig, "expected Codex review user config to be ignored by default")
 	assert.Equal(t, "npm:@nqbao/pi-json-schema@0.1.1", cfg.Agent.Pi.JSONSchemaExtension)
@@ -56,22 +48,14 @@ func TestDataDir(t *testing.T) {
 		dir := DataDir()
 		home, _ := os.UserHomeDir()
 		expected := filepath.Join(home, ".roborev")
-		if dir != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %s, got %s", expected, dir)
-		}
+		assert.Equal(t, expected, dir)
 	})
 
 	t.Run("env var overrides default", func(t *testing.T) {
 		t.Setenv("ROBOREV_DATA_DIR", "/custom/data/dir")
 
 		dir := DataDir()
-		if dir != "/custom/data/dir" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected /custom/data/dir, got %s", dir)
-		}
+		assert.Equal(t, "/custom/data/dir", dir)
 	})
 
 	t.Run("GlobalConfigPath uses DataDir", func(t *testing.T) {
@@ -80,11 +64,7 @@ func TestDataDir(t *testing.T) {
 
 		path := GlobalConfigPath()
 		expected := filepath.Join(testDir, "config.toml")
-		if path != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %s, got %s", expected, path)
-		}
+		assert.Equal(t, expected, path)
 	})
 }
 
@@ -94,29 +74,21 @@ func TestResolveAgent(t *testing.T) {
 
 	// Test explicit agent takes precedence
 	agent := ResolveAgent("claude-code", tmpDir, cfg)
-	assert.Condition(t, func() bool {
-		return agent == "claude-code"
-	}, "Expected 'claude-code', got '%s'", agent)
+	assert.Equal(t, "claude-code", agent)
 
 	// Test empty explicit falls back to global config
 	agent = ResolveAgent("", tmpDir, cfg)
-	assert.Condition(t, func() bool {
-		return agent == "codex"
-	}, "Expected 'codex' (from global), got '%s'", agent)
+	assert.Equal(t, "codex", agent)
 
 	// Test per-repo config
 	writeRepoConfigStr(t, tmpDir, `agent = "claude-code"`)
 
 	agent = ResolveAgent("", tmpDir, cfg)
-	assert.Condition(t, func() bool {
-		return agent == "claude-code"
-	}, "Expected 'claude-code' (from repo config), got '%s'", agent)
+	assert.Equal(t, "claude-code", agent)
 
 	// Explicit still takes precedence over repo config
 	agent = ResolveAgent("codex", tmpDir, cfg)
-	assert.Condition(t, func() bool {
-		return agent == "codex"
-	}, "Expected 'codex' (explicit), got '%s'", agent)
+	assert.Equal(t, "codex", agent)
 }
 
 func TestResolveReviewContextCount(t *testing.T) {
@@ -172,20 +144,12 @@ func TestSaveAndLoadGlobal(t *testing.T) {
 	cfg.MaxWorkers = 8
 
 	err := SaveGlobal(cfg)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "SaveGlobal failed: %v", err)
+	require.NoError(t, err, "SaveGlobal failed")
 
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.DefaultAgent == "claude-code"
-	}, "Expected DefaultAgent 'claude-code', got '%s'", loaded.DefaultAgent)
-	assert.Condition(t, func() bool {
-		return loaded.MaxWorkers == 8
-	}, "Expected MaxWorkers 8, got %d", loaded.MaxWorkers)
+	require.NoError(t, err, "LoadGlobal failed")
+	assert.Equal(t, "claude-code", loaded.DefaultAgent)
+	assert.Equal(t, 8, loaded.MaxWorkers)
 }
 
 func TestLoadGlobalPiConfig(t *testing.T) {
@@ -248,15 +212,11 @@ func TestSaveAndLoadGlobalTUIFilterBranch(t *testing.T) {
 	{
 
 		err := SaveGlobal(cfg)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
+		require.NoError(t, err, "SaveGlobal failed")
 	}
 
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
+	require.NoError(t, err, "LoadGlobal failed")
 	assert.Equal(t, new(true), loaded.TUI.FilterBranch)
 }
 
@@ -287,18 +247,12 @@ func TestSaveAndLoadGlobalMouseEnabled(t *testing.T) {
 	{
 
 		err := SaveGlobal(cfg)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
+		require.NoError(t, err, "SaveGlobal failed")
 	}
 
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !loaded.MouseEnabled
-	}, "MouseEnabled should be false after round-trip")
+	require.NoError(t, err, "LoadGlobal failed")
+	assert.False(t, loaded.MouseEnabled, "MouseEnabled should be false after round-trip")
 }
 
 func TestLoadGlobalConfigWithReviewGuidelines(t *testing.T) {
@@ -368,21 +322,11 @@ All public APIs must have documentation comments.
 `)
 
 	cfg, err := LoadRepoConfig(tmpDir)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadRepoConfig failed: %v", err)
-	require.Condition(t, func() bool {
-		return cfg != nil
-	}, "Expected non-nil config")
-	assert.Condition(t, func() bool {
-		return cfg.Agent == "claude-code"
-	}, "Expected agent 'claude-code', got '%s'", cfg.Agent)
-	assert.Condition(t, func() bool {
-		return strings.Contains(cfg.ReviewGuidelines, "database migrations")
-	}, "Expected guidelines to contain 'database migrations', got '%s'", cfg.ReviewGuidelines)
-	assert.Condition(t, func() bool {
-		return strings.Contains(cfg.ReviewGuidelines, "composition over inheritance")
-	}, "Expected guidelines to contain 'composition over inheritance'")
+	require.NoError(t, err, "LoadRepoConfig failed")
+	require.NotNil(t, cfg)
+	assert.Equal(t, "claude-code", cfg.Agent)
+	assert.Contains(t, cfg.ReviewGuidelines, "database migrations")
+	assert.Contains(t, cfg.ReviewGuidelines, "composition over inheritance")
 }
 
 func TestLoadRepoConfigWithGuidelinesSupersedeGlobal(t *testing.T) {
@@ -402,15 +346,9 @@ func TestLoadRepoConfigNoGuidelines(t *testing.T) {
 	tmpDir := newTempRepo(t, `agent = "codex"`)
 
 	cfg, err := LoadRepoConfig(tmpDir)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadRepoConfig failed: %v", err)
-	require.Condition(t, func() bool {
-		return cfg != nil
-	}, "Expected non-nil config")
-	assert.Condition(t, func() bool {
-		return cfg.ReviewGuidelines == ""
-	}, "Expected empty guidelines, got '%s'", cfg.ReviewGuidelines)
+	require.NoError(t, err, "LoadRepoConfig failed")
+	require.NotNil(t, cfg)
+	assert.Equal(t, "", cfg.ReviewGuidelines)
 }
 
 func TestLoadRepoConfigMissing(t *testing.T) {
@@ -418,12 +356,8 @@ func TestLoadRepoConfigMissing(t *testing.T) {
 
 	// Test loading from directory with no config file
 	cfg, err := LoadRepoConfig(tmpDir)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadRepoConfig failed: %v", err)
-	assert.Condition(t, func() bool {
-		return cfg == nil
-	}, "Expected nil config when file doesn't exist")
+	require.NoError(t, err, "LoadRepoConfig failed")
+	assert.Nil(t, cfg)
 }
 
 // TestLoadRepoConfigWorktreeFallback verifies that a .roborev.toml living only
@@ -653,11 +587,7 @@ func TestResolveJobTimeout(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
 			got := ResolveJobTimeout(tmpDir, tt.globalConfig)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolveJobTimeout() = %v, want %v", got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolveJobTimeout() = %v, want %v", got, tt.want)
 		})
 	}
 }
@@ -828,16 +758,8 @@ func TestResolveReasoning(t *testing.T) {
 					}
 					tmpDir := newTempRepo(t, tt.repoConfig)
 					got, err := fn(tt.explicit, tmpDir, globalCfg)
-					if (err != nil) != tt.wantErr {
-						assert.Condition(t, func() bool {
-							return false
-						}, "error = %v, wantErr %v", err, tt.wantErr)
-					}
-					if !tt.wantErr && got != tt.want {
-						assert.Condition(t, func() bool {
-							return false
-						}, "got %q, want %q", got, tt.want)
-					}
+					assert.Equal(t, tt.wantErr, err != nil, "error = %v, wantErr %v", err, tt.wantErr)
+					assert.False(t, !tt.wantErr && got != tt.want)
 				})
 			}
 		})
@@ -859,22 +781,14 @@ func TestFixEmptyReasoningSelectsStandardAgent(t *testing.T) {
 	})
 
 	reasoning, err := ResolveFixReasoning("", tmpDir, nil)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "ResolveFixReasoning: %v", err)
-	require.Condition(t, func() bool {
-		return reasoning == "standard"
-	}, "expected default reasoning 'standard', got %q", reasoning)
+	require.NoError(t, err, "ResolveFixReasoning")
+	require.Equal(t, "standard", reasoning)
 
 	agent := ResolveAgentForWorkflow("", tmpDir, nil, "fix", reasoning)
-	assert.Condition(t, func() bool {
-		return agent == "claude"
-	}, "expected fix_agent_standard 'claude', got %q", agent)
+	assert.Equal(t, "claude", agent)
 
 	model := ResolveModelForWorkflow("", tmpDir, nil, "fix", reasoning)
-	assert.Condition(t, func() bool {
-		return model == ""
-	}, "expected empty model (none configured), got %q", model)
+	assert.Equal(t, "", model)
 }
 
 func TestIsBranchExcluded(t *testing.T) {
@@ -1254,11 +1168,7 @@ func TestIsCommitMessageExcluded(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
 			got := IsCommitMessageExcluded(tmpDir, tt.message)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "IsCommitMessageExcluded(%q) = %v, want %v", tt.message, got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "IsCommitMessageExcluded(%q) = %v, want %v", tt.message, got, tt.want)
 		})
 	}
 }
@@ -1310,12 +1220,7 @@ func TestAllCommitMessagesExcluded(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
 			got := AllCommitMessagesExcluded(tmpDir, tt.messages)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "AllCommitMessagesExcluded() = %v, want %v",
-					got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "AllCommitMessagesExcluded() = %v, want %v", got, tt.want)
 		})
 	}
 }
@@ -1325,22 +1230,14 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 		cfg := SyncConfig{}
 		got, err := cfg.PostgresURLExpanded()
 		require.NoError(t, err)
-		if got != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty string, got %q", got)
-		}
+		assert.Equal(t, "", got)
 	})
 
 	t.Run("URL without env vars unchanged", func(t *testing.T) {
 		cfg := SyncConfig{PostgresURL: "postgres://user:pass@localhost:5432/db"}
 		got, err := cfg.PostgresURLExpanded()
 		require.NoError(t, err)
-		if got != cfg.PostgresURL {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got %q", cfg.PostgresURL, got)
-		}
+		assert.Equal(t, cfg.PostgresURL, got)
 	})
 
 	t.Run("URL with env var is expanded", func(t *testing.T) {
@@ -1350,11 +1247,7 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 		expected := "postgres://user:secret123@localhost:5432/db"
 		got, err := cfg.PostgresURLExpanded()
 		require.NoError(t, err)
-		if got != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got %q", expected, got)
-		}
+		assert.Equal(t, expected, got)
 	})
 
 	t.Run("missing env var becomes empty", func(t *testing.T) {
@@ -1363,11 +1256,7 @@ func TestSyncConfigPostgresURLExpanded(t *testing.T) {
 		expected := "postgres://user:@localhost:5432/db"
 		got, err := cfg.PostgresURLExpanded()
 		require.NoError(t, err)
-		if got != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got %q", expected, got)
-		}
+		assert.Equal(t, expected, got)
 	})
 }
 
@@ -1503,26 +1392,14 @@ func TestSyncConfigValidate(t *testing.T) {
 	t.Run("disabled returns no warnings", func(t *testing.T) {
 		cfg := SyncConfig{Enabled: false}
 		warnings := cfg.Validate()
-		if len(warnings) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no warnings when disabled, got %v", warnings)
-		}
+		assert.Len(t, warnings, 0)
 	})
 
 	t.Run("enabled without URL warns", func(t *testing.T) {
 		cfg := SyncConfig{Enabled: true, PostgresURL: ""}
 		warnings := cfg.Validate()
-		if len(warnings) != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 1 warning, got %d", len(warnings))
-		}
-		if !strings.Contains(warnings[0], "postgres_url is not set") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected warning about missing URL, got %q", warnings[0])
-		}
+		assert.Len(t, warnings, 1, "Expected 1 warning, got %d", len(warnings))
+		assert.Contains(t, warnings[0], "postgres_url is not set")
 	})
 
 	t.Run("valid config no warnings", func(t *testing.T) {
@@ -1531,11 +1408,7 @@ func TestSyncConfigValidate(t *testing.T) {
 			PostgresURL: "postgres://user:pass@localhost:5432/db",
 		}
 		warnings := cfg.Validate()
-		if len(warnings) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no warnings for valid config, got %v", warnings)
-		}
+		assert.Len(t, warnings, 0)
 	})
 
 	t.Run("unexpanded env var warns", func(t *testing.T) {
@@ -1545,16 +1418,8 @@ func TestSyncConfigValidate(t *testing.T) {
 			PostgresURL: "postgres://user:${MISSING_VAR}@localhost:5432/db",
 		}
 		warnings := cfg.Validate()
-		if len(warnings) != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 1 warning for unexpanded var, got %d: %v", len(warnings), warnings)
-		}
-		if !strings.Contains(warnings[0], "unexpanded") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected warning about unexpanded vars, got %q", warnings[0])
-		}
+		assert.Len(t, warnings, 1, "Expected 1 warning for unexpanded var, got %d: %v", len(warnings), warnings)
+		assert.Contains(t, warnings[0], "unexpanded")
 	})
 
 	t.Run("expanded env var no warning", func(t *testing.T) {
@@ -1565,11 +1430,7 @@ func TestSyncConfigValidate(t *testing.T) {
 			PostgresURL: "postgres://user:${TEST_PG_PASS2}@localhost:5432/db",
 		}
 		warnings := cfg.Validate()
-		if len(warnings) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no warnings when env var is set, got %v", warnings)
-		}
+		assert.Len(t, warnings, 0)
 	})
 }
 
@@ -1587,61 +1448,35 @@ interval = "10m"
 machine_name = "test-machine"
 connect_timeout = "10s"
 `), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "Failed to write config: %v", err)
+		require.NoError(t, err, "Failed to write config")
 	}
 
 	cfg, err := LoadGlobalFrom(configPath)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom failed: %v", err)
-	assert.Condition(t, func() bool {
-		return cfg.Sync.Enabled
-	}, "Expected Sync.Enabled to be true")
-	assert.Condition(t, func() bool {
-		return cfg.Sync.PostgresURL == "postgres://roborev:pass@localhost:5432/roborev"
-	}, "Unexpected PostgresURL: %s", cfg.Sync.PostgresURL)
-	assert.Condition(t, func() bool {
-		return cfg.Sync.Interval == "10m"
-	}, "Expected Interval '10m', got '%s'", cfg.Sync.Interval)
-	assert.Condition(t, func() bool {
-		return cfg.Sync.MachineName == "test-machine"
-	}, "Expected MachineName 'test-machine', got '%s'", cfg.Sync.MachineName)
-	assert.Condition(t, func() bool {
-		return cfg.Sync.ConnectTimeout == "10s"
-	}, "Expected ConnectTimeout '10s', got '%s'", cfg.Sync.ConnectTimeout)
+	require.NoError(t, err, "LoadGlobalFrom failed")
+	assert.True(t, cfg.Sync.Enabled)
+	assert.Equal(t, "postgres://roborev:pass@localhost:5432/roborev", cfg.Sync.PostgresURL)
+	assert.Equal(t, "10m", cfg.Sync.Interval)
+	assert.Equal(t, "test-machine", cfg.Sync.MachineName)
+	assert.Equal(t, "10s", cfg.Sync.ConnectTimeout)
 }
 
 func TestGetDisplayName(t *testing.T) {
 	t.Run("no config file", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		name := GetDisplayName(tmpDir, nil)
-		if name != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty display name when no config file, got '%s'", name)
-		}
+		assert.Equal(t, "", name)
 	})
 
 	t.Run("display_name not set", func(t *testing.T) {
 		tmpDir := newTempRepo(t, `agent = "codex"`)
 		name := GetDisplayName(tmpDir, nil)
-		if name != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty display name when not set, got '%s'", name)
-		}
+		assert.Equal(t, "", name)
 	})
 
 	t.Run("display_name is set", func(t *testing.T) {
 		tmpDir := newTempRepo(t, `display_name = "My Cool Project"`)
 		name := GetDisplayName(tmpDir, nil)
-		if name != "My Cool Project" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected display name 'My Cool Project', got '%s'", name)
-		}
+		assert.Equal(t, "My Cool Project", name)
 	})
 
 	t.Run("display_name with other config", func(t *testing.T) {
@@ -1651,11 +1486,7 @@ display_name = "Backend Service"
 excluded_branches = ["wip"]
 `)
 		name := GetDisplayName(tmpDir, nil)
-		if name != "Backend Service" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected display name 'Backend Service', got '%s'", name)
-		}
+		assert.Equal(t, "Backend Service", name)
 	})
 }
 
@@ -1688,11 +1519,7 @@ func TestValidateRoborevID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			errMsg := ValidateRoborevID(tt.id)
 			gotErr := errMsg != ""
-			if gotErr != tt.wantErr {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ValidateRoborevID(%q) error = %q, wantErr = %v", tt.id, errMsg, tt.wantErr)
-			}
+			assert.Equal(t, tt.wantErr, gotErr, "ValidateRoborevID(%q) error = %q, wantErr = %v", tt.id, errMsg, tt.wantErr)
 		})
 	}
 }
@@ -1701,16 +1528,8 @@ func TestReadRoborevID(t *testing.T) {
 	t.Run("file does not exist", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		id, err := ReadRoborevID(tmpDir)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected no error for missing file, got: %v", err)
-		}
-		if id != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty ID for missing file, got: %q", id)
-		}
+		assert.NoError(t, err)
+		assert.Equal(t, "", id)
 	})
 
 	t.Run("valid file", func(t *testing.T) {
@@ -1721,16 +1540,8 @@ func TestReadRoborevID(t *testing.T) {
 			}, err)
 		}
 		id, err := ReadRoborevID(tmpDir)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Unexpected error: %v", err)
-		}
-		if id != "my-project" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 'my-project', got: %q", id)
-		}
+		assert.NoError(t, err)
+		assert.Equal(t, "my-project", id)
 	})
 
 	t.Run("valid file with whitespace", func(t *testing.T) {
@@ -1741,16 +1552,8 @@ func TestReadRoborevID(t *testing.T) {
 			}, err)
 		}
 		id, err := ReadRoborevID(tmpDir)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Unexpected error: %v", err)
-		}
-		if id != "my-project" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 'my-project', got: %q", id)
-		}
+		assert.NoError(t, err)
+		assert.Equal(t, "my-project", id)
 	})
 
 	t.Run("invalid file content", func(t *testing.T) {
@@ -1761,16 +1564,8 @@ func TestReadRoborevID(t *testing.T) {
 			}, err)
 		}
 		id, err := ReadRoborevID(tmpDir)
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected error for invalid content")
-		}
-		if id != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty ID on error, got: %q", id)
-		}
+		assert.Error(t, err)
+		assert.Equal(t, "", id)
 	})
 
 	t.Run("empty file", func(t *testing.T) {
@@ -1781,16 +1576,8 @@ func TestReadRoborevID(t *testing.T) {
 			}, err)
 		}
 		id, err := ReadRoborevID(tmpDir)
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected error for empty file")
-		}
-		if id != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected empty ID on error, got: %q", id)
-		}
+		assert.Error(t, err)
+		assert.Equal(t, "", id)
 	})
 }
 
@@ -1808,11 +1595,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 		}
 
 		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		if id != "my-custom-id" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 'my-custom-id', got: %q", id)
-		}
+		assert.Equal(t, "my-custom-id", id)
 	})
 
 	t.Run("falls back to git remote when no roborev-id", func(t *testing.T) {
@@ -1823,11 +1606,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 		}
 
 		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		if id != "https://github.com/user/repo.git" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected git remote URL, got: %q", id)
-		}
+		assert.Equal(t, "https://github.com/user/repo.git", id)
 	})
 
 	t.Run("falls back to local path when no remote", func(t *testing.T) {
@@ -1839,11 +1618,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 
 		id := ResolveRepoIdentity(tmpDir, mockRemote)
 		expected := "local://" + tmpDir
-		if id != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got: %q", expected, id)
-		}
+		assert.Equal(t, expected, id)
 	})
 
 	t.Run("uses default git.GetRemoteURL when getRemoteURL is nil", func(t *testing.T) {
@@ -1855,11 +1630,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 
 		// With nil getRemoteURL, should use git.GetRemoteURL and find the remote
 		id := ResolveRepoIdentity(tmpDir, nil)
-		if id != "https://github.com/test/repo.git" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 'https://github.com/test/repo.git', got: %q", id)
-		}
+		assert.Equal(t, "https://github.com/test/repo.git", id)
 	})
 
 	t.Run("falls back to local path when nil and no git remote", func(t *testing.T) {
@@ -1868,11 +1639,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 		// With nil getRemoteURL and no git repo, should fall back to local path
 		id := ResolveRepoIdentity(tmpDir, nil)
 		expected := "local://" + tmpDir
-		if id != expected {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected %q, got: %q", expected, id)
-		}
+		assert.Equal(t, expected, id)
 	})
 
 	t.Run("skips invalid roborev-id and uses remote", func(t *testing.T) {
@@ -1889,11 +1656,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 		}
 
 		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		if id != "https://github.com/user/repo.git" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected git remote URL when roborev-id is invalid, got: %q", id)
-		}
+		assert.Equal(t, "https://github.com/user/repo.git", id)
 	})
 
 	t.Run("strips credentials from remote URL", func(t *testing.T) {
@@ -1904,11 +1667,7 @@ func TestResolveRepoIdentity(t *testing.T) {
 		}
 
 		id := ResolveRepoIdentity(tmpDir, mockRemote)
-		if id != "https://github.com/org/repo.git" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected credentials stripped from URL, got: %q", id)
-		}
+		assert.Equal(t, "https://github.com/org/repo.git", id)
 	})
 }
 
@@ -1995,11 +1754,7 @@ func TestResolveModel(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := newTempRepo(t, tt.repoConfig)
 			got := ResolveModel(tt.explicit, tmpDir, tt.globalConfig)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolveModel() = %q, want %q", got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolveModel() = %q, want %q", got, tt.want)
 		})
 	}
 }
@@ -2008,77 +1763,49 @@ func TestResolveMaxPromptSize(t *testing.T) {
 	t.Run("default when no config", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		size := ResolveMaxPromptSize(tmpDir, nil)
-		if size != DefaultMaxPromptSize {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected default %d, got %d", DefaultMaxPromptSize, size)
-		}
+		assert.Equal(t, DefaultMaxPromptSize, size)
 	})
 
 	t.Run("default when global config has zero", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		cfg := &Config{DefaultMaxPromptSize: 0}
 		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != DefaultMaxPromptSize {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected default %d when global is 0, got %d", DefaultMaxPromptSize, size)
-		}
+		assert.Equal(t, DefaultMaxPromptSize, size)
 	})
 
 	t.Run("global config takes precedence over default", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
 		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 500*1024 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 500KB from global config, got %d", size)
-		}
+		assert.Equal(t, 500*1024, size)
 	})
 
 	t.Run("repo config takes precedence over global", func(t *testing.T) {
 		tmpDir := newTempRepo(t, `max_prompt_size = 300000`)
 		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
 		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 300000 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 300000 from repo config, got %d", size)
-		}
+		assert.Equal(t, 300000, size)
 	})
 
 	t.Run("repo config zero falls through to global", func(t *testing.T) {
 		tmpDir := newTempRepo(t, `max_prompt_size = 0`)
 		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
 		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 500*1024 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 500KB from global (repo is 0), got %d", size)
-		}
+		assert.Equal(t, 500*1024, size)
 	})
 
 	t.Run("repo config without max_prompt_size falls through to global", func(t *testing.T) {
 		tmpDir := newTempRepo(t, `agent = "codex"`)
 		cfg := &Config{DefaultMaxPromptSize: 600 * 1024}
 		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 600*1024 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 600KB from global (repo has no max_prompt_size), got %d", size)
-		}
+		assert.Equal(t, 600*1024, size)
 	})
 
 	t.Run("malformed repo config falls through to global", func(t *testing.T) {
 		tmpDir := newTempRepo(t, `this is not valid toml {{{`)
 		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
 		size := ResolveMaxPromptSize(tmpDir, cfg)
-		if size != 500*1024 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 500KB from global (repo config malformed), got %d", size)
-		}
+		assert.Equal(t, 500*1024, size)
 	})
 }
 
@@ -2249,11 +1976,7 @@ func TestResolveAgentForWorkflow(t *testing.T) {
 			tmpDir := t.TempDir()
 			writeRepoConfig(t, tmpDir, tt.repo)
 			got := ResolveAgentForWorkflow(tt.cli, tmpDir, tt.global, tt.workflow, tt.level)
-			if got != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "got %q, want %q", got, tt.expect)
-			}
+			assert.Equal(t, tt.expect, got)
 		})
 	}
 }
@@ -2572,11 +2295,7 @@ func TestResolveModelForWorkflow(t *testing.T) {
 			tmpDir := t.TempDir()
 			writeRepoConfig(t, tmpDir, tt.repo)
 			got := ResolveModelForWorkflow(tt.cli, tmpDir, tt.global, tt.workflow, tt.level)
-			if got != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "got %q, want %q", got, tt.expect)
-			}
+			assert.Equal(t, tt.expect, got)
 		})
 	}
 }
@@ -2669,11 +2388,7 @@ func TestResolveWorkflowModel(t *testing.T) {
 			tmpDir := t.TempDir()
 			writeRepoConfig(t, tmpDir, tt.repo)
 			got := ResolveWorkflowModel(tmpDir, tt.global, tt.workflow, tt.level)
-			if got != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "got %q, want %q", got, tt.expect)
-			}
+			assert.Equal(t, tt.expect, got)
 		})
 	}
 }
@@ -2738,12 +2453,7 @@ func TestResolveBackupAgentForWorkflow(t *testing.T) {
 			// Test the function
 			result := ResolveBackupAgentForWorkflow(repoDir, tt.global, tt.workflow)
 
-			if result != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolveBackupAgentForWorkflow(%q, global, %q) = %q, want %q",
-					repoDir, tt.workflow, result, tt.expect)
-			}
+			assert.Equal(t, tt.expect, result, "ResolveBackupAgentForWorkflow(%q, global, %q) = %q, want %q", repoDir, tt.workflow, result, tt.expect)
 		})
 	}
 }
@@ -2798,12 +2508,7 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 				writeRepoConfig(t, repoDir, tt.repo)
 			}
 			result := ResolveBackupModelForWorkflow(repoDir, tt.global, tt.workflow)
-			if result != tt.expect {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolveBackupModelForWorkflow(%q, global, %q) = %q, want %q",
-					repoDir, tt.workflow, result, tt.expect)
-			}
+			assert.Equal(t, tt.expect, result, "ResolveBackupModelForWorkflow(%q, global, %q) = %q, want %q", repoDir, tt.workflow, result, tt.expect)
 		})
 	}
 }
@@ -2812,21 +2517,13 @@ func TestResolvedReviewTypes(t *testing.T) {
 	t.Run("uses configured types", func(t *testing.T) {
 		ci := CIConfig{ReviewTypes: []string{"security", "review"}}
 		got := ci.ResolvedReviewTypes()
-		if len(got) != 2 || got[0] != "security" || got[1] != "review" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want [security review]", got)
-		}
+		assert.False(t, len(got) != 2 || got[0] != "security" || got[1] != "review")
 	})
 
 	t.Run("defaults to security", func(t *testing.T) {
 		ci := CIConfig{}
 		got := ci.ResolvedReviewTypes()
-		if len(got) != 1 || got[0] != "security" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want [security]", got)
-		}
+		assert.False(t, len(got) != 1 || got[0] != "security")
 	})
 }
 
@@ -2834,21 +2531,13 @@ func TestResolvedAgents(t *testing.T) {
 	t.Run("uses configured agents", func(t *testing.T) {
 		ci := CIConfig{Agents: []string{"codex", "gemini"}}
 		got := ci.ResolvedAgents()
-		if len(got) != 2 || got[0] != "codex" || got[1] != "gemini" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want [codex gemini]", got)
-		}
+		assert.False(t, len(got) != 2 || got[0] != "codex" || got[1] != "gemini")
 	})
 
 	t.Run("defaults to auto-detect", func(t *testing.T) {
 		ci := CIConfig{}
 		got := ci.ResolvedAgents()
-		if len(got) != 1 || got[0] != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want [\"\"]", got)
-		}
+		assert.False(t, len(got) != 1 || got[0] != "")
 	})
 }
 
@@ -2869,11 +2558,7 @@ func TestResolvedMaxRepos(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ci := CIConfig{MaxRepos: tt.maxRepos}
 			got := ci.ResolvedMaxRepos()
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolvedMaxRepos() = %d, want %d", got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolvedMaxRepos() = %d, want %d", got, tt.want)
 		})
 	}
 }
@@ -2895,32 +2580,12 @@ max_repos = 50
 		}
 
 		cfg, err := LoadGlobalFrom(configPath)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "LoadGlobalFrom: %v", err)
-		}
+		require.NoError(t, err, "LoadGlobalFrom")
 
-		if len(cfg.CI.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d repos, want 2", len(cfg.CI.Repos))
-		}
-		if len(cfg.CI.ExcludeRepos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %d exclude_repos, want 2", len(cfg.CI.ExcludeRepos))
-		}
-		if cfg.CI.MaxRepos != 50 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got max_repos %d, want 50", cfg.CI.MaxRepos)
-		}
-		if cfg.CI.ResolvedMaxRepos() != 50 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ResolvedMaxRepos() = %d, want 50", cfg.CI.ResolvedMaxRepos())
-		}
+		assert.Len(t, cfg.CI.Repos, 2, "got %d repos, want 2", len(cfg.CI.Repos))
+		assert.Len(t, cfg.CI.ExcludeRepos, 2, "got %d exclude_repos, want 2", len(cfg.CI.ExcludeRepos))
+		assert.Equal(t, 50, cfg.CI.MaxRepos)
+		assert.Equal(t, 50, cfg.CI.ResolvedMaxRepos(), "ResolvedMaxRepos() = %d, want 50", cfg.CI.ResolvedMaxRepos())
 	})
 }
 
@@ -3101,16 +2766,8 @@ func TestNormalizeMinSeverity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("input_"+tt.input, func(t *testing.T) {
 			got, err := NormalizeMinSeverity(tt.input)
-			if (err != nil) != tt.wantErr {
-				require.Condition(t, func() bool {
-					return false
-				}, "NormalizeMinSeverity(%q) error = %v, wantErr = %v", tt.input, err, tt.wantErr)
-			}
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "NormalizeMinSeverity(%q) = %q, want %q", tt.input, got, tt.want)
-			}
+			require.Equal(t, tt.wantErr, err != nil, "NormalizeMinSeverity(%q) error = %v, wantErr = %v", tt.input, err, tt.wantErr)
+			assert.Equal(t, tt.want, got, "NormalizeMinSeverity(%q) = %q, want %q", tt.input, got, tt.want)
 		})
 	}
 }
@@ -3255,51 +2912,19 @@ review_types = ["security", "review"]
 reasoning = "standard"
 `)
 		cfg, err := LoadRepoConfig(tmpDir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "LoadRepoConfig: %v", err)
-		}
-		if len(cfg.CI.Agents) != 2 || cfg.CI.Agents[0] != "gemini" || cfg.CI.Agents[1] != "claude" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got agents %v, want [gemini claude]", cfg.CI.Agents)
-		}
-		if len(cfg.CI.ReviewTypes) != 2 || cfg.CI.ReviewTypes[0] != "security" || cfg.CI.ReviewTypes[1] != "review" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got review_types %v, want [security review]", cfg.CI.ReviewTypes)
-		}
-		if cfg.CI.Reasoning != "standard" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got reasoning %q, want %q", cfg.CI.Reasoning, "standard")
-		}
+		require.NoError(t, err, "LoadRepoConfig")
+		assert.False(t, len(cfg.CI.Agents) != 2 || cfg.CI.Agents[0] != "gemini" || cfg.CI.Agents[1] != "claude")
+		assert.False(t, len(cfg.CI.ReviewTypes) != 2 || cfg.CI.ReviewTypes[0] != "security" || cfg.CI.ReviewTypes[1] != "review")
+		assert.Equal(t, "standard", cfg.CI.Reasoning)
 	})
 
 	t.Run("empty CI section", func(t *testing.T) {
 		tmpDir := newTempRepo(t, `agent = "codex"`)
 		cfg, err := LoadRepoConfig(tmpDir)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "LoadRepoConfig: %v", err)
-		}
-		if len(cfg.CI.Agents) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got agents %v, want empty", cfg.CI.Agents)
-		}
-		if len(cfg.CI.ReviewTypes) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got review_types %v, want empty", cfg.CI.ReviewTypes)
-		}
-		if cfg.CI.Reasoning != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got reasoning %q, want empty", cfg.CI.Reasoning)
-		}
+		require.NoError(t, err, "LoadRepoConfig")
+		assert.Len(t, cfg.CI.Agents, 0)
+		assert.Len(t, cfg.CI.ReviewTypes, 0)
+		assert.Equal(t, "", cfg.CI.Reasoning)
 	})
 }
 
@@ -3425,16 +3050,8 @@ func TestNormalizeInstallations(t *testing.T) {
 			GitHubAppInstallations: map[string]int64{"wesm": 111111, "Wesm": 222222},
 		}
 		err := ci.NormalizeInstallations()
-		if err == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected error for case-colliding keys")
-		}
-		if !strings.Contains(err.Error(), "case-colliding") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected case-colliding error, got: %v", err)
-		}
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "case-colliding")
 	})
 }
 
@@ -3451,28 +3068,20 @@ github_app_private_key = "~/.roborev/app.pem"
 Wesm = 111111
 RoboRev-Dev = 222222
 `), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, err)
+		require.NoError(t, err, err)
 	}
 
 	cfg, err := LoadGlobalFrom(configPath)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom: %v", err)
+	require.NoError(t, err, "LoadGlobalFrom")
 	{
 
 		got := cfg.CI.InstallationIDForOwner("wesm")
-		assert.Condition(t, func() bool {
-			return got == 111111
-		}, "got %d, want 111111 for normalized 'wesm'", got)
+		assert.Equal(t, 111111, got)
 	}
 	{
 
 		got := cfg.CI.InstallationIDForOwner("roborev-dev")
-		assert.Condition(t, func() bool {
-			return got == 222222
-		}, "got %d, want 222222 for normalized 'roborev-dev'", got)
+		assert.Equal(t, 222222, got)
 	}
 }
 
@@ -3495,11 +3104,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 			GitHubAppPrivateKey:    "~/.roborev/app.pem",
 			GitHubAppInstallations: map[string]int64{"wesm": 111111},
 		}
-		if !ci.GitHubAppConfigured() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected GitHubAppConfigured() == true with map only")
-		}
+		assert.True(t, ci.GitHubAppConfigured())
 	})
 
 	t.Run("configured with singular only", func(t *testing.T) {
@@ -3508,11 +3113,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 			GitHubAppPrivateKey:     "~/.roborev/app.pem",
 			GitHubAppInstallationID: 111111,
 		}
-		if !ci.GitHubAppConfigured() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected GitHubAppConfigured() == true with singular only")
-		}
+		assert.True(t, ci.GitHubAppConfigured())
 	})
 
 	t.Run("not configured without any installation", func(t *testing.T) {
@@ -3520,11 +3121,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 			GitHubAppID:         12345,
 			GitHubAppPrivateKey: "~/.roborev/app.pem",
 		}
-		if ci.GitHubAppConfigured() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected GitHubAppConfigured() == false without any installation ID")
-		}
+		assert.False(t, ci.GitHubAppConfigured())
 	})
 
 	t.Run("not configured without private key", func(t *testing.T) {
@@ -3532,11 +3129,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 			GitHubAppID:             12345,
 			GitHubAppInstallationID: 111111,
 		}
-		if ci.GitHubAppConfigured() {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected GitHubAppConfigured() == false without private key")
-		}
+		assert.False(t, ci.GitHubAppConfigured())
 	})
 }
 
@@ -3550,31 +3143,15 @@ func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 	t.Run("inline PEM returned directly", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: pemContent}
 		got, err := ci.GitHubAppPrivateKeyResolved()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		if got != pemContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %q, want inline PEM", got)
-		}
+		require.NoError(t, err, err)
+		assert.Equal(t, pemContent, got)
 	})
 
 	t.Run("absolute path reads file", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: pemFile}
 		got, err := ci.GitHubAppPrivateKeyResolved()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
-		if got != pemContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %q, want %q", got, pemContent)
-		}
+		require.NoError(t, err, err)
+		assert.Equal(t, pemContent, got)
 	})
 
 	t.Run("tilde path expands to home", func(t *testing.T) {
@@ -3593,26 +3170,14 @@ func TestGitHubAppPrivateKeyResolved_TildeExpansion(t *testing.T) {
 
 		ci := CIConfig{GitHubAppPrivateKey: "~/.roborev/test.pem"}
 		got, err := ci.GitHubAppPrivateKeyResolved()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "tilde expansion failed: %v", err)
-		}
-		if got != pemContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %q, want %q", got, pemContent)
-		}
+		require.NoError(t, err, "tilde expansion failed")
+		assert.Equal(t, pemContent, got)
 	})
 
 	t.Run("empty after expansion returns error", func(t *testing.T) {
 		ci := CIConfig{GitHubAppPrivateKey: ""}
 		_, err := ci.GitHubAppPrivateKeyResolved()
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected error for empty key")
-		}
+		assert.Error(t, err)
 	})
 }
 
@@ -3667,11 +3232,7 @@ func TestStripURLCredentials(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result := stripURLCredentials(tt.input)
-			if result != tt.expected {
-				assert.Condition(t, func() bool {
-					return false
-				}, "stripURLCredentials(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
+			assert.Equal(t, tt.expected, result, "stripURLCredentials(%q) = %q, want %q", tt.input, result, tt.expected)
 		})
 	}
 }
@@ -3682,33 +3243,21 @@ func TestHideClosedDefaultPersistence(t *testing.T) {
 	// Test saving hide_closed_by_default as true
 	cfg := &Config{HideClosedByDefault: true}
 	err := SaveGlobal(cfg)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "SaveGlobal failed: %v", err)
+	require.NoError(t, err, "SaveGlobal failed")
 
 	// Load and verify it persisted
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.HideClosedByDefault
-	}, "Expected HideClosedByDefault to be true")
+	require.NoError(t, err, "LoadGlobal failed")
+	assert.True(t, loaded.HideClosedByDefault)
 
 	// Toggle to false and verify
 	loaded.HideClosedByDefault = false
 	err = SaveGlobal(loaded)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "SaveGlobal failed: %v", err)
+	require.NoError(t, err, "SaveGlobal failed")
 
 	reloaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !reloaded.HideClosedByDefault
-	}, "Expected HideClosedByDefault to be false")
+	require.NoError(t, err, "LoadGlobal failed")
+	assert.False(t, reloaded.HideClosedByDefault)
 }
 
 func TestAdvancedTasksEnabledPersistence(t *testing.T) {
@@ -3718,34 +3267,22 @@ func TestAdvancedTasksEnabledPersistence(t *testing.T) {
 	cfg.Advanced.TasksEnabled = true
 	{
 		err := SaveGlobal(cfg)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
+		require.NoError(t, err, "SaveGlobal failed")
 	}
 
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.Advanced.TasksEnabled
-	}, "Expected Advanced.TasksEnabled to be true")
+	require.NoError(t, err, "LoadGlobal failed")
+	assert.True(t, loaded.Advanced.TasksEnabled)
 
 	loaded.Advanced.TasksEnabled = false
 	{
 		err := SaveGlobal(loaded)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
+		require.NoError(t, err, "SaveGlobal failed")
 	}
 
 	reloaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !reloaded.Advanced.TasksEnabled
-	}, "Expected Advanced.TasksEnabled to be false")
+	require.NoError(t, err, "LoadGlobal failed")
+	assert.False(t, reloaded.Advanced.TasksEnabled)
 }
 
 func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
@@ -3759,15 +3296,11 @@ func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
 	{
 
 		err := SaveGlobal(cfg)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "SaveGlobal failed: %v", err)
+		require.NoError(t, err, "SaveGlobal failed")
 	}
 
 	data, err := os.ReadFile(GlobalConfigPath())
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "ReadFile failed: %v", err)
+	require.NoError(t, err, "ReadFile failed")
 
 	got := string(data)
 
@@ -3778,9 +3311,7 @@ func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
 		"[advanced]\n# Enable the advanced Tasks workflow in the TUI.\ntasks_enabled = true",
 		"max_workers = 4",
 	} {
-		require.Condition(t, func() bool {
-			return strings.Contains(got, want)
-		}, "saved config missing documented setting %q:\n%s", want, got)
+		require.Contains(t, got, want, "saved config missing documented setting %q:\n%s", want, got)
 	}
 }
 
@@ -3791,29 +3322,19 @@ func TestHideAddressedDeprecatedMigration(t *testing.T) {
 	cfgPath := GlobalConfigPath()
 	{
 		err := os.MkdirAll(filepath.Dir(cfgPath), 0o755)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "mkdir failed: %v", err)
+		require.NoError(t, err, "mkdir failed")
 	}
 	{
 
 		err := os.WriteFile(cfgPath, []byte("hide_addressed_by_default = true\n"), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "WriteFile failed: %v", err)
+		require.NoError(t, err, "WriteFile failed")
 	}
 
 	// Load should migrate to HideClosedByDefault
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return loaded.HideClosedByDefault
-	}, "Expected deprecated hide_addressed_by_default to migrate to HideClosedByDefault")
-	assert.Condition(t, func() bool {
-		return !loaded.HideAddressedByDefault
-	}, "Expected HideAddressedByDefault to be cleared after migration")
+	require.NoError(t, err, "LoadGlobal failed")
+	assert.True(t, loaded.HideClosedByDefault)
+	assert.False(t, loaded.HideAddressedByDefault)
 }
 
 func TestHideAddressedDoesNotOverrideExplicitNewKey(t *testing.T) {
@@ -3823,29 +3344,19 @@ func TestHideAddressedDoesNotOverrideExplicitNewKey(t *testing.T) {
 	cfgPath := GlobalConfigPath()
 	{
 		err := os.MkdirAll(filepath.Dir(cfgPath), 0o755)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "mkdir failed: %v", err)
+		require.NoError(t, err, "mkdir failed")
 	}
 
 	content := "hide_addressed_by_default = true\nhide_closed_by_default = false\n"
 	{
 		err := os.WriteFile(cfgPath, []byte(content), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, "WriteFile failed: %v", err)
+		require.NoError(t, err, "WriteFile failed")
 	}
 
 	loaded, err := LoadGlobal()
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobal failed: %v", err)
-	assert.Condition(t, func() bool {
-		return !loaded.HideClosedByDefault
-	}, "Deprecated key should not override explicit hide_closed_by_default = false")
-	assert.Condition(t, func() bool {
-		return !loaded.HideAddressedByDefault
-	}, "Expected HideAddressedByDefault to be cleared after migration")
+	require.NoError(t, err, "LoadGlobal failed")
+	assert.False(t, loaded.HideClosedByDefault, "Deprecated key should not override explicit hide_closed_by_default = false")
+	assert.False(t, loaded.HideAddressedByDefault)
 }
 
 func TestHiddenColumnsExplicitEmptyBecomesSentinel(t *testing.T) {
@@ -3880,15 +3391,11 @@ func TestHiddenColumnsRenamedOnlyDoesNotBecomeSentinel(t *testing.T) {
 func TestIsDefaultReviewType(t *testing.T) {
 	defaults := []string{"", "default", "general", "review"}
 	for _, rt := range defaults {
-		assert.Condition(t, func() bool {
-			return IsDefaultReviewType(rt)
-		}, "expected %q to be default review type", rt)
+		assert.True(t, IsDefaultReviewType(rt))
 	}
 	nonDefaults := []string{"security", "design", "bogus"}
 	for _, rt := range nonDefaults {
-		assert.Condition(t, func() bool {
-			return !IsDefaultReviewType(rt)
-		}, "expected %q to NOT be default review type", rt)
+		assert.False(t, IsDefaultReviewType(rt))
 	}
 }
 
@@ -3910,11 +3417,7 @@ func TestLoadRepoConfigFromRef(t *testing.T) {
 
 	t.Run("loads config from ref", func(t *testing.T) {
 		cfg, err := LoadRepoConfigFromRef(dir, sha)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "LoadRepoConfigFromRef: %v", err)
-		}
+		require.NoError(t, err, "LoadRepoConfigFromRef")
 		require.NotNil(t, cfg, "expected non-nil config")
 		assert.Equal(t, "Use descriptive variable names.", cfg.ReviewGuidelines, "got review guidelines")
 	})
@@ -3932,16 +3435,8 @@ func TestLoadRepoConfigFromRef(t *testing.T) {
 
 	t.Run("returns nil for nonexistent ref", func(t *testing.T) {
 		cfg, err := LoadRepoConfigFromRef(dir, "0000000000000000000000000000000000000000")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if cfg != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected nil config for nonexistent ref")
-		}
+		require.NoError(t, err)
+		assert.Nil(t, cfg)
 	})
 
 	t.Run("returns nil when file missing from ref", func(t *testing.T) {
@@ -3951,16 +3446,8 @@ func TestLoadRepoConfigFromRef(t *testing.T) {
 		headSHA := execGit(t, dir, "rev-parse", "HEAD")
 
 		cfg, err := LoadRepoConfigFromRef(dir, headSHA)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if cfg != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected nil config when file removed from ref")
-		}
+		require.NoError(t, err)
+		assert.Nil(t, cfg)
 	})
 }
 
@@ -4045,30 +3532,13 @@ func TestValidateReviewTypes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := ValidateReviewTypes(tt.input)
 			if tt.wantErr {
-				if err == nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "expected error")
-				}
+				require.Error(t, err)
 				return
 			}
-			if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "unexpected error: %v", err)
-			}
-			if len(got) != len(tt.want) {
-				require.Condition(t, func() bool {
-					return false
-				}, "got %v, want %v", got, tt.want)
-			}
+			require.NoError(t, err)
+			require.Len(t, got, len(tt.want))
 			for i := range got {
-				if got[i] != tt.want[i] {
-					assert.Condition(t, func() bool {
-						return false
-					}, "got[%d] = %q, want %q",
-						i, got[i], tt.want[i])
-				}
+				assert.Equal(t, tt.want[i], got[i], "got[%d] = %q, want %q", i, got[i], tt.want[i])
 			}
 		})
 	}
@@ -4081,11 +3551,7 @@ func TestResolvedReviewMatrix(t *testing.T) {
 			ReviewTypes: []string{"security", "default"},
 		}
 		matrix := ci.ResolvedReviewMatrix()
-		if len(matrix) != 4 {
-			require.Condition(t, func() bool {
-				return false
-			}, "got %d entries, want 4", len(matrix))
-		}
+		require.Len(t, matrix, 4, "got %d entries, want 4", len(matrix))
 		// Cross-product: reviewTypes outer, agents inner
 		want := []AgentReviewType{
 			{"codex", "security"},
@@ -4114,11 +3580,7 @@ func TestResolvedReviewMatrix(t *testing.T) {
 			ReviewTypes: []string{"ignored"},
 		}
 		matrix := ci.ResolvedReviewMatrix()
-		if len(matrix) != 3 {
-			require.Condition(t, func() bool {
-				return false
-			}, "got %d entries, want 3", len(matrix))
-		}
+		require.Len(t, matrix, 3, "got %d entries, want 3", len(matrix))
 		// Sort for deterministic comparison (map iteration order)
 		sort.Slice(matrix, func(i, j int) bool {
 			if matrix[i].Agent != matrix[j].Agent {
@@ -4145,16 +3607,8 @@ func TestResolvedReviewMatrix(t *testing.T) {
 		ci := CIConfig{}
 		matrix := ci.ResolvedReviewMatrix()
 		// Default: [""] x ["security"]
-		if len(matrix) != 1 {
-			require.Condition(t, func() bool {
-				return false
-			}, "got %d entries, want 1", len(matrix))
-		}
-		if matrix[0].Agent != "" || matrix[0].ReviewType != "security" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v, want {\"\" security}", matrix[0])
-		}
+		require.Len(t, matrix, 1, "got %d entries, want 1", len(matrix))
+		assert.False(t, matrix[0].Agent != "" || matrix[0].ReviewType != "security")
 	})
 }
 
@@ -4178,17 +3632,9 @@ func TestRepoCIConfigResolvedReviewMatrix(t *testing.T) {
 			},
 		}
 		matrix := ci.ResolvedReviewMatrix()
-		if len(matrix) != 1 {
-			require.Condition(t, func() bool {
-				return false
-			}, "got %d entries, want 1", len(matrix))
-		}
-		if matrix[0].Agent != "codex" ||
-			matrix[0].ReviewType != "security" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "got %v", matrix[0])
-		}
+		require.Len(t, matrix, 1, "got %d entries, want 1", len(matrix))
+		assert.False(t, matrix[0].Agent != "codex" ||
+			matrix[0].ReviewType != "security")
 	})
 
 	t.Run("empty Reviews disables reviews", func(t *testing.T) {
@@ -4196,16 +3642,8 @@ func TestRepoCIConfigResolvedReviewMatrix(t *testing.T) {
 			Reviews: map[string][]string{},
 		}
 		matrix := ci.ResolvedReviewMatrix()
-		if matrix == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected non-nil empty slice, got nil")
-		}
-		if len(matrix) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 0 entries, got %d", len(matrix))
-		}
+		require.NotNil(t, matrix)
+		assert.Len(t, matrix, 0, "expected 0 entries, got %d", len(matrix))
 	})
 
 	t.Run("Reviews with all empty lists disables reviews", func(t *testing.T) {
@@ -4213,16 +3651,8 @@ func TestRepoCIConfigResolvedReviewMatrix(t *testing.T) {
 			Reviews: map[string][]string{"codex": {}},
 		}
 		matrix := ci.ResolvedReviewMatrix()
-		if matrix == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected non-nil empty slice, got nil")
-		}
-		if len(matrix) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 0 entries, got %d", len(matrix))
-		}
+		require.NotNil(t, matrix)
+		assert.Len(t, matrix, 0, "expected 0 entries, got %d", len(matrix))
 	})
 }
 
@@ -4248,11 +3678,7 @@ func TestResolvePostCommitReview(t *testing.T) {
 				dir = newTempRepo(t, tt.config)
 			}
 			got := ResolvePostCommitReview(dir)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolvePostCommitReview() = %q, want %q", got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolvePostCommitReview() = %q, want %q", got, tt.want)
 		})
 	}
 }
@@ -4511,12 +3937,7 @@ func TestResolvedThrottleInterval(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ci := CIConfig{ThrottleInterval: tt.value}
 			got := ci.ResolvedThrottleInterval()
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ResolvedThrottleInterval() = %v, want %v",
-					got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ResolvedThrottleInterval() = %v, want %v", got, tt.want)
 		})
 	}
 }
@@ -4534,30 +3955,18 @@ throttle_interval = "30m"
 codex = ["security", "default"]
 gemini = ["default"]
 `), 0o644)
-		require.Condition(t, func() bool {
-			return err == nil
-		}, err)
+		require.NoError(t, err, err)
 	}
 
 	cfg, err := LoadGlobalFrom(configPath)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadGlobalFrom: %v", err)
-	assert.Condition(t, func() bool {
-		return cfg.CI.ThrottleInterval == "30m"
-	}, "got throttle_interval %q, want %q",
-		cfg.CI.ThrottleInterval, "30m")
-	require.Condition(t, func() bool {
-		return len(cfg.CI.Reviews) == 2
-	}, "got %d review entries, want 2",
-		len(cfg.CI.Reviews))
+	require.NoError(t, err, "LoadGlobalFrom")
+	assert.Equal(t, "30m", cfg.CI.ThrottleInterval)
+	require.Len(t, cfg.CI.Reviews, 2, "got %d review entries, want 2", len(cfg.CI.Reviews))
 
 	codexTypes := cfg.CI.Reviews["codex"]
-	assert.Condition(t, func() bool {
-		return len(codexTypes) == 2 &&
-			codexTypes[0] == "security" &&
-			codexTypes[1] == "default"
-	}, "got codex types %v", codexTypes)
+	assert.True(t, len(codexTypes) == 2 &&
+		codexTypes[0] == "security" &&
+		codexTypes[1] == "default")
 }
 
 func TestResolveCIIncludeCosts(t *testing.T) {
@@ -4604,22 +4013,13 @@ func TestIsThrottleBypassed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.login, func(t *testing.T) {
 			got := ci.IsThrottleBypassed(tt.login)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "IsThrottleBypassed(%q) = %v, want %v",
-					tt.login, got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "IsThrottleBypassed(%q) = %v, want %v", tt.login, got, tt.want)
 		})
 	}
 
 	t.Run("empty list", func(t *testing.T) {
 		empty := CIConfig{}
-		if empty.IsThrottleBypassed("wesm") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for empty bypass list")
-		}
+		assert.False(t, empty.IsThrottleBypassed("wesm"))
 	})
 }
 
@@ -4635,13 +4035,8 @@ codex = ["security"]
 gemini = ["default"]
 `)
 	cfg, err := LoadRepoConfig(tmpDir)
-	require.Condition(t, func() bool {
-		return err == nil
-	}, "LoadRepoConfig: %v", err)
-	require.Condition(t, func() bool {
-		return len(cfg.CI.Reviews) == 2
-	}, "got %d review entries, want 2",
-		len(cfg.CI.Reviews))
+	require.NoError(t, err, "LoadRepoConfig")
+	require.Len(t, cfg.CI.Reviews, 2, "got %d review entries, want 2", len(cfg.CI.Reviews))
 }
 
 func TestResolveMinSeverity(t *testing.T) {
@@ -4675,12 +4070,8 @@ func TestResolveMinSeverity(t *testing.T) {
 				t.Run(tt.testName, func(t *testing.T) {
 					tmpDir := newTempRepo(t, tt.repoConfig)
 					got, err := fn(tt.explicit, tmpDir, tt.globalConfig)
-					if (err != nil) != tt.wantErr {
-						assert.Condition(t, func() bool { return false }, "error = %v, wantErr %v", err, tt.wantErr)
-					}
-					if !tt.wantErr && got != tt.want {
-						assert.Condition(t, func() bool { return false }, "got %q, want %q", got, tt.want)
-					}
+					assert.Equal(t, tt.wantErr, err != nil, "error = %v, wantErr %v", err, tt.wantErr)
+					assert.False(t, !tt.wantErr && got != tt.want)
 				})
 			}
 		})
@@ -4957,32 +4348,12 @@ func TestSeverityInstruction(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := SeverityInstruction(tt.minSeverity)
 			if tt.wantEmpty {
-				if got != "" {
-					assert.Condition(t, func() bool {
-						return false
-					}, "SeverityInstruction(%q) = %q, want empty",
-						tt.minSeverity, got)
-				}
+				assert.Equal(t, "", got, "SeverityInstruction(%q) = %q, want empty", tt.minSeverity, got)
 				return
 			}
-			if got == "" {
-				require.Condition(t, func() bool {
-					return false
-				}, "SeverityInstruction(%q) = empty, want non-empty",
-					tt.minSeverity)
-			}
-			if !strings.Contains(got, tt.wantSubstr) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "SeverityInstruction(%q) = %q, missing %q",
-					tt.minSeverity, got, tt.wantSubstr)
-			}
-			if !strings.Contains(got, SeverityThresholdMarker) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "SeverityInstruction(%q) missing threshold marker %q",
-					tt.minSeverity, SeverityThresholdMarker)
-			}
+			require.NotEqual(t, "", got, "SeverityInstruction(%q) = empty, want non-empty", tt.minSeverity)
+			assert.Contains(t, got, tt.wantSubstr, "SeverityInstruction(%q) = %q, missing %q", tt.minSeverity, got, tt.wantSubstr)
+			assert.Contains(t, got, SeverityThresholdMarker, "SeverityInstruction(%q) missing threshold marker %q", tt.minSeverity, SeverityThresholdMarker)
 		})
 	}
 }

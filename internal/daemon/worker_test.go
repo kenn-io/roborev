@@ -106,11 +106,7 @@ func newWorkerTestContext(t *testing.T, workers int) *workerTestContext {
 	}
 
 	repo, err := db.GetOrCreateRepo(tmpDir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 
 	b := NewBroadcaster()
 	pool := NewWorkerPool(db, NewStaticConfig(cfg), cfg.MaxWorkers, b, nil, nil)
@@ -132,17 +128,9 @@ func newWorkerTestContext(t *testing.T, workers int) *workerTestContext {
 func (c *workerTestContext) createJobWithAgent(t *testing.T, sha, agent string) *storage.ReviewJob {
 	t.Helper()
 	commit, err := c.DB.GetOrCreateCommit(c.Repo.ID, sha, "Author", "Subject", time.Now())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateCommit failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateCommit failed")
 	job, err := c.DB.EnqueueJob(storage.EnqueueOpts{RepoID: c.Repo.ID, CommitID: commit.ID, GitRef: sha, Agent: agent})
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "EnqueueJob failed: %v", err)
-	}
+	require.NoError(t, err, "EnqueueJob failed")
 	return job
 }
 
@@ -151,16 +139,8 @@ func (c *workerTestContext) createAndClaimJobWithAgent(t *testing.T, sha, worker
 	t.Helper()
 	job := c.createJobWithAgent(t, sha, agent)
 	claimed, err := c.DB.ClaimJob(workerID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if claimed.ID != job.ID {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected to claim job %d, got %d", job.ID, claimed.ID)
-	}
+	require.NoError(t, err, "ClaimJob failed")
+	require.Equal(t, job.ID, claimed.ID)
 	return claimed
 }
 
@@ -182,11 +162,7 @@ func (c *workerTestContext) exhaustRetries(t *testing.T, job *storage.ReviewJob,
 	for i := range maxRetries {
 		c.Pool.failOrRetryInner(workerID, job, agent, "connection reset", true)
 		reclaimed, err := c.DB.ClaimJob(workerID)
-		if err != nil || reclaimed == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "re-claim after retry %d: %v", i, err)
-		}
+		require.False(t, err != nil || reclaimed == nil, "re-claim after retry %d: %v", i, err)
 		job = reclaimed
 	}
 	return job
@@ -300,22 +276,14 @@ func TestWorkerPoolPendingCancellation(t *testing.T) {
 	job := tc.createAndClaimJob(t, "pending-cancel", testWorkerID)
 
 	// Don't start the pool - test pending cancellation manually
-	if !tc.Pool.CancelJob(job.ID) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "CancelJob should return true for valid running job")
-	}
+	assert.True(t, tc.Pool.CancelJob(job.ID), "CancelJob should return true for valid running job")
 
 	tc.assertJobPendingCancel(t, job.ID, true)
 
 	canceled := false
 	tc.Pool.registerRunningJob(job.ID, func() { canceled = true }, time.Time{}, nil)
 
-	if !canceled {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Job should have been canceled immediately on registration")
-	}
+	assert.True(t, canceled, "Job should have been canceled immediately on registration")
 
 	tc.assertJobPendingCancel(t, job.ID, false)
 }
@@ -332,28 +300,16 @@ func TestWorkerPoolPendingCancellationAfterDBCancel(t *testing.T) {
 	}
 
 	jobAfterDBCancel := tc.assertJobStatus(t, job.ID, storage.JobStatusCanceled)
-	if jobAfterDBCancel.WorkerID == "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected WorkerID to be set after claim")
-	}
+	require.NotEqual(t, "", jobAfterDBCancel.WorkerID)
 
-	if !tc.Pool.CancelJob(job.ID) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "CancelJob should return true for canceled-but-claimed job")
-	}
+	assert.True(t, tc.Pool.CancelJob(job.ID), "CancelJob should return true for canceled-but-claimed job")
 
 	tc.assertJobPendingCancel(t, job.ID, true)
 
 	canceled := false
 	tc.Pool.registerRunningJob(job.ID, func() { canceled = true }, time.Time{}, nil)
 
-	if !canceled {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Job should have been canceled immediately on registration")
-	}
+	assert.True(t, canceled, "Job should have been canceled immediately on registration")
 }
 
 func TestWorkerStoresStructuredCustomReviewWithEveryFinding(t *testing.T) {
@@ -564,17 +520,9 @@ func TestWorkerPoolCancelInvalidJob(t *testing.T) {
 	broadcaster := NewBroadcaster()
 	pool := NewWorkerPool(db, NewStaticConfig(cfg), 1, broadcaster, nil, nil)
 
-	if pool.CancelJob(99999) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "CancelJob should return false for non-existent job")
-	}
+	assert.False(t, pool.CancelJob(99999), "CancelJob should return false for non-existent job")
 
-	if pool.IsJobPendingCancel(99999) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Non-existent job should not be added to pendingCancels")
-	}
+	assert.False(t, pool.IsJobPendingCancel(99999), "Non-existent job should not be added to pendingCancels")
 }
 
 func TestWorkerPoolCancelJobFinishedDuringWindow(t *testing.T) {
@@ -589,17 +537,9 @@ func TestWorkerPoolCancelJobFinishedDuringWindow(t *testing.T) {
 
 	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 
-	if tc.Pool.CancelJob(job.ID) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "CancelJob should return false for completed job")
-	}
+	assert.False(t, tc.Pool.CancelJob(job.ID), "CancelJob should return false for completed job")
 
-	if tc.Pool.IsJobPendingCancel(job.ID) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Completed job should not be added to pendingCancels")
-	}
+	assert.False(t, tc.Pool.IsJobPendingCancel(job.ID), "Completed job should not be added to pendingCancels")
 }
 
 func TestWorkerPoolCancelJobRegisteredDuringCheck(t *testing.T) {
@@ -609,17 +549,9 @@ func TestWorkerPoolCancelJobRegisteredDuringCheck(t *testing.T) {
 	canceled := false
 	tc.Pool.registerRunningJob(job.ID, func() { canceled = true }, time.Time{}, nil)
 
-	if !tc.Pool.CancelJob(job.ID) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "CancelJob should return true for registered job")
-	}
+	assert.True(t, tc.Pool.CancelJob(job.ID), "CancelJob should return true for registered job")
 
-	if !canceled {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Job should have been canceled")
-	}
+	assert.True(t, canceled, "Job should have been canceled")
 
 	tc.assertJobPendingCancel(t, job.ID, false)
 }
@@ -637,16 +569,8 @@ func TestWorkerPoolCancelJobConcurrentRegister(t *testing.T) {
 
 	result := tc.Pool.CancelJob(job.ID)
 
-	if !result {
-		assert.Condition(t, func() bool {
-			return false
-		}, "CancelJob should return true")
-	}
-	if canceled.Load() != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Job should have been canceled exactly once")
-	}
+	assert.True(t, result, "CancelJob should return true")
+	assert.Equal(t, 1, canceled.Load(), "Job should have been canceled exactly once")
 
 	tc.Pool.unregisterRunningJob(job.ID)
 }
@@ -1155,28 +1079,12 @@ func TestProcessJob_CapturesSessionID(t *testing.T) {
 			tcxt.Pool.processJob(testWorkerID, job)
 
 			updated := tcxt.assertJobStatus(t, job.ID, storage.JobStatusDone)
-			if updated.SessionID != tc.want {
-				require.Condition(t, func() bool {
-					return false
-				}, "session_id=%q, want %q", updated.SessionID, tc.want)
-			}
+			require.Equal(t, tc.want, updated.SessionID, "session_id=%q, want %q", updated.SessionID, tc.want)
 
 			review, err := tcxt.DB.GetReviewByJobID(job.ID)
-			if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "GetReviewByJobID: %v", err)
-			}
-			if review.Job == nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "expected joined job on review")
-			}
-			if review.Job.SessionID != tc.want {
-				require.Condition(t, func() bool {
-					return false
-				}, "review job session_id=%q, want %q", review.Job.SessionID, tc.want)
-			}
+			require.NoError(t, err, "GetReviewByJobID")
+			require.NotNil(t, review.Job)
+			require.Equal(t, tc.want, review.Job.SessionID, "review job session_id=%q, want %q", review.Job.SessionID, tc.want)
 		})
 	}
 }
@@ -2740,22 +2648,14 @@ func TestWorkerPoolCancelJobFinalCheckDeadlockSafe(t *testing.T) {
 
 	select {
 	case result := <-done:
-		if !result {
-			assert.Condition(t, func() bool {
-				return false
-			}, "CancelJob should return true")
-		}
+		assert.True(t, result, "CancelJob should return true")
 	case <-time.After(2 * time.Second):
 		require.Condition(t, func() bool {
 			return false
 		}, "CancelJob deadlocked - cancel() called while holding lock")
 	}
 
-	if !canceled {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Job should have been canceled via final check path")
-	}
+	assert.True(t, canceled, "Job should have been canceled via final check path")
 }
 
 func TestAgentCooldown(t *testing.T) {
@@ -2763,43 +2663,23 @@ func TestAgentCooldown(t *testing.T) {
 	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
 
 	// Not cooling down initially
-	if pool.isAgentCoolingDown("gemini") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected gemini not in cooldown initially")
-	}
+	assert.False(t, pool.isAgentCoolingDown("gemini"))
 
 	// Set cooldown
 	pool.cooldownAgent("gemini", time.Now().Add(1*time.Hour))
-	if !pool.isAgentCoolingDown("gemini") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected gemini in cooldown after set")
-	}
+	assert.True(t, pool.isAgentCoolingDown("gemini"))
 
 	// Different agent not affected
-	if pool.isAgentCoolingDown("codex") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected codex not in cooldown")
-	}
+	assert.False(t, pool.isAgentCoolingDown("codex"))
 
 	// Expired cooldown returns false
 	pool.cooldownAgent("codex", time.Now().Add(-1*time.Second))
-	if pool.isAgentCoolingDown("codex") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected expired cooldown to return false")
-	}
+	assert.False(t, pool.isAgentCoolingDown("codex"))
 
 	// A later shorter cooldown still leaves the agent cooling down.
 	// Duration-specific shortening behavior is covered below.
 	pool.cooldownAgent("gemini", time.Now().Add(1*time.Minute))
-	if !pool.isAgentCoolingDown("gemini") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected gemini to remain in cooldown")
-	}
+	assert.True(t, pool.isAgentCoolingDown("gemini"))
 }
 
 func TestAgentCooldown_ShorterCooldownReplacesExisting(t *testing.T) {
@@ -2846,21 +2726,13 @@ func TestAgentCooldown_ExpiredEntryDeleted(t *testing.T) {
 	pool.cooldownAgent("gemini", time.Now().Add(-1*time.Second))
 
 	// Should return false and clean up the entry
-	if pool.isAgentCoolingDown("gemini") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected expired cooldown to return false")
-	}
+	assert.False(t, pool.isAgentCoolingDown("gemini"))
 
 	// Entry should be deleted from the map
 	pool.agentCooldownsMu.RLock()
 	_, exists := pool.agentCooldowns["gemini"]
 	pool.agentCooldownsMu.RUnlock()
-	if exists {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected expired entry to be deleted from map")
-	}
+	assert.False(t, exists)
 }
 
 func TestAgentCooldown_RefreshDuringUpgrade(t *testing.T) {
@@ -2882,11 +2754,7 @@ func TestAgentCooldown_RefreshDuringUpgrade(t *testing.T) {
 
 	// The read-lock path sees expired, upgrades, recheck sees
 	// refreshed entry — should return true.
-	if !pool.isAgentCoolingDown("gemini") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected refreshed cooldown to return true")
-	}
+	assert.True(t, pool.isAgentCoolingDown("gemini"))
 }
 
 func TestProcessJob_CooldownResolvesAlias(t *testing.T) {
@@ -2971,12 +2839,7 @@ func TestResolveBackupAgent_AliasMatchesPrimary(t *testing.T) {
 	// Should return "" because claude == claude-code after alias
 	// resolution. (May also return "" if claude-code binary is not
 	// installed, which is fine — both reasons are correct.)
-	if got != "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "resolveBackupAgent() = %q, want empty (alias match)",
-			got)
-	}
+	assert.Equal(t, "", got, "resolveBackupAgent() = %q, want empty (alias match)", got)
 }
 
 func TestResolveBackupIgnoresMalformedRepoConfig(t *testing.T) {
@@ -3313,45 +3176,21 @@ func TestFailOrRetryInner_QuotaSkipsRetries(t *testing.T) {
 
 	// Job should be failed (not retried) with quota prefix
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	if !strings.HasPrefix(updated.Error, review.QuotaErrorPrefix) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "error=%q, want prefix %q", updated.Error, review.QuotaErrorPrefix)
-	}
+	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix), "error=%q, want prefix %q", updated.Error, review.QuotaErrorPrefix)
 
 	// Retry count should be 0 — no retries attempted
 	retryCount, err := tc.DB.GetJobRetryCount(job.ID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetJobRetryCount: %v", err)
-	}
-	if retryCount != 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "retry_count=%d, want 0 (quota should skip retries)", retryCount)
-	}
+	require.NoError(t, err, "GetJobRetryCount")
+	assert.Equal(t, 0, retryCount, "retry_count=%d, want 0 (quota should skip retries)", retryCount)
 
 	// Agent should be in cooldown
-	if !tc.Pool.isAgentCoolingDown("gemini") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected gemini in cooldown after quota error")
-	}
+	assert.True(t, tc.Pool.isAgentCoolingDown("gemini"))
 
 	// Broadcast should have fired
 	select {
 	case ev := <-eventCh:
-		if ev.Type != "review.failed" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "event type=%q, want review.failed", ev.Type)
-		}
-		if !strings.HasPrefix(ev.Error, review.QuotaErrorPrefix) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "event error=%q, want prefix %q", ev.Error, review.QuotaErrorPrefix)
-		}
+		assert.Equal(t, "review.failed", ev.Type, "event type=%q, want review.failed", ev.Type)
+		assert.True(t, strings.HasPrefix(ev.Error, review.QuotaErrorPrefix), "event error=%q, want prefix %q", ev.Error, review.QuotaErrorPrefix)
 	case <-time.After(time.Second):
 		assert.Condition(t, func() bool {
 			return false
@@ -3472,17 +3311,9 @@ func TestFailOrRetryInner_QuotaExhaustedVariant(t *testing.T) {
 	tc.Pool.failOrRetryInner(testWorkerID, job, "gemini", "quota exhausted, reset after 2h", true)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	if !strings.HasPrefix(updated.Error, review.QuotaErrorPrefix) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "error=%q, want prefix %q", updated.Error, review.QuotaErrorPrefix)
-	}
+	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix), "error=%q, want prefix %q", updated.Error, review.QuotaErrorPrefix)
 	retryCount, _ := tc.DB.GetJobRetryCount(job.ID)
-	if retryCount != 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "retry_count=%d, want 0", retryCount)
-	}
+	assert.Equal(t, 0, retryCount, "retry_count=%d, want 0", retryCount)
 }
 
 func TestFailOrRetryInner_NonQuotaStillRetries(t *testing.T) {
@@ -3497,23 +3328,11 @@ func TestFailOrRetryInner_NonQuotaStillRetries(t *testing.T) {
 	tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
 
 	retryCount, err := tc.DB.GetJobRetryCount(job.ID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetJobRetryCount: %v", err)
-	}
-	if retryCount != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "retry_count=%d, want 1", retryCount)
-	}
+	require.NoError(t, err, "GetJobRetryCount")
+	assert.Equal(t, 1, retryCount, "retry_count=%d, want 1", retryCount)
 
 	// Agent should NOT be in cooldown
-	if tc.Pool.isAgentCoolingDown("gemini") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected gemini NOT in cooldown for non-quota error")
-	}
+	assert.False(t, tc.Pool.isAgentCoolingDown("gemini"))
 }
 
 func TestFailOrRetryInner_SessionLimitCoolsDownAndSkipsRetries(t *testing.T) {
@@ -3952,16 +3771,8 @@ func TestFailoverOrFail_PassesBackupModel(t *testing.T) {
 	tc.Pool.failoverOrFail(testWorkerID, job, "codex", "quota exhausted")
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	if updated.Agent != "test" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "agent=%q, want test (failover)", updated.Agent)
-	}
-	if updated.Model != "claude-sonnet" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "model=%q, want claude-sonnet (backup model)", updated.Model)
-	}
+	assert.Equal(t, "test", updated.Agent, "agent=%q, want test (failover)", updated.Agent)
+	assert.Equal(t, "claude-sonnet", updated.Model, "model=%q, want claude-sonnet (backup model)", updated.Model)
 }
 
 func TestFailoverOrFail_NoBackupFailsWithQuotaPrefix(t *testing.T) {
@@ -3973,11 +3784,7 @@ func TestFailoverOrFail_NoBackupFailsWithQuotaPrefix(t *testing.T) {
 	tc.Pool.failoverOrFail(testWorkerID, job, "test", "quota exhausted")
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-	if !strings.HasPrefix(updated.Error, review.QuotaErrorPrefix) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "error=%q, want prefix %q", updated.Error, review.QuotaErrorPrefix)
-	}
+	assert.True(t, strings.HasPrefix(updated.Error, review.QuotaErrorPrefix), "error=%q, want prefix %q", updated.Error, review.QuotaErrorPrefix)
 }
 
 func TestFailOrRetryInner_RetryExhaustedBackupInCooldown(t *testing.T) {
@@ -4010,11 +3817,7 @@ func TestFailOrRetryInner_RetryExhaustedBackupInCooldown(t *testing.T) {
 	// Should be failed, NOT queued for failover to cooled-down agent
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	// Agent should still be codex (not failed over)
-	if updated.Agent != "codex" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "agent=%q, want codex (no failover)", updated.Agent)
-	}
+	assert.Equal(t, "codex", updated.Agent, "agent=%q, want codex (no failover)", updated.Agent)
 }
 
 func TestResolveBackupAgent(t *testing.T) {
@@ -4110,11 +3913,7 @@ func TestResolveBackupAgent(t *testing.T) {
 			}
 
 			got := pool.resolveBackupAgent(job)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "resolveBackupAgent() = %q, want %q", got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "resolveBackupAgent() = %q, want %q", got, tt.want)
 		})
 	}
 }
@@ -4134,18 +3933,10 @@ func TestFailoverWorkflow_FixJob(t *testing.T) {
 	}
 
 	gotAgent := pool.resolveBackupAgent(job)
-	if gotAgent != "test" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "resolveBackupAgent(fix job) = %q, want %q", gotAgent, "test")
-	}
+	assert.Equal(t, "test", gotAgent, "resolveBackupAgent(fix job) = %q, want %q", gotAgent, "test")
 
 	gotModel := pool.resolveBackupModel(job)
-	if gotModel != "fix-model" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "resolveBackupModel(fix job) = %q, want %q", gotModel, "fix-model")
-	}
+	assert.Equal(t, "fix-model", gotModel, "resolveBackupModel(fix job) = %q, want %q", gotModel, "fix-model")
 }
 
 func TestFailoverWorkflow_FixJobDoesNotUseReviewBackup(t *testing.T) {
@@ -4162,18 +3953,10 @@ func TestFailoverWorkflow_FixJobDoesNotUseReviewBackup(t *testing.T) {
 	}
 
 	gotAgent := pool.resolveBackupAgent(job)
-	if gotAgent != "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "resolveBackupAgent(fix job) = %q, want empty (no fix-specific backup)", gotAgent)
-	}
+	assert.Equal(t, "", gotAgent, "resolveBackupAgent(fix job) = %q, want empty (no fix-specific backup)", gotAgent)
 
 	gotModel := pool.resolveBackupModel(job)
-	if gotModel != "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "resolveBackupModel(fix job) = %q, want empty", gotModel)
-	}
+	assert.Equal(t, "", gotModel, "resolveBackupModel(fix job) = %q, want empty", gotModel)
 }
 
 func TestFailOrRetryInner_RetryExhaustedPassesBackupModel(t *testing.T) {
@@ -4198,16 +3981,8 @@ func TestFailOrRetryInner_RetryExhaustedPassesBackupModel(t *testing.T) {
 	)
 
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
-	if updated.Agent != "test" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "agent=%q, want test (failover)", updated.Agent)
-	}
-	if updated.Model != "backup-model" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "model=%q, want backup-model", updated.Model)
-	}
+	assert.Equal(t, "test", updated.Agent, "agent=%q, want test (failover)", updated.Agent)
+	assert.Equal(t, "backup-model", updated.Model, "model=%q, want backup-model", updated.Model)
 }
 
 func TestAutoClosePassingReviews(t *testing.T) {

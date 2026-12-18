@@ -28,7 +28,7 @@ func assertError(t *testing.T, err error, expectError bool, contains string) {
 	t.Helper()
 	if expectError {
 		require.Error(t, err, "expected error but got nil")
-		assert.Condition(t, func() bool { return contains == "" || strings.Contains(err.Error(), contains) }, "error text")
+		assert.True(t, contains == "" || strings.Contains(err.Error(), contains), "error text")
 	} else {
 		require.NoError(t, err)
 	}
@@ -705,28 +705,16 @@ func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
 		}
 	})
 
-	if !strings.Contains(output, "Created ") || !strings.Contains(output, ".roborev.toml") {
-		require.Condition(t, func() bool {
-			return false
-		}, "init output missing repo config creation message:\n%s", output)
-	}
+	require.False(t, !strings.Contains(output, "Created ") || !strings.Contains(output, ".roborev.toml"), "init output missing repo config creation message:\n%s", output)
 
 	data, err := os.ReadFile(filepath.Join(repo.Root, ".roborev.toml"))
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "read repo config: %v", err)
-	}
+	require.NoError(t, err, "read repo config")
 	got := string(data)
 	for _, want := range []string{
 		"# Default agent for this repo when no workflow-specific agent is set.\n",
 		"agent = 'codex'",
 	} {
-		if !strings.Contains(got, want) {
-			require.Condition(t, func() bool {
-				return false
-			}, "repo config missing %q:\n%s", want, got)
-		}
+		require.Contains(t, got, want, "repo config missing %q:\n%s", want, got)
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 
 	googlegithub "github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/assert"
+
 	// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/secretref"
@@ -73,11 +74,7 @@ func newCIPollerHarness(t testing.TB, identity string) *ciPollerHarness {
 	db := testutil.OpenTestDB(t)
 	repoPath := t.TempDir()
 	repo, err := db.GetOrCreateRepo(repoPath, identity)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo")
 	cfg := config.DefaultConfig()
 	cfg.CI.Enabled = true
 	// Keep CI poller tests hermetic. Any test that exercises synthesis without
@@ -396,11 +393,7 @@ func stubGitCloneFn(t *testing.T, remoteURL string, called *bool) func(context.C
 func assertContainsAll(t *testing.T, s string, wantLabel string, subs ...string) {
 	t.Helper()
 	for _, sub := range subs {
-		if !strings.Contains(s, sub) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "%s missing %q\nDocument content:\n%s", wantLabel, sub, s)
-		}
+		assert.Contains(t, s, sub, "%s missing %q\nDocument content:\n%s", wantLabel, sub, s)
 	}
 }
 
@@ -448,11 +441,7 @@ func TestFormatRawBatchComment(t *testing.T) {
 	assert.NotContains(t, comment, "gemini")
 	assert.NotContains(t, comment, "security")
 
-	if strings.Contains(comment, "<details>") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "raw batch comment should not use <details> blocks")
-	}
+	assert.NotContains(t, comment, "<details>", "raw batch comment should not use <details> blocks")
 }
 
 func TestFormatSynthesizedComment(t *testing.T) {
@@ -840,16 +829,8 @@ func TestCIPollerProcessPR_EnqueuesMatrix(t *testing.T) {
 	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), broadcaster)
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, ref1, ref2 string) (string, error) {
-		if ref1 != "origin/main" {
-			require.Condition(t, func() bool {
-				return false
-			}, "merge-base ref1=%q, want origin/main", ref1)
-		}
-		if ref2 != "head-sha-123" {
-			require.Condition(t, func() bool {
-				return false
-			}, "merge-base ref2=%q, want head-sha-123", ref2)
-		}
+		require.Equal(t, "origin/main", ref1, "merge-base ref1=%q, want origin/main", ref1)
+		require.Equal(t, "head-sha-123", ref2, "merge-base ref2=%q, want head-sha-123", ref2)
 		return "base-sha-999", nil
 	}
 
@@ -1588,16 +1569,8 @@ func TestCIPollerFindLocalRepo_PartialIdentityFallback(t *testing.T) {
 	h := newCIPollerHarness(t, "ssh://git@github.com/acme/api.git")
 
 	found, err := h.Poller.findLocalRepo(t.Context(), "acme/api")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findLocalRepo: %v", err)
-	}
-	if found.ID != h.Repo.ID {
-		require.Condition(t, func() bool {
-			return false
-		}, "found repo id %d, want %d", found.ID, h.Repo.ID)
-	}
+	require.NoError(t, err, "findLocalRepo")
+	require.Equal(t, h.Repo.ID, found.ID, "found repo id %d, want %d", found.ID, h.Repo.ID)
 }
 
 func TestCIPollerFindLocalRepo_SkipsPlaceholders(t *testing.T) {
@@ -1614,42 +1587,18 @@ func TestCIPollerFindLocalRepo_SkipsPlaceholders(t *testing.T) {
 
 	// With only a placeholder, should get errLocalRepoNotFound
 	_, err = p.findLocalRepo(t.Context(), "acme/api")
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error when only placeholder exists")
-	}
-	if !errors.Is(err, errLocalRepoNotFound) {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected errLocalRepoNotFound, got: %v", err)
-	}
+	require.Error(t, err)
+	require.ErrorIs(t, err, errLocalRepoNotFound)
 
 	// Add a real local checkout — should find it and skip the placeholder
 	repoPath := t.TempDir()
 	repo, err := db.GetOrCreateRepo(repoPath, identity)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo")
 
 	found, err := p.findLocalRepo(t.Context(), "acme/api")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findLocalRepo with real repo: %v", err)
-	}
-	if found.ID != repo.ID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "found repo id %d, want %d", found.ID, repo.ID)
-	}
-	if found.RootPath != repo.RootPath {
-		assert.Condition(t, func() bool {
-			return false
-		}, "found repo root_path %q, want %q", found.RootPath, repo.RootPath)
-	}
+	require.NoError(t, err, "findLocalRepo with real repo")
+	assert.Equal(t, repo.ID, found.ID, "found repo id %d, want %d", found.ID, repo.ID)
+	assert.Equal(t, repo.RootPath, found.RootPath, "found repo root_path %q, want %q", found.RootPath, repo.RootPath)
 }
 
 func TestCIPollerProcessPR_WhitespaceReasoning(t *testing.T) {
@@ -2153,27 +2102,15 @@ func TestCIPollerFindOrCloneRepo_AutoClones(t *testing.T) {
 	cloneCalled := false
 	stub := stubGitCloneFn(t, "https://github.com/acme/newrepo.git", &cloneCalled)
 	p.gitCloneFn = func(ctx context.Context, ghRepo, targetPath string, env []string) error {
-		if ghRepo != "acme/newrepo" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ghRepo=%q, want acme/newrepo", ghRepo)
-		}
+		assert.Equal(t, "acme/newrepo", ghRepo, "ghRepo=%q, want acme/newrepo", ghRepo)
 		return stub(ctx, ghRepo, targetPath, env)
 	}
 
 	repo, err := p.findOrCloneRepo(
 		t.Context(), "acme/newrepo",
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findOrCloneRepo: %v", err)
-	}
-	if !cloneCalled {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected gitCloneFn to be called")
-	}
+	require.NoError(t, err, "findOrCloneRepo")
+	require.True(t, cloneCalled)
 	require.NotNil(t, repo, "expected non-nil repo")
 
 	wantPath := filepath.ToSlash(filepath.Join(dataDir, "clones", "acme", "newrepo"))
@@ -2184,22 +2121,9 @@ func TestCIPollerFindOrCloneRepo_AutoClones(t *testing.T) {
 	repo2, err := p.findOrCloneRepo(
 		t.Context(), "acme/newrepo",
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findOrCloneRepo (reuse): %v", err)
-	}
-	if cloneCalled {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected no re-clone on second call")
-	}
-	if repo2.ID != repo.ID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected same repo ID on reuse: got %d, want %d",
-			repo2.ID, repo.ID)
-	}
+	require.NoError(t, err, "findOrCloneRepo (reuse)")
+	assert.False(t, cloneCalled)
+	assert.Equal(t, repo.ID, repo2.ID)
 }
 
 func TestCIPollerFindOrCloneRepo_ReusesExistingDir(t *testing.T) {
@@ -2247,16 +2171,8 @@ func TestCIPollerFindOrCloneRepo_ReusesExistingDir(t *testing.T) {
 	repo, err := p.findOrCloneRepo(
 		t.Context(), "acme/leftover",
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "findOrCloneRepo: %v", err)
-	}
-	if repo.RootPath != filepath.ToSlash(clonePath) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "repo.RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
-	}
+	require.NoError(t, err, "findOrCloneRepo")
+	assert.Equal(t, filepath.ToSlash(clonePath), repo.RootPath, "repo.RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
 }
 
 func TestCIPollerFindOrCloneRepo_RewritesCredentialedOrigin(t *testing.T) {
@@ -2399,27 +2315,11 @@ func TestCIPollerFindOrCloneRepo_InvalidExistingDir(t *testing.T) {
 			p.gitCloneFn = stubGitCloneFn(t, "https://github.com/"+tt.repoName+".git", &cloneCalled)
 
 			repo, err := p.findOrCloneRepo(t.Context(), tt.repoName)
-			if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "findOrCloneRepo: %v", err)
-			}
-			if !cloneCalled {
-				require.Condition(t, func() bool {
-					return false
-				}, "expected re-clone for invalid dir")
-			}
-			if repo == nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "expected non-nil repo")
-			}
+			require.NoError(t, err, "findOrCloneRepo")
+			require.True(t, cloneCalled)
+			require.NotNil(t, repo)
 			if tt.name == "empty dir is re-cloned" {
-				if repo.RootPath != filepath.ToSlash(clonePath) {
-					assert.Condition(t, func() bool {
-						return false
-					}, "RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
-				}
+				assert.Equal(t, filepath.ToSlash(clonePath), repo.RootPath, "RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
 			}
 		})
 	}
@@ -2445,16 +2345,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/match", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if !ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected match")
-		}
+		require.NoError(t, err)
+		assert.True(t, ok)
 	})
 
 	t.Run("missing origin returns false nil", func(t *testing.T) {
@@ -2467,16 +2359,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected nil error for missing origin, got: %v", err)
-		}
-		if ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for missing origin")
-		}
+		require.NoError(t, err)
+		assert.False(t, ok)
 	})
 
 	t.Run("mismatched origin returns false nil", func(t *testing.T) {
@@ -2498,16 +2382,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/different", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for mismatched origin")
-		}
+		require.NoError(t, err)
+		assert.False(t, ok)
 	})
 
 	t.Run("not a git repo returns false", func(t *testing.T) {
@@ -2516,16 +2392,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		// The caller (cloneNeedsReplace) checks isValidGitRepo first.
 		dir := t.TempDir()
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for non-git directory")
-		}
+		require.NoError(t, err)
+		assert.False(t, ok)
 	})
 
 	t.Run("missing git config returns false nil", func(t *testing.T) {
@@ -2546,17 +2414,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected nil error for missing config, got: %v",
-				err)
-		}
-		if ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected false for missing .git/config")
-		}
+		require.NoError(t, err)
+		assert.False(t, ok)
 	})
 
 	t.Run("corrupted git config returns error", func(t *testing.T) {
@@ -2579,11 +2438,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 
 		_, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
-		if err == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected error for corrupted .git/config")
-		}
+		require.Error(t, err)
 	})
 
 	t.Run("insteadOf rewrite resolves correctly", func(t *testing.T) {
@@ -2612,16 +2467,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/rewritten", "")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "unexpected error: %v", err)
-		}
-		if !ok {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected match after insteadOf resolution")
-		}
+		require.NoError(t, err)
+		assert.True(t, ok)
 	})
 
 	t.Run("custom host matches enterprise remote", func(t *testing.T) {
@@ -2686,12 +2533,7 @@ func TestOwnerRepoFromURL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := ownerRepoFromURL(tt.url)
-			if got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ownerRepoFromURL(%q) = %q, want %q",
-					tt.url, got, tt.want)
-			}
+			assert.Equal(t, tt.want, got, "ownerRepoFromURL(%q) = %q, want %q", tt.url, got, tt.want)
 		})
 	}
 }
@@ -2713,11 +2555,7 @@ func TestCIPollerEnsureClone_RejectsMalformedRepo(t *testing.T) {
 	}
 	for _, input := range bad {
 		_, err := p.ensureClone(t.Context(), input)
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ensureClone(%q) should have failed", input)
-		}
+		assert.Error(t, err, "ensureClone(%q) should have failed", input)
 	}
 }
 
@@ -2786,16 +2624,8 @@ func TestCIPollerFindOrCloneRepo_CloneFailure(t *testing.T) {
 	_, err := p.findOrCloneRepo(
 		t.Context(), "acme/private",
 	)
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error on clone failure")
-	}
-	if !strings.Contains(err.Error(), "auth failed") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 'auth failed' in error, got: %v", err)
-	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "auth failed")
 }
 
 func TestCIPollerFindOrCloneRepo_ResolvesAmbiguity(t *testing.T) {
@@ -2962,16 +2792,8 @@ func TestBuildSynthesisPrompt_SanitizesErrors(t *testing.T) {
 		{Agent: "codex", ReviewType: "security", Status: "failed", Error: "secret-token-abc123: auth error"},
 	}
 	prompt := review.BuildSynthesisPrompt(reviews, false, "")
-	if strings.Contains(prompt, "secret-token-abc123") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "raw error text should not appear in synthesis prompt")
-	}
-	if !strings.Contains(prompt, "[FAILED]") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected [FAILED] marker in synthesis prompt")
-	}
+	assert.NotContains(t, prompt, "secret-token-abc123", "raw error text should not appear in synthesis prompt")
+	assert.Contains(t, prompt, "[FAILED]")
 }
 
 func TestResolveMinSeverity(t *testing.T) {
@@ -3048,11 +2870,7 @@ func initGitRepoWithOrigin(t *testing.T) (dir string, runGit func(args ...string
 			"GIT_COMMITTER_EMAIL=test@test.com",
 		)
 		out, err := cmd.CombinedOutput()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git %v: %v\n%s", args, err, out)
-		}
+		require.NoError(t, err, "git %v: %v\n%s", args, err, out)
 		return strings.TrimSpace(string(out))
 	}
 	runGit("init", "-b", "main")
@@ -3086,11 +2904,7 @@ func TestLoadCIRepoConfig_LoadsFromDefaultBranch(t *testing.T) {
 	runGit("fetch", "origin")
 
 	repoConfig, err := loadCIRepoConfig(dir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "loadCIRepoConfig: %v", err)
-	}
+	require.NoError(t, err, "loadCIRepoConfig")
 	require.NotNil(t, repoConfig.Config, "expected non-nil config")
 	assert.Equal(t, []string{"claude"}, repoConfig.Config.CI.Agents, "agents")
 	assert.Equal(t, "refs/remotes/origin/main", repoConfig.Ref)
@@ -3108,11 +2922,7 @@ func TestLoadCIRepoConfig_FallsBackWhenNoConfigOnDefaultBranch(t *testing.T) {
 	}
 
 	repoConfig, err := loadCIRepoConfig(dir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "loadCIRepoConfig: %v", err)
-	}
+	require.NoError(t, err, "loadCIRepoConfig")
 	require.NotNil(t, repoConfig.Config, "expected filesystem fallback config")
 	assert.Equal(t, []string{"codex"}, repoConfig.Config.CI.Agents, "agents from filesystem fallback")
 	assert.Empty(t, repoConfig.Ref)
@@ -3141,16 +2951,8 @@ func TestLoadCIRepoConfig_PropagatesParseError(t *testing.T) {
 	}
 
 	repoConfig, err := loadCIRepoConfig(dir)
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected parse error, got cfg=%+v", repoConfig.Config)
-	}
-	if !config.IsConfigParseError(err) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected ConfigParseError, got: %v", err)
-	}
+	require.Error(t, err, "expected parse error, got cfg=%+v", repoConfig.Config)
+	assert.True(t, config.IsConfigParseError(err))
 	assert.Nil(t, repoConfig.Config)
 	assert.Equal(t, "refs/remotes/origin/main", repoConfig.Ref)
 }
@@ -3168,38 +2970,14 @@ func TestCIPollerProcessPR_SetsPendingCommitStatus(t *testing.T) {
 	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
 		Number: 60, HeadRefOid: "status-test-sha", BaseRefName: "main",
 	}, h.Cfg)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "processPR: %v", err)
-	}
+	require.NoError(t, err, "processPR")
 
-	if len(*captured) != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected 1 status call, got %d", len(*captured))
-	}
+	require.Len(t, *captured, 1, "expected 1 status call, got %d", len(*captured))
 	sc := (*captured)[0]
-	if sc.Repo != "acme/api" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "repo=%q, want acme/api", sc.Repo)
-	}
-	if sc.SHA != "status-test-sha" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "sha=%q, want status-test-sha", sc.SHA)
-	}
-	if sc.State != "pending" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "state=%q, want pending", sc.State)
-	}
-	if sc.Desc != "Review in progress" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "desc=%q, want %q", sc.Desc, "Review in progress")
-	}
+	assert.Equal(t, "acme/api", sc.Repo, "repo=%q, want acme/api", sc.Repo)
+	assert.Equal(t, "status-test-sha", sc.SHA, "sha=%q, want status-test-sha", sc.SHA)
+	assert.Equal(t, "pending", sc.State, "state=%q, want pending", sc.State)
+	assert.Equal(t, "Review in progress", sc.Desc, "desc=%q, want %q", sc.Desc, "Review in progress")
 }
 
 func TestFormatAllFailedComment_AllQuotaSkipped(t *testing.T) {
@@ -3214,11 +2992,7 @@ func TestFormatAllFailedComment_AllQuotaSkipped(t *testing.T) {
 		"quota exhaustion",
 		"skipped (quota)",
 	)
-	if strings.Contains(comment, "Check daemon logs") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "all-quota comment should not mention daemon logs")
-	}
+	assert.NotContains(t, comment, "Check daemon logs", "all-quota comment should not mention daemon logs")
 }
 
 func TestFormatRawBatchComment_QuotaSkippedNote(t *testing.T) {
@@ -3252,11 +3026,7 @@ func TestBuildSynthesisPrompt_QuotaSkippedLabel(t *testing.T) {
 	)
 	// Should NOT contain [FAILED] for the quota-skipped review
 	// Count occurrences of [FAILED]
-	if strings.Contains(prompt, "[FAILED]") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "quota-skipped review should use [SKIPPED], not [FAILED]")
-	}
+	assert.NotContains(t, prompt, "[FAILED]", "quota-skipped review should use [SKIPPED], not [FAILED]")
 }
 
 func TestToReviewResults(t *testing.T) {
@@ -3281,31 +3051,15 @@ func TestToReviewResults(t *testing.T) {
 	}
 
 	rrs := toReviewResults(brs)
-	if len(rrs) != 2 {
-		require.Condition(t, func() bool {
-			return false
-		}, "len=%d, want 2", len(rrs))
-	}
+	require.Len(t, rrs, 2, "len=%d, want 2", len(rrs))
 
 	// First result
-	if rrs[0].Agent != "codex" || rrs[0].Status != "done" ||
-		rrs[0].Output != "All clear." {
-		assert.Condition(t, func() bool {
-			return false
-		}, "rrs[0] mismatch: %+v", rrs[0])
-	}
+	assert.False(t, rrs[0].Agent != "codex" || rrs[0].Status != "done" ||
+		rrs[0].Output != "All clear.", "rrs[0] mismatch: %+v", rrs[0])
 
 	// Second result — quota failure should be detected
-	if !review.IsQuotaFailure(rrs[1]) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected quota failure for converted result")
-	}
-	if rrs[1].Agent != "gemini" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "rrs[1].Agent=%q, want gemini", rrs[1].Agent)
-	}
+	assert.True(t, review.IsQuotaFailure(rrs[1]))
+	assert.Equal(t, "gemini", rrs[1].Agent, "rrs[1].Agent=%q, want gemini", rrs[1].Agent)
 	assert.True(t, rrs[1].AllowFailure)
 }
 

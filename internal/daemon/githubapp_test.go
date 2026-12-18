@@ -53,11 +53,7 @@ func testKey(t *testing.T) (*rsa.PrivateKey, string) {
 		sharedKey = key
 		sharedKeyPEM = string(pemBytes)
 	})
-	if sharedKeyErr != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "generate test key: %v", sharedKeyErr)
-	}
+	require.NoError(t, sharedKeyErr, "generate test key")
 	return sharedKey, sharedKeyPEM
 }
 
@@ -66,17 +62,9 @@ func generateTestKeyPKCS8(t *testing.T) (*rsa.PrivateKey, string) {
 	// PKCS8 parse test needs a PKCS8-encoded key specifically,
 	// so generate a fresh one (only called once).
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "generate key: %v", err)
-	}
+	require.NoError(t, err, "generate key")
 	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "marshal PKCS8: %v", err)
-	}
+	require.NoError(t, err, "marshal PKCS8")
 	pemBytes := pem.EncodeToMemory(&pem.Block{
 		Type:  "PRIVATE KEY",
 		Bytes: der,
@@ -88,11 +76,7 @@ func setupMockProvider(t *testing.T, handler http.HandlerFunc) (*GitHubAppTokenP
 	t.Helper()
 	_, pemData := testKey(t)
 	tp, err := NewGitHubAppTokenProvider(testAppID, pemData)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "new provider: %v", err)
-	}
+	require.NoError(t, err, "new provider")
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	tp.baseURL = srv.URL
@@ -102,18 +86,10 @@ func setupMockProvider(t *testing.T, handler http.HandlerFunc) (*GitHubAppTokenP
 func parseInsecureJWT(t *testing.T, token string) (map[string]any, map[string]any) {
 	t.Helper()
 	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected 3 JWT parts, got %d", len(parts))
-	}
+	require.Len(t, parts, 3, "expected 3 JWT parts, got %d", len(parts))
 
 	headerBytes, err := base64URLDecode(parts[0])
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "decode header: %v", err)
-	}
+	require.NoError(t, err, "decode header")
 	var header map[string]any
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		require.Condition(t, func() bool {
@@ -122,11 +98,7 @@ func parseInsecureJWT(t *testing.T, token string) (map[string]any, map[string]an
 	}
 
 	payloadBytes, err := base64URLDecode(parts[1])
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "decode payload: %v", err)
-	}
+	require.NoError(t, err, "decode payload")
 	var payload map[string]any
 	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
 		require.Condition(t, func() bool {
@@ -140,63 +112,31 @@ func TestParsePrivateKey_PKCS1(t *testing.T) {
 	t.Parallel()
 	_, pemData := testKey(t)
 	key, err := parsePrivateKey([]byte(pemData))
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "parse PKCS1: %v", err)
-	}
-	if key == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected non-nil key")
-	}
+	require.NoError(t, err, "parse PKCS1")
+	require.NotNil(t, key)
 }
 
 func TestParsePrivateKey_PKCS8(t *testing.T) {
 	t.Parallel()
 	_, pemData := generateTestKeyPKCS8(t)
 	key, err := parsePrivateKey([]byte(pemData))
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "parse PKCS8: %v", err)
-	}
-	if key == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected non-nil key")
-	}
+	require.NoError(t, err, "parse PKCS8")
+	require.NotNil(t, key)
 }
 
 func TestParsePrivateKey_Invalid(t *testing.T) {
 	_, err := parsePrivateKey([]byte("not a PEM"))
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error for invalid PEM")
-	}
-	if !strings.Contains(err.Error(), "no PEM block") {
-		require.Condition(t, func() bool {
-			return false
-		}, "unexpected error: %v", err)
-	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no PEM block")
 }
 
 func TestSignJWT_Structure(t *testing.T) {
 	_, pemData := testKey(t)
 	tp, err := NewGitHubAppTokenProvider(testAppID, pemData)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "new provider: %v", err)
-	}
+	require.NoError(t, err, "new provider")
 
 	jwt, err := tp.signJWT()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "sign JWT: %v", err)
-	}
+	require.NoError(t, err, "sign JWT")
 
 	header, payload := parseInsecureJWT(t, jwt)
 
@@ -212,18 +152,10 @@ func TestSignJWT_Structure(t *testing.T) {
 	}
 
 	iss, ok := payload["iss"].(float64)
-	if !ok || int64(iss) != testAppID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected iss=%d, got %v", testAppID, payload["iss"])
-	}
+	assert.False(t, !ok || int64(iss) != testAppID, "expected iss=%d, got %v", testAppID, payload["iss"])
 
 	iat, ok := payload["iat"].(float64)
-	if !ok {
-		require.Condition(t, func() bool {
-			return false
-		}, "missing iat")
-	}
+	require.True(t, ok, "missing iat")
 	exp, ok := payload["exp"].(float64)
 	if !ok {
 		require.Condition(t, func() bool {
@@ -240,16 +172,8 @@ func TestSignJWT_Structure(t *testing.T) {
 	}
 
 	now := float64(time.Now().Unix())
-	if iat > now+60 || iat < now-600 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "iat %v out of bounds (now: %v)", iat, now)
-	}
-	if exp > now+660 || exp < now+60 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "exp %v out of bounds (now: %v)", exp, now)
-	}
+	assert.False(t, iat > now+60 || iat < now-600, "iat %v out of bounds (now: %v)", iat, now)
+	assert.False(t, exp > now+660 || exp < now+60, "exp %v out of bounds (now: %v)", exp, now)
 }
 
 type mockResponse struct {
@@ -305,39 +229,15 @@ func TestTokenCaching(t *testing.T) {
 
 	// First call should hit the server
 	token1, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "first TokenForInstallation(t.Context()): %v", err)
-	}
-	if token1 != "ghs_test_token_123" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected ghs_test_token_123, got %s", token1)
-	}
-	if mock.callCount != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 1 server call, got %d", mock.callCount)
-	}
+	require.NoError(t, err, "first TokenForInstallation(t.Context())")
+	assert.Equal(t, "ghs_test_token_123", token1)
+	assert.Equal(t, 1, mock.callCount)
 
 	// Second call should use cache
 	token2, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "second TokenForInstallation(t.Context()): %v", err)
-	}
-	if token2 != token1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected cached token")
-	}
-	if mock.callCount != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected still 1 server call (cached), got %d", mock.callCount)
-	}
+	require.NoError(t, err, "second TokenForInstallation(t.Context())")
+	assert.Equal(t, token1, token2)
+	assert.Equal(t, 1, mock.callCount)
 }
 
 func TestTokenRefreshOnExpiry(t *testing.T) {
@@ -364,34 +264,14 @@ func TestTokenRefreshOnExpiry(t *testing.T) {
 
 	// First call caches expiring token
 	token1, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "first TokenForInstallation(t.Context()): %v", err)
-	}
-	if token1 != "ghs_old" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected expiring token, got %s", token1)
-	}
+	require.NoError(t, err, "first TokenForInstallation(t.Context())")
+	assert.Equal(t, "ghs_old", token1)
 
 	// Second call should refresh since token is within 5 min buffer
 	token2, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "second TokenForInstallation(t.Context()): %v", err)
-	}
-	if token2 != "ghs_refreshed" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected refreshed token, got %s", token2)
-	}
-	if mock.callCount != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 2 server calls (refresh), got %d", mock.callCount)
-	}
+	require.NoError(t, err, "second TokenForInstallation(t.Context())")
+	assert.Equal(t, "ghs_refreshed", token2)
+	assert.Equal(t, 2, mock.callCount)
 }
 
 func TestTokenExchangeError(t *testing.T) {
@@ -401,16 +281,8 @@ func TestTokenExchangeError(t *testing.T) {
 	})
 
 	_, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	if err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected error on 401")
-	}
-	if !strings.Contains(err.Error(), "401") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 401 in error, got: %v", err)
-	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "401")
 }
 
 func TestTokenCaching_MultipleInstallations(t *testing.T) {
@@ -437,75 +309,27 @@ func TestTokenCaching_MultipleInstallations(t *testing.T) {
 
 	// Get token for installation 111
 	token1, err := tp.TokenForInstallation(t.Context(), 111)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "TokenForInstallation(t.Context(), 111): %v", err)
-	}
-	if token1 != "ghs_token_for_111" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected ghs_token_for_111, got %s", token1)
-	}
-	if mock.callCount != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 1 server call, got %d", mock.callCount)
-	}
+	require.NoError(t, err, "TokenForInstallation(t.Context(), 111)")
+	assert.Equal(t, "ghs_token_for_111", token1)
+	assert.Equal(t, 1, mock.callCount)
 
 	// Get token for installation 222
 	token2, err := tp.TokenForInstallation(t.Context(), 222)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "TokenForInstallation(t.Context(), 222): %v", err)
-	}
-	if token2 != "ghs_token_for_222" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected ghs_token_for_222, got %s", token2)
-	}
-	if mock.callCount != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 2 server calls, got %d", mock.callCount)
-	}
+	require.NoError(t, err, "TokenForInstallation(t.Context(), 222)")
+	assert.Equal(t, "ghs_token_for_222", token2)
+	assert.Equal(t, 2, mock.callCount)
 
 	// Re-request installation 111 — should be cached
 	token1b, err := tp.TokenForInstallation(t.Context(), 111)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "TokenForInstallation(t.Context(), 111) cached: %v", err)
-	}
-	if token1b != "ghs_token_for_111" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected cached ghs_token_for_111, got %s", token1b)
-	}
-	if mock.callCount != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected still 2 server calls (cached), got %d", mock.callCount)
-	}
+	require.NoError(t, err, "TokenForInstallation(t.Context(), 111) cached")
+	assert.Equal(t, "ghs_token_for_111", token1b)
+	assert.Equal(t, 2, mock.callCount)
 
 	// Re-request installation 222 — should be cached
 	token2b, err := tp.TokenForInstallation(t.Context(), 222)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "TokenForInstallation(t.Context(), 222) cached: %v", err)
-	}
-	if token2b != "ghs_token_for_222" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected cached ghs_token_for_222, got %s", token2b)
-	}
-	if mock.callCount != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected still 2 server calls (cached), got %d", mock.callCount)
-	}
+	require.NoError(t, err, "TokenForInstallation(t.Context(), 222) cached")
+	assert.Equal(t, "ghs_token_for_222", token2b)
+	assert.Equal(t, 2, mock.callCount)
 }
 
 type tokenBlackholeConn struct {

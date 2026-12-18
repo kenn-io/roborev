@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -41,29 +40,17 @@ func (ctx *remapContext) seedCompletedReview(t *testing.T) {
 	t.Helper()
 
 	dbRepo, err := ctx.db.GetOrCreateRepo(ctx.repo.Path())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo")
 
 	ctx.oldSHA = ctx.repo.HeadSHA()
 	ctx.patchID = gitpkg.GetPatchID(ctx.repo.Path(), ctx.oldSHA)
-	if ctx.patchID == "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected non-empty patch-id for feature commit")
-	}
+	require.NotEqual(t, "", ctx.patchID)
 
 	// Create commit record
 	commit, err := ctx.db.GetOrCreateCommit(
 		dbRepo.ID, ctx.oldSHA, "Test", "setup message", time.Now(),
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateCommit: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateCommit")
 
 	// Enqueue job
 	job, err := ctx.db.EnqueueJob(storage.EnqueueOpts{
@@ -82,17 +69,9 @@ func (ctx *remapContext) seedCompletedReview(t *testing.T) {
 	}
 
 	_, err = ctx.db.ClaimJob("worker-int")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob: %v", err)
-	}
+	require.NoError(t, err, "ClaimJob")
 	err = testutil.CompleteReviewFixture(ctx.db, job.ID, "test", "prompt", "LGTM - no issues found")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob: %v", err)
-	}
+	require.NoError(t, err, "CompleteJob")
 
 	ctx.jobID = job.ID
 }
@@ -105,11 +84,7 @@ func executeRemapRequest(t *testing.T, ctx *remapContext, newSHA string) remapRe
 	t.Helper()
 
 	info, err := gitpkg.GetCommitInfo(ctx.repo.Path(), newSHA)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetCommitInfo: %v", err)
-	}
+	require.NoError(t, err, "GetCommitInfo")
 
 	// POST /api/remap
 	reqData := RemapRequest{
@@ -129,11 +104,7 @@ func executeRemapRequest(t *testing.T, ctx *remapContext, newSHA string) remapRe
 	w := httptest.NewRecorder()
 	ctx.server.httpServer.Handler.ServeHTTP(w, req)
 
-	if w.Code != http.StatusOK {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected 200, got %d: %s", w.Code, w.Body.String())
-	}
+	require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
 
 	var result remapResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
@@ -147,36 +118,16 @@ func executeRemapRequest(t *testing.T, ctx *remapContext, newSHA string) remapRe
 func assertJobUpdated(t *testing.T, db *storage.DB, jobID int64, expectedSHA string) {
 	t.Helper()
 	updatedJob, err := db.GetJobByID(jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetJobByID: %v", err)
-	}
-	if updatedJob.GitRef != expectedSHA {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected git_ref=%s, got %s", expectedSHA, updatedJob.GitRef)
-	}
+	require.NoError(t, err, "GetJobByID")
+	assert.Equal(t, expectedSHA, updatedJob.GitRef)
 }
 
 func assertReviewReachable(t *testing.T, db *storage.DB, newSHA string) {
 	t.Helper()
 	review, err := db.GetReviewByCommitSHA(newSHA)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetReviewByCommitSHA(%s): %v", newSHA, err)
-	}
-	if review == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "review should be reachable via new SHA after remap")
-	}
-	if !strings.Contains(review.Output, "LGTM") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "unexpected review output: %s", review.Output)
-	}
+	require.NoError(t, err, "GetReviewByCommitSHA(%s): %v", newSHA, err)
+	require.NotNil(t, review, "review should be reachable via new SHA after remap")
+	assert.Contains(t, review.Output, "LGTM")
 }
 
 // TestRemapAfterRebase exercises the rebase remap flow by calling
@@ -206,27 +157,14 @@ func TestRemapAfterRebase(t *testing.T) {
 	fixture.repo.Run("rebase", "main")
 	newSHA := fixture.repo.HeadSHA()
 
-	if fixture.oldSHA == newSHA {
-		require.Condition(t, func() bool {
-			return false
-		}, "SHAs should differ after rebase")
-	}
+	require.NotEqual(t, newSHA, fixture.oldSHA, "SHAs should differ after rebase")
 
 	newPatchID := gitpkg.GetPatchID(fixture.repo.Path(), newSHA)
-	if fixture.patchID != newPatchID {
-		require.Condition(t, func() bool {
-			return false
-		}, "patch-ids should match after clean rebase: %s != %s",
-			fixture.patchID, newPatchID)
-	}
+	require.Equal(t, newPatchID, fixture.patchID, "patch-ids should match after clean rebase: %s != %s", fixture.patchID, newPatchID)
 
 	// Act
 	response := executeRemapRequest(t, fixture, newSHA)
-	if response.Remapped != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected remapped=1, got %d", response.Remapped)
-	}
+	require.Equal(t, 1, response.Remapped)
 
 	// Assert
 	assertJobUpdated(t, fixture.db, fixture.jobID, newSHA)
@@ -247,27 +185,14 @@ func TestRemapAfterAmendMessageOnly(t *testing.T) {
 	fixture.repo.Run("commit", "--amend", "-m", "amended message")
 	newSHA := fixture.repo.HeadSHA()
 
-	if fixture.oldSHA == newSHA {
-		require.Condition(t, func() bool {
-			return false
-		}, "SHAs should differ after amend")
-	}
+	require.NotEqual(t, newSHA, fixture.oldSHA, "SHAs should differ after amend")
 
 	newPatchID := gitpkg.GetPatchID(fixture.repo.Path(), newSHA)
-	if fixture.patchID != newPatchID {
-		require.Condition(t, func() bool {
-			return false
-		}, "patch-ids should match for message-only amend: %s != %s",
-			fixture.patchID, newPatchID)
-	}
+	require.Equal(t, newPatchID, fixture.patchID, "patch-ids should match for message-only amend: %s != %s", fixture.patchID, newPatchID)
 
 	// Act
 	response := executeRemapRequest(t, fixture, newSHA)
-	if response.Remapped != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected remapped=1, got %d", response.Remapped)
-	}
+	require.Equal(t, 1, response.Remapped)
 
 	// Assert
 	assertJobUpdated(t, fixture.db, fixture.jobID, newSHA)
@@ -275,9 +200,5 @@ func TestRemapAfterAmendMessageOnly(t *testing.T) {
 
 	// Old SHA should no longer find the review
 	oldReview, err := fixture.db.GetReviewByCommitSHA(fixture.oldSHA)
-	if err == nil && oldReview != nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "old SHA should not find the review after remap")
-	}
+	assert.False(t, err == nil && oldReview != nil, "old SHA should not find the review after remap")
 }

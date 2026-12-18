@@ -93,11 +93,7 @@ func TestHandleStreamEvents(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 405 for POST, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 
 	t.Run("streams events as JSONL", func(t *testing.T) {
@@ -154,37 +150,13 @@ func TestHandleStreamEvents(t *testing.T) {
 				events = append(events, ev)
 			}
 
-			if len(events) != 2 {
-				require.Condition(t, func() bool {
-					return false
-				}, "Expected 2 events, got %d", len(events))
-			}
+			require.Len(t, events, 2, "Expected 2 events, got %d", len(events))
 
-			if events[0].Type != "review.completed" || events[0].JobID != 1 {
-				assert.Condition(t, func() bool {
-					return false
-				}, "First event mismatch: %+v", events[0])
-			}
-			if events[0].RepoName != "repo1" {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected RepoName 'repo1', got '%s'", events[0].RepoName)
-			}
-			if events[0].Verdict != "pass" {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected Verdict 'pass', got '%s'", events[0].Verdict)
-			}
-			if events[1].Type != "review.failed" || events[1].JobID != 2 {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Second event mismatch: %+v", events[1])
-			}
-			if events[1].Error != "agent timeout" {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected Error 'agent timeout', got '%s'", events[1].Error)
-			}
+			assert.False(t, events[0].Type != "review.completed" || events[0].JobID != 1, "First event mismatch: %+v", events[0])
+			assert.Equal(t, "repo1", events[0].RepoName)
+			assert.Equal(t, "pass", events[0].Verdict)
+			assert.False(t, events[1].Type != "review.failed" || events[1].JobID != 2, "Second event mismatch: %+v", events[1])
+			assert.Equal(t, "agent timeout", events[1].Error)
 		})
 	})
 
@@ -252,11 +224,7 @@ func TestHandleStreamEvents(t *testing.T) {
 			}
 
 			expectedTypes := []string{"review.started", "review.completed", "review.failed", "review.canceled"}
-			if len(rawEvents) != len(expectedTypes) {
-				require.Condition(t, func() bool {
-					return false
-				}, "Expected %d events, got %d", len(expectedTypes), len(rawEvents))
-			}
+			require.Len(t, rawEvents, len(expectedTypes), "Expected %d events, got %d", len(expectedTypes), len(rawEvents))
 			for i, exp := range expectedTypes {
 				if rawEvents[i]["type"] != exp {
 					assert.Condition(t, func() bool {
@@ -268,11 +236,7 @@ func TestHandleStreamEvents(t *testing.T) {
 			// Verify error field is present (key exists) for failed event and absent for others
 			for i, raw := range rawEvents {
 				eventType, ok := raw["type"].(string)
-				if !ok {
-					require.Condition(t, func() bool {
-						return false
-					}, "Event %d: 'type' key missing or not a string", i)
-				}
+				require.True(t, ok, "Event %d: 'type' key missing or not a string", i)
 				errorVal, hasError := raw["error"]
 				if eventType == "review.failed" {
 					if !hasError {
@@ -285,22 +249,14 @@ func TestHandleStreamEvents(t *testing.T) {
 						}, "Expected error 'connection refused', got %v", errorVal)
 					}
 				} else {
-					if hasError {
-						assert.Condition(t, func() bool {
-							return false
-						}, "Unexpected 'error' key in %s event", eventType)
-					}
+					assert.False(t, hasError, "Unexpected 'error' key in %s event", eventType)
 				}
 			}
 
 			// Verify verdict field is present (key exists) only in completed event
 			for i, raw := range rawEvents {
 				eventType, ok := raw["type"].(string)
-				if !ok {
-					require.Condition(t, func() bool {
-						return false
-					}, "Event %d: 'type' key missing or not a string", i)
-				}
+				require.True(t, ok, "Event %d: 'type' key missing or not a string", i)
 				verdictVal, hasVerdict := raw["verdict"]
 				if eventType == "review.completed" {
 					if !hasVerdict {
@@ -313,11 +269,7 @@ func TestHandleStreamEvents(t *testing.T) {
 						}, "Expected verdict 'pass', got %v", verdictVal)
 					}
 				} else {
-					if hasVerdict {
-						assert.Condition(t, func() bool {
-							return false
-						}, "Unexpected 'verdict' key in %s event", eventType)
-					}
+					assert.False(t, hasVerdict, "Unexpected 'verdict' key in %s event", eventType)
 				}
 			}
 		})
@@ -378,18 +330,10 @@ func TestHandleStreamEvents(t *testing.T) {
 			}
 
 			// Should only have 2 events (repo1), not the repo2 event
-			if len(events) != 2 {
-				require.Condition(t, func() bool {
-					return false
-				}, "Expected 2 events (filtered), got %d", len(events))
-			}
+			require.Len(t, events, 2, "Expected 2 events (filtered), got %d", len(events))
 
 			for _, ev := range events {
-				if ev.Repo != "/test/repo1" {
-					assert.Condition(t, func() bool {
-						return false
-					}, "Expected all events for /test/repo1, got event for %s", ev.Repo)
-				}
+				assert.Equal(t, "/test/repo1", ev.Repo)
 			}
 		})
 	})
@@ -440,16 +384,8 @@ func TestHandleStreamEvents(t *testing.T) {
 				events = append(events, ev)
 			}
 
-			if len(events) != 1 {
-				require.Condition(t, func() bool {
-					return false
-				}, "Expected 1 event for repo with spaces, got %d", len(events))
-			}
-			if events[0].Repo != repoPath {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected repo '%s', got '%s'", repoPath, events[0].Repo)
-			}
+			require.Len(t, events, 1, "Expected 1 event for repo with spaces, got %d", len(events))
+			assert.Equal(t, repoPath, events[0].Repo)
 		})
 	})
 }
