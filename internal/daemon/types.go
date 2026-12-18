@@ -846,19 +846,31 @@ type SyncPendingCounts struct {
 	Comments int `json:"comments"`
 }
 
+// SyncTargetStatus reports a push-only destination independently.
+type SyncTargetStatus struct {
+	Name              string            `json:"name"`
+	Connected         bool              `json:"connected"`
+	Paused            bool              `json:"paused"`
+	Message           string            `json:"message"`
+	PendingPush       SyncPendingCounts `json:"pending_push"`
+	PendingIncomplete bool              `json:"pending_incomplete"`
+}
+
 // SyncStatusOutput is the response for GET /api/sync/status.
 type SyncStatusOutput struct {
 	Body struct {
-		Enabled           bool              `json:"enabled"`
-		Connected         bool              `json:"connected"`
-		Message           string            `json:"message"`
-		Interval          string            `json:"interval"`
-		MachineName       string            `json:"machine_name"`
-		MachineID         *uuid.UUID        `json:"machine_id,omitempty"`
-		Warnings          []string          `json:"warnings"`
-		PendingPush       SyncPendingCounts `json:"pending_push"`
-		PendingLimit      int               `json:"pending_limit"`
-		PendingIncomplete bool              `json:"pending_incomplete"`
+		Enabled           bool               `json:"enabled"`
+		Connected         bool               `json:"connected"`
+		Message           string             `json:"message"`
+		Interval          string             `json:"interval"`
+		MachineName       string             `json:"machine_name"`
+		MachineID         *uuid.UUID         `json:"machine_id,omitempty"`
+		Warnings          []string           `json:"warnings"`
+		PendingPush       SyncPendingCounts  `json:"pending_push"`
+		PendingLimit      int                `json:"pending_limit"`
+		Targets           []SyncTargetStatus `json:"targets,omitempty"`
+		DormantPending    int                `json:"dormant_pending,omitempty,omitzero"`
+		PendingIncomplete bool               `json:"pending_incomplete"`
 	}
 }
 

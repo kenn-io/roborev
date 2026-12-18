@@ -5566,17 +5566,19 @@ type SyncPendingCounts struct {
 
 type SyncStatusOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema            *string           `json:"$schema,omitempty"`
-	Connected         bool              `json:"connected"`
-	Enabled           bool              `json:"enabled"`
-	Interval          string            `json:"interval" validate:"required"`
-	MachineID         *uuid.UUID        `json:"machine_id,omitempty"`
-	MachineName       string            `json:"machine_name" validate:"required"`
-	Message           string            `json:"message" validate:"required"`
-	PendingIncomplete bool              `json:"pending_incomplete"`
-	PendingLimit      int64             `json:"pending_limit"`
-	PendingPush       SyncPendingCounts `json:"pending_push"`
-	Warnings          []string          `json:"warnings" validate:"required"`
+	Schema            *string            `json:"$schema,omitempty"`
+	Connected         bool               `json:"connected"`
+	DormantPending    *int64             `json:"dormant_pending,omitempty"`
+	Enabled           bool               `json:"enabled"`
+	Interval          string             `json:"interval" validate:"required"`
+	MachineID         *uuid.UUID         `json:"machine_id,omitempty"`
+	MachineName       string             `json:"machine_name" validate:"required"`
+	Message           string             `json:"message" validate:"required"`
+	PendingIncomplete bool               `json:"pending_incomplete"`
+	PendingLimit      int64              `json:"pending_limit"`
+	PendingPush       SyncPendingCounts  `json:"pending_push"`
+	Targets           []SyncTargetStatus `json:"targets,omitempty"`
+	Warnings          []string           `json:"warnings" validate:"required"`
 }
 
 func (s SyncStatusOutputBody) Validate() error {
@@ -5602,8 +5604,43 @@ func (s SyncStatusOutputBody) Validate() error {
 			errors = errors.Append("PendingPush", err)
 		}
 	}
+	for i, item := range s.Targets {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Targets[%d]", i), err)
+			}
+		}
+	}
 	if err := typesValidator.Var(s.Warnings, "required"); err != nil {
 		errors = errors.Append("Warnings", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type SyncTargetStatus struct {
+	Connected         bool              `json:"connected"`
+	Message           string            `json:"message" validate:"required"`
+	Name              string            `json:"name" validate:"required"`
+	Paused            bool              `json:"paused"`
+	PendingIncomplete bool              `json:"pending_incomplete"`
+	PendingPush       SyncPendingCounts `json:"pending_push"`
+}
+
+func (s SyncTargetStatus) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(s.Message, "required"); err != nil {
+		errors = errors.Append("Message", err)
+	}
+	if err := typesValidator.Var(s.Name, "required"); err != nil {
+		errors = errors.Append("Name", err)
+	}
+	if v, ok := any(s.PendingPush).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PendingPush", err)
+		}
 	}
 	if len(errors) == 0 {
 		return nil

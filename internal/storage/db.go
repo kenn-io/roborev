@@ -240,6 +240,7 @@ type DB struct {
 	analytics     statementCache
 	attempts      jobAttempts
 	onUsageStored func(int64)
+	syncTargets   string // repository lists fixed before the first enqueue
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +54,10 @@ type SyncWorker struct {
 	cfg             config.SyncConfig
 	pgPool          *PgPool
 	connectMessage  string
+	target          string
+	paused          error // set once under mu, requires a new daemon configuration
+	pauseCh         chan struct{}
+	uploadMessage   string
 	pgReachable     bool
 	healthCheckedAt time.Time
 	healthPinging   bool
@@ -85,6 +91,11 @@ func (w *SyncWorker) SetOnSyncFailed(fn func(string)) {
 // A source failure already saved in the pass still reports when the pass
 // stops for another reason.
 func (w *SyncWorker) observeFailure(err error) {
+	if w.target != "" && ((err != nil && !syncDataError(err)) || reportableSyncError(w.passError)) {
+		w.mu.Lock()
+		w.uploadMessage = uploadFailureMessage(errors.Join(err, w.passError))
+		w.mu.Unlock()
+	}
 	if !reportableSyncError(err) {
 		err = w.passError
 	}
@@ -106,6 +117,11 @@ func (w *SyncWorker) observePass() {
 	if reportableSyncError(w.passError) {
 		w.observeFailure(w.passError)
 		return
+	}
+	if w.target != "" {
+		w.mu.Lock()
+		w.uploadMessage = ""
+		w.mu.Unlock()
 	}
 	w.working = true
 }
@@ -251,12 +267,42 @@ func (w *SyncWorker) PublishSearchVectors(
 // NewSyncWorker creates a new sync worker
 func NewSyncWorker(db *DB, cfg config.SyncConfig) *SyncWorker {
 	return &SyncWorker{
-		db:     db,
-		cfg:    cfg,
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
-		syncMu: semaphore.NewWeighted(1),
+		db:      db,
+		cfg:     cfg,
+		pauseCh: make(chan struct{}),
+		stopCh:  make(chan struct{}),
+		doneCh:  make(chan struct{}),
+		syncMu:  semaphore.NewWeighted(1),
 	}
+}
+
+// NewTargetSyncWorker shares the global timing and machine settings only.
+func NewTargetSyncWorker(db *DB, cfg config.SyncConfig, name string) *SyncWorker {
+	w := NewSyncWorker(db, cfg.ForTarget(name))
+	w.target = name
+	return w
+}
+
+func (w *SyncWorker) Target() string { return w.target }
+
+func (w *SyncWorker) Paused() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.paused != nil
+}
+
+func (w *SyncWorker) pause(oldID, newID string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.paused == nil {
+		if w.target == "" {
+			w.paused = fmt.Errorf("paused: switching to database %s uploads all local history, including work kept local by targets; set confirm_database_id = %q under [sync] and restart the daemon", newID, newID)
+		} else {
+			w.paused = fmt.Errorf("paused: database changed (was %s, now %s); set confirm_database_id = %q under [sync.targets.%s] and restart the daemon; pending records and edits to records this database already acknowledged will be sent; records written and already published only to the other database stay there", oldID, newID, newID, w.target)
+		}
+		close(w.pauseCh)
+	}
+	return w.paused
 }
 
 // SetSkipInitialSync disables the immediate doSync that normally
@@ -367,6 +413,10 @@ type SyncStats struct {
 // Does not pull changes since we're shutting down.
 func (w *SyncWorker) FinalPush() error {
 	w.mu.Lock()
+	if w.paused != nil {
+		w.mu.Unlock()
+		return w.paused
+	}
 	pool := w.pgPool
 	w.mu.Unlock()
 
@@ -388,6 +438,9 @@ func (w *SyncWorker) FinalPush() error {
 	for {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		stats, err := w.pushChangesWithStats(ctx, pool, &cur)
+		if w.Paused() {
+			return w.paused
+		}
 		if err != nil {
 			return fmt.Errorf("final push: %w", err)
 		}
@@ -433,6 +486,10 @@ func (w *SyncWorker) SyncNow() (*SyncStats, error) {
 // If not connected, attempts to connect first.
 func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*SyncStats, error) {
 	w.mu.Lock()
+	if w.paused != nil {
+		w.mu.Unlock()
+		return nil, w.paused
+	}
 	if !w.running {
 		w.mu.Unlock()
 		return nil, fmt.Errorf("sync worker not running")
@@ -444,6 +501,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	if pool == nil {
 		connectTimeout := 30 * time.Second
 		if _, err := w.connect(connectTimeout); err != nil {
+			if w.Paused() {
+				return nil, w.paused
+			}
 			// Log full error server-side, return generic error to caller
 			// (connection errors may contain credentials or host details)
 			log.Printf("Sync: connection failed: %v", err)
@@ -490,6 +550,9 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 	for batchNum < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
+		if w.Paused() {
+			return nil, w.paused
+		}
 		if err != nil {
 			if reportableSyncError(w.passError) && reportableSyncError(err) {
 				break
@@ -552,7 +615,7 @@ func (w *SyncWorker) SyncNowWithProgress(progressFn func(SyncProgress) bool) (*S
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
-		stats.UploadsRemaining, err = w.uploadsRemaining(machineID, &cur)
+		stats.UploadsRemaining, err = w.uploadsRemaining(ctx, machineID, &cur)
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
@@ -635,7 +698,11 @@ func (w *SyncWorker) run(stopCh, doneCh chan struct{}, interval, connectTimeout 
 				return false, backoff.Permanent(context.Canceled)
 			default:
 			}
-			return w.connect(connectTimeout)
+			connected, err := w.connect(connectTimeout)
+			if err != nil && w.Paused() {
+				return false, backoff.Permanent(err)
+			}
+			return connected, err
 		}, backoff.WithBackOff(policy), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0),
 			backoff.WithNotify(func(err error, delay time.Duration) {
 				log.Printf("Sync: connection failed: %v (retry in %v)", err, delay)
@@ -678,6 +745,10 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 
 	// Check if already connected (another goroutine may have connected while we waited)
 	w.mu.Lock()
+	if w.paused != nil {
+		w.mu.Unlock()
+		return false, w.paused
+	}
 	if w.pgPool != nil {
 		w.mu.Unlock()
 		return false, nil
@@ -697,6 +768,33 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 
 	cfg := DefaultPgPoolConfig()
 	cfg.ConnectTimeout = timeout
+	// pgx can reconnect underneath a live pool. Check the physical connection
+	// before any payload, including RegisterMachine. Only schema setup and
+	// discovery run before the expected ID is known.
+	var expected string
+	if w.target != "" {
+		cfg.prepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+			if expected == "" {
+				return true, nil
+			}
+			if w.Paused() {
+				return false, w.paused
+			}
+			var actual string
+			if err := conn.QueryRow(ctx, "SELECT value FROM sync_metadata WHERE key = 'database_id'").Scan(&actual); err != nil {
+				return false, err
+			}
+			id, err := uuid.Parse(actual) //nolint:forbidigo // PostgreSQL sync_metadata TEXT boundary.
+			if err != nil {
+				return false, err
+			}
+			actual = id.String() //nolint:forbidigo // sync_state TEXT value boundary.
+			if actual != expected {
+				return false, w.pause(expected, actual)
+			}
+			return true, nil
+		}
+	}
 
 	pool, err := NewPgPool(ctx, url, cfg)
 	if err != nil {
@@ -717,13 +815,20 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 	}
 	dbIDText := dbID.String() //nolint:forbidigo // sync_state TEXT value boundary.
 
-	lastTargetID, err := w.db.GetSyncState(SyncStateSyncTargetID)
+	key := targetStateKey(w.target)
+	lastTargetID, err := getSyncState(ctx, w.db, key)
 	if err != nil {
 		pool.Close()
 		return false, fmt.Errorf("get sync target ID: %w", err)
 	}
 
-	if lastTargetID != "" && lastTargetID != dbIDText {
+	changed := lastTargetID != "" && lastTargetID != dbIDText
+	if changed && (w.target != "" || lastTargetID == namedSyncMode) &&
+		!strings.EqualFold(strings.TrimSpace(w.cfg.ConfirmDatabaseID), dbIDText) {
+		pool.Close()
+		return false, w.pause(lastTargetID, dbIDText)
+	}
+	if changed && w.target == "" {
 		// Different database - clear all synced_at and pull cursors for full re-sync
 		oldID, newID := lastTargetID, dbIDText
 		if len(oldID) > 8 {
@@ -737,26 +842,19 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 			pool.Close()
 			return false, fmt.Errorf("clear synced_at: %w", err)
 		}
-		// Also clear pull cursors so we pull all data from the new database
-		for _, key := range []string{
-			SyncStateLastJobCursor,
-			SyncStateLastExperimentAssignmentCursor,
-			SyncStateLastReviewCursor,
-			SyncStateLastResponseID,
-		} {
-			if err := w.db.SetSyncState(key, ""); err != nil {
-				pool.Close()
-				return false, fmt.Errorf("clear %s: %w", key, err)
-			}
+		if err := w.clearPullCursors(ctx); err != nil {
+			pool.Close()
+			return false, err
 		}
 	}
 
 	// Update the sync target ID
-	if err := w.db.SetSyncState(SyncStateSyncTargetID, dbIDText); err != nil {
+	if err := setSyncState(ctx, w.db, key, dbIDText); err != nil {
 		pool.Close()
 		return false, fmt.Errorf("set sync target ID: %w", err)
 	}
 
+	expected = dbIDText
 	// Register this machine
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
@@ -770,6 +868,8 @@ func (w *SyncWorker) connect(timeout time.Duration) (_ bool, connectErr error) {
 	}
 
 	w.mu.Lock()
+	pool.syncDatabaseID = dbIDText
+	pool.pullRepos = w.cfg.PullRepos
 	w.pgPool = pool
 	w.connectMessage = ""
 	w.pgReachable = true
@@ -818,7 +918,7 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	if pool, err := w.currentPool(); err == nil {
+	if pool, err := w.currentPool(); err == nil && w.target == "" {
 		maintCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -854,6 +954,8 @@ func (w *SyncWorker) syncLoop(ctx context.Context, stopCh <-chan struct{}, inter
 	for {
 		select {
 		case <-stopCh:
+			return
+		case <-w.pauseCh:
 			return
 		case <-ticker.C:
 			if err := w.doSync(); err != nil {
@@ -1123,31 +1225,35 @@ func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int
 func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur *pushCursor) (pushPullStats, error) {
 	stats := pushPullStats{}
 
-	if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
-		return stats, fmt.Errorf("backfill job identity sources: %w", err)
+	if w.target == "" {
+		if err := w.backfillJobIdentitySources(ctx, pool); err != nil {
+			return stats, fmt.Errorf("backfill job identity sources: %w", err)
+		}
 	}
 
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
 		return stats, fmt.Errorf("get machine ID: %w", err)
 	}
-	definitions, err := w.db.GetExperimentDefinitionsToSync(machineID)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment definitions to sync: %w", err)
-	}
-	for _, definition := range definitions {
-		if err := pool.UpsertExperimentDefinition(ctx, definition); err != nil {
-			return stats, fmt.Errorf("push experiment definition %s: %w", definition.ExperimentID, &syncSourceError{err})
+	if w.target == "" {
+		definitions, err := w.db.GetExperimentDefinitionsToSync(machineID)
+		if err != nil {
+			return stats, fmt.Errorf("get experiment definitions to sync: %w", err)
 		}
-		if err := w.db.MarkExperimentDefinitionSynced(definition.ExperimentID); err != nil {
-			return stats, fmt.Errorf("mark experiment definition synced: %w", err)
+		for _, definition := range definitions {
+			if err := pool.UpsertExperimentDefinition(ctx, definition); err != nil {
+				return stats, fmt.Errorf("push experiment definition %s: %w", definition.ExperimentID, &syncSourceError{err})
+			}
+			if err := w.db.MarkExperimentDefinitionSynced(definition.ExperimentID); err != nil {
+				return stats, fmt.Errorf("mark experiment definition synced: %w", err)
+			}
 		}
 	}
 
 	// Push jobs - need to resolve repo/commit IDs first, then batch insert
 	var jobs []SyncableJob
 	if !cur.commentsStarted {
-		jobs, err = w.db.jobsToSync(machineID, cur.job, syncBatchSize)
+		jobs, err = w.db.syncJobs(ctx, w.target, pool.syncDatabaseID, machineID, cur.job, syncBatchSize)
 		if err != nil {
 			return stats, fmt.Errorf("get jobs to sync: %w", err)
 		}
@@ -1180,12 +1286,21 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 			// capture that lands after the job went terminal, or an attempt reset
 			// in the same second).
 			var syncedMarks []JobSyncMark
+			var acks []targetAck
 			for i, ok := range success {
 				if ok {
 					delete(cur.unsentJobs, preparedJobs[i].Job.ID)
-					syncedMarks = append(syncedMarks, NewJobSyncMark(preparedJobs[i].Job))
+					job := preparedJobs[i].Job
+					if w.target != "" {
+						acks = append(acks, targetAck{job.UUID, job.revision})
+					} else {
+						syncedMarks = append(syncedMarks, NewJobSyncMark(job))
+					}
 					stats.Jobs++
 				}
+			}
+			if err := w.db.acknowledgeTarget(ctx, w.target, pool.syncDatabaseID, "job", acks); err != nil {
+				return stats, err
 			}
 			if len(syncedMarks) > 0 {
 				if err := w.db.MarkJobsSynced(syncedMarks); err != nil {
@@ -1195,17 +1310,19 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 
-	assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment assignments to sync: %w", err)
-	}
-	for _, assignment := range assignments {
-		if err := pool.UpsertExperimentAssignment(ctx, assignment); err != nil {
-			return stats, fmt.Errorf("push experiment assignment %s/%s: %w",
-				assignment.ReviewUnitKind, assignment.ReviewUnitUUID, &syncSourceError{err})
+	if w.target == "" {
+		assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)
+		if err != nil {
+			return stats, fmt.Errorf("get experiment assignments to sync: %w", err)
 		}
-		if err := w.db.MarkExperimentAssignmentSynced(assignment); err != nil {
-			return stats, fmt.Errorf("mark experiment assignment synced: %w", err)
+		for _, assignment := range assignments {
+			if err := pool.UpsertExperimentAssignment(ctx, assignment); err != nil {
+				return stats, fmt.Errorf("push experiment assignment %s/%s: %w",
+					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, &syncSourceError{err})
+			}
+			if err := w.db.MarkExperimentAssignmentSynced(assignment); err != nil {
+				return stats, fmt.Errorf("mark experiment assignment synced: %w", err)
+			}
 		}
 	}
 
@@ -1216,7 +1333,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if len(jobs) == syncBatchSize {
 		throughJobID = cur.job
 	}
-	reviews, err := w.db.reviewsToSync(machineID, cur.reviewJob, throughJobID, syncBatchSize)
+	reviews, err := w.db.syncReviews(ctx, w.target, pool.syncDatabaseID, machineID, cur.reviewJob, throughJobID, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get reviews to sync: %w", err)
 	}
@@ -1235,14 +1352,22 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 		// Only mark successfully synced reviews
 		var syncedReviews []SyncableReview
+		var acks []targetAck
 		var syncedReviewUUIDs []string
 		for i, ok := range success {
 			if ok {
 				delete(cur.unsentReviews, reviews[i].ID)
-				syncedReviews = append(syncedReviews, reviews[i])
-				syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
+				if w.target != "" {
+					acks = append(acks, targetAck{reviews[i].UUID, reviews[i].revision})
+				} else {
+					syncedReviews = append(syncedReviews, reviews[i])
+					syncedReviewUUIDs = append(syncedReviewUUIDs, reviews[i].UUID.String()) //nolint:forbidigo // search sidecar keys reviews by TEXT UUID
+				}
 				stats.Reviews++
 			}
+		}
+		if err := w.db.acknowledgeTarget(ctx, w.target, pool.syncDatabaseID, "review", acks); err != nil {
+			return stats, err
 		}
 		if len(syncedReviews) > 0 {
 			if err := w.db.MarkReviewsSynced(syncedReviews); err != nil {
@@ -1259,7 +1384,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	cur.commentsStarted = true
 
-	rows, err := w.db.commentsToSync(machineID, cur.comment, syncBatchSize)
+	rows, err := w.db.syncResponses(ctx, w.target, pool.syncDatabaseID, machineID, cur.comment, syncBatchSize)
 	if err != nil {
 		return stats, fmt.Errorf("get comments to sync: %w", err)
 	}
@@ -1286,13 +1411,21 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 
 		// Only mark successfully synced responses
 		var syncedResponseIDs []int64
+		var acks []targetAck
 		for i, ok := range success {
 			if ok {
-				syncedResponseIDs = append(syncedResponseIDs, responses[i].ID)
+				if w.target != "" {
+					acks = append(acks, targetAck{responses[i].UUID, responses[i].revision})
+				} else {
+					syncedResponseIDs = append(syncedResponseIDs, responses[i].ID)
+				}
 				stats.Responses++
 			} else if syncDataError(err) {
 				cur.refusedComments[responses[i].ID] = struct{}{}
 			}
+		}
+		if err := w.db.acknowledgeTarget(ctx, w.target, pool.syncDatabaseID, "response", acks); err != nil {
+			return stats, err
 		}
 		if len(syncedResponseIDs) > 0 {
 			if err := w.db.MarkCommentsSynced(syncedResponseIDs); err != nil {
@@ -1311,7 +1444,11 @@ func uploadFailureMessage(err error) string {
 	return syncConnectMessage(err)
 }
 
-func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (bool, error) {
+func (w *SyncWorker) uploadsRemaining(ctx context.Context, machineID uuid.UUID, cur *pushCursor) (bool, error) {
+	if w.target != "" {
+		jobs, reviews, comments, err := w.db.PendingSync(ctx, machineID, w.target, 1)
+		return jobs+reviews+comments != 0, err
+	}
 	jobs, err := w.db.jobsToSync(machineID, 0, len(cur.unsentJobs)+1)
 	if err != nil {
 		return false, err
@@ -1412,6 +1549,124 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 	return prepared
 }
 
+func (w *SyncWorker) clearPullCursors(ctx context.Context) error {
+	for _, key := range []string{
+		SyncStateLastJobCursor,
+		SyncStateLastExperimentAssignmentCursor,
+		SyncStateLastReviewCursor,
+		SyncStateLastResponseID,
+		selectedAliasMarker,
+		selectedPullCursor(SyncStateLastJobCursor),
+		selectedPullCursor(SyncStateLastReviewCursor),
+		selectedPullCursor(SyncStateLastResponseID),
+	} {
+		if err := setSyncState(ctx, w.db, key, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func selectedPullCursor(key string) string { return "selected_" + key }
+
+const selectedAliasMarker = "selected_alias_marker"
+
+type aliasMarker struct {
+	V     int
+	Count int64
+	Sum   string
+	High  int64
+}
+
+func (w *SyncWorker) resetSelectedCursors(ctx context.Context) error {
+	for _, key := range []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID} {
+		if err := setSyncState(ctx, w.db, selectedPullCursor(key), ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Track remote-classified alias jobs through the previous high water mark.
+// New jobs do not force a replay; classification changes to old jobs do.
+func (w *SyncWorker) prepareSelectedAliases(ctx context.Context, pool *PgPool) error {
+	_, aliases, err := pool.selectedRepoIDs(ctx)
+	if err != nil {
+		return err
+	}
+	if len(aliases) == 0 {
+		return nil
+	}
+	previous, err := getSyncState(ctx, w.db, selectedAliasMarker)
+	if err != nil {
+		return err
+	}
+	var old aliasMarker
+	valid := previous != "" && json.Unmarshal([]byte(previous), &old) == nil && old.V == 2 && old.Sum != ""
+	if !valid {
+		old = aliasMarker{}
+	}
+	var count int64
+	var sum string
+	next := aliasMarker{V: 2}
+	err = pool.pool.QueryRow(ctx, `SELECT
+  count(*) FILTER (WHERE id <= $2 AND repo_identity_source = 'remote'),
+  COALESCE(sum(hashtextextended(id::text, 0)::numeric) FILTER (WHERE id <= $2 AND repo_identity_source = 'remote'), 0)::text,
+  count(*) FILTER (WHERE repo_identity_source = 'remote'),
+  COALESCE(sum(hashtextextended(id::text, 0)::numeric) FILTER (WHERE repo_identity_source = 'remote'), 0)::text,
+  COALESCE(max(id), 0) FROM review_jobs WHERE repo_id = ANY($1)`, aliases, old.High).Scan(&count, &sum, &next.Count, &next.Sum, &next.High)
+	if err != nil {
+		return fmt.Errorf("read selected alias marker: %w", err)
+	}
+	// Initialize by replaying too: cursors may predate this marker on upgrade.
+	if !valid || count != old.Count || sum != old.Sum {
+		if err := w.resetSelectedCursors(ctx); err != nil {
+			return err
+		}
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	return setSyncState(ctx, w.db, selectedAliasMarker, string(encoded))
+}
+
+// Clear first so an interrupted change can only repeat the reset.
+func (w *SyncWorker) preparePullSelection(ctx context.Context, repos []string) error {
+	previous, err := getSyncState(ctx, w.db, SyncStatePullSelection)
+	if err != nil {
+		return err
+	}
+	names := slices.Clone(repos)
+	for i, name := range names {
+		names[i] = strings.TrimSpace(name)
+	}
+	slices.Sort(names)
+	selection := ""
+	if repos != nil {
+		encoded, err := json.Marshal(slices.Compact(names))
+		if err != nil {
+			return err
+		}
+		selection = string(encoded)
+	}
+	if selection == previous {
+		return nil
+	}
+	for _, key := range []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID} {
+		if repos != nil {
+			key = selectedPullCursor(key)
+		}
+		if err := setSyncState(ctx, w.db, key, ""); err != nil {
+			return err
+		}
+	}
+	if err := setSyncState(ctx, w.db, selectedAliasMarker, ""); err != nil {
+		return err
+	}
+	return setSyncState(ctx, w.db, SyncStatePullSelection, selection)
+}
+
 // pullChanges pulls remote changes from PostgreSQL
 func (w *SyncWorker) pullChanges(ctx context.Context, pool *PgPool) error {
 	_, err := w.pullChangesWithStats(ctx, pool)
@@ -1420,20 +1675,33 @@ func (w *SyncWorker) pullChanges(ctx context.Context, pool *PgPool) error {
 
 // pullChangesWithStats pulls remote changes and returns statistics
 func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pushPullStats, error) {
+	if w.target != "" || pool.publishOnly() {
+		return pushPullStats{}, nil
+	}
 	stats := pushPullStats{}
+	if err := w.preparePullSelection(ctx, pool.pullRepos); err != nil {
+		return stats, err
+	}
+	if pool.pullRepos != nil {
+		if err := w.prepareSelectedAliases(ctx, pool); err != nil {
+			return stats, err
+		}
+	}
 
 	machineID, err := w.db.GetMachineID()
 	if err != nil {
 		return stats, fmt.Errorf("get machine ID: %w", err)
 	}
 
-	definitions, err := pool.PullExperimentDefinitions(ctx, machineID)
-	if err != nil {
-		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
-	}
-	for _, definition := range definitions {
-		if err := w.db.UpsertPulledExperimentDefinition(definition); err != nil {
-			return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)
+	if pool.pullRepos == nil {
+		definitions, err := pool.PullExperimentDefinitions(ctx, machineID)
+		if err != nil {
+			return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
+		}
+		for _, definition := range definitions {
+			if err := w.db.UpsertPulledExperimentDefinition(definition); err != nil {
+				return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)
+			}
 		}
 	}
 
@@ -1444,8 +1712,13 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	defer session.close()
 	session.notify = w.notifyAfterPullWrite
 
+	jobKey, reviewKey, responseKey := SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID
+	if pool.pullRepos != nil {
+		jobKey, reviewKey, responseKey = selectedPullCursor(jobKey), selectedPullCursor(reviewKey), selectedPullCursor(responseKey)
+	}
+
 	// Pull jobs
-	jobCursor, err := w.db.GetSyncState(SyncStateLastJobCursor)
+	jobCursor, err := w.db.GetSyncState(jobKey)
 	if err != nil {
 		return stats, fmt.Errorf("get job cursor: %w", err)
 	}
@@ -1475,7 +1748,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 		jobQueryCursor = newCursor
 		maxJobCursor = maxTimestampIDCursor(maxJobCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastJobCursor, maxJobCursor); err != nil {
+		if err := w.db.SetSyncState(jobKey, maxJobCursor); err != nil {
 			return stats, fmt.Errorf("save job cursor: %w", err)
 		}
 
@@ -1484,44 +1757,46 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		}
 	}
 
-	assignmentCursor, err := w.db.GetSyncState(SyncStateLastExperimentAssignmentCursor)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment assignment cursor: %w", err)
-	}
-	assignmentQueryCursor := rewindTimestampIDCursor(assignmentCursor, syncCursorLookback())
-	maxAssignmentCursor := assignmentCursor
-	for {
-		assignments, newCursor, err := pool.PullExperimentAssignments(
-			ctx, machineID, assignmentQueryCursor, 100,
-		)
+	if pool.pullRepos == nil {
+		assignmentCursor, err := w.db.GetSyncState(SyncStateLastExperimentAssignmentCursor)
 		if err != nil {
-			return stats, fmt.Errorf("pull experiment assignments: %w", &syncSourceError{err})
+			return stats, fmt.Errorf("get experiment assignment cursor: %w", err)
 		}
-		if len(assignments) == 0 {
-			break
-		}
-		for _, assignment := range assignments {
-			if err := w.db.UpsertPulledExperimentAssignment(assignment); err != nil {
-				return stats, fmt.Errorf("store experiment assignment %s/%s: %w",
-					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
+		assignmentQueryCursor := rewindTimestampIDCursor(assignmentCursor, syncCursorLookback())
+		maxAssignmentCursor := assignmentCursor
+		for {
+			assignments, newCursor, err := pool.PullExperimentAssignments(
+				ctx, machineID, assignmentQueryCursor, 100,
+			)
+			if err != nil {
+				return stats, fmt.Errorf("pull experiment assignments: %w", &syncSourceError{err})
 			}
-		}
-		assignmentQueryCursor = newCursor
-		maxAssignmentCursor = maxTimestampIDCursor(maxAssignmentCursor, newCursor)
-		if err := w.db.SetSyncState(
-			SyncStateLastExperimentAssignmentCursor, maxAssignmentCursor,
-		); err != nil {
-			return stats, fmt.Errorf("save experiment assignment cursor: %w", err)
-		}
-		if len(assignments) < 100 {
-			break
+			if len(assignments) == 0 {
+				break
+			}
+			for _, assignment := range assignments {
+				if err := w.db.UpsertPulledExperimentAssignment(assignment); err != nil {
+					return stats, fmt.Errorf("store experiment assignment %s/%s: %w",
+						assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
+				}
+			}
+			assignmentQueryCursor = newCursor
+			maxAssignmentCursor = maxTimestampIDCursor(maxAssignmentCursor, newCursor)
+			if err := w.db.SetSyncState(
+				SyncStateLastExperimentAssignmentCursor, maxAssignmentCursor,
+			); err != nil {
+				return stats, fmt.Errorf("save experiment assignment cursor: %w", err)
+			}
+			if len(assignments) < 100 {
+				break
+			}
 		}
 	}
 
 	// Pull reviews - only for jobs we have locally.
 	// Note: knownJobUUIDs is fetched AFTER pulling all jobs above, so it includes
 	// any jobs we just pulled in this sync cycle.
-	reviewCursor, err := w.db.GetSyncState(SyncStateLastReviewCursor)
+	reviewCursor, err := w.db.GetSyncState(reviewKey)
 	if err != nil {
 		return stats, fmt.Errorf("get review cursor: %w", err)
 	}
@@ -1556,7 +1831,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 		reviewQueryCursor = newCursor
 		maxReviewCursor = maxTimestampIDCursor(maxReviewCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastReviewCursor, maxReviewCursor); err != nil {
+		if err := w.db.SetSyncState(reviewKey, maxReviewCursor); err != nil {
 			return stats, fmt.Errorf("save review cursor: %w", err)
 		}
 
@@ -1566,7 +1841,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	}
 
 	// Pull responses
-	responseIDStr, err := w.db.GetSyncState(SyncStateLastResponseID)
+	responseIDStr, err := w.db.GetSyncState(responseKey)
 	if err != nil {
 		return stats, fmt.Errorf("get response cursor: %w", err)
 	}
@@ -1605,7 +1880,7 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 
 		responseQueryCursor = newCursor
 		maxResponseCursor = maxTimestampIDCursor(maxResponseCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastResponseID, maxResponseCursor); err != nil {
+		if err := w.db.SetSyncState(responseKey, maxResponseCursor); err != nil {
 			return stats, fmt.Errorf("save response cursor: %w", err)
 		}
 
@@ -1754,6 +2029,9 @@ func (w *SyncWorker) HealthCheck() (healthy bool, message string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	if w.paused != nil {
+		return false, w.paused.Error()
+	}
 	if !w.running {
 		return false, "not running"
 	}
@@ -1774,5 +2052,8 @@ func (w *SyncWorker) HealthCheck() (healthy bool, message string) {
 		return false, "connection lost"
 	}
 
+	if w.uploadMessage != "" {
+		return false, w.uploadMessage
+	}
 	return true, "connected"
 }

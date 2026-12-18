@@ -770,6 +770,11 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 	}
 
 	if cascade {
+		// Target acks have no foreign key; remove those for the deleted records.
+		if err := deleteTargetAcks(ctx, conn.ExecContext, "j.repo_id = ?1", true, repoID); err != nil {
+			return err
+		}
+
 		// Delete in correct order due to foreign keys
 		// 1a. Delete responses for jobs in this repo (job_id based)
 		_, err := conn.ExecContext(ctx, `

@@ -1,11 +1,12 @@
 ---
 title: PostgreSQL Sync
 description: Sync reviews across multiple machines using PostgreSQL
-last_edited: 2026-10-16
+last_edited: 2026-12-16
 ---
 
 Sync reviews across multiple machines using PostgreSQL as a central store while
-keeping SQLite as the local primary database.
+keeping SQLite as the local primary database. To publish different repositories
+to separate databases, use [named targets](#named-targets).
 
 Native [request signing](request-signing.md) protects restricted HTTP history
 reads. It does not transport this PostgreSQL protocol or replicate another
@@ -42,6 +43,120 @@ machine_name = "laptop"   # Friendly name for this machine
     `config.toml`, restart the daemon with `roborev daemon restart` for changes to
     take effect.
 
+## Pull selection
+
+With a single database, set `pull_repos` under `[sync]` to download only the
+repositories you work on. The daemon still publishes every eligible repository.
+
+```toml
+[sync]
+enabled = true
+postgres_url = "${POSTGRES_URL}"
+pull_repos = ["git@example.org:team/service.git"]
+```
+
+- Omit `pull_repos` to pull all repositories.
+- Set `pull_repos = []` to publish only.
+- List repository identities to pull their jobs, prompts, reviews, comments and
+    shared search vectors. Equivalent HTTPS and SSH remotes match only for jobs
+    recorded with a remote-derived identity. Explicit `.roborev-id` and
+    unknown-source identities require an exact match. Leading and trailing
+    whitespace in selection entries is trimmed, so identities that depend on
+    that whitespace cannot be selected exactly.
+
+When you set `pull_repos`, the daemon skips experiment downloads. You also stop
+receiving comments and edits, including closed state, on your own reviews in
+repositories outside the list. The daemon rejects blank entries and the use of
+`pull_repos` with named targets.
+
+Restart the daemon with `roborev daemon restart` after editing the list.
+Changing which repositories you pull starts the next pull from the beginning,
+including when you remove the list to pull everything again. Publish-only sync
+preserves your last pull position. Narrowing the list leaves existing local
+history in place.
+
+Selected pulls use separate cursors, so older versions resume from the last
+unrestricted position. Older versions ignore `pull_repos` and pull all
+repositories.
+
+Changing an identity to an equivalent SSH or HTTPS spelling restarts the pull.
+Each selected page resolves repository identities again so newly appearing
+repositories can be found during catch-up. Sparse selections can also rescan
+unselected history on each poll, especially when no selected rows match.
+
+This client-side filter leaves PostgreSQL permissions unchanged. See
+[database credentials](https://github.com/kenn-io/roborev/issues/1995).
+
+## Named targets
+
+Use a separate list of repository identities for each destination. Remove
+`postgres_url` from `[sync]` when configuring named targets.
+
+```toml
+[sync]
+enabled = true
+interval = "1h"
+
+[sync.targets.personal]
+postgres_url = "${PERSONAL_POSTGRES_URL}"
+repos = ["https://example.org/me/notes.git"]
+
+[sync.targets.company]
+postgres_url = "${COMPANY_POSTGRES_URL}"
+repos = ["git@example.org:team/service.git", "https://example.org/team/tools"]
+```
+
+Use lowercase letters, digits, underscores and hyphens for target names. Each
+target needs a URL and at least one identity. Equivalent HTTPS and SSH remotes
+match the same repository. Use the exact identity for a `.roborev-id` or
+`local://` repository. The daemon rejects duplicate or overlapping entries.
+
+When you queue a job, the daemon binds it to the matching target. Its reviews
+and comments follow it. Unmatched jobs and earlier history stay local, even if
+you add a matching target later. Removing a target or reassigning a repository
+leaves pending work dormant until you restore the original mapping. Pending jobs
+keep their prompts through outages and pauses; dormant jobs cannot be rebound.
+Jobs queued while sync is disabled are unbound and remain local after
+re-enabling. A repository first reviewed without a remote retains its `local://`
+identity; run `roborev repo move . .` from its main checkout after adding a
+remote to record the new identity for future jobs.
+
+Named targets only push. They leave search vectors and experiments local. Each
+worker retries independently. Run `roborev sync status` to see pending counts,
+connection failures and pauses for each target, plus the dormant count.
+`roborev sync now` tries targets sequentially in name order and reports which
+succeeded or failed; an offline target can delay later targets.
+
+### Confirm a replacement database
+
+The daemon records the database ID on first connection and tracks acknowledged
+revisions by target, database, record type and UUID. If the ID changes, that
+target pauses before machine registration or uploading records and metadata.
+Connecting runs roborev’s normal schema upgrade on the new database before that
+pause. Verify the new database, copy the full ID from `roborev sync status` into
+the affected target section and restart the daemon with
+`roborev daemon restart`. For example, inside `[sync.targets.company]` add the
+following line using the ID shown for your database.
+
+```toml
+confirm_database_id = "11111111-2222-4333-8444-555555555555"
+```
+
+The replacement receives only pending work and the parent jobs needed for edited
+reviews or new comments. When returning to a previous database, pending records
+and edits to records it already acknowledged are sent. Records written only to
+the replacement database and already published there stay there.
+
+### Return to a single database
+
+Switching back to one `[sync].postgres_url` pauses sync until you set
+`confirm_database_id` under `[sync]` to the full ID shown in
+`roborev sync status` and restart the daemon. **Confirmation uploads all
+eligible local history, including work kept local by named targets**, even if
+you used this database before. Single-database sync preserves the separate
+acknowledgments for named targets. If you return to named targets, jobs queued
+in single-database mode stay unbound.
+
 ## Key Features
 
 - **UUID-based deduplication**: Each job, review, and response has a globally
@@ -67,10 +182,10 @@ roborev sync status    # Show daemon sync health and pending items
 roborev sync now       # Trigger immediate sync
 ```
 
-If the daemon is pushing a backlog, `roborev sync now` takes over after the
-current batch, pushes up to 500 items of each kind, and pulls. If more work
-waits, it prints "Sync incomplete" above the totals and exits successfully. Run
-`roborev sync now` again or wait for background sync.
+With a single database, if the daemon is pushing a backlog, `roborev sync now`
+takes over after the current batch, pushes up to 500 items of each kind, and
+pulls. If more work waits, it prints "Sync incomplete" above the totals and
+exits successfully. Run `roborev sync now` again or wait for background sync.
 
 If PostgreSQL refuses a job or comment for a reason other than its own data,
 `sync now` still pulls teammates' work, then fails with the reason. When a
@@ -136,24 +251,18 @@ the next connection attempt.
 
 ## Changing Sync Servers
 
-When you change the `postgres_url` to a different server or reset the database,
-roborev automatically detects this and performs a full resync:
+In single-database mode, when you change `[sync].postgres_url` or reset the
+database, roborev automatically detects this and performs a full resync:
 
 - Each PostgreSQL database has a unique identifier stored in a `sync_metadata`
     table
 - On connection, roborev compares this ID with the last synced database
 - If different, all local `synced_at` timestamps and pull cursors are cleared
-- This triggers a complete bidirectional sync: all local data is pushed, and all
-    remote data is pulled
+- The daemon pushes all eligible local data and pulls remote data according to
+    your [pull selection](#pull-selection)
 
-This means you can safely:
-
-- Switch between PostgreSQL servers (e.g., dev to prod)
-- Reset/recreate your PostgreSQL database
-- Sync the same local database to multiple PostgreSQL instances over time
-
-The sync will never be left in an inconsistent state where it thinks data was
-synced but the target database doesn't have it.
+For separate repository lists and independent delivery, configure
+[named targets](#named-targets) instead of alternating URLs.
 
 ## See Also
 

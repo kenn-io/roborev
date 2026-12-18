@@ -704,6 +704,16 @@ func TestSyncPassWithRejectedRowsArmsOutages(t *testing.T) {
 	assert.Equal(t, []string{"network"}, reasons, "a swallowed source failure keeps the outage open")
 }
 
+func TestNamedSyncSuccessfulPassClearsPreviousFailure(t *testing.T) {
+	t.Parallel()
+	worker := NewTargetSyncWorker(nil, config.SyncConfig{}, "example")
+	worker.uploadMessage = "previous failure"
+	worker.passError = &syncSourceError{&pgconn.PgError{Code: "23505"}}
+	worker.observePass()
+	assert.Empty(t, worker.uploadMessage)
+	assert.True(t, worker.working)
+}
+
 func TestSyncStoppedPassReportsSavedSourceFailure(t *testing.T) {
 	t.Parallel()
 	worker := NewSyncWorker(nil, config.SyncConfig{})
@@ -755,4 +765,53 @@ func TestSyncConnectStopsOnRefusedPasswordFile(t *testing.T) {
 	worker := NewSyncWorker(nil, config.SyncConfig{Enabled: true, PostgresURL: "postgres://user:${file:" + missing + "}@localhost:5432/db"})
 	_, err := worker.connect(time.Second)
 	require.ErrorContains(t, err, "sync.postgres_url: secretref: file: file is missing")
+}
+
+func TestPreparePullSelectionTransitions(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	worker := NewSyncWorker(db, config.SyncConfig{})
+	ctx := t.Context()
+	keys := []string{SyncStateLastJobCursor, SyncStateLastReviewCursor, SyncStateLastResponseID}
+	set := func(selected bool, value string) {
+		t.Helper()
+		for _, key := range keys {
+			if selected {
+				key = selectedPullCursor(key)
+			}
+			require.NoError(t, setSyncState(ctx, db, key, value))
+		}
+	}
+	check := func(selected bool, want string) {
+		t.Helper()
+		for _, key := range keys {
+			if selected {
+				key = selectedPullCursor(key)
+			}
+			got, err := getSyncState(ctx, db, key)
+			require.NoError(t, err)
+			assert.Equal(t, want, got, key)
+		}
+	}
+	set(false, "legacy")
+	set(true, "old selection")
+	require.NoError(t, worker.preparePullSelection(ctx, nil))
+	check(false, "legacy")
+	require.NoError(t, worker.preparePullSelection(ctx, []string{"b", "a"}))
+	check(false, "legacy") // A downgraded binary still sees its unrestricted position.
+	check(true, "")
+	set(true, "selected")
+	_, err := worker.pullChangesWithStats(ctx, &PgPool{pullRepos: []string{}})
+	require.NoError(t, err)
+	require.NoError(t, worker.preparePullSelection(ctx, []string{" a ", "b", "a"}))
+	check(true, "selected")
+	require.NoError(t, worker.preparePullSelection(ctx, nil))
+	check(false, "")
+	check(true, "selected")
+	require.NoError(t, worker.preparePullSelection(ctx, []string{"a\nb"}))
+	check(true, "")
+	set(true, "selected")
+	require.NoError(t, worker.preparePullSelection(ctx, []string{"a", "b"}))
+	check(true, "")
 }

@@ -114,8 +114,20 @@ func preparePullPlans(t *testing.T, pool *PgPool) (pgx.Tx, []pullPlanProbe) {
 }
 
 func (p pullPlanProbe) explain(t *testing.T, tx pgx.Tx, machineID uuid.UUID, cursor string) []byte {
+	return p.explainSelection(t, tx, machineID, cursor, false)
+}
+
+func (p pullPlanProbe) explainSelection(t *testing.T, tx pgx.Tx, machineID uuid.UUID, cursor string, selected bool) []byte {
 	t.Helper()
 	query := fmt.Sprintf("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE pull_%s('%s', %s, 100)", p.name, machineID, cursor)
+	if p.name != "assignments" {
+		query = fmt.Sprintf("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE pull_%s('%s', %s, 100, NULL, NULL)", p.name, machineID, cursor)
+	}
+	if selected && p.name != "assignments" {
+		var repoID int32
+		require.NoError(t, tx.QueryRow(t.Context(), "SELECT id FROM repos LIMIT 1").Scan(&repoID))
+		query = fmt.Sprintf("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE pull_%s('%s', %s, 100, ARRAY[%d]::integer[], ARRAY[]::integer[])", p.name, machineID, cursor, repoID)
+	}
 	var raw []byte
 	require.NoError(t, tx.QueryRow(t.Context(), query).Scan(&raw))
 	return raw
@@ -144,6 +156,10 @@ func TestIntegration_PullCursorPlans(t *testing.T) { //nolint:paralleltest // sh
 			cursor := fmt.Sprintf("'%s', %d", cursorTime.Format(time.RFC3339Nano), cursorID)
 			raw := tc.explain(t, tx, uuid.New(), cursor)
 			assertPullPlanBounded(t, raw)
+			if tc.name != "assignments" {
+				raw = tc.explainSelection(t, tx, uuid.New(), cursor, true)
+				assertPullPlanBounded(t, raw)
+			}
 		})
 	}
 }
@@ -257,6 +273,9 @@ func TestIntegration_PullCachedPlansAfterPeerArrives(t *testing.T) { //nolint:pa
 			var cursorID int64
 			require.NoError(t, tx.QueryRow(ctx, "SELECT inserted_at, id FROM "+tc.table+" ORDER BY inserted_at, id OFFSET 5100 LIMIT 1").Scan(&cursorTime, &cursorID))
 			args := fmt.Sprintf("'%s', '%s', %d, 100", owner, cursorTime.Format(time.RFC3339Nano), cursorID)
+			if tc.name == "responses" {
+				args += ", NULL, NULL"
+			}
 			for range 6 {
 				rows, err := tx.Query(ctx, "EXECUTE cached_"+tc.name+"("+args+")")
 				require.NoError(t, err)

@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"go.kenn.io/roborev/internal/config"
 )
 
 // PostgreSQL schema version - increment when schema changes
@@ -65,6 +67,8 @@ func pgSchemaStatements() []string {
 // PgPool wraps a pgx connection pool with reconnection logic
 type PgPool struct {
 	legacyProgress atomic.Int64
+	syncDatabaseID string // immutable once the worker publishes this pool
+	pullRepos      []string
 	pool           *pgxpool.Pool
 	connString     string
 	config         PgPoolConfig
@@ -72,6 +76,7 @@ type PgPool struct {
 
 // PgPoolConfig configures the PostgreSQL connection pool
 type PgPoolConfig struct {
+	prepareConn func(context.Context, *pgx.Conn) (bool, error) // named sync identity check
 	// ConnectTimeout is the timeout for initial connection (default: 5s)
 	ConnectTimeout time.Duration
 	// MaxConns is the maximum number of connections (default: 4)
@@ -105,6 +110,7 @@ func NewPgPool(ctx context.Context, connString string, cfg PgPoolConfig) (*PgPoo
 	}
 
 	// Apply configuration
+	poolCfg.PrepareConn = cfg.prepareConn
 	poolCfg.MaxConns = cfg.MaxConns
 	poolCfg.MinConns = cfg.MinConns
 	poolCfg.MaxConnLifetime = cfg.MaxConnLifetime
@@ -1355,6 +1361,39 @@ func pgNewestReviewPrompt(filter string) string {
 		ORDER BY rv.created_at DESC, rv.id DESC LIMIT 1)`
 }
 
+// Resolve identities on each pull so repositories added during catch-up can
+// match. Only nil means unrestricted. An unmatched list selects zero IDs.
+func (p *PgPool) selectedRepoIDs(ctx context.Context) ([]int32, []int32, error) {
+	if p.pullRepos == nil {
+		return nil, nil, nil
+	}
+	rows, err := p.pool.Query(ctx, `SELECT id, identity FROM repos`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list sync repositories: %w", err)
+	}
+	ids, aliases := []int32{}, []int32{}
+	var id int32
+	var identity string
+	_, err = pgx.ForEachRow(rows, []any{&id, &identity}, func() error {
+		for _, repo := range p.pullRepos {
+			repo = strings.TrimSpace(repo)
+			if repo == identity {
+				ids = append(ids, id)
+				break
+			}
+			if config.SameRemoteIdentity(repo, identity) {
+				aliases = append(aliases, id)
+			}
+		}
+		return nil
+	})
+	return ids, aliases, err
+}
+
+func (p *PgPool) publishOnly() bool {
+	return p.pullRepos != nil && len(p.pullRepos) == 0
+}
+
 // OFFSET 0 keeps the generic plan from sorting every remaining job before LIMIT.
 var pgPullJobsQuery = `
 		SELECT
@@ -1375,6 +1414,7 @@ var pgPullJobsQuery = `
 			FROM repos r
 			LEFT JOIN commits c ON c.id = j.commit_id
 			WHERE r.id = j.repo_id
+			AND ($5::int[] IS NULL OR r.id = ANY($5) OR (r.id = ANY($6) AND j.repo_identity_source = 'remote'))
 			AND (j.source_machine_id IS NULL OR j.source_machine_id != $1)
 			OFFSET 0
 		) parent
@@ -1398,7 +1438,12 @@ func (p *PgPool) PullJobs(ctx context.Context, excludeMachineID uuid.UUID, curso
 		}
 	}
 
-	rows, err := p.pool.Query(ctx, pgPullJobsQuery, excludeMachineID, cursorTime, cursorID, limit)
+	ids, aliases, err := p.selectedRepoIDs(ctx)
+	if err != nil {
+		return nil, cursor, err
+	}
+	rows, err := p.pool.Query(ctx, pgPullJobsQuery,
+		excludeMachineID, cursorTime, cursorID, limit, ids, aliases)
 	if err != nil {
 		return nil, cursor, fmt.Errorf("query jobs: %w", err)
 	}
@@ -1480,6 +1525,7 @@ var pgPullReviewsQuery = `
 			SELECT ` + pgPulledJobPromptExpr + ` AS prompt
 			FROM review_jobs j
 			WHERE j.uuid = r.job_uuid
+			AND ($5::int[] IS NULL OR j.repo_id = ANY($5) OR (j.repo_id = ANY($6) AND j.repo_identity_source = 'remote'))
 			AND (r.updated_by_machine_id IS NULL OR r.updated_by_machine_id != $1 OR j.source_machine_id != $1)
 			AND r.job_enqueued_at = j.enqueued_at AND r.job_source_machine_id = j.source_machine_id
 			AND j.status IN ('done', 'applied', 'rebased')
@@ -1515,12 +1561,17 @@ func (p *PgPool) PullReviews(ctx context.Context, excludeMachineID uuid.UUID, kn
 		return nil, cursor, nil
 	}
 
+	ids, aliases, err := p.selectedRepoIDs(ctx)
+	if err != nil {
+		return nil, cursor, err
+	}
 	var reviews []PulledReview
 	newCursor := cursor
 	for {
 		// Include this machine's edits to imported jobs. Pulling a repaired
 		// parent can retire its old local review before this phase restores it.
-		rows, err := p.pool.Query(ctx, pgPullReviewsQuery, excludeMachineID, cursorTime, cursorID, limit)
+		rows, err := p.pool.Query(ctx, pgPullReviewsQuery,
+			excludeMachineID, cursorTime, cursorID, limit, ids, aliases)
 		if err != nil {
 			return nil, cursor, fmt.Errorf("query reviews: %w", err)
 		}
@@ -1579,12 +1630,13 @@ type PulledResponse struct {
 	InsertedAt      time.Time
 }
 
-const pgPullResponsesQuery = `
+var pgPullResponsesQuery = `
 		SELECT
 			r.uuid, r.job_uuid, r.responder, r.response, r.source, r.source_machine_id, r.created_at, r.inserted_at, r.id
 		FROM responses r
 		WHERE (r.source_machine_id IS NULL OR r.source_machine_id != $1)
 		AND (r.inserted_at, r.id) > ($2, $3)
+		AND ($5::int[] IS NULL OR EXISTS (SELECT 1 FROM review_jobs j WHERE j.uuid = r.job_uuid AND (j.repo_id = ANY($5) OR (j.repo_id = ANY($6) AND j.repo_identity_source = 'remote'))))
 		ORDER BY r.inserted_at, r.id
 		LIMIT $4
 	`
@@ -1602,7 +1654,12 @@ func (p *PgPool) PullResponses(ctx context.Context, excludeMachineID uuid.UUID, 
 		}
 	}
 
-	rows, err := p.pool.Query(ctx, pgPullResponsesQuery, excludeMachineID, cursorTime, cursorID, limit)
+	ids, aliases, err := p.selectedRepoIDs(ctx)
+	if err != nil {
+		return nil, cursor, err
+	}
+	rows, err := p.pool.Query(ctx, pgPullResponsesQuery,
+		excludeMachineID, cursorTime, cursorID, limit, ids, aliases)
 	if err != nil {
 		return nil, cursor, fmt.Errorf("query responses: %w", err)
 	}

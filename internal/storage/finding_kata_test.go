@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +33,32 @@ func kataOutcomeFixture(t *testing.T) (*DB, *FindingStats, FindingKataReview) {
 			Replies:      []FindingKataReply{kataOutcomeReply("reply-a", "refute", "risk-accepted")},
 		}},
 	}
+}
+
+func TestFindingKataNamedSyncAcknowledgment(t *testing.T) {
+	t.Parallel()
+	db, _, input := kataOutcomeFixture(t)
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, `UPDATE review_jobs SET sync_target='example' WHERE id=?`, input.Source.JobID)
+	require.NoError(t, err)
+	var jobUUID, reviewUUID uuid.UUID
+	var jobRevision, reviewRevision string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT j.uuid, `+jobRevisionSQL+`, r.uuid, `+reviewRevisionSQL+` FROM review_jobs j JOIN reviews r ON r.job_id=j.id WHERE j.id=?`, input.Source.JobID).Scan(&jobUUID, &jobRevision, &reviewUUID, &reviewRevision))
+	check := func(want bool) {
+		t.Helper()
+		stats, err := db.GetFindingStats(ctx, SummaryOptions{}, "severity")
+		require.NoError(t, err)
+		sources := stats.KataSources()
+		require.Len(t, sources, 1)
+		assert.Equal(t, want, sources[0].Synced)
+	}
+	check(false)
+	require.NoError(t, db.acknowledgeTarget(ctx, "example", "database", "job", []targetAck{{jobUUID, jobRevision}}))
+	check(true)
+	_, err = db.ExecContext(ctx, `DELETE FROM sync_target_acks WHERE record_type='job'`)
+	require.NoError(t, err)
+	require.NoError(t, db.acknowledgeTarget(ctx, "example", "database", "review", []targetAck{{reviewUUID, reviewRevision}}))
+	check(true)
 }
 
 func kataOutcomeReply(uid, kind, reason string) FindingKataReply {
