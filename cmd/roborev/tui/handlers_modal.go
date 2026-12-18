@@ -258,10 +258,10 @@ func (m model) handleLogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "ctrl+d", "esc", "q":
 		m.currentView = m.logFromView
-		m.logStreaming = false
+		m.fullLog.streaming = false
 		return m, nil
 	case "x":
-		if m.logJobID > 0 && m.logStreaming {
+		if m.fullLog.jobID > 0 && m.fullLog.streaming {
 			if job := m.logViewLookupJob(); job != nil &&
 				job.Status == storage.JobStatusRunning {
 				oldStatus := job.Status
@@ -269,7 +269,7 @@ func (m model) handleLogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				job.Status = storage.JobStatusCanceled
 				now := time.Now()
 				job.FinishedAt = &now
-				m.logStreaming = false
+				m.fullLog.streaming = false
 				return m, m.cancelJob(
 					job.ID, oldStatus, oldFinishedAt,
 					false,

@@ -354,7 +354,7 @@ func (m model) handleCtrlSelectJob(
 			// the old job on this path, so nothing rejected it -- including
 			// a successful response, which would clear an error belonging
 			// to the newly selected job. scheduleDetailFollow bumps
-			// paneLogSeq when the selection moved off the tailed job
+			// paneLog.seq when the selection moved off the tailed job
 			// (invalidating exactly those responses), clears
 			// splitDetailErr, and arms the debounced fetch for the new job.
 			mm, cmd := m.followSelectionChange(prevSelected)

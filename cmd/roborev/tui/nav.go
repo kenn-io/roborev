@@ -166,12 +166,12 @@ func (m *model) findNextLoggableFixJob() int {
 // the tasks view.
 func (m *model) logViewLookupJob() *storage.ReviewJob {
 	for i := range m.jobs {
-		if m.jobs[i].ID == m.logJobID {
+		if m.jobs[i].ID == m.fullLog.jobID {
 			return &m.jobs[i]
 		}
 	}
 	for i := range m.fixJobs {
-		if m.fixJobs[i].ID == m.logJobID {
+		if m.fixJobs[i].ID == m.fullLog.jobID {
 			return &m.fixJobs[i]
 		}
 	}
@@ -201,7 +201,7 @@ func (m *model) logHelpRows() [][]helplayout.HelpItem {
 		{Key: "g/G", Description: "top/bottom"},
 		{Key: "i", Description: "expand cmd"},
 	}
-	if m.logStreaming {
+	if m.fullLog.streaming {
 		helpRow = append(helpRow, helplayout.HelpItem{Key: "x", Description: "cancel"})
 	}
 	helpRow = append(helpRow, helplayout.HelpItem{Key: "esc/q", Description: "back"})

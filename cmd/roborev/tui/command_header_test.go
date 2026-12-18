@@ -77,7 +77,7 @@ func TestLogVisibleLinesShrinksWhenCommandExpanded(t *testing.T) {
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.height = 30
 	m.width = 12 // forces the command to wrap when expanded
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
 
 	collapsed := m.logVisibleLines()
@@ -92,7 +92,7 @@ func TestLogViewTogglesCommandExpand(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 	m.logFromView = viewQueue
 	m.height = 30
 	m.width = 80
@@ -151,12 +151,12 @@ func TestLogViewRendersFullCommandWhenExpanded(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 	m.logFromView = viewQueue
 	m.height = 30
 	m.width = 12 // forces truncation when collapsed
 	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
-	m.logLines = []logLine{{text: "out"}}
+	m.fullLog.lines = []logLine{{text: "out"}}
 
 	collapsed := cmdHeaderLine(m.View().Content)
 	assert.Contains(t, collapsed, "…", "collapsed command header should be truncated")
@@ -190,7 +190,7 @@ func TestCommandExpansionStateIsIndependentByView(t *testing.T) {
 	assert.False(t, promptCollapsed.logCmdExpanded)
 
 	promptCollapsed.currentView = viewLog
-	promptCollapsed.logJobID = 1
+	promptCollapsed.fullLog.jobID = 1
 	logExpanded, _ := pressKey(promptCollapsed, 'i')
 	assert.False(t, logExpanded.promptCmdExpanded)
 	assert.True(t, logExpanded.logCmdExpanded)

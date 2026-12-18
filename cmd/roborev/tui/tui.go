@@ -284,21 +284,12 @@ type model struct {
 	helpScroll   int      // Scroll position in help view
 
 	// Log view state
-	logJobID          int64                // Job being viewed
-	logLines          []logLine            // Buffer of output lines
-	logScroll         int                  // Scroll position
-	logStreaming      bool                 // True if job is still running
-	logFromView       viewKind             // View to return to
-	logReviewAnchored bool                 // Opened from a review-rooted context
-	logFollow         bool                 // True if auto-scrolling to bottom (follow mode)
-	logOffset         int64                // Byte offset for next incremental fetch
-	logPending        string               // Unterminated raw suffix shown as the last live row
-	logPendingRows    int                  // Rendered rows currently occupied by logPending
-	logFmtr           *streamfmt.Formatter // Persistent formatter across polls
-	logAgent          string               // Agent protocol identity retained across formatter rebuilds
-	logSource         string               // Job source retained for legacy mixed-log compatibility
-	logLoading        bool                 // True while a fetch is in-flight
-	logFetchSeq       uint64               // Monotonic seq to drop stale responses
+	fullLog           logStream // Stream of the job being viewed
+	logScroll         int       // Scroll position
+	logFromView       viewKind  // View to return to
+	logReviewAnchored bool      // Opened from a review-rooted context
+	logFollow         bool      // True if auto-scrolling to bottom (follow mode)
+	logLoading        bool      // True while a fetch is in-flight
 
 	// Command-line header expansion is independent by view. Prompt defaults to
 	// expanded so long invocations remain readable; Log retains its compact
@@ -511,19 +502,11 @@ type model struct {
 	panelRerunInFlight map[int64]bool
 
 	// Live log tail for a running job in the split detail pane.
-	// Independent of the full-screen log view's log* fields above so the
-	// two can't stomp on each other's offset/formatter/seq state.
-	paneLogJobID       int64                // job whose log is being tailed
-	paneLogLines       []logLine            // buffered rendered lines (capped, see paneLogMaxLines)
-	paneLogOffset      int64                // byte offset for next incremental fetch
-	paneLogPending     string               // unterminated raw suffix shown as the last live row
-	paneLogPendingRows int                  // rendered rows currently occupied by paneLogPending
-	paneLogFmtr        *streamfmt.Formatter // persistent formatter across polls
-	paneLogAgent       string               // agent protocol identity retained across formatter rebuilds
-	paneLogSource      string               // job source retained for legacy mixed-log compatibility
-	paneLogSeq         uint64               // monotonic seq; drops stale responses
-	paneLogStreaming   bool                 // true while the tailed job is still running
-	paneLogPaused      bool                 // tail invalidated while a transient view hid the pane; resume on return
+	// Independent of the full-screen log view's fullLog so the two can't
+	// stomp on each other's offset/formatter/seq state. Its lines are
+	// capped, see paneLogMaxLines.
+	paneLog       logStream
+	paneLogPaused bool // tail invalidated while a transient view hid the pane; resume on return
 
 	// splitDetailErr records a failure that struck the split detail pane
 	// while it awaited content in the background (a follow fetchReview
@@ -1222,9 +1205,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mdCache.releaseNotesWidth = -1
 		if m.currentView == viewHelp && m.helpFromView == viewLog {
 			// Hidden log responses are discarded. Rebuild after closing help.
-			m.logFmtr = nil
+			m.fullLog.fmtr = nil
 		}
-		if m.currentView == viewLog || m.paneLogStreaming {
+		if m.currentView == viewLog || m.paneLog.streaming {
 			// Rebuild logs just as on resize; an in-flight fetch may still
 			// own the old formatter, so do not change it in place.
 			result, cmd = m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -1396,7 +1379,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = tea.Batch(cmd, rm.postScreen(screen))
 			}
 		}
-		if m.currentView == viewHelp && rm.currentView == viewLog && rm.logFmtr == nil {
+		if m.currentView == viewHelp && rm.currentView == viewLog && rm.fullLog.fmtr == nil {
 			refreshed, refreshCmd := rm.handleWindowSizeMsg(tea.WindowSizeMsg{Width: rm.width, Height: rm.height})
 			return refreshed, tea.Batch(cmd, refreshCmd)
 		}

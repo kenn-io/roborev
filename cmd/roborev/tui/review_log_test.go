@@ -36,7 +36,7 @@ func TestTUILogVisibleLinesWithCommandHeader(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.height = 30
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withAgent("")),
@@ -55,7 +55,7 @@ func TestTUILogPagingUsesLogVisibleLines(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 1
+	m.fullLog.jobID = 1
 	m.height = 20
 	m.logScroll = 0
 	m.logFollow = false
@@ -65,7 +65,7 @@ func TestTUILogPagingUsesLogVisibleLines(t *testing.T) {
 	}
 
 	for i := range 50 {
-		m.logLines = append(m.logLines,
+		m.fullLog.lines = append(m.fullLog.lines,
 			logLine{text: fmt.Sprintf("line %d", i)})
 	}
 
@@ -94,8 +94,8 @@ func TestTUILogLoadingGuard(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 1
-	m.logStreaming = true
+	m.fullLog.jobID = 1
+	m.fullLog.streaming = true
 	m.logLoading = true
 	m.height = 30
 
@@ -109,7 +109,7 @@ func TestTUILogErrorDroppedOutsideLogView(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
-	m.logFetchSeq = 3
+	m.fullLog.seq = 3
 	m.logLoading = true
 
 	msg := logOutputMsg{
@@ -127,9 +127,9 @@ func TestTUILogViewLookupFixJob(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 42
+	m.fullLog.jobID = 42
 	m.logFromView = viewTasks
-	m.logStreaming = true
+	m.fullLog.streaming = true
 	m.height = 30
 	m.width = 80
 
@@ -141,7 +141,7 @@ func TestTUILogViewLookupFixJob(t *testing.T) {
 			GitRef: "abc1234",
 		},
 	}
-	m.logLines = []logLine{{text: "output"}}
+	m.fullLog.lines = []logLine{{text: "output"}}
 
 	view := m.View().Content
 	assert.Contains(t, view, "#42")
@@ -152,9 +152,9 @@ func TestTUILogCancelFixJob(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 42
+	m.fullLog.jobID = 42
 	m.logFromView = viewTasks
-	m.logStreaming = true
+	m.fullLog.streaming = true
 	m.height = 30
 
 	m.fixJobs = []storage.ReviewJob{
@@ -167,7 +167,7 @@ func TestTUILogCancelFixJob(t *testing.T) {
 
 	m2, cmd := pressKey(m, 'x')
 
-	assert.False(t, m2.logStreaming)
+	assert.False(t, m2.fullLog.streaming)
 	assert.Equal(t, storage.JobStatusCanceled, m2.fixJobs[0].Status, "fix job status should be canceled, got %s", m2.fixJobs[0].Status)
 
 	assert.NotNil(t, cmd, "expected command from cancel action")
@@ -177,7 +177,7 @@ func TestTUILogVisibleLinesFixJob(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 42
+	m.fullLog.jobID = 42
 	m.logFromView = viewTasks
 	m.height = 30
 
@@ -189,7 +189,7 @@ func TestTUILogVisibleLinesFixJob(t *testing.T) {
 
 	visWithCmd := m.logVisibleLines()
 
-	m.logLines = []logLine{{text: "output"}}
+	m.fullLog.lines = []logLine{{text: "output"}}
 	m.width = 80
 	view := m.View().Content
 	hasCmd := strings.Contains(view, "Command:")
@@ -209,9 +209,9 @@ func TestTUILogNavFromTasks(t *testing.T) {
 	t.Parallel()
 	m := newModel(localhostEndpoint, withExternalIODisabled())
 	m.currentView = viewLog
-	m.logJobID = 20
+	m.fullLog.jobID = 20
 	m.logFromView = viewTasks
-	m.logStreaming = false
+	m.fullLog.streaming = false
 	m.height = 30
 	m.fixSelectedIdx = 1
 
@@ -435,13 +435,13 @@ func TestTUILogOutputTable(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newModel(localhostEndpoint, withExternalIODisabled())
 			m.currentView = tt.initialView
-			m.logJobID = 42
+			m.fullLog.jobID = 42
 			m.logFromView = viewQueue
-			m.logStreaming = tt.initialStreaming
-			m.logFetchSeq = tt.initialFetchSeq
+			m.fullLog.streaming = tt.initialStreaming
+			m.fullLog.seq = tt.initialFetchSeq
 			m.logLoading = tt.initialLoading
-			m.logOffset = tt.initialOffset
-			m.logFmtr = tt.initialFmtr
+			m.fullLog.offset = tt.initialOffset
+			m.fullLog.fmtr = tt.initialFmtr
 			m.height = 30
 
 			if tt.initialJobStatus != "" || tt.initialJobError != "" {
@@ -451,28 +451,28 @@ func TestTUILogOutputTable(t *testing.T) {
 			}
 
 			if tt.initialLogLines != nil {
-				m.logLines = tt.initialLogLines
+				m.fullLog.lines = tt.initialLogLines
 			}
 
 			m2, _ := updateModel(t, m, tt.msg)
 
 			assert.Equal(t, tt.wantView, m2.currentView)
 			if tt.wantLinesNil {
-				assert.Nil(t, m2.logLines)
+				assert.Nil(t, m2.fullLog.lines)
 			} else if tt.wantLinesEmpty {
-				assert.False(t, m2.logLines == nil || len(m2.logLines) != 0)
-			} else if m2.logLines == nil {
-				assert.NotNil(t, m2.logLines, "Expected logLines to not be nil")
+				assert.False(t, m2.fullLog.lines == nil || len(m2.fullLog.lines) != 0)
+			} else if m2.fullLog.lines == nil {
+				assert.NotNil(t, m2.fullLog.lines, "Expected fullLog.lines to not be nil")
 			}
-			assert.Len(t, m2.logLines, tt.wantLinesLen)
+			assert.Len(t, m2.fullLog.lines, tt.wantLinesLen)
 			for i, line := range tt.wantLines {
-				assert.False(t, i < len(m2.logLines) && m2.logLines[i].text != line)
+				assert.False(t, i < len(m2.fullLog.lines) && m2.fullLog.lines[i].text != line)
 			}
-			assert.Equal(t, tt.wantStreaming, m2.logStreaming)
+			assert.Equal(t, tt.wantStreaming, m2.fullLog.streaming)
 			assert.False(t, tt.wantFlashMsg != "" && !strings.Contains(m2.flashMessage, tt.wantFlashMsg))
 			assert.Equal(t, tt.wantLoading, m2.logLoading)
-			assert.Equal(t, tt.wantOffset, m2.logOffset)
-			assert.False(t, tt.wantFmtr != nil && m2.logFmtr != tt.wantFmtr)
+			assert.Equal(t, tt.wantOffset, m2.fullLog.offset)
+			assert.False(t, tt.wantFmtr != nil && m2.fullLog.fmtr != tt.wantFmtr)
 		})
 	}
 }
@@ -574,7 +574,7 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 			}
 
 			if tc.view == viewLog {
-				m.logJobID = 1
+				m.fullLog.jobID = 1
 				m.logFromView = viewQueue
 			}
 			if tc.view == viewReview {

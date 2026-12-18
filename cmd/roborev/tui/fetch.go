@@ -1097,71 +1097,33 @@ func (m model) fetchPanelMembers(runUUID uuid.UUID) tea.Cmd {
 }
 
 // fetchJobLog fetches raw JSONL from /api/job/log, renders it
-// through streamFormatter, and returns pre-styled logLines.
-// Uses incremental fetching: only new bytes since logOffset are
-// downloaded and rendered, reusing the persistent logFmtr state.
+// through streamFormatter, and returns pre-styled fullLog.lines.
+// Uses incremental fetching: only new bytes since fullLog.offset are
+// downloaded and rendered, reusing the persistent fullLog.fmtr state.
 func (m model) fetchJobLog(jobID int64) tea.Cmd {
-	state := logFetchState{
-		baseURL: m.endpoint.BaseURL(),
-		client:  m.client,
-		width:   m.width,
-		style:   m.glamourStyle,
-		offset:  m.logOffset,
-		pending: m.logPending,
-		fmtr:    m.logFmtr,
-		agent:   m.logAgent,
-		source:  m.logSource,
-	}
-	seq := m.logFetchSeq
-	return func() tea.Msg {
-		result := fetchLog(jobID, state)
-		return logOutputMsg{
-			lines:       result.lines,
-			hasMore:     result.hasMore,
-			err:         result.err,
-			newOffset:   result.newOffset,
-			append:      result.append,
-			agent:       result.agent,
-			source:      result.source,
-			seq:         seq,
-			fmtr:        result.fmtr,
-			pending:     result.pending,
-			pendingRows: result.pendingRows,
-		}
-	}
+	state := m.logFetchState(m.fullLog, m.width)
+	return func() tea.Msg { return logOutputMsg(fetchLog(jobID, state)) }
 }
 
 // fetchPaneLog uses the split detail pane's independent stream state while
 // sharing the log-fetch protocol with the full-screen view.
 func (m model) fetchPaneLog(jobID int64) tea.Cmd {
-	state := logFetchState{
+	state := m.logFetchState(m.paneLog, m.paneLogWidth())
+	return func() tea.Msg { return paneLogOutputMsg(fetchLog(jobID, state)) }
+}
+
+func (m model) logFetchState(s logStream, width int) logFetchState {
+	return logFetchState{
 		baseURL: m.endpoint.BaseURL(),
 		client:  m.client,
-		width:   m.paneLogWidth(),
+		width:   width,
 		style:   m.glamourStyle,
-		offset:  m.paneLogOffset,
-		pending: m.paneLogPending,
-		fmtr:    m.paneLogFmtr,
-		agent:   m.paneLogAgent,
-		source:  m.paneLogSource,
-	}
-	seq := m.paneLogSeq
-	return func() tea.Msg {
-		result := fetchLog(jobID, state)
-		return paneLogOutputMsg{
-			jobID:       jobID,
-			lines:       result.lines,
-			hasMore:     result.hasMore,
-			err:         result.err,
-			newOffset:   result.newOffset,
-			append:      result.append,
-			agent:       result.agent,
-			source:      result.source,
-			seq:         seq,
-			fmtr:        result.fmtr,
-			pending:     result.pending,
-			pendingRows: result.pendingRows,
-		}
+		offset:  s.offset,
+		pending: s.pending,
+		fmtr:    s.fmtr,
+		agent:   s.agent,
+		source:  s.source,
+		seq:     s.seq,
 	}
 }
 
@@ -1175,9 +1137,14 @@ type logFetchState struct {
 	fmtr    *streamfmt.Formatter
 	agent   string
 	source  string
+	seq     uint64
 }
 
+// logFetchResult is one fetch of a job log. jobID and seq identify the
+// fetch so handlers can drop stale responses.
 type logFetchResult struct {
+	jobID       int64
+	seq         uint64
 	lines       []logLine
 	hasMore     bool
 	err         error
@@ -1190,7 +1157,8 @@ type logFetchResult struct {
 	pendingRows int
 }
 
-func fetchLog(jobID int64, state logFetchState) logFetchResult {
+func fetchLog(jobID int64, state logFetchState) (r logFetchResult) {
+	defer func() { r.jobID, r.seq = jobID, state.seq }()
 	api, err := roborevclient.NewWithHTTPClient(state.baseURL, state.client)
 	if err != nil {
 		return logFetchResult{err: err}

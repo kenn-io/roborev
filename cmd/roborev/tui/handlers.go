@@ -2,14 +2,12 @@ package tui
 
 import (
 	"fmt"
-	"io"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/streamfmt"
 )
 
 // handleKeyMsg dispatches key events to view-specific handlers.
@@ -687,7 +685,7 @@ func (m model) stepReviewNav(dir int) (tea.Model, tea.Cmd) {
 // its own: eligiblePromptRow admits RUNNING and QUEUED jobs, so prompt nav
 // can move the selection from one running job to another, and for those the
 // branch below writes only a synthetic prompt-only review. Nothing stops the
-// pane's live log tail for the job navigated away from (paneLogSeq is bumped
+// pane's live log tail for the job navigated away from (paneLog.seq is bumped
 // only by scheduleDetailFollow), nothing clears a splitDetailErr belonging to
 // it, and nothing starts the NEW job's tail until an unrelated jobs refresh
 // reconciles it -- so the previous job's buffered log or error kept rendering
@@ -733,7 +731,7 @@ func (m model) stepPromptNav(dir int) (tea.Model, tea.Cmd) {
 // at the boundary.
 //
 // Its target view (viewLog) never touches currentReview -- the log view's
-// content lives entirely in separate fields (logLines, paneLog*) -- so
+// content lives entirely in separate fields (fullLog, paneLog) -- so
 // without an explicit follow here the split detail pane would keep
 // showing the job the user navigated away from until an unrelated jobs
 // refresh reconciled it (see cmd/roborev/tui's PR review finding on
@@ -757,7 +755,7 @@ func (m model) stepLogNav(dir int) (tea.Model, tea.Cmd) {
 	}
 	prevSelected := m.selectedJobID
 	m = m.moveSelectionToJobID(job.ID)
-	m.logStreaming = false
+	m.fullLog.streaming = false
 	var followCmd tea.Cmd
 	m, followCmd = m.followSelectionChange(prevSelected)
 	logModel, logCmd := m.openLogView(job, m.logFromView)
@@ -788,7 +786,7 @@ func (m model) nextFixLog() (tea.Model, tea.Cmd) {
 	if idx >= 0 {
 		m.fixSelectedIdx = idx
 		job := m.fixJobs[idx]
-		m.logStreaming = false
+		m.fullLog.streaming = false
 		return m.openLogView(job, viewTasks)
 	}
 	m.setFlash("No newer log", 2*time.Second, viewLog)
@@ -857,7 +855,7 @@ func (m model) prevFixLog() (tea.Model, tea.Cmd) {
 	if idx >= 0 {
 		m.fixSelectedIdx = idx
 		job := m.fixJobs[idx]
-		m.logStreaming = false
+		m.fullLog.streaming = false
 		return m.openLogView(job, viewTasks)
 	}
 	m.setFlash("No older log", 2*time.Second, viewLog)
@@ -977,28 +975,20 @@ func (m model) openLogView(
 	job storage.ReviewJob, fromView viewKind,
 ) (tea.Model, tea.Cmd) {
 	m.logReviewAnchored = m.isReviewAnchored()
-	m.logJobID = job.ID
-	m.logAgent = job.Agent
-	m.logSource = job.Source
-	m.logLines = nil
-	m.logPending = ""
-	m.logPendingRows = 0
+	m.fullLog.jobID = job.ID
+	m.fullLog.agent = job.Agent
+	m.fullLog.source = job.Source
+	m.fullLog.restart(m.width, m.glamourStyle)
 	m.logScroll = 0
 	m.logFromView = fromView
 	m.currentView = viewLog
-	m.logOffset = 0
-	m.logFmtr = streamfmt.NewWithWidth(
-		io.Discard, m.width, m.glamourStyle,
-		decoderForJobLog(m.logAgent, m.logSource),
-	)
-	m.logFetchSeq++
 	m.logLoading = true
 
 	if job.Status == storage.JobStatusRunning {
-		m.logStreaming = true
+		m.fullLog.streaming = true
 		m.logFollow = true
 	} else {
-		m.logStreaming = false
+		m.fullLog.streaming = false
 		m.logFollow = false
 	}
 

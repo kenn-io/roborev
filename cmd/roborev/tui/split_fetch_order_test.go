@@ -524,7 +524,7 @@ func TestEveryReviewFetchDispatcherStampsTheSharedEpoch(t *testing.T) {
 		}},
 		{"pane-log completion handoff", func() (model, tea.Model, tea.Cmd) {
 			m := splitModel(withSelection(1, 2))
-			m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 2, 5, true
+			m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 2, 5, true
 			res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 2, seq: 5, hasMore: false})
 			return m, res, cmd
 		}},
