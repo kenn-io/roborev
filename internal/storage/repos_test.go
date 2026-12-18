@@ -535,41 +535,18 @@ func TestGetRepoByName(t *testing.T) {
 	})
 }
 
-func TestFindRepo(t *testing.T) {
+func TestGetRepoByPathParsesCreatedAt(t *testing.T) {
 	t.Parallel()
 	// SQLite CURRENT_TIMESTAMP has 1-second UTC resolution.
 	before := time.Now().UTC().Truncate(time.Second)
-	db, repo := setupDBAndRepo(t, "findrepo-test")
+	db, repo := setupDBAndRepo(t, "created-at-test")
 	after := time.Now().UTC()
-	initialPath := repo.RootPath
 
-	t.Run("find by path", func(t *testing.T) {
-		found, err := db.FindRepo(initialPath)
-		require.NoError(t, err, "FindRepo by path failed: %v")
-
-		assert.Equal(t, found.ID, repo.ID)
-	})
-
-	t.Run("find by name", func(t *testing.T) {
-		found, err := db.FindRepo("findrepo-test")
-		require.NoError(t, err, "FindRepo by name failed: %v")
-
-		assert.Equal(t, found.ID, repo.ID)
-	})
-
-	t.Run("created_at is populated", func(t *testing.T) {
-		found, err := db.FindRepo(initialPath)
-		require.NoError(t, err, "FindRepo failed: %v")
-
-		assert.False(t, found.CreatedAt.IsZero(), "CreatedAt should not be zero (SQLite CURRENT_TIMESTAMP must be parsed)")
-		assert.False(t, found.CreatedAt.Before(before), "CreatedAt %v should not predate repo creation %v", found.CreatedAt, before)
-		assert.False(t, found.CreatedAt.After(after), "CreatedAt %v should not postdate repo creation %v", found.CreatedAt, after)
-	})
-
-	t.Run("not found", func(t *testing.T) {
-		_, err := db.FindRepo("nonexistent")
-		require.Error(t, err)
-	})
+	found, err := db.GetRepoByPath(repo.RootPath)
+	require.NoError(t, err)
+	assert.False(t, found.CreatedAt.IsZero(), "CreatedAt should not be zero (SQLite CURRENT_TIMESTAMP must be parsed)")
+	assert.False(t, found.CreatedAt.Before(before), "CreatedAt %v should not predate repo creation %v", found.CreatedAt, before)
+	assert.False(t, found.CreatedAt.After(after), "CreatedAt %v should not postdate repo creation %v", found.CreatedAt, after)
 }
 
 func TestGetRepoStats(t *testing.T) {
@@ -1231,24 +1208,19 @@ func TestRepoNameAmbiguity(t *testing.T) {
 		repos = append(repos, repo)
 	}
 
-	for _, lookup := range []func(string) (*Repo, error){db.GetRepoByName, db.FindRepo} {
-		found, err := lookup("widgets")
-		require.Error(t, err)
-		assert.Nil(t, found)
-		ambiguity, ok := errors.AsType[*AmbiguousRepoNameError](err)
-		require.True(t, ok)
-		assert.Equal(t, []string{repos[1].RootPath, repos[2].RootPath, repos[0].RootPath}, ambiguity.Paths)
-		assert.Contains(t, err.Error(), "ambiguous")
-		assert.Contains(t, err.Error(), "use a repository path")
-		for _, repo := range repos {
-			assert.Contains(t, err.Error(), repo.RootPath)
-		}
-		assert.Less(t, strings.Index(err.Error(), repos[1].RootPath), strings.Index(err.Error(), repos[2].RootPath))
-		assert.Less(t, strings.Index(err.Error(), repos[2].RootPath), strings.Index(err.Error(), repos[0].RootPath))
+	found, err := db.GetRepoByName("widgets")
+	require.Error(t, err)
+	assert.Nil(t, found)
+	ambiguity, ok := errors.AsType[*AmbiguousRepoNameError](err)
+	require.True(t, ok)
+	assert.Equal(t, []string{repos[1].RootPath, repos[2].RootPath, repos[0].RootPath}, ambiguity.Paths)
+	assert.Contains(t, err.Error(), "ambiguous")
+	assert.Contains(t, err.Error(), "use a repository path")
+	for _, repo := range repos {
+		assert.Contains(t, err.Error(), repo.RootPath)
 	}
-	found, err := db.FindRepo(repos[0].RootPath)
-	require.NoError(t, err)
-	assert.Equal(t, repos[0].ID, found.ID)
+	assert.Less(t, strings.Index(err.Error(), repos[1].RootPath), strings.Index(err.Error(), repos[2].RootPath))
+	assert.Less(t, strings.Index(err.Error(), repos[2].RootPath), strings.Index(err.Error(), repos[0].RootPath))
 
 	for _, newName := range []string{"friendly", "widgets"} {
 		renamed, err := db.RenameRepoByName("widgets", newName)

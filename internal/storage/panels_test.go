@@ -774,7 +774,7 @@ func TestListStuckPanelRuns(t *testing.T) {
 	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-released")))
 	require.False(t, claimBlockedOf(t, db, relSynth.ID))
 
-	got, err := db.ListStuckPanelRuns()
+	got, err := db.ListStuckPanelRunsContext(t.Context())
 	require.NoError(t, err)
 	assert.Equal([]uuid.UUID{testUUID("run-stuck")}, got)
 }
@@ -1170,7 +1170,7 @@ func TestMaybeReleasePanelSynthesisIgnoresNonVotingMembers(t *testing.T) {
 	require.NoError(t, db.MaybeReleasePanelSynthesis(runID))
 	assert.False(t, claimBlockedOf(t, db, synth.ID), "a running non-voting member must not block synthesis")
 
-	stuck, err := db.ListStuckPanelRuns()
+	stuck, err := db.ListStuckPanelRunsContext(t.Context())
 	require.NoError(t, err)
 	assert.NotContains(t, stuck, runID)
 }

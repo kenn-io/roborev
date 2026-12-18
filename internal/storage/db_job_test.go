@@ -821,7 +821,7 @@ func TestMarkReviewClosed(t *testing.T) {
 	require.NoError(t, err, "MarkReviewClosed failed")
 
 	// Verify it's closed
-	updated, err := env.db.GetReviewByID(review.ID)
+	updated, err := env.db.GetReviewByJobID(review.JobID)
 	require.NoError(t, err)
 	assert.True(t, updated.Closed, "Review should be closed after MarkReviewClosed(true)")
 
@@ -829,7 +829,7 @@ func TestMarkReviewClosed(t *testing.T) {
 	err = env.db.MarkReviewClosed(review.ID, false)
 	require.NoError(t, err, "MarkReviewClosed(false) failed")
 
-	updated2, err := env.db.GetReviewByID(review.ID)
+	updated2, err := env.db.GetReviewByJobID(review.JobID)
 	require.NoError(t, err)
 	assert.False(t, updated2.Closed, "Review should not be closed after MarkReviewClosed(false)")
 }

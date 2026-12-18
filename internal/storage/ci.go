@@ -6,17 +6,6 @@ import (
 	"time"
 )
 
-// HasCIReview checks if a PR has already been reviewed at the given HEAD SHA.
-func (db *DB) HasCIReview(githubRepo string, prNumber int, headSHA string) (bool, error) {
-	var count int
-	err := db.QueryRow(`SELECT COUNT(*) FROM ci_pr_reviews WHERE github_repo = ? AND pr_number = ? AND head_sha = ?`,
-		githubRepo, prNumber, headSHA).Scan(&count)
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
 // RecordCIReview records that a PR was reviewed at a given HEAD SHA
 func (db *DB) RecordCIReview(githubRepo string, prNumber int, headSHA string, jobID int64) error {
 	_, err := db.Exec(`INSERT INTO ci_pr_reviews (github_repo, pr_number, head_sha, job_id) VALUES (?, ?, ?, ?)`,

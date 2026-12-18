@@ -881,13 +881,6 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 	return reviews, rows.Err()
 }
 
-// MarkReviewSynced updates the synced_at timestamp for a review
-func (db *DB) MarkReviewSynced(reviewID int64) error {
-	now := preciseTimestampAt(time.Now())
-	_, err := db.Exec(`UPDATE reviews SET synced_at = ? WHERE id = ?`, now, reviewID)
-	return err
-}
-
 // MarkReviewsSynced acknowledges only the review snapshots actually pushed.
 // Numeric IDs can be reused after a rerun deletes a review. UUID and edit-state
 // checks prevent an old upload from acknowledging its replacement or a new edit.
@@ -974,13 +967,6 @@ func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]S
 		responses = append(responses, r)
 	}
 	return responses, rows.Err()
-}
-
-// MarkCommentSynced updates the synced_at timestamp for a comment
-func (db *DB) MarkCommentSynced(responseID int64) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := db.Exec(`UPDATE responses SET synced_at = ? WHERE id = ?`, now, responseID)
-	return err
 }
 
 // MarkCommentsSynced updates the synced_at timestamp for multiple comments
@@ -1585,14 +1571,6 @@ func ExtractRepoNameFromIdentity(identity string) string {
 		return identity
 	}
 	return name
-}
-
-// GetOrCreateCommitByRepoAndSHA finds or creates a commit.
-func (db *DB) GetOrCreateCommitByRepoAndSHA(repoID int64, sha, author, subject string, timestamp time.Time) (int64, error) {
-	return pullOne(db, false, func(ctx context.Context, s *pullSession) (int64, error) {
-		id, _, err := s.getOrCreateCommitByRepoAndSHA(ctx, repoID, sha, author, subject, timestamp)
-		return id, err
-	})
 }
 
 func (s *pullSession) getOrCreateCommitByRepoAndSHA(ctx context.Context, repoID int64, sha, author, subject string, timestamp time.Time) (int64, bool, error) {

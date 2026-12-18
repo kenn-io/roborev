@@ -608,17 +608,14 @@ func TestReviewLoadersUseStoredStructuredVerdict(t *testing.T) {
   ]
 }`),
 		}))
-	canonical, err := db.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-
 	loaders := []struct {
 		name string
 		load func(*testing.T) *Review
 	}{
 		{
-			name: "by ID",
+			name: "by job ID",
 			load: func(t *testing.T) *Review {
-				review, err := db.GetReviewByID(canonical.ID)
+				review, err := db.GetReviewByJobID(job.ID)
 				require.NoError(t, err)
 				return review
 			},
@@ -627,15 +624,6 @@ func TestReviewLoadersUseStoredStructuredVerdict(t *testing.T) {
 			name: "all for ref",
 			load: func(t *testing.T) *Review {
 				reviews, err := db.GetAllReviewsForGitRef(t.Context(), job.GitRef, []int64{repo.ID})
-				require.NoError(t, err)
-				require.Len(t, reviews, 1)
-				return &reviews[0]
-			},
-		},
-		{
-			name: "recent for repo",
-			load: func(t *testing.T) *Review {
-				reviews, err := db.GetRecentReviewsForRepo(repo.ID, 1)
 				require.NoError(t, err)
 				require.Len(t, reviews, 1)
 				return &reviews[0]

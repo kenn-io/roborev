@@ -112,9 +112,7 @@ func TestClearAllSyncedAt(t *testing.T) {
 	review, err := h.db.GetReviewByJobID(job.ID)
 	require.NoError(t, err, "GetReviewByJobID failed: %v")
 
-	if err := h.db.MarkReviewSynced(review.ID); err != nil {
-		require.NoError(t, err, "MarkReviewSynced failed: %v")
-	}
+	markReviewSynced(t, h.db, review.ID)
 
 	// Verify nothing needs to sync
 	jobs, _ := h.db.GetJobsToSync(h.machineID, 100)

@@ -185,33 +185,6 @@ func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) 
 	return candidates, rows.Err()
 }
 
-// GetRecentReviewsForRepo returns the N most recent reviews for a repo
-func (db *DB) GetRecentReviewsForRepo(repoID int64, limit int) ([]Review, error) {
-	rows, err := db.Query(`
-		SELECT `+reviewSelectColumns+`
-		FROM reviews rv
-		JOIN review_jobs j ON j.id = rv.job_id
-		WHERE j.repo_id = ?
-		ORDER BY rv.created_at DESC
-		LIMIT ?
-	`, repoID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var reviews []Review
-	for rows.Next() {
-		r, err := scanReview(rows)
-		if err != nil {
-			return nil, err
-		}
-		reviews = append(reviews, r)
-	}
-
-	return reviews, rows.Err()
-}
-
 // FindReusableSessionCandidates returns recent completed jobs with reusable
 // sessions for the same repo, branch, agent, and review type, newest first.
 func (db *DB) FindReusableSessionCandidates(
@@ -624,18 +597,6 @@ func (db *DB) GetJobsWithReviewsByIDs(jobIDs []int64) (map[int64]JobWithReview, 
 	}
 
 	return result, nil
-}
-
-// GetReviewByID finds a review by its ID
-func (db *DB) GetReviewByID(reviewID int64) (*Review, error) {
-	r, err := scanReview(db.QueryRow(`
-		SELECT `+reviewSelectColumns+`
-		FROM reviews rv WHERE rv.id = ?
-	`, reviewID))
-	if err != nil {
-		return nil, err
-	}
-	return &r, nil
 }
 
 const (

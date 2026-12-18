@@ -331,7 +331,7 @@ func TestConvertedReviewIsNotOverwrittenByAMarkdownOnlyPeer(t *testing.T) {
 	require.NoError(t, env.db.migrateLegacyReviews())
 	review, err := env.db.GetReviewByJobID(fixture.jobID)
 	require.NoError(t, err)
-	require.NoError(t, env.db.MarkReviewSynced(review.ID))
+	markReviewSynced(t, env.db, review.ID)
 	before := readStoredReview(t, env.db, fixture.jobID)
 	job, err := env.db.GetJobByID(fixture.jobID)
 	require.NoError(t, err)

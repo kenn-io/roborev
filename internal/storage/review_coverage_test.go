@@ -49,10 +49,6 @@ func TestReviewFileCoveragePersistenceMigrationAndCancellation(t *testing.T) {
 	require.NotNil(t, review.FileCoverage)
 	assert.Equal(t, 0, *review.FileCoverage.Reviewed)
 	assert.Equal(t, 27, *review.FileCoverage.Excluded)
-	byID, err := db.GetReviewByID(review.ID)
-	require.NoError(t, err)
-	require.NotNil(t, byID.FileCoverage)
-	assert.Equal(t, 0, *byID.FileCoverage.Reviewed)
 
 	data, err := json.Marshal(review)
 	require.NoError(t, err)
