@@ -229,11 +229,6 @@ func (b *Builder) WithRepoConfig(
 	return &next
 }
 
-// resolveMaxPromptSize returns the effective prompt budget from config.
-func (b *Builder) resolveMaxPromptSize() int {
-	return config.ResolveMaxPromptSize(b.resolvedConfigRepoPath(), b.globalCfg)
-}
-
 // resolveExcludes returns the merged exclude patterns for a repo.
 // Security reviews skip repo-level patterns to prevent a compromised
 // default branch from hiding files from review.
@@ -689,7 +684,7 @@ func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCo
 	if b.binaryEvidence {
 		return "", ErrBinaryEvidenceDirty
 	}
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, minSeverity, "dirty", optionalSectionsView{}, result)
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, minSeverity, "dirty", ReviewOptionalContext{}, result)
 	if err != nil {
 		return "", err
 	}
@@ -723,34 +718,19 @@ func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCo
 	if err != nil {
 		return "", err
 	}
-	body, err := renderDirtyPromptContext(templateContextFromDirtyView(dirtyPromptView{
-		Optional: ctx.optional,
-		Current:  dirtyChangesSectionView{Description: "The following changes have not yet been committed."},
-		Diff:     diffSectionView{Heading: "### Diff", Body: inlineDiff},
-	}))
+	body, err := renderDirtyPromptContext(TemplateContext{
+		Review: &ReviewTemplateContext{
+			Optional: ctx.optional,
+			Subject: SubjectContext{
+				Dirty: &DirtySubjectContext{Description: "The following changes have not yet been committed."},
+			},
+			Diff: DiffContext{Heading: "### Diff", Body: inlineDiff},
+		},
+	})
 	if err != nil {
 		return "", err
 	}
 	return ctx.requiredPrefix + body + exhaustiveInstruction(reviewType, diff), nil
-}
-
-func fitPrefixWithSuffixVariants(prefix string, limit int, variants ...string) (string, error) {
-	if limit <= 0 {
-		return "", fmt.Errorf("prompt limit must be positive, got %d", limit)
-	}
-	if len(variants) == 0 {
-		return truncateUTF8(prefix, limit), nil
-	}
-	for _, variant := range variants {
-		if len(prefix)+len(variant) <= limit {
-			return prefix + variant, nil
-		}
-	}
-	shortest := variants[len(variants)-1]
-	if len(shortest) > limit {
-		return "", fmt.Errorf("required prompt suffix is %d bytes but prompt limit is %d bytes", len(shortest), limit)
-	}
-	return truncateUTF8(prefix, limit-len(shortest)) + shortest, nil
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -764,16 +744,6 @@ func truncateUTF8(s string, maxBytes int) string {
 		maxBytes--
 	}
 	return s[:maxBytes]
-}
-
-func hardCapPrompt(prompt string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	if len(prompt) <= limit {
-		return prompt
-	}
-	return truncateUTF8(prompt, limit)
 }
 
 type buildOpts struct {
@@ -790,10 +760,10 @@ type buildOpts struct {
 
 type promptBuildContext struct {
 	requiredPrefix string
-	optional       optionalSectionsView
+	optional       ReviewOptionalContext
 }
 
-func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defaultPromptType string, optional optionalSectionsView, result *BuildResult) (promptBuildContext, error) {
+func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defaultPromptType string, optional ReviewOptionalContext, result *BuildResult) (promptBuildContext, error) {
 	promptType := defaultPromptType
 	if !config.IsGeneralReviewType(reviewType) {
 		promptType = reviewType
@@ -821,174 +791,11 @@ func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defa
 	}, nil
 }
 
-func defaultOptionalSections(ctx context.Context, repoPath string, globalCfg *config.Config, additionalContext string) optionalSectionsView {
-	return optionalSectionsView{
+func defaultOptionalSections(ctx context.Context, repoPath string, globalCfg *config.Config, additionalContext string) ReviewOptionalContext {
+	return ReviewOptionalContext{
 		ProjectGuidelines: buildProjectGuidelinesSectionView(LoadGuidelinesWithConfig(ctx, repoPath, globalCfg)),
 		AdditionalContext: buildAdditionalContextSection(additionalContext),
 	}
-}
-
-func shellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func renderShellCommand(args ...string) string {
-	var quoted []string
-	for _, arg := range args {
-		if needsShellQuoting(arg) {
-			quoted = append(quoted, shellQuote(arg))
-			continue
-		}
-		quoted = append(quoted, arg)
-	}
-	return stripInlineCodeBreakers(strings.Join(quoted, " "))
-}
-
-// stripInlineCodeBreakers removes characters that would break an enclosing
-// Markdown inline code span. Command strings produced here are only used
-// for display inside prompts (never executed), so dropping a backtick or
-// control character from a rare git ref is preferable to letting
-// user-controlled input escape the code span and inject text into the
-// surrounding prompt.
-func stripInlineCodeBreakers(s string) string {
-	if !strings.ContainsAny(s, "`\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f") {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '`' || r < 0x20 || r == 0x7f {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-func needsShellQuoting(s string) bool {
-	if s == "" {
-		return true
-	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z':
-		case r >= 'A' && r <= 'Z':
-		case r >= '0' && r <= '9':
-		case strings.ContainsRune("@%_+=:,./-~", r):
-		default:
-			return true
-		}
-	}
-	return false
-}
-
-type rangeMetadataLoss struct {
-	RemovedEntries     int
-	BlankedSubject     int
-	DroppedPullRequest int
-	TrimmedOptional    int
-}
-
-func compareRangeMetadataLoss(a, b rangeMetadataLoss) int {
-	switch {
-	case a.RemovedEntries != b.RemovedEntries:
-		return a.RemovedEntries - b.RemovedEntries
-	case a.BlankedSubject != b.BlankedSubject:
-		return a.BlankedSubject - b.BlankedSubject
-	case a.DroppedPullRequest != b.DroppedPullRequest:
-		return a.DroppedPullRequest - b.DroppedPullRequest
-	default:
-		return a.TrimmedOptional - b.TrimmedOptional
-	}
-}
-
-func measureOptionalSectionsLoss(original, trimmed ReviewOptionalContext) int {
-	loss := 0
-	if len(original.PreviousAttempts) > 0 && len(trimmed.PreviousAttempts) == 0 {
-		loss++
-	}
-	if len(original.InRangeReviews) > 0 && len(trimmed.InRangeReviews) == 0 {
-		loss++
-	}
-	if original.PriorRangeReviewsFile != "" && trimmed.PriorRangeReviewsFile == "" {
-		loss++
-	}
-	if len(original.PreviousReviews) > 0 && len(trimmed.PreviousReviews) == 0 {
-		loss++
-	}
-	if original.AdditionalContext != "" && trimmed.AdditionalContext == "" {
-		loss++
-	}
-	if original.ProjectGuidelines != nil && trimmed.ProjectGuidelines == nil {
-		loss++
-	}
-	if original.KataContext != nil && trimmed.KataContext == nil {
-		loss++
-	}
-	return loss
-}
-
-func measureRangeMetadataLoss(original, trimmed TemplateContext) rangeMetadataLoss {
-	if original.Review == nil || trimmed.Review == nil || original.Review.Subject.Range == nil || trimmed.Review.Subject.Range == nil {
-		return rangeMetadataLoss{}
-	}
-	loss := rangeMetadataLoss{
-		RemovedEntries:  len(original.Review.Subject.Range.Entries) - len(trimmed.Review.Subject.Range.Entries),
-		TrimmedOptional: measureOptionalSectionsLoss(original.Review.Optional, trimmed.Review.Optional),
-	}
-	if original.Review.Subject.Range.PullRequest != nil && trimmed.Review.Subject.Range.PullRequest == nil {
-		loss.DroppedPullRequest = 1
-	}
-	for i := range trimmed.Review.Subject.Range.Entries {
-		if i >= len(original.Review.Subject.Range.Entries) {
-			break
-		}
-		if original.Review.Subject.Range.Entries[i].Subject != "" && trimmed.Review.Subject.Range.Entries[i].Subject == "" {
-			loss.BlankedSubject++
-		}
-	}
-	return loss
-}
-
-func selectRichestRangePromptView(limit int, view TemplateContext, variants []diffSectionView) (TemplateContext, error) {
-	fallback := view.Clone()
-	if len(variants) > 0 && fallback.Review != nil {
-		fallback.Review.Diff = DiffContext{Heading: variants[len(variants)-1].Heading, Body: variants[len(variants)-1].Body}
-		fallback.Review.Fallback = fallbackContextFromDiffSection(variants[len(variants)-1])
-	}
-	var (
-		best     TemplateContext
-		bestLoss rangeMetadataLoss
-		haveBest bool
-	)
-	for _, variant := range variants {
-		candidate := view.Clone()
-		if candidate.Review != nil {
-			candidate.Review.Diff = DiffContext{Heading: variant.Heading, Body: variant.Body}
-			candidate.Review.Fallback = fallbackContextFromDiffSection(variant)
-		}
-		trimmed, body, err := trimRangePromptContext(limit, candidate)
-		if err != nil {
-			return TemplateContext{}, err
-		}
-		fallback = trimmed
-		if len(body) > limit {
-			continue
-		}
-		loss := measureRangeMetadataLoss(view, trimmed)
-		if !haveBest || compareRangeMetadataLoss(loss, bestLoss) < 0 {
-			best = trimmed
-			bestLoss = loss
-			haveBest = true
-		}
-	}
-	if haveBest {
-		return best, nil
-	}
-	return fallback, nil
 }
 
 // buildSinglePrompt constructs a prompt for a single commit
@@ -1029,7 +836,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 	ctx.optional.KataContext = kataView
 	ctx.optional.SessionContext = b.resolveSessionContext([]sessionInput{{SHA: info.SHA, Message: info.Subject + "\n\n" + info.Body}})
 
-	currentView := currentCommitSectionView{
+	currentView := SingleSubjectContext{
 		Commit:  shortSHA,
 		Subject: escapeXML(info.Subject),
 		Author:  escapeXML(info.Author),
@@ -1043,10 +850,13 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 	if err != nil {
 		return "", err
 	}
-	body, err := renderSinglePromptContext(templateContextFromSingleView(singlePromptView{
-		Optional: ctx.optional, Current: currentView,
-		Diff: diffSectionView{Heading: "### Diff", Body: inlineDiff},
-	}))
+	body, err := renderSinglePromptContext(TemplateContext{
+		Review: &ReviewTemplateContext{
+			Optional: ctx.optional,
+			Subject:  SubjectContext{Single: &currentView},
+			Diff:     DiffContext{Heading: "### Diff", Body: inlineDiff},
+		},
+	})
 	if err != nil {
 		return "", err
 	}
@@ -1097,14 +907,14 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 	// can avoid re-raising issues that were already surfaced.
 	ctx.optional.InRangeReviews = inRangeReviewViews(b.lookupReviewContexts(commits, true))
 
-	entries := make([]commitRangeEntryView, 0, len(commits))
+	entries := make([]RangeEntryContext, 0, len(commits))
 	var kataMessages []string
 	var sessionInputs []sessionInput
 	for _, commitSHA := range commits {
 		short := gitrepo.ShortSHA(commitSHA)
 		info, err := git.GetCommitInfoCtx(b.context(), b.repoPath, commitSHA)
 		if err == nil {
-			entries = append(entries, commitRangeEntryView{
+			entries = append(entries, RangeEntryContext{
 				Commit:  short,
 				Subject: escapeXML(info.Subject),
 				Message: escapeXML(strings.TrimSpace(info.Body)),
@@ -1113,7 +923,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 			sessionInputs = append(sessionInputs, sessionInput{SHA: info.SHA, Message: info.Subject + "\n\n" + info.Body})
 			continue
 		}
-		entries = append(entries, commitRangeEntryView{Commit: short})
+		entries = append(entries, RangeEntryContext{Commit: short})
 	}
 	kataView, err := b.resolveKataContext(kataMessages)
 	if err != nil {
@@ -1121,7 +931,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 	}
 	ctx.optional.KataContext = kataView
 	ctx.optional.SessionContext = b.resolveSessionContext(sessionInputs)
-	currentView := commitRangeSectionView{Count: len(commits), PullRequest: b.pullRequestContext(), Entries: entries}
+	currentView := RangeSubjectContext{Count: len(commits), PullRequest: b.pullRequestContext(), Entries: entries}
 	diff, err := git.GetRangeDiffCtx(b.context(), b.repoPath, rangeRef, b.resolveExcludes(reviewType)...)
 	if err != nil {
 		return "", fmt.Errorf("get diff: %w", err)
@@ -1130,10 +940,13 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 	if err != nil {
 		return "", err
 	}
-	body, err := renderRangePromptContext(templateContextFromRangeView(rangePromptView{
-		Optional: ctx.optional, Current: currentView,
-		Diff: diffSectionView{Heading: "### Combined Diff", Body: inlineDiff},
-	}))
+	body, err := renderRangePromptContext(TemplateContext{
+		Review: &ReviewTemplateContext{
+			Optional: ctx.optional,
+			Subject:  SubjectContext{Range: &currentView},
+			Diff:     DiffContext{Heading: "### Combined Diff", Body: inlineDiff},
+		},
+	})
 	if err != nil {
 		return "", err
 	}
@@ -1162,12 +975,12 @@ func (b *Builder) pullRequestContext() *PullRequestContext {
 	return &PullRequestContext{Title: escapeXML(title), Description: escapeXML(description)}
 }
 
-func buildProjectGuidelinesSectionView(guidelines string) *markdownSectionView {
+func buildProjectGuidelinesSectionView(guidelines string) *MarkdownSection {
 	trimmed := strings.TrimSpace(guidelines)
 	if trimmed == "" {
 		return nil
 	}
-	return &markdownSectionView{
+	return &MarkdownSection{
 		Heading: "## Project Guidelines",
 		Body:    trimmed,
 	}
@@ -1182,7 +995,7 @@ const (
 	kataIntroOpen    = "The kata issue(s) below are the open tasks in this project's tracker, included as background context. They may be unrelated to this change. Use them to understand intent where relevant; do not raise findings merely because this change does not address an open kata."
 )
 
-func buildKataContextSectionView(issues []kata.Issue, notes []string, maxChars int, mode string) *markdownSectionView {
+func buildKataContextSectionView(issues []kata.Issue, notes []string, maxChars int, mode string) *MarkdownSection {
 	if len(issues) == 0 && len(notes) == 0 {
 		return nil
 	}
@@ -1224,13 +1037,13 @@ func buildKataContextSectionView(issues []kata.Issue, notes []string, maxChars i
 	if mode == config.KataModeOpen {
 		intro = kataIntroOpen
 	}
-	return &markdownSectionView{Heading: "## Task Context (kata)", Body: intro + "\n\n" + body}
+	return &MarkdownSection{Heading: "## Task Context (kata)", Body: intro + "\n\n" + body}
 }
 
 // resolveKataContext populates the optional KataContext section when
 // configured. It returns an error only for context cancellation, so a
 // canceled review aborts prompt construction instead of proceeding.
-func (b *Builder) resolveKataContext(messages []string) (*markdownSectionView, error) {
+func (b *Builder) resolveKataContext(messages []string) (*MarkdownSection, error) {
 	if b.kataClient == nil {
 		return nil, nil
 	}
@@ -1256,7 +1069,7 @@ func buildAdditionalContextSection(additionalContext string) string {
 	return trimmed + "\n\n"
 }
 
-func orderedPreviousReviewViews(contexts []HistoricalReviewContext) []previousReviewView {
+func orderedPreviousReviewViews(contexts []HistoricalReviewContext) []PreviousReviewTemplateContext {
 	ordered := make([]HistoricalReviewContext, 0, len(contexts))
 	for _, v := range slices.Backward(contexts) {
 		ordered = append(ordered, v)
@@ -1490,12 +1303,6 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 	return contexts
 }
 
-// BuildSimple constructs a simpler prompt without database context
-func BuildSimple(repoPath, sha, agentName string) (string, error) {
-	b := NewBuilder(nil).ForRepo(repoPath, 0)
-	return b.Build(sha, 0, agentName, "", "")
-}
-
 const PreviousAttemptsHeader = `
 ## Previous Addressing Attempts
 
@@ -1561,7 +1368,7 @@ func FormatUserComments(comments []storage.Response) string {
 // When minSeverity is non-empty, a severity filtering instruction is
 // injected before the findings section.
 func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []storage.Response, minSeverity string) (string, error) {
-	view := addressPromptView{
+	view := AddressTemplateContext{
 		SeverityFilter: config.SeverityInstruction(minSeverity),
 		ReviewFindings: review.Output,
 		KataDiscussion: b.kataDiscussion,
@@ -1576,13 +1383,13 @@ func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []
 		toolAttempts, userComments, plans := SplitResponses(previousAttempts)
 		view.PreviousPlans = FormatPlans(plans)
 		if len(toolAttempts) > 0 {
-			view.ToolAttempts = make([]addressAttemptView, 0, len(toolAttempts))
+			view.ToolAttempts = make([]AddressAttemptTemplateContext, 0, len(toolAttempts))
 			for _, attempt := range toolAttempts {
 				when := ""
 				if !attempt.CreatedAt.IsZero() {
 					when = attempt.CreatedAt.Format("2006-01-02 15:04")
 				}
-				view.ToolAttempts = append(view.ToolAttempts, addressAttemptView{
+				view.ToolAttempts = append(view.ToolAttempts, AddressAttemptTemplateContext{
 					Responder: attempt.Responder,
 					Response:  attempt.Response,
 					When:      when,
@@ -1590,13 +1397,13 @@ func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []
 			}
 		}
 		if len(userComments) > 0 {
-			view.UserComments = make([]addressAttemptView, 0, len(userComments))
+			view.UserComments = make([]AddressAttemptTemplateContext, 0, len(userComments))
 			for _, comment := range userComments {
 				when := ""
 				if !comment.CreatedAt.IsZero() {
 					when = comment.CreatedAt.Format("2006-01-02 15:04")
 				}
-				view.UserComments = append(view.UserComments, addressAttemptView{
+				view.UserComments = append(view.UserComments, AddressAttemptTemplateContext{
 					Responder: comment.Responder,
 					Response:  comment.Response,
 					When:      when,
@@ -1615,7 +1422,7 @@ func (b *Builder) BuildAddressPrompt(review *storage.Review, previousAttempts []
 		}
 	}
 
-	body, err := renderAddressPromptFromSections(view)
+	body, err := renderAddressPromptContext(TemplateContext{Address: &view})
 	if err != nil {
 		return "", err
 	}
