@@ -288,7 +288,7 @@ func TestParseCodexUsageJSONLIgnoresMissingUsage(t *testing.T) {
 }
 
 // installFakeAgentsview writes an executable "agentsview" shell script
-// into a fresh temp dir and prepends it to PATH. Lets FetchForSession
+// into a fresh temp dir and prepends it to PATH. Lets FetchForSessionWithConfig
 // run without a real agentsview install. Skips on Windows (scripts are
 // POSIX shell).
 func installFakeAgentsview(t *testing.T, script string) {
@@ -318,7 +318,7 @@ echo "unexpected args: $@" >&2
 exit 99
 `)
 
-	usage, err := FetchForSession(t.Context(), "s")
+	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 	require.NoError(t, err)
 	require.NotNil(t, usage)
 	assert.Equal(t, int64(28800), usage.OutputTokens)
@@ -495,7 +495,7 @@ echo "unexpected args: $@" >&2
 exit 99
 `)
 
-	usage, err := FetchForSession(t.Context(), "s")
+	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 	require.NoError(t, err)
 	assert.Equal(t, &Usage{
 		OutputTokens: 1000, PeakContextTokens: 2000,
@@ -527,7 +527,7 @@ echo "unexpected args: $@" >&2
 exit 99
 `, message))
 
-			usage, err := FetchForSession(t.Context(), "s")
+			usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 			require.NoError(t, err)
 			assert.Equal(t, &Usage{OutputTokens: 1000, PeakContextTokens: 2000}, usage)
 		})
@@ -548,7 +548,7 @@ echo %q >&2
 exit 1
 `, message))
 
-			usage, err := FetchForSession(t.Context(), "s")
+			usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 			require.Error(t, err)
 			assert.Nil(t, usage)
 			assert.Contains(t, err.Error(), message)
@@ -561,7 +561,7 @@ exit 1
 
 func TestFetchForSessionExitCodesMeanNoUsage(t *testing.T) {
 	// Exit 2 (not found) and 3 (no token/cost data) are not errors:
-	// FetchForSession returns (nil, nil) for both.
+	// FetchForSessionWithConfig returns (nil, nil) for both.
 	for _, code := range []int{2, 3} {
 		t.Run(fmt.Sprintf("exit%d", code), func(t *testing.T) {
 			installFakeAgentsview(t, fmt.Sprintf(`#!/bin/sh
@@ -572,7 +572,7 @@ fi
 exit %d
 `, code))
 
-			usage, err := FetchForSession(t.Context(), "missing")
+			usage, err := FetchForSessionWithConfig(t.Context(), "missing", FetchConfig{})
 			require.NoError(t, err)
 			assert.Nil(t, usage)
 		})
@@ -611,7 +611,7 @@ echo "unexpected args: $@" >&2
 exit 99
 `, unsupported, command, result.stderr, result.code))
 
-				usage, err := FetchForSession(t.Context(), "s")
+				usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 				assert.Nil(t, usage)
 				if result.code == 2 || result.code == 3 ||
 					(command == "token-use s" && result.code == 1 && result.stderr == "") {
@@ -633,7 +633,7 @@ func TestFetchForSessionSkipsMissingAgentsviewByDefault(t *testing.T) {
 
 	t.Setenv("PATH", t.TempDir())
 
-	usage, err := FetchForSession(t.Context(), "s")
+	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 
 	require.NoError(t, err)
 	assert.Nil(t, usage)
@@ -776,7 +776,7 @@ echo "unexpected args: $@" >&2
 exit 99
 `)
 
-	usage, err := FetchForSession(t.Context(), "s")
+	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 	require.NoError(t, err)
 	require.NotNil(t, usage)
 	assert.Equal(t, int64(4762), usage.OutputTokens)
@@ -797,7 +797,7 @@ echo "unexpected args: $@" >&2
 exit 99
 `)
 
-	usage, err := FetchForSession(t.Context(), "s")
+	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 	require.NoError(t, err)
 	require.NotNil(t, usage)
 	assert.Equal(t, int64(300), usage.OutputTokens)
@@ -815,7 +815,7 @@ echo "unexpected args: $@" >&2
 exit 99
 `)
 
-	usage, err := FetchForSession(t.Context(), "s")
+	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
 	require.NoError(t, err)
 	assert.Nil(t, usage)
 }
