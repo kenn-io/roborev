@@ -20,9 +20,7 @@ func requestActivity(ctx context.Context, server *Server, method, query string) 
 	if query != "" {
 		url += "?" + query
 	}
-	req := httptest.NewRequestWithContext(ctx, method, url, nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, httptest.NewRequestWithContext(ctx, method, url, nil))
 	return w
 }
 

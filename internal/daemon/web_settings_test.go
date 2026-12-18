@@ -133,9 +133,7 @@ func TestWebSettingsLocalModelSuggestions(t *testing.T) {
 	read := func(local bool) WebSettings {
 		t.Helper()
 		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: local})
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/ui/settings", nil)
-		response := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(response, request)
+		response := serve(server, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/ui/settings", nil))
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var settings WebSettings
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))

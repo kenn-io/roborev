@@ -41,9 +41,7 @@ type listJobsResponse struct {
 // decodes the JSON body, and returns the parsed response.
 func fetchJobs(t *testing.T, server *Server, query string) listJobsResponse {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?"+query, nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/jobs?"+query, nil)
 	require.Equal(t, http.StatusOK, w.Code, "GET /api/jobs?%s: %s", query, w.Body.String())
 	var resp listJobsResponse
 	testutil.DecodeJSON(t, w, &resp)
@@ -323,9 +321,7 @@ func TestHandleListJobsClosedFilter(t *testing.T) {
 	})
 
 	t.Run("omit stats with open filter", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?omit_stats=true&closed=false", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?omit_stats=true&closed=false", nil)
 		require.Equal(t, http.StatusOK, w.Code)
 		var body map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
@@ -372,10 +368,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 
 	t.Run("enqueue on excluded branch returns skipped", func(t *testing.T) {
 		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200 for skipped enqueue, got %d: %s", w.Code, w.Body.String())
 
@@ -398,10 +391,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 		repo.CheckoutNewBranch("feature-ok")
 
 		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201 for successful enqueue, got %d: %s", w.Code, w.Body.String())
 
@@ -459,11 +449,7 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 				Agent:    "test",
 				Source:   tt.source,
 			}
-			req := testutil.MakeJSONRequest(
-				t, http.MethodPost, "/api/enqueue", reqData,
-			)
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 			if tt.wantSkipped {
 				assert.Equal(t, http.StatusOK, w.Code)
@@ -605,7 +591,7 @@ synthesis_agent = "test"
 				[]byte(tt.config), 0o644,
 			))
 
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
 				EnqueueRequest{
 					RepoPath: repoDir,
 					GitRef:   "HEAD",
@@ -613,9 +599,7 @@ synthesis_agent = "test"
 					Agent:    "test",
 					Source:   tt.source,
 				},
-			)
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			))
 
 			require.Equal(t, tt.wantStatus, w.Code, w.Body.String())
 			queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
@@ -800,10 +784,7 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-123", prevJob.ID)
 	require.NoError(t, err)
 	reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Branch: "feature/session", Agent: "test"}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -986,9 +967,7 @@ func TestHandleEnqueueBranchFallback(t *testing.T) {
 		GitRef:   "HEAD",
 		Agent:    "test",
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1016,10 +995,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 			Agent:       "test",
 			DiffContent: largeDiff,
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	})
@@ -1032,10 +1008,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 			Agent:    "test",
 			// diff_content intentionally omitted/empty
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code, "Expected status 400, got %d: %s", w.Code, w.Body.String())
 
@@ -1056,10 +1029,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 			Agent:       "test",
 			DiffContent: validDiff,
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201, got %d: %s", w.Code, w.Body.String())
 	})
@@ -1076,9 +1046,7 @@ func TestHandleListJobsByID(t *testing.T) {
 
 	t.Run("fetches specific job by ID", func(t *testing.T) {
 		// Request job 1 specifically
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job1ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job1ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1094,9 +1062,7 @@ func TestHandleListJobsByID(t *testing.T) {
 
 	t.Run("fetches middle job correctly", func(t *testing.T) {
 		// Request job 2 specifically (the middle job)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job2ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job2ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1111,9 +1077,7 @@ func TestHandleListJobsByID(t *testing.T) {
 
 	t.Run("returns empty for non-existent job ID", func(t *testing.T) {
 		// Request a job ID that doesn't exist
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?id=99999", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?id=99999", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1126,9 +1090,7 @@ func TestHandleListJobsByID(t *testing.T) {
 	})
 
 	t.Run("returns error for invalid job ID", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?id=notanumber", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?id=notanumber", nil)
 
 		assert.GreaterOrEqual(t, w.Code, 400,
 			"expected client error for invalid id, got %d: %s",
@@ -1137,9 +1099,7 @@ func TestHandleListJobsByID(t *testing.T) {
 
 	t.Run("without id param returns all jobs", func(t *testing.T) {
 		// Request without id param should return all jobs
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1173,10 +1133,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			Agent:        "test",
 			CustomPrompt: "Explain this codebase",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, "Expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1198,10 +1155,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			Agent:    "test",
 			// no custom_prompt - should try to resolve "prompt" as a git ref
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		// Should fail because there's no branch named "prompt", not because
 		// custom_prompt is missing
@@ -1219,10 +1173,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			Reasoning:    "fast",
 			CustomPrompt: "Quick analysis",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, "Expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1240,10 +1191,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			CustomPrompt: "Fix all bugs",
 			Agentic:      true,
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, "Expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1260,10 +1208,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			Agent:        "test",
 			CustomPrompt: "Read-only review",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, "Expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1476,9 +1421,7 @@ func TestHandleEnqueueWorktreeGitDirIsolation(t *testing.T) {
 			GitRef:   "HEAD",
 			Agent:    "test",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 		var job storage.ReviewJob
 		testutil.DecodeJSON(t, w, &job)
@@ -1546,10 +1489,7 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 		GitRef:   rangeRef,
 		Agent:    "test",
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1585,10 +1525,7 @@ func TestHandleEnqueueRangeNonCommitObjectRejects(t *testing.T) {
 		GitRef:   rangeRef,
 		Agent:    "test",
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, "expected 400, got %d: %s", w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "invalid start commit")
@@ -1614,13 +1551,11 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 	require.NotEqual(t, boundary, endSHA)
 
 	server, _, _ := newTestServer(t)
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: clone,
 		GitRef:   boundary + "^.." + endSHA,
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "is not in this clone")
@@ -1691,11 +1626,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 	require.NoError(t, testutil.CompleteReviewFixture(db, fixJob.ID, "test", "prompt", "fix done"))
 
 	t.Run("job_type=fix returns only fix jobs", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/jobs?job_type=fix", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?job_type=fix", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1710,11 +1641,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 	})
 
 	t.Run("no job_type returns all jobs", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/jobs", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1728,11 +1655,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 	})
 
 	t.Run("exclude_job_type=fix returns only non-fix jobs", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/jobs?exclude_job_type=fix", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?exclude_job_type=fix", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1774,11 +1697,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 		`, repo.ID, skippedCommit.ID)
 		require.NoError(t, err)
 
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/jobs?hide_classify_jobs=true", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?hide_classify_jobs=true", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -1808,9 +1727,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 	seedRepoWithJobs(t, db, filepath.Join(tmpDir, "outside-repo"), 1, "outside")
 
 	t.Run("repo_prefix returns only child repos", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -1829,9 +1746,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 	t.Run("repo_prefix does not match parent directory itself", func(t *testing.T) {
 		// A repo AT the workspace path shouldn't match (must be a child)
 		seedRepoWithJobs(t, db, workspace, 1, "exact")
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -1845,9 +1760,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 
 	t.Run("repo param takes precedence over repo_prefix", func(t *testing.T) {
 		exactRepo := filepath.Join(workspace, "repo-a")
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo="+url.QueryEscape(exactRepo)+"&repo_prefix="+url.QueryEscape(workspace), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo="+url.QueryEscape(exactRepo)+"&repo_prefix="+url.QueryEscape(workspace), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -1859,9 +1772,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 	})
 
 	t.Run("repo_prefix trailing slash is normalized", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace+"/"), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace+"/"), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -1875,9 +1786,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 	t.Run("repo_prefix with dot-dot is normalized", func(t *testing.T) {
 		// workspace/../workspace should normalize to workspace
 		dotdotPrefix := workspace + "/../" + filepath.Base(workspace)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(dotdotPrefix), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(dotdotPrefix), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -1994,11 +1903,7 @@ func TestHandleEnqueueBackupAgentUsesBackupModel(t *testing.T) {
 		RepoPath:  repoDir,
 		CommitSHA: headSHA,
 	}
-	req := testutil.MakeJSONRequest(
-		t, http.MethodPost, "/api/enqueue", reqData,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -2029,11 +1934,7 @@ func TestHandleEnqueueCompactReasoning(t *testing.T) {
 		JobType:      "compact",
 		// No explicit reasoning — should default to fix reasoning
 	}
-	req := testutil.MakeJSONRequest(
-		t, http.MethodPost, "/api/enqueue", reqData,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -2055,14 +1956,12 @@ func TestHandleEnqueueRejectsCustomReviewWithUnsupportedAgent(t *testing.T) {
 
 	db, _ := testutil.OpenTestDBWithDir(t)
 	server := NewServer(db, config.DefaultConfig(), "")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:   repoDir,
 		GitRef:     "HEAD",
 		Agent:      "test",
 		ReviewType: "custom",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "does not support schema-constrained reviews")
@@ -2088,14 +1987,12 @@ func TestHandleEnqueueRejectsCustomReviewWithUnsupportedBackupAgent(t *testing.T
 	cfg.ReviewAgent = primaryName
 	cfg.DefaultBackupAgent = "test"
 	server := NewServer(db, cfg, "")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:   repoDir,
 		GitRef:     "HEAD",
 		Agent:      primaryName,
 		ReviewType: "custom",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "invalid backup agent")
@@ -2130,11 +2027,7 @@ func TestHandleEnqueueUsesConfiguredReviewReasoning(t *testing.T) {
 		GitRef:   "HEAD",
 		Agent:    "test",
 	}
-	req := testutil.MakeJSONRequest(
-		t, http.MethodPost, "/api/enqueue", reqData,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -2161,14 +2054,12 @@ func TestHandleEnqueueRejectsMalformedRepoConfigWithExplicitReasoning(t *testing
 		require.NoError(t, server.Close())
 	})
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:  repoDir,
 		GitRef:    "HEAD",
 		Agent:     "test",
 		Reasoning: "fast",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "resolve workflow config:")
@@ -2212,13 +2103,11 @@ func TestHandleEnqueueUsesWorktreeConfigWhenPresent(t *testing.T) {
 		require.NoError(t, server.Close())
 	})
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: worktreeDir,
 		GitRef:   "HEAD",
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -2242,10 +2131,7 @@ func TestHandleListJobsSlashNormalization(t *testing.T) {
 	seedRepoWithJobs(t, db, filepath.ToSlash(tmpDir)+"/other-c", 1, "sc")
 
 	t.Run("forward-slash prefix matches stored paths", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/jobs?repo_prefix="+url.QueryEscape(ws), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(ws), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -2271,9 +2157,7 @@ func TestHandleEnqueueMinSeverity(t *testing.T) {
 			Agent:       "test",
 			MinSeverity: "HIGH",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
 
 		jobs, err := db.ListJobs("", "", 0, 0)
@@ -2292,9 +2176,7 @@ func TestHandleEnqueueMinSeverity(t *testing.T) {
 			Agent:       "test",
 			MinSeverity: "bogus",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid min_severity")
 	})
@@ -2415,9 +2297,7 @@ func TestListJobsOmitPrompt(t *testing.T) {
 func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 	enqueue := func(t *testing.T, server *Server, reqData EnqueueRequest) *httptest.ResponseRecorder {
 		t.Helper()
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		return w
 	}
 
@@ -2578,9 +2458,7 @@ func TestHandleListJobsByIDWithArchivedReview(t *testing.T) {
 	require.NoError(t, archiveErr)
 	_, err := db.GetReviewByJobID(job.ID)
 	require.ErrorIs(t, err, storage.ErrLegacyReviewMigration)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job.ID), nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job.ID), nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var response struct {
 		Jobs []storage.ReviewJob `json:"jobs"`

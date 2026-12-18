@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"runtime"
 	"strconv"
 	"strings"
@@ -48,9 +47,7 @@ synthesis_agent = "test"
 func enqueuePanelViaHTTP(t *testing.T, server *Server, body EnqueueRequest) PanelEnqueueResponse {
 	t.Helper()
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -467,13 +464,11 @@ func TestEnqueuePanelWhenDefaultAgentUnavailable(t *testing.T) {
 	repo.WriteFile(".roborev.toml", panelTOML)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "nonexistent-xyz",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.NotEqual(http.StatusServiceUnavailable, w.Code)
@@ -657,11 +652,9 @@ command = "goose-canonical-acp"
 `)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "goose", Panel: config.PanelNone,
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 
 	jobs, err := db.ListJobs("", "", 0, 0)
@@ -727,9 +720,7 @@ members = ["only"]
 synthesis_agent = "test"
 `)
 			repo.CommitFile("a.txt", "a", "add a")
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test"})
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test"}))
 			assert.Equal(t, tt.status, w.Code, w.Body.String())
 			if tt.status == http.StatusServiceUnavailable {
 				assert.Contains(t, w.Body.String(), `panel member \"only\":`)
@@ -1016,14 +1007,12 @@ func TestEnqueuePanelUndefinedIsHardError(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
 		Panel:    "nope",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 

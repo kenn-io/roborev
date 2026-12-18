@@ -5,7 +5,6 @@ package daemon
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -95,9 +94,7 @@ func executeRemapRequest(t *testing.T, ctx *remapContext, newSHA string) remapRe
 			},
 		},
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData)
-	w := httptest.NewRecorder()
-	ctx.server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(ctx.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData))
 
 	require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
 

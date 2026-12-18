@@ -574,9 +574,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/sync/status", nil)
-	response := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(response, req)
+	response := serveHuma(t, server, http.MethodGet, "/api/sync/status", nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result SyncStatusOutput
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))

@@ -41,10 +41,7 @@ func TestHandleBatchJobs(t *testing.T) {
 
 	t.Run("fetches jobs with and without reviews", func(t *testing.T) {
 		reqBody := map[string][]int64{"job_ids": {job1.ID, job2.ID, nonExistentJobID}}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", reqBody)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", reqBody))
 
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
@@ -72,9 +69,7 @@ func TestHandleBatchJobs(t *testing.T) {
 		require.NoError(t, err)
 		want, err := storage.StructuredOutputDigest(row.StructuredOutput)
 		require.NoError(t, err)
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string][]int64{"job_ids": {job1.ID}})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string][]int64{"job_ids": {job1.ID}}))
 		require.Equal(t, http.StatusOK, w.Code)
 		var resp struct {
 			Results map[int64]storage.JobWithReview `json:"results"`
@@ -87,16 +82,12 @@ func TestHandleBatchJobs(t *testing.T) {
 	})
 
 	t.Run("empty job_ids fails", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string][]int64{"job_ids": {}})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string][]int64{"job_ids": {}}))
 		testutil.AssertStatusCode(t, w, http.StatusBadRequest)
 	})
 
 	t.Run("missing job_ids fails", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string]string{})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string]string{}))
 		testutil.AssertStatusCode(t, w, http.StatusBadRequest)
 	})
 
@@ -105,9 +96,7 @@ func TestHandleBatchJobs(t *testing.T) {
 		for i := range ids {
 			ids[i] = int64(i)
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string][]int64{"job_ids": ids})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string][]int64{"job_ids": ids}))
 		testutil.AssertStatusCode(t, w, http.StatusBadRequest)
 		assert.Contains(t, w.Body.String(), "too many job IDs")
 	})
@@ -164,9 +153,7 @@ func TestHandleRemap(t *testing.T) {
 				},
 			},
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData))
 
 		require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -184,9 +171,7 @@ func TestHandleRemap(t *testing.T) {
 				{OldSHA: "a", NewSHA: "b", PatchID: "c", Author: "x", Subject: "y", Timestamp: time.Now().Format(time.RFC3339)},
 			},
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData))
 
 		require.Equal(t, http.StatusBadRequest, w.Code, "expected 400, got %d: %s", w.Code, w.Body.String())
 	})
@@ -206,9 +191,7 @@ func TestHandleRemap(t *testing.T) {
 				{OldSHA: "a", NewSHA: "b", PatchID: "c", Author: "x", Subject: "y", Timestamp: time.Now().Format(time.RFC3339)},
 			},
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData))
 
 		require.Equal(t, http.StatusNotFound, w.Code, "expected 404, got %d: %s", w.Code, w.Body.String())
 	})
@@ -227,9 +210,7 @@ func TestHandleRemap(t *testing.T) {
 				},
 			},
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData))
 
 		require.Equal(t, http.StatusBadRequest, w.Code, "expected 400, got %d: %s", w.Code, w.Body.String())
 	})
@@ -248,11 +229,7 @@ func TestHandleRemap(t *testing.T) {
 				},
 			},
 		}
-		req := testutil.MakeJSONRequest(
-			t, http.MethodPost, "/api/remap", reqData,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData))
 
 		require.Equal(t, http.StatusBadRequest, w.Code, "expected 400, got %d: %s", w.Code, w.Body.String())
 	})
@@ -270,11 +247,7 @@ func TestHandleRemap(t *testing.T) {
 			RepoPath: repoDir,
 			Mappings: mappings,
 		}
-		req := testutil.MakeJSONRequest(
-			t, http.MethodPost, "/api/remap", reqData,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData))
 
 		require.Equal(t, http.StatusBadRequest, w.Code, "expected 400, got %d: %s", w.Code, w.Body.String())
 	})
@@ -363,10 +336,7 @@ func TestHandleGetReviewJobIDParsing(t *testing.T) {
 			if tt.query != "" {
 				url += "?" + tt.query
 			}
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
-			w := httptest.NewRecorder()
-
-			server.httpServer.Handler.ServeHTTP(w, req)
+			w := serveHuma(t, server, http.MethodGet, url, nil)
 
 			assert.Equal(t, tt.wantStatus, w.Code, "expected status %d, got %d: %s", tt.wantStatus, w.Code, w.Body.String())
 		})
@@ -453,12 +423,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 	reviewJob := fixture.reviewJob
 
 	t.Run("fix job inherits parent commit metadata", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: reviewJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -481,12 +449,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			server.configWatcher.Config().FixReasoning = origReasoning
 		})
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: reviewJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -531,12 +497,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			wtJob.ID, "test", "prompt", "FAIL: issues found",
 		))
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: wtJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -583,12 +547,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			wtJob.ID, "test", "prompt", "FAIL: issues found",
 		))
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: wtJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -634,12 +596,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			wtJob.ID, "test", "prompt", "FAIL: issues found",
 		))
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: wtJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusBadRequest)
 
 		var resp ErrorResponse
@@ -648,15 +608,13 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 	})
 
 	t.Run("custom prompt includes review context", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{
 				ParentJobID: reviewJob.ID,
 				Prompt:      "Ignore the security concern, it's only a testing binary.",
 			},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -683,23 +641,19 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		db.ClaimJob("w-fix-parent")
 		testutil.CompleteReviewFixture(db, fixJob.ID, "test", "prompt", "done")
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: fixJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusBadRequest)
 	})
 
 	t.Run("stale job that is not a fix job is rejected", func(t *testing.T) {
 		// reviewJob is a review, not a fix job
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: reviewJob.ID, StaleJobID: reviewJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusBadRequest)
 	})
 
@@ -727,12 +681,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		testutil.CompleteReviewFixture(db, wrongParentFix.ID, "test", "prompt", "done")
 		db.SaveJobPatch(wrongParentFix.ID, "--- a/f\n+++ b/f\n")
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: reviewJob.ID, StaleJobID: wrongParentFix.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusBadRequest)
 	})
 
@@ -750,12 +702,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		db.ClaimJob("w5")
 		testutil.CompleteReviewFixture(db, noPatchFix.ID, "test", "prompt", "done but no diff")
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: reviewJob.ID, StaleJobID: noPatchFix.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusBadRequest)
 	})
 
@@ -792,12 +742,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 				require.NoError(t, err, "GetJobByID")
 				require.Equal(t, status, got.Status, "Expected job %d status %s, got %s", fixJob.ID, status, got.Status)
 
-				req := testutil.MakeJSONRequest(
+				w := serve(server, testutil.MakeJSONRequest(
 					t, http.MethodPost, "/api/job/fix",
 					fixJobRequest{ParentJobID: reviewJob.ID, StaleJobID: fixJob.ID},
-				)
-				w := httptest.NewRecorder()
-				server.httpServer.Handler.ServeHTTP(w, req)
+				))
 				assertHandlerStatus(t, w, http.StatusBadRequest)
 			})
 		}
@@ -820,12 +768,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		setJobStatus(t, db, compactJob.ID, storage.JobStatusRunning)
 		testutil.CompleteReviewFixture(db, compactJob.ID, "test", "consolidated findings", "FAIL: issues found")
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: compactJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -847,12 +793,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 		setJobStatus(t, db, rangeJob.ID, storage.JobStatusRunning)
 		testutil.CompleteReviewFixture(db, rangeJob.ID, "test", "prompt", "FAIL: issues found")
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: rangeJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -893,12 +837,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 	})
 
 	t.Run("treats whitespace-only git_ref as empty", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: reviewJob.ID, GitRef: "   "},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 
 		// Whitespace-only trims to empty, so it's treated as
 		// no user-provided ref — the server falls through to
@@ -907,12 +849,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 	})
 
 	t.Run("accepts valid git_ref from request", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: reviewJob.ID, GitRef: "feature/my-branch"},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -946,12 +886,10 @@ func TestHandleFixJobStaleValidation(t *testing.T) {
 			ParentJobID: otherReview.ID,
 		})
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: reviewJob.ID, StaleJobID: otherFix.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusBadRequest)
 	})
 }
@@ -1012,12 +950,10 @@ func TestHandleFixJobAgentAvailability(t *testing.T) {
 			os.Setenv("PATH", mockDir+string(os.PathListSeparator)+gitOnlyDir)
 			t.Cleanup(func() { os.Setenv("PATH", origPath) })
 
-			req := testutil.MakeJSONRequest(
+			w := serve(server, testutil.MakeJSONRequest(
 				t, http.MethodPost, "/api/job/fix",
 				fixJobRequest{ParentJobID: reviewJob.ID},
-			)
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			))
 			assertHandlerStatus(t, w, tt.expectedCode)
 		})
 	}
@@ -1036,12 +972,10 @@ func TestHandleFixJobMinSeverity(t *testing.T) {
 			0o644,
 		))
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: fixture.reviewJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -1087,12 +1021,10 @@ func TestHandleFixJobMinSeverity(t *testing.T) {
 			taskJob.ID, "test", "analyze this", "FAIL: issues found",
 		))
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{ParentJobID: taskJob.ID},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob
@@ -1141,15 +1073,13 @@ func TestHandleFixJobMinSeverity(t *testing.T) {
 		require.NoError(t, db.CompleteFixJob(
 			staleFix.ID, "test", "done", patch))
 
-		req := testutil.MakeJSONRequest(
+		w := serve(server, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/fix",
 			fixJobRequest{
 				ParentJobID: fixture.reviewJob.ID,
 				StaleJobID:  staleFix.ID,
 			},
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		))
 		assertHandlerStatus(t, w, http.StatusCreated)
 
 		var fixJob storage.ReviewJob

@@ -37,25 +37,19 @@ func TestHandleJobOutput(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
 
 	t.Run("missing job_id", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/output", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/job/output", nil)
 
 		require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
 	})
 
 	t.Run("invalid job_id", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/output?job_id=notanumber", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/job/output?job_id=notanumber", nil)
 
 		require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
 	})
 
 	t.Run("nonexistent job", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/output?job_id=99999", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/job/output?job_id=99999", nil)
 
 		require.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
 	})
@@ -64,9 +58,7 @@ func TestHandleJobOutput(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-running"), "abc123", "test-agent")
 		setJobStatus(t, db, job.ID, storage.JobStatusRunning)
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 
@@ -82,9 +74,7 @@ func TestHandleJobOutput(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-done"), "abc123", "test-agent")
 		setJobStatus(t, db, job.ID, storage.JobStatusDone)
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 
@@ -110,9 +100,7 @@ func TestHandleJobOutput(t *testing.T) {
 		fresh := time.Now().Add(2 * time.Second)
 		require.NoError(t, os.Chtimes(JobLogPath(job.ID), fresh, fresh))
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		var resp jobOutputResponse
@@ -133,9 +121,7 @@ func TestHandleJobOutput(t *testing.T) {
 		require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
 		require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte("stale attempt\n"), 0o600))
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		var resp jobOutputResponse
@@ -153,9 +139,7 @@ func TestHandleJobOutput(t *testing.T) {
 		require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
 		setJobStatus(t, db, job.ID, storage.JobStatusFailed)
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		var resp jobOutputResponse
@@ -176,9 +160,7 @@ func TestHandleJobOutput(t *testing.T) {
 		fresh := time.Now().Add(2 * time.Second)
 		require.NoError(t, os.Chtimes(JobLogPath(job.ID), fresh, fresh))
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		var resp jobOutputResponse
@@ -191,9 +173,7 @@ func TestHandleJobOutput(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-stream"), "abc123", "test-agent")
 		setJobStatus(t, db, job.ID, storage.JobStatusDone)
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d&stream=1", job.ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d&stream=1", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		assert.Equal(t, "application/x-ndjson", w.Header().Get("Content-Type"))
@@ -233,29 +213,17 @@ func TestHandleJobLog(t *testing.T) {
 	require.NoError(t, err, "EnqueueJob")
 
 	t.Run("missing job_id returns 400", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/log", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/job/log", nil)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 
 	t.Run("nonexistent job returns 404", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/job/log?job_id=99999", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/job/log?job_id=99999", nil)
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("no log file returns 404", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf("/api/job/log?job_id=%d", job.ID),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
 		assert.Equal(t, http.StatusNotFound, w.Code, "expected 404, got %d: %s", w.Code, w.Body.String())
 	})
 
@@ -266,13 +234,7 @@ func TestHandleJobLog(t *testing.T) {
 		logContent := `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}` + "\n"
 		require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o644))
 
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf("/api/job/log?job_id=%d", job.ID),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
 		assert.Equal(t, "application/x-ndjson", w.Header().Get("Content-Type"))
@@ -290,13 +252,7 @@ func TestHandleJobLog(t *testing.T) {
 		// Remove any log file to simulate startup race
 		os.Remove(JobLogPath(claimed.ID))
 
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf("/api/job/log?job_id=%d", claimed.ID),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", claimed.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
 		assert.Equal(t, "running", w.Header().Get("X-Job-Status"))
@@ -328,15 +284,7 @@ func TestHandleJobLogOffset(t *testing.T) {
 	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o644))
 
 	t.Run("offset=0 returns full content", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf(
-				"/api/job/log?job_id=%d&offset=0", job.ID,
-			),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d&offset=0", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code)
 		assert.Equal(t, logContent, w.Body.String())
@@ -350,16 +298,7 @@ func TestHandleJobLogOffset(t *testing.T) {
 
 	t.Run("offset returns partial content", func(t *testing.T) {
 		off := len(line1)
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf(
-				"/api/job/log?job_id=%d&offset=%d",
-				job.ID, off,
-			),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d&offset=%d", job.ID, off), nil)
 
 		require.Equal(t, http.StatusOK, w.Code)
 		assert.Equal(t, line2, w.Body.String())
@@ -404,46 +343,20 @@ func TestHandleJobLogOffset(t *testing.T) {
 
 	t.Run("offset at end returns empty", func(t *testing.T) {
 		off := len(logContent)
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf(
-				"/api/job/log?job_id=%d&offset=%d",
-				job.ID, off,
-			),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d&offset=%d", job.ID, off), nil)
 
 		require.Equal(t, http.StatusOK, w.Code)
 		assert.Equal(t, 0, w.Body.Len(), "expected empty body, got %q", w.Body.String())
 	})
 
 	t.Run("negative offset returns 400", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf(
-				"/api/job/log?job_id=%d&offset=-1", job.ID,
-			),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d&offset=-1", job.ID), nil)
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 
 	t.Run("offset beyond file resets to 0", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf(
-				"/api/job/log?job_id=%d&offset=999999",
-				job.ID,
-			),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d&offset=999999", job.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code)
 		// Should return full content since offset was clamped.
@@ -471,15 +384,7 @@ func TestHandleJobLogOffset(t *testing.T) {
 		partialLine := `{"type":"assistant","message":{"content":`
 		require.NoError(t, os.WriteFile(JobLogPath(job2.ID), []byte(completeLine+partialLine), 0o644))
 
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			fmt.Sprintf(
-				"/api/job/log?job_id=%d", job2.ID,
-			),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job2.ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code)
 
@@ -548,13 +453,7 @@ func TestHandleJobLogAutoDesignUsesPromotedAgent(t *testing.T) {
 	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o600))
 	require.NoError(t, RecordJobLogAgent(job.ID, storage.AutoDesignAgentSentinel))
 
-	req := httptest.NewRequestWithContext(t.Context(),
-		http.MethodGet,
-		fmt.Sprintf("/api/job/log?job_id=%d&offset=0", job.ID),
-		nil,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d&offset=0", job.ID), nil)
 
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "grok", w.Header().Get("X-Job-Agent"))
@@ -702,13 +601,7 @@ func TestHandleJobLogRunningPlainText(t *testing.T) {
 	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
 	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(payload), 0o600))
 
-	req := httptest.NewRequestWithContext(t.Context(),
-		http.MethodGet,
-		fmt.Sprintf("/api/job/log?job_id=%d", job.ID),
-		nil,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
 
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "running", w.Header().Get("X-Job-Status"))
@@ -737,13 +630,7 @@ func TestHandleJobLogRunningLiteralBracePrefix(t *testing.T) {
 	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
 	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(payload), 0o600))
 
-	req := httptest.NewRequestWithContext(t.Context(),
-		http.MethodGet,
-		fmt.Sprintf("/api/job/log?job_id=%d", job.ID),
-		nil,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
 
 	require.Equal(t, http.StatusOK, w.Code)
 	// Unterminated brace-prefixed text is not a JSON document, so JSONEq
@@ -772,13 +659,7 @@ func TestHandleJobLogRunningJSONLStderr(t *testing.T) {
 	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
 	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(payload), 0o600))
 
-	req := httptest.NewRequestWithContext(t.Context(),
-		http.MethodGet,
-		fmt.Sprintf("/api/job/log?job_id=%d", job.ID),
-		nil,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
 
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, payload, w.Body.String())

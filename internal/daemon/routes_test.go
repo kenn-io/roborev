@@ -41,6 +41,11 @@ func serveHuma(
 	} else {
 		req = httptest.NewRequestWithContext(t.Context(), method, path, nil)
 	}
+	return serve(srv, req)
+}
+
+// serve sends req through the server's handler and returns the recorder.
+func serve(srv *Server, req *http.Request) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
 	srv.httpServer.Handler.ServeHTTP(rr, req)
 	return rr

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -172,17 +171,14 @@ func TestHandleEnqueueInsightsBuildsPromptServerSide(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Branch:   "main",
 		Agent:    "test",
 		JobType:  storage.JobTypeInsights,
 		Since:    since.Format(time.RFC3339),
-	})
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -224,16 +220,13 @@ func TestHandleEnqueueInsightsIncludesGlobalAndRepoGuidelines(t *testing.T) {
 	)
 
 	since := time.Now().Add(-24 * time.Hour)
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Agent:    "test",
 		JobType:  storage.JobTypeInsights,
 		Since:    since.Format(time.RFC3339),
-	})
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -254,16 +247,13 @@ func TestHandleEnqueueInsightsSkipsWhenNoFailingReviewsMatch(t *testing.T) {
 	repoDir := filepath.Join(tmpDir, "repo")
 	testutil.InitTestGitRepo(t, repoDir)
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Agent:    "test",
 		JobType:  storage.JobTypeInsights,
 		Since:    time.Now().Add(-24 * time.Hour).Format(time.RFC3339),
-	})
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
@@ -300,7 +290,7 @@ func TestHandleEnqueueInsightsNoBranchIncludesAllBranches(t *testing.T) {
 	)
 
 	since := time.Now().Add(-24 * time.Hour)
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
 		EnqueueRequest{
 			RepoPath: repoDir,
 			GitRef:   "insights",
@@ -308,10 +298,7 @@ func TestHandleEnqueueInsightsNoBranchIncludesAllBranches(t *testing.T) {
 			JobType:  storage.JobTypeInsights,
 			Since:    since.Format(time.RFC3339),
 			// Branch intentionally omitted.
-		})
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+		}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 

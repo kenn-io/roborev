@@ -35,9 +35,7 @@ func enqueueRaw(
 	t *testing.T, server *Server, body EnqueueRequest,
 ) *httptest.ResponseRecorder {
 	t.Helper()
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body))
 	return w
 }
 
@@ -115,14 +113,12 @@ func TestEnqueueDirtyRejectsEmptyNonMetadataDiff(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:   repo.Path(),
 		GitRef:     "dirty",
 		Agent:      "test",
 		DirtyFiles: []string{".cache/generated.bin"},
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "diff_content required")
@@ -239,13 +235,11 @@ func TestEnqueueResponseUnchanged(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.True(t, strings.HasPrefix(strings.TrimSpace(w.Body.String()), "{"),
@@ -277,13 +271,11 @@ func TestEnqueueExcludedCommitSkips(t *testing.T) {
 	repo.WriteFile(".roborev.toml", "excluded_commit_patterns = [\"skipme\"]\n")
 	repo.CommitFile("a.txt", "a", "skipme: trivial change")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 

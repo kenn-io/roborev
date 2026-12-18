@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,11 +39,9 @@ func TestHandleEnqueueRejectsStrictToolsWithUnsupportedAgent(t *testing.T) {
 	db, _ := testutil.OpenTestDBWithDir(t)
 	server := NewServer(db, config.DefaultConfig(), "")
 	t.Cleanup(func() { _ = server.Close() })
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir, GitRef: "HEAD", Agent: agentName, ReviewType: "custom",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "does not support strict review tools")

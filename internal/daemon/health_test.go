@@ -106,9 +106,7 @@ func setupTestServer(t *testing.T) *Server {
 // runs in the background. The helper waits for that refresh, so no goroutine
 // reads the config after the request returns while a test changes it.
 func executeHealthCheck(ctx context.Context, server *Server, method string) *httptest.ResponseRecorder {
-	req := httptest.NewRequestWithContext(ctx, method, "/api/health", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, httptest.NewRequestWithContext(ctx, method, "/api/health", nil))
 	server.agentHealth.wait()
 	return w
 }

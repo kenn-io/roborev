@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -524,14 +523,12 @@ func TestE2EAutoDesign_HTTP_ExplicitDesignBypasses(t *testing.T) {
 
 	sha := testutil.GetHeadSHA(t, repoDir)
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:   repoDir,
 		GitRef:     sha,
 		Agent:      "test",
 		ReviewType: "design",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 	require.Equal(t, http.StatusCreated, w.Code)
 
 	// The only row for this commit should be the explicit design review
@@ -576,13 +573,11 @@ func TestE2EAutoDesign_HTTP_RangeReviewBypasses(t *testing.T) {
 
 	// base..head range ref — default review_type so the handler's
 	// auto-design gate would otherwise consider it.
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   base + ".." + head,
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 	require.Equal(t, http.StatusCreated, w.Code)
 
 	dbRepo, err := db.GetOrCreateRepo(repoDir)
@@ -609,14 +604,12 @@ func TestE2EAutoDesign_HTTP_SecurityReviewBypasses(t *testing.T) {
 		[]byte("[auto_design_review]\nenabled = true\n"), 0o644))
 	sha := testutil.GetHeadSHA(t, repoDir)
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:   repoDir,
 		GitRef:     sha,
 		Agent:      "test",
 		ReviewType: "security",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 	require.Equal(t, http.StatusCreated, w.Code)
 
 	dbRepo, err := db.GetOrCreateRepo(repoDir)
