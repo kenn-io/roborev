@@ -86,6 +86,30 @@ func trackedReviewSource(root string, jobs ...storage.ReviewJob) ReviewSource {
 	}
 }
 
+func newTestStore(t *testing.T, reviews ReviewSource) *StateStore {
+	t.Helper()
+	return &StateStore{
+		reviews:     reviews,
+		path:        filepath.Join(t.TempDir(), "state.json"),
+		sessions:    map[string]SessionState{},
+		fixSessions: map[string]FixSession{},
+	}
+}
+
+func bashInput(sessionID, cwd, event, cmd string) Input {
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		panic(err)
+	}
+	return Input{
+		SessionID:     sessionID,
+		CWD:           cwd,
+		HookEventName: event,
+		ToolName:      "Bash",
+		ToolInput:     map[string]jsontext.Value{"command": raw},
+	}
+}
+
 func TestIsCommitProducingCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -288,7 +312,7 @@ func TestCurrentGitScopeReportsBranchFromRevParse(t *testing.T) {
 		repo.CommitFile("base.txt", "base\n", "base")
 		repo.CheckoutNewBranch("feature/scope")
 
-		scope, ok := currentGitScope(repo.Path())
+		scope, ok := currentGitScopeContext(t.Context(), repo.Path())
 
 		require.True(t, ok)
 		assert.Equal(t, "feature/scope", scope.Branch)
@@ -301,7 +325,7 @@ func TestCurrentGitScopeReportsBranchFromRevParse(t *testing.T) {
 		head := repo.HeadSHA()
 		repo.Checkout(head)
 
-		scope, ok := currentGitScope(repo.Path())
+		scope, ok := currentGitScopeContext(t.Context(), repo.Path())
 
 		require.True(t, ok)
 		assert.Empty(t, scope.Branch)
@@ -356,10 +380,10 @@ func TestCountOpenFailedReviewsExcludesRepoLevelAndDirtyReviews(t *testing.T) {
 		job("", ""),          // unowned branchless review -> must NOT count
 		job("", "dirty"),     // dirty review -> must NOT count
 	}
-	count, ok := countOpenFailedReviews(t.Context(), reviewSourceWithJobs(jobs...), repo.Path(), "main", head, ownedReviewFixtures(t, repo.Path()))
+	ids, ok := findOpenFailedReviewIDs(t.Context(), reviewSourceWithJobs(jobs...), repo.Path(), "main", head, ownedReviewFixtures(t, repo.Path()))
 
 	assert.True(ok)
-	assert.Equal(2, count, "only reviews on the queried branch or reachable from HEAD count")
+	assert.Len(ids, 2, "only reviews on the queried branch or reachable from HEAD count")
 }
 
 func TestCountOpenFailedReviewsExcludesBaseBranchBranchlessReviews(t *testing.T) {
@@ -377,12 +401,12 @@ func TestCountOpenFailedReviewsExcludesBaseBranchBranchlessReviews(t *testing.T)
 		{ID: 2, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict, GitRef: mainOnly},
 		{ID: 3, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict, GitRef: featureHead},
 	}
-	count, ok := countOpenFailedReviews(
+	ids, ok := findOpenFailedReviewIDs(
 		t.Context(), reviewSourceWithJobs(jobs...), repo.Path(), "feature/lineage", featureHead, ownedReviewFixtures(t, repo.Path()),
 	)
 
 	assert.True(ok)
-	assert.Equal(1, count, "only the branchless review outside trunk history should count")
+	assert.Len(ids, 1, "only the branchless review outside trunk history should count")
 }
 
 func TestFindOpenFailedReviewJobsWithoutOwnershipSkipsQuery(t *testing.T) {
@@ -505,12 +529,12 @@ func TestCountOpenFailedReviewsCachesBranchlessLineageContext(t *testing.T) {
 	owned := ownedReviewFixtures(t, repo.Path())
 	gitCalls := testutil.CountGitProcesses(t)
 
-	count, ok := countOpenFailedReviews(
+	ids, ok := findOpenFailedReviewIDs(
 		t.Context(), reviewSourceWithJobs(jobs...), repo.Path(), "feature/lineage", featureHead, owned,
 	)
 
 	assert.True(ok)
-	assert.Equal(len(jobs), count)
+	assert.Len(ids, len(jobs))
 	assert.LessOrEqual(gitCalls(), 5, "lineage context should be built once instead of spawning git per branchless job")
 }
 
@@ -530,12 +554,12 @@ func TestCountOpenFailedReviewsDetachedHeadChecksReachabilityOnce(t *testing.T) 
 	owned := ownedReviewFixtures(t, repo.Path())
 	gitCalls := testutil.CountGitProcesses(t)
 
-	count, ok := countOpenFailedReviews(
+	ids, ok := findOpenFailedReviewIDs(
 		t.Context(), reviewSourceWithJobs(jobs...), repo.Path(), "", head, owned,
 	)
 
 	assert.True(ok)
-	assert.Equal(len(jobs), count)
+	assert.Len(ids, len(jobs))
 	assert.LessOrEqual(gitCalls(), 5, "detached HEAD reachability should be computed once instead of spawning git per review")
 }
 
@@ -1383,146 +1407,85 @@ func TestRecordPreToolUseBaselinesUntrackedRepoForLaterPostCommitRegistration(t 
 	assert.Equal("commit", post.TriggeredBy)
 }
 
-func TestRecordStopTriggersFailedReviewOnDetachedHead(t *testing.T) {
-	assert := assert.New(t)
-	repo := testutil.NewGitRepo(t)
-	head := repo.CommitFile("main.go", "package main\n", "initial")
-	repo.CheckoutDetached()
-
-	closed := false
-	verdict := "F"
-	store := &StateStore{
-		reviews: trackedReviewSource(repo.Path(), storage.ReviewJob{
-			ID: 1, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict, GitRef: head,
-		}),
-		path:     filepath.Join(t.TempDir(), "state.json"),
-		sessions: map[string]SessionState{},
-	}
-	seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
-	resp, err := store.Record(Request{
-		Event: Input{
-			SessionID:     "session-1",
-			CWD:           repo.Path(),
-			HookEventName: "Stop",
+func TestRecordStopDetachedHeadFailedReviews(t *testing.T) {
+	tests := []struct {
+		name      string
+		setup     func(t *testing.T, repo *testutil.TestRepo) (job storage.ReviewJob, extraOwned []string)
+		triggered bool
+	}{
+		{
+			name: "single commit",
+			setup: func(t *testing.T, repo *testutil.TestRepo) (storage.ReviewJob, []string) {
+				head := repo.CommitFile("main.go", "package main\n", "initial")
+				repo.CheckoutDetached()
+				return failedReviewJob(1, head), nil
+			},
+			triggered: true,
 		},
-		Threshold:             5,
-		FailedReviewThreshold: 1,
-		Instruction:           "Run roborev fix.",
-	})
-
-	require.NoError(t, err)
-	assert.False(resp.Skipped)
-	assert.True(resp.Triggered)
-	assert.Equal("failed_reviews", resp.TriggeredBy)
-	assert.Equal(1, resp.FailedReviewCount)
-}
-
-func TestRecordStopTriggersFailedRangeReviewOnDetachedHead(t *testing.T) {
-	assert := assert.New(t)
-	repo := testutil.NewGitRepo(t)
-	base := repo.CommitFile("main.go", "package main\n", "initial")
-	head := repo.CommitFile("feature.go", "package main\n", "feature")
-	repo.CheckoutDetached()
-
-	closed := false
-	verdict := "F"
-	store := &StateStore{
-		reviews: trackedReviewSource(repo.Path(), storage.ReviewJob{
-			ID: 1, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict, GitRef: base + ".." + head,
-		}),
-		path:     filepath.Join(t.TempDir(), "state.json"),
-		sessions: map[string]SessionState{},
-	}
-	seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
-	resp, err := store.Record(Request{
-		Event: Input{
-			SessionID:     "session-1",
-			CWD:           repo.Path(),
-			HookEventName: "Stop",
+		{
+			name: "range review",
+			setup: func(t *testing.T, repo *testutil.TestRepo) (storage.ReviewJob, []string) {
+				base := repo.CommitFile("main.go", "package main\n", "initial")
+				head := repo.CommitFile("feature.go", "package main\n", "feature")
+				repo.CheckoutDetached()
+				return failedReviewJob(1, base+".."+head), nil
+			},
+			triggered: true,
 		},
-		Threshold:             5,
-		FailedReviewThreshold: 1,
-		Instruction:           "Run roborev fix.",
-	})
-
-	require.NoError(t, err)
-	assert.False(resp.Skipped)
-	assert.True(resp.Triggered)
-	assert.Equal("failed_reviews", resp.TriggeredBy)
-	assert.Equal(1, resp.FailedReviewCount)
-}
-
-func TestRecordStopDetachedHeadCountsReachableBranchfulReview(t *testing.T) {
-	assert := assert.New(t)
-	repo := testutil.NewGitRepo(t)
-	base := repo.CommitFile("main.go", "package main\n", "initial")
-	head := repo.CommitFile("feature.go", "package main\n", "feature")
-	repo.CheckoutDetached()
-
-	closed := false
-	verdict := "F"
-	store := &StateStore{
-		reviews: trackedReviewSource(repo.Path(), storage.ReviewJob{
-			ID: 1, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict,
-			Branch: "feature/attached-later", GitRef: base + ".." + head,
-		}),
-		path:     filepath.Join(t.TempDir(), "state.json"),
-		sessions: map[string]SessionState{},
-	}
-	seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
-	resp, err := store.Record(Request{
-		Event: Input{
-			SessionID:     "session-1",
-			CWD:           repo.Path(),
-			HookEventName: "Stop",
+		{
+			name: "reachable branchful review",
+			setup: func(t *testing.T, repo *testutil.TestRepo) (storage.ReviewJob, []string) {
+				base := repo.CommitFile("main.go", "package main\n", "initial")
+				head := repo.CommitFile("feature.go", "package main\n", "feature")
+				repo.CheckoutDetached()
+				job := failedReviewJob(1, base+".."+head)
+				job.Branch = "feature/attached-later"
+				return job, nil
+			},
+			triggered: true,
 		},
-		Threshold:             5,
-		FailedReviewThreshold: 1,
-		Instruction:           "Run roborev fix.",
-	})
-
-	require.NoError(t, err)
-	assert.True(resp.Triggered)
-	assert.Equal("failed_reviews", resp.TriggeredBy)
-	assert.Equal(1, resp.FailedReviewCount)
-}
-
-func TestRecordStopDetachedHeadDoesNotTriggerForUnrelatedFailedReviews(t *testing.T) {
-	assert := assert.New(t)
-	repo := testutil.NewGitRepo(t)
-	head := repo.CommitFile("main.go", "package main\n", "initial")
-	repo.CheckoutNewBranch("unrelated")
-	start := repo.CommitFile("side1.go", "package main", "side one")
-	end := repo.CommitFile("side2.go", "package main", "side two")
-	repo.Run("checkout", "--detach", head)
-
-	closed := false
-	verdict := "F"
-	store := &StateStore{
-		reviews: trackedReviewSource(repo.Path(), storage.ReviewJob{
-			ID: 1, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict, GitRef: start + ".." + end,
-		}),
-		path:     filepath.Join(t.TempDir(), "state.json"),
-		sessions: map[string]SessionState{},
-	}
-	seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
-	store.sessions["session-1"].OwnedCommits[end] = true
-	resp, err := store.Record(Request{
-		Event: Input{
-			SessionID:     "session-1",
-			CWD:           repo.Path(),
-			HookEventName: "Stop",
+		{
+			name: "unrelated range does not trigger",
+			setup: func(t *testing.T, repo *testutil.TestRepo) (storage.ReviewJob, []string) {
+				head := repo.CommitFile("main.go", "package main\n", "initial")
+				repo.CheckoutNewBranch("unrelated")
+				start := repo.CommitFile("side1.go", "package main", "side one")
+				end := repo.CommitFile("side2.go", "package main", "side two")
+				repo.Run("checkout", "--detach", head)
+				return failedReviewJob(1, start+".."+end), []string{end}
+			},
+			triggered: false,
 		},
-		Threshold:             5,
-		FailedReviewThreshold: 1,
-		Instruction:           "Run roborev fix.",
-	})
+	}
 
-	require.NoError(t, err)
-	assert.False(resp.Skipped)
-	assert.False(resp.Triggered)
-	assert.Empty(resp.TriggeredBy)
-	assert.Equal(0, resp.FailedReviewCount)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			repo := testutil.NewGitRepo(t)
+			job, extraOwned := tc.setup(t, repo)
+			store := newTestStore(t, trackedReviewSource(repo.Path(), job))
+			seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
+			for _, sha := range extraOwned {
+				store.sessions["session-1"].OwnedCommits[sha] = true
+			}
+			resp, err := store.Record(Request{
+				Event:                 Input{SessionID: "session-1", CWD: repo.Path(), HookEventName: "Stop"},
+				Threshold:             5,
+				FailedReviewThreshold: 1,
+				Instruction:           "Run roborev fix.",
+			})
+			require.NoError(t, err)
+			assert.False(resp.Skipped)
+			assert.Equal(tc.triggered, resp.Triggered)
+			if tc.triggered {
+				assert.Equal("failed_reviews", resp.TriggeredBy)
+				assert.Equal(1, resp.FailedReviewCount)
+			} else {
+				assert.Empty(resp.TriggeredBy)
+				assert.Equal(0, resp.FailedReviewCount)
+			}
+		})
+	}
 }
 
 func TestRecordPostToolUseFirstCommitWithoutBaselineDoesNotCount(t *testing.T) {
@@ -1530,27 +1493,13 @@ func TestRecordPostToolUseFirstCommitWithoutBaselineDoesNotCount(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
 
-	closed := false
-	verdict := "F"
-	store := &StateStore{
-		reviews: reviewSourceWithJobs(storage.ReviewJob{
-			ID: 1, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict,
-		}),
-		path:     filepath.Join(t.TempDir(), "state.json"),
-		sessions: map[string]SessionState{},
-	}
+	store := newTestStore(t, reviewSourceWithJobs(failedReviewJob(1, "")))
 	// The first observed command runs a commit that failed: HEAD is unchanged,
 	// but the repo's existing commit makes the latest reflog entry look like a
 	// commit. Without a recorded HEAD baseline this must not count, so it must
 	// not trip the commit threshold even with an actionable failed review.
 	resp, err := store.Record(Request{
-		Event: Input{
-			SessionID:     "session-1",
-			CWD:           repo.Path(),
-			HookEventName: "PostToolUse",
-			ToolName:      "Bash",
-			ToolInput:     map[string]jsontext.Value{"command": jsontext.Value(`"git commit -m test"`)},
-		},
+		Event:                 bashInput("session-1", repo.Path(), "PostToolUse", "git commit -m test"),
 		CommitThreshold:       1,
 		FailedReviewThreshold: 0,
 		Instruction:           "Run roborev fix.",
@@ -1567,19 +1516,9 @@ func TestRecordPreToolUseBaselineLetsFirstCommitCount(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
 
-	store := &StateStore{
-		reviews:  reviewSourceWithJobs(),
-		path:     filepath.Join(t.TempDir(), "state.json"),
-		sessions: map[string]SessionState{},
-	}
+	store := newTestStore(t, reviewSourceWithJobs())
 	req := Request{
-		Event: Input{
-			SessionID:     "session-1",
-			CWD:           repo.Path(),
-			HookEventName: "PreToolUse",
-			ToolName:      "Bash",
-			ToolInput:     map[string]jsontext.Value{"command": jsontext.Value(`"git commit -m second"`)},
-		},
+		Event:           bashInput("session-1", repo.Path(), "PreToolUse", "git commit -m second"),
 		CommitThreshold: 5,
 		Instruction:     "Run roborev fix.",
 	}
@@ -1604,19 +1543,9 @@ func TestRecordPostToolUseCountsCommitAfterBaseline(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
 
-	store := &StateStore{
-		reviews:  reviewSourceWithJobs(),
-		path:     filepath.Join(t.TempDir(), "state.json"),
-		sessions: map[string]SessionState{},
-	}
+	store := newTestStore(t, reviewSourceWithJobs())
 	base := Request{
-		Event: Input{
-			SessionID:     "session-1",
-			CWD:           repo.Path(),
-			HookEventName: "PostToolUse",
-			ToolName:      "Bash",
-			ToolInput:     map[string]jsontext.Value{"command": jsontext.Value(`"git status"`)},
-		},
+		Event:           bashInput("session-1", repo.Path(), "PostToolUse", "git status"),
 		CommitThreshold: 5,
 		Instruction:     "Run roborev fix.",
 	}
@@ -1629,7 +1558,7 @@ func TestRecordPostToolUseCountsCommitAfterBaseline(t *testing.T) {
 	// A real commit moves HEAD; the next commit command counts it.
 	repo.CommitFile("feature.go", "package main\n", "second")
 	commit := base
-	commit.Event.ToolInput = map[string]jsontext.Value{"command": jsontext.Value(`"git commit -m second"`)}
+	commit.Event = bashInput("session-1", repo.Path(), "PostToolUse", "git commit -m second")
 	_, err = store.Record(commit)
 
 	require.NoError(t, err)
@@ -1642,41 +1571,25 @@ func TestRecordPostToolUseCommitSliceSurvivesBranchAttachment(t *testing.T) {
 	repo.CommitFile("main.go", "package main\n", "initial")
 	repo.CheckoutDetached()
 
-	store := &StateStore{
-		reviews:  trackedReviewSource(repo.Path()),
-		path:     filepath.Join(t.TempDir(), "state.json"),
-		sessions: map[string]SessionState{},
-	}
-	baseReq := Request{
-		Event: Input{
-			SessionID:     "session-1",
-			CWD:           repo.Path(),
-			HookEventName: "PostToolUse",
-			ToolName:      "Bash",
-			ToolInput:     map[string]jsontext.Value{"command": jsontext.Value(`"git status"`)},
-		},
-		CommitThreshold: 10,
-		Instruction:     "Run roborev fix.",
+	store := newTestStore(t, trackedReviewSource(repo.Path()))
+	record := func(cmd string) {
+		_, err := store.Record(Request{
+			Event:           bashInput("session-1", repo.Path(), "PostToolUse", cmd),
+			CommitThreshold: 10,
+			Instruction:     "Run roborev fix.",
+		})
+		require.NoError(t, err)
 	}
 
-	_, err := store.Record(baseReq)
-	require.NoError(t, err)
+	record("git status")
 	first := repo.CommitFile("feature-a.go", "package main\n", "detached")
-	commitReq := baseReq
-	commitReq.Event.ToolInput = map[string]jsontext.Value{"command": jsontext.Value(`"git commit -m detached"`)}
-	_, err = store.Record(commitReq)
-	require.NoError(t, err)
+	record("git commit -m detached")
 
 	repo.CheckoutBranchForce("feature/attached")
-	checkoutReq := baseReq
-	checkoutReq.Event.ToolInput = map[string]jsontext.Value{"command": jsontext.Value(`"git checkout -B feature/attached"`)}
-	_, err = store.Record(checkoutReq)
-	require.NoError(t, err)
+	record("git checkout -B feature/attached")
 
 	second := repo.CommitFile("feature-b.go", "package main\n", "attached")
-	commitReq.Event.ToolInput = map[string]jsontext.Value{"command": jsontext.Value(`"git commit -m attached"`)}
-	_, err = store.Record(commitReq)
-	require.NoError(t, err)
+	record("git commit -m attached")
 
 	st := store.sessions["session-1"]
 	key := worktreeSequenceKey(repo.Path(), repo.Path())
@@ -1832,24 +1745,11 @@ func TestRecordPostToolUseDetachedFailedReviewDedupeScopesByWorktree(t *testing.
 	repo.RunGit("worktree", "add", "--detach", worktreeA, base)
 	repo.RunGit("worktree", "add", "--detach", worktreeB, base)
 
-	closed := false
-	verdict := "F"
-	store := &StateStore{
-		reviews: reviewSourceWithJobs(storage.ReviewJob{
-			ID: 1, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict, GitRef: base,
-		}),
-		path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{},
-	}
+	store := newTestStore(t, reviewSourceWithJobs(failedReviewJob(1, base)))
 	seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
 	post := func(cwd string) Response {
 		resp, err := store.Record(Request{
-			Event: Input{
-				SessionID:     "session-1",
-				CWD:           cwd,
-				HookEventName: "PostToolUse",
-				ToolName:      "Bash",
-				ToolInput:     map[string]jsontext.Value{"command": jsontext.Value(`"go test ./..."`)},
-			},
+			Event:                 bashInput("session-1", cwd, "PostToolUse", "go test ./..."),
 			FailedReviewThreshold: 1,
 			Instruction:           "Run roborev fix.",
 		})
@@ -1878,27 +1778,14 @@ func TestRecordPostToolUseDetachedFailedReviewDedupeScopesByDetachedHead(t *test
 	repo.CheckoutDetached(firstHead)
 
 	reviewRef := firstHead
-	closed := false
-	verdict := "F"
-	store := &StateStore{
-		reviews: fakeReviewSource{list: func(context.Context, string, string) ([]storage.ReviewJob, bool) {
-			return []storage.ReviewJob{{
-				ID: 1, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict, GitRef: reviewRef,
-			}}, true
-		}},
-		path: filepath.Join(t.TempDir(), "state.json"), sessions: map[string]SessionState{},
-	}
+	store := newTestStore(t, fakeReviewSource{list: func(context.Context, string, string) ([]storage.ReviewJob, bool) {
+		return []storage.ReviewJob{failedReviewJob(1, reviewRef)}, true
+	}})
 	seedOwnedCommitFixtures(t, store, []string{"session-1"}, repo.Path())
 	store.sessions["session-1"].OwnedCommits[secondHead] = true
 	post := func() Response {
 		resp, err := store.Record(Request{
-			Event: Input{
-				SessionID:     "session-1",
-				CWD:           repo.Path(),
-				HookEventName: "PostToolUse",
-				ToolName:      "Bash",
-				ToolInput:     map[string]jsontext.Value{"command": jsontext.Value(`"go test ./..."`)},
-			},
+			Event:                 bashInput("session-1", repo.Path(), "PostToolUse", "go test ./..."),
 			FailedReviewThreshold: 1,
 			Instruction:           "Run roborev fix.",
 		})
@@ -3166,18 +3053,12 @@ func TestRecordUserPromptCustomInstructionReplacesDefaultGuidance(t *testing.T) 
 	head := repo.CommitFile("main.go", "package main\n", "initial")
 	failed := failedReviewJob(2, head)
 	failed.Branch = "main"
-	store := &StateStore{
-		reviews:     trackedReviewSource(repo.Path(), failed),
-		path:        filepath.Join(t.TempDir(), "state.json"),
-		sessions:    map[string]SessionState{},
-		fixSessions: map[string]FixSession{},
-	}
+	store := newTestStore(t, trackedReviewSource(repo.Path(), failed))
 	seedOwnedCommitFixtures(t, store, []string{"s1"}, repo.Path())
 
 	resp, err := store.Record(Request{
-		Agent: "zcode", Event: Input{
-			SessionID: "s1", CWD: repo.Path(), HookEventName: "UserPromptSubmit",
-		},
+		Agent:                 "zcode",
+		Event:                 Input{SessionID: "s1", CWD: repo.Path(), HookEventName: "UserPromptSubmit"},
 		FailedReviewThreshold: 1,
 		Instruction:           "Custom triage: handle job 2 after the current task.",
 	})
@@ -3195,18 +3076,12 @@ func TestRecordSessionStartDeliversReminder(t *testing.T) {
 	head := repo.CommitFile("main.go", "package main\n", "initial")
 	failed := failedReviewJob(7, head)
 	failed.Branch = "main"
-	store := &StateStore{
-		reviews:     trackedReviewSource(repo.Path(), failed),
-		path:        filepath.Join(t.TempDir(), "state.json"),
-		sessions:    map[string]SessionState{},
-		fixSessions: map[string]FixSession{},
-	}
+	store := newTestStore(t, trackedReviewSource(repo.Path(), failed))
 	seedOwnedCommitFixtures(t, store, []string{"session-a"}, repo.Path())
 
 	resp, err := store.Record(Request{
-		Agent: "zcode", Event: Input{
-			SessionID: "session-a", CWD: repo.Path(), HookEventName: "SessionStart",
-		},
+		Agent:                 "zcode",
+		Event:                 Input{SessionID: "session-a", CWD: repo.Path(), HookEventName: "SessionStart"},
 		FailedReviewThreshold: 1,
 	})
 
@@ -3220,20 +3095,13 @@ func TestRecordUserPromptDiagnosisExplainsEveryQuietOutcome(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
 
-	untracked := &StateStore{
-		reviews: fakeReviewSource{
-			resolve: func(context.Context, string, string) (TrackedRepoResolution, bool) {
-				return TrackedRepoResolution{Tracked: false}, true
-			},
+	untracked := newTestStore(t, fakeReviewSource{
+		resolve: func(context.Context, string, string) (TrackedRepoResolution, bool) {
+			return TrackedRepoResolution{Tracked: false}, true
 		},
-		path:        filepath.Join(t.TempDir(), "state.json"),
-		sessions:    map[string]SessionState{},
-		fixSessions: map[string]FixSession{},
-	}
+	})
 	resp, err := untracked.Record(Request{
-		Agent: "zcode", Event: Input{
-			SessionID: "s1", CWD: repo.Path(), HookEventName: "UserPromptSubmit",
-		},
+		Agent: "zcode", Event: Input{SessionID: "s1", CWD: repo.Path(), HookEventName: "UserPromptSubmit"},
 	})
 	require.NoError(t, err)
 	assert.Contains(resp.Diagnosis, "not a tracked roborev repo")
@@ -3241,42 +3109,30 @@ func TestRecordUserPromptDiagnosisExplainsEveryQuietOutcome(t *testing.T) {
 	head := repo.CommitFile("main.go", "package main\nfunc f() {}\n", "second")
 	failed := failedReviewJob(1, head)
 	failed.Branch = "main"
-	store := &StateStore{
-		reviews:     trackedReviewSource(repo.Path(), failed),
-		path:        filepath.Join(t.TempDir(), "state.json"),
-		sessions:    map[string]SessionState{},
-		fixSessions: map[string]FixSession{},
-	}
+	store := newTestStore(t, trackedReviewSource(repo.Path(), failed))
 	seedOwnedCommitFixtures(t, store, []string{"s1", "s2", "s3"}, repo.Path())
 
 	evaluated, err := store.Record(Request{
-		Agent: "zcode", Event: Input{
-			SessionID: "s2", CWD: repo.Path(), HookEventName: "UserPromptSubmit",
-		},
+		Agent:                 "zcode",
+		Event:                 Input{SessionID: "s2", CWD: repo.Path(), HookEventName: "UserPromptSubmit"},
 		FailedReviewThreshold: 2,
 	})
 	require.NoError(t, err)
 	assert.False(evaluated.Triggered)
 	assert.Contains(evaluated.Diagnosis, "1 open failed review job(s), 1 unacknowledged, threshold 2")
 
-	unavailable := &StateStore{
-		reviews: fakeReviewSource{
-			resolve: func(_ context.Context, path, _ string) (TrackedRepoResolution, bool) {
-				return TrackedRepoResolution{Tracked: true, RootPath: path}, true
-			},
-			list: func(context.Context, string, string) ([]storage.ReviewJob, bool) {
-				return nil, false
-			},
+	unavailable := newTestStore(t, fakeReviewSource{
+		resolve: func(_ context.Context, path, _ string) (TrackedRepoResolution, bool) {
+			return TrackedRepoResolution{Tracked: true, RootPath: path}, true
 		},
-		path:        filepath.Join(t.TempDir(), "state.json"),
-		sessions:    map[string]SessionState{},
-		fixSessions: map[string]FixSession{},
-	}
+		list: func(context.Context, string, string) ([]storage.ReviewJob, bool) {
+			return nil, false
+		},
+	})
 	seedOwnedCommitFixtures(t, unavailable, []string{"s3"}, repo.Path())
 	broken, err := unavailable.Record(Request{
-		Agent: "zcode", Event: Input{
-			SessionID: "s3", CWD: repo.Path(), HookEventName: "UserPromptSubmit",
-		},
+		Agent:                 "zcode",
+		Event:                 Input{SessionID: "s3", CWD: repo.Path(), HookEventName: "UserPromptSubmit"},
 		FailedReviewThreshold: 1,
 	})
 	require.NoError(t, err)
