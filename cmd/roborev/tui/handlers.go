@@ -330,36 +330,8 @@ func (m model) handleTogglePauseKey() (tea.Model, tea.Cmd) {
 }
 
 func (m model) handleQuitKey() (tea.Model, tea.Cmd) {
-	// A tasks-origin review renders full-screen even in split (splitActive()
-	// excludes it -- see its doc comment), so this split-pane-specific
-	// "back to the queue list" shortcut must not fire for it; falling
-	// through to the general viewReview branch below returns to
-	// reviewFromView (viewTasks) instead, via the same logic that handles
-	// every other full-screen review return.
-	if m.layout == splitlayout.Split && m.currentView == viewReview && m.reviewFromView != viewTasks {
-		if m.reviewFixPanelOpen {
-			m.closeFixPanel()
-			return m, nil
-		}
-		m.focus = focusList
-		m.currentView = viewQueue
-		// The review just left may now be hidden -- closing it with
-		// hideClosed enabled removes its row -- which would leave the
-		// selection pointing at a job with no highlighted row, so later
-		// actions would target a job the user cannot see. Normalize
-		// exactly as the stacked return path does, and refill the queue
-		// when hideClosed pruned it (the same refill the stacked path
-		// performs). The follow transition (followSelectionChange) is NOT
-		// called here: handleKeyMsg's wrapper performs it after this
-		// handler returns to viewQueue, against the prevSelected it
-		// captured before dispatch, so calling it here too would
-		// double-bump detailFollowGen and schedule a stale extra tick.
-		m.normalizeSelectionIfHidden()
-		if m.hideClosed && !m.loadingJobs {
-			m.loadingJobs = true
-			return m, m.fetchJobs()
-		}
-		return m, nil
+	if left, cmd, ok := m.leaveSplitReview(); ok {
+		return left, cmd
 	}
 	if m.currentView == viewReview {
 		returnTo := m.reviewFromView
@@ -376,29 +348,70 @@ func (m model) handleQuitKey() (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.currentView == viewKindPrompt {
+	if exited, ok := m.exitSecondaryView(); ok {
+		return exited, nil
+	}
+	return m, tea.Quit
+}
+
+// leaveSplitReview returns a split-layout review to the queue list, closing
+// an open fix panel first. It reports false when the review is not shown in
+// the split panes. A tasks-origin review renders full-screen even in split
+// (splitActive() excludes it -- see its doc comment), so it falls through to
+// the caller's general viewReview branch, which returns to reviewFromView
+// (viewTasks) like every other full-screen review return.
+func (m model) leaveSplitReview() (model, tea.Cmd, bool) {
+	if m.layout != splitlayout.Split || m.currentView != viewReview || m.reviewFromView == viewTasks {
+		return m, nil, false
+	}
+	if m.reviewFixPanelOpen {
+		m.closeFixPanel()
+		return m, nil, true
+	}
+	m.focus = focusList
+	m.currentView = viewQueue
+	// The review just left may now be hidden -- closing it with
+	// hideClosed enabled removes its row -- which would leave the
+	// selection pointing at a job with no highlighted row, so later
+	// actions would target a job the user cannot see. Normalize
+	// exactly as the stacked return path does, and refill the queue
+	// when hideClosed pruned it (the same refill the stacked path
+	// performs). The follow transition (followSelectionChange) is NOT
+	// called here: handleKeyMsg's wrapper performs it after this
+	// handler returns to viewQueue, against the prevSelected it
+	// captured before dispatch, so calling it here too would
+	// double-bump detailFollowGen and schedule a stale extra tick.
+	m.normalizeSelectionIfHidden()
+	if m.hideClosed && !m.loadingJobs {
+		m.loadingJobs = true
+		return m, m.fetchJobs(), true
+	}
+	return m, nil, true
+}
+
+// exitSecondaryView leaves the prompt, commit-message or help view for the
+// view it was opened from. It reports false for any other view.
+func (m model) exitSecondaryView() (model, bool) {
+	switch m.currentView {
+	case viewKindPrompt:
 		m.paginateNav = 0
+		m.promptScroll = 0
 		if m.promptFromQueue {
 			m.currentView = viewQueue
-			m.promptScroll = 0
 			m = m.preserveOrClearReviewOnQueueReturn()
 		} else {
 			m.currentView = viewReview
-			m.promptScroll = 0
 		}
-		return m, nil
-	}
-	if m.currentView == viewCommitMsg {
+	case viewCommitMsg:
 		m.currentView = m.commitMsgFromView
 		m.commitMsgContent = ""
 		m.commitMsgScroll = 0
-		return m, nil
-	}
-	if m.currentView == viewHelp {
+	case viewHelp:
 		m.currentView = m.helpFromView
-		return m, nil
+	default:
+		return m, false
 	}
-	return m, tea.Quit
+	return m, true
 }
 
 func (m model) handleHomeKey() (tea.Model, tea.Cmd) {
@@ -916,34 +929,8 @@ func (m model) handleHelpKey() (tea.Model, tea.Cmd) {
 }
 
 func (m model) handleEscKey() (tea.Model, tea.Cmd) {
-	// See handleQuitKey's matching comment: a tasks-origin review must
-	// fall through to the general viewReview branch below (which returns
-	// to reviewFromView == viewTasks) instead of this split-pane-specific
-	// "back to the queue list" shortcut.
-	if m.layout == splitlayout.Split && m.currentView == viewReview && m.reviewFromView != viewTasks {
-		if m.reviewFixPanelOpen {
-			m.closeFixPanel()
-			return m, nil
-		}
-		m.focus = focusList
-		m.currentView = viewQueue
-		// The review just left may now be hidden -- closing it with
-		// hideClosed enabled removes its row -- which would leave the
-		// selection pointing at a job with no highlighted row, so later
-		// actions would target a job the user cannot see. Normalize
-		// exactly as the stacked return path does, and refill the queue
-		// when hideClosed pruned it (the same refill the stacked path
-		// performs). The follow transition (followSelectionChange) is NOT
-		// called here: handleKeyMsg's wrapper performs it after this
-		// handler returns to viewQueue, against the prevSelected it
-		// captured before dispatch, so calling it here too would
-		// double-bump detailFollowGen and schedule a stale extra tick.
-		m.normalizeSelectionIfHidden()
-		if m.hideClosed && !m.loadingJobs {
-			m.loadingJobs = true
-			return m, m.fetchJobs()
-		}
-		return m, nil
+	if left, cmd, ok := m.leaveSplitReview(); ok {
+		return left, cmd
 	}
 	if m.currentView == viewQueue && len(m.filterStack) > 0 {
 		popped := m.popFilter()
@@ -978,22 +965,8 @@ func (m model) handleEscKey() (tea.Model, tea.Cmd) {
 				return m, m.fetchJobs()
 			}
 		}
-	} else if m.currentView == viewKindPrompt {
-		m.paginateNav = 0
-		if m.promptFromQueue {
-			m.currentView = viewQueue
-			m.promptScroll = 0
-			m = m.preserveOrClearReviewOnQueueReturn()
-		} else {
-			m.currentView = viewReview
-			m.promptScroll = 0
-		}
-	} else if m.currentView == viewCommitMsg {
-		m.currentView = m.commitMsgFromView
-		m.commitMsgContent = ""
-		m.commitMsgScroll = 0
-	} else if m.currentView == viewHelp {
-		m.currentView = m.helpFromView
+	} else {
+		m, _ = m.exitSecondaryView()
 	}
 	return m, nil
 }
