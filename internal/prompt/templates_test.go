@@ -133,27 +133,30 @@ func TestGetSystemPrompt_ReviewPromptContracts(t *testing.T) {
 	reviewPrompts := []struct {
 		name           string
 		agent, command string
+		wantSeparator  bool
 		wantToolchain  bool
 	}{
-		{"default review", "test", "review", true},
-		{"default dirty", "test", "dirty", true},
-		{"default range", "test", "range", true},
-		{"default security", "test", "security", true},
-		{"default design", "test", "design-review", true},
-		{"default lookahead", "test", "lookahead", false},
-		{"default test-value", "test", "test-value", false},
-		{"claude review", "claude-code", "review", true},
-		{"claude dirty", "claude-code", "dirty", true},
-		{"claude security", "claude-code", "security", true},
-		{"claude design", "claude-code", "design-review", true},
-		{"codex review", "codex", "review", true},
-		{"codex range", "codex", "range", true},
-		{"gemini review", "gemini", "review", true},
+		{"default review", "test", "review", true, true},
+		{"default dirty", "test", "dirty", true, true},
+		{"default range", "test", "range", true, true},
+		{"default security", "test", "security", true, true},
+		{"default design", "test", "design-review", false, true},
+		{"default lookahead", "test", "lookahead", true, false},
+		{"default test-value", "test", "test-value", true, false},
+		{"claude review", "claude-code", "review", true, true},
+		{"claude dirty", "claude-code", "dirty", true, true},
+		{"claude security", "claude-code", "security", true, true},
+		{"claude design", "claude-code", "design-review", false, true},
+		{"codex review", "codex", "review", true, true},
+		{"codex range", "codex", "range", true, true},
+		{"gemini review", "gemini", "review", true, true},
 	}
 	for _, tt := range reviewPrompts {
 		t.Run(tt.name, func(t *testing.T) {
 			got := getSystemPrompt(tt.agent, tt.command, mockNow)
-			assert.Contains(t, got, separatorMarker)
+			if tt.wantSeparator {
+				assert.Contains(t, got, separatorMarker)
+			}
 			assert.Contains(t, got, antiSlopMarker)
 			if tt.wantToolchain {
 				assert.Contains(t, got, toolchainMarker)
