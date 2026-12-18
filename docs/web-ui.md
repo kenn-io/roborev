@@ -97,6 +97,8 @@ review, `no` for an open review, and `--` when no closed state is available.
 Panel member rows show `--` because the synthesis row owns the panel's closed
 state.
 
+Open **All Repos** and start typing to filter repositories by name or path.
+
 If loading branches or a review fails, use **Retry** in the affected view. If
 the page cannot reach the daemon at all, or the list of reviews fails to load,
 it shows the error code with **Try again** and **Copy details**. Rows already on
