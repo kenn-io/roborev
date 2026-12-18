@@ -2054,6 +2054,9 @@ roborev agent hook install              # Install profiles for detected agents
 roborev agent hook install --agent all  # Install all eleven integrations
 roborev agent hook install --agent hermes --config ~/.hermes/config.yaml
 roborev agent hook install --binary ~/.local/bin/roborev
+roborev agent hook check --agent codex  # Inspect hook registration and trust
+roborev agent hook uninstall --agent qwen --dry-run
+roborev agent hook uninstall --agent qwen
 roborev agent hook dump --agent qwen    # Native JSON config on stdout
 roborev agent hook dump --agent hermes  # Native YAML config on stdout
 roborev agent hook run --agent codex --source roborev-agent-hook              # Internal harness runtime installed by agent-hook install
@@ -2089,12 +2092,12 @@ modified new hook.
 | `--print` | Print manual MCP registration commands |
 | `--server <address>` | Select the daemon for setup or printed commands; cannot be combined with `--check` |
 
-### Hook install flags
+### Hook registration flags
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install |
-| `--dry-run` | Report whether each target needs changes without writing (`install`) |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
+| `--dry-run` | Report whether each target needs changes without writing (`install` and `uninstall`) |
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |
@@ -2106,11 +2109,13 @@ and Codex. To take over a hook, stop managing it in the other tool, then preview
 with `roborev agent hook install --agent claude --replace --dry-run` and omit
 `--dry-run` to apply. Keep the same config and command overrides.
 
-The default install detects agents by executable or existing config directory;
-`--agent all` skips detection. Factory Droid remains user-scoped and rejects
-project `.factory/hooks.json` paths. Hermes queues post-tool reminders for a
-later `Stop`. Cursor records the same events as other profiles but emits no
-control response.
+Install and check detect agents by executable or existing config directory.
+Uninstall requires a profile or `--agent all`, which skips detection. See
+[checking and removing registrations](/docs/agent-hook/#check-and-remove-registrations)
+for readiness states and what uninstall preserves. Factory Droid remains
+user-scoped and rejects project `.factory/hooks.json` paths. Hermes queues
+post-tool reminders for a later `Stop`. Cursor records the same events as other
+profiles but emits no control response.
 
 See [Agent Hook](/docs/agent-hook/) for profile detection, threshold
 configuration, the exact-ID fix workflow, and declarative config details.

@@ -28,11 +28,16 @@ func DefaultGrokHooksPath() string {
 	return filepath.Join(home, "hooks", "roborev.json")
 }
 
-func planGrokInstall(opts InstallOptions) (kitagenthook.Result, error) {
+func grokTargetConfigPath(opts InstallOptions) string {
 	path := strings.TrimSpace(opts.ConfigPath)
 	if path == "" {
 		path = DefaultGrokHooksPath()
 	}
+	return path
+}
+
+func planGrokInstall(opts InstallOptions) (kitagenthook.Result, error) {
+	path := grokTargetConfigPath(opts)
 	if path == "" {
 		return kitagenthook.Result{}, errors.New("could not resolve Grok Build hooks path")
 	}
@@ -52,7 +57,7 @@ func planGrokInstall(opts InstallOptions) (kitagenthook.Result, error) {
 	if err != nil {
 		return kitagenthook.Result{}, err
 	}
-	if err := removeOwnedHooks(hooks, path, "Grok Build"); err != nil {
+	if _, err := removeOwnedHooks(hooks, path, AgentGrok, nil); err != nil {
 		return kitagenthook.Result{}, err
 	}
 	if err := appendHookEntries(hooks, path, "Grok Build", command, opts.Timeout, []hookSpec{
