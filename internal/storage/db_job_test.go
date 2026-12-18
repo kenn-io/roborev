@@ -2167,39 +2167,6 @@ func TestPromoteClassifyToDesignReview_HappyPath(t *testing.T) {
 		"agent_invoked marker cleared so promotion is not counted as an agent run")
 }
 
-func TestPromoteClassifyToDesignReview_StaleWorkerNoOps(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	jobID := seedRunningClassify(t, db, "/tmp/repo-promote-stale", "abc", "w1")
-
-	err := db.PromoteClassifyToDesignReview(jobID, "w2", "claude-code", "")
-	require.ErrorIs(t, err, sql.ErrNoRows)
-
-	j, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, JobStatusRunning, j.Status, "row unchanged by stale worker")
-	assert.Equal(t, "classify", j.JobType)
-}
-
-func TestPromoteClassifyToDesignReview_CanceledNoOps(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/repo-promote-cancel")
-	commit := createCommit(t, db, repo.ID, "abc")
-	var jobID int64
-	require.NoError(t, db.QueryRowContext(t.Context(), `
-		INSERT INTO review_jobs
-		  (repo_id, commit_id, git_ref, status, job_type, review_type, source, worker_id, enqueued_at, updated_at)
-		VALUES (?, ?, 'abc', 'canceled', 'classify', 'design', 'auto_design', 'w1', datetime('now'), datetime('now'))
-		RETURNING id
-	`, repo.ID, commit.ID).Scan(&jobID))
-
-	err := db.PromoteClassifyToDesignReview(jobID, "w1", "claude-code", "")
-	require.ErrorIs(t, err, sql.ErrNoRows)
-}
-
 func TestMarkClassifyAsSkippedDesign_HappyPath(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -2222,25 +2189,6 @@ func TestMarkClassifyAsSkippedDesign_HappyPath(t *testing.T) {
 	assert.True(t, getJobAgentInvoked(t, db, jobID))
 }
 
-func TestMarkClassifyAgentInvokedRejectsStaleWorker(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	jobID := seedRunningClassify(t, db, "/tmp/repo-classifier-stale", "abc", "w1")
-	before, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	err = db.MarkClassifyAgentInvoked(
-		jobID, "w2", "classifier-agent", "classifier-model", "classifier command",
-	)
-	require.ErrorIs(t, err, sql.ErrNoRows)
-
-	job, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, before.Agent, job.Agent)
-	assert.Equal(t, before.Model, job.Model)
-	assert.False(t, getJobAgentInvoked(t, db, jobID))
-}
-
 func TestMarkClassifyAsSkippedDesign_WritesErrorOnFailure(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -2259,41 +2207,52 @@ func TestMarkClassifyAsSkippedDesign_WritesErrorOnFailure(t *testing.T) {
 		"full error text must be persisted to job.error for operator debugging")
 }
 
-func TestMarkClassifyAsSkippedDesign_StaleWorkerNoOps(t *testing.T) {
+// TestClassifyTransitionsRequireRunningOwner verifies each classify
+// transition leaves the row alone unless the job is still running under the
+// calling worker.
+func TestClassifyTransitionsRequireRunningOwner(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
+	transitions := []struct {
+		name string
+		run  func(db *DB, jobID int64, workerID string) error
+	}{
+		{"promote", func(db *DB, jobID int64, workerID string) error {
+			return db.PromoteClassifyToDesignReview(jobID, workerID, "claude-code", "")
+		}},
+		{"skip", func(db *DB, jobID int64, workerID string) error {
+			return db.MarkClassifyAsSkippedDesign(jobID, workerID, "some reason", "")
+		}},
+		{"mark agent invoked", func(db *DB, jobID int64, workerID string) error {
+			return db.MarkClassifyAgentInvoked(jobID, workerID, "classifier-agent", "classifier-model", "classifier command")
+		}},
+	}
+	for _, transition := range transitions {
+		for _, canceled := range []bool{false, true} {
+			name := transition.name + "/stale worker"
+			if canceled {
+				name = transition.name + "/canceled"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				db := openTestDB(t)
+				jobID := seedRunningClassify(t, db, "/tmp/repo-classify-owner", "abc", "w1")
+				workerID := "w2"
+				if canceled {
+					setJobStatus(t, db, jobID, JobStatusCanceled)
+					workerID = "w1"
+				}
+				before, err := db.GetJobByID(jobID)
+				require.NoError(t, err)
 
-	jobID := seedRunningClassify(t, db, "/tmp/repo-skip-stale", "abc", "w1")
+				require.ErrorIs(t, transition.run(db, jobID, workerID), sql.ErrNoRows)
 
-	err := db.MarkClassifyAsSkippedDesign(jobID, "w-other", "some reason", "")
-	require.ErrorIs(t, err, sql.ErrNoRows)
-
-	j, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, JobStatusRunning, j.Status)
-	assert.Equal(t, "classify", j.JobType)
-}
-
-func TestMarkClassifyAsSkippedDesign_CanceledNoOps(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/repo-skip-cancel")
-	commit := createCommit(t, db, repo.ID, "abc")
-	var jobID int64
-	require.NoError(t, db.QueryRowContext(t.Context(), `
-		INSERT INTO review_jobs
-		  (repo_id, commit_id, git_ref, status, job_type, review_type, source, worker_id, enqueued_at, updated_at)
-		VALUES (?, ?, 'abc', 'canceled', 'classify', 'design', 'auto_design', 'w1', datetime('now'), datetime('now'))
-		RETURNING id
-	`, repo.ID, commit.ID).Scan(&jobID))
-
-	err := db.MarkClassifyAsSkippedDesign(jobID, "w1", "some reason", "")
-	require.ErrorIs(t, err, sql.ErrNoRows)
-
-	j, err := db.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, JobStatusCanceled, j.Status)
+				after, err := db.GetJobByID(jobID)
+				require.NoError(t, err)
+				assert.Equal(t, before, after, "row unchanged")
+				assert.False(t, getJobAgentInvoked(t, db, jobID))
+			})
+		}
+	}
 }
 
 func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
