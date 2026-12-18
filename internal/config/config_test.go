@@ -68,27 +68,28 @@ func TestDataDir(t *testing.T) {
 	})
 }
 
+func decodeRepoConfigMap(t *testing.T, m map[string]string) *RepoConfig {
+	t.Helper()
+	if len(m) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for k, v := range m {
+		fmt.Fprintf(&b, "%s = %q\n", k, v)
+	}
+	var cfg RepoConfig
+	require.NoError(t, tomlv2.Unmarshal([]byte(b.String()), &cfg))
+	return &cfg
+}
+
 func TestResolveAgent(t *testing.T) {
 	cfg := DefaultConfig()
-	tmpDir := t.TempDir()
 
-	// Test explicit agent takes precedence
-	agent := ResolveAgent("claude-code", tmpDir, cfg)
-	assert.Equal(t, "claude-code", agent)
-
-	// Test empty explicit falls back to global config
-	agent = ResolveAgent("", tmpDir, cfg)
-	assert.Equal(t, "codex", agent)
-
-	// Test per-repo config
-	writeRepoConfigStr(t, tmpDir, `agent = "claude-code"`)
-
-	agent = ResolveAgent("", tmpDir, cfg)
-	assert.Equal(t, "claude-code", agent)
-
-	// Explicit still takes precedence over repo config
-	agent = ResolveAgent("codex", tmpDir, cfg)
-	assert.Equal(t, "codex", agent)
+	assert.Equal(t, "claude-code", ResolveAgentFromConfig("claude-code", nil, cfg))
+	assert.Equal(t, "codex", ResolveAgentFromConfig("", nil, cfg))
+	repo := &RepoConfig{Agent: "claude-code"}
+	assert.Equal(t, "claude-code", ResolveAgentFromConfig("", repo, cfg))
+	assert.Equal(t, "codex", ResolveAgentFromConfig("codex", repo, cfg))
 }
 
 func TestResolveReviewContextCount(t *testing.T) {
@@ -787,7 +788,9 @@ func TestFixEmptyReasoningSelectsStandardAgent(t *testing.T) {
 	agent := ResolveAgentForWorkflow("", tmpDir, nil, "fix", reasoning)
 	assert.Equal(t, "claude", agent)
 
-	model := ResolveModelForWorkflow("", tmpDir, nil, "fix", reasoning)
+	repoCfg, err := LoadRepoConfig(tmpDir)
+	require.NoError(t, err)
+	model := ResolveModelForWorkflowFromConfig("", repoCfg, nil, "fix", reasoning)
 	assert.Empty(t, model)
 }
 
@@ -1675,7 +1678,7 @@ func TestResolveModel(t *testing.T) {
 	tests := []struct {
 		name         string
 		explicit     string
-		repoConfig   string
+		repo         *RepoConfig
 		globalConfig *Config
 		want         string
 	}{
@@ -1694,14 +1697,14 @@ func TestResolveModel(t *testing.T) {
 		{
 			name:         "empty explicit falls back to repo config",
 			explicit:     "",
-			repoConfig:   `model = "repo-model"`,
+			repo:         &RepoConfig{Model: "repo-model"},
 			globalConfig: &Config{DefaultModel: "global-model"},
 			want:         "repo-model",
 		},
 		{
-			name:       "repo config with whitespace is trimmed",
-			repoConfig: `model = "  repo-model  "`,
-			want:       "repo-model",
+			name: "repo config with whitespace is trimmed",
+			repo: &RepoConfig{Model: "  repo-model  "},
+			want: "repo-model",
 		},
 		{
 			name:         "no repo config falls back to global config",
@@ -1725,88 +1728,58 @@ func TestResolveModel(t *testing.T) {
 		{
 			name:         "whitespace-only explicit falls through to repo config",
 			explicit:     "   ",
-			repoConfig:   `model = "repo-model"`,
+			repo:         &RepoConfig{Model: "repo-model"},
 			globalConfig: &Config{DefaultModel: "global-model"},
 			want:         "repo-model",
 		},
 		{
 			name:         "whitespace-only repo config falls through to global",
-			repoConfig:   `model = "   "`,
+			repo:         &RepoConfig{Model: "   "},
 			globalConfig: &Config{DefaultModel: "global-model"},
 			want:         "global-model",
 		},
 		{
 			name:         "explicit overrides repo config",
 			explicit:     "explicit-model",
-			repoConfig:   `model = "repo-model"`,
+			repo:         &RepoConfig{Model: "repo-model"},
 			globalConfig: &Config{DefaultModel: "global-model"},
 			want:         "explicit-model",
-		},
-		{
-			name:         "malformed repo config falls through to global",
-			repoConfig:   `this is not valid toml {{{`,
-			globalConfig: &Config{DefaultModel: "global-model"},
-			want:         "global-model",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := newTempRepo(t, tt.repoConfig)
-			got := ResolveModel(tt.explicit, tmpDir, tt.globalConfig)
-			assert.Equal(t, tt.want, got, "ResolveModel() = %q, want %q", got, tt.want)
+			got := ResolveModelFromConfig(tt.explicit, tt.repo, tt.globalConfig)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
 
 func TestResolveMaxPromptSize(t *testing.T) {
-	t.Run("default when no config", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		size := ResolveMaxPromptSize(tmpDir, nil)
-		assert.Equal(t, DefaultMaxPromptSize, size)
-	})
+	tests := []struct {
+		name       string
+		repoConfig string
+		global     *Config
+		want       int
+	}{
+		{"default when no config", "", nil, DefaultMaxPromptSize},
+		{"default when global config has zero", "", &Config{DefaultMaxPromptSize: 0}, DefaultMaxPromptSize},
+		{"global config takes precedence over default", "", &Config{DefaultMaxPromptSize: 500 * 1024}, 500 * 1024},
+		{"repo config takes precedence over global", `max_prompt_size = 300000`, &Config{DefaultMaxPromptSize: 500 * 1024}, 300000},
+		{"repo config zero falls through to global", `max_prompt_size = 0`, &Config{DefaultMaxPromptSize: 500 * 1024}, 500 * 1024},
+		{"repo config without max_prompt_size falls through to global", `agent = "codex"`, &Config{DefaultMaxPromptSize: 600 * 1024}, 600 * 1024},
+		{"malformed repo config falls through to global", `this is not valid toml {{{`, &Config{DefaultMaxPromptSize: 500 * 1024}, 500 * 1024},
+	}
 
-	t.Run("default when global config has zero", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		cfg := &Config{DefaultMaxPromptSize: 0}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		assert.Equal(t, DefaultMaxPromptSize, size)
-	})
-
-	t.Run("global config takes precedence over default", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		assert.Equal(t, 500*1024, size)
-	})
-
-	t.Run("repo config takes precedence over global", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `max_prompt_size = 300000`)
-		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		assert.Equal(t, 300000, size)
-	})
-
-	t.Run("repo config zero falls through to global", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `max_prompt_size = 0`)
-		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		assert.Equal(t, 500*1024, size)
-	})
-
-	t.Run("repo config without max_prompt_size falls through to global", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `agent = "codex"`)
-		cfg := &Config{DefaultMaxPromptSize: 600 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		assert.Equal(t, 600*1024, size)
-	})
-
-	t.Run("malformed repo config falls through to global", func(t *testing.T) {
-		tmpDir := newTempRepo(t, `this is not valid toml {{{`)
-		cfg := &Config{DefaultMaxPromptSize: 500 * 1024}
-		size := ResolveMaxPromptSize(tmpDir, cfg)
-		assert.Equal(t, 500*1024, size)
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.repoConfig != "" {
+				dir = newTempRepo(t, tt.repoConfig)
+			}
+			assert.Equal(t, tt.want, ResolveMaxPromptSize(dir, tt.global))
+		})
+	}
 }
 
 func TestResolveSnapshotDir(t *testing.T) {
@@ -1973,12 +1946,16 @@ func TestResolveAgentForWorkflow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			writeRepoConfig(t, tmpDir, tt.repo)
-			got := ResolveAgentForWorkflow(tt.cli, tmpDir, tt.global, tt.workflow, tt.level)
+			got := ResolveAgentForWorkflowFromConfig(tt.cli, decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow, tt.level)
 			assert.Equal(t, tt.expect, got)
 		})
 	}
+
+	t.Run("loads repo config from disk", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		writeRepoConfig(t, tmpDir, M{"review_agent_fast": "claude"})
+		assert.Equal(t, "claude", ResolveAgentForWorkflow("", tmpDir, &Config{ReviewAgentFast: "gemini"}, "review", "fast"))
+	})
 }
 
 // TestResolveWorkflowAnalyzeOverride covers the generic per-type
@@ -2292,9 +2269,7 @@ func TestResolveModelForWorkflow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			writeRepoConfig(t, tmpDir, tt.repo)
-			got := ResolveModelForWorkflow(tt.cli, tmpDir, tt.global, tt.workflow, tt.level)
+			got := ResolveModelForWorkflowFromConfig(tt.cli, decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow, tt.level)
 			assert.Equal(t, tt.expect, got)
 		})
 	}
@@ -2385,9 +2360,7 @@ func TestResolveWorkflowModel(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			writeRepoConfig(t, tmpDir, tt.repo)
-			got := ResolveWorkflowModel(tmpDir, tt.global, tt.workflow, tt.level)
+			got := ResolveWorkflowModelFromConfig(decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow, tt.level)
 			assert.Equal(t, tt.expect, got)
 		})
 	}
@@ -2442,18 +2415,8 @@ func TestResolveBackupAgentForWorkflow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create temp dir for repo config
-			repoDir := t.TempDir()
-
-			// Write repo config if provided
-			if tt.repo != nil {
-				writeRepoConfig(t, repoDir, tt.repo)
-			}
-
-			// Test the function
-			result := ResolveBackupAgentForWorkflow(repoDir, tt.global, tt.workflow)
-
-			assert.Equal(t, tt.expect, result, "ResolveBackupAgentForWorkflow(%q, global, %q) = %q, want %q", repoDir, tt.workflow, result, tt.expect)
+			result := ResolveBackupAgentForWorkflowFromConfig(decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow)
+			assert.Equal(t, tt.expect, result)
 		})
 	}
 }
@@ -2503,14 +2466,16 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repoDir := t.TempDir()
-			if tt.repo != nil {
-				writeRepoConfig(t, repoDir, tt.repo)
-			}
-			result := ResolveBackupModelForWorkflow(repoDir, tt.global, tt.workflow)
-			assert.Equal(t, tt.expect, result, "ResolveBackupModelForWorkflow(%q, global, %q) = %q, want %q", repoDir, tt.workflow, result, tt.expect)
+			result := ResolveBackupModelForWorkflowFromConfig(decodeRepoConfigMap(t, tt.repo), tt.global, tt.workflow)
+			assert.Equal(t, tt.expect, result)
 		})
 	}
+
+	t.Run("loads repo config from disk", func(t *testing.T) {
+		repoDir := t.TempDir()
+		writeRepoConfig(t, repoDir, M{"review_backup_model": "repo-model"})
+		assert.Equal(t, "repo-model", ResolveBackupModelForWorkflow(repoDir, &Config{ReviewBackupModel: "global-model"}, "review"))
+	})
 }
 
 func TestResolvedReviewTypes(t *testing.T) {
@@ -2567,17 +2532,13 @@ func TestCIConfigNewFields(t *testing.T) {
 	t.Run("parses exclude_repos and max_repos", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		configPath := filepath.Join(tmpDir, "config.toml")
-		if err := os.WriteFile(configPath, []byte(`
+		require.NoError(t, os.WriteFile(configPath, []byte(`
 [ci]
 enabled = true
 repos = ["myorg/*", "other/repo"]
 exclude_repos = ["myorg/archived-*", "myorg/internal-*"]
 max_repos = 50
-`), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
+`), 0o644))
 
 		cfg, err := LoadGlobalFrom(configPath)
 		require.NoError(t, err, "LoadGlobalFrom")
@@ -3530,7 +3491,7 @@ func TestValidateReviewTypes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ValidateReviewTypes(tt.input)
+			got, err := ValidateReviewTypesFromConfig(tt.input, nil, nil)
 			if tt.wantErr {
 				require.Error(t, err)
 				return
@@ -3708,52 +3669,29 @@ func TestResolvePostCommitBatchSize(t *testing.T) {
 }
 
 func TestResolveReuseReviewSession(t *testing.T) {
-	boolTrue := true
-	boolFalse := false
-
 	tests := []struct {
 		name   string
 		global *Config
-		repo   string
+		repo   *RepoConfig
 		want   bool
 	}{
-		{
-			name:   "default false",
-			global: DefaultConfig(),
-			want:   false,
-		},
-		{
-			name:   "global true",
-			global: &Config{ReuseReviewSession: &boolTrue},
-			want:   true,
-		},
-		{
-			name:   "repo overrides global true to false",
-			global: &Config{ReuseReviewSession: &boolTrue},
-			repo:   `reuse_review_session = false`,
-			want:   false,
-		},
-		{
-			name:   "repo true",
-			global: &Config{ReuseReviewSession: &boolFalse},
-			repo:   `reuse_review_session = true`,
-			want:   true,
-		},
+		{"default false", DefaultConfig(), nil, false},
+		{"global true", &Config{ReuseReviewSession: new(true)}, nil, true},
+		{"repo overrides global true to false", &Config{ReuseReviewSession: new(true)}, &RepoConfig{ReuseReviewSession: new(false)}, false},
+		{"repo true", &Config{ReuseReviewSession: new(false)}, &RepoConfig{ReuseReviewSession: new(true)}, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if tt.repo != "" {
-				writeRepoConfigStr(t, dir, tt.repo)
-			}
-			if got := ResolveReuseReviewSession(dir, tt.global); got != tt.want {
-				require.Condition(t, func() bool {
-					return false
-				}, "ResolveReuseReviewSession() = %v, want %v", got, tt.want)
-			}
+			assert.Equal(t, tt.want, ResolveReuseReviewSessionFromConfig(tt.repo, tt.global))
 		})
 	}
+
+	t.Run("loads repo config from disk", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepoConfigStr(t, dir, `reuse_review_session = false`)
+		assert.False(t, ResolveReuseReviewSession(dir, &Config{ReuseReviewSession: new(true)}))
+	})
 }
 
 func TestResolveDisableCodexReviewSkills(t *testing.T) {
@@ -3823,55 +3761,32 @@ func TestResolveIgnoreCodexReviewUserConfig(t *testing.T) {
 }
 
 func TestResolveReuseReviewSessionLookback(t *testing.T) {
+	rawSet := map[string]any{"reuse_review_session_lookback": int64(1)}
 	tests := []struct {
-		name   string
-		global *Config
-		repo   string
-		want   int
+		name    string
+		global  *Config
+		repo    *RepoConfig
+		rawRepo map[string]any
+		want    int
 	}{
-		{
-			name:   "default",
-			global: DefaultConfig(),
-			want:   0,
-		},
-		{
-			name:   "global override",
-			global: &Config{ReuseReviewSessionLookback: 25},
-			want:   25,
-		},
-		{
-			name:   "repo overrides global",
-			global: &Config{ReuseReviewSessionLookback: 25},
-			repo:   `reuse_review_session_lookback = 5`,
-			want:   5,
-		},
-		{
-			name:   "repo zero disables cap",
-			global: &Config{ReuseReviewSessionLookback: 25},
-			repo:   `reuse_review_session_lookback = 0`,
-			want:   0,
-		},
-		{
-			name:   "repo negative disables cap",
-			global: &Config{ReuseReviewSessionLookback: 25},
-			repo:   `reuse_review_session_lookback = -1`,
-			want:   0,
-		},
+		{"default", DefaultConfig(), nil, nil, 0},
+		{"global override", &Config{ReuseReviewSessionLookback: 25}, nil, nil, 25},
+		{"repo overrides global", &Config{ReuseReviewSessionLookback: 25}, &RepoConfig{ReuseReviewSessionLookback: 5}, rawSet, 5},
+		{"repo zero disables cap", &Config{ReuseReviewSessionLookback: 25}, &RepoConfig{ReuseReviewSessionLookback: 0}, rawSet, 0},
+		{"repo negative disables cap", &Config{ReuseReviewSessionLookback: 25}, &RepoConfig{ReuseReviewSessionLookback: -1}, rawSet, 0},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if tt.repo != "" {
-				writeRepoConfigStr(t, dir, tt.repo)
-			}
-			if got := ResolveReuseReviewSessionLookback(dir, tt.global); got != tt.want {
-				require.Condition(t, func() bool {
-					return false
-				}, "ResolveReuseReviewSessionLookback() = %d, want %d", got, tt.want)
-			}
+			assert.Equal(t, tt.want, ResolveReuseReviewSessionLookbackFromConfig(tt.repo, tt.rawRepo, tt.global))
 		})
 	}
+
+	t.Run("loads repo config from disk", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRepoConfigStr(t, dir, `reuse_review_session_lookback = 5`)
+		assert.Equal(t, 5, ResolveReuseReviewSessionLookback(dir, &Config{ReuseReviewSessionLookback: 25}))
+	})
 }
 
 func TestResolveReuseReviewSessionLookbackInheritsGlobalAfterUnrelatedRepoSave(t *testing.T) {
@@ -4473,9 +4388,11 @@ func TestResolveAutoDesignHeuristics_Defaults(t *testing.T) {
 
 func TestResolveAutoDesignHeuristics_GlobalOverride(t *testing.T) {
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		MinDiffLines:   20,
-		LargeDiffLines: 1000,
-		TriggerPaths:   []string{"foo/**"},
+		AutoDesignHeuristics: AutoDesignHeuristics{
+			MinDiffLines:   20,
+			LargeDiffLines: 1000,
+			TriggerPaths:   []string{"foo/**"},
+		},
 	}}
 	h := ResolveAutoDesignHeuristics(t.TempDir(), cfg)
 	assert := assert.New(t)
@@ -4518,7 +4435,7 @@ func TestResolveGlobalAutoDesignHeuristics_IgnoresPerRepo(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tmp, ".roborev.toml"),
 		[]byte("[auto_design_review]\ntrigger_paths = [\"[\"]\n"), 0o644))
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		TriggerPaths: []string{"foo/**"},
+		AutoDesignHeuristics: AutoDesignHeuristics{TriggerPaths: []string{"foo/**"}},
 	}}
 	h := ResolveGlobalAutoDesignHeuristics(cfg)
 	assert.Equal(t, []string{"foo/**"}, h.TriggerPaths,
@@ -4615,8 +4532,10 @@ min_diff_lines = 5
 trigger_paths = ["bar/**"]
 `), 0o644))
 	cfg := &Config{AutoDesignReview: AutoDesignReviewConfig{
-		MinDiffLines: 20,
-		TriggerPaths: []string{"foo/**"},
+		AutoDesignHeuristics: AutoDesignHeuristics{
+			MinDiffLines: 20,
+			TriggerPaths: []string{"foo/**"},
+		},
 	}}
 	h := ResolveAutoDesignHeuristics(tmp, cfg)
 	assert.Equal(t, 5, h.MinDiffLines)
@@ -5146,6 +5065,63 @@ func TestLoadGlobalCheckLogDir(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, "check_log_dir must be an absolute path")
 				assert.ErrorContains(t, validationErr, "check_log_dir must be an absolute path")
+			}
+		})
+	}
+}
+
+func TestResolveIsolateReviews(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		global *Config
+		repo   string
+		want   bool
+	}{
+		{name: "nil defaults"},
+		{name: "defaults", global: DefaultConfig()},
+		{name: "global true", global: &Config{IsolateReviews: true}, want: true},
+		{name: "repo true", repo: "isolate_reviews = true", want: true},
+		{name: "repo false wins", global: &Config{IsolateReviews: true}, repo: "isolate_reviews = false"},
+		{name: "unrelated config inherits", global: &Config{IsolateReviews: true}, repo: "review_agent = 'test'", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.repo != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(tc.repo), 0o600))
+			}
+			assert.Equal(t, tc.want, ResolveIsolateReviews(dir, tc.global))
+		})
+	}
+}
+
+func TestLoadGlobalPreservesClientSettingsWithInvalidDaemonConfig(t *testing.T) {
+	for _, tc := range []struct {
+		section, contents string
+		installations     map[string]int64
+	}{
+		{"web", "[web]\nauth_token_file = 'missing-token'\n[ci.github_app_installations]\nExample = 1\n", map[string]int64{"example": 1}},
+		{"search", "[search.embeddings]\nbase_url = 'https://example.test/v1'\n", nil},
+		{"remote", "[remote]\nenabled = true\n", nil},
+		{"budget", "[budget]\nenabled = true\n", nil},
+		{"ci", "[ci.github_app_installations]\nExample = 1\nexample = 2\n", nil},
+	} {
+		t.Run(tc.section, func(t *testing.T) {
+			assert := assert.New(t)
+			dir := t.TempDir()
+			t.Setenv("ROBOREV_DATA_DIR", dir)
+			path := filepath.Join(dir, "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte("hook_timeout_seconds = 17\n"+tc.contents), 0o600))
+			cfg, err := LoadGlobal()
+			require.NoError(t, err)
+			assert.Equal(17, cfg.HookTimeoutSeconds)
+			_, err = LoadGlobalFrom(path)
+			require.ErrorContains(t, err, "["+tc.section+"]")
+
+			warnings := cfg.DaemonConfigWarnings()
+			require.Len(t, warnings, 1)
+			assert.Contains(warnings[0].Error(), "["+tc.section+"]")
+			if tc.installations != nil {
+				assert.Equal(tc.installations, cfg.CI.GitHubAppInstallations)
 			}
 		})
 	}

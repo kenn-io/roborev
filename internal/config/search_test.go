@@ -76,7 +76,7 @@ func TestSearchPrefixesAreLiteralGlobalConfigKeys(t *testing.T) {
 		got, err := GetConfigValue(cfg, key)
 		require.NoError(t, err)
 		assert.Equal(" ", got)
-		assert.Contains(ListConfigKeys(cfg), KeyValue{Key: key, Value: " "})
+		assert.Contains(listAllFields(reflect.ValueOf(cfg).Elem(), ""), KeyValue{Key: key, Value: " "})
 	}
 }
 

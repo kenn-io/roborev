@@ -67,7 +67,9 @@ func TestBudgetValidation(t *testing.T) {
 func TestBudgetPriceListingAndRemoval(t *testing.T) {
 	cfg := DefaultConfig()
 	require.NoError(t, SetConfigValue(cfg, "budget.agent_costs.acp.reviewer", "6"))
-	assert.Contains(t, ListConfigKeys(cfg), KeyValue{Key: "budget.agent_costs.acp.reviewer", Value: "6"})
+	got, err := GetConfigValue(cfg, "budget.agent_costs.acp.reviewer")
+	require.NoError(t, err)
+	assert.Equal(t, "6", got)
 	raw := map[string]any{"budget": map[string]any{"agent_costs": map[string]any{"acp.reviewer": int64(6)}}}
 	assert.True(t, IsKeyInTOMLFile(raw, "budget.agent_costs.acp.reviewer"))
 	require.NoError(t, SetConfigValue(cfg, "budget.agent_costs.acp.reviewer", ""))

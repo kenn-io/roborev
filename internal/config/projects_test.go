@@ -52,36 +52,28 @@ synthesis_model = "synthesis-model"
 			root := t.TempDir()
 			execGit(t, root, "init")
 			execGit(t, root, "remote", "add", "origin", "https://example.com/team/project-a.git")
-			for _, ci := range []bool{false, true} {
-				var members []ResolvedMember
-				var synth SynthesisSpec
-				if ci {
-					members, synth, err = ResolveCIPanel("panel-a", nil, cfg.ForRepo(root))
-				} else {
-					members, synth, err = ResolvePanel("panel-a", root, &cfg)
-				}
-				require.NoError(t, err)
-				require.Len(t, members, 2)
-				if tt.override {
-					assert.Equal("project-model", members[0].Model)
-					assert.Equal("project-model", members[1].Model)
-				} else {
-					assert.Equal("member-model", members[0].Model)
-					assert.Equal("security-member-model", members[1].Model)
-				}
-				wantSynthesis := "synthesis-model"
-				if tt.synthesis != "" {
-					wantSynthesis = tt.synthesis
-				}
-				assert.Equal(wantSynthesis, synth.Model)
-				assert.Equal("low", synth.Reasoning)
-				wantReasoning := "high"
-				if tt.override {
-					wantReasoning = "medium"
-				}
-				for _, member := range members {
-					assert.Equal(wantReasoning, member.Reasoning)
-				}
+			members, synth, err := ResolveCIPanel("panel-a", nil, cfg.ForRepo(root))
+			require.NoError(t, err)
+			require.Len(t, members, 2)
+			if tt.override {
+				assert.Equal("project-model", members[0].Model)
+				assert.Equal("project-model", members[1].Model)
+			} else {
+				assert.Equal("member-model", members[0].Model)
+				assert.Equal("security-member-model", members[1].Model)
+			}
+			wantSynthesis := "synthesis-model"
+			if tt.synthesis != "" {
+				wantSynthesis = tt.synthesis
+			}
+			assert.Equal(wantSynthesis, synth.Model)
+			assert.Equal("low", synth.Reasoning)
+			wantReasoning := "high"
+			if tt.override {
+				wantReasoning = "medium"
+			}
+			for _, member := range members {
+				assert.Equal(wantReasoning, member.Reasoning)
 			}
 		})
 	}
@@ -117,18 +109,20 @@ display_name = "Project A"
 			for _, branch := range []string{"feature-a", "feature-b"} {
 				wt := filepath.Join(t.TempDir(), branch)
 				execGit(t, root, "worktree", "add", "-b", branch, wt)
-				assert.Equal("project-review", ResolveModelForWorkflow("", wt, &cfg, "review", "thorough"))
+				assert.Equal("project-review", ResolveModelForWorkflowFromConfig("", nil, cfg.ForRepo(wt), "review", "thorough"))
 				assert.Equal("Project A", GetDisplayName(wt, &cfg))
-				assert.Equal("cli-review", ResolveModelForWorkflow("cli-review", wt, &cfg, "review", "thorough"))
-				assert.Equal("default-fix", ResolveModelForWorkflow("", wt, &cfg, "fix", "standard"))
+				assert.Equal("cli-review", ResolveModelForWorkflowFromConfig("cli-review", nil, cfg.ForRepo(wt), "review", "thorough"))
+				assert.Equal("default-fix", ResolveModelForWorkflowFromConfig("", nil, cfg.ForRepo(wt), "fix", "standard"))
 				writeRepoConfigStr(t, wt, "review_model = \"repo-review\"\ndisplay_name = \"Local name\"")
-				assert.Equal("repo-review", ResolveModelForWorkflow("", wt, &cfg, "review", "thorough"))
+				repoCfg, err := LoadRepoConfig(wt)
+				require.NoError(t, err)
+				assert.Equal("repo-review", ResolveModelForWorkflowFromConfig("", repoCfg, cfg.ForRepo(wt), "review", "thorough"))
 				assert.Equal("Local name", GetDisplayName(wt, &cfg))
 			}
 			execGit(t, root, "remote", "set-url", "origin", "https://example.com/team/project-a.git")
-			assert.Equal("project-review", ResolveModelForWorkflow("", root, &cfg, "review", "fast"))
+			assert.Equal("project-review", ResolveModelForWorkflowFromConfig("", nil, cfg.ForRepo(root), "review", "fast"))
 			execGit(t, root, "remote", "set-url", "origin", "https://example.com/other/project-a.git")
-			assert.Equal("default-thorough", ResolveModelForWorkflow("", root, &cfg, "review", "thorough"))
+			assert.Equal("default-thorough", ResolveModelForWorkflowFromConfig("", nil, cfg.ForRepo(root), "review", "thorough"))
 		})
 	}
 }
@@ -256,7 +250,7 @@ func TestProjectReasoningSelectsPanelModels(t *testing.T) {
 			Panels:    map[string]PanelSpec{"panel-a": {Members: []string{"member"}}},
 		},
 	}
-	members, synth, err := ResolvePanel("panel-a", root, cfg)
+	members, synth, err := ResolveCIPanel("panel-a", nil, cfg.ForRepo(root))
 	require.NoError(t, err)
 	require.Len(t, members, 1)
 	assert.Equal(t, "medium", members[0].Reasoning)

@@ -129,27 +129,6 @@ func TestReviewConfigValidateRejectsInvalidSubagentSemantics(t *testing.T) {
 	require.ErrorContains(t, err, "invalid timeout")
 }
 
-func TestMergedReviewConfigEmptyRepoPathIgnoresCwd(t *testing.T) {
-	// A .roborev.toml in the process working directory must not leak into a
-	// global-only (empty repoPath) merge. Regression test: MergedReviewConfig
-	// previously called LoadRepoConfig(""), which stats ".roborev.toml" in CWD.
-	assert := assert.New(t)
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[review]\n\n[review.panels.cwd_only]\nmembers = [\"x\"]\n"), 0o644))
-	t.Chdir(dir)
-
-	global := &Config{Review: ReviewConfig{
-		Panels: map[string]PanelSpec{"global_only": {Members: []string{"x"}}},
-	}}
-	merged := MergedReviewConfig("", global)
-
-	_, leaked := merged.Panels["cwd_only"]
-	assert.False(leaked, "empty repoPath must not read .roborev.toml from the CWD")
-	_, hasGlobal := merged.Panels["global_only"]
-	assert.True(hasGlobal, "global panels should be present")
-}
-
 func TestReviewConfigValidate(t *testing.T) {
 	assert := assert.New(t)
 
@@ -238,7 +217,7 @@ func TestResolvePanel(t *testing.T) {
 		},
 	}
 
-	members, synth, err := ResolvePanel("branch_final", "", global)
+	members, synth, err := ResolveCIPanel("branch_final", nil, global)
 	require.NoError(t, err)
 	require.Len(t, members, 2)
 
@@ -270,18 +249,18 @@ func TestResolvePanel(t *testing.T) {
 	// Synthesis fallback to the fix workflow when the panel omits it.
 	global.FixAgent = "codex"
 	global.FixModel = "gpt-5.5-fix"
-	_, synth2, err := ResolvePanel("defaults_only", "", global)
+	_, synth2, err := ResolveCIPanel("defaults_only", nil, global)
 	require.NoError(t, err)
 	assert.Equal("codex", synth2.Agent)
 	assert.Equal("gpt-5.5-fix", synth2.Model)
 	assert.Equal("standard", synth2.Reasoning)
 
 	// Errors.
-	_, _, err = ResolvePanel("does_not_exist", "", global)
+	_, _, err = ResolveCIPanel("does_not_exist", nil, global)
 	require.ErrorContains(t, err, `panel "does_not_exist" is not defined`)
-	_, _, err = ResolvePanel("empty", "", global)
+	_, _, err = ResolveCIPanel("empty", nil, global)
 	require.ErrorContains(t, err, `panel "empty" has no members`)
-	_, _, err = ResolvePanel("typo", "", global)
+	_, _, err = ResolveCIPanel("typo", nil, global)
 	require.ErrorContains(t, err, `references undefined subagent "missing"`)
 }
 
@@ -293,7 +272,7 @@ func TestResolvePanelRejectsInvalidSubagentTimeout(t *testing.T) {
 		Panels: map[string]PanelSpec{"p": {Members: []string{"bad"}}},
 	}}
 
-	_, _, err := ResolvePanel("p", "", global)
+	_, _, err := ResolveCIPanel("p", nil, global)
 	require.ErrorContains(t, err, `subagent "bad": invalid timeout`)
 }
 
@@ -311,8 +290,6 @@ func TestResolvePanelExplicitAgentSkipsGenericModel(t *testing.T) {
 		DefaultModel: "generic-default",
 		Review: ReviewConfig{
 			Subagents: map[string]SubagentSpec{
-				// Explicit agent, omitted model, design review type. No
-				// design_model is configured, so ResolveWorkflowModel yields "".
 				"design": {Agent: "claude-code", ReviewType: "design"},
 			},
 			Panels: map[string]PanelSpec{
@@ -321,7 +298,7 @@ func TestResolvePanelExplicitAgentSkipsGenericModel(t *testing.T) {
 		},
 	}
 
-	members, _, err := ResolvePanel("p", "", global)
+	members, _, err := ResolveCIPanel("p", nil, global)
 	require.NoError(t, err)
 	require.Len(t, members, 1)
 
@@ -355,7 +332,7 @@ func TestResolvePanelExplicitSynthesisAgentSkipsGenericModel(t *testing.T) {
 		},
 	}
 
-	_, synth, err := ResolvePanel("p", "", global)
+	_, synth, err := ResolveCIPanel("p", nil, global)
 	require.NoError(t, err)
 
 	assert.Equal("claude-code", synth.Agent)
@@ -382,7 +359,7 @@ func TestResolvePanelNamedACPSynthesisUsesPairedModel(t *testing.T) {
 		},
 	}
 
-	_, synth, err := ResolvePanel("p", "", global)
+	_, synth, err := ResolveCIPanel("p", nil, global)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", synth.Agent)
 	assert.Equal(t, "goose-model", synth.Model)
@@ -460,19 +437,7 @@ func TestResolveSynthesisBackupPassThrough(t *testing.T) {
 		}
 	}
 
-	// ResolvePanel: explicit backup fields pass through verbatim.
-	_, synth, err := ResolvePanel("with_backup", "", makeConfig())
-	require.NoError(t, err)
-	assert.Equal("claude-code", synth.BackupAgent)
-	assert.Equal("opus", synth.BackupModel)
-
-	// ResolvePanel: omitted backup fields yield empty backups (no fallback).
-	_, synthNone, err := ResolvePanel("no_backup", "", makeConfig())
-	require.NoError(t, err)
-	assert.Empty(synthNone.BackupAgent)
-	assert.Empty(synthNone.BackupModel)
-
-	// ResolveCIPanel: same pass-through from the passed repo config.
+	// Explicit backup fields pass through verbatim; omitted fields yield empty backups.
 	repoCfg := &RepoConfig{Review: makeConfig().Review}
 	_, ciSynth, err := ResolveCIPanel("with_backup", repoCfg, &Config{})
 	require.NoError(t, err)
@@ -672,7 +637,7 @@ func TestResolvePanelRejectsInvalidReviewType(t *testing.T) {
 		Subagents: map[string]SubagentSpec{"bad": {ReviewType: "bogus"}},
 		Panels:    map[string]PanelSpec{"p": {Members: []string{"bad"}}},
 	}}
-	_, _, err := ResolvePanel("p", "", global)
+	_, _, err := ResolveCIPanel("p", nil, global)
 	assert.ErrorContains(t, err, "invalid review_type")
 }
 
@@ -713,7 +678,7 @@ func TestResolvePanelNonVotingMember(t *testing.T) {
 		},
 	}
 
-	members, _, err := ResolvePanel("trial", "", global)
+	members, _, err := ResolveCIPanel("trial", nil, global)
 	require.NoError(t, err)
 	require.Len(t, members, 2)
 	assert.False(members[0].NonVoting)
@@ -724,8 +689,6 @@ func TestResolvePanelNonVotingMember(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(string(raw), "non_voting")
 
-	_, _, err = ResolvePanel("observers", "", global)
-	require.ErrorContains(t, err, `panel "observers" has no voting members`)
 	_, _, err = ResolveCIPanel("observers", nil, global)
 	require.ErrorContains(t, err, `panel "observers" has no voting members`)
 }

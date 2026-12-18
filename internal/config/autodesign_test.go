@@ -88,11 +88,13 @@ func TestAutoDesignHeuristicsFromConfigUsesProvidedConfig(t *testing.T) {
 	assert := assert.New(t)
 	// Repo overrides one scalar, global overrides another; defaults fill the rest.
 	repoCfg := &config.RepoConfig{AutoDesignReview: config.AutoDesignReviewRepoConfig{
-		LargeFileCount: 3,
+		AutoDesignHeuristics: config.AutoDesignHeuristics{LargeFileCount: 3},
 	}}
 	global := &config.Config{AutoDesignReview: config.AutoDesignReviewConfig{
-		MinDiffLines:   1,
-		LargeFileCount: 99, // repo must win over this
+		AutoDesignHeuristics: config.AutoDesignHeuristics{
+			MinDiffLines:   1,
+			LargeFileCount: 99, // repo must win over this
+		},
 	}}
 	// A conflicting cwd config must be ignored, not overlaid.
 	plantConflictingRepoConfig(t, "[auto_design_review]\nlarge_file_count = 777\nmin_diff_lines = 555\n")

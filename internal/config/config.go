@@ -2163,25 +2163,8 @@ func resolveNormalized(
 	return defaultVal, nil
 }
 
-// ResolveAgent determines which agent to use based on config priority:
-// 1. Explicit agent parameter (if non-empty)
-// 2. Per-repo config
-// 3. Global config
-// 4. Default ("codex")
-func ResolveAgent(explicit string, repoPath string, globalCfg *Config) string {
-	var repoVal string
-	if repoCfg, err := LoadRepoConfig(repoPath); err == nil && repoCfg != nil {
-		repoVal = repoCfg.Agent
-	}
-	var globalVal string
-	if globalCfg != nil {
-		globalVal = globalCfg.DefaultAgent
-	}
-	return resolve("codex", explicit, repoVal, globalVal)
-}
-
-// ResolveAgentFromConfig is the config-taking core of ResolveAgent: it resolves
-// entirely from the passed repoCfg and globalCfg, never reading the working tree.
+// ResolveAgentFromConfig resolves the agent from the passed repoCfg and
+// globalCfg, never reading the working tree.
 func ResolveAgentFromConfig(explicit string, repoCfg *RepoConfig, globalCfg *Config) string {
 	if value, ok := experimentOverlayString(repoCfg, "agent"); ok {
 		return resolve("codex", explicit, value)
@@ -2489,22 +2472,8 @@ func GetDisplayName(repoPath string, globalCfg *Config) string {
 	return ""
 }
 
-// ResolveModel determines which model to use based on config priority:
-// 1. Explicit model parameter (if non-empty)
-// 2. Per-repo config (model in .roborev.toml)
-// 3. Global config (default_model in config.toml)
-// 4. Default (empty string, agent uses its default)
-func ResolveModel(explicit string, repoPath string, globalCfg *Config) string {
-	repoCfg, err := LoadRepoConfig(repoPath)
-	if err != nil {
-		repoCfg = nil
-	}
-	return ResolveModelFromConfig(explicit, repoCfg, globalCfg)
-}
-
-// ResolveModelFromConfig is the config-taking core of ResolveModel: it
-// resolves entirely from the passed repoCfg and globalCfg, never reading the
-// working tree.
+// ResolveModelFromConfig resolves the model from the passed repoCfg and
+// globalCfg, never reading the working tree.
 func ResolveModelFromConfig(explicit string, repoCfg *RepoConfig, globalCfg *Config) string {
 	if value, ok := experimentOverlayString(repoCfg, "model"); ok {
 		return resolve("", strings.TrimSpace(explicit), value)
