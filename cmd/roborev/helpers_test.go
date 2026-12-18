@@ -123,6 +123,13 @@ func (r *TestGitRepo) DetachHead(sha string) {
 	writeGitFile(r.t, r.Dir, "HEAD", sha+"\n")
 }
 
+// SetRef writes the ref file directly. testutil's SetRef opens the repo
+// with go-git, which rejects branch config such as a refs/pull merge.
+func (r *TestGitRepo) SetRef(ref, sha string) {
+	r.t.Helper()
+	writeGitFile(r.t, r.Dir, ref, sha+"\n")
+}
+
 func writeGitFile(t *testing.T, repoDir, relPath, content string) {
 	t.Helper()
 	path := filepath.Join(repoDir, ".git", filepath.FromSlash(relPath))

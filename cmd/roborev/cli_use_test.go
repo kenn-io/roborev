@@ -138,6 +138,14 @@ func newCLIUseDaemon(t *testing.T, hooks MockRefineHooks, onTelemetry http.Handl
 	hooks.OnStatus = rec.noting(hooks.OnStatus)
 	hooks.OnComment = rec.noting(hooks.OnComment)
 	hooks.OnReviewClose = rec.noting(hooks.OnReviewClose)
+	routes := make(map[string]http.HandlerFunc, len(hooks.Routes))
+	for path, h := range hooks.Routes {
+		routes[path] = func(w http.ResponseWriter, req *http.Request) {
+			rec.note(req)
+			h(w, req)
+		}
+	}
+	hooks.Routes = routes
 	hooks.OnUnhandled = func(w http.ResponseWriter, req *http.Request, state *mockRefineState) bool {
 		rec.note(req)
 		if req.URL.Path == daemon.TelemetryEventsPath || req.URL.Path == daemon.TelemetryAgentCallPath {
