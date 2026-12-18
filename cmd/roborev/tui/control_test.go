@@ -61,29 +61,6 @@ func TestParseViewKind(t *testing.T) {
 	}
 }
 
-func TestIsControlCommand(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		cmd        string
-		wantQuery  bool
-		wantMutate bool
-	}{
-		{"get-state", true, false},
-		{"get-filter", true, false},
-		{"set-filter", false, true},
-		{"cancel-job", false, true},
-		{"quit", false, true},
-		{"bogus", false, false},
-	}
-	for _, tt := range tests {
-		isQ, isM := isControlCommand(tt.cmd)
-		assert.Equal(t, tt.wantQuery, isQ,
-			"isControlCommand(%q) query", tt.cmd)
-		assert.Equal(t, tt.wantMutate, isM,
-			"isControlCommand(%q) mutate", tt.cmd)
-	}
-}
-
 // --- Unit tests for query handlers ---
 
 func TestBuildStateResponse(t *testing.T) {
@@ -931,11 +908,14 @@ func TestRerunResultMsg_RestoresClosedOnFailure(t *testing.T) {
 func TestHandleCtrlQuit(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
+	respCh := make(chan controlResponse, 1)
 
-	updated, resp, cmd := m.handleCtrlQuit()
-	assert.True(t, resp.OK, "expected OK response")
-	assert.NotNil(t, cmd, "expected non-nil cmd (tea.Quit)")
-	_ = updated
+	_, cmd := m.handleControlMsg(controlMsg{
+		req: controlRequest{Command: "quit"}, respCh: respCh,
+	})
+	assert.True(t, (<-respCh).OK, "expected OK response")
+	require.NotNil(t, cmd, "expected tea.Quit")
+	assert.IsType(t, tea.QuitMsg{}, cmd())
 }
 
 func TestNoQuit_QKeyInQueueView(t *testing.T) {
@@ -1042,52 +1022,41 @@ func TestNoQuit_TasksEmptyHelpOmitsQuit(t *testing.T) {
 
 // --- Control message routing through Update() ---
 
-func TestUpdateRoutesControlQuery(t *testing.T) {
+func TestUpdateRoutesControlMsg(t *testing.T) {
 	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.jobs = []storage.ReviewJob{makeJob(1)}
+	params, err := json.Marshal(map[string]int64{"job_id": 2})
+	require.NoError(t, err)
 
-	respCh := make(chan controlResponse, 1)
-	msg := controlQueryMsg{
-		req:    controlRequest{Command: "get-state"},
-		respCh: respCh,
+	tests := []struct {
+		name         string
+		req          controlRequest
+		wantErr      string
+		wantSelected int64
+	}{
+		{"query", controlRequest{Command: "get-state"}, "", 0},
+		{"mutation", controlRequest{Command: "select-job", Params: params}, "", 2},
+		{"unknown", controlRequest{Command: "bogus"}, "unknown command: bogus", 0},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(testEndpoint, withExternalIODisabled())
+			m.jobs = []storage.ReviewJob{makeJob(1), makeJob(2)}
+			respCh := make(chan controlResponse, 1)
 
-	updated, _ := m.Update(msg)
-	_, ok := updated.(model)
-	require.True(t, ok, "Update returned %T, want model", updated)
+			updated, _ := m.Update(controlMsg{req: tt.req, respCh: respCh})
+			um, ok := updated.(model)
+			require.True(t, ok, "Update returned %T, want model", updated)
+			assert.Equal(t, tt.wantSelected, um.selectedJobID)
 
-	select {
-	case resp := <-respCh:
-		assert.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	default:
-		require.Fail(t, "no response received on channel")
-	}
-}
-
-func TestUpdateRoutesControlMutation(t *testing.T) {
-	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.jobs = []storage.ReviewJob{makeJob(1), makeJob(2)}
-
-	params, _ := json.Marshal(map[string]int64{"job_id": 2})
-	respCh := make(chan controlResponse, 1)
-	msg := controlMutationMsg{
-		req: controlRequest{
-			Command: "select-job", Params: params,
-		},
-		respCh: respCh,
-	}
-
-	updated, _ := m.Update(msg)
-	um := updated.(model)
-	assert.EqualValues(t, 2, um.selectedJobID)
-
-	select {
-	case resp := <-respCh:
-		assert.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	default:
-		require.Fail(t, "no response received on channel")
+			select {
+			case resp := <-respCh:
+				assert.Equal(t, tt.wantErr, resp.Error)
+				assert.Equal(t, tt.wantErr == "", resp.OK)
+			default:
+				require.Fail(t, "no response received on channel")
+			}
+		})
 	}
 }
 
@@ -1151,6 +1120,7 @@ func TestControlSocketRoundtrip(t *testing.T) {
 	resp = sendControlCommand(t, socketPath,
 		`{"command":"nope"}`)
 	assert.False(t, resp.OK, "expected error for unknown command")
+	assert.Equal(t, "unknown command: nope", resp.Error)
 }
 
 // controlTestServer returns an httptest.Server that handles all

@@ -1347,10 +1347,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case controlSocketReadyMsg:
 		m.controlSocket = msg.socketPath
 		result = m
-	case controlQueryMsg:
-		result, cmd = m.handleControlQuery(msg)
-	case controlMutationMsg:
-		result, cmd = m.handleControlMutation(msg)
+	case controlMsg:
+		result, cmd = m.handleControlMsg(msg)
 	default:
 		// Unknown message types cannot change the view, so no mouse
 		// toggle is needed. If a new message type is added that can

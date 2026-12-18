@@ -13,12 +13,12 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// handleControlQuery dispatches a control query to the appropriate
-// response builder and writes the result to the response channel.
-func (m model) handleControlQuery(
-	msg controlQueryMsg,
-) (tea.Model, tea.Cmd) {
+// handleControlMsg dispatches a control command to its handler, writes the
+// response, and returns the updated model with any side-effect tea.Cmd.
+func (m model) handleControlMsg(msg controlMsg) (tea.Model, tea.Cmd) {
 	var resp controlResponse
+	var cmd tea.Cmd
+
 	switch msg.req.Command {
 	case "get-state":
 		resp = m.buildStateResponse()
@@ -28,25 +28,6 @@ func (m model) handleControlQuery(
 		resp = m.buildJobsResponse()
 	case "get-selected":
 		resp = m.buildSelectedResponse()
-	default:
-		resp = controlResponse{
-			Error: fmt.Sprintf("unknown query: %s", msg.req.Command),
-		}
-	}
-	msg.respCh <- resp
-	return m, nil
-}
-
-// handleControlMutation dispatches a control mutation to the
-// appropriate handler, writes the response, and returns the
-// updated model with any side-effect tea.Cmd.
-func (m model) handleControlMutation(
-	msg controlMutationMsg,
-) (tea.Model, tea.Cmd) {
-	var resp controlResponse
-	var cmd tea.Cmd
-
-	switch msg.req.Command {
 	case "set-filter":
 		m, resp, cmd = m.handleCtrlSetFilter(msg.req.Params)
 	case "clear-filter":
@@ -64,15 +45,30 @@ func (m model) handleControlMutation(
 	case "rerun-job":
 		m, resp, cmd = m.handleCtrlRerunJob(msg.req.Params)
 	case "quit":
-		m, resp, cmd = m.handleCtrlQuit()
+		cmd = tea.Quit
+		resp = controlResponse{OK: true}
 	default:
 		resp = controlResponse{
-			Error: fmt.Sprintf("unknown mutation: %s", msg.req.Command),
+			Error: fmt.Sprintf("unknown command: %s", msg.req.Command),
 		}
 	}
 
 	msg.respCh <- resp
 	return m, cmd
+}
+
+// controlTargetJob returns the loaded job a job_id control command
+// targets, or the error response to send when there is none.
+func (m *model) controlTargetJob(jobID int64) (*storage.ReviewJob, *controlResponse) {
+	if jobID == 0 {
+		return nil, &controlResponse{Error: "job_id is required"}
+	}
+	for i := range m.jobs {
+		if m.jobs[i].ID == jobID {
+			return &m.jobs[i], nil
+		}
+	}
+	return nil, &controlResponse{Error: fmt.Sprintf("job %d not found", jobID)}
 }
 
 // --- Query response builders ---
@@ -425,24 +421,9 @@ func (m model) handleCtrlCloseReview(
 			Error: "invalid params: " + err.Error(),
 		}, nil
 	}
-	if params.JobID == 0 {
-		return m, controlResponse{
-			Error: "job_id is required",
-		}, nil
-	}
-
-	// Find the job
-	var job *storage.ReviewJob
-	for i := range m.jobs {
-		if m.jobs[i].ID == params.JobID {
-			job = &m.jobs[i]
-			break
-		}
-	}
-	if job == nil {
-		return m, controlResponse{
-			Error: fmt.Sprintf("job %d not found", params.JobID),
-		}, nil
+	job, errResp := m.controlTargetJob(params.JobID)
+	if errResp != nil {
+		return m, *errResp, nil
 	}
 	if job.Status != storage.JobStatusDone || job.Closed == nil {
 		return m, controlResponse{
@@ -511,23 +492,9 @@ func (m model) handleCtrlCancelJob(
 			Error: "invalid params: " + err.Error(),
 		}, nil
 	}
-	if params.JobID == 0 {
-		return m, controlResponse{
-			Error: "job_id is required",
-		}, nil
-	}
-
-	var job *storage.ReviewJob
-	for i := range m.jobs {
-		if m.jobs[i].ID == params.JobID {
-			job = &m.jobs[i]
-			break
-		}
-	}
-	if job == nil {
-		return m, controlResponse{
-			Error: fmt.Sprintf("job %d not found", params.JobID),
-		}, nil
+	job, errResp := m.controlTargetJob(params.JobID)
+	if errResp != nil {
+		return m, *errResp, nil
 	}
 
 	if job.Status != storage.JobStatusRunning &&
@@ -575,23 +542,9 @@ func (m model) handleCtrlRerunJob(
 			Error: "invalid params: " + err.Error(),
 		}, nil
 	}
-	if params.JobID == 0 {
-		return m, controlResponse{
-			Error: "job_id is required",
-		}, nil
-	}
-
-	var job *storage.ReviewJob
-	for i := range m.jobs {
-		if m.jobs[i].ID == params.JobID {
-			job = &m.jobs[i]
-			break
-		}
-	}
-	if job == nil {
-		return m, controlResponse{
-			Error: fmt.Sprintf("job %d not found", params.JobID),
-		}, nil
+	job, errResp := m.controlTargetJob(params.JobID)
+	if errResp != nil {
+		return m, *errResp, nil
 	}
 
 	if job.Status != storage.JobStatusDone &&
@@ -620,8 +573,4 @@ func (m model) handleCtrlRerunJob(
 
 	cmd := m.startRerun(job, "")
 	return m, controlResponse{OK: true}, cmd
-}
-
-func (m model) handleCtrlQuit() (model, controlResponse, tea.Cmd) {
-	return m, controlResponse{OK: true}, tea.Quit
 }
