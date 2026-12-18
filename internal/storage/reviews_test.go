@@ -295,41 +295,6 @@ func TestGetAllCommentsForJob(t *testing.T) {
 	})
 }
 
-func TestGetReviewByJobIDIncludesModel(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/test-repo")
-
-	tests := []struct {
-		name          string
-		gitRef        string
-		model         string
-		expectedModel string
-	}{
-		{"model is populated when set", "abc123", "o3", "o3"},
-		{"model is empty when not set", "def456", "", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			job := createCompletedJobWithOptions(t, db, EnqueueOpts{
-				RepoID:    repo.ID,
-				GitRef:    tt.gitRef,
-				Agent:     "codex",
-				Model:     tt.model,
-				Reasoning: "thorough",
-			}, "Test review output\n\n## Verdict: PASS")
-
-			review, err := db.GetReviewByJobID(job.ID)
-			require.NoError(t, err, "GetReviewByJobID failed: %v")
-
-			assert.NotNil(t, review.Job)
-			assert.Equal(t, tt.expectedModel, review.Job.Model)
-		})
-	}
-}
-
 func TestGetJobsWithReviewsByIDs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -400,180 +365,114 @@ func TestGetJobsWithReviewsByIDs(t *testing.T) {
 	})
 }
 
-// TestGetJobsWithReviewsByIDsPreservesBackupAndMinSeverity verifies the batch
-// getter hydrates backup_agent/backup_model/min_severity.
-func TestGetJobsWithReviewsByIDsPreservesBackupAndMinSeverity(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/backup-batch-test")
-
-	job := createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID:      repo.ID,
-		GitRef:      "bkp123",
-		Agent:       "codex",
-		BackupAgent: "claude-code",
-		BackupModel: "opus",
-		MinSeverity: "high",
-	}, "No issues found.")
-
-	results, err := db.GetJobsWithReviewsByIDs([]int64{job.ID})
-	require.NoError(t, err)
-
-	res, ok := results[job.ID]
-	require.True(t, ok)
-	assert.Equal("claude-code", res.Job.BackupAgent)
-	assert.Equal("opus", res.Job.BackupModel)
-	assert.Equal("high", res.Job.MinSeverity)
-}
-
-// TestSingleReviewGettersPreserveBackupAndMinSeverity verifies that the
-// single-review getters carry backup_agent/backup_model/min_severity through
-// hydration. The columns are scanned into the scan-fields struct so
-// applyReviewJobScan does not clobber them back to zero.
-func TestSingleReviewGettersPreserveBackupAndMinSeverity(t *testing.T) {
+// TestReviewLoadersHydrateJob verifies every single-review loader carries the
+// job's columns and stored verdict through hydration, for a fully populated
+// passing job and a failing job with the optional columns left empty.
+func TestReviewLoadersHydrateJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/review-loaders")
 
-	repo := createRepo(t, db, "/tmp/backup-single-test")
-	commit := createCommit(t, db, repo.ID, "bkp456")
-
-	job := createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID:      repo.ID,
-		CommitID:    commit.ID,
-		GitRef:      "bkp456",
-		Agent:       "codex",
-		BackupAgent: "claude-code",
-		BackupModel: "opus",
-		MinSeverity: "high",
-	}, "No issues found.")
-
-	assertCarried := func(name string, rev *Review) {
-		assert := assert.New(t)
-		require.NotNil(t, rev.Job, name)
-		assert.Equal("claude-code", rev.Job.BackupAgent, name)
-		assert.Equal("opus", rev.Job.BackupModel, name)
-		assert.Equal("high", rev.Job.MinSeverity, name)
+	type want struct {
+		model, branch, backupAgent, backupModel, minSeverity, verdict string
+		verdictBool                                                   int
 	}
-
-	byJob, err := db.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	assertCarried("GetReviewByJobID", byJob)
-
-	bySHA, err := db.GetReviewByCommitSHA("bkp456")
-	require.NoError(t, err)
-	assertCarried("GetReviewByCommitSHA", bySHA)
-}
-
-func TestGetJobsWithReviewsByIDsPopulatesVerdict(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/verdict-batch-test")
-
-	// Create a job with a PASS verdict
-	passJob := createCompletedJobWithOptions(t, db, EnqueueOpts{RepoID: repo.ID, GitRef: "pass111"}, "No issues found.\n\n## Verdict: PASS")
-
-	// Create a job with a FAIL verdict
-	failJob := createCompletedJobWithOptions(t, db, EnqueueOpts{RepoID: repo.ID, GitRef: "fail222"}, "- High — Critical bug found")
-
-	results, err := db.GetJobsWithReviewsByIDs([]int64{passJob.ID, failJob.ID})
-	require.NoError(t, err, "GetJobsWithReviewsByIDs failed: %v")
-
 	cases := []struct {
-		name        string
-		jobID       int64
-		wantVerdict string
-		wantBool    int
+		name   string
+		opts   EnqueueOpts
+		output string
+		want   want
 	}{
-		{"pass", passJob.ID, "P", 1},
-		{"fail", failJob.ID, "F", 0},
+		{
+			name: "populated pass",
+			opts: EnqueueOpts{
+				GitRef: "loaders-pass", Agent: "codex", Model: "o3", Reasoning: "thorough", Branch: "feature/x",
+				BackupAgent: "claude-code", BackupModel: "opus", MinSeverity: "high",
+			},
+			output: "No issues found.\n\n## Verdict: PASS",
+			want: want{
+				model: "o3", branch: "feature/x", backupAgent: "claude-code", backupModel: "opus",
+				minSeverity: "high", verdict: "P", verdictBool: 1,
+			},
+		},
+		{
+			name:   "empty fail",
+			opts:   EnqueueOpts{GitRef: "loaders-fail", Agent: "codex"},
+			output: "- High — Bug found",
+			want:   want{verdict: "F"},
+		},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, ok := results[tc.jobID]
-			assert.True(t, ok)
-			assert.NotNil(t, res.Job.Verdict)
-			assert.Equal(t, tc.wantVerdict, *res.Job.Verdict)
-			assert.NotNil(t, res.Review)
-			if res.Review != nil {
-				assert.NotNil(t, res.Review.VerdictBool)
-				if res.Review.VerdictBool != nil {
-					assert.Equal(t, tc.wantBool, *res.Review.VerdictBool)
-				}
+			opts := tc.opts
+			opts.RepoID = repo.ID
+			opts.CommitID = createCommit(t, db, repo.ID, opts.GitRef).ID
+			job := createCompletedJobWithOptions(t, db, opts, tc.output)
+
+			loaders := map[string]func() (*Review, error){
+				"GetReviewByJobID": func() (*Review, error) { return db.GetReviewByJobID(job.ID) },
+				"GetReviewByCommitSHA": func() (*Review, error) {
+					return db.GetReviewByCommitSHA(opts.GitRef)
+				},
+				"GetJobsWithReviewsByIDs": func() (*Review, error) {
+					results, err := db.GetJobsWithReviewsByIDs([]int64{job.ID})
+					if err != nil {
+						return nil, err
+					}
+					result := results[job.ID]
+					if result.Review != nil {
+						result.Review.Job = &result.Job
+					}
+					return result.Review, nil
+				},
+			}
+			for name, load := range loaders {
+				t.Run(name, func(t *testing.T) {
+					assert := assert.New(t)
+					review, err := load()
+					require.NoError(t, err)
+					require.NotNil(t, review)
+					require.NotNil(t, review.Job)
+					require.NotNil(t, review.VerdictBool)
+					require.NotNil(t, review.Job.Verdict)
+					assert.Equal(tc.want.model, review.Job.Model)
+					assert.Equal(tc.want.branch, review.Job.Branch)
+					assert.Equal(tc.want.backupAgent, review.Job.BackupAgent)
+					assert.Equal(tc.want.backupModel, review.Job.BackupModel)
+					assert.Equal(tc.want.minSeverity, review.Job.MinSeverity)
+					assert.Equal(tc.want.verdict, *review.Job.Verdict)
+					assert.Equal(tc.want.verdictBool, *review.VerdictBool)
+				})
 			}
 		})
 	}
 }
 
-func TestGetReviewByJobIDUsesStoredVerdict(t *testing.T) {
+// TestGetReviewByJobIDMissingVerdictDoesNotParseMarkdown verifies a legacy
+// review without a stored verdict stays unrated instead of parsing its text.
+func TestGetReviewByJobIDMissingVerdictDoesNotParseMarkdown(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 
 	repo := createRepo(t, db, "/tmp/verdict-read-test")
 	commit := createCommit(t, db, repo.ID, "vread123")
 
-	t.Run("new review uses stored verdict_bool", func(t *testing.T) {
-		job := createCompletedJobWithOptions(t, db, EnqueueOpts{
-			RepoID:   repo.ID,
-			CommitID: commit.ID,
-			GitRef:   "vread123",
-			Agent:    "codex",
-		}, "No issues found.")
-
-		review, err := db.GetReviewByJobID(job.ID)
-		require.NoError(t, err, "GetReviewByJobID: %v")
-
-		assert.NotNil(t, review.VerdictBool)
-		assert.Equal(t, 1, *review.VerdictBool)
-		assert.False(t, review.Job == nil || review.Job.Verdict == nil || *review.Job.Verdict != "P")
-	})
-
-	t.Run("missing verdict does not parse Markdown", func(t *testing.T) {
-		commit2 := createCommit(t, db, repo.ID, "vread456")
-		job := createCompletedJobWithOptions(t, db, EnqueueOpts{
-			RepoID:   repo.ID,
-			CommitID: commit2.ID,
-			GitRef:   "vread456",
-			Agent:    "codex",
-		}, "No issues found.")
-
-		// Simulate legacy row by setting verdict_bool to NULL
-		if _, err := db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = NULL WHERE job_id = ?`, job.ID); err != nil {
-			require.NoError(t, err, "nullify verdict_bool: %v")
-		}
-
-		review, err := db.GetReviewByJobID(job.ID)
-		require.NoError(t, err, "GetReviewByJobID: %v")
-
-		assert.Nil(t, review.VerdictBool)
-		// Should still get correct verdict via ParseVerdict fallback
-		require.NotNil(t, review.Job)
-		assert.Nil(t, review.Job.Verdict)
-	})
-}
-
-func TestGetReviewByCommitSHAUsesStoredVerdict(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/verdict-sha-test")
-	commit := createCommit(t, db, repo.ID, "shav123")
-
-	_ = createCompletedJobWithOptions(t, db, EnqueueOpts{
+	job := createCompletedJobWithOptions(t, db, EnqueueOpts{
 		RepoID:   repo.ID,
 		CommitID: commit.ID,
-		GitRef:   "shav123",
+		GitRef:   "vread123",
 		Agent:    "codex",
-	}, "- High — Bug found")
+	}, "No issues found.")
 
-	review, err := db.GetReviewByCommitSHA("shav123")
-	require.NoError(t, err, "GetReviewByCommitSHA: %v")
+	// Simulate a legacy row by setting verdict_bool to NULL.
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = NULL WHERE job_id = ?`, job.ID)
+	require.NoError(t, err)
 
-	assert.False(t, review.VerdictBool == nil || *review.VerdictBool != 0)
-	assert.False(t, review.Job == nil || review.Job.Verdict == nil || *review.Job.Verdict != "F")
+	review, err := db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Nil(t, review.VerdictBool)
+	require.NotNil(t, review.Job)
+	assert.Nil(t, review.Job.Verdict)
 }
 
 func TestReviewLoadersUseStoredStructuredVerdict(t *testing.T) {
@@ -709,55 +608,6 @@ func TestGetRecentRangeReviewCandidates(t *testing.T) {
 	cancel()
 	_, err = db.GetRecentRangeReviewCandidates(ctx, repo.ID)
 	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestGetReviewByJobIDIncludesBranch(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/test-repo")
-
-	tests := []struct {
-		name   string
-		branch string
-		want   string
-	}{
-		{"branch populated when set", "main", "main"},
-		{"branch empty when not set", "", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			job := createCompletedJobWithOptions(t, db, EnqueueOpts{
-				RepoID: repo.ID,
-				GitRef: "sha-" + tt.name,
-				Branch: tt.branch,
-			}, "output")
-
-			review, err := db.GetReviewByJobID(job.ID)
-			require.NoError(t, err)
-			require.NotNil(t, review.Job)
-			assert.Equal(t, tt.want, review.Job.Branch)
-		})
-	}
-}
-
-func TestGetReviewByCommitSHAIncludesBranch(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/test-repo")
-
-	job := createCompletedJobWithOptions(t, db, EnqueueOpts{
-		RepoID: repo.ID,
-		GitRef: "branch-sha-test",
-		Branch: "feature/x",
-	}, "output")
-
-	review, err := db.GetReviewByCommitSHA(job.GitRef)
-	require.NoError(t, err)
-	require.NotNil(t, review.Job)
-	assert.Equal(t, "feature/x", review.Job.Branch)
 }
 
 // TestGetReviewByCommitSHAIgnoresNonReviewJobs verifies that a newer non-review

@@ -2030,53 +2030,6 @@ func TestMarkJobAgentInvoked_StaleWorkerIgnored(t *testing.T) {
 	assert.True(getJobAgentInvoked(t, db, job.ID), "current owner sets the marker")
 }
 
-func TestMinSeverityRoundTrip(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/min-sev-test")
-	commit := createCommit(t, db, repo.ID, "abc123")
-
-	// Enqueue with min_severity set
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:      repo.ID,
-		CommitID:    commit.ID,
-		GitRef:      "abc123",
-		Agent:       "test",
-		MinSeverity: "high",
-	})
-	require.NoError(t, err)
-	assert.Equal("high", job.MinSeverity)
-
-	// Claim preserves it
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	assert.Equal("high", claimed.MinSeverity)
-
-	// GetJobByID preserves it
-	got, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal("high", got.MinSeverity)
-
-	// ListJobs preserves it
-	jobs, err := db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal("high", jobs[0].MinSeverity)
-
-	// Empty MinSeverity round-trips as empty
-	job2, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:   repo.ID,
-		CommitID: commit.ID,
-		GitRef:   "def456",
-		Agent:    "test",
-	})
-	require.NoError(t, err)
-	assert.Empty(job2.MinSeverity)
-}
-
 func TestMinSeverityNormalizesOnWrite(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -2255,6 +2208,54 @@ func TestClassifyTransitionsRequireRunningOwner(t *testing.T) {
 	}
 }
 
+// TestJobColumnsRoundTrip verifies the backup, min-severity, and panel
+// columns survive enqueue and every loader that builds a full ReviewJob.
+func TestJobColumnsRoundTrip(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/job-columns-rt")
+	commit := createCommit(t, db, repo.ID, "abc123")
+	runUUID := testUUID("run-1")
+	const configJSON = `{"agent":"test","review_type":"security"}`
+
+	enqueued, err := db.EnqueueJob(EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
+		JobType: JobTypeReview, ReviewType: "security",
+		BackupAgent: "claude-code", BackupModel: "opus", MinSeverity: "high",
+		PanelRunUUID: &runUUID, PanelRole: "member", PanelName: "branch_final",
+		PanelMemberName: "security", PanelMemberIndex: 1, PanelMemberConfigJSON: configJSON,
+	})
+	require.NoError(t, err)
+	assert.False(t, enqueued.ClaimBlocked, "members are never claim_blocked")
+	byID, err := db.GetJobByID(enqueued.ID)
+	require.NoError(t, err)
+	listed, err := db.ListJobs("", "", 0, 0)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	claimed := claimJob(t, db, "worker-1")
+
+	for name, job := range map[string]*ReviewJob{
+		"EnqueueJob": enqueued, "GetJobByID": byID, "ListJobs": &listed[0], "ClaimJob": claimed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			assert.Equal("claude-code", job.BackupAgent)
+			assert.Equal("opus", job.BackupModel)
+			assert.Equal("high", job.MinSeverity)
+			assert.Equal(&runUUID, job.PanelRunUUID)
+			assert.Equal("member", job.PanelRole)
+			assert.Equal("branch_final", job.PanelName)
+			assert.Equal("security", job.PanelMemberName)
+			assert.Equal(1, job.PanelMemberIndex)
+			assert.JSONEq(configJSON, job.PanelMemberConfigJSON)
+		})
+	}
+
+	plain, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "def456", Agent: "test"})
+	require.NoError(t, err)
+	assert.Empty(t, plain.MinSeverity, "an unset min severity stays empty")
+}
+
 func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -2427,97 +2428,6 @@ func TestGetJobCounts_IncludesSkipped(t *testing.T) {
 	assert.Equal(t, 0, applied)
 	assert.Equal(t, 0, rebased)
 	assert.Equal(t, 1, skipped)
-}
-
-func TestBackupColumnsRoundTrip(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/backup-rt")
-	commit := createCommit(t, db, repo.ID, "abc123")
-
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:      repo.ID,
-		CommitID:    commit.ID,
-		GitRef:      "abc123",
-		Agent:       "test",
-		JobType:     JobTypeReview,
-		BackupAgent: "claude-code",
-		BackupModel: "opus",
-	})
-	require.NoError(t, err)
-	assert.Equal("claude-code", job.BackupAgent)
-	assert.Equal("opus", job.BackupModel)
-
-	got, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal("claude-code", got.BackupAgent)
-	assert.Equal("opus", got.BackupModel)
-
-	// ListJobs and ClaimJob build the same full ReviewJob and must round-trip too.
-	jobs, err := db.ListJobs("", "", 0, 0)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal("claude-code", jobs[0].BackupAgent)
-	assert.Equal("opus", jobs[0].BackupModel)
-
-	claimed := claimJob(t, db, "worker-1")
-	assert.Equal("claude-code", claimed.BackupAgent)
-	assert.Equal("opus", claimed.BackupModel)
-}
-
-func TestGetJobsToSyncIncludesBackupColumns(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	machineID, err := db.GetMachineID()
-	require.NoError(t, err)
-
-	repo := createRepo(t, db, "/tmp/backup-sync")
-	commit := createCommit(t, db, repo.ID, "abc123")
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test",
-		JobType: JobTypeReview, BackupAgent: "gemini", BackupModel: "gemini-2.5-pro",
-	})
-	require.NoError(t, err)
-	setStatus(t, db, job.ID, JobStatusDone)
-
-	jobs, err := db.GetJobsToSync(machineID, 100)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	assert.Equal("gemini", jobs[0].BackupAgent)
-	assert.Equal("gemini-2.5-pro", jobs[0].BackupModel)
-}
-
-func TestUpsertPulledJobRoundTripsBackupColumns(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/backup-pull")
-
-	pulled := PulledJob{
-		UUID:            testUUID("backup-uuid-1"),
-		GitRef:          "abc123",
-		Agent:           "test",
-		Reasoning:       "thorough",
-		JobType:         JobTypeReview,
-		Status:          "done",
-		EnqueuedAt:      time.Now(),
-		UpdatedAt:       time.Now(),
-		SourceMachineID: testUUID("remote-machine"),
-		BackupAgent:     "copilot",
-		BackupModel:     "gpt-5",
-	}
-	require.NoError(t, db.UpsertPulledJob(pulled, repo.ID, nil))
-
-	var ba, bm string
-	row := db.QueryRowContext(t.Context(),
-		`SELECT COALESCE(backup_agent,''), COALESCE(backup_model,'') FROM review_jobs WHERE uuid = ?`, pulled.UUID,
-	)
-	require.NoError(t, row.Scan(&ba, &bm))
-	assert.Equal("copilot", ba)
-	assert.Equal("gpt-5", bm)
 }
 
 func TestClaimJobHydratesUUID(t *testing.T) {
