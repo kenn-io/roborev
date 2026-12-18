@@ -92,20 +92,12 @@ func parseInsecureJWT(t *testing.T, token string) (map[string]any, map[string]an
 	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	require.NoError(t, err, "decode header")
 	var header map[string]any
-	if err := json.Unmarshal(headerBytes, &header); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "parse header: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(headerBytes, &header))
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	require.NoError(t, err, "decode payload")
 	var payload map[string]any
-	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "parse payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(payloadBytes, &payload))
 	return header, payload
 }
 
@@ -141,16 +133,8 @@ func TestSignJWT_Structure(t *testing.T) {
 
 	header, payload := parseInsecureJWT(t, jwt)
 
-	if header["alg"] != "RS256" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected alg RS256, got %v", header["alg"])
-	}
-	if header["typ"] != "JWT" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected typ JWT, got %v", header["typ"])
-	}
+	assert.Equal(t, "RS256", header["alg"])
+	assert.Equal(t, "JWT", header["typ"])
 
 	iss, ok := payload["iss"].(float64)
 	assert.False(t, !ok || int64(iss) != testAppID, "expected iss=%d, got %v", testAppID, payload["iss"])
@@ -158,19 +142,10 @@ func TestSignJWT_Structure(t *testing.T) {
 	iat, ok := payload["iat"].(float64)
 	require.True(t, ok, "missing iat")
 	exp, ok := payload["exp"].(float64)
-	if !ok {
-		require.Condition(t, func() bool {
-			return false
+	require.True(t, ok, "missing exp")
 
-			// assert relative invariants to avoid flaky tests under slow execution
-		}, "missing exp")
-	}
-
-	if exp-iat != 660 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected duration (exp-iat) to be 660s, got %v", exp-iat)
-	}
+	// assert relative invariants to avoid flaky tests under slow execution
+	assert.InDelta(t, 660, exp-iat, 0, "duration (exp-iat) in seconds")
 
 	now := float64(time.Now().Unix())
 	assert.False(t, iat > now+60 || iat < now-600, "iat %v out of bounds (now: %v)", iat, now)

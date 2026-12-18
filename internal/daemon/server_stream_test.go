@@ -55,21 +55,9 @@ func TestHandleStreamEvents(t *testing.T) {
 			<-done
 
 			// Check headers
-			if ct := w.Header().Get("Content-Type"); ct != "application/x-ndjson" {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected Content-Type 'application/x-ndjson', got '%s'", ct)
-			}
-			if cc := w.Header().Get("Cache-Control"); cc != "no-cache" {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected Cache-Control 'no-cache', got '%s'", cc)
-			}
-			if conn := w.Header().Get("Connection"); conn != "keep-alive" {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected Connection 'keep-alive', got '%s'", conn)
-			}
+			assert.Equal(t, "application/x-ndjson", w.Header().Get("Content-Type"))
+			assert.Equal(t, "no-cache", w.Header().Get("Cache-Control"))
+			assert.Equal(t, "keep-alive", w.Header().Get("Connection"))
 		})
 	})
 
@@ -142,11 +130,7 @@ func TestHandleStreamEvents(t *testing.T) {
 					continue
 				}
 				var ev Event
-				if err := json.Unmarshal([]byte(line), &ev); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "Failed to parse JSONL line: %v, line: %s", err, line)
-				}
+				require.NoError(t, json.Unmarshal([]byte(line), &ev))
 				events = append(events, ev)
 			}
 
@@ -215,22 +199,14 @@ func TestHandleStreamEvents(t *testing.T) {
 					continue
 				}
 				var raw map[string]any
-				if err := json.Unmarshal([]byte(line), &raw); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "Failed to parse JSONL: %v", err)
-				}
+				require.NoError(t, json.Unmarshal([]byte(line), &raw))
 				rawEvents = append(rawEvents, raw)
 			}
 
 			expectedTypes := []string{"review.started", "review.completed", "review.failed", "review.canceled"}
 			require.Len(t, rawEvents, len(expectedTypes), "Expected %d events, got %d", len(expectedTypes), len(rawEvents))
 			for i, exp := range expectedTypes {
-				if rawEvents[i]["type"] != exp {
-					assert.Condition(t, func() bool {
-						return false
-					}, "Event %d: expected type '%s', got '%v'", i, exp, rawEvents[i]["type"])
-				}
+				assert.Equal(t, exp, rawEvents[i]["type"], "Event %d", i)
 			}
 
 			// Verify error field is present (key exists) for failed event and absent for others
@@ -239,15 +215,7 @@ func TestHandleStreamEvents(t *testing.T) {
 				require.True(t, ok, "Event %d: 'type' key missing or not a string", i)
 				errorVal, hasError := raw["error"]
 				if eventType == "review.failed" {
-					if !hasError {
-						assert.Condition(t, func() bool {
-							return false
-						}, "Expected 'error' key present in review.failed event")
-					} else if errorStr, ok := errorVal.(string); !ok || errorStr != "connection refused" {
-						assert.Condition(t, func() bool {
-							return false
-						}, "Expected error 'connection refused', got %v", errorVal)
-					}
+					assert.Equal(t, "connection refused", errorVal)
 				} else {
 					assert.False(t, hasError, "Unexpected 'error' key in %s event", eventType)
 				}
@@ -259,15 +227,7 @@ func TestHandleStreamEvents(t *testing.T) {
 				require.True(t, ok, "Event %d: 'type' key missing or not a string", i)
 				verdictVal, hasVerdict := raw["verdict"]
 				if eventType == "review.completed" {
-					if !hasVerdict {
-						assert.Condition(t, func() bool {
-							return false
-						}, "Expected 'verdict' key present in review.completed event")
-					} else if verdictStr, ok := verdictVal.(string); !ok || verdictStr != "pass" {
-						assert.Condition(t, func() bool {
-							return false
-						}, "Expected verdict 'pass', got %v", verdictVal)
-					}
+					assert.Equal(t, "pass", verdictVal)
 				} else {
 					assert.False(t, hasVerdict, "Unexpected 'verdict' key in %s event", eventType)
 				}
@@ -321,11 +281,7 @@ func TestHandleStreamEvents(t *testing.T) {
 					continue
 				}
 				var ev Event
-				if err := json.Unmarshal([]byte(line), &ev); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "Failed to parse JSONL line: %v", err)
-				}
+				require.NoError(t, json.Unmarshal([]byte(line), &ev))
 				events = append(events, ev)
 			}
 
@@ -376,11 +332,7 @@ func TestHandleStreamEvents(t *testing.T) {
 					continue
 				}
 				var ev Event
-				if err := json.Unmarshal([]byte(line), &ev); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "Failed to parse JSONL line: %v", err)
-				}
+				require.NoError(t, json.Unmarshal([]byte(line), &ev))
 				events = append(events, ev)
 			}
 

@@ -31,11 +31,7 @@ func TestHandleBatchJobs(t *testing.T) {
 	job1, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc123", Agent: "test"})
 	require.NoError(t, err)
 	setJobStatus(t, db, job1.ID, storage.JobStatusRunning)
-	if err := testutil.CompleteReviewFixture(db, job1.ID, "test", "p1", "o1"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed for job1: %v", err)
-	}
+	require.NoError(t, testutil.CompleteReviewFixture(db, job1.ID, "test", "p1", "o1"))
 
 	// Job 2: no review
 	job2, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "def456", Agent: "test"})
@@ -129,11 +125,7 @@ func TestHandleRemap(t *testing.T) {
 
 	// Set up a git repo so the remap route can resolve paths.
 	repoDir := filepath.Join(tmpDir, "remap-repo")
-	if err := os.MkdirAll(repoDir, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, err)
-	}
+	require.NoError(t, os.MkdirAll(repoDir, 0o755))
 	for _, args := range [][]string{
 		{"init"},
 		{"config", "user.email", "test@test.com"},
@@ -141,11 +133,8 @@ func TestHandleRemap(t *testing.T) {
 	} {
 		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir = repoDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git %v: %s: %v", args, out, err)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%v: %s", args, out)
 	}
 
 	// Resolve symlinks to get the canonical path
@@ -212,18 +201,11 @@ func TestHandleRemap(t *testing.T) {
 	t.Run("remap with unregistered repo returns 404", func(t *testing.T) {
 		// Create a valid git repo that is NOT registered in the DB
 		unregistered := filepath.Join(tmpDir, "unregistered-repo")
-		if err := os.MkdirAll(unregistered, 0o755); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
+		require.NoError(t, os.MkdirAll(unregistered, 0o755))
 		cmd := exec.CommandContext(t.Context(), "git", "init")
 		cmd.Dir = unregistered
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %v", out, err)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
 
 		reqData := RemapRequest{
 			RepoPath: unregistered,
@@ -348,13 +330,7 @@ func TestHandleGetReviewJobIDParsing(t *testing.T) {
 	claimed, err := db.ClaimJob("test-worker")
 	require.NoError(t, err, "ClaimJob")
 	require.False(t, claimed == nil || claimed.ID != job.ID, "ClaimJob: expected job %d", job.ID)
-	if err := testutil.CompleteReviewFixture(db,
-		job.ID, "test", "prompt", "review output",
-	); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob: %v", err)
-	}
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "review output"))
 
 	tests := []struct {
 		name       string
@@ -994,18 +970,10 @@ func TestHandleFixJobAgentAvailability(t *testing.T) {
 	gitOnlyDir := t.TempDir()
 	if runtime.GOOS == "windows" {
 		wrapper := fmt.Sprintf("@\"%s\" %%*\r\n", gitPath)
-		if err := os.WriteFile(filepath.Join(gitOnlyDir, "git.cmd"), []byte(wrapper), 0o755); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(gitOnlyDir, "git.cmd"), []byte(wrapper), 0o755))
 	} else {
 		wrapper := fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\"\n", gitPath)
-		if err := os.WriteFile(filepath.Join(gitOnlyDir, "git"), []byte(wrapper), 0o755); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(gitOnlyDir, "git"), []byte(wrapper), 0o755))
 	}
 
 	tests := []struct {
@@ -1045,11 +1013,7 @@ func TestHandleFixJobAgentAvailability(t *testing.T) {
 					name = bin + ".cmd"
 					content = "@exit /b 0\r\n"
 				}
-				if err := os.WriteFile(filepath.Join(mockDir, name), []byte(content), 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, err)
-				}
+				require.NoError(t, os.WriteFile(filepath.Join(mockDir, name), []byte(content), 0o755))
 			}
 			origPath := os.Getenv("PATH")
 			os.Setenv("PATH", mockDir+string(os.PathListSeparator)+gitOnlyDir)

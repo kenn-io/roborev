@@ -1105,11 +1105,8 @@ func TestHandleAddCommentWithoutReview(t *testing.T) {
 	setJobStatus(t, db, job.ID, storage.JobStatusRunning)
 
 	// Verify no review exists
-	if _, err := db.GetReviewByJobID(job.ID); err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected no review to exist for job")
-	}
+	_, err := db.GetReviewByJobID(job.ID)
+	require.Error(t, err, "Expected no review to exist for job")
 
 	// Add comment - should succeed even without a review
 	reqData := AddCommentRequest{

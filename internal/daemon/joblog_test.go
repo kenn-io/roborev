@@ -160,11 +160,7 @@ func TestJobLogWriter(t *testing.T) {
 		require.NoError(t, err, "Write error")
 		assert.Equal(t, 7, n, "Write returned %d, want 7", n)
 
-		if err := w.Close(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Close: %v", err)
-		}
+		require.NoError(t, w.Close())
 		data, _ := os.ReadFile(JobLogPath(200))
 		assert.Equal(t, "line 1\nline 2\n", string(data), "contents = %q", data)
 	})
@@ -267,40 +263,18 @@ func TestJobLogWriter(t *testing.T) {
 		})
 
 		logsDir := filepath.Join(filepath.Dir(JobLogDir()))
-		if err := os.MkdirAll(logsDir, 0o700); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "MkdirAll: %v", err)
-		}
-		if err := os.WriteFile(JobLogDir(), []byte("blocked"), 0o600); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "WriteFile: %v", err)
-		}
+		require.NoError(t, os.MkdirAll(logsDir, 0o700))
+		require.NoError(t, os.WriteFile(JobLogDir(), []byte("blocked"), 0o600))
 
 		w := newJobLogWriter(201)
-		if _, err := w.Write([]byte("line 1\n")); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Write while blocked: %v", err)
-		}
+		_, err := w.Write([]byte("line 1\n"))
+		require.NoError(t, err)
 
-		if err := os.Remove(JobLogDir()); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Remove blocker: %v", err)
-		}
+		require.NoError(t, os.Remove(JobLogDir()))
 
-		if _, err := w.Write([]byte("line 2\n")); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Write after recovery: %v", err)
-		}
-		if err := w.Close(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Close: %v", err)
-		}
+		_, err = w.Write([]byte("line 2\n"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
 
 		data, err := os.ReadFile(JobLogPath(201))
 		require.NoError(t, err, "ReadFile")
@@ -316,34 +290,15 @@ func TestJobLogWriter(t *testing.T) {
 		})
 
 		logsDir := filepath.Join(filepath.Dir(JobLogDir()))
-		if err := os.MkdirAll(logsDir, 0o700); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "MkdirAll: %v", err)
-		}
-		if err := os.WriteFile(JobLogDir(), []byte("blocked"), 0o600); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "WriteFile: %v", err)
-		}
+		require.NoError(t, os.MkdirAll(logsDir, 0o700))
+		require.NoError(t, os.WriteFile(JobLogDir(), []byte("blocked"), 0o600))
 
 		w := newJobLogWriter(202)
-		if _, err := w.Write([]byte("buffered\n")); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Write while blocked: %v", err)
-		}
+		_, err := w.Write([]byte("buffered\n"))
+		require.NoError(t, err)
 
-		if err := os.Remove(JobLogDir()); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Remove blocker: %v", err)
-		}
-		if err := w.Close(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Close: %v", err)
-		}
+		require.NoError(t, os.Remove(JobLogDir()))
+		require.NoError(t, w.Close())
 
 		data, err := os.ReadFile(JobLogPath(202))
 		require.NoError(t, err, "ReadFile")
@@ -356,16 +311,9 @@ func TestJobLogWriter(t *testing.T) {
 		defer w.Close()
 
 		mw := io.MultiWriter(w, failingWriter{})
-		if _, err := mw.Write([]byte("persist me\n")); err == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected companion writer failure")
-		}
-		if err := w.Close(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Close: %v", err)
-		}
+		_, err := mw.Write([]byte("persist me\n"))
+		require.Error(t, err, "expected companion writer failure")
+		require.NoError(t, w.Close())
 
 		data, err := os.ReadFile(JobLogPath(203))
 		require.NoError(t, err, "ReadFile")
@@ -376,33 +324,14 @@ func TestJobLogWriter(t *testing.T) {
 		pw := &partialErrorWriteCloser{partial: 3}
 		w := &jobLogWriter{jobID: 204, f: pw}
 
-		if _, err := w.Write([]byte("abcdef")); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Write: %v", err)
-		}
-		if got := pw.String(); got != "abc" {
-			require.Condition(t, func() bool {
-				return false
-			}, "written prefix = %q, want %q", got, "abc")
-		}
-		if got := w.buf.String(); got != "def" {
-			require.Condition(t, func() bool {
-				return false
-			}, "buffered suffix = %q, want %q", got, "def")
-		}
+		_, err := w.Write([]byte("abcdef"))
+		require.NoError(t, err)
+		require.Equal(t, "abc", pw.String())
+		require.Equal(t, "def", w.buf.String())
 
 		w.f = pw
-		if err := w.Close(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Close: %v", err)
-		}
-		if got := pw.String(); got != "abcdef" {
-			require.Condition(t, func() bool {
-				return false
-			}, "final content = %q, want %q", got, "abcdef")
-		}
+		require.NoError(t, w.Close())
+		require.Equal(t, "abcdef", pw.String())
 	})
 
 	t.Run("partial_flush_trims_written_prefix", func(t *testing.T) {
@@ -412,27 +341,11 @@ func TestJobLogWriter(t *testing.T) {
 
 		err := w.flushBufferedLocked()
 		require.Error(t, err)
-		if got := pw.String(); got != "abc" {
-			require.Condition(t, func() bool {
-				return false
-			}, "written prefix = %q, want %q", got, "abc")
-		}
-		if got := w.buf.String(); got != "def" {
-			require.Condition(t, func() bool {
-				return false
-			}, "remaining buffer = %q, want %q", got, "def")
-		}
+		require.Equal(t, "abc", pw.String())
+		require.Equal(t, "def", w.buf.String())
 
-		if err := w.flushBufferedLocked(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "second flush: %v", err)
-		}
-		if got := pw.String(); got != "abcdef" {
-			require.Condition(t, func() bool {
-				return false
-			}, "final content = %q, want %q", got, "abcdef")
-		}
+		require.NoError(t, w.flushBufferedLocked())
+		require.Equal(t, "abcdef", pw.String())
 	})
 
 	t.Run("partial_notice_flush_preserves_order_before_buffer", func(t *testing.T) {
@@ -443,32 +356,12 @@ func TestJobLogWriter(t *testing.T) {
 
 		err := w.flushBufferedLocked()
 		require.Error(t, err)
-		if got := pw.String(); got != "NOT" {
-			require.Condition(t, func() bool {
-				return false
-			}, "written prefix = %q, want %q", got, "NOT")
-		}
-		if got := w.notice.String(); got != "ICE" {
-			require.Condition(t, func() bool {
-				return false
-			}, "remaining notice = %q, want %q", got, "ICE")
-		}
-		if got := w.buf.String(); got != "tail" {
-			require.Condition(t, func() bool {
-				return false
-			}, "buffer should remain queued until notice completes, got %q", got)
-		}
+		require.Equal(t, "NOT", pw.String())
+		require.Equal(t, "ICE", w.notice.String())
+		require.Equal(t, "tail", w.buf.String(), "buffer should remain queued until notice completes")
 
-		if err := w.flushBufferedLocked(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "second flush: %v", err)
-		}
-		if got := pw.String(); got != "NOTICEtail" {
-			require.Condition(t, func() bool {
-				return false
-			}, "final content = %q, want %q", got, "NOTICEtail")
-		}
+		require.NoError(t, w.flushBufferedLocked())
+		require.Equal(t, "NOTICEtail", pw.String())
 	})
 }
 

@@ -158,7 +158,7 @@ func TestHandleListRepos(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		assert.Empty(t, response.Repos, "Expected 0 repos, got %d", len(response.Repos))
+		assert.Empty(t, response.Repos)
 		assert.Equal(t, 0, response.TotalCount)
 	})
 
@@ -362,7 +362,7 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		assert.Empty(t, response.Repos, "Expected 0 repos for nonexistent prefix, got %d", len(response.Repos))
+		assert.Len(t, response.Repos, 0, "Expected 0 repos for nonexistent prefix, got %d", len(response.Repos))
 	})
 
 	// Set branches on workspace repos: repo1 jobs 1,2=main, 3=feature; repo2 jobs 4,5=main
@@ -580,11 +580,8 @@ func TestHandleRegisterRepo(t *testing.T) {
 
 		// Add a remote so identity resolves to something meaningful
 		remoteCmd := exec.CommandContext(t.Context(), "git", "-C", repoDir, "remote", "add", "origin", "https://github.com/test/testrepo.git")
-		if out, err := remoteCmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git remote add failed: %v\n%s", err, out)
-		}
+		out, err := remoteCmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
 
 		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{
 			"repo_path": repoDir,

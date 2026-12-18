@@ -262,19 +262,9 @@ func TestHandleJobLog(t *testing.T) {
 	t.Run("returns log content with headers", func(t *testing.T) {
 		// Create a log file
 		logDir := JobLogDir()
-		if err := os.MkdirAll(logDir, 0o755); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "MkdirAll: %v", err)
-		}
+		require.NoError(t, os.MkdirAll(logDir, 0o755))
 		logContent := `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}` + "\n"
-		if err := os.WriteFile(
-			JobLogPath(job.ID), []byte(logContent), 0o644,
-		); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "WriteFile: %v", err)
-		}
+		require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o644))
 
 		req := httptest.NewRequestWithContext(t.Context(),
 			http.MethodGet,
@@ -285,16 +275,8 @@ func TestHandleJobLog(t *testing.T) {
 		server.httpServer.Handler.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
-		if ct := w.Header().Get("Content-Type"); ct != "application/x-ndjson" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected Content-Type application/x-ndjson, got %q", ct)
-		}
-		if js := w.Header().Get("X-Job-Status"); js != "queued" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected X-Job-Status queued, got %q", js)
-		}
+		assert.Equal(t, "application/x-ndjson", w.Header().Get("Content-Type"))
+		assert.Equal(t, "queued", w.Header().Get("X-Job-Status"))
 		assert.Equal(t, "test", w.Header().Get("X-Job-Agent"))
 		assert.Empty(t, w.Header().Get("X-Job-Source"))
 		assert.Equal(t, logContent, w.Body.String())
@@ -303,14 +285,9 @@ func TestHandleJobLog(t *testing.T) {
 	t.Run("running job with no log returns empty 200", func(t *testing.T) {
 		// Claim the existing queued job to move it to "running"
 		claimed, err := db.ClaimJob("worker-test")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
+		require.NoError(t, err, "ClaimJob")
 
-				// Remove any log file to simulate startup race
-			}, "ClaimJob: %v", err)
-		}
-
+		// Remove any log file to simulate startup race
 		os.Remove(JobLogPath(claimed.ID))
 
 		req := httptest.NewRequestWithContext(t.Context(),
@@ -322,11 +299,7 @@ func TestHandleJobLog(t *testing.T) {
 		server.httpServer.Handler.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
-		if js := w.Header().Get("X-Job-Status"); js != "running" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected X-Job-Status running, got %q", js)
-		}
+		assert.Equal(t, "running", w.Header().Get("X-Job-Status"))
 		assert.Equal(t, 0, w.Body.Len(), "expected empty body, got %q", w.Body.String())
 	})
 
@@ -355,30 +328,15 @@ func TestHandleJobLogOffset(t *testing.T) {
 		GitRef: "def456",
 		Agent:  "test",
 	})
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
+	require.NoError(t, err, "EnqueueJob")
 
-			// Create log file with two JSONL lines.
-		}, "EnqueueJob: %v", err)
-	}
-
+	// Create log file with two JSONL lines.
 	logDir := JobLogDir()
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "MkdirAll: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(logDir, 0o755))
 	line1 := `{"type":"assistant","message":{"content":[{"type":"text","text":"first"}]}}` + "\n"
 	line2 := `{"type":"assistant","message":{"content":[{"type":"text","text":"second"}]}}` + "\n"
 	logContent := line1 + line2
-	if err := os.WriteFile(
-		JobLogPath(job.ID), []byte(logContent), 0o644,
-	); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "WriteFile: %v", err)
-	}
+	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(logContent), 0o644))
 
 	t.Run("offset=0 returns full content", func(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(),
@@ -506,11 +464,8 @@ func TestHandleJobLogOffset(t *testing.T) {
 	t.Run("running job snaps to newline boundary", func(t *testing.T) {
 		// Claim the existing queued job first so the next
 		// ClaimJob picks up job2.
-		if _, err := db.ClaimJob("worker-drain"); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ClaimJob (drain): %v", err)
-		}
+		_, err := db.ClaimJob("worker-drain")
+		require.NoError(t, err)
 
 		// Create a new running job with a partial line at end.
 		job2, err := db.EnqueueJob(storage.EnqueueOpts{
@@ -519,25 +474,13 @@ func TestHandleJobLogOffset(t *testing.T) {
 			Agent:  "codex",
 		})
 		require.NoError(t, err, "EnqueueJob")
-		if _, err := db.ClaimJob("worker-test2"); err != nil {
-			require.Condition(t, func() bool {
-				return false
+		_, err = db.ClaimJob("worker-test2")
+		require.NoError(t, err, "ClaimJob")
 
-				// Write a complete line + partial line.
-			}, "ClaimJob: %v", err)
-		}
-
+		// Write a complete line + partial line.
 		completeLine := `{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}` + "\n"
 		partialLine := `{"type":"assistant","message":{"content":`
-		if err := os.WriteFile(
-			JobLogPath(job2.ID),
-			[]byte(completeLine+partialLine),
-			0o644,
-		); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "WriteFile: %v", err)
-		}
+		require.NoError(t, os.WriteFile(JobLogPath(job2.ID), []byte(completeLine+partialLine), 0o644))
 
 		req := httptest.NewRequestWithContext(t.Context(),
 			http.MethodGet,
@@ -860,10 +803,7 @@ func writeTempFile(t *testing.T, data []byte) *os.File {
 	f, err := os.CreateTemp(t.TempDir(), "logtest-*")
 	require.NoError(t, err, "CreateTemp")
 	t.Cleanup(func() { f.Close() })
-	if _, err := f.Write(data); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Write: %v", err)
-	}
+	_, err = f.Write(data)
+	require.NoError(t, err)
 	return f
 }

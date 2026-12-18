@@ -368,11 +368,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	// Create .roborev.toml with excluded_branches
 	repoConfig := filepath.Join(repoDir, ".roborev.toml")
 	configContent := `excluded_branches = ["wip-feature", "draft"]`
-	if err := os.WriteFile(repoConfig, []byte(configContent), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to write repo config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
 	t.Run("enqueue on excluded branch returns skipped", func(t *testing.T) {
 		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
@@ -775,11 +771,7 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 	testRepo := testutil.InitTestGitRepo(t, repoDir)
 
 	testRepo.CheckoutNewBranch("feature/session")
-	if branch := gitpkg.GetCurrentBranch(repoDir); branch != "feature/session" {
-		require.Condition(t, func() bool {
-			return false
-		}, "current branch = %q, want %q", branch, "feature/session")
-	}
+	require.Equal(t, "feature/session", gitpkg.GetCurrentBranch(repoDir))
 
 	reuseSessions := true
 	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
@@ -985,11 +977,8 @@ func TestHandleEnqueueBranchFallback(t *testing.T) {
 
 	// Switch to a named branch
 	branchCmd := exec.CommandContext(t.Context(), "git", "-C", repoDir, "checkout", "-b", "my-feature")
-	if out, err := branchCmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "git checkout failed: %v\n%s", err, out)
-	}
+	out, err := branchCmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 
 	// Enqueue with empty branch field
 	reqData := EnqueueRequest{
@@ -1133,7 +1122,7 @@ func TestHandleListJobsByID(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		assert.Empty(t, response.Jobs, "Expected 0 jobs for non-existent ID, got %d", len(response.Jobs))
+		assert.Empty(t, response.Jobs, "jobs for non-existent ID")
 	})
 
 	t.Run("returns error for invalid job ID", func(t *testing.T) {
@@ -1418,11 +1407,7 @@ func TestResolveSingleAgentAvailability(t *testing.T) {
 			mockDir := t.TempDir()
 			for _, bin := range tt.mockBinaries {
 				name, content := mockAgentPathStub(bin)
-				if err := os.WriteFile(filepath.Join(mockDir, name), []byte(content), 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, err)
-				}
+				require.NoError(t, os.WriteFile(filepath.Join(mockDir, name), []byte(content), 0o755))
 			}
 			os.Setenv("PATH", mockDir)
 			t.Cleanup(func() { os.Setenv("PATH", origPath) })
@@ -1465,29 +1450,19 @@ func TestHandleEnqueueWorktreeGitDirIsolation(t *testing.T) {
 	// Create a worktree
 	worktreeDir := filepath.Join(tmpDir, "worktree")
 	wtCmd := exec.CommandContext(t.Context(), "git", "-C", mainRepo, "worktree", "add", "-b", "wt-branch", worktreeDir)
-	if out, err := wtCmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "git worktree add failed: %v\n%s", err, out)
-	}
+	out, err := wtCmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 
 	// Make a new commit in the worktree so HEAD differs (commit B)
 	wtFile := filepath.Join(worktreeDir, "worktree-file.txt")
-	if err := os.WriteFile(wtFile, []byte("worktree content"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(wtFile, []byte("worktree content"), 0o644))
 	for _, args := range [][]string{
 		{"git", "-C", worktreeDir, "add", "."},
 		{"git", "-C", worktreeDir, "commit", "-m", "worktree commit"},
 	} {
 		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "%v failed: %v\n%s", args, err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%v: %s", args, out)
 	}
 	commitB := testutil.GetHeadSHA(t, worktreeDir)
 
@@ -1549,21 +1524,14 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 
 	// Add a second commit so we have a range
 	testFile := filepath.Join(repoDir, "second.txt")
-	if err := os.WriteFile(testFile, []byte("second"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, err)
-	}
+	require.NoError(t, os.WriteFile(testFile, []byte("second"), 0o644))
 	for _, args := range [][]string{
 		{"git", "-C", repoDir, "add", "."},
 		{"git", "-C", repoDir, "commit", "-m", "second"},
 	} {
 		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "%v failed: %v\n%s", args, err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%v: %s", args, out)
 	}
 	endSHA, err := gitpkg.ResolveSHA(repoDir, "HEAD")
 	require.NoError(t, err, "resolve end SHA")
@@ -2005,16 +1973,8 @@ func TestHandleEnqueueBackupAgentUsesBackupModel(t *testing.T) {
 		gitWrapper = fmt.Appendf(nil, "#!/bin/sh\nexec %q \"$@\"\n", gitPath)
 	}
 	claudePath := filepath.Join(binDir, claudeName)
-	if err := os.WriteFile(claudePath, claudeScript, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write fake claude: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(binDir, gitName), gitWrapper, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write git wrapper: %v", err)
-	}
+	require.NoError(t, os.WriteFile(claudePath, claudeScript, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, gitName), gitWrapper, 0o755))
 	t.Setenv("PATH", binDir)
 
 	repoDir := t.TempDir()

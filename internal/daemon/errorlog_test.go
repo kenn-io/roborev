@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -36,11 +35,7 @@ func TestNewErrorLog(t *testing.T) {
 	_, path := createTestErrorLog(t)
 
 	// Verify file was created
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Error log file was not created")
-	}
+	assert.FileExists(t, path, "Error log file was not created")
 }
 
 func TestErrorLogLog(t *testing.T) {
@@ -56,18 +51,10 @@ func TestErrorLogLog(t *testing.T) {
 
 	var entry ErrorEntry
 	decoder := json.NewDecoder(bytes.NewReader(content))
-	if err := decoder.Decode(&entry); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to parse error entry: %v", err)
-	}
+	require.NoError(t, decoder.Decode(&entry))
 
 	// Verify no trailing data
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected EOF after first entry, got %v", err)
-	}
+	require.ErrorIs(t, decoder.Decode(&struct{}{}), io.EOF, "expected EOF after first entry")
 
 	entry.Timestamp = time.Time{} // Clear timestamp for comparison
 	expected := ErrorEntry{
@@ -76,11 +63,7 @@ func TestErrorLogLog(t *testing.T) {
 		Message:   "test error message",
 		JobID:     123,
 	}
-	if entry != expected {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected entry %+v, got %+v", expected, entry)
-	}
+	assert.Equal(t, expected, entry)
 }
 
 func TestErrorLogRecent(t *testing.T) {
