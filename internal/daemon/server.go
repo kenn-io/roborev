@@ -1846,70 +1846,56 @@ func (s *Server) humaListJobs(
 		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(ids), storage.WithHistoryCheckout(id)}
 		repo = ""
 	}
-	listOpts := append(remoteJobOptions(ctx), historyOpts...)
+	// scope selects the population that both the listing and its stats describe.
+	scope := append(remoteJobOptions(ctx), historyOpts...)
+	if input.GitRef != "" {
+		scope = append(scope, storage.WithGitRef(input.GitRef))
+	}
+	if input.Search != "" {
+		scope = append(scope, storage.WithSearch(input.Search))
+	}
+	if input.AnalysisType != "" {
+		scope = append(scope, storage.WithAnalysisType(input.AnalysisType))
+	}
+	for _, file := range input.AnalysisFile {
+		if file != "" {
+			scope = append(scope, storage.WithAnalysisFile(file))
+		}
+	}
+	if input.BranchEmpty == "true" {
+		scope = append(scope, storage.WithEmptyBranch())
+	} else if input.Branch != "" {
+		if input.BranchIncludeEmpty == "true" {
+			scope = append(scope, storage.WithBranchOrEmpty(input.Branch))
+		} else {
+			scope = append(scope, storage.WithBranch(input.Branch))
+		}
+	}
+	if input.JobType != "" {
+		scope = append(scope, storage.WithJobType(input.JobType))
+	}
+	if input.ExcludeJobType != "" {
+		scope = append(scope, storage.WithExcludeJobType(input.ExcludeJobType))
+	}
+	if input.HideClassifyJobs == "true" {
+		scope = append(scope, storage.WithHideClassifyJobs())
+	}
+	if len(repoPathsFilter) > 0 {
+		scope = append(scope, storage.WithRepoPaths(repoPathsFilter))
+	}
+	if repoPrefix != "" && len(repoPaths) == 0 {
+		scope = append(scope, storage.WithRepoPrefix(repoPrefix))
+	}
+
+	listOpts := slices.Clone(scope)
 	if input.OmitPrompt == "true" {
 		listOpts = append(listOpts, storage.WithoutPrompt())
 	}
 	if input.IncludeFindings == "true" {
 		listOpts = append(listOpts, storage.WithFindingCounts())
 	}
-	if input.GitRef != "" {
-		listOpts = append(
-			listOpts, storage.WithGitRef(input.GitRef),
-		)
-	}
-	if input.Search != "" {
-		listOpts = append(listOpts, storage.WithSearch(input.Search))
-	}
-	if input.AnalysisType != "" {
-		listOpts = append(listOpts, storage.WithAnalysisType(input.AnalysisType))
-	}
-	for _, file := range input.AnalysisFile {
-		if file != "" {
-			listOpts = append(listOpts, storage.WithAnalysisFile(file))
-		}
-	}
-	if input.BranchEmpty == "true" {
-		listOpts = append(listOpts, storage.WithEmptyBranch())
-	} else if input.Branch != "" {
-		if input.BranchIncludeEmpty == "true" {
-			listOpts = append(
-				listOpts,
-				storage.WithBranchOrEmpty(input.Branch),
-			)
-		} else {
-			listOpts = append(
-				listOpts, storage.WithBranch(input.Branch),
-			)
-		}
-	}
 	if input.Closed == "true" || input.Closed == "false" {
-		listOpts = append(
-			listOpts,
-			storage.WithClosed(input.Closed == "true"),
-		)
-	}
-	if input.JobType != "" {
-		listOpts = append(
-			listOpts, storage.WithJobType(input.JobType),
-		)
-	}
-	if input.ExcludeJobType != "" {
-		listOpts = append(
-			listOpts,
-			storage.WithExcludeJobType(input.ExcludeJobType),
-		)
-	}
-	if input.HideClassifyJobs == "true" {
-		listOpts = append(listOpts, storage.WithHideClassifyJobs())
-	}
-	if len(repoPathsFilter) > 0 {
-		listOpts = append(listOpts, storage.WithRepoPaths(repoPathsFilter))
-	}
-	if repoPrefix != "" && len(repoPaths) == 0 {
-		listOpts = append(
-			listOpts, storage.WithRepoPrefix(repoPrefix),
-		)
+		listOpts = append(listOpts, storage.WithClosed(input.Closed == "true"))
 	}
 	if input.Cursor != "" && input.Before > 0 {
 		return nil, huma.Error400BadRequest("cursor and before are mutually exclusive")
@@ -2010,64 +1996,13 @@ func (s *Server) humaListJobs(
 	// listing: queue consumers use Stats to report both open and closed totals.
 	// FilteredStats below carries the exact closed-filtered counts for browser
 	// views that need counts matching the visible rows.
-	statsOpts := append(remoteJobOptions(ctx), historyOpts...)
+	statsOpts := slices.Clone(scope)
 	if input.IncludeTotals == "true" {
 		statsOpts = append(statsOpts, storage.WithJobTotals())
 	}
 	// Panel expansion must not scan the entire queue for aggregate counts.
 	if input.PanelRun != uuid.Nil() {
 		statsOpts = append(statsOpts, storage.WithPanelRun(input.PanelRun))
-	}
-	if input.GitRef != "" {
-		statsOpts = append(statsOpts, storage.WithGitRef(input.GitRef))
-	}
-	if input.Search != "" {
-		statsOpts = append(statsOpts, storage.WithSearch(input.Search))
-	}
-	if input.AnalysisType != "" {
-		statsOpts = append(statsOpts, storage.WithAnalysisType(input.AnalysisType))
-	}
-	for _, file := range input.AnalysisFile {
-		if file != "" {
-			statsOpts = append(statsOpts, storage.WithAnalysisFile(file))
-		}
-	}
-	if input.BranchEmpty == "true" {
-		statsOpts = append(statsOpts, storage.WithEmptyBranch())
-	} else if input.Branch != "" {
-		if input.BranchIncludeEmpty == "true" {
-			statsOpts = append(
-				statsOpts,
-				storage.WithBranchOrEmpty(input.Branch),
-			)
-		} else {
-			statsOpts = append(
-				statsOpts,
-				storage.WithBranch(input.Branch),
-			)
-		}
-	}
-	if input.JobType != "" {
-		statsOpts = append(
-			statsOpts, storage.WithJobType(input.JobType),
-		)
-	}
-	if input.ExcludeJobType != "" {
-		statsOpts = append(
-			statsOpts,
-			storage.WithExcludeJobType(input.ExcludeJobType),
-		)
-	}
-	if input.HideClassifyJobs == "true" {
-		statsOpts = append(statsOpts, storage.WithHideClassifyJobs())
-	}
-	if len(repoPathsFilter) > 0 {
-		statsOpts = append(statsOpts, storage.WithRepoPaths(repoPathsFilter))
-	}
-	if repoPrefix != "" && len(repoPaths) == 0 {
-		statsOpts = append(
-			statsOpts, storage.WithRepoPrefix(repoPrefix),
-		)
 	}
 	// Stats describe the same parent-only population as the listing, so member
 	// rows are excluded here too — a panel run counts as its synthesis parent,
@@ -2752,37 +2687,31 @@ func (s *Server) humaGetStatus(
 func (s *Server) humaPauseQueue(
 	ctx context.Context, input *QueuePauseInput,
 ) (*QueuePauseOutput, error) {
-	s.shutdownDrainMu.Lock()
-	defer s.shutdownDrainMu.Unlock()
-	if s.shutdownDraining {
-		return nil, huma.Error409Conflict("daemon shutdown in progress")
-	}
-	if err := s.db.SetQueuePaused(true); err != nil {
-		return nil, huma.Error500InternalServerError(
-			fmt.Sprintf("pause queue: %v", err),
-		)
-	}
-	resp := &QueuePauseOutput{}
-	resp.Body.QueuePaused = true
-	return resp, nil
+	return s.setQueuePaused(true, "pause")
 }
 
 func (s *Server) humaUnpauseQueue(
 	ctx context.Context, input *QueuePauseInput,
 ) (*QueuePauseOutput, error) {
+	return s.setQueuePaused(false, "unpause")
+}
+
+func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, error) {
 	s.shutdownDrainMu.Lock()
 	defer s.shutdownDrainMu.Unlock()
 	if s.shutdownDraining {
 		return nil, huma.Error409Conflict("daemon shutdown in progress")
 	}
-	if err := s.db.SetQueuePaused(false); err != nil {
+	if err := s.db.SetQueuePaused(paused); err != nil {
 		return nil, huma.Error500InternalServerError(
-			fmt.Sprintf("unpause queue: %v", err),
+			fmt.Sprintf("%s queue: %v", action, err),
 		)
 	}
+	if !paused {
+		s.workerPool.wake()
+	}
 	resp := &QueuePauseOutput{}
-	s.workerPool.wake()
-	resp.Body.QueuePaused = false
+	resp.Body.QueuePaused = paused
 	return resp, nil
 }
 
@@ -4360,46 +4289,34 @@ func (s *Server) humaFixJob(
 func (s *Server) humaMarkJobApplied(
 	ctx context.Context, input *JobIDInput,
 ) (*JobStatusOutput, error) {
-	if input.Body.JobID == 0 {
-		return nil, huma.Error400BadRequest("job_id is required")
-	}
-
-	if err := s.db.MarkJobApplied(input.Body.JobID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, huma.Error404NotFound(
-				"job not found or not in done state",
-			)
-		}
-		return nil, huma.Error500InternalServerError(
-			fmt.Sprintf("mark applied: %v", err),
-		)
-	}
-
-	resp := &JobStatusOutput{}
-	resp.Body.Status = "applied"
-	return resp, nil
+	return markFixJob(input, s.db.MarkJobApplied, "applied")
 }
 
 func (s *Server) humaMarkJobRebased(
 	ctx context.Context, input *JobIDInput,
 ) (*JobStatusOutput, error) {
+	return markFixJob(input, s.db.MarkJobRebased, "rebased")
+}
+
+// markFixJob records what became of a finished fix job's patch.
+func markFixJob(input *JobIDInput, mark func(int64) error, status string) (*JobStatusOutput, error) {
 	if input.Body.JobID == 0 {
 		return nil, huma.Error400BadRequest("job_id is required")
 	}
 
-	if err := s.db.MarkJobRebased(input.Body.JobID); err != nil {
+	if err := mark(input.Body.JobID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
 				"job not found or not in done state",
 			)
 		}
 		return nil, huma.Error500InternalServerError(
-			fmt.Sprintf("mark rebased: %v", err),
+			fmt.Sprintf("mark %s: %v", status, err),
 		)
 	}
 
 	resp := &JobStatusOutput{}
-	resp.Body.Status = "rebased"
+	resp.Body.Status = status
 	return resp, nil
 }
 
