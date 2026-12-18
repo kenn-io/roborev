@@ -5805,7 +5805,10 @@ type WebRepository struct {
 	NoCommits      *bool   `json:"no_commits,omitempty"`
 	Paused         bool    `json:"paused"`
 	PostCommitHook bool    `json:"post_commit_hook"`
-	RootPath       string  `json:"root_path" validate:"required"`
+
+	// ReviewOrigin Git origin or local repository path for automatic review settings. Absent for stale paths and linked checkouts managed through another root.
+	ReviewOrigin *string `json:"review_origin,omitempty"`
+	RootPath     string  `json:"root_path" validate:"required"`
 }
 
 func (w WebRepository) Validate() error {

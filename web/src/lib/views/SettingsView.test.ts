@@ -585,12 +585,14 @@ describe("SettingsView", () => {
 describe("SettingsView repositories", () => {
   const app: WebRepository = {
     name: "app",
+    review_origin: "example.com/team/app",
     root_path: "/work/app",
     paused: false,
     post_commit_hook: true,
   };
   const lib: WebRepository = {
     name: "lib",
+    review_origin: "/work/lib",
     root_path: "/work/lib",
     paused: false,
     post_commit_hook: true,
@@ -641,6 +643,80 @@ describe("SettingsView repositories", () => {
     expect(
       screen.queryByRole("button", { name: "Save" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("filters live origins by name, remote, or path in read-only mode", async () => {
+    api.getWebRepositories.mockResolvedValue({
+      repositories: [
+        app,
+        {
+          ...app,
+          root_path: "/old/linked",
+          review_origin: undefined,
+          post_commit_hook: false,
+        },
+        {
+          ...lib,
+          name: "Library",
+          root_path: "/src/module",
+          review_origin: "/src/module",
+        },
+      ],
+    });
+    await openRepositories(false);
+    expect(screen.queryByText("/old/linked")).toBeNull();
+    expect(screen.queryByText(/hook is missing/)).toBeNull();
+    const search = screen.getByRole("searchbox", {
+      name: "Filter repositories",
+    });
+    await fireEvent.input(search, { target: { value: " TEAM/ " } });
+    expect(screen.getByText("/work/app")).toBeInTheDocument();
+    expect(screen.queryByText("Library")).toBeNull();
+    await fireEvent.input(search, { target: { value: "library" } });
+    expect(screen.getByText("/src/module")).toBeInTheDocument();
+    expect(screen.queryByText("/work/app")).toBeNull();
+    await fireEvent.input(search, { target: { value: "/work/" } });
+    expect(screen.getByText("/work/app")).toBeInTheDocument();
+    await fireEvent.input(search, { target: { value: "absent" } });
+    expect(screen.getByText("No matching repositories.")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("groups clones by origin and targets the selected checkout", async () => {
+    const clone = {
+      ...app,
+      root_path: "/clone/app",
+      paused: true,
+      post_commit_hook: false,
+    };
+    const fork = {
+      ...app,
+      root_path: "/work/fork",
+      review_origin: "example.com/other/app",
+    };
+    api.getWebRepositories.mockResolvedValue({
+      repositories: [clone, app, fork],
+    });
+    await openRepositories();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    await fireEvent.click(
+      screen.getByRole("combobox", {
+        name: /Checkout for example.com\/team\/app/,
+      }),
+    );
+    await fireEvent.click(screen.getByRole("option", { name: "/clone/app" }));
+    const toggle = screen.getAllByRole("switch")[0];
+    expect(toggle).toBeChecked();
+    api.setWebRepositoryPaused.mockResolvedValue({
+      repositories: [{ ...clone, paused: false }, app, fork],
+    });
+    await fireEvent.click(toggle);
+    expect(api.setWebRepositoryPaused.mock.calls[0]?.[0]).toEqual({
+      root_path: "/clone/app",
+      paused: false,
+    });
+    expect(await screen.findByText(/hook is missing/)).toBeInTheDocument();
   });
 
   it("keeps an added repository when the initial load finishes later", async () => {
@@ -739,6 +815,7 @@ describe("SettingsView repositories", () => {
         { ...lib, post_commit_hook: false },
         {
           name: "docs",
+          review_origin: "/work/docs",
           root_path: "/work/docs",
           paused: true,
           post_commit_hook: false,

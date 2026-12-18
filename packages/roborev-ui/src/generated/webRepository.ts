@@ -9,5 +9,7 @@ export interface WebRepository {
   no_commits?: boolean;
   paused: boolean;
   post_commit_hook: boolean;
+  /** Git origin or local repository path for automatic review settings. Absent for stale paths and linked checkouts managed through another root. */
+  review_origin?: string;
   root_path: string;
 }

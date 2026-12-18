@@ -16,6 +16,7 @@ import (
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -24,6 +25,7 @@ import (
 type WebRepository struct {
 	Name           string `json:"name"`
 	RootPath       string `json:"root_path"`
+	ReviewOrigin   string `json:"review_origin,omitempty" doc:"Git origin or local repository path for automatic review settings. Absent for stale paths and linked checkouts managed through another root."`
 	Paused         bool   `json:"paused"`
 	PostCommitHook bool   `json:"post_commit_hook"`
 	HeadSHA        string `json:"head_sha,omitempty"`
@@ -86,10 +88,13 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 	out := &WebRepositoriesOutput{Body: WebRepositories{Repositories: []WebRepository{}}}
 	for _, repo := range repos {
 		row := WebRepository{
-			Name:           repo.Name,
-			RootPath:       repo.RootPath,
-			Paused:         repo.Paused,
-			PostCommitHook: isCheckoutRoot(ctx, repo.RootPath) && repo.postCommitHookActive(ctx),
+			Name:     repo.Name,
+			RootPath: repo.RootPath,
+			Paused:   repo.Paused,
+		}
+		if isCheckoutRoot(ctx, repo.RootPath) {
+			row.PostCommitHook = repo.postCommitHookActive(ctx)
+			row.ReviewOrigin = reviewOrigin(ctx, repo.RootPath)
 		}
 		if head, err := gitpkg.GetCommitInfoCtx(ctx, repo.RootPath, "HEAD"); err == nil {
 			row.HeadSHA = head.SHA
@@ -101,6 +106,35 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 		out.Body.Repositories = append(out.Body.Repositories, row)
 	}
 	return out, nil
+}
+
+// Automatic review controls target the same root as post-commit enqueue.
+// A bare repository has no main checkout, so its worktrees are their own
+// targets. Use the current remote even when the saved identity is an explicit ID.
+func reviewOrigin(ctx context.Context, root string) string {
+	info, err := os.Stat(filepath.Join(root, ".git"))
+	gitFile := err == nil && !info.IsDir()
+	if gitFile {
+		main, err := gitrepo.MainRoot(ctx, root)
+		if err != nil || !samePath(main, root) {
+			return ""
+		}
+	}
+	remote := gitpkg.GetRemoteURLCtx(ctx, root, "")
+	if filepath.IsAbs(remote) {
+		return filepath.ToSlash(filepath.Clean(remote))
+	}
+	if origin := config.RemoteIdentity(remote); origin != "" {
+		return origin
+	}
+	if gitFile {
+		// Remote-less worktrees of a bare repository share its Git directory.
+		common, err := gitcmd.New().Output(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err == nil {
+			return filepath.ToSlash(gitrepo.NormalizePath(string(common)))
+		}
+	}
+	return root
 }
 
 // Keep Git probes out of this list. Agent discovery can stop as soon as it

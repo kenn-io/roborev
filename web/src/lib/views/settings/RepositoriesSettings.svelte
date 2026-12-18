@@ -3,6 +3,8 @@
     Button,
     Modal,
     Notice,
+    SearchInput,
+    SelectDropdown,
     SettingsSection,
     TextInput,
     Toggle,
@@ -28,6 +30,22 @@
 
   const runtime = getAppRuntime();
   let repositories = $state<WebRepository[] | null>(null);
+  let filter = $state("");
+  let query = $derived(filter.trim().toLowerCase());
+  let selected = $state<Record<string, string>>({});
+  let tracked = $derived(
+    (repositories ?? []).filter((repo) => repo.review_origin),
+  );
+  let origins = $derived(
+    Map.groupBy(
+      tracked.filter((repo) =>
+        [repo.name, repo.review_origin, repo.root_path].some((value) =>
+          value?.toLowerCase().includes(query),
+        ),
+      ),
+      (repo) => repo.review_origin!,
+    ),
+  );
   let loadError = $state(false);
   let path = $state("");
   let adding = $state(false);
@@ -119,6 +137,7 @@
       () => {
         revision++;
         path = "";
+        filter = "";
       },
     );
   }
@@ -187,8 +206,14 @@
 
 <SettingsSection
   title="Repositories"
-  description="Adding a checkout sets up automatic reviews of its commits."
+  description="Manage automatic commit reviews by origin. Pause and Remove apply to the selected checkout."
 >
+  <SearchInput
+    bind:value={filter}
+    ariaLabel="Filter repositories"
+    placeholder="Filter by name, origin, or checkout path"
+    block
+  />
   <form
     class="add"
     onsubmit={(event) => {
@@ -240,8 +265,10 @@
     {:else}
       <span class="hint" role="status">Loading repositories…</span>
     {/if}
-  {:else if repositories.length === 0}
+  {:else if tracked.length === 0}
     <span class="hint">No repositories yet.</span>
+  {:else if origins.size === 0}
+    <span class="hint" role="status">No matching repositories.</span>
   {:else}
     <p class="hint" id="pause-reviews-hint">
       Pausing skips automatic reviews of new commits. Commits waiting in a batch
@@ -249,7 +276,11 @@
       reviews, and manual reviews continue.
     </p>
     <ul class="list">
-      {#each repositories as repo (repo.root_path)}
+      {#each origins as [origin, checkouts] (origin)}
+        {@const repo =
+          checkouts.find((item) => item.root_path === selected[origin]) ??
+          checkouts.find((item) => item.post_commit_hook) ??
+          checkouts[0]}
         {@const busy = pending[repo.root_path] === true}
         {@const rowError = rowErrors[repo.root_path]}
         {@const missingHook = !repo.paused && !repo.post_commit_hook}
@@ -257,10 +288,25 @@
           <div class="row">
             <div class="details">
               <span class="name">{repo.name}</span>
-              <span class="path">{repo.root_path}</span>
+              {#if origin !== repo.root_path}
+                <span class="path">{origin}</span>
+              {/if}
+              {#if checkouts.length > 1}
+                <SelectDropdown
+                  title={`Checkout for ${origin}`}
+                  value={repo.root_path}
+                  options={checkouts.map(({ root_path }) => ({
+                    label: root_path,
+                    value: root_path,
+                  }))}
+                  onchange={(value) => (selected[origin] = value)}
+                />
+              {:else}
+                <span class="path">{repo.root_path}</span>
+              {/if}
             </div>
             <div class="actions">
-              {#key resets}
+              {#key `${repo.root_path}:${resets}`}
                 <Toggle
                   label="Pause reviews"
                   ariaLabel={`Pause reviews in ${repo.name}`}
@@ -305,6 +351,7 @@
 {#if removing}
   {@const repo = removing}
   <Modal title={`Remove ${repo.name}?`} onclose={() => (removing = null)}>
+    <p class="path">{repo.root_path}</p>
     <p class="confirm">
       This stops future automatic reviews of new commits, scheduled analysis,
       and goal reviews. Queued work may still finish. Manual reviews and CI
