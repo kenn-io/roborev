@@ -59,7 +59,8 @@ func TestHandlerCompressesStaticAssetsForBrowsers(t *testing.T) {
 	require.NoError(t, err)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/assets/index-a1b2c3.js", nil)
-	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	req.Header.Add("Accept-Encoding", "deflate")
+	req.Header.Add("Accept-Encoding", "gzip")
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
 
