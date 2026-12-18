@@ -23,7 +23,6 @@ func TestIsolateJobSession(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			db := openTestDB(t)
-			defer db.Close()
 			_, _, job := createJobChain(t, db, "/tmp/example-repo", "session-clear")
 			claimJob(t, db, "worker-a")
 			source := uuid.New()

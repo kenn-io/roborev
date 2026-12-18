@@ -45,7 +45,6 @@ func seedExportCICostJob(t *testing.T, db *DB, repoID int64, seed ciCostJobSeed)
 func TestExportCICostsIncludesMappedPanelJobWithoutSource(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	job := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
 		gitRef: "mapped-panel", status: JobStatusDone, role: PanelRoleMember,
@@ -89,7 +88,6 @@ func TestExportCICostsIncludesMappedPanelJobWithoutSource(t *testing.T) {
 func TestExportCICostsLatePricingAppearsOnFreshRescan(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	firstJob := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
 		gitRef: "first-unpriced", status: JobStatusDone, source: JobSourceCI,
@@ -127,7 +125,6 @@ func TestExportCICostsLatePricingAppearsOnFreshRescan(t *testing.T) {
 func TestExportCICostsCursorPreservesWindow(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	oldJob := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
 		gitRef: "old", status: JobStatusDone, source: JobSourceCI,
@@ -200,7 +197,6 @@ func reviewJobUUIDs(jobs ...*ReviewJob) []uuid.UUID {
 func TestExportCICostsRegularEligibilityAndPricing(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 
 	priced := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
@@ -282,7 +278,6 @@ func TestExportCICostsRegularEligibilityAndPricing(t *testing.T) {
 func TestExportCICostsOrderingAndBounds(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 
 	before := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{gitRef: "before", status: JobStatusDone, source: JobSourceCI, role: PanelRoleMember, agentInvoked: true, finishedAt: "2026-07-31 23:59:59"})
@@ -305,7 +300,6 @@ func TestExportCICostsOrderingAndBounds(t *testing.T) {
 func TestExportCICostsPaginationAndCursorSafety(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	firstJob := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{gitRef: "first", status: JobStatusDone, source: JobSourceCI, role: PanelRoleMember, agentInvoked: true, finishedAt: "2026-08-01 01:00:00"})
 	secondJob := seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{gitRef: "second", status: JobStatusDone, source: JobSourceCI, role: PanelRoleMember, agentInvoked: true, finishedAt: "2026-08-01 02:00:00"})
@@ -346,7 +340,6 @@ func TestExportCICostsPaginationAndCursorSafety(t *testing.T) {
 func TestExportCICostsIncludesRetiredRetryJobs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "base..head", Agent: "agent-a"}}
 	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "base..head", Agent: "synthesis-agent"}
@@ -388,7 +381,6 @@ func seedLegacyCICostJob(t *testing.T, db *DB, repoID int64, gitRef, agent, enqu
 func TestExportCICostsLegacyInfersDoneJobInvocation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
 
@@ -412,7 +404,6 @@ func TestExportCICostsLegacyInfersDoneJobInvocation(t *testing.T) {
 func TestExportCICostsLegacyReconstructionAndPagination(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedPanelEraMarker(t, db, "2026-06-01 00:00:00")
 

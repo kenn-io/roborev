@@ -25,7 +25,6 @@ func setupJobEnv(
 ) jobEnv {
 	t.Helper()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo, commit, job := createJobChain(t, db, repoPath, gitRef)
 	return jobEnv{
@@ -99,7 +98,6 @@ func TestCompleteJobResultStoresCanonicalReview(t *testing.T) {
 func TestCompleteJobTaskOutputLeavesVerdictNull(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/task-verdict")
 
 	job, err := db.EnqueueJob(EnqueueOpts{
@@ -172,7 +170,6 @@ func TestCompleteJobResultRejectsInvalidStructuredOutput(t *testing.T) {
 func TestClaimJobOrdersMixedEnqueueTimestampFormats(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, jobs := seedJobs(t, db, "/tmp/mixed-enqueue-order", 2)
 
 	_, err := db.ExecContext(t.Context(),
@@ -211,7 +208,6 @@ func TestClaimJobReturnsClaimedRowWhenWorkerHasNewerOrphan(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 	_, jobs := seedJobs(t, db, "/tmp/claim-newer-orphan", 2)
 	orphan, err := db.ClaimJob("worker-0")
 	require.NoError(t, err)
@@ -338,7 +334,6 @@ func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 func TestClaimJobWithEmptyQueueSkipsWriteLock(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	lockConn, err := db.Conn(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, lockConn.Close()) })
@@ -524,7 +519,6 @@ func TestFailJobAttemptGuard(t *testing.T) {
 func TestListRunningAttemptsOnlyReturnsLocalClaims(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, jobs := seedJobs(t, db, "/tmp/running-attempts", 3)
 	claimed, err := db.ClaimJob("worker-a")
 	require.NoError(t, err)
@@ -640,7 +634,6 @@ func TestRequeueUpdateInterruptedJobResetsAttemptWithoutRetry(t *testing.T) {
 func TestRequeueUpdateInterruptedJobKeepsRebuttalSession(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, t.TempDir())
 	job, err := db.EnqueueJob(EnqueueOpts{
 		RepoID: repo.ID, Agent: "test", JobType: JobTypeTask, Prompt: "task",
@@ -691,7 +684,6 @@ func TestRequeueUpdateInterruptedJobScopesCurrentAttempt(t *testing.T) {
 func TestRunningJobIDsAndTargetedCount(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, jobs := seedJobs(t, db, "/tmp/update-running-ids", 3)
 
 	first, err := db.ClaimJob("worker-A")
@@ -791,7 +783,6 @@ func TestReviewVerdictComputation(t *testing.T) {
 func TestResponseOperations(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, _ := db.GetOrCreateRepo("/tmp/test-repo")
 	commit, _ := db.GetOrCreateCommit(repo.ID, "resp123", "Author", "Subject", time.Now())
@@ -846,7 +837,6 @@ func TestMarkReviewClosed(t *testing.T) {
 func TestMarkReviewClosedNotFound(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Try to mark a non-existent review
 	err := db.MarkReviewClosed(999999, true)
@@ -905,7 +895,6 @@ func TestMarkReviewClosedByJobIDNotFound(t *testing.T) {
 func TestRetryJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry123")
 
@@ -962,7 +951,6 @@ func TestRetryJob(t *testing.T) {
 func TestRetryJobOnlyWorksForRunning(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry-status")
 
@@ -985,7 +973,6 @@ func TestRetryJobOnlyWorksForRunning(t *testing.T) {
 func TestRetryJobBackoffDefersClaim(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry-backoff")
 	claimJob(t, db, "worker-1")
@@ -1017,7 +1004,6 @@ func TestRetryJobBackoffDefersClaim(t *testing.T) {
 func TestRetryJobZeroBackoffLeavesNotBeforeNull(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "retry-no-backoff")
 	claimJob(t, db, "worker-1")
@@ -1040,7 +1026,6 @@ func TestFailoverJob(t *testing.T) {
 	t.Parallel()
 	t.Run("succeeds with backup agent", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-repo")
 		commit := createCommit(t, db, repo.ID, "fo-abc123")
@@ -1087,7 +1072,6 @@ func TestFailoverJob(t *testing.T) {
 		// gate left by RetryJob should be cleared. Otherwise the new
 		// agent can't even be claimed until the old gate expires.
 		db := openTestDB(t)
-		defer db.Close()
 
 		_, _, job := createJobChain(t, db, "/tmp/failover-backoff", "fo-backoff")
 		claimJob(t, db, "worker-1")
@@ -1110,7 +1094,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("clears model on failover", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-model")
 		commit := createCommit(t, db, repo.ID, "fo-model")
@@ -1141,7 +1124,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("sets backup model on failover", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-bmodel")
 		commit := createCommit(t, db, repo.ID, "fo-bmodel")
@@ -1171,7 +1153,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("fails with empty backup agent", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		_, _, job := createJobChain(t, db, "/tmp/failover-nobackup", "fo-no-backup")
 		claimJob(t, db, "worker-1")
@@ -1184,7 +1165,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("fails when backup equals agent", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-same")
 		commit := createCommit(t, db, repo.ID, "fo-same123")
@@ -1207,7 +1187,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("fails when not running", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-queued")
 		commit := createCommit(t, db, repo.ID, "fo-queued")
@@ -1229,7 +1208,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("second failover with same backup is no-op", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-double")
 		commit := createCommit(t, db, repo.ID, "fo-double")
@@ -1259,7 +1237,6 @@ func TestFailoverJob(t *testing.T) {
 
 	t.Run("fails when wrong worker", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		repo := createRepo(t, db, "/tmp/failover-wrongworker")
 		commit := createCommit(t, db, repo.ID, "fo-wrongw")
@@ -1291,7 +1268,6 @@ func TestFailoverJob(t *testing.T) {
 func TestCancelJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("cancel queued job", func(t *testing.T) {
 		_, _, job := createJobChain(t, db, "/tmp/test-repo", "cancel-queued")
@@ -1376,7 +1352,6 @@ func TestCancelJob(t *testing.T) {
 func TestMarkJobApplied(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, _ := db.GetOrCreateRepo("/tmp/test-repo")
 	commit, _ := db.GetOrCreateCommit(repo.ID, "applied-test", "A", "S", time.Now())
@@ -1423,7 +1398,6 @@ func TestMarkJobApplied(t *testing.T) {
 func TestMarkJobRebased(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, _ := db.GetOrCreateRepo("/tmp/test-repo")
 	commit, _ := db.GetOrCreateCommit(repo.ID, "rebased-test", "A", "S", time.Now())
@@ -1460,7 +1434,6 @@ func TestMarkJobRebased(t *testing.T) {
 func TestReenqueueJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("rerun failed job", func(t *testing.T) {
 		_, _, job := createJobChain(t, db, "/tmp/test-repo", "rerun-failed")
@@ -1490,7 +1463,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun waits for a canceled worker to release ownership", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 		_, _, job := createJobChain(t, isolatedDB, "/tmp/test-repo", "rerun-canceled-running")
 		claimed, err := isolatedDB.ClaimJob("worker-canceled-running")
 		require.NoError(t, err)
@@ -1532,7 +1504,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun resets enqueue time for the new attempt", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 		_, _, job := createJobChain(t, isolatedDB, "/tmp/test-repo", "rerun-enqueue-time")
 		oldEnqueuedAt := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
 		_, err := isolatedDB.ExecContext(t.Context(),
@@ -1580,7 +1551,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun updates effective model and preserves requested model", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 
 		repo := createRepo(t, isolatedDB, "/tmp/rerun-requested-model")
 		commit := createCommit(t, isolatedDB, repo.ID, "rerun-requested-model-sha")
@@ -1617,7 +1587,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun restores empty non-nullable experiment plan fields", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 
 		_, _, job := createJobChain(
 			t, isolatedDB, "/tmp/rerun-empty-plan", "rerun-empty-plan",
@@ -1645,7 +1614,6 @@ func TestReenqueueJob(t *testing.T) {
 
 	t.Run("rerun preserves worktree_path", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 
 		repo := createRepo(t, isolatedDB, "/tmp/wt-preserve-repo")
 		commit := createCommit(t, isolatedDB, repo.ID, "wt-preserve-sha")
@@ -1679,7 +1647,6 @@ func TestReenqueueJob(t *testing.T) {
 	t.Run("rerun done job and complete again", func(t *testing.T) {
 		// Use isolated database to avoid interference from other subtests
 		isolatedDB := openTestDB(t)
-		defer isolatedDB.Close()
 
 		_, _, job := createJobChain(t, isolatedDB, "/tmp/isolated-repo", "rerun-complete-cycle")
 
@@ -1720,7 +1687,6 @@ func TestReenqueueJob(t *testing.T) {
 func TestReenqueueJob_ClearsPrebuiltPrompt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/rerun-prebuilt")
 	commit := createCommit(t, db, repo.ID, "rerun-prebuilt-sha")
@@ -1756,7 +1722,6 @@ func TestReenqueueJob_ClearsPrebuiltPrompt(t *testing.T) {
 func TestReenqueueJob_PreservesDirtyFiles(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/rerun-dirty-files")
 	job, err := db.EnqueueJob(EnqueueOpts{
@@ -1787,7 +1752,6 @@ func TestReenqueueJob_PreservesDirtyFiles(t *testing.T) {
 func TestReenqueueJob_PreservesTaskPrompt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/rerun-task")
 	taskPrompt := "analyze the codebase for unused exports"
@@ -1819,7 +1783,6 @@ func TestReenqueueJob_PreservesTaskPrompt(t *testing.T) {
 func TestEnqueueJobWithPatchID(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-patch-id")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -1845,7 +1808,6 @@ func TestEnqueueJobWithPatchID(t *testing.T) {
 func TestEnqueueJobWithCIBaseBranch(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-ci-base-branch")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -1883,7 +1845,6 @@ func TestHookBranchPrefersCIBaseBranch(t *testing.T) {
 func TestRemapJobGitRef(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-remap")
 	commit := createCommit(t, db, repo.ID, "oldsha")
@@ -1940,7 +1901,6 @@ func TestRemapJobGitRef(t *testing.T) {
 func TestSaveJobSessionID_StaleWorkerIgnored(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "session-race")
 
@@ -1993,7 +1953,6 @@ func TestSaveJobSessionID_StaleWorkerIgnored(t *testing.T) {
 func TestSaveJobSessionIDWithCLI_ReplacesSuccessfulResume(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "session-resume-refresh")
 	claimJob(t, db, "worker-A")
@@ -2040,7 +1999,6 @@ func TestMarkJobAgentInvoked_StaleWorkerIgnored(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "invoked-race")
 
@@ -2076,7 +2034,6 @@ func TestMinSeverityRoundTrip(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/min-sev-test")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -2124,7 +2081,6 @@ func TestMinSeverityNormalizesOnWrite(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/min-sev-norm")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -2144,7 +2100,6 @@ func TestMinSeverityNormalizesOnWrite(t *testing.T) {
 func TestReenqueueJob_AcceptsSkipped(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-rerun-skipped").ID
 	commitID := createCommit(t, db, repoID, "feed").ID
@@ -2181,7 +2136,6 @@ func seedRunningClassify(t *testing.T, db *DB, path, sha, workerID string) int64
 func TestPromoteClassifyToDesignReview_HappyPath(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-promote", "abc", "w1")
 
@@ -2216,7 +2170,6 @@ func TestPromoteClassifyToDesignReview_HappyPath(t *testing.T) {
 func TestPromoteClassifyToDesignReview_StaleWorkerNoOps(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-promote-stale", "abc", "w1")
 
@@ -2232,7 +2185,6 @@ func TestPromoteClassifyToDesignReview_StaleWorkerNoOps(t *testing.T) {
 func TestPromoteClassifyToDesignReview_CanceledNoOps(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-promote-cancel")
 	commit := createCommit(t, db, repo.ID, "abc")
@@ -2251,7 +2203,6 @@ func TestPromoteClassifyToDesignReview_CanceledNoOps(t *testing.T) {
 func TestMarkClassifyAsSkippedDesign_HappyPath(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-skip", "abc", "w1")
 	require.NoError(t, db.MarkClassifyAgentInvoked(
@@ -2274,7 +2225,6 @@ func TestMarkClassifyAsSkippedDesign_HappyPath(t *testing.T) {
 func TestMarkClassifyAgentInvokedRejectsStaleWorker(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-classifier-stale", "abc", "w1")
 	before, err := db.GetJobByID(jobID)
@@ -2294,7 +2244,6 @@ func TestMarkClassifyAgentInvokedRejectsStaleWorker(t *testing.T) {
 func TestMarkClassifyAsSkippedDesign_WritesErrorOnFailure(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-skip-err", "abc", "w1")
 	require.NoError(t, db.MarkClassifyAsSkippedDesign(
@@ -2313,7 +2262,6 @@ func TestMarkClassifyAsSkippedDesign_WritesErrorOnFailure(t *testing.T) {
 func TestMarkClassifyAsSkippedDesign_StaleWorkerNoOps(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	jobID := seedRunningClassify(t, db, "/tmp/repo-skip-stale", "abc", "w1")
 
@@ -2329,7 +2277,6 @@ func TestMarkClassifyAsSkippedDesign_StaleWorkerNoOps(t *testing.T) {
 func TestMarkClassifyAsSkippedDesign_CanceledNoOps(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-skip-cancel")
 	commit := createCommit(t, db, repo.ID, "abc")
@@ -2352,7 +2299,6 @@ func TestMarkClassifyAsSkippedDesign_CanceledNoOps(t *testing.T) {
 func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-skip-insert")
 	commit := createCommit(t, db, repo.ID, "abc")
@@ -2383,7 +2329,6 @@ func TestInsertSkippedDesignJob_BasicAndDedup(t *testing.T) {
 func TestEnqueueAutoDesignJob_BasicAndDedup(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-enq-auto")
 	commit := createCommit(t, db, repo.ID, "abc")
@@ -2413,7 +2358,6 @@ func TestEnqueueAutoDesignJob_BasicAndDedup(t *testing.T) {
 func TestHasAutoDesignSlotForCommit(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-hasdesign").ID
 	createCommit(t, db, repoID, "cafef00d")
@@ -2474,7 +2418,6 @@ func TestHasAutoDesignSlotForCommit_CommitlessRowOccupiesByGitRef(t *testing.T) 
 	// new (resolved_id, ...) row, allowed by the partial unique
 	// index because NULL != NULL).
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-hasdesign-commitless").ID
 
@@ -2505,7 +2448,6 @@ func TestHasAutoDesignSlotForCommit_CommitlessRowOccupiesByGitRef(t *testing.T) 
 func TestGetJobCounts_IncludesSkipped(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-counts").ID
 	commitID := createCommit(t, db, repoID, "abc").ID
@@ -2532,7 +2474,6 @@ func TestBackupColumnsRoundTrip(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/backup-rt")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -2571,7 +2512,6 @@ func TestGetJobsToSyncIncludesBackupColumns(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 
@@ -2595,7 +2535,6 @@ func TestUpsertPulledJobRoundTripsBackupColumns(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/backup-pull")
 
 	pulled := PulledJob{
@@ -2625,7 +2564,6 @@ func TestUpsertPulledJobRoundTripsBackupColumns(t *testing.T) {
 func TestClaimJobHydratesUUID(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, _, enqueued := createJobChain(t, db, "/repo/uuid-hydration", "abc123")
 	require.NotEmpty(t, enqueued.UUID, "enqueue must assign a job UUID")
 
@@ -2650,7 +2588,6 @@ func TestEnqueuePostCommitJobDeduplicatesNonCanceled(t *testing.T) {
 	for _, status := range statuses {
 		t.Run(string(status), func(t *testing.T) {
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			repo := createRepo(t, db, "/tmp/post-commit-"+string(status))
 			commit := createCommit(t, db, repo.ID, "abc123")
 			existing, err := db.EnqueueJob(EnqueueOpts{
@@ -2680,7 +2617,6 @@ func TestEnqueuePostCommitJobDeduplicatesNonCanceled(t *testing.T) {
 func TestEnqueuePostCommitJobAllowsCanceledReplacement(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/post-commit-canceled")
 	commit := createCommit(t, db, repo.ID, "abc123")
 	existing, err := db.EnqueueJob(EnqueueOpts{
@@ -2709,7 +2645,6 @@ func TestEnqueuePostCommitJobAbandonedByCallerInsertsNothing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 		repo := createRepo(t, db, "/tmp/post-commit-abandoned")
 		commit := createCommit(t, db, repo.ID, "abc123")
 		// The daemon creates its machine ID at startup; create it before the lock.
@@ -2774,7 +2709,6 @@ func TestCompleteFixJobLeavesVerdictNull(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			db := openTestDB(t)
-			defer db.Close()
 
 			repo := createRepo(t, db, tt.repo)
 			commit := createCommit(t, db, repo.ID, tt.sha)
@@ -2795,7 +2729,6 @@ func TestCompleteFixJobLeavesVerdictNull(t *testing.T) {
 func TestClaimableForegroundReviews(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test", JobType: JobTypeReview, Source: JobSourceCI, ClaimBlocked: true})
 	require.NoError(t, err)

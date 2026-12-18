@@ -23,7 +23,6 @@ func (q costPlanQuerier) QueryRow(query string, args ...any) *sql.Row {
 func TestCostAggregateReadsCostIndex(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	for _, tc := range []struct {
 		name string
 		opts CostOptions
@@ -44,7 +43,6 @@ func TestGetCostAggregate(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-repo")
 
@@ -140,7 +138,6 @@ func TestGetCostAggregateExcludesNoAgentRows(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-no-agent")
 
@@ -169,7 +166,6 @@ func TestGetCostAggregateMultiRepo(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	mkJob := func(repoID int64, sha, costJSON string) {
 		commit := createCommit(t, db, repoID, sha)
@@ -208,7 +204,6 @@ func TestGetCostAggregateIncludesPanelMembers(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-panel")
 	commit := createCommit(t, db, repo.ID, "panel-sha")
@@ -246,7 +241,6 @@ func TestGetCostAggregateIncludesPricedRowsWithoutMarker(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-no-marker")
 	commit := createCommit(t, db, repo.ID, "no-marker-sha")
@@ -277,7 +271,6 @@ func TestGetCostAggregateExcludesFlaggedRowsWithNoAmount(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-no-amount")
 	commit := createCommit(t, db, repo.ID, "no-amount-sha")
@@ -313,7 +306,6 @@ func TestGetCostAggregateIncludesCacheWriteOnlyRowsWithoutMarker(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-cache-write")
 	commit := createCommit(t, db, repo.ID, "cache-write-sha")
@@ -340,7 +332,6 @@ func TestGetCostAggregateRerunClearsStaleCost(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-rerun")
 	commit := createCommit(t, db, repo.ID, "rerun-sha")
@@ -381,7 +372,6 @@ func TestSaveJobTokenUsageIgnoresStaleSession(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-stale-session")
 	commit := createCommit(t, db, repo.ID, "stale-sha")
@@ -421,7 +411,6 @@ func TestResetStaleJobsClearsAttemptDataAndPreservesRebuttalSession(t *testing.T
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/reset-stale")
 	commit := createCommit(t, db, repo.ID, "reset-sha")
@@ -483,7 +472,6 @@ func TestGetCostAggregateExcludesPreAgentFailure(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/cost-pre-agent-fail")
 
@@ -516,7 +504,6 @@ func TestGetCostAggregateCountsPulledUnpricedJob(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo, err := db.GetOrCreateRepo("/test/repo-pulled-unpriced")
 	require.NoError(t, err)

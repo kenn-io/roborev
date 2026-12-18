@@ -12,7 +12,6 @@ import (
 func TestGetSummary_Empty(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	s, err := db.GetSummary(SummaryOptions{
 		Since: time.Now().Add(-7 * 24 * time.Hour),
@@ -28,7 +27,6 @@ func TestGetSummary_Empty(t *testing.T) {
 func TestGetSummary_Overview(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -56,7 +54,6 @@ func TestGetSummary_Overview(t *testing.T) {
 func TestGetSummary_Verdicts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -86,7 +83,6 @@ func TestGetSummary_Verdicts(t *testing.T) {
 func TestGetSummary_ResolutionRate(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -114,7 +110,6 @@ func TestGetSummary_ResolutionRate(t *testing.T) {
 func TestGetSummary_AgentBreakdown(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -143,7 +138,6 @@ func TestGetSummary_AgentBreakdown(t *testing.T) {
 func TestGetSummary_JobTypes(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -173,7 +167,6 @@ func TestGetSummary_JobTypes(t *testing.T) {
 func TestGetSummary_Failures(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -204,7 +197,6 @@ func TestGetSummary_Failures(t *testing.T) {
 func TestGetSummary_RepoFilter(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1 := createRepo(t, db, "/tmp/repo1")
 	repo2 := createRepo(t, db, "/tmp/repo2")
@@ -234,7 +226,6 @@ func TestGetSummary_RepoFilter(t *testing.T) {
 func TestGetSummary_RepoFilterNormalizesWindowsSeparators(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, `C:\Users\dev\Projects\repo`)
 	commit := createCommit(t, db, repo.ID, "aaa111")
@@ -252,7 +243,6 @@ func TestGetSummary_RepoFilterNormalizesWindowsSeparators(t *testing.T) {
 func TestGetSummary_BranchFilter(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -276,7 +266,6 @@ func TestGetSummary_BranchFilter(t *testing.T) {
 func TestGetSummary_SinceFilter(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -301,7 +290,6 @@ func TestGetSummary_SinceFilter(t *testing.T) {
 func TestGetSummary_MixedTimestampBoundary(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/summary-boundary")
 	since := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	for _, stamp := range []string{
@@ -338,7 +326,6 @@ func TestGetSummary_MixedTimestampBoundary(t *testing.T) {
 func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -392,7 +379,6 @@ func TestGetSummary_VerdictExcludesNonReviewJobs(t *testing.T) {
 func TestGetSummary_RepoBreakdown(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1 := createRepo(t, db, "/tmp/repo1")
 	repo2 := createRepo(t, db, "/tmp/repo2")
@@ -436,7 +422,6 @@ func TestGetSummary_RepoBreakdown(t *testing.T) {
 func TestGetSummary_RepoBreakdownOmittedForSingleRepo(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -453,7 +438,6 @@ func TestGetSummary_RepoBreakdownOmittedForSingleRepo(t *testing.T) {
 func TestBackfillVerdictBool(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -514,7 +498,6 @@ func TestBackfillVerdictBool(t *testing.T) {
 func TestBackfillVerdictBoolSkipsFreeFormJobs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, "/tmp/backfill-freeform-repo")
 
 	job, err := db.EnqueueJob(EnqueueOpts{
@@ -544,7 +527,6 @@ func TestBackfillVerdictBoolSkipsFreeFormJobs(t *testing.T) {
 func TestBackfillVerdictBoolClearsEmptyOutputVerdicts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/backfill-clear-repo")
 	commit := createCommit(t, db, repo.ID, "clear123")

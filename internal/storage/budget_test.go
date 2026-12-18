@@ -11,7 +11,6 @@ import (
 func TestBudgetSpendCompletionDay(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/budget-repo")
 	day := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	for i, tc := range []struct{ finished, usage string }{
@@ -40,7 +39,6 @@ func TestBudgetSpendCompletionDay(t *testing.T) {
 func TestBudgetSelectionOwnershipAndLifecycle(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/budget-routing-repo")
 	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "claude-code", Model: "primary-model", Provider: "primary-provider"})
 	require.NoError(t, err)
@@ -89,7 +87,6 @@ func TestBudgetSelectionOwnershipAndLifecycle(t *testing.T) {
 func TestBudgetFailoverLocksUnroutedJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/budget-failover-repo")
 	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "codex"})
 	require.NoError(t, err)
@@ -115,7 +112,6 @@ func TestBudgetFailoverLocksUnroutedJob(t *testing.T) {
 func TestBudgetSpendRerunReplacesPriorCost(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/budget-rerun-repo")
 	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
 	require.NoError(t, err)
@@ -165,7 +161,6 @@ func TestBudgetFailoverLockSurvivesRestart(t *testing.T) {
 func TestBudgetSpendIncludesPaidSkippedAttempts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/budget-skipped-repo")
 	for _, usage := range []string{`{"has_cost":true,"cost_usd":0.25}`, ""} {
 		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
@@ -184,7 +179,6 @@ func TestBudgetSpendCountsHistoricalUnpricedInvocations(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/budget-historical-repo")
 	day := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	for _, usage := range []string{

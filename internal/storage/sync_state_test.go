@@ -17,7 +17,6 @@ import (
 func TestSyncState(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("get nonexistent key returns empty", func(t *testing.T) {
 		a := assert.New(t)
@@ -59,7 +58,6 @@ func TestSyncState(t *testing.T) {
 func TestGetMachineID(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// UUID pattern
 	uuidPattern := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -98,7 +96,6 @@ func TestGetMachineID_EmptyValueRegeneration(t *testing.T) {
 	r := require.New(t)
 
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Insert an empty machine ID (simulating manual edit or past bug)
 	_, err := db.ExecContext(t.Context(), `INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, '')`, SyncStateMachineID)
@@ -119,7 +116,6 @@ func TestGetMachineID_EmptyValueRegeneration(t *testing.T) {
 func TestGetMachineID_Cached(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	id, err := db.GetMachineID()
 	require.NoError(t, err)
@@ -148,7 +144,6 @@ func TestGetMachineID_Cached(t *testing.T) {
 func TestGetMachineID_RetriesAfterError(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	require.NoError(t, db.SetSyncState(SyncStateMachineID, "invalid"))
 	_, err := db.GetMachineID()
@@ -164,7 +159,6 @@ func TestGetMachineID_RetriesAfterError(t *testing.T) {
 func TestGetMachineID_ConcurrentReads(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	id := testUUID("machine")
 	require.NoError(t, db.SetSyncState(SyncStateMachineID, id.String())) //nolint:forbidigo // sync_state TEXT value boundary.
@@ -220,7 +214,6 @@ func TestGetOrCreateSyncStateValue(t *testing.T) {
 	require := require.New(t)
 
 	db := openTestDB(t)
-	defer db.Close()
 
 	createCalls := 0
 	first, err := db.GetOrCreateSyncStateValue(" test_key ", func() (string, error) {
@@ -246,7 +239,6 @@ func TestGetOrCreateSyncStateValueWithWritesExtraOnlyOnCreate(t *testing.T) {
 	require := require.New(t)
 
 	db := openTestDB(t)
-	defer db.Close()
 
 	first, err := db.GetOrCreateSyncStateValueWith("test_key", func() (string, error) {
 		return "first_value", nil
@@ -291,7 +283,6 @@ func TestSyncWorker_StartStopStart(t *testing.T) {
 	// This test verifies that SyncWorker can be started, stopped, and restarted
 	// without issues (channel reinitialization on restart).
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Note: Sync is disabled by default, so Start() will fail with "sync is not enabled"
 	// which is expected. We're testing that the worker handles restarts correctly

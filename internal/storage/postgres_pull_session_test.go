@@ -14,7 +14,6 @@ func TestIntegration_PullFailureKeepsCursorAndRetries(t *testing.T) { //nolint:p
 	env := newIntegrationEnv(t)
 	seedPullHistory(t, env.Pool, 101)
 	db := openTestDB(t)
-	defer db.Close()
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	_, pageCursor, err := env.Pool.PullJobs(t.Context(), machineID, "", 100)
@@ -52,7 +51,6 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 	var identity string
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT identity FROM repos LIMIT 1`).Scan(&identity))
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, "/synthetic/repo")
 	require.NoError(t, db.SetRepoIdentity(repo.ID, identity))
 	id, err := db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repo.ID, GitRef: "main", ReviewType: "design"})

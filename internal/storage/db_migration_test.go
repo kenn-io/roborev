@@ -539,7 +539,6 @@ func TestMigrationNormalizesWindowsRepoRootPathConflicts(t *testing.T) {
 func TestMigrationAddsCanonicalReviewColumns(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	var count int
 	require.NoError(t, db.QueryRowContext(t.Context(), `
@@ -564,7 +563,6 @@ func TestCommentsForCommitUseCommitIDIndex(t *testing.T) {
 			name: "fresh schema",
 			open: func(t *testing.T) *DB {
 				db := openTestDB(t)
-				t.Cleanup(func() { require.NoError(t, db.Close()) })
 				return db
 			},
 		},
@@ -628,7 +626,6 @@ func TestBudgetMigrationResumesColumnAdditions(t *testing.T) {
 func TestCompleteJobPopulatesVerdictBool(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/verdict-test")
 	commit := createCommit(t, db, repo.ID, "verdict123")
@@ -1177,7 +1174,6 @@ func TestDrainAndDropOldCIBatchTables(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	seedLegacyBatchWithJobs(t, db)
 
@@ -1197,7 +1193,6 @@ func TestDrainAndDropOldCIBatchTables(t *testing.T) {
 func TestDrainAndDropOldCIBatchTablesHandlesMissingJoinTable(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	_, err := db.ExecContext(t.Context(), `
 		CREATE TABLE ci_pr_batches (

@@ -54,7 +54,6 @@ func TestBackfillRepoIdentities_UpdatesDefaultNames(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	for _, custom := range []bool{false, true} {
 		root := filepath.Join(t.TempDir(), "feature-checkout")
 		require.NoError(t, exec.CommandContext(t.Context(), "git", "init", root).Run())
@@ -80,7 +79,6 @@ func TestBackfillRepoIdentities_UpdatesDefaultNames(t *testing.T) {
 func TestRepoIdentitySourceBackfillCursor(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	const cursor = "generation:42"
 	_, err := db.ExecContext(t.Context(), `INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)`, jobIdentitySourceBackfill, cursor)
 	require.NoError(t, err)
@@ -115,7 +113,6 @@ func TestRepoIdentitySourceBackfillCursor(t *testing.T) {
 func TestBackfillRepoIdentities_LocalRepoFallback(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Create a git repo without a remote configured
 	tempDir := t.TempDir()
@@ -152,7 +149,6 @@ func TestBackfillRepoIdentities_LocalRepoFallback(t *testing.T) {
 func TestBackfillRepoIdentities_SkipsNonGitRepos(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Create a repo pointing to a directory that is NOT a git repository
 	tempDir := t.TempDir() // Just a plain directory, no git init
@@ -180,7 +176,6 @@ func TestBackfillRepoIdentities_SkipsNonGitRepos(t *testing.T) {
 func TestBackfillRepoIdentities_SkipsReposWithIdentity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Create a repo and set its identity
 	tempDir := t.TempDir()
@@ -207,7 +202,6 @@ func TestBackfillRepoIdentities_SkipsReposWithIdentity(t *testing.T) {
 func TestBackfillRepoIdentities_SkipsMissingPaths(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Create a repo pointing to a non-existent path (subpath of temp dir that doesn't exist)
 	nonExistentPath := filepath.ToSlash(filepath.Join(t.TempDir(), "this-subdir-does-not-exist", "nested"))
@@ -240,7 +234,6 @@ func TestUpsertPulledJob_BackfillsModel(t *testing.T) {
 	// This test verifies that upserting a pulled job with a model value backfills
 	// an existing job that has NULL model (COALESCE behavior in SQLite)
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Create a repo
 	repo, err := db.GetOrCreateRepo("/test/repo")
@@ -347,7 +340,6 @@ func TestUpsertPulledJob_TerminalRerunClearsStaleCost(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, err := db.GetOrCreateRepo("/test/repo-cost-sync")
 	require.NoError(t, err)
@@ -395,7 +387,6 @@ func TestUpsertPulledJob_TerminalRerunClearsStaleCost(t *testing.T) {
 func TestUpsertPulledJob_PreservesMetadataOnEmptyUpdate(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, err := db.GetOrCreateRepo("/test/repo-meta-sync")
 	require.NoError(t, err)
@@ -442,7 +433,6 @@ func TestUpsertPulledJob_PreservesMetadataOnEmptyUpdate(t *testing.T) {
 func TestUpsertPulledJob_ClearsModelAndProviderFields(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, err := db.GetOrCreateRepo("/test/repo-sync-clear")
 	require.NoError(t, err)

@@ -15,7 +15,6 @@ func TestUpsertPulledResponse_MissingParentJob(t *testing.T) {
 	// This test verifies that UpsertPulledResponse gracefully handles responses
 	// for jobs that don't exist locally (returns nil, doesn't error)
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Try to upsert a response for a job that doesn't exist
 	nonexistentJobUUID := testUUID("missing-parent-job")

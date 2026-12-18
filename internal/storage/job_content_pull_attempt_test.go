@@ -27,7 +27,6 @@ func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
 				status := tc.status
 				assert := assert.New(t)
 				db := openTestDB(t)
-				defer db.Close()
 				repo := createRepo(t, db, t.TempDir())
 				machineID, err := db.GetMachineID()
 				require.NoError(t, err)
@@ -152,7 +151,6 @@ func TestPulledContentAcceptsNewerRemoteAttempt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	_, err := db.GetMachineID()
 	require.NoError(t, err)

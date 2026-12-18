@@ -701,7 +701,6 @@ func TestResetPathsClearSyncedAt(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)
-			defer db.Close()
 
 			jobID := tc.setup(t, db)
 			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET synced_at = ? WHERE id = ?`,
@@ -768,7 +767,6 @@ func TestGetCommentsToSync_LegacyCommentsExcluded(t *testing.T) {
 func TestGetJobsToSync_IncludesSkipped(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-sync-skipped").ID
 	commitID := createCommit(t, db, repoID, "deadf00d").ID
@@ -947,7 +945,6 @@ func TestSyncQueriesPageHistory(t *testing.T) {
 func TestPulledAutoDesignDuplicate(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, "/synthetic/repo")
 	commit := createCommit(t, db, repo.ID, "deadbeef")
 	id, err := db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: commit.SHA, ReviewType: "design"})

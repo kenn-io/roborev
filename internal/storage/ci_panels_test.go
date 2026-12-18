@@ -15,7 +15,6 @@ import (
 func TestCIPanelHistoryLookupsUseIndex(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	for _, tc := range []struct {
 		name  string
 		query string
@@ -93,7 +92,6 @@ func seedPanelRow(t *testing.T, db *DB, githubRepo string, pr int, headSHA strin
 func TestClaimPanelForPosting(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	id := seedPanelRow(t, db, "o/r", 7, "h")
 	staleWindow := 5 * time.Minute
 
@@ -130,7 +128,6 @@ func TestFinalStatusAcknowledgmentKeepsPublicationClaim(t *testing.T) {
 			t.Parallel()
 			assert := assert.New(t)
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			id := seedPanelRow(t, db, "acme/api", 7, "head-a")
 			require.NoError(t, db.MarkPanelPosted(id, tc.outcome, "error", "Review failed"))
 
@@ -177,7 +174,6 @@ func TestClaimPanelForPostingStaleReclaim(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	id := seedPanelRow(t, db, "o/r", 8, "stale")
 	staleWindow := 5 * time.Minute
 
@@ -204,7 +200,6 @@ func TestClaimPanelForPostingStaleReclaim(t *testing.T) {
 func TestClaimPanelForPostingRace(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	id := seedPanelRow(t, db, "o/r", 9, "race")
 
 	const n = 8
@@ -235,7 +230,6 @@ func TestGetPendingPanelPRs(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// PR 1 posted (excluded), PR 2 + PR 3 pending (included). A row under a
 	// different repo proves the github_repo filter excludes it.
@@ -264,7 +258,6 @@ func TestGetActivePanelsForPR(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// Two rows for PR 7: one posted (excluded), one pending (included). Rows for
 	// a different PR and a different repo prove the filters.
@@ -290,7 +283,6 @@ func TestGetTimedOutPanels(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panel-timeouts")
 	seedRun := func(pr int, head string, startedAt string) (*CIPanel, *ReviewJob) {
@@ -333,7 +325,6 @@ func TestResetStaleJobsPreservesCIPanelCreatedAtAndClearsTimeoutRuntime(t *testi
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panel-restart")
 	members := []EnqueueOpts{{
@@ -382,7 +373,6 @@ func TestGetCIPanelByPRSHAAndSynthesisJobID(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-lookup")
 
@@ -423,7 +413,6 @@ func TestGetCIPanelByPRSHAAndSynthesisJobID(t *testing.T) {
 func TestGetCIPanelByPRSHANotFound(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	got, err := db.GetCIPanelByPRSHA("o/r", 999, "missing")
 	require.ErrorIs(t, err, sql.ErrNoRows)
@@ -433,7 +422,6 @@ func TestGetCIPanelByPRSHANotFound(t *testing.T) {
 func TestGetCIPanelBySynthesisJobIDNotFound(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	got, err := db.GetCIPanelBySynthesisJobID(123456)
 	require.ErrorIs(t, err, sql.ErrNoRows)
@@ -447,7 +435,6 @@ func TestLatestPanelTimeForPR(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	// No runs yet: zero time, no error.
 	got, err := db.LatestPanelTimeForPR("o/r", 7)
@@ -476,7 +463,6 @@ func TestLatestPanelTimeForPRHandlesMixedTimestampFormats(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	older := seedPanelRow(t, db, "o/r", 7, "old-rfc3339")
 	newer := seedPanelRow(t, db, "o/r", 7, "new-sqlite")
@@ -519,7 +505,6 @@ func TestGetUnpostedTerminalPanels(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/ci-panels-recover")
 
 	// (a) synthesis done, posted_at NULL -> INCLUDED.
@@ -559,7 +544,6 @@ func TestCreateCIPanelRunHappyPath(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-create")
 	members := []EnqueueOpts{
@@ -597,7 +581,6 @@ func TestCreateCIPanelRunReclaimsRetiredSameHead(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-retired-reclaim")
 	members := []EnqueueOpts{{RepoID: repo.ID, GitRef: "b..h", Agent: "test", PanelMemberIndex: 0}}
@@ -625,7 +608,6 @@ func TestMarkPanelRetiredDoesNotRetirePostedPanel(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	id := seedPanelRow(t, db, "o/r", 6, "posted-head")
 	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeReviewPosted, "", ""))
@@ -643,7 +625,6 @@ func TestCreateCIPanelRunRace(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-race")
 	makeRun := func() (bool, error) {
@@ -685,7 +666,6 @@ func TestCreateCIPanelRunRace(t *testing.T) {
 func TestCIPanelTerminalMetricsRoundTrip(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	id := seedPanelRow(t, db, "o/r", 42, "headsha42")
 	_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels
@@ -706,7 +686,6 @@ func TestCIPanelTerminalMetricsRoundTrip(t *testing.T) {
 func TestCIPanelTerminalMetricsNullForLegacyRows(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	seedPanelRow(t, db, "o/r", 43, "headsha43")
 	p, err := db.GetCIPanelByPRSHA("o/r", 43, "headsha43")
@@ -726,7 +705,6 @@ func TestCreateCIPanelRunAtomicity(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/ci-panels-atomic")
 	members := []EnqueueOpts{
@@ -773,7 +751,6 @@ func TestCreateCIPanelRunAtomicity(t *testing.T) {
 func TestMarkPanelPostedSnapshotsAttemptMetrics(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	created, err := db.ReserveReviewAttempt("o/r", 7, "headsha7", now)
@@ -808,7 +785,6 @@ func TestMarkPanelPostedSnapshotsAttemptMetrics(t *testing.T) {
 func TestMarkPanelPostedWithoutAttemptRow(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	id := seedPanelRow(t, db, "o/r", 8, "headsha8")
 	require.NoError(t, db.MarkPanelPosted(id, PanelOutcomeAbandoned, "", ""))
@@ -830,7 +806,6 @@ func TestMarkPanelPostedWithoutAttemptRow(t *testing.T) {
 func TestMarkPanelPostedTwiceErrorsAndPreservesFirstResult(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	created, err := db.ReserveReviewAttempt("o/r", 9, "headsha9", now)
@@ -875,7 +850,6 @@ func TestMarkPanelPostedTwiceErrorsAndPreservesFirstResult(t *testing.T) {
 func TestMarkPanelPostedRetiredPanelErrors(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	created, err := db.ReserveReviewAttempt("o/r", 10, "headsha10", now)
@@ -907,7 +881,6 @@ func TestMarkPanelsAllowStalePost(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	activeID := seedPanelRow(t, db, "o/r", 7, "old-head")
 	sameHeadID := seedPanelRow(t, db, "o/r", 7, "new-head")
@@ -946,7 +919,6 @@ func TestMarkPanelRetiredIfStalePostDisallowed(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	unflaggedID := seedPanelRow(t, db, "o/r", 7, "unflagged")
 	retired, err := db.MarkPanelRetiredIfStalePostDisallowed(unflaggedID, PanelRetireReasonStaleHead)

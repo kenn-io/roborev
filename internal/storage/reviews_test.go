@@ -16,7 +16,6 @@ import (
 func TestAddCommentToJobAllStates(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -68,7 +67,6 @@ func TestAddCommentToJobAllStates(t *testing.T) {
 func TestAddCommentToJobNonExistent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Try to add a comment to a job that doesn't exist
 	_, err := db.AddCommentToJob(99999, "test-user", "This should fail")
@@ -81,7 +79,6 @@ func TestAddCommentToJobNonExistent(t *testing.T) {
 func TestAddCommentToJobMultipleComments(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/test-repo", "abc123")
 	setJobStatus(t, db, job.ID, JobStatusRunning)
@@ -192,7 +189,6 @@ func TestReviewUUIDGuards(t *testing.T) {
 func TestGetAllCommentsForJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, commit, job := createJobChain(t, db, "/tmp/test-repo", "abc1234")
 	machineID, _ := db.GetMachineID()
@@ -302,7 +298,6 @@ func TestGetAllCommentsForJob(t *testing.T) {
 func TestGetReviewByJobIDIncludesModel(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 
@@ -338,7 +333,6 @@ func TestGetReviewByJobIDIncludesModel(t *testing.T) {
 func TestGetJobsWithReviewsByIDs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 
@@ -412,7 +406,6 @@ func TestGetJobsWithReviewsByIDsPreservesBackupAndMinSeverity(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/backup-batch-test")
 
@@ -442,7 +435,6 @@ func TestGetJobsWithReviewsByIDsPreservesBackupAndMinSeverity(t *testing.T) {
 func TestSingleReviewGettersPreserveBackupAndMinSeverity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/backup-single-test")
 	commit := createCommit(t, db, repo.ID, "bkp456")
@@ -477,7 +469,6 @@ func TestSingleReviewGettersPreserveBackupAndMinSeverity(t *testing.T) {
 func TestGetJobsWithReviewsByIDsPopulatesVerdict(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/verdict-batch-test")
 
@@ -520,7 +511,6 @@ func TestGetJobsWithReviewsByIDsPopulatesVerdict(t *testing.T) {
 func TestGetReviewByJobIDUsesStoredVerdict(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/verdict-read-test")
 	commit := createCommit(t, db, repo.ID, "vread123")
@@ -568,7 +558,6 @@ func TestGetReviewByJobIDUsesStoredVerdict(t *testing.T) {
 func TestGetReviewByCommitSHAUsesStoredVerdict(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/verdict-sha-test")
 	commit := createCommit(t, db, repo.ID, "shav123")
@@ -590,7 +579,6 @@ func TestGetReviewByCommitSHAUsesStoredVerdict(t *testing.T) {
 func TestReviewLoadersUseStoredStructuredVerdict(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/structured-verdict-read-test")
 	job, err := db.EnqueueJob(EnqueueOpts{
@@ -697,7 +685,6 @@ func createCompletedJobWithOptions(t *testing.T, db *DB, opts EnqueueOpts, outpu
 func TestGetRecentRangeReviewCandidates(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, "/tmp/range-context-repo")
 	otherRepo := createRepo(t, db, "/tmp/other-range-context-repo")
 
@@ -739,7 +726,6 @@ func TestGetRecentRangeReviewCandidates(t *testing.T) {
 func TestGetReviewByJobIDIncludesBranch(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 
@@ -771,7 +757,6 @@ func TestGetReviewByJobIDIncludesBranch(t *testing.T) {
 func TestGetReviewByCommitSHAIncludesBranch(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 
@@ -795,7 +780,6 @@ func TestGetReviewByCommitSHAIgnoresNonReviewJobs(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/shadow-test")
 	commit := createCommit(t, db, repo.ID, "shadow123")
@@ -829,7 +813,6 @@ func TestGetReviewByCommitSHAIgnoresNonReviewJobs(t *testing.T) {
 func TestGetAllReviewsForGitRefExcludesPanelMembers(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/panel-previous-attempts")
 	runUUID := uuid.New()
@@ -863,7 +846,6 @@ func TestFindReusableSessionCandidatesExcludesPanelAndNonReviewJobs(t *testing.T
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/session-candidates")
 	branch := "feature/session"
@@ -982,7 +964,6 @@ func TestFindReusableSessionCandidatesIncludesRangeAndDirtyReviewJobs(t *testing
 			t.Parallel()
 			assert := assert.New(t)
 			db := openTestDB(t)
-			defer db.Close()
 
 			repo := createRepo(t, db, tc.repoPath)
 			opts := tc.opts

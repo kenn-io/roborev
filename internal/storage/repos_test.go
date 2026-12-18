@@ -16,7 +16,6 @@ import (
 func setupDBAndRepo(t *testing.T, name string) (*DB, *Repo) {
 	t.Helper()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), name))
 	return db, repo
 }
@@ -312,7 +311,6 @@ func TestRenameRepo(t *testing.T) {
 func TestListReposWithReviewCountsIncludesIdentity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	identity := "https://github.com/test/renamed-repo.git"
 	repo, err := db.GetOrCreateRepo(
@@ -364,7 +362,6 @@ func TestMoveRepo(t *testing.T) {
 
 	t.Run("preserves the source of an unchanged identity", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		repo, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:org/project.git", "remote")
 		require.NoError(t, err)
 		require.NoError(t, db.MoveRepo(repo.ID, t.TempDir(), repo.Identity))
@@ -398,7 +395,6 @@ func TestMoveRepo(t *testing.T) {
 
 	t.Run("returns ErrRepoPathConflict when another repo has the target path", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { db.Close() })
 
 		repoA := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
 		repoB := createRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
@@ -414,7 +410,6 @@ func TestMoveRepo(t *testing.T) {
 
 	t.Run("returns ErrRepoPathConflict for normalized Windows target path", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { db.Close() })
 
 		repoA := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
 		_, err := db.ExecContext(t.Context(),
@@ -450,7 +445,6 @@ func TestRepoReviewStateLifecycle(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
 			db := openTestDB(t)
-			defer db.Close()
 			ctx := t.Context()
 			source := createRepo(t, db, filepath.Join(t.TempDir(), "source"))
 			require.NoError(t, db.SetRepoReviewState(ctx, source.RootPath, RepoReviewsPaused))
@@ -478,7 +472,6 @@ func TestRepoReviewStateLifecycle(t *testing.T) {
 func TestListRepos(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("empty database", func(t *testing.T) {
 		repos, err := db.ListRepos()
@@ -674,7 +667,6 @@ func TestGetRepoStats(t *testing.T) {
 
 	t.Run("nonexistent repo", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 		_, err := db.GetRepoStats(99999)
 		require.Error(t, err)
 	})
@@ -823,7 +815,6 @@ func TestDeleteRepo(t *testing.T) {
 
 	t.Run("delete nonexistent repo", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		err := db.DeleteRepo(99999, false)
 		require.Error(t, err)
@@ -835,7 +826,6 @@ func TestMergeRepos(t *testing.T) {
 	t.Parallel()
 	t.Run("merge repos moves jobs", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-target"))
@@ -879,7 +869,6 @@ func TestMergeRepos(t *testing.T) {
 
 	t.Run("merge empty source", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-empty-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-empty-target"))
@@ -896,7 +885,6 @@ func TestMergeRepos(t *testing.T) {
 
 	t.Run("merge moves commits to target", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-commits-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-commits-target"))
@@ -928,7 +916,6 @@ func TestMergeRepos(t *testing.T) {
 
 	t.Run("merge preserves source snoozes and later conflict deadline", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-snooze-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-snooze-target"))
@@ -1235,7 +1222,6 @@ func TestRetriedReviewJobNotRoutedAsPromptJob(t *testing.T) {
 func TestRepoNameAmbiguity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	root := t.TempDir()
 	var repos []*Repo
 	for _, checkout := range []string{"z-checkout", "a-checkout", "m-checkout"} {
@@ -1337,7 +1323,6 @@ func TestRepoReviewCountsMatchExport(t *testing.T) {
 func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ctx := t.Context()
 	var clones []int64
 	for _, remote := range []string{"https://example.com/org/widgets.git", "git@example.com:org/widgets", "ssh://git@EXAMPLE.com:22/org/widgets.git"} {
@@ -1371,7 +1356,6 @@ func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
 func TestRemoteHistoryIsSeparateFromIdenticalExplicitID(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ctx := t.Context()
 	const origin = "http://example.com/team/project.git"
 	legacy, err := db.GetOrCreateRepoByIdentity(origin, "")

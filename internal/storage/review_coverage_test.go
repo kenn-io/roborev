@@ -35,7 +35,6 @@ func TestReviewFileCoverageContract(t *testing.T) {
 func TestReviewFileCoveragePersistenceMigrationAndCancellation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, commit, job := createJobChain(t, db, "/tmp/coverage-roundtrip", "coverage-sha")
 	setJobStatus(t, db, job.ID, JobStatusRunning)
@@ -96,7 +95,6 @@ func TestReviewFileCoveragePersistenceMigrationAndCancellation(t *testing.T) {
 func TestReviewFileCoveragePartialAndSync(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/coverage-sync", "sync-sha")
 	setJobStatus(t, db, job.ID, JobStatusRunning)

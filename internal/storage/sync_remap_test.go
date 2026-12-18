@@ -12,7 +12,6 @@ import (
 func TestPatchIDSyncRoundTrip(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err, "GetMachineID failed")
@@ -57,7 +56,6 @@ func TestPatchIDSyncRoundTrip(t *testing.T) {
 
 	// Simulate pull: upsert back into a fresh DB via UpsertPulledJob
 	db2 := openTestDB(t)
-	defer db2.Close()
 
 	repo2, err := db2.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err, "db2 GetOrCreateRepo: %v")
@@ -115,7 +113,6 @@ func TestRemapJobGitRef_RunningJob(t *testing.T) {
 	// built the prompt with the old SHA, so updating git_ref would
 	// create a mismatch between the stored prompt and the ref.
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-remap-running")
 	commit := createCommit(t, db, repo.ID, "running-oldsha")
@@ -156,7 +153,6 @@ func TestRemapJobGitRef_RunningJob(t *testing.T) {
 func TestRemapJob_RunningJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-remap-job-running")
 	commit := createCommit(t, db, repo.ID, "rjrun-oldsha")
@@ -192,7 +188,6 @@ func TestRemapTriggersResync(t *testing.T) {
 	// After remapping a synced job, updated_at should exceed synced_at,
 	// causing GetJobsToSync to include it again.
 	db := openTestDB(t)
-	defer db.Close()
 
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err, "GetMachineID: %v")

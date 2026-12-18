@@ -142,7 +142,6 @@ func TestClaimJobStartsFreshSessionWhileAnotherJobResumesIt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
 	source := uuid.New()
@@ -198,7 +197,6 @@ func TestClaimJobTreatsCanceledJobAsWriterUntilWorkerReleasesIt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
 	enqueue := func(gitRef string) *ReviewJob {

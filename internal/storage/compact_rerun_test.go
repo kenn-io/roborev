@@ -13,7 +13,6 @@ import (
 func TestAccountableCompactRerunGuardIsAtomic(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, err := db.GetOrCreateRepo("/tmp/compact-rerun-fixture")
 	require.NoError(t, err)
 	source, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "source", Agent: "test"})
@@ -58,7 +57,6 @@ func TestAccountableCompactRerunGuardIsAtomic(t *testing.T) {
 func TestOrdinaryReviewWithCompactPromptStillReruns(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, err := db.GetOrCreateRepo("/tmp/rerun-compatibility-fixture")
 	require.NoError(t, err)
 	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "subject", Agent: "test", JobType: JobTypeReview, Prompt: "# roborev compact v1\nordinary prompt with similar text"})
