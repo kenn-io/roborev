@@ -190,3 +190,48 @@ func TestRemapJobWaitsForPullWriter(t *testing.T) {
 		})
 	})
 }
+
+// TestCachedStatementServesOneQueryAtATime verifies a query issued again while
+// its cached statement still has open rows runs on its own statement, so
+// neither result set disturbs the other.
+func TestCachedStatementServesOneQueryAtATime(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	conn, err := db.Conn(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	for _, key := range []string{"a", "b", "c"} {
+		_, err := conn.ExecContext(t.Context(), `INSERT INTO sync_state (key, value) VALUES (?, ?)`, "cache-"+key, key)
+		require.NoError(t, err)
+	}
+	const query = `SELECT value FROM sync_state WHERE key LIKE ? ORDER BY key`
+
+	read := func(pattern string) []string {
+		rows, err := conn.QueryContext(t.Context(), query, pattern)
+		require.NoError(t, err)
+		defer rows.Close()
+		var values []string
+		for rows.Next() {
+			var value string
+			require.NoError(t, rows.Scan(&value))
+			values = append(values, value)
+		}
+		require.NoError(t, rows.Err())
+		return values
+	}
+
+	rows, err := conn.QueryContext(t.Context(), query, "cache-%")
+	require.NoError(t, err)
+	var outer, inner []string
+	for rows.Next() {
+		var value string
+		require.NoError(t, rows.Scan(&value))
+		outer = append(outer, value)
+		inner = append(inner, read("cache-"+value)...)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	assert.Equal(t, []string{"a", "b", "c"}, outer)
+	assert.Equal(t, []string{"a", "b", "c"}, inner)
+	assert.Equal(t, []string{"a", "b", "c"}, read("cache-%"), "the statement is reusable after its rows close")
+}
