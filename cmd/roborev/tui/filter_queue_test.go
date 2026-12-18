@@ -238,6 +238,7 @@ func TestTUINavigateLoadsMoreWhenBranchFiltered(t *testing.T) {
 			m.jobs = []storage.ReviewJob{makeJob(1, withBranch("feature"))}
 			m.selectedIdx, m.selectedJobID = 0, 1
 			m.hasMore = true
+			m.loadingJobs = false
 			m.activeBranchFilter = "feature"
 			m.currentView = viewQueue
 			m.height = 20

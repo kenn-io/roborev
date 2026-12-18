@@ -1565,6 +1565,7 @@ func TestTUIEmptyQueueRendersPaddedHeight(t *testing.T) {
 			m := newModel(localhostEndpoint, withExternalIODisabled())
 			m.width, m.height = 100, 20
 			m.jobs = []storage.ReviewJob{}
+			m.loadingJobs = false
 			m.activeRepoFilter = tt.repoFilter
 
 			output := m.View().Content
