@@ -596,7 +596,7 @@ func TestHandleRegisterRepo(t *testing.T) {
 
 		var repo storage.Repo
 		testutil.DecodeJSON(t, w, &repo)
-		assert.NotEqual(t, 0, repo.ID)
+		assert.NotEqual(t, int64(0), repo.ID)
 		assert.NotEqual(t, "", repo.Identity)
 
 		// Verify repo is in the DB

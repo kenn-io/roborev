@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -274,7 +273,7 @@ func TestTUIFetchJobsSuccess(t *testing.T) {
 
 	jobs, ok := msg.(jobsMsg)
 	require.True(t, ok, "Expected jobsMsg, got %T: %v", msg, msg)
-	assert.False(t, len(jobs.jobs) != 1 || jobs.jobs[0].ID != 1)
+	assert.False(t, len(jobs.jobs) != 1 || jobs.jobs[0].ID != 1, "Unexpected jobs: %+v", jobs.jobs)
 }
 
 func TestTUIFirstReviewRecoversAfterJobsError(t *testing.T) {
@@ -331,7 +330,7 @@ func TestTUIGetVisibleJobs(t *testing.T) {
 	m.activeRepoFilter = []string{"/path/to/repo-a"}
 	visible = m.getVisibleJobs()
 	assert.Len(t, visible, 2, "Filter repo-a: expected 2 visible, got %d", len(visible))
-	assert.False(t, visible[0].ID != 1 || visible[1].ID != 3)
+	assert.False(t, visible[0].ID != 1 || visible[1].ID != 3, "Expected IDs 1 and 3, got %d and %d", visible[0].ID, visible[1].ID)
 
 	// Filter to non-existent repo
 	m.activeRepoFilter = []string{"/path/to/repo-xyz"}
@@ -744,7 +743,7 @@ func TestTUIVersionMismatchDetection(t *testing.T) { //nolint:paralleltest // os
 
 		m2, _ := updateModel(t, m, status)
 
-		assert.True(t, m2.versionMismatch)
+		assert.True(t, m2.versionMismatch, "Expected versionMismatch=true when daemon version differs")
 		assert.Equal(t, "different-version", m2.daemonVersion)
 	})
 
@@ -758,7 +757,7 @@ func TestTUIVersionMismatchDetection(t *testing.T) { //nolint:paralleltest // os
 
 		m2, _ := updateModel(t, m, status)
 
-		assert.False(t, m2.versionMismatch)
+		assert.False(t, m2.versionMismatch, "Expected versionMismatch=false when versions match")
 	})
 
 	t.Run("shows daemon version in title when mismatched", func(t *testing.T) {
@@ -842,8 +841,8 @@ func TestTUIConfigReloadFlash(t *testing.T) { //nolint:paralleltest // os.Setenv
 		m2, _ := updateModel(t, m, status1)
 
 		assert.Equal(t, "", m2.flashMessage)
-		assert.True(t, m2.statusFetchedOnce)
-		assert.Equal(t, 1, m2.lastConfigReloadCounter)
+		assert.True(t, m2.statusFetchedOnce, "Expected statusFetchedOnce to be true after first fetch")
+		assert.Equal(t, uint64(1), m2.lastConfigReloadCounter)
 	})
 
 	t.Run("flash on config reload after first fetch", func(t *testing.T) {
@@ -861,7 +860,7 @@ func TestTUIConfigReloadFlash(t *testing.T) { //nolint:paralleltest // os.Setenv
 		m2, _ := updateModel(t, m, status2)
 
 		assert.Equal(t, "Config reloaded", m2.flashMessage)
-		assert.Equal(t, 2, m2.lastConfigReloadCounter)
+		assert.Equal(t, uint64(2), m2.lastConfigReloadCounter)
 	})
 
 	t.Run("flash when ConfigReloadCounter changes from zero to non-zero", func(t *testing.T) {
@@ -1037,7 +1036,7 @@ func TestTUIReconnectOnConsecutiveErrors(t *testing.T) { //nolint:paralleltest /
 			assert.Equal(t, tt.wantCmd, cmd != nil, "cmd returned = %v, want %v", cmd != nil, tt.wantCmd)
 			assert.False(t, tt.wantBaseURL != "" && m2.endpoint.BaseURL() != tt.wantBaseURL, "endpoint.BaseURL() = %q, want %q", m2.endpoint.BaseURL(), tt.wantBaseURL)
 			assert.False(t, tt.wantDaemonVersion != "" && m2.daemonVersion != tt.wantDaemonVersion, "daemonVersion = %q, want %q", m2.daemonVersion, tt.wantDaemonVersion)
-			assert.False(t, tt.wantErrNil && m2.err != nil)
+			assert.False(t, tt.wantErrNil && m2.err != nil, "expected err to be nil, got %v", m2.err)
 		})
 	}
 }
@@ -1168,7 +1167,7 @@ func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) { //nolint:paralle
 
 	result, _ = updated.Update(keySpecialMsg(tea.KeyEnter))
 	toggled := result.(model)
-	require.True(t, toggled.tasksEnabled)
+	require.True(t, toggled.tasksEnabled, "expected tasks workflow to be enabled after toggle")
 
 	result, cmd := toggled.Update(keySpecialMsg(tea.KeyEsc))
 	closed := result.(model)
@@ -1184,7 +1183,7 @@ func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) { //nolint:paralle
 
 	cfg, err := config.LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
-	require.True(t, cfg.Advanced.TasksEnabled)
+	require.True(t, cfg.Advanced.TasksEnabled, "expected advanced.tasks_enabled to persist as true")
 }
 
 func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
@@ -1209,7 +1208,7 @@ func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest /
 
 	result, cmd := updated.Update(keySpecialMsg(tea.KeyEnter))
 	toggled := result.(model)
-	require.False(t, toggled.mouseEnabled)
+	require.False(t, toggled.mouseEnabled, "expected mouse to be disabled after toggle")
 	require.Nil(t, cmd)
 	require.Equal(t, tea.MouseModeNone, toggled.View().MouseMode)
 
@@ -1230,7 +1229,7 @@ func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest /
 
 	cfg, err := config.LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
-	require.False(t, cfg.MouseEnabled)
+	require.False(t, cfg.MouseEnabled, "expected mouse_enabled to persist as false")
 }
 
 func TestTUIColumnOptionsCanReEnableMouse(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
@@ -1263,11 +1262,11 @@ func TestTUIColumnOptionsCanReEnableMouse(t *testing.T) { //nolint:paralleltest 
 
 	result, _ = updated.Update(keySpecialMsg(tea.KeyEnter))
 	disabled := result.(model)
-	require.False(t, disabled.mouseEnabled)
+	require.False(t, disabled.mouseEnabled, "expected mouse to be disabled after first toggle")
 
 	result, cmd := disabled.Update(keySpecialMsg(tea.KeyEnter))
 	reenabled := result.(model)
-	require.True(t, reenabled.mouseEnabled)
+	require.True(t, reenabled.mouseEnabled, "expected mouse to be enabled after second toggle")
 	require.Nil(t, cmd)
 	require.Equal(t, tea.MouseModeCellMotion, reenabled.View().MouseMode)
 
@@ -1276,7 +1275,7 @@ func TestTUIColumnOptionsCanReEnableMouse(t *testing.T) { //nolint:paralleltest 
 	require.Equal(t, viewQueue, closed.currentView)
 
 	m2, _ := updateModel(t, closed, mouseWheelDown())
-	require.False(t, m2.selectedIdx != 1 || m2.selectedJobID != 2)
+	require.False(t, m2.selectedIdx != 1 || m2.selectedJobID != 2, "expected wheel to work after re-enabling mouse, got idx=%d id=%d", m2.selectedIdx, m2.selectedJobID)
 }
 
 func TestNewModelLoadsMouseDisabledFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
@@ -1291,7 +1290,7 @@ func TestNewModelLoadsMouseDisabledFromConfig(t *testing.T) { //nolint:parallelt
 
 	m := newModel(testEndpoint)
 	t.Cleanup(func() { close(m.sseStop) })
-	require.False(t, m.mouseEnabled)
+	require.False(t, m.mouseEnabled, "expected newModel to load mouse_enabled = false from config")
 	require.Equal(t, tea.MouseModeNone, m.View().MouseMode)
 }
 
@@ -1498,7 +1497,7 @@ func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROB
 		// getVisibleJobs should only return 2 jobs
 		visible := m.getVisibleJobs()
 		assert.Len(t, visible, 2, "Expected 2 visible jobs, got %d", len(visible))
-		assert.False(t, visible[0].ID != 2 || visible[1].ID != 5)
+		assert.False(t, visible[0].ID != 2 || visible[1].ID != 5, "Expected visible jobs 2 and 5, got %d and %d", visible[0].ID, visible[1].ID)
 	})
 	t.Run("SelectionMovesToVisible", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
@@ -1625,7 +1624,7 @@ func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROB
 		// Only job 1 should be visible
 		visible := m.getVisibleJobs()
 		assert.Len(t, visible, 1, "Expected 1 visible job, got %d", len(visible))
-		assert.Equal(t, 1, visible[0].ID)
+		assert.Equal(t, int64(1), visible[0].ID)
 	})
 	t.Run("ClearRepoFilterRefetches", func(t *testing.T) {
 		// Scenario: hide closed enabled, then filter by repo, then press escape
@@ -1874,9 +1873,9 @@ func TestNewTuiModelOptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newModel(testEndpoint, tc.opts...)
 
-			assert.True(t, reflect.DeepEqual(m.activeRepoFilter, tc.expectedRepoFilter), "activeRepoFilter mismatch: got %v, want %v", m.activeRepoFilter, tc.expectedRepoFilter)
+			assert.Equal(t, tc.expectedRepoFilter, m.activeRepoFilter, "activeRepoFilter mismatch: got %v, want %v", m.activeRepoFilter, tc.expectedRepoFilter)
 			assert.Equal(t, tc.expectedBranchFilter, m.activeBranchFilter, "activeBranchFilter mismatch: got %q, want %q", m.activeBranchFilter, tc.expectedBranchFilter)
-			assert.True(t, reflect.DeepEqual(m.filterStack, tc.expectedFilterStack), "filterStack mismatch: got %v, want %v", m.filterStack, tc.expectedFilterStack)
+			assert.Equal(t, tc.expectedFilterStack, m.filterStack, "filterStack mismatch: got %v, want %v", m.filterStack, tc.expectedFilterStack)
 			assert.Equal(t, tc.expectedLockedRepo, m.lockedRepoFilter, "lockedRepoFilter mismatch: got %v, want %v", m.lockedRepoFilter, tc.expectedLockedRepo)
 			assert.Equal(t, tc.expectedLockedBranch, m.lockedBranchFilter, "lockedBranchFilter mismatch: got %v, want %v", m.lockedBranchFilter, tc.expectedLockedBranch)
 			assert.Equal(t, tc.expectedDaemonVer, m.daemonVersion, "daemonVersion mismatch: got %q, want %q", m.daemonVersion, tc.expectedDaemonVer)

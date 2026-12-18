@@ -2110,7 +2110,7 @@ func TestCIPollerFindOrCloneRepo_AutoClones(t *testing.T) {
 		t.Context(), "acme/newrepo",
 	)
 	require.NoError(t, err, "findOrCloneRepo")
-	require.True(t, cloneCalled)
+	require.True(t, cloneCalled, "expected gitCloneFn to be called")
 	require.NotNil(t, repo, "expected non-nil repo")
 
 	wantPath := filepath.ToSlash(filepath.Join(dataDir, "clones", "acme", "newrepo"))
@@ -2122,7 +2122,7 @@ func TestCIPollerFindOrCloneRepo_AutoClones(t *testing.T) {
 		t.Context(), "acme/newrepo",
 	)
 	require.NoError(t, err, "findOrCloneRepo (reuse)")
-	assert.False(t, cloneCalled)
+	assert.False(t, cloneCalled, "expected no re-clone on second call")
 	assert.Equal(t, repo.ID, repo2.ID)
 }
 
@@ -2316,7 +2316,7 @@ func TestCIPollerFindOrCloneRepo_InvalidExistingDir(t *testing.T) {
 
 			repo, err := p.findOrCloneRepo(t.Context(), tt.repoName)
 			require.NoError(t, err, "findOrCloneRepo")
-			require.True(t, cloneCalled)
+			require.True(t, cloneCalled, "expected re-clone for invalid dir")
 			require.NotNil(t, repo)
 			if tt.name == "empty dir is re-cloned" {
 				assert.Equal(t, filepath.ToSlash(clonePath), repo.RootPath, "RootPath=%q, want %q", repo.RootPath, filepath.ToSlash(clonePath))
@@ -2346,7 +2346,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/match", "")
 		require.NoError(t, err)
-		assert.True(t, ok)
+		assert.True(t, ok, "expected match")
 	})
 
 	t.Run("missing origin returns false nil", func(t *testing.T) {
@@ -2360,7 +2360,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
 		require.NoError(t, err)
-		assert.False(t, ok)
+		assert.False(t, ok, "expected false for missing origin")
 	})
 
 	t.Run("mismatched origin returns false nil", func(t *testing.T) {
@@ -2383,7 +2383,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/different", "")
 		require.NoError(t, err)
-		assert.False(t, ok)
+		assert.False(t, ok, "expected false for mismatched origin")
 	})
 
 	t.Run("not a git repo returns false", func(t *testing.T) {
@@ -2393,7 +2393,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 		dir := t.TempDir()
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
 		require.NoError(t, err)
-		assert.False(t, ok)
+		assert.False(t, ok, "expected false for non-git directory")
 	})
 
 	t.Run("missing git config returns false nil", func(t *testing.T) {
@@ -2415,7 +2415,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
 		require.NoError(t, err)
-		assert.False(t, ok)
+		assert.False(t, ok, "expected false for missing .git/config")
 	})
 
 	t.Run("corrupted git config returns error", func(t *testing.T) {
@@ -2468,7 +2468,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/rewritten", "")
 		require.NoError(t, err)
-		assert.True(t, ok)
+		assert.True(t, ok, "expected match after insteadOf resolution")
 	})
 
 	t.Run("custom host matches enterprise remote", func(t *testing.T) {
@@ -2952,7 +2952,7 @@ func TestLoadCIRepoConfig_PropagatesParseError(t *testing.T) {
 
 	repoConfig, err := loadCIRepoConfig(dir)
 	require.Error(t, err, "expected parse error, got cfg=%+v", repoConfig.Config)
-	assert.True(t, config.IsConfigParseError(err))
+	assert.True(t, config.IsConfigParseError(err), "expected ConfigParseError, got: %v", err)
 	assert.Nil(t, repoConfig.Config)
 	assert.Equal(t, "refs/remotes/origin/main", repoConfig.Ref)
 }
@@ -3058,7 +3058,7 @@ func TestToReviewResults(t *testing.T) {
 		rrs[0].Output != "All clear.", "rrs[0] mismatch: %+v", rrs[0])
 
 	// Second result — quota failure should be detected
-	assert.True(t, review.IsQuotaFailure(rrs[1]))
+	assert.True(t, review.IsQuotaFailure(rrs[1]), "expected quota failure for converted result")
 	assert.Equal(t, "gemini", rrs[1].Agent, "rrs[1].Agent=%q, want gemini", rrs[1].Agent)
 	assert.True(t, rrs[1].AllowFailure)
 }

@@ -1184,7 +1184,7 @@ func TestIsRoborevSnippetLine(t *testing.T) {
 		`_roborev_remap`,
 	}
 	for _, line := range positives {
-		assert.True(t, isRoborevSnippetLine(line))
+		assert.True(t, isRoborevSnippetLine(line), "expected true for %q", line)
 	}
 
 	negatives := []string{
@@ -1194,7 +1194,7 @@ func TestIsRoborevSnippetLine(t *testing.T) {
 		"npm test",
 	}
 	for _, line := range negatives {
-		assert.False(t, isRoborevSnippetLine(line))
+		assert.False(t, isRoborevSnippetLine(line), "expected false for %q", line)
 	}
 }
 

@@ -570,7 +570,7 @@ func TestWorkerPoolCancelJobConcurrentRegister(t *testing.T) {
 	result := tc.Pool.CancelJob(job.ID)
 
 	assert.True(t, result, "CancelJob should return true")
-	assert.Equal(t, 1, canceled.Load(), "Job should have been canceled exactly once")
+	assert.Equal(t, int32(1), canceled.Load(), "Job should have been canceled exactly once")
 
 	tc.Pool.unregisterRunningJob(job.ID)
 }
@@ -2663,23 +2663,23 @@ func TestAgentCooldown(t *testing.T) {
 	pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
 
 	// Not cooling down initially
-	assert.False(t, pool.isAgentCoolingDown("gemini"))
+	assert.False(t, pool.isAgentCoolingDown("gemini"), "expected gemini not in cooldown initially")
 
 	// Set cooldown
 	pool.cooldownAgent("gemini", time.Now().Add(1*time.Hour))
-	assert.True(t, pool.isAgentCoolingDown("gemini"))
+	assert.True(t, pool.isAgentCoolingDown("gemini"), "expected gemini in cooldown after set")
 
 	// Different agent not affected
-	assert.False(t, pool.isAgentCoolingDown("codex"))
+	assert.False(t, pool.isAgentCoolingDown("codex"), "expected codex not in cooldown")
 
 	// Expired cooldown returns false
 	pool.cooldownAgent("codex", time.Now().Add(-1*time.Second))
-	assert.False(t, pool.isAgentCoolingDown("codex"))
+	assert.False(t, pool.isAgentCoolingDown("codex"), "expected expired cooldown to return false")
 
 	// A later shorter cooldown still leaves the agent cooling down.
 	// Duration-specific shortening behavior is covered below.
 	pool.cooldownAgent("gemini", time.Now().Add(1*time.Minute))
-	assert.True(t, pool.isAgentCoolingDown("gemini"))
+	assert.True(t, pool.isAgentCoolingDown("gemini"), "expected gemini to remain in cooldown")
 }
 
 func TestAgentCooldown_ShorterCooldownReplacesExisting(t *testing.T) {
@@ -2726,13 +2726,13 @@ func TestAgentCooldown_ExpiredEntryDeleted(t *testing.T) {
 	pool.cooldownAgent("gemini", time.Now().Add(-1*time.Second))
 
 	// Should return false and clean up the entry
-	assert.False(t, pool.isAgentCoolingDown("gemini"))
+	assert.False(t, pool.isAgentCoolingDown("gemini"), "expected expired cooldown to return false")
 
 	// Entry should be deleted from the map
 	pool.agentCooldownsMu.RLock()
 	_, exists := pool.agentCooldowns["gemini"]
 	pool.agentCooldownsMu.RUnlock()
-	assert.False(t, exists)
+	assert.False(t, exists, "expected expired entry to be deleted from map")
 }
 
 func TestAgentCooldown_RefreshDuringUpgrade(t *testing.T) {
@@ -2754,7 +2754,7 @@ func TestAgentCooldown_RefreshDuringUpgrade(t *testing.T) {
 
 	// The read-lock path sees expired, upgrades, recheck sees
 	// refreshed entry — should return true.
-	assert.True(t, pool.isAgentCoolingDown("gemini"))
+	assert.True(t, pool.isAgentCoolingDown("gemini"), "expected refreshed cooldown to return true")
 }
 
 func TestProcessJob_CooldownResolvesAlias(t *testing.T) {
@@ -3184,7 +3184,7 @@ func TestFailOrRetryInner_QuotaSkipsRetries(t *testing.T) {
 	assert.Equal(t, 0, retryCount, "retry_count=%d, want 0 (quota should skip retries)", retryCount)
 
 	// Agent should be in cooldown
-	assert.True(t, tc.Pool.isAgentCoolingDown("gemini"))
+	assert.True(t, tc.Pool.isAgentCoolingDown("gemini"), "expected gemini in cooldown after quota error")
 
 	// Broadcast should have fired
 	select {
@@ -3332,7 +3332,7 @@ func TestFailOrRetryInner_NonQuotaStillRetries(t *testing.T) {
 	assert.Equal(t, 1, retryCount, "retry_count=%d, want 1", retryCount)
 
 	// Agent should NOT be in cooldown
-	assert.False(t, tc.Pool.isAgentCoolingDown("gemini"))
+	assert.False(t, tc.Pool.isAgentCoolingDown("gemini"), "expected gemini NOT in cooldown for non-quota error")
 }
 
 func TestFailOrRetryInner_SessionLimitCoolsDownAndSkipsRetries(t *testing.T) {

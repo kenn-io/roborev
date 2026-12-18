@@ -317,15 +317,15 @@ func TestConfigWatcher_ReloadCounter(t *testing.T) {
 	h := newConfigWatcherHarness(t, `default_agent = "codex"`)
 
 	// Initial counter should be 0
-	assert.Equal(t, 0, h.Watcher.ReloadCounter(), "Initial ReloadCounter = %d, want 0", h.Watcher.ReloadCounter())
+	assert.Equal(t, uint64(0), h.Watcher.ReloadCounter(), "Initial ReloadCounter = %d, want 0", h.Watcher.ReloadCounter())
 
 	// First reload
 	h.updateConfigAndWait(t, `default_agent = "gemini"`)
-	assert.Equal(t, 1, h.Watcher.ReloadCounter(), "After first reload, ReloadCounter = %d, want 1", h.Watcher.ReloadCounter())
+	assert.Equal(t, uint64(1), h.Watcher.ReloadCounter(), "After first reload, ReloadCounter = %d, want 1", h.Watcher.ReloadCounter())
 
 	// Second reload
 	h.updateConfigAndWait(t, `default_agent = "claude-code"`)
-	assert.Equal(t, 2, h.Watcher.ReloadCounter(), "After second reload, ReloadCounter = %d, want 2", h.Watcher.ReloadCounter())
+	assert.Equal(t, uint64(2), h.Watcher.ReloadCounter(), "After second reload, ReloadCounter = %d, want 2", h.Watcher.ReloadCounter())
 }
 
 func TestConfigWatcher_AtomicSaveViaRename(t *testing.T) {

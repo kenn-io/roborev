@@ -844,8 +844,8 @@ func TestHookRunnerWebhookLogsHTTPError(t *testing.T) {
 	logOutput := buf.String()
 	require.Contains(t, logOutput, "Webhook error")
 	require.Contains(t, logOutput, "502 Bad Gateway")
-	require.False(t, strings.Contains(logOutput, "token") || strings.Contains(logOutput, "secret"))
-	require.False(t, strings.Contains(logOutput, "api_key") || strings.Contains(logOutput, "12345") || strings.Contains(logOutput, "frag"))
+	require.False(t, strings.Contains(logOutput, "token") || strings.Contains(logOutput, "secret"), "expected credentials to be redacted from log, got %q", logOutput)
+	require.False(t, strings.Contains(logOutput, "api_key") || strings.Contains(logOutput, "12345") || strings.Contains(logOutput, "frag"), "expected query string and fragment to be redacted from log, got %q", logOutput)
 	require.Contains(t, logOutput, "/...")
 	require.NotContains(t, logOutput, "/services")
 }

@@ -26,7 +26,7 @@ func TestTUIEscapeFromReviewTriggersRefreshWithHideClosed(t *testing.T) {
 	m2, cmd := pressSpecial(m, tea.KeyEscape)
 
 	assert.Equal(t, viewQueue, m2.currentView)
-	assert.True(t, m2.loadingJobs)
+	assert.True(t, m2.loadingJobs, "Expected loadingJobs to be true when escaping with hideClosed active")
 	assert.NotNil(t, cmd)
 }
 
@@ -147,7 +147,7 @@ func TestTUICtrlDNoOpInCommentModal(t *testing.T) {
 
 	assertView(t, got, viewKindComment)
 	assert.Equal(t, "draft comment", got.commentText)
-	assert.Equal(t, 42, got.commentJobID)
+	assert.Equal(t, int64(42), got.commentJobID)
 	require.Nil(t, cmd)
 }
 

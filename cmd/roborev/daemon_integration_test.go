@@ -107,7 +107,7 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 	select {
 	case <-errCh:
 		// Daemon exited - good
-		assert.True(t, cleanupCalled)
+		assert.True(t, cleanupCalled, "expected signal.Stop (cleanup) to be called")
 	case <-time.After(10 * time.Second):
 		require.Condition(t, func() bool {
 			return false

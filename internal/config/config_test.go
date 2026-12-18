@@ -29,7 +29,7 @@ func TestDefaultConfig(t *testing.T) {
 	assert.Equal(t, "127.0.0.1:7373", cfg.ServerAddr)
 	assert.Equal(t, 4, cfg.MaxWorkers)
 	assert.Equal(t, "codex", cfg.DefaultAgent)
-	assert.True(t, cfg.MouseEnabled)
+	assert.True(t, cfg.MouseEnabled, "Expected MouseEnabled to default to true")
 	assert.True(t, cfg.Agent.Codex.DisableReviewSkills, "expected Codex review skills to be disabled by default")
 	assert.True(t, cfg.Agent.Codex.IgnoreReviewUserConfig, "expected Codex review user config to be ignored by default")
 	assert.Equal(t, "npm:@nqbao/pi-json-schema@0.1.1", cfg.Agent.Pi.JSONSchemaExtension)
@@ -759,7 +759,7 @@ func TestResolveReasoning(t *testing.T) {
 					tmpDir := newTempRepo(t, tt.repoConfig)
 					got, err := fn(tt.explicit, tmpDir, globalCfg)
 					assert.Equal(t, tt.wantErr, err != nil, "error = %v, wantErr %v", err, tt.wantErr)
-					assert.False(t, !tt.wantErr && got != tt.want)
+					assert.False(t, !tt.wantErr && got != tt.want, "got %q, want %q", got, tt.want)
 				})
 			}
 		})
@@ -1453,7 +1453,7 @@ connect_timeout = "10s"
 
 	cfg, err := LoadGlobalFrom(configPath)
 	require.NoError(t, err, "LoadGlobalFrom failed")
-	assert.True(t, cfg.Sync.Enabled)
+	assert.True(t, cfg.Sync.Enabled, "Expected Sync.Enabled to be true")
 	assert.Equal(t, "postgres://roborev:pass@localhost:5432/roborev", cfg.Sync.PostgresURL)
 	assert.Equal(t, "10m", cfg.Sync.Interval)
 	assert.Equal(t, "test-machine", cfg.Sync.MachineName)
@@ -2517,13 +2517,13 @@ func TestResolvedReviewTypes(t *testing.T) {
 	t.Run("uses configured types", func(t *testing.T) {
 		ci := CIConfig{ReviewTypes: []string{"security", "review"}}
 		got := ci.ResolvedReviewTypes()
-		assert.False(t, len(got) != 2 || got[0] != "security" || got[1] != "review")
+		assert.Equal(t, []string{"security", "review"}, got)
 	})
 
 	t.Run("defaults to security", func(t *testing.T) {
 		ci := CIConfig{}
 		got := ci.ResolvedReviewTypes()
-		assert.False(t, len(got) != 1 || got[0] != "security")
+		assert.Equal(t, []string{"security"}, got)
 	})
 }
 
@@ -2531,13 +2531,13 @@ func TestResolvedAgents(t *testing.T) {
 	t.Run("uses configured agents", func(t *testing.T) {
 		ci := CIConfig{Agents: []string{"codex", "gemini"}}
 		got := ci.ResolvedAgents()
-		assert.False(t, len(got) != 2 || got[0] != "codex" || got[1] != "gemini")
+		assert.False(t, len(got) != 2 || got[0] != "codex" || got[1] != "gemini", "got %v, want [codex gemini]", got)
 	})
 
 	t.Run("defaults to auto-detect", func(t *testing.T) {
 		ci := CIConfig{}
 		got := ci.ResolvedAgents()
-		assert.False(t, len(got) != 1 || got[0] != "")
+		assert.False(t, len(got) != 1 || got[0] != "", "got %v, want [\"\"]", got)
 	})
 }
 
@@ -2913,8 +2913,8 @@ reasoning = "standard"
 `)
 		cfg, err := LoadRepoConfig(tmpDir)
 		require.NoError(t, err, "LoadRepoConfig")
-		assert.False(t, len(cfg.CI.Agents) != 2 || cfg.CI.Agents[0] != "gemini" || cfg.CI.Agents[1] != "claude")
-		assert.False(t, len(cfg.CI.ReviewTypes) != 2 || cfg.CI.ReviewTypes[0] != "security" || cfg.CI.ReviewTypes[1] != "review")
+		assert.False(t, len(cfg.CI.Agents) != 2 || cfg.CI.Agents[0] != "gemini" || cfg.CI.Agents[1] != "claude", "got agents %v, want [gemini claude]", cfg.CI.Agents)
+		assert.Equal(t, []string{"security", "review"}, cfg.CI.ReviewTypes)
 		assert.Equal(t, "standard", cfg.CI.Reasoning)
 	})
 
@@ -3076,12 +3076,12 @@ RoboRev-Dev = 222222
 	{
 
 		got := cfg.CI.InstallationIDForOwner("wesm")
-		assert.Equal(t, 111111, got)
+		assert.Equal(t, int64(111111), got)
 	}
 	{
 
 		got := cfg.CI.InstallationIDForOwner("roborev-dev")
-		assert.Equal(t, 222222, got)
+		assert.Equal(t, int64(222222), got)
 	}
 }
 
@@ -3104,7 +3104,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 			GitHubAppPrivateKey:    "~/.roborev/app.pem",
 			GitHubAppInstallations: map[string]int64{"wesm": 111111},
 		}
-		assert.True(t, ci.GitHubAppConfigured())
+		assert.True(t, ci.GitHubAppConfigured(), "expected GitHubAppConfigured() == true with map only")
 	})
 
 	t.Run("configured with singular only", func(t *testing.T) {
@@ -3113,7 +3113,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 			GitHubAppPrivateKey:     "~/.roborev/app.pem",
 			GitHubAppInstallationID: 111111,
 		}
-		assert.True(t, ci.GitHubAppConfigured())
+		assert.True(t, ci.GitHubAppConfigured(), "expected GitHubAppConfigured() == true with singular only")
 	})
 
 	t.Run("not configured without any installation", func(t *testing.T) {
@@ -3121,7 +3121,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 			GitHubAppID:         12345,
 			GitHubAppPrivateKey: "~/.roborev/app.pem",
 		}
-		assert.False(t, ci.GitHubAppConfigured())
+		assert.False(t, ci.GitHubAppConfigured(), "expected GitHubAppConfigured() == false without any installation ID")
 	})
 
 	t.Run("not configured without private key", func(t *testing.T) {
@@ -3129,7 +3129,7 @@ func TestGitHubAppConfigured_MultiInstall(t *testing.T) {
 			GitHubAppID:             12345,
 			GitHubAppInstallationID: 111111,
 		}
-		assert.False(t, ci.GitHubAppConfigured())
+		assert.False(t, ci.GitHubAppConfigured(), "expected GitHubAppConfigured() == false without private key")
 	})
 }
 
@@ -3248,7 +3248,7 @@ func TestHideClosedDefaultPersistence(t *testing.T) {
 	// Load and verify it persisted
 	loaded, err := LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
-	assert.True(t, loaded.HideClosedByDefault)
+	assert.True(t, loaded.HideClosedByDefault, "Expected HideClosedByDefault to be true")
 
 	// Toggle to false and verify
 	loaded.HideClosedByDefault = false
@@ -3257,7 +3257,7 @@ func TestHideClosedDefaultPersistence(t *testing.T) {
 
 	reloaded, err := LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
-	assert.False(t, reloaded.HideClosedByDefault)
+	assert.False(t, reloaded.HideClosedByDefault, "Expected HideClosedByDefault to be false")
 }
 
 func TestAdvancedTasksEnabledPersistence(t *testing.T) {
@@ -3272,7 +3272,7 @@ func TestAdvancedTasksEnabledPersistence(t *testing.T) {
 
 	loaded, err := LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
-	assert.True(t, loaded.Advanced.TasksEnabled)
+	assert.True(t, loaded.Advanced.TasksEnabled, "Expected Advanced.TasksEnabled to be true")
 
 	loaded.Advanced.TasksEnabled = false
 	{
@@ -3282,7 +3282,7 @@ func TestAdvancedTasksEnabledPersistence(t *testing.T) {
 
 	reloaded, err := LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
-	assert.False(t, reloaded.Advanced.TasksEnabled)
+	assert.False(t, reloaded.Advanced.TasksEnabled, "Expected Advanced.TasksEnabled to be false")
 }
 
 func TestSaveGlobalWritesDocumentedSettings(t *testing.T) {
@@ -3333,8 +3333,8 @@ func TestHideAddressedDeprecatedMigration(t *testing.T) {
 	// Load should migrate to HideClosedByDefault
 	loaded, err := LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
-	assert.True(t, loaded.HideClosedByDefault)
-	assert.False(t, loaded.HideAddressedByDefault)
+	assert.True(t, loaded.HideClosedByDefault, "Expected deprecated hide_addressed_by_default to migrate to HideClosedByDefault")
+	assert.False(t, loaded.HideAddressedByDefault, "Expected HideAddressedByDefault to be cleared after migration")
 }
 
 func TestHideAddressedDoesNotOverrideExplicitNewKey(t *testing.T) {
@@ -3356,7 +3356,7 @@ func TestHideAddressedDoesNotOverrideExplicitNewKey(t *testing.T) {
 	loaded, err := LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
 	assert.False(t, loaded.HideClosedByDefault, "Deprecated key should not override explicit hide_closed_by_default = false")
-	assert.False(t, loaded.HideAddressedByDefault)
+	assert.False(t, loaded.HideAddressedByDefault, "Expected HideAddressedByDefault to be cleared after migration")
 }
 
 func TestHiddenColumnsExplicitEmptyBecomesSentinel(t *testing.T) {
@@ -3391,11 +3391,11 @@ func TestHiddenColumnsRenamedOnlyDoesNotBecomeSentinel(t *testing.T) {
 func TestIsDefaultReviewType(t *testing.T) {
 	defaults := []string{"", "default", "general", "review"}
 	for _, rt := range defaults {
-		assert.True(t, IsDefaultReviewType(rt))
+		assert.True(t, IsDefaultReviewType(rt), "expected %q to be default review type", rt)
 	}
 	nonDefaults := []string{"security", "design", "bogus"}
 	for _, rt := range nonDefaults {
-		assert.False(t, IsDefaultReviewType(rt))
+		assert.False(t, IsDefaultReviewType(rt), "expected %q to NOT be default review type", rt)
 	}
 }
 
@@ -3608,7 +3608,7 @@ func TestResolvedReviewMatrix(t *testing.T) {
 		matrix := ci.ResolvedReviewMatrix()
 		// Default: [""] x ["security"]
 		require.Len(t, matrix, 1, "got %d entries, want 1", len(matrix))
-		assert.False(t, matrix[0].Agent != "" || matrix[0].ReviewType != "security")
+		assert.False(t, matrix[0].Agent != "" || matrix[0].ReviewType != "security", "got %v, want {\"\" security}", matrix[0])
 	})
 }
 
@@ -3634,7 +3634,7 @@ func TestRepoCIConfigResolvedReviewMatrix(t *testing.T) {
 		matrix := ci.ResolvedReviewMatrix()
 		require.Len(t, matrix, 1, "got %d entries, want 1", len(matrix))
 		assert.False(t, matrix[0].Agent != "codex" ||
-			matrix[0].ReviewType != "security")
+			matrix[0].ReviewType != "security", "got %v", matrix[0])
 	})
 
 	t.Run("empty Reviews disables reviews", func(t *testing.T) {
@@ -3966,7 +3966,7 @@ gemini = ["default"]
 	codexTypes := cfg.CI.Reviews["codex"]
 	assert.True(t, len(codexTypes) == 2 &&
 		codexTypes[0] == "security" &&
-		codexTypes[1] == "default")
+		codexTypes[1] == "default", "got codex types %v", codexTypes)
 }
 
 func TestResolveCIIncludeCosts(t *testing.T) {
@@ -4019,7 +4019,7 @@ func TestIsThrottleBypassed(t *testing.T) {
 
 	t.Run("empty list", func(t *testing.T) {
 		empty := CIConfig{}
-		assert.False(t, empty.IsThrottleBypassed("wesm"))
+		assert.False(t, empty.IsThrottleBypassed("wesm"), "expected false for empty bypass list")
 	})
 }
 
@@ -4071,7 +4071,7 @@ func TestResolveMinSeverity(t *testing.T) {
 					tmpDir := newTempRepo(t, tt.repoConfig)
 					got, err := fn(tt.explicit, tmpDir, tt.globalConfig)
 					assert.Equal(t, tt.wantErr, err != nil, "error = %v, wantErr %v", err, tt.wantErr)
-					assert.False(t, !tt.wantErr && got != tt.want)
+					assert.False(t, !tt.wantErr && got != tt.want, "got %q, want %q", got, tt.want)
 				})
 			}
 		})

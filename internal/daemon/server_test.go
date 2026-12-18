@@ -310,8 +310,8 @@ func TestWaitForServerReadySurfacesServeError(t *testing.T) {
 	serveErrCh <- wantErr
 
 	ready, serveExited, err := waitForServerReady(t.Context(), DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
-	require.False(t, ready)
-	require.True(t, serveExited)
+	require.False(t, ready, "expected ready=false when serve exits early")
+	require.True(t, serveExited, "expected serveExited=true when serveErrCh was consumed")
 	require.ErrorIs(t, err, wantErr)
 }
 
@@ -349,8 +349,8 @@ func TestWaitForServerReadyLeavesServeExitUnreadWhenContextAlreadyCanceled(t *te
 	serveErrCh <- http.ErrServerClosed
 
 	ready, serveExited, err := waitForServerReady(ctx, DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}, time.Second, serveErrCh, config.ClientAuth{})
-	require.False(t, ready)
-	require.False(t, serveExited)
+	require.False(t, ready, "expected ready=false when startup is canceled")
+	require.False(t, serveExited, "expected serveExited=false when waitForServerReady exits before reading serveErrCh")
 	require.NoError(t, err)
 }
 
@@ -654,7 +654,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		assert.False(t, agent.AllowUnsafeAgents())
+		assert.False(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be false when config is nil")
 	})
 
 	t.Run("config false sets agent state false", func(t *testing.T) {
@@ -670,7 +670,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		assert.False(t, agent.AllowUnsafeAgents())
+		assert.False(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be false when config is false")
 	})
 
 	t.Run("config true sets agent state true", func(t *testing.T) {
@@ -686,7 +686,7 @@ func TestNewServerAllowUnsafeAgents(t *testing.T) {
 
 		_ = NewServer(db, cfg, "")
 
-		assert.True(t, agent.AllowUnsafeAgents())
+		assert.True(t, agent.AllowUnsafeAgents(), "expected AllowUnsafeAgents to be true when config is true")
 	})
 }
 

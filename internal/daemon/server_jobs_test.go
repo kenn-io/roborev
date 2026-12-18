@@ -389,7 +389,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		assert.True(t, response.Skipped)
+		assert.True(t, response.Skipped, "Expected skipped=true")
 		assert.Contains(t, response.Reason, "wip-feature")
 
 		// Verify no job was created
@@ -1557,7 +1557,7 @@ func TestHandleListJobsByID(t *testing.T) {
 		for _, job := range response.Jobs {
 			foundIDs[job.ID] = true
 		}
-		assert.False(t, !foundIDs[job1ID] || !foundIDs[job2ID] || !foundIDs[job3ID])
+		assert.False(t, !foundIDs[job1ID] || !foundIDs[job2ID] || !foundIDs[job3ID], "Expected jobs %d, %d, %d but found %v", job1ID, job2ID, job3ID, foundIDs)
 	})
 }
 
@@ -1651,7 +1651,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 		var job storage.ReviewJob
 		testutil.DecodeJSON(t, w, &job)
 
-		assert.True(t, job.Agentic)
+		assert.True(t, job.Agentic, "Expected Agentic to be true")
 	})
 
 	t.Run("prompt job without agentic defaults to false", func(t *testing.T) {
@@ -1671,7 +1671,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 		var job storage.ReviewJob
 		testutil.DecodeJSON(t, w, &job)
 
-		assert.False(t, job.Agentic)
+		assert.False(t, job.Agentic, "Expected Agentic to be false by default")
 	})
 }
 

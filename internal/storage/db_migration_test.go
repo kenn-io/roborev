@@ -645,7 +645,7 @@ func TestCompleteJobPopulatesVerdictBool(t *testing.T) {
 		var verdictBool sql.NullInt64
 		err = db.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&verdictBool)
 		require.NoError(t, err, "query verdict_bool")
-		assert.False(t, !verdictBool.Valid || verdictBool.Int64 != 1)
+		assert.False(t, !verdictBool.Valid || verdictBool.Int64 != 1, "expected verdict_bool=1 (pass), got %v", verdictBool)
 	})
 
 	t.Run("fail review stores verdict_bool=0", func(t *testing.T) {
@@ -661,7 +661,7 @@ func TestCompleteJobPopulatesVerdictBool(t *testing.T) {
 		var verdictBool sql.NullInt64
 		err = db.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&verdictBool)
 		require.NoError(t, err, "query verdict_bool")
-		assert.False(t, !verdictBool.Valid || verdictBool.Int64 != 0)
+		assert.False(t, !verdictBool.Valid || verdictBool.Int64 != 0, "expected verdict_bool=0 (fail), got %v", verdictBool)
 	})
 }
 
@@ -953,7 +953,7 @@ func TestMigrationCleansUpStaleTemp(t *testing.T) {
 	require.NoError(t, err, "Setting applied status failed")
 	affected, err := res.RowsAffected()
 	require.NoError(t, err, "RowsAffected")
-	assert.Equal(t, 1, affected)
+	assert.Equal(t, int64(1), affected)
 
 	// Confirm status was actually set
 	var status string

@@ -137,7 +137,7 @@ func TestErrorLogRingBuffer(t *testing.T) {
 	assert.Len(t, recent, MaxErrorLogEntries, "Expected %d recent errors (ring buffer limit), got %d", MaxErrorLogEntries, len(recent))
 
 	// The oldest should be #51 (first 50 were evicted)
-	assert.Equal(t, 51, recent[MaxErrorLogEntries-1].JobID)
+	assert.Equal(t, int64(51), recent[MaxErrorLogEntries-1].JobID)
 }
 
 func TestErrorLogConcurrency(t *testing.T) {
