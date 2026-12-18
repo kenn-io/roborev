@@ -578,11 +578,9 @@ func TestReflowHelpRows(t *testing.T) {
 	t.Parallel()
 	a := helplayout.HelpItem{Key: "a", Description: "one"}
 	b := helplayout.HelpItem{Key: "b", Description: "two"}
-	c := helplayout.HelpItem{Key: "c", Description: "three"}
-	d := helplayout.HelpItem{Key: "d", Description: "four"}
-	wide := helplayout.HelpItem{Key: "界", Description: "字"}
-	overwide := helplayout.HelpItem{Key: "very-long-item-label", Description: "description"}
-	keyOnly := helplayout.HelpItem{Key: "q"}
+	// helplayout.ReflowRows has its own tests; these pin what the wrapper
+	// adds: passthrough at nonpositive widths, dropping empty source rows,
+	// the column gap, and leaving the caller's rows alone.
 	tests := []struct {
 		name   string
 		rows   [][]helplayout.HelpItem
@@ -602,39 +600,6 @@ func TestReflowHelpRows(t *testing.T) {
 			want:   [][]helplayout.HelpItem{{a}, {b}},
 		},
 		{
-			name:   "split into two rows",
-			rows:   [][]helplayout.HelpItem{{a, b, c, d}},
-			widths: []int{28},
-			want:   [][]helplayout.HelpItem{{a, b, c}, {d}},
-		},
-		{
-			name:   "wide Unicode exact fit",
-			rows:   [][]helplayout.HelpItem{{wide, keyOnly}},
-			widths: []int{8},
-			want:   [][]helplayout.HelpItem{{wide, keyOnly}},
-		},
-		{
-			name:   "wide Unicode below fit",
-			rows:   [][]helplayout.HelpItem{{wide, keyOnly}},
-			widths: []int{7},
-			want:   [][]helplayout.HelpItem{{wide}, {keyOnly}},
-		},
-		{
-			name:   "overwide item forces single column",
-			rows:   [][]helplayout.HelpItem{{overwide, b}, {c, d}},
-			widths: []int{-1, 0, 1, 20},
-			want:   [][]helplayout.HelpItem{{overwide}, {b}, {c}, {d}},
-		},
-		{
-			name:   "nil rows",
-			widths: []int{-1, 0, 1, 80},
-		},
-		{
-			name:   "empty rows",
-			rows:   [][]helplayout.HelpItem{},
-			widths: []int{-1, 0, 1, 80},
-		},
-		{
 			name:   "all empty source rows",
 			rows:   [][]helplayout.HelpItem{nil, {}, nil},
 			widths: []int{-1, 0, 1, 80},
@@ -644,12 +609,6 @@ func TestReflowHelpRows(t *testing.T) {
 			rows:   [][]helplayout.HelpItem{nil, {a}, {}, {{Key: "", Description: ""}}, {b}, nil},
 			widths: []int{-1, 0, 1, 80},
 			want:   [][]helplayout.HelpItem{{a}, {{Key: "", Description: ""}}, {b}},
-		},
-		{
-			name:   "present empty item alone",
-			rows:   [][]helplayout.HelpItem{{{Key: "", Description: ""}}},
-			widths: []int{-1, 0, 1, 80},
-			want:   [][]helplayout.HelpItem{{{Key: "", Description: ""}}},
 		},
 	}
 	for _, tc := range tests {
@@ -673,21 +632,20 @@ func TestReflowHelpRows(t *testing.T) {
 
 func TestRenderHelpTableLinesWithinWidth(t *testing.T) {
 	t.Parallel()
-	// Real help row sets used by the TUI views.
+	queue := newModel(testEndpoint, withExternalIODisabled())
+	queue.tasksEnabled = true
+	// Queue, tasks and release-notes rows come from the views; review and
+	// filter rows are built inline in their renderers, so they are copied.
 	helpSets := map[string][][]helplayout.HelpItem{
-		"queue": {
-			{{Key: "x", Description: "cancel"}, {Key: "r", Description: "rerun"}, {Key: "l", Description: "log"}, {Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "y", Description: "copy"}, {Key: "m", Description: "commit"}, {Key: "F", Description: "fix"}},
-			{{Key: "↑/↓", Description: "nav"}, {Key: "enter", Description: "review"}, {Key: "a", Description: "closed"}, {Key: "f", Description: "filter"}, {Key: "h", Description: "hide"}, {Key: "s", Description: "show classify"}, {Key: "T", Description: "tasks"}, {Key: "?", Description: "help"}, {Key: "q", Description: "quit"}},
-		},
+		"queue":         queue.queueHelpRows(),
+		"tasks":         taskHelpRows(),
+		"release-notes": releaseNotesHelpRows(),
 		"review": {
 			{{Key: "p", Description: "prompt"}, {Key: "c", Description: "comment"}, {Key: "m", Description: "commit"}, {Key: "a", Description: "closed"}, {Key: "y", Description: "copy"}, {Key: "F", Description: "fix"}},
 			{{Key: "↑/↓", Description: "scroll"}, {Key: "←/→", Description: "prev/next"}, {Key: "?", Description: "commands"}, {Key: "esc", Description: "back"}},
 		},
 		"filter": {
 			{{Key: "↑/↓", Description: "nav"}, {Key: "→/←", Description: "expand/collapse"}, {Key: "↵", Description: "select"}, {Key: "esc", Description: "cancel"}, {Key: "type to search", Description: ""}},
-		},
-		"tasks": {
-			{{Key: "enter", Description: "view"}, {Key: "P", Description: "parent"}, {Key: "p", Description: "patch"}, {Key: "A", Description: "apply"}, {Key: "l", Description: "log"}, {Key: "x", Description: "cancel"}, {Key: "?", Description: "help"}, {Key: "T/esc", Description: "back"}},
 		},
 	}
 
