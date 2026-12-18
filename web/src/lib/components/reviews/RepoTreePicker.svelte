@@ -307,6 +307,7 @@
           bind:value={search}
           size="sm"
           block
+          autofocus
           placeholder="Filter repos..."
           ariaLabel="Filter repos"
         />
