@@ -116,19 +116,28 @@ func ownedLocalHandler(agent kitagenthook.Agent, entry, handler map[string]any) 
 	if err != nil {
 		return false
 	}
-	if selected, err := commandAgentFromFields(fields); err != nil || selected != agent {
-		return false
-	}
 	marked := false
-	for _, arg := range fields[3:] {
-		if arg == "--source" || strings.HasPrefix(arg, "--source=") {
-			if arg != agentHookMarker {
+	for i := 3; i < len(fields); i++ {
+		arg := fields[i]
+		switch arg {
+		case agentHookMarker:
+			marked = true
+		case "--config", "--instruction", "--roborev-server", "--server",
+			"--turn-threshold", "--commit-threshold", "--failed-review-threshold":
+			// A value consumed by the CLI cannot select the agent or mark ownership.
+			i++
+			if i == len(fields) {
 				return false
 			}
-			marked = true
+			fields[i] = ""
+		default:
+			if arg == "--source" || strings.HasPrefix(arg, "--source=") {
+				return false
+			}
 		}
 	}
-	return marked
+	selected, err := commandAgentFromFields(fields)
+	return marked && err == nil && selected == agent
 }
 
 func removeOwnedHooks(events map[string]any, path string, agent kitagenthook.Agent, preview *[]string) (bool, error) {

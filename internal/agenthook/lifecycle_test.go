@@ -19,6 +19,8 @@ func TestGrokUninstallRequiresOwnedCommand(t *testing.T) {
 		{"type":"command","command":"roborev agent-hook run --agent grok"},
 		{"type":"command","command":"roborev agent-hook run --agent zcode --source=roborev-agent-hook"},
 		{"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook-other"},
+		{"type":"command","command":"roborev agent-hook run --agent grok --instruction --source=roborev-agent-hook"},
+		{"type":"command","command":"roborev agent-hook run --config --agent=grok --source=roborev-agent-hook"},
 		{"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook","_managedBy":"other"},
         {"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook","_managedBy":null},
         {"type":"command","command":"roborev agent-hook run --agent grok --source=roborev-agent-hook --source=other"}
@@ -31,6 +33,7 @@ func TestGrokUninstallRequiresOwnedCommand(t *testing.T) {
 	var output bytes.Buffer
 	require.NoError(t, RunUninstall(opts, &output))
 	assert.Contains(t, output.String(), "event Stop entry 1 handler 1")
+	assert.Equal(t, 1, bytes.Count(output.Bytes(), []byte("event Stop entry")))
 	assert.NotContains(t, output.String(), "--source")
 	preview, err := os.ReadFile(path)
 	require.NoError(t, err)
