@@ -318,7 +318,9 @@ func TestTUIBKeyExpandsPreselectedRepo(t *testing.T) {
 		{"falls back to first repo", nil, "", []repoFilterItem{repoA, repoB}, 0, "repo-a"},
 		{"uses active repo filter", []string{"/path/to/repo-b"}, "/path/to/repo-a", []repoFilterItem{repoA, repoB}, 1, "repo-b"},
 		{
-			"uses multi-path active repo filter", []string{"/path/a", "/path/b"}, "/path/to/other",
+			"uses multi-path active repo filter",
+			[]string{"/path/a", "/path/b"},
+			"/path/to/other",
 			[]repoFilterItem{
 				{name: "other", rootPaths: []string{"/path/to/other"}, count: 1},
 				{name: "multi-root", rootPaths: []string{"/path/a", "/path/b"}, count: 5},

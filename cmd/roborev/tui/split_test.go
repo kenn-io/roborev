@@ -1979,7 +1979,7 @@ func TestSplitReconcileDetailFailedStopsTailEvenWhenReviewAlreadyCurrent(t *test
 	assert.Greater(got.paneLog.seq, uint64(5))
 }
 
-// TestSplitReconcileDetailRefetchesDoneReviewWhenCompletionChanged covers
+// TestSplitReconcileDetailDoneCompletion covers
 // the symmetric question raised alongside the Failed-branch fix: does the
 // Done branch have the same stale-same-job-ID hole? Within a single
 // session, a self-initiated rerun is protected by handleRerunResultMsg's
@@ -1996,79 +1996,44 @@ func TestSplitReconcileDetailFailedStopsTailEvenWhenReviewAlreadyCurrent(t *test
 // already tracked in memory, no new persisted state) distinguishes this
 // completion from a previous one when the loaded review's embedded Job
 // disagrees with the freshly-polled job.
-func TestSplitReconcileDetailRefetchesDoneReviewWhenCompletionChanged(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	oldFinish := time.Now().Add(-time.Hour)
-	m := splitModel(withSelection(1, 2)) // job 2: done
-	oldReview := splitTestReview()
-	oldReview.Job.FinishedAt = &oldFinish
-	m.currentReview = oldReview
-
-	newFinish := time.Now()
-	jobs := testQueueJobs()
-	jobs[1].FinishedAt = &newFinish // job 2 completed again (e.g. an external rerun)
-	m.jobs = jobs
-
-	got, cmd := m.splitReconcileDetail()
-	assert.NotNil(cmd, "a job that completed again (different FinishedAt) must trigger a fresh fetch even though currentReview.JobID still matches")
-	assert.Same(oldReview, got.currentReview, "the stale review isn't replaced synchronously -- the fetch does that once it lands")
-}
-
-// TestSplitReconcileDetailDoneIdempotentWhenCompletionUnchanged is the
-// non-regression counterpart: when the loaded review's embedded
-// job.FinishedAt matches the freshly-polled job's FinishedAt (the review
-// already reflects this exact completion), reconcile must not refetch.
-func TestSplitReconcileDetailDoneIdempotentWhenCompletionUnchanged(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	finish := time.Now()
-	m := splitModel(withSelection(1, 2)) // job 2: done
-	review := splitTestReview()
-	review.Job.FinishedAt = &finish
-	m.currentReview = review
-
-	jobs := testQueueJobs()
-	jobs[1].FinishedAt = &finish
-	m.jobs = jobs
-
-	got, cmd := m.splitReconcileDetail()
-	assert.Nil(cmd, "matching FinishedAt means the loaded review already reflects this completion -- no refetch needed")
-	assert.Same(review, got.currentReview)
-}
-
-// TestSplitReconcileDetailDoneNoRefetchWhenPolledSnapshotIsOlder:
-// reviewJobCompletionChanged must not be a plain (symmetric) inequality,
-// which would fire whenever the freshly-polled job's FinishedAt DIFFERED
-// from the loaded review's, in either direction.
+//
+// reviewJobCompletionChanged is forward-only, not a plain inequality.
 // selectedJob falls through to m.panelMembers for a panel member, a cache
-// refreshed only while a member is queued/running and frozen once all
-// members go terminal -- so the polled snapshot can be OLDER than the one
-// already embedded in the loaded review (e.g. currentReview was fetched at
-// a completion the frozen snapshot predates: an external rerun of a
-// member, review opened via stacked Enter, then L into split). With a
-// plain inequality this fires on EVERY jobs refresh forever -- a reconcile
-// loop: one fetchReviewFollow per SSE event and per poll, each landing
-// resetting reviewScroll to 0, i.e. a permanently unscrollable pane. This
-// is the loop repro, and must NOT refetch under the fixed, forward-only
-// comparison.
-func TestSplitReconcileDetailDoneNoRefetchWhenPolledSnapshotIsOlder(t *testing.T) {
+// frozen once all members go terminal, so the polled snapshot can be OLDER
+// than the one embedded in the loaded review. A symmetric comparison would
+// refetch on every jobs refresh forever (one fetchReviewFollow per SSE
+// event and poll, each resetting reviewScroll), leaving the pane
+// permanently unscrollable.
+func TestSplitReconcileDetailDoneCompletion(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
 	newer := time.Now()
 	older := newer.Add(-time.Hour)
-	m := splitModel(withSelection(1, 2)) // job 2: done
-	review := splitTestReview()
-	review.Job.FinishedAt = &newer // the loaded review reflects the NEWER completion
-	m.currentReview = review
+	tests := []struct {
+		name                 string
+		loadedFinish, polled time.Time
+		wantRefetch          bool
+	}{
+		{"completed again refetches", older, newer, true},
+		{"unchanged completion is idempotent", newer, newer, false},
+		{"older polled snapshot never refetches", newer, older, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := splitModel(withSelection(1, 2)) // job 2: done
+			review := splitTestReview()
+			review.Job.FinishedAt = &tt.loadedFinish
+			m.currentReview = review
+			jobs := testQueueJobs()
+			jobs[1].FinishedAt = &tt.polled
+			m.jobs = jobs
 
-	jobs := testQueueJobs()
-	jobs[1].FinishedAt = &older // freshly-polled snapshot is OLDER (e.g. a frozen panelMembers cache)
-	m.jobs = jobs
-
-	got, cmd := m.splitReconcileDetail()
-	assert.Nil(cmd, "a polled snapshot older than the loaded review must never trigger a refetch -- this is the reconcile-loop repro")
-	assert.Same(review, got.currentReview)
+			got, cmd := m.splitReconcileDetail()
+			assert.Equal(t, tt.wantRefetch, cmd != nil)
+			// A refetch replaces the review only once its fetch lands.
+			assert.Same(t, review, got.currentReview)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

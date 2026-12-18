@@ -1551,19 +1551,27 @@ func TestTUIJobsMsgHideClosedFilledViewportDoesNotAutoPaginate(t *testing.T) {
 
 func TestTUIEmptyQueueRendersPaddedHeight(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 20
-	m.jobs = []storage.ReviewJob{}
-	m.loadingJobs = false
+	tests := []struct {
+		name       string
+		repoFilter []string
+		want       string
+	}{
+		{"no filter", nil, "No jobs in queue"},
+		{"with filter", []string{"/some/repo"}, "No jobs matching filters"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.width, m.height = 100, 20
+			m.jobs = []storage.ReviewJob{}
+			m.activeRepoFilter = tt.repoFilter
 
-	output := m.View().Content
-
-	lines := strings.Split(output, "\n")
-
-	assert.GreaterOrEqual(t, len(lines), m.height-3)
-
-	assert.Contains(t, output, "No jobs in queue", "Expected 'No jobs in queue' message in output")
+			output := m.View().Content
+			assert.GreaterOrEqual(t, len(strings.Split(output, "\n")), m.height-3)
+			assert.Contains(t, output, tt.want)
+		})
+	}
 }
 
 func TestTUIFirstReviewEmptyQueue(t *testing.T) {
@@ -1635,23 +1643,6 @@ func TestTUIFirstReviewFitsTerminal(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTUIEmptyQueueWithFilterRendersPaddedHeight(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 20
-	m.jobs = []storage.ReviewJob{}
-	m.activeRepoFilter = []string{"/some/repo"}
-	m.loadingJobs = false
-
-	output := m.View().Content
-
-	lines := strings.Split(output, "\n")
-	assert.GreaterOrEqual(t, len(lines), m.height-3)
-
-	assert.Contains(t, output, "No jobs matching filters", "Expected 'No jobs matching filters' message in output")
 }
 
 func TestTUILoadingJobsShowsLoadingMessage(t *testing.T) {
