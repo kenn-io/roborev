@@ -170,8 +170,8 @@ func TestRenderLogNonTTYPreservesLongStderr(t *testing.T) {
 	line := strings.Repeat("x", 120)
 	var out bytes.Buffer
 
-	require.NoError(t, RenderLog(
-		strings.NewReader(line+"\n"), &out, false,
+	require.NoError(t, RenderLogWith(
+		strings.NewReader(line+"\n"), New(&out, false, DecoderForAgent("")),
 	))
 	assert.Equal(t, line+"\n", out.String())
 }
