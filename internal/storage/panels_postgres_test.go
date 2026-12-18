@@ -38,7 +38,7 @@ func TestPostgresPanelColumnRoundTrip(t *testing.T) { //nolint:paralleltest // s
 		PanelMemberIndex:      2,
 		PanelMemberConfigJSON: `{"agent":"test","review_type":"security"}`,
 	}
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 
 	// Pull it back from a different machine ID to bypass the echo filter.
 	pulled, _, err := pool.PullJobs(ctx, uuid.New(), "", 100)
@@ -80,7 +80,7 @@ func TestPostgresBackupColumnRoundTrip(t *testing.T) { //nolint:paralleltest // 
 		BackupAgent:     "claude-code",
 		BackupModel:     "opus",
 	}
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 
 	// Pull it back from a different machine ID to bypass the echo filter.
 	pulled, _, err := pool.PullJobs(ctx, uuid.New(), "", 100)

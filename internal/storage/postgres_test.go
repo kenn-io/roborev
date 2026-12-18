@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -190,6 +191,18 @@ func getTestPostgresURL(t *testing.T) string {
 
 func lookupEnv(key string) string {
 	return os.Getenv(key)
+}
+
+// upsertJob writes one job through the production BatchUpsertJobs path.
+func upsertJob(ctx context.Context, pool *PgPool, j SyncableJob, pgRepoID int64, pgCommitID *int64) error {
+	_, err := pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: j, PgRepoID: pgRepoID, PgCommitID: pgCommitID}})
+	return err
+}
+
+// upsertReview writes one review through the production BatchUpsertReviews path.
+func upsertReview(ctx context.Context, pool *PgPool, r SyncableReview) error {
+	_, err := pool.BatchUpsertReviews(ctx, []SyncableReview{r})
+	return err
 }
 
 // openTestPgPool connects to the test Postgres, ensures schema, and registers cleanup.
@@ -1288,7 +1301,7 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 		SourceMachineID:   machineID,
 		EnqueuedAt:        time.Now(),
 	}
-	err = pool.UpsertJob(ctx, job, repoID, nil)
+	err = upsertJob(ctx, pool, job, repoID, nil)
 	require.NoError(t, err, "UpsertJob failed: %v")
 
 	// Verify model was backfilled.
@@ -1306,7 +1319,7 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	job.Provider = ""
 	job.RequestedModel = ""
 	job.RequestedProvider = ""
-	err = pool.UpsertJob(ctx, job, repoID, nil)
+	err = upsertJob(ctx, pool, job, repoID, nil)
 	require.NoError(t, err, "UpsertJob (empty model/provider) failed: %v")
 
 	var modelCleared, providerCleared, requestedModelCleared, requestedProviderCleared *string
@@ -1346,7 +1359,7 @@ func TestIntegration_UpsertJob_PreservesSource(t *testing.T) { //nolint:parallel
 		SourceMachineID: machineID,
 		EnqueuedAt:      time.Now(),
 	}
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 
 	var source *string
 	require.NoError(t, pool.pool.QueryRow(ctx,
@@ -1356,7 +1369,7 @@ func TestIntegration_UpsertJob_PreservesSource(t *testing.T) { //nolint:parallel
 	assert.Equal(t, JobSourceCI, *source)
 
 	job.Source = ""
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	require.NoError(t, pool.pool.QueryRow(ctx,
 		`SELECT source FROM review_jobs WHERE uuid = $1`, jobUUID,
 	).Scan(&source))
@@ -1379,7 +1392,7 @@ func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest
 	repoID, err := pool.GetOrCreateRepo(ctx, identity)
 	require.NoError(t, err)
 	job := SyncableJob{UUID: jobID, RepoIdentity: identity, RepoIdentitySource: "remote", GitRef: "HEAD", Agent: "test", Status: "done", SourceMachineID: machine, EnqueuedAt: time.Now()}
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	job.RepoIdentitySource = ""
 	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
 	require.NoError(t, err)
@@ -1392,14 +1405,14 @@ func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest
 	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
 	require.NoError(t, err)
 	job.RepoIdentitySource = ""
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
 	assert.Equal(t, "remote", source)
 	otherIdentity := identity + "-other"
 	otherRepoID, err := pool.GetOrCreateRepo(ctx, otherIdentity)
 	require.NoError(t, err)
 	job.RepoIdentitySource = "explicit"
-	require.NoError(t, pool.UpsertJob(ctx, job, otherRepoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, otherRepoID, nil))
 	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: otherRepoID}})
 	require.NoError(t, err)
 	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
@@ -1425,7 +1438,7 @@ func TestIntegration_BackfillJobIdentitySources(t *testing.T) { //nolint:paralle
 		_, _ = pool.pool.Exec(ctx, `DELETE FROM repos WHERE id = $1`, pgRepo)
 		_, _ = pool.pool.Exec(ctx, `DELETE FROM machines WHERE machine_id = $1`, h.machineID)
 	}()
-	require.NoError(t, pool.UpsertJob(ctx, SyncableJob{UUID: *job.UUID, GitRef: "HEAD", Agent: "test", Status: "done", SourceMachineID: h.machineID, EnqueuedAt: time.Now()}, pgRepo, nil))
+	require.NoError(t, upsertJob(ctx, pool, SyncableJob{UUID: *job.UUID, GitRef: "HEAD", Agent: "test", Status: "done", SourceMachineID: h.machineID, EnqueuedAt: time.Now()}, pgRepo, nil))
 	_, err = h.db.ExecContext(ctx, `UPDATE review_jobs SET synced_at = datetime('now') WHERE id = ?`, job.ID)
 	require.NoError(t, err)
 	w := NewSyncWorker(h.db, config.SyncConfig{})

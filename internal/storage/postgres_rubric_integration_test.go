@@ -33,7 +33,7 @@ func TestIntegrationRubricDigestStorageRoundTrip(t *testing.T) { //nolint:parall
 				job.UpdatedAt = job.EnqueuedAt
 				job.RubricSHA256 = digest
 				if mode == "single" {
-					require.NoError(t, pool.UpsertJob(ctx, job, pgRepo, nil))
+					require.NoError(t, upsertJob(ctx, pool, job, pgRepo, nil))
 				} else {
 					success, err := pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: pgRepo}})
 					require.NoError(t, err)

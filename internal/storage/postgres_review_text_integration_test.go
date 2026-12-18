@@ -80,7 +80,7 @@ func TestIntegrationReviewTextSanitizedForPostgres(t *testing.T) { //nolint:para
 			Agent: "é\xff", Output: "\xe9 café",
 			UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(),
 		}
-		require.NoError(t, pool.UpsertReview(ctx, review))
+		require.NoError(t, upsertReview(ctx, pool, review))
 		var agent, output string
 		require.NoError(t, pool.Pool().QueryRow(ctx,
 			`SELECT agent, output FROM reviews WHERE uuid = $1`, review.UUID,
@@ -93,7 +93,7 @@ func TestIntegrationReviewTextSanitizedForPostgres(t *testing.T) { //nolint:para
 			StructuredOutput:   jsontext.Value(`{"schema_version":2,"summary":"Single\u0000","verdict":"pass","findings":[]}`),
 			UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(),
 		}
-		require.NoError(t, pool.UpsertReview(ctx, structuredReview))
+		require.NoError(t, upsertReview(ctx, pool, structuredReview))
 		var structuredOutput string
 		require.NoError(t, pool.Pool().QueryRow(ctx,
 			`SELECT structured_output::text FROM reviews WHERE uuid = $1`, structuredReview.UUID,

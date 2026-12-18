@@ -181,7 +181,7 @@ func TestIntegrationCoveragePostgres(t *testing.T) { //nolint:paralleltest // sh
 	zero := 0
 	excluded := 3
 	updatedBy := uuid.New()
-	require.NoError(t, pool.UpsertReview(ctx, SyncableReview{
+	require.NoError(t, upsertReview(ctx, pool, SyncableReview{
 		StructuredOutput: reviewFixtureJSON("PASS"),
 		UUID:             reviewUUID,
 		JobUUID:          jobUUID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobUUID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobUUID),
@@ -199,7 +199,7 @@ func TestIntegrationCoveragePostgres(t *testing.T) { //nolint:paralleltest // sh
 	assert.Equal(t, 0, *reviews[0].ReviewedFileCount)
 	assert.Equal(t, 3, *reviews[0].ExcludedFileCount)
 
-	require.NoError(t, pool.UpsertReview(ctx, SyncableReview{
+	require.NoError(t, upsertReview(ctx, pool, SyncableReview{
 		StructuredOutput: reviewFixtureJSON("PASS"),
 		UUID:             reviewUUID,
 		JobUUID:          jobUUID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobUUID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobUUID),

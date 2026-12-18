@@ -152,7 +152,7 @@ func TestIntegrationLegacyReviewMigration(t *testing.T) { //nolint:paralleltest 
 	assert.Zero(t, active)
 	require.NoError(t, pool.migrateLegacyReviews(ctx, false))
 	raw := jsontext.Value(`{"schema_version":2,"summary":"Converted review.","verdict":"pass","findings":[]}`)
-	require.NoError(t, pool.UpsertReview(ctx, SyncableReview{
+	require.NoError(t, upsertReview(ctx, pool, SyncableReview{
 		UUID: reviewID, JobUUID: jobID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobID),
 		Agent: "test", StructuredOutput: raw, UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(),
 	}))
@@ -220,7 +220,7 @@ func TestIntegrationLegacyReviewExplicitConversion(t *testing.T) { //nolint:para
 	assert.Empty(t, output)
 	assert.Equal(t, "original prompt", prompt)
 	assert.Contains(t, stored, `"source_labels": ["test (security)"]`)
-	require.NoError(t, pool.UpsertReview(ctx, incoming))
+	require.NoError(t, upsertReview(ctx, pool, incoming))
 	records, err = pool.UnresolvedLegacyReviews(ctx)
 	require.NoError(t, err)
 	for _, record := range records {
@@ -340,7 +340,7 @@ func TestIntegrationRestoreLegacyAndImport(t *testing.T) { //nolint:paralleltest
 	require.ErrorIs(t, pool.ResolveLegacyReview(ctx, reviewID, converted), ErrReviewNotLegacy)
 	// A peer can reopen its cached legacy envelope without downgrading the
 	// converted content, just as it can close it after conversion.
-	require.NoError(t, pool.UpsertReview(ctx, SyncableReview{UUID: reviewID, JobUUID: jobID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobID), Agent: "test", StructuredOutput: raw, Closed: false, CreatedAt: time.Now(), UpdatedByMachineID: defaultTestMachineID}))
+	require.NoError(t, upsertReview(ctx, pool, SyncableReview{UUID: reviewID, JobUUID: jobID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobID), Agent: "test", StructuredOutput: raw, Closed: false, CreatedAt: time.Now(), UpdatedByMachineID: defaultTestMachineID}))
 	require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT structured_output, closed FROM reviews WHERE uuid = $1`, reviewID).Scan(&raw, &closed))
 	doc, err = structuredreview.Decode(raw)
 	require.NoError(t, err)
@@ -446,7 +446,7 @@ func TestIntegrationLegacyMaintenance(t *testing.T) { //nolint:paralleltest // s
 			var jobID, owner uuid.UUID
 			var enqueued time.Time
 			require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT job_uuid, job_enqueued_at, job_source_machine_id FROM reviews WHERE uuid = $1`, earlier).Scan(&jobID, &enqueued, &owner))
-			err = pool.UpsertReview(writeCtx, SyncableReview{
+			err = upsertReview(writeCtx, pool, SyncableReview{
 				UUID: earlier, JobUUID: jobID, JobEnqueuedAt: enqueued, JobSourceMachineID: owner,
 				Agent: "test", Closed: true, UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(),
 				StructuredOutput: jsontext.Value(`{"schema_version":2,"summary":"Updated review.","verdict":"pass","findings":[]}`),
@@ -575,47 +575,38 @@ func TestIntegrationLegacyMaintenancePassProgress(t *testing.T) { //nolint:paral
 }
 
 func TestIntegrationLegacyScanBeforeStructuredUpload(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
-	for _, batch := range []bool{false, true} {
-		t.Run(map[bool]string{false: "single", true: "batch"}[batch], func(t *testing.T) {
-			env := newIntegrationEnv(t)
-			pool, ctx := env.Pool, t.Context()
-			repoID := createTestRepo(t, pool.Pool(), TestRepoOpts{})
-			commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{RepoID: repoID})
-			id := insertLegacyScanReview(t, pool, repoID, commitID, uuid.New(), "0 seconds", false)
-			var job, owner uuid.UUID
-			var enqueued time.Time
-			require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT job_uuid, job_enqueued_at, job_source_machine_id FROM reviews WHERE uuid = $1`, id).Scan(&job, &enqueued, &owner))
-			tx, err := pool.Pool().Begin(ctx)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
-			_, err = tx.Exec(ctx, `SELECT 1 FROM reviews WHERE uuid = $1 FOR UPDATE`, id)
-			require.NoError(t, err)
-			write := make(chan error, 1)
-			go func() {
-				review := SyncableReview{UUID: id, JobUUID: job, JobEnqueuedAt: enqueued, JobSourceMachineID: owner, Agent: "test", Closed: true, UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(), StructuredOutput: jsontext.Value(`{"schema_version":2,"summary":"Review.","verdict":"pass","findings":[]}`)}
-				if batch {
-					_, err := pool.BatchUpsertReviews(ctx, []SyncableReview{review})
-					write <- err
-				} else {
-					write <- pool.UpsertReview(ctx, review)
-				}
-			}()
-			waitCondition(t, 10*time.Second, "upload waiting for scan", func() (bool, error) {
-				var waiting bool
-				err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%WITH locked_job AS MATERIALIZED%')`).Scan(&waiting)
-				return waiting, err
-			})
-			_, err = tx.Exec(ctx, `INSERT INTO legacy_reviews (uuid, record, migration_error) SELECT uuid, to_jsonb(r), 'Unstructured historical review' FROM reviews r WHERE uuid = $1`, id)
-			require.NoError(t, err)
-			_, err = tx.Exec(ctx, `DELETE FROM reviews WHERE uuid = $1`, id)
-			require.NoError(t, err)
-			require.NoError(t, tx.Commit(ctx))
-			require.NoError(t, <-write)
-			unresolved, err := pool.UnresolvedLegacyReviews(ctx)
-			require.NoError(t, err)
-			assert.Empty(t, unresolved)
-		})
-	}
+	env := newIntegrationEnv(t)
+	pool, ctx := env.Pool, t.Context()
+	repoID := createTestRepo(t, pool.Pool(), TestRepoOpts{})
+	commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{RepoID: repoID})
+	id := insertLegacyScanReview(t, pool, repoID, commitID, uuid.New(), "0 seconds", false)
+	var job, owner uuid.UUID
+	var enqueued time.Time
+	require.NoError(t, pool.Pool().QueryRow(ctx, `SELECT job_uuid, job_enqueued_at, job_source_machine_id FROM reviews WHERE uuid = $1`, id).Scan(&job, &enqueued, &owner))
+	tx, err := pool.Pool().Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	_, err = tx.Exec(ctx, `SELECT 1 FROM reviews WHERE uuid = $1 FOR UPDATE`, id)
+	require.NoError(t, err)
+	write := make(chan error, 1)
+	go func() {
+		review := SyncableReview{UUID: id, JobUUID: job, JobEnqueuedAt: enqueued, JobSourceMachineID: owner, Agent: "test", Closed: true, UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(), StructuredOutput: jsontext.Value(`{"schema_version":2,"summary":"Review.","verdict":"pass","findings":[]}`)}
+		write <- upsertReview(ctx, pool, review)
+	}()
+	waitCondition(t, 10*time.Second, "upload waiting for scan", func() (bool, error) {
+		var waiting bool
+		err := pool.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%WITH locked_job AS MATERIALIZED%')`).Scan(&waiting)
+		return waiting, err
+	})
+	_, err = tx.Exec(ctx, `INSERT INTO legacy_reviews (uuid, record, migration_error) SELECT uuid, to_jsonb(r), 'Unstructured historical review' FROM reviews r WHERE uuid = $1`, id)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `DELETE FROM reviews WHERE uuid = $1`, id)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	require.NoError(t, <-write)
+	unresolved, err := pool.UnresolvedLegacyReviews(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved)
 }
 
 func TestIntegrationSyncLoopRestoresLegacyReviews(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
@@ -714,7 +705,7 @@ func TestIntegrationMirrorArchivesOriginalBeforeSyncWrite(t *testing.T) { //noli
 				require.NoError(t, pool.migrateLegacyReviews(ctx, false))
 			} else {
 				for _, review := range reviews {
-					require.NoError(t, pool.UpsertReview(ctx, review))
+					require.NoError(t, upsertReview(ctx, pool, review))
 				}
 			}
 			for i, review := range reviews {
@@ -763,7 +754,7 @@ func TestIntegrationLegacyResolveConcurrentUpload(t *testing.T) { //nolint:paral
 	_, err = tx.Exec(ctx, `UPDATE legacy_reviews SET migration_error = migration_error WHERE uuid = $1`, id)
 	require.NoError(t, err)
 	go func() {
-		upload <- pool.UpsertReview(ctx, SyncableReview{UUID: id, JobUUID: job, JobEnqueuedAt: enqueued, JobSourceMachineID: owner, Agent: "test", Closed: true, UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(), StructuredOutput: raw})
+		upload <- upsertReview(ctx, pool, SyncableReview{UUID: id, JobUUID: job, JobEnqueuedAt: enqueued, JobSourceMachineID: owner, Agent: "test", Closed: true, UpdatedByMachineID: defaultTestMachineID, CreatedAt: time.Now(), StructuredOutput: raw})
 	}()
 	waitCondition(t, 10*time.Second, "upload waiting for review", func() (bool, error) {
 		var waiting bool
