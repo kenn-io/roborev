@@ -74,10 +74,22 @@ func (w *analysisScheduler) poll(ctx context.Context, now time.Time) {
 		}
 		return
 	}
+	// Enqueue rechecks the state under the settings lock, so a state that
+	// changes during the pass cannot enqueue into a removed repository.
+	states, err := w.server.db.RepoReviewStates(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("analysis scheduler: %v", err)
+		}
+		return
+	}
 	global := w.server.configWatcher.Config()
 	for _, repo := range repos {
 		if ctx.Err() != nil {
 			return
+		}
+		if states[repo.RootPath] == storage.RepoReviewsRemoved {
+			continue
 		}
 		if err := w.pollRepo(ctx, repo, global, now); err != nil && ctx.Err() == nil {
 			log.Printf("analysis scheduler %s: %v", repo.RootPath, err)
@@ -86,13 +98,9 @@ func (w *analysisScheduler) poll(ctx context.Context, now time.Time) {
 }
 
 func (w *analysisScheduler) pollRepo(ctx context.Context, repo storage.Repo, global *config.Config, now time.Time) error {
-	state, err := w.server.db.RepoReviewState(ctx, repo.RootPath)
-	if err != nil || state == storage.RepoReviewsRemoved {
-		return err
-	}
 	w.server.scheduleRetryMu.Lock()
 	defer w.server.scheduleRetryMu.Unlock()
-	repoCfg, err := config.LoadRepoConfig(repo.RootPath)
+	repoCfg, err := w.server.repoConfigs.Load(ctx, repo.RootPath)
 	if err != nil {
 		return err
 	}

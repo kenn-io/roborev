@@ -140,6 +140,7 @@ type Server struct {
 	scheduleMu              sync.Mutex
 	scheduleRetryMu         sync.Mutex
 	scheduledRepoMu         sync.Mutex
+	repoConfigs             config.RepoConfigCache // parsed configs shared by the analysis scheduler and goal watcher
 	scheduleCancel          context.CancelFunc
 	scheduleDone            chan struct{}
 	goalWatchMu             sync.Mutex
