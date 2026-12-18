@@ -426,13 +426,7 @@ func IsQuotaFailure(r ReviewResult) bool {
 // CountQuotaFailures returns the number of reviews that failed
 // due to agent quota exhaustion rather than a real error.
 func CountQuotaFailures(reviews []ReviewResult) int {
-	n := 0
-	for _, r := range reviews {
-		if IsQuotaFailure(r) {
-			n++
-		}
-	}
-	return n
+	return countResults(reviews, IsQuotaFailure)
 }
 
 // IsTimeoutCancellation returns true if a review was canceled
@@ -445,24 +439,13 @@ func IsTimeoutCancellation(r ReviewResult) bool {
 // CountTimeoutCancellations returns the number of reviews that
 // were canceled due to batch timeout.
 func CountTimeoutCancellations(reviews []ReviewResult) int {
-	n := 0
-	for _, r := range reviews {
-		if IsTimeoutCancellation(r) {
-			n++
-		}
-	}
-	return n
+	return countResults(reviews, IsTimeoutCancellation)
 }
 
 // SkippedAgentNote returns a neutral markdown note counting reviews skipped due
 // to quota exhaustion. Returns "" if none.
 func SkippedAgentNote(reviews []ReviewResult) string {
-	skips := 0
-	for _, r := range reviews {
-		if IsQuotaFailure(r) {
-			skips++
-		}
-	}
+	skips := CountQuotaFailures(reviews)
 	if skips == 0 {
 		return ""
 	}

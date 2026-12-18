@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,35 +26,32 @@ import (
 
 // mockAgent implements agent.Agent for testing.
 type mockAgent struct {
-	name   string
-	model  string
-	output string
-	err    error
+	name     string
+	model    string
+	output   string
+	err      error
+	reviewFn func(ctx context.Context, repoPath, gitRef, prompt string, out io.Writer) (string, error)
 }
 
 func (m *mockAgent) Name() string { return m.name }
 func (m *mockAgent) Review(
-	_ context.Context, _, _, _ string, _ io.Writer,
+	ctx context.Context, repoPath, gitRef, prompt string, out io.Writer,
 ) (string, error) {
-	out := m.output
+	if m.reviewFn != nil {
+		return m.reviewFn(ctx, repoPath, gitRef, prompt, out)
+	}
+	outText := m.output
 	if m.model != "" {
-		out += " model=" + m.model
+		outText += " model=" + m.model
 	}
-	if m.err != nil || json.Valid([]byte(out)) {
-		return out, m.err
+	if m.err != nil || json.Valid([]byte(outText)) {
+		return outText, m.err
 	}
-	return string(testutil.ReviewFixtureJSON(out)), nil
+	return string(testutil.ReviewFixtureJSON(outText)), nil
 }
 
-func (m *mockAgent) WithReasoning(
-	_ agent.ReasoningLevel,
-) agent.Agent {
-	return m
-}
-
-func (m *mockAgent) WithAgentic(_ bool) agent.Agent {
-	return m
-}
+func (m *mockAgent) WithReasoning(_ agent.ReasoningLevel) agent.Agent { return m }
+func (m *mockAgent) WithAgentic(_ bool) agent.Agent                   { return m }
 
 func (m *mockAgent) WithModel(model string) agent.Agent {
 	c := *m
@@ -61,24 +59,16 @@ func (m *mockAgent) WithModel(model string) agent.Agent {
 	return &c
 }
 
-func (m *mockAgent) CommandLine() string {
-	return m.name
-}
+func (m *mockAgent) CommandLine() string { return m.name }
 
 type structuredBatchAgent struct {
 	mockAgent
-	result jsontext.Value
+	result   jsontext.Value
+	schemaFn func(ctx context.Context, repoPath, gitRef, prompt string, schema jsontext.Value, out io.Writer) (jsontext.Value, error)
 }
 
-func (a *structuredBatchAgent) WithReasoning(
-	_ agent.ReasoningLevel,
-) agent.Agent {
-	return a
-}
-
-func (a *structuredBatchAgent) WithAgentic(_ bool) agent.Agent {
-	return a
-}
+func (a *structuredBatchAgent) WithReasoning(_ agent.ReasoningLevel) agent.Agent { return a }
+func (a *structuredBatchAgent) WithAgentic(_ bool) agent.Agent                   { return a }
 
 func (a *structuredBatchAgent) WithModel(model string) agent.Agent {
 	clone := *a
@@ -86,25 +76,27 @@ func (a *structuredBatchAgent) WithModel(model string) agent.Agent {
 	return &clone
 }
 
-func (a *structuredBatchAgent) ReviewWithSchema(
-	_ context.Context,
-	_, _, _ string,
-	_ jsontext.Value,
-	_ io.Writer,
+func (a *structuredBatchAgent) ClassifyWithSchema(
+	context.Context, string, string, string, jsontext.Value, io.Writer,
 ) (jsontext.Value, error) {
+	return nil, errors.New("unexpected ClassifyWithSchema call")
+}
+
+func (a *structuredBatchAgent) ReviewWithSchema(
+	ctx context.Context, repoPath, gitRef, prompt string, schema jsontext.Value, out io.Writer,
+) (jsontext.Value, error) {
+	if a.schemaFn != nil {
+		return a.schemaFn(ctx, repoPath, gitRef, prompt, schema, out)
+	}
 	return a.result, a.err
 }
 
 // getResultByType is a helper to find a ReviewResult by its ReviewType
 func getResultByType(t *testing.T, results []ReviewResult, rType string) ReviewResult {
 	t.Helper()
-	for _, r := range results {
-		if r.ReviewType == rType {
-			return r
-		}
-	}
-	require.Condition(t, func() bool { return false }, "missing result for type %q", rType)
-	return ReviewResult{}
+	idx := slices.IndexFunc(results, func(r ReviewResult) bool { return r.ReviewType == rType })
+	require.NotEqual(t, -1, idx, "missing result for type %q", rType)
+	return results[idx]
 }
 
 func TestFormatBatchAgentError(t *testing.T) {
@@ -450,79 +442,68 @@ func TestRunBatchPreservesStructuredVerdict(t *testing.T) {
 	assert.Contains(t, results[0].Output, "High: no actionable findings.")
 }
 
-func TestRunBatch_BlankCIAgentAutoDetectsAvailableAgent(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-batch"})
-
-	cfg := BatchConfig{
-		RepoPath:     t.TempDir(),
-		GitRef:       "abc..def",
-		Agents:       []string{""},
-		ReviewTypes:  []string{"default"},
-		GlobalConfig: config.DefaultConfig(),
+func TestRunBatch_BlankCIAgentResolution(t *testing.T) {
+	tests := []struct {
+		name      string
+		setup     func(t *testing.T) *config.Config
+		wantAgent string
+		wantErr   string
+	}{
+		{
+			name: "auto-detects available agent",
+			setup: func(t *testing.T) *config.Config {
+				t.Setenv("PATH", "")
+				agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-batch"})
+				return config.DefaultConfig()
+			},
+			wantAgent: "ci-auto-batch",
+			wantErr:   "build prompt",
+		},
+		{
+			name: "honors configured command override",
+			setup: func(t *testing.T) *config.Config {
+				if runtime.GOOS == "windows" {
+					t.Skip("shell fake command uses POSIX permissions")
+				}
+				binDir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(binDir, "ci-codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+				t.Setenv("PATH", binDir)
+				cfg := config.DefaultConfig()
+				cfg.CodexCmd = "ci-codex"
+				return cfg
+			},
+			wantAgent: "codex",
+			wantErr:   "build prompt",
+		},
+		{
+			name: "explicit backup stays strict",
+			setup: func(t *testing.T) *config.Config {
+				t.Setenv("PATH", "")
+				agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-batch"})
+				cfg := config.DefaultConfig()
+				cfg.ReviewBackupAgent = "claude-code"
+				return cfg
+			},
+			wantAgent: "",
+			wantErr:   "no configured agent available",
+		},
 	}
 
-	results := RunBatch(t.Context(), cfg)
-	require.Len(results, 1)
-	assert.Equal("ci-auto-batch", results[0].Agent)
-	assert.Equal(ResultFailed, results[0].Status)
-	assert.Contains(results[0].Error, "build prompt")
-}
-
-func TestRunBatch_BlankCIAgentHonorsConfiguredCommandOverride(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fake command uses POSIX permissions")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results := RunBatch(t.Context(), BatchConfig{
+				RepoPath:     t.TempDir(),
+				GitRef:       "abc..def",
+				Agents:       []string{""},
+				ReviewTypes:  []string{"default"},
+				GlobalConfig: tt.setup(t),
+			})
+			require.Len(t, results, 1)
+			assert.Equal(t, tt.wantAgent, results[0].Agent)
+			assert.Equal(t, ResultFailed, results[0].Status)
+			assert.Contains(t, results[0].Error, tt.wantErr)
+		})
 	}
-	assert := assert.New(t)
-	require := require.New(t)
-
-	binDir := t.TempDir()
-	cmdPath := filepath.Join(binDir, "ci-codex")
-	require.NoError(os.WriteFile(cmdPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", binDir)
-
-	globalCfg := config.DefaultConfig()
-	globalCfg.CodexCmd = "ci-codex"
-	cfg := BatchConfig{
-		RepoPath:     t.TempDir(),
-		GitRef:       "abc..def",
-		Agents:       []string{""},
-		ReviewTypes:  []string{"default"},
-		GlobalConfig: globalCfg,
-	}
-
-	results := RunBatch(t.Context(), cfg)
-	require.Len(results, 1)
-	assert.Equal("codex", results[0].Agent)
-	assert.Equal(ResultFailed, results[0].Status)
-	assert.Contains(results[0].Error, "build prompt")
-}
-
-func TestRunBatch_BlankCIAgentWithExplicitBackupStaysStrict(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-batch"})
-
-	globalCfg := config.DefaultConfig()
-	globalCfg.ReviewBackupAgent = "claude-code"
-	cfg := BatchConfig{
-		RepoPath:     t.TempDir(),
-		GitRef:       "abc..def",
-		Agents:       []string{""},
-		ReviewTypes:  []string{"default"},
-		GlobalConfig: globalCfg,
-	}
-
-	results := RunBatch(t.Context(), cfg)
-	require.Len(results, 1)
-	assert.Empty(results[0].Agent)
-	assert.Equal(ResultFailed, results[0].Status)
-	assert.Contains(results[0].Error, "no configured agent available")
 }
 
 func TestRunBatch_WorkflowModelResolution(t *testing.T) {

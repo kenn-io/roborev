@@ -150,13 +150,6 @@ func (comment PreparedComment) IsClean() bool {
 	return !comment.legacy && comment.verbatim == nil && len(comment.findings) == 0
 }
 
-// FormatComment renders prepared findings. It does not resolve configuration,
-// parse review output, or filter findings.
-func FormatComment(comment PreparedComment) string {
-	body, _ := FormatCommentWithFold(comment)
-	return body
-}
-
 // CommentFold records the start of a generated fold.
 type CommentFold struct {
 	Start               int

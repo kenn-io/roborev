@@ -322,36 +322,50 @@ func TestBuildSynthesisPrompt_InstructionsAllowRepositoryReads(t *testing.T) {
 	}
 }
 
-func TestBuildSynthesisPrompt_QuotaAndFailed(t *testing.T) {
-	reviews := []ReviewResult{
+func TestBuildSynthesisPrompt_NonDoneResults(t *testing.T) {
+	tests := []struct {
+		name           string
+		reviews        []ReviewResult
+		wantContains   []string
+		wantNotContain []string
+	}{
 		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "looks good",
+			name: "quota and failed",
+			reviews: []ReviewResult{
+				{Agent: "codex", ReviewType: "security", Status: "done", Output: "looks good"},
+				{Agent: "gemini", ReviewType: "security", Status: "failed", Error: QuotaErrorPrefix + "exhausted"},
+				{Agent: "droid", ReviewType: "security", Status: "failed", Error: "agent crashed"},
+			},
+			wantContains:   []string{"[SKIPPED]", "[FAILED]", "quota exhausted"},
+			wantNotContain: []string{"agent quota"},
 		},
 		{
-			Agent:      "gemini",
-			ReviewType: "security",
-			Status:     "failed",
-			Error: QuotaErrorPrefix +
-				"exhausted",
+			name: "explicitly skipped",
+			reviews: []ReviewResult{
+				{Agent: "claude-code", ReviewType: "design", Output: "## Findings\n\n- Add type for foo\n", Status: ResultDone},
+				{Agent: "auto", ReviewType: "design", Status: ResultSkipped, Skipped: true, SkipReason: "trivial diff"},
+			},
+			wantContains:   []string{"Add type for foo", "Review skipped: trivial diff", "trivial diff", "[SKIPPED]"},
+			wantNotContain: []string{"Auto-design-review", "design"},
 		},
 		{
-			Agent:      "droid",
-			ReviewType: "security",
-			Status:     "failed",
-			Error:      "agent crashed",
+			name: "transient outage skipped",
+			reviews: []ReviewResult{
+				{Agent: "codex", ReviewType: "default", Status: ResultFailed, Error: OutageErrorPrefix + "429"},
+			},
+			wantContains: []string{"[SKIPPED]", "provider unavailable"},
 		},
 	}
-	prompt := BuildSynthesisPrompt(reviews, false, "")
 
-	assertContainsAll(t, prompt, []string{
-		"[SKIPPED]",
-		"[FAILED]",
-		"quota exhausted",
-	})
-	assert.NotContains(t, prompt, "agent quota")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prompt := BuildSynthesisPrompt(tt.reviews, false, "")
+			assertContainsAll(t, prompt, tt.wantContains)
+			for _, unwanted := range tt.wantNotContain {
+				assert.NotContains(t, prompt, unwanted)
+			}
+		})
+	}
 }
 
 func TestBuildSynthesisPrompt_PreservesFullReviews(t *testing.T) {
@@ -648,49 +662,6 @@ func TestTransientMemberRendersSkipped(t *testing.T) {
 	out := FormatRawBatchComment(CommentConfig{}, []ReviewResult{r}, "abc1234def")
 	assert.Contains(t, out, "provider unavailable")
 	assert.NotContains(t, out, "Review failed. Check CI logs")
-}
-
-func TestBuildSynthesisPrompt_IncludesSkipped(t *testing.T) {
-	reviews := []ReviewResult{
-		{
-			Agent:      "claude-code",
-			ReviewType: "design",
-			Output:     "## Findings\n\n- Add type for foo\n",
-			Status:     ResultDone,
-		},
-		{
-			Agent:      "auto",
-			ReviewType: "design",
-			Status:     ResultSkipped,
-			Skipped:    true,
-			SkipReason: "trivial diff",
-		},
-	}
-	prompt := BuildSynthesisPrompt(reviews, false, "")
-	assertContainsAll(t, prompt, []string{
-		"Add type for foo",
-		"Review skipped: trivial diff",
-		"trivial diff",
-		"[SKIPPED]",
-	})
-	assert.NotContains(t, prompt, "Auto-design-review")
-	assert.NotContains(t, prompt, "design")
-}
-
-func TestBuildSynthesisPrompt_TransientSkipped(t *testing.T) {
-	reviews := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "default",
-			Status:     ResultFailed,
-			Error:      OutageErrorPrefix + "429",
-		},
-	}
-	prompt := BuildSynthesisPrompt(reviews, false, "")
-	assertContainsAll(t, prompt, []string{
-		"[SKIPPED]",
-		"provider unavailable",
-	})
 }
 
 func TestBuildSynthesisPromptRendersStructuredMembersWithoutThreshold(t *testing.T) {
