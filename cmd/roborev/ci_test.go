@@ -346,35 +346,30 @@ func TestDetectGitRef_NoEnv(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestDetectPRNumber_EventJSON(t *testing.T) {
-	setupFakeGitHubEvent(t, map[string]any{
-		"pull_request": map[string]any{
-			"number": 42,
-		},
+func TestDetectPRNumber(t *testing.T) {
+	t.Run("event JSON", func(t *testing.T) {
+		setupFakeGitHubEvent(t, map[string]any{
+			"pull_request": map[string]any{"number": 42},
+		})
+		pr, err := detectPRNumber()
+		require.NoError(t, err)
+		assert.Equal(t, 42, pr)
 	})
 
-	pr, err := detectPRNumber()
-	require.NoError(t, err)
+	t.Run("GITHUB_REF", func(t *testing.T) {
+		t.Setenv("GITHUB_EVENT_PATH", "")
+		t.Setenv("GITHUB_REF", "refs/pull/123/merge")
+		pr, err := detectPRNumber()
+		require.NoError(t, err)
+		assert.Equal(t, 123, pr)
+	})
 
-	assert.Equal(t, 42, pr)
-}
-
-func TestDetectPRNumber_GitHubRef(t *testing.T) {
-	t.Setenv("GITHUB_EVENT_PATH", "")
-	t.Setenv("GITHUB_REF", "refs/pull/123/merge")
-
-	pr, err := detectPRNumber()
-	require.NoError(t, err)
-
-	assert.Equal(t, 123, pr)
-}
-
-func TestDetectPRNumber_NoEnv(t *testing.T) {
-	t.Setenv("GITHUB_EVENT_PATH", "")
-	t.Setenv("GITHUB_REF", "")
-
-	_, err := detectPRNumber()
-	require.Error(t, err)
+	t.Run("no env", func(t *testing.T) {
+		t.Setenv("GITHUB_EVENT_PATH", "")
+		t.Setenv("GITHUB_REF", "")
+		_, err := detectPRNumber()
+		require.Error(t, err)
+	})
 }
 
 func TestDetectCIPullRequest(t *testing.T) {
@@ -1555,43 +1550,45 @@ func TestExtractHeadSHA(t *testing.T) {
 }
 
 func TestResolveAgentList(t *testing.T) {
-	t.Run("flag", func(t *testing.T) {
-		agents := config.ResolveCIAgents(
-			"codex,gemini", nil, nil)
-		assert.False(t, len(agents) != 2 ||
-			agents[0] != "codex" ||
-			agents[1] != "gemini")
-	})
-
-	t.Run("default", func(t *testing.T) {
-		agents := config.ResolveCIAgents("", nil, nil)
-		assert.False(t, len(agents) != 1 || agents[0] != "")
-	})
+	tests := []struct {
+		flag string
+		want []string
+	}{
+		{"codex,gemini", []string{"codex", "gemini"}},
+		{"", []string{""}},
+		{",", nil}, // comma-only flag resolves to an empty list
+	}
+	for _, tt := range tests {
+		t.Run(tt.flag, func(t *testing.T) {
+			agents := config.ResolveCIAgents(tt.flag, nil, nil)
+			if len(tt.want) == 0 {
+				assert.Empty(t, agents)
+				return
+			}
+			assert.Equal(t, tt.want, agents)
+		})
+	}
 }
 
 func TestResolveReviewTypes(t *testing.T) {
-	t.Run("flag", func(t *testing.T) {
-		types := config.ResolveCIReviewTypes(
-			"security,design", nil, nil)
-		assert.Len(t, types, 2)
-	})
-
-	t.Run("default", func(t *testing.T) {
-		types := config.ResolveCIReviewTypes("", nil, nil)
-		assert.False(t, len(types) != 1 || types[0] != "security")
-	})
-}
-
-func TestResolveAgentList_EmptyFlag(t *testing.T) {
-	// Comma-only flag should resolve to empty list.
-	agents := config.ResolveCIAgents(",", nil, nil)
-	assert.Empty(t, agents)
-}
-
-func TestResolveReviewTypes_EmptyFlag(t *testing.T) {
-	// Whitespace-comma flag should resolve to empty list.
-	types := config.ResolveCIReviewTypes(" , ", nil, nil)
-	assert.Empty(t, types)
+	tests := []struct {
+		flag string
+		want []string
+	}{
+		{"security,design", []string{"security", "design"}},
+		{"", []string{"security"}},
+		{" , ", nil}, // whitespace-comma flag resolves to an empty list
+	}
+	for _, tt := range tests {
+		t.Run(tt.flag, func(t *testing.T) {
+			types := config.ResolveCIReviewTypes(tt.flag, nil, nil)
+			if len(tt.want) == 0 {
+				assert.Empty(t, types)
+				return
+			}
+			assert.Equal(t, tt.want, types)
+		})
+	}
 }
 
 func TestResolveCIUpsertComments(t *testing.T) {

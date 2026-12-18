@@ -44,13 +44,9 @@ func TestJobMetadataOutputSize(t *testing.T) {
 				assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
 				server.Handler().ServeHTTP(w, r)
 				return true
-			}, OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-				if r.URL.Path != "/api/health" {
-					return false
-				}
+			}, Routes: map[string]http.HandlerFunc{"/api/health": func(w http.ResponseWriter, r *http.Request) {
 				assert.NoError(t, json.MarshalWrite(w, storage.HealthStatus{}))
-				return true
-			}})
+			}}})
 			cmd := tt.command()
 			cmd.SetArgs(tt.args)
 			output := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })

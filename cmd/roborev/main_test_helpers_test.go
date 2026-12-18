@@ -72,91 +72,40 @@ func NewMockDaemon(t *testing.T, hooks MockRefineHooks) *MockDaemon {
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			mockMethodNotAllowed(w)
-			return
-		}
-		if hooks.OnGetJobs != nil && hooks.OnGetJobs(w, r, state) {
-			return
-		}
-		state.handleJobs(w, r)
-	})
-
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			mockMethodNotAllowed(w)
-			return
-		}
-		if hooks.OnEnqueue != nil && hooks.OnEnqueue(w, r, state) {
-			return
-		}
-		state.handleEnqueue(w, r)
-	})
-
-	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			mockMethodNotAllowed(w)
-			return
-		}
-		if hooks.OnReview != nil && hooks.OnReview(w, r, state) {
-			return
-		}
-		state.handleReview(w, r)
-	})
-
-	mux.HandleFunc("/api/comments", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			mockMethodNotAllowed(w)
-			return
-		}
-		if hooks.OnComments != nil && hooks.OnComments(w, r, state) {
-			return
-		}
-		state.handleComments(w, r)
-	})
-
-	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			mockMethodNotAllowed(w)
-			return
-		}
-		if hooks.OnStatus != nil && hooks.OnStatus(w, r, state) {
-			return
-		}
-		state.handleStatus(w, r)
-	})
-	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			mockMethodNotAllowed(w)
-			return
-		}
-		if hooks.OnPing != nil && hooks.OnPing(w, r, state) {
-			return
-		}
-		state.handlePing(w, r)
-	})
-
-	mux.HandleFunc("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-		if hooks.OnComment != nil && hooks.OnComment(w, r, state) {
-			return
-		}
-		state.handleComment(w, r)
-	})
-
-	mux.HandleFunc("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-		if hooks.OnReviewClose != nil && hooks.OnReviewClose(w, r, state) {
-			return
-		}
-		state.handleReviewClose(w, r)
-	})
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if hooks.OnUnhandled != nil && hooks.OnUnhandled(w, r, state) {
-			return
-		}
-		http.NotFound(w, r)
-	})
+	// An empty method accepts any method.
+	routes := []struct {
+		path, method string
+		hook         mockHook
+		fallback     http.HandlerFunc
+	}{
+		{"/api/jobs", http.MethodGet, hooks.OnGetJobs, state.handleJobs},
+		{"/api/enqueue", http.MethodPost, hooks.OnEnqueue, state.handleEnqueue},
+		{"/api/review", http.MethodGet, hooks.OnReview, state.handleReview},
+		{"/api/comments", http.MethodGet, hooks.OnComments, state.handleComments},
+		{"/api/status", http.MethodGet, hooks.OnStatus, state.handleStatus},
+		{"/api/ping", http.MethodGet, hooks.OnPing, state.handlePing},
+		{"/api/comment", "", hooks.OnComment, state.handleComment},
+		{"/api/review/close", "", hooks.OnReviewClose, state.handleReviewClose},
+		{"/", "", func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
+			if h, ok := hooks.Routes[r.URL.Path]; ok {
+				h(w, r)
+				return true
+			}
+			return hooks.OnUnhandled != nil && hooks.OnUnhandled(w, r, state)
+		}, http.NotFound},
+	}
+	for _, rt := range routes {
+		mux.HandleFunc(rt.path, func(w http.ResponseWriter, r *http.Request) {
+			if rt.method != "" && r.Method != rt.method {
+				mockMethodNotAllowed(w)
+				return
+			}
+			if rt.hook != nil && rt.hook(w, r, state) {
+				return
+			}
+			rt.fallback(w, r)
+		})
+	}
 
 	ts := httptest.NewServer(mux)
 
@@ -220,17 +169,17 @@ func (f *functionalMockAgent) WithAgentic(agentic bool) agent.Agent             
 func (f *functionalMockAgent) WithModel(model string) agent.Agent                   { return f }
 func (f *functionalMockAgent) CommandLine() string                                  { return "" }
 
+// mockHook overrides one mock daemon endpoint. It returns true if it handled
+// the request; false falls through to the mock state's default handler.
+type mockHook = func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
+
 // MockRefineHooks allows overriding specific endpoints in the mock refine handler.
 type MockRefineHooks struct {
-	OnGetJobs     func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool // Return true if handled
-	OnEnqueue     func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
-	OnReview      func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
-	OnComments    func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
-	OnPing        func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
-	OnStatus      func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
-	OnComment     func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
-	OnReviewClose func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
-	OnUnhandled   func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
+	OnGetJobs, OnEnqueue, OnReview, OnComments, OnPing, OnStatus,
+	OnComment, OnReviewClose, OnUnhandled mockHook
+	// Routes serves paths that have no default handler, keyed by exact
+	// path. OnUnhandled sees only requests that no route matches.
+	Routes map[string]http.HandlerFunc
 }
 
 // mockRefineState tracks state for simulating the full refine loop
@@ -447,38 +396,17 @@ func (state *mockRefineState) handleJobs(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// daemonFromHandler wraps a legacy http.Handler in a MockDaemon.
+// daemonFromHandler wraps a legacy http.Handler in a MockDaemon. Status and
+// ping keep the mock state's defaults.
 func daemonFromHandler(t *testing.T, handler http.Handler) *MockDaemon {
 	t.Helper()
+	serve := func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+		handler.ServeHTTP(w, r)
+		return true
+	}
 	return NewMockDaemon(t, MockRefineHooks{
-		OnGetJobs: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			handler.ServeHTTP(w, r)
-			return true
-		},
-		OnEnqueue: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			handler.ServeHTTP(w, r)
-			return true
-		},
-		OnReview: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			handler.ServeHTTP(w, r)
-			return true
-		},
-		OnComments: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			handler.ServeHTTP(w, r)
-			return true
-		},
-		OnComment: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			handler.ServeHTTP(w, r)
-			return true
-		},
-		OnReviewClose: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			handler.ServeHTTP(w, r)
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			handler.ServeHTTP(w, r)
-			return true
-		},
+		OnGetJobs: serve, OnEnqueue: serve, OnReview: serve, OnComments: serve,
+		OnComment: serve, OnReviewClose: serve, OnUnhandled: serve,
 	})
 }
 

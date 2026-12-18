@@ -375,47 +375,34 @@ func TestPostCommitBatchEnqueuesPlannedBranchDespiteConcurrentSwitch(
 	assert.Equal(t, base+".."+head, req.GitRef)
 }
 
-func TestPostCommitBatchBranchModeKeepsBranchRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "feature")
-	writeRoborevConfig(t, repo, `
+func TestPostCommitBatchBranchKeepsRange(t *testing.T) {
+	// On a feature branch the batch keeps the branch range; on main the
+	// branch mode falls back to the accumulated range.
+	for _, onFeature := range []bool{true, false} {
+		t.Run(fmt.Sprintf("feature=%v", onFeature), func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			reqCh := mockEnqueueCapture(t, mux)
+			repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
+			base := repo.CommitFile("base.txt", "base", "base")
+			if onFeature {
+				repo.Run("checkout", "-b", "feature")
+			}
+			writeRoborevConfig(t, repo, `
 post_commit_batch_size = 2
 post_commit_review = "branch"
 `)
 
-	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+			repo.CommitFile("one.txt", "one", "one")
+			_, _, err := executePostCommitCmd("--repo", repo.Dir)
+			require.NoError(t, err)
+			head := repo.CommitFile("two.txt", "two", "two")
+			_, _, err = executePostCommitCmd("--repo", repo.Dir)
+			require.NoError(t, err)
 
-	req := <-reqCh
-	assert.Equal(t, base+".."+head, req.GitRef)
-}
-
-func TestPostCommitBatchBranchFallbackKeepsAccumulatedRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-	base := repo.CommitFile("base.txt", "base", "base")
-	writeRoborevConfig(t, repo, `
-post_commit_batch_size = 2
-post_commit_review = "branch"
-`)
-
-	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-
-	req := <-reqCh
-	assert.Equal(t, base+".."+head, req.GitRef)
+			req := <-reqCh
+			assert.Equal(t, base+".."+head, req.GitRef)
+		})
+	}
 }
 
 func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {

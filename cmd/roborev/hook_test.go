@@ -302,106 +302,72 @@ func TestInstallHookRepairCmdDoesNotNormalizeUnmanagedHooksPath(t *testing.T) {
 	assert.Equal(t, customPostCommit, string(postCommit))
 }
 
-func TestInstallHookRepairCmdWithRegisteredWhileDatabaseWriterActive(t *testing.T) {
+func TestInstallHookRepairCmdWithRegistered(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test checks Unix exec bits, skipping on Windows")
 	}
 
-	dataDir := testenv.SetDataDir(t)
-	db, err := storage.Open(filepath.Join(dataDir, "reviews.db"))
-	require.NoError(t, err)
-	defer db.Close()
+	for _, tc := range []struct {
+		name string
+		// Daemon startup can hold a write lock while migrating. Reading the
+		// registered repositories must not compete for that lock.
+		databaseWriterActive bool
+		outsideGitRepo       bool
+	}{
+		{name: "while database writer active", databaseWriterActive: true},
+		{name: "outside git repo", outsideGitRepo: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := testenv.SetDataDir(t)
+			db, err := storage.Open(filepath.Join(dataDir, "reviews.db"))
+			require.NoError(t, err)
+			defer db.Close()
 
-	oldBinary := filepath.Join(t.TempDir(), "roborev-old")
-	newBinary := filepath.Join(t.TempDir(), "roborev-new")
-	require.NoError(t, os.WriteFile(oldBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			oldBinary := filepath.Join(t.TempDir(), "roborev-old")
+			newBinary := filepath.Join(t.TempDir(), "roborev-new")
+			require.NoError(t, os.WriteFile(oldBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 
-	repo := testutil.NewTestRepo(t)
-	_, err = db.GetOrCreateRepo(repo.Root)
-	require.NoError(t, err)
+			repo := testutil.NewTestRepo(t)
+			_, err = db.GetOrCreateRepo(repo.Root)
+			require.NoError(t, err)
 
-	md := NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/repos" {
-			return false
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"repos":[{"name":"project-a","root_path":%q,"count":0}],"total_count":0}`, filepath.ToSlash(repo.Root))
-		return true
-	}})
-	t.Cleanup(md.Close)
+			md := NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos": func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"repos":[{"name":"project-a","root_path":%q,"count":0}],"total_count":0}`, filepath.ToSlash(repo.Root))
+			}}})
+			t.Cleanup(md.Close)
 
-	// Daemon startup can hold a write lock while migrating. Reading the
-	// registered repositories must not compete for that lock.
-	tx, err := db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer tx.Rollback()
-	_, err = tx.ExecContext(t.Context(), `UPDATE repos SET name = 'pending'`)
-	require.NoError(t, err)
+			if tc.databaseWriterActive {
+				tx, err := db.BeginTx(t.Context(), nil)
+				require.NoError(t, err)
+				defer tx.Rollback()
+				_, err = tx.ExecContext(t.Context(), `UPDATE repos SET name = 'pending'`)
+				require.NoError(t, err)
+			}
 
-	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
-	require.NoError(t, os.WriteFile(repo.HookPath, []byte(githook.GeneratePostCommitWithBinary(oldBinary)), 0o755))
+			require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+			require.NoError(t, os.WriteFile(repo.HookPath, []byte(githook.GeneratePostCommitWithBinary(oldBinary)), 0o755))
 
-	cmd := installHookCmd()
-	cmd.SetArgs([]string{"repair", "--registered", "--binary", newBinary})
-	err = cmd.Execute()
-	require.NoError(t, err)
+			if tc.outsideGitRepo {
+				previousDir, err := os.Getwd()
+				require.NoError(t, err)
+				require.NoError(t, os.Chdir(t.TempDir()))
+				t.Cleanup(func() {
+					require.NoError(t, os.Chdir(previousDir))
+				})
+			}
 
-	postCommit, err := os.ReadFile(repo.HookPath)
-	require.NoError(t, err)
-	assert.Contains(t, string(postCommit), fmt.Sprintf("ROBOREV=%q", newBinary))
-	assert.NotContains(t, string(postCommit), oldBinary)
-}
+			cmd := installHookCmd()
+			cmd.SetArgs([]string{"repair", "--registered", "--binary", newBinary})
+			require.NoError(t, cmd.Execute())
 
-func TestInstallHookRepairCmdWithRegisteredWorksOutsideGitRepo(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test checks Unix exec bits, skipping on Windows")
+			postCommit, err := os.ReadFile(repo.HookPath)
+			require.NoError(t, err)
+			assert.Contains(t, string(postCommit), fmt.Sprintf("ROBOREV=%q", newBinary))
+			assert.NotContains(t, string(postCommit), oldBinary)
+		})
 	}
-
-	dataDir := testenv.SetDataDir(t)
-	db, err := storage.Open(filepath.Join(dataDir, "reviews.db"))
-	require.NoError(t, err)
-	defer db.Close()
-
-	oldBinary := filepath.Join(t.TempDir(), "roborev-old")
-	newBinary := filepath.Join(t.TempDir(), "roborev-new")
-	require.NoError(t, os.WriteFile(oldBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-
-	repo := testutil.NewTestRepo(t)
-	_, err = db.GetOrCreateRepo(repo.Root)
-	require.NoError(t, err)
-
-	md := NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/repos" {
-			return false
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"repos":[{"name":"project-a","root_path":%q,"count":0}],"total_count":0}`, filepath.ToSlash(repo.Root))
-		return true
-	}})
-	t.Cleanup(md.Close)
-
-	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
-	require.NoError(t, os.WriteFile(repo.HookPath, []byte(githook.GeneratePostCommitWithBinary(oldBinary)), 0o755))
-
-	outsideRepo := t.TempDir()
-	previousDir, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(outsideRepo))
-	t.Cleanup(func() {
-		require.NoError(t, os.Chdir(previousDir))
-	})
-
-	cmd := installHookCmd()
-	cmd.SetArgs([]string{"repair", "--registered", "--binary", newBinary})
-	err = cmd.Execute()
-	require.NoError(t, err)
-
-	postCommit, err := os.ReadFile(repo.HookPath)
-	require.NoError(t, err)
-	assert.Contains(t, string(postCommit), fmt.Sprintf("ROBOREV=%q", newBinary))
-	assert.NotContains(t, string(postCommit), oldBinary)
 }
 
 func TestIsTransportError(t *testing.T) {

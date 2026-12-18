@@ -82,67 +82,85 @@ func closeConnNoResponse(t *testing.T, w http.ResponseWriter) {
 }
 
 func TestBuildGenericFixPrompt(t *testing.T) {
-	analysisOutput := `## Issues Found
-- Long function in main.go:50
-- Missing error handling`
-
-	prompt := buildGenericFixPromptWithMetadataForRef(analysisOutput, "", nil, "", config.FixCommitMetadata{}, "", "")
-
-	// Should include the analysis output
-	assert.Contains(t, prompt, "Issues Found")
-	assert.Contains(t, prompt, "Long function")
-
-	// Should have fix instructions
-	assert.Contains(t, prompt, "apply the suggested changes")
-
-	// Should request a commit
-	assert.Contains(t, prompt, "git commit")
-}
-
-func TestBuildGenericFixPromptIncludesRestorationHistoryGuidance(t *testing.T) {
-	prompt := buildGenericFixPromptWithMetadataForRef("Restore the removed constraint", "", nil, "", config.FixCommitMetadata{}, "", "")
-
-	assert.Contains(t, prompt, "inspect the relevant repository history")
-	assert.Contains(t, prompt, "Preserve established identifiers")
-	assert.NotContains(t, prompt, "Reviewed git ref:")
-}
-
-func TestBuildGenericFixPromptIncludesReviewedRef(t *testing.T) {
-	prompt := buildGenericFixPromptWithMetadataForRef(
-		"Restore the removed constraint", "", nil, "",
-		config.FixCommitMetadata{}, "", "abc123def456",
-	)
-
-	assert.Contains(t, prompt, "Reviewed git ref: \"abc123def456\".")
-	assert.Contains(t, prompt, "apply the fix to the current checkout")
-}
-
-func TestBuildGenericFixPromptWithComments(t *testing.T) {
-	comments := []storage.Response{
-		{Responder: "dev", Response: "Don't touch the helper function", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
+	ts := func(hour int) time.Time { return time.Date(2026, 3, 15, hour, 0, 0, 0, time.UTC) }
+	tests := []struct {
+		name        string
+		output      string
+		minSeverity string
+		responses   []storage.Response
+		metadata    config.FixCommitMetadata
+		reviewedRef string
+		contains    []string
+		notContains []string
+	}{
+		{
+			name:   "analysis output with fix and commit instructions",
+			output: "## Issues Found\n- Long function in main.go:50\n- Missing error handling",
+			contains: []string{
+				"Issues Found", "Long function", "apply the suggested changes", "git commit",
+				"inspect the relevant repository history", "Preserve established identifiers",
+			},
+			notContains: []string{"Reviewed git ref:", "## Commit Metadata", "Severity filter"},
+		},
+		{
+			name:        "reviewed ref",
+			output:      "Restore the removed constraint",
+			reviewedRef: "abc123def456",
+			contains:    []string{"Reviewed git ref: \"abc123def456\".", "apply the fix to the current checkout"},
+		},
+		{
+			name:      "user comments",
+			output:    "Found bug in foo.go",
+			responses: []storage.Response{{Responder: "dev", Response: "Don't touch the helper function", CreatedAt: ts(10)}},
+			contains:  []string{"User Comments", "Don't touch the helper function", "Found bug in foo.go"},
+		},
+		{
+			name:   "tool attempts split from user comments",
+			output: "Found bug in foo.go",
+			responses: []storage.Response{
+				{Responder: "roborev-fix", Response: "Fix applied (commit: abc123)", CreatedAt: ts(9)},
+				{Responder: "alice", Response: "This is a false positive", CreatedAt: ts(10)},
+			},
+			contains: []string{"Previous Addressing Attempts", "roborev-fix", "User Comments", "false positive", "alice"},
+		},
+		{
+			name:   "commit metadata",
+			output: "Found bug in foo.go",
+			metadata: config.FixCommitMetadata{
+				Author:    "Fix Author <fix-author@example.com>",
+				CoAuthors: []string{"Reviewer One <one@example.com>", "Reviewer Two <two@example.com>"},
+			},
+			contains: []string{
+				"## Commit Metadata",
+				"Use this commit author: `Fix Author <fix-author@example.com>`",
+				"Co-authored-by: Reviewer One <one@example.com>",
+				"Co-authored-by: Reviewer Two <two@example.com>",
+			},
+		},
+		{
+			name:        "high severity filter",
+			output:      "Found bug in foo.go",
+			minSeverity: "high",
+			contains:    []string{"Severity filter", "High and Critical", "Found bug in foo.go"},
+		},
+		{
+			name:        "low severity filter is a no-op",
+			output:      "Found bug in foo.go",
+			minSeverity: "low",
+			notContains: []string{"Severity filter"},
+		},
 	}
-	p := buildGenericFixPromptWithMetadataForRef("Found bug in foo.go", "", comments, "", config.FixCommitMetadata{}, "", "")
-
-	assert.Contains(t, p, "User Comments")
-	assert.Contains(t, p, "Don't touch the helper function")
-	assert.Contains(t, p, "Found bug in foo.go")
-}
-
-func TestBuildGenericFixPromptSplitsMixedResponses(t *testing.T) {
-	responses := []storage.Response{
-		{Responder: "roborev-fix", Response: "Fix applied (commit: abc123)", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-		{Responder: "alice", Response: "This is a false positive", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := buildGenericFixPromptWithMetadataForRef(tt.output, tt.minSeverity, tt.responses, "", tt.metadata, "", tt.reviewedRef)
+			for _, want := range tt.contains {
+				assert.Contains(t, p, want)
+			}
+			for _, unwanted := range tt.notContains {
+				assert.NotContains(t, p, unwanted)
+			}
+		})
 	}
-	p := buildGenericFixPromptWithMetadataForRef("Found bug in foo.go", "", responses, "", config.FixCommitMetadata{}, "", "")
-
-	// Tool attempts should appear under "Previous Addressing Attempts"
-	assert.Contains(t, p, "Previous Addressing Attempts")
-	assert.Contains(t, p, "roborev-fix")
-
-	// User comments should appear under "User Comments"
-	assert.Contains(t, p, "User Comments")
-	assert.Contains(t, p, "false positive")
-	assert.Contains(t, p, "alice")
 }
 
 func TestBuildBatchFixPromptSplitsMixedResponses(t *testing.T) {
@@ -173,29 +191,6 @@ func TestBuildBatchFixPromptSplitsMixedResponses(t *testing.T) {
 
 	// Review output should be present
 	assert.Contains(t, p, "Found HIGH bug in foo.go")
-}
-
-func TestBuildGenericFixPromptWithCommitMetadata(t *testing.T) {
-	metadata := config.FixCommitMetadata{
-		Author: "Fix Author <fix-author@example.com>",
-		CoAuthors: []string{
-			"Reviewer One <one@example.com>",
-			"Reviewer Two <two@example.com>",
-		},
-	}
-
-	p := buildGenericFixPromptWithMetadataForRef("Found bug in foo.go", "", nil, "", metadata, "", "")
-
-	assert.Contains(t, p, "## Commit Metadata")
-	assert.Contains(t, p, "Use this commit author: `Fix Author <fix-author@example.com>`")
-	assert.Contains(t, p, "Co-authored-by: Reviewer One <one@example.com>")
-	assert.Contains(t, p, "Co-authored-by: Reviewer Two <two@example.com>")
-}
-
-func TestBuildGenericFixPromptOmitsEmptyCommitMetadata(t *testing.T) {
-	p := buildGenericFixPromptWithMetadataForRef("Found bug in foo.go", "", nil, "", config.FixCommitMetadata{}, "", "")
-
-	assert.NotContains(t, p, "## Commit Metadata")
 }
 
 func TestBuildBatchFixPromptWithCommitMetadata(t *testing.T) {
@@ -3410,131 +3405,80 @@ func TestRunFixWithSeenDiscoveryAbortsOnConnectionError(t *testing.T) {
 	assert.Empty(t, seen)
 }
 
-func TestResolveFixAgentSkipsDefaultModel(t *testing.T) {
-	// When --agent is passed on CLI, the global default_model should
-	// NOT be applied. The default_model is paired with default_agent
-	// and likely doesn't apply to the overridden agent.
-
-	tmpDir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-
-	cfgPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(cfgPath, []byte(`
-default_agent = "codex"
-default_model = "gpt-5.4"
-`), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-
+func TestResolveFixModel(t *testing.T) {
+	// The generic default_model is paired with default_agent, so it applies
+	// only while the fix agent is effectively the default one (including via
+	// an alias). A CLI --model always wins.
 	tests := []struct {
 		name      string
-		agentName string // CLI --agent value
-		model     string // CLI --model value
-		wantModel bool   // whether default_model should be applied
+		config    string
+		cliAgent  string
+		cliModel  string
+		reasoning string
+		wantModel string
 	}{
 		{
 			name:      "no CLI agent uses default_model",
-			agentName: "",
-			model:     "",
-			wantModel: true,
+			config:    "default_agent = \"codex\"\ndefault_model = \"gpt-5.4\"\n",
+			wantModel: "gpt-5.4",
 		},
 		{
-			name:      "CLI agent skips default_model",
-			agentName: "test",
-			model:     "",
-			wantModel: false,
+			name:     "CLI agent skips default_model",
+			config:   "default_agent = \"codex\"\ndefault_model = \"gpt-5.4\"\n",
+			cliAgent: "test",
 		},
 		{
 			name:      "CLI agent with CLI model uses CLI model",
-			agentName: "test",
-			model:     "my-model",
-			wantModel: true,
+			config:    "default_agent = \"codex\"\ndefault_model = \"gpt-5.4\"\n",
+			cliAgent:  "test",
+			cliModel:  "my-model",
+			wantModel: "my-model",
 		},
 		{
 			name:      "no CLI agent with CLI model uses CLI model",
-			agentName: "",
-			model:     "my-model",
-			wantModel: true,
+			config:    "default_agent = \"codex\"\ndefault_model = \"gpt-5.4\"\n",
+			cliModel:  "my-model",
+			wantModel: "my-model",
+		},
+		{
+			name:      "same agent uses default_model",
+			config:    "default_agent = \"codex\"\ndefault_model = \"gpt-5.4\"\n",
+			cliAgent:  "codex",
+			wantModel: "gpt-5.4",
+		},
+		{
+			name:      "alias matches default uses default_model",
+			config:    "default_agent = \"claude-code\"\ndefault_model = \"gpt-5.4\"\n",
+			cliAgent:  "claude",
+			wantModel: "gpt-5.4",
+		},
+		{
+			// fix_agent differs from default_agent and no fix_model is set,
+			// so the fix agent keeps its own built-in default model.
+			name:      "configured fix agent skips default_model",
+			config:    "default_agent = \"codex\"\ndefault_model = \"gpt-5.4\"\nfix_agent = \"claude\"\n",
+			cliAgent:  "claude-code",
+			reasoning: "standard",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			t.Setenv("ROBOREV_DATA_DIR", tmpDir)
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.toml"), []byte(tt.config), 0o644))
 			cfg, err := config.LoadGlobal()
-			require.NoError(t, err, "LoadGlobal: %v")
-
-			modelStr, err := resolveFixModel(
-				tt.agentName, tt.model, tmpDir, cfg, "fast",
-			)
 			require.NoError(t, err)
 
-			if tt.wantModel && modelStr == "" {
-				assert.False(t, tt.wantModel && modelStr == "", "expected model to be set, got empty")
+			reasoning := tt.reasoning
+			if reasoning == "" {
+				reasoning = "fast"
 			}
-			assert.False(t, !tt.wantModel && modelStr != "")
-			assert.False(t, tt.model != "" && modelStr != tt.model)
+			modelStr, err := resolveFixModel(tt.cliAgent, tt.cliModel, tmpDir, cfg, reasoning)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantModel, modelStr)
 		})
 	}
-}
-
-func TestResolveFixAgentUsesWorkflowModel(t *testing.T) {
-	// When --agent is passed on CLI, workflow-specific models (e.g.,
-	// fix_model) should still be used. Only generic defaults are skipped.
-
-	tmpDir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-
-	// Write global config with both default_model and fix_model
-	cfgPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(cfgPath, []byte(`
-default_agent = "codex"
-default_model = "gpt-5.4"
-fix_model = "gemini-2.5-pro"
-`), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-
-	cfg, err := config.LoadGlobal()
-	require.NoError(t, err, "LoadGlobal: %v")
-
-	// With CLI --agent override, fix_model should still apply
-	modelStr := config.ResolveWorkflowModel(tmpDir, cfg, "fix", "fast")
-	assert.Equal(t, "gemini-2.5-pro", modelStr,
-
-		"expected workflow-specific model 'gemini-2.5-pro', got %q",
-		modelStr)
-
-	// Without CLI --agent, ResolveModelForWorkflow should return
-	// fix_model (higher priority than default_model)
-	modelStr = config.ResolveModelForWorkflow("", tmpDir, cfg, "fix", "fast")
-	assert.Equal(t, "gemini-2.5-pro", modelStr,
-
-		"expected workflow-specific model 'gemini-2.5-pro', got %q",
-		modelStr)
-}
-
-func TestResolveFixAgentSkipsDefaultModelForConfiguredFixAgent(t *testing.T) {
-	// When fix_agent differs from default_agent and no fix_model is set,
-	// the fix agent should keep its own built-in default model.
-
-	tmpDir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-
-	cfgPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(cfgPath, []byte(`
-default_agent = "codex"
-default_model = "gpt-5.4"
-fix_agent = "claude"
-`), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-
-	cfg, err := config.LoadGlobal()
-	require.NoError(t, err, "LoadGlobal: %v")
-
-	modelStr, err := resolveFixModel("claude-code", "", tmpDir, cfg, "standard")
-	require.NoError(t, err)
-	assert.Empty(t, modelStr)
 }
 
 func TestResolveFixAgentBackupUsesBackupModel(t *testing.T) {
@@ -3560,136 +3504,6 @@ fix_backup_model = "backup-gpt"
 	codexAgent, ok := selected.(*agent.CodexAgent)
 	assert.True(t, ok)
 	assert.Equal(t, "backup-gpt", codexAgent.Model)
-}
-
-func TestResolveFixAgentUsesRepoWorkflowModel(t *testing.T) {
-	// Repo-level workflow-specific models should be used even when
-	// --agent is overridden on CLI.
-
-	tmpDir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-
-	// Write global config with default_model only
-	cfgPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(cfgPath, []byte(`
-default_agent = "codex"
-default_model = "gpt-5.4"
-`), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-
-	// Write repo config with fix_model_fast
-	repoDir := t.TempDir()
-	repoConfigPath := filepath.Join(repoDir, ".roborev.toml")
-	if err := os.WriteFile(repoConfigPath, []byte(`
-fix_model_fast = "claude-sonnet"
-`), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-
-	cfg, err := config.LoadGlobal()
-	require.NoError(t, err, "LoadGlobal: %v")
-
-	// With CLI --agent override, repo fix_model_fast should apply
-	modelStr := config.ResolveWorkflowModel(repoDir, cfg, "fix", "fast")
-	assert.Equal(t, "claude-sonnet", modelStr,
-
-		"expected repo workflow model 'claude-sonnet', got %q",
-		modelStr)
-
-	// Repo generic model should NOT be used
-	repoConfigPath2 := filepath.Join(repoDir, ".roborev.toml")
-	if err := os.WriteFile(repoConfigPath2, []byte(`
-model = "repo-default"
-`), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-
-	modelStr = config.ResolveWorkflowModel(repoDir, cfg, "fix", "fast")
-	assert.Empty(t, modelStr,
-
-		"expected empty model (repo generic should be skipped), got %q",
-		modelStr)
-}
-
-func TestResolveFixAgentSameAsDefault(t *testing.T) {
-	// When --agent matches the config default (even via alias),
-	// the generic default_model should still be applied because
-	// the agent is effectively unchanged.
-
-	tmpDir := t.TempDir()
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-
-	tests := []struct {
-		name         string
-		defaultAgent string
-		cliAgent     string
-		wantModel    string
-	}{
-		{
-			name:         "same agent uses default_model",
-			defaultAgent: "codex",
-			cliAgent:     "codex",
-			wantModel:    "gpt-5.4",
-		},
-		{
-			name:         "alias matches default uses default_model",
-			defaultAgent: "claude-code",
-			cliAgent:     "claude",
-			wantModel:    "gpt-5.4",
-		},
-		{
-			name:         "different agent skips default_model",
-			defaultAgent: "codex",
-			cliAgent:     "test",
-			wantModel:    "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfgPath := filepath.Join(tmpDir, "config.toml")
-			cfgContent := fmt.Sprintf(
-				"default_agent = %q\ndefault_model = \"gpt-5.4\"\n",
-				tt.defaultAgent,
-			)
-			if err := os.WriteFile(cfgPath, []byte(cfgContent), 0o644); err != nil {
-				require.NoError(t, err)
-			}
-			cfg, err := config.LoadGlobal()
-			require.NoError(t, err, "LoadGlobal: %v")
-
-			// Call the production resolveFixModel function directly
-			modelStr, err := resolveFixModel(
-				tt.cliAgent, "", tmpDir, cfg, "fast",
-			)
-			require.NoError(t, err)
-
-			assert.Equal(t, tt.wantModel, modelStr)
-		})
-	}
-}
-
-func TestBuildGenericFixPromptMinSeverity(t *testing.T) {
-	output := "Found bug in foo.go"
-
-	t.Run("no filter", func(t *testing.T) {
-		p := buildGenericFixPromptWithMetadataForRef(output, "", nil, "", config.FixCommitMetadata{}, "", "")
-		assert.NotContains(t, p, "Severity filter", "empty minSeverity should not inject filter")
-		assert.Contains(t, p, output, "prompt should contain the analysis output")
-	})
-
-	t.Run("high filter", func(t *testing.T) {
-		p := buildGenericFixPromptWithMetadataForRef(output, "high", nil, "", config.FixCommitMetadata{}, "", "")
-		assert.Contains(t, p, "Severity filter", "high minSeverity should inject filter")
-		assert.Contains(t, p, "High and Critical", "instruction should mention High and Critical")
-		assert.Contains(t, p, output, "prompt should still contain the analysis output")
-	})
-
-	t.Run("low filter is no-op", func(t *testing.T) {
-		p := buildGenericFixPromptWithMetadataForRef(output, "low", nil, "", config.FixCommitMetadata{}, "", "")
-		assert.NotContains(t, p, "Severity filter", "low minSeverity should not inject filter")
-	})
 }
 
 func TestBuildBatchFixPromptMinSeverity(t *testing.T) {

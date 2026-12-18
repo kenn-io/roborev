@@ -208,16 +208,12 @@ func TestRunAgentHookFixDoneRejectsMalformedUUIDBeforeDaemonStart(t *testing.T) 
 func TestRunAgentHookUsesConfiguredRegularDaemonEndpoint(t *testing.T) {
 	resetCLIUse(t)
 	fixSessionID := uuid.MustParse("00000000-0000-4000-8000-000000000001")
-	md, rec := newCLIUseDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/agent-hook/event" {
-			return false
-		}
+	md, rec := newCLIUseDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/agent-hook/event": func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(agenthook.Response{
 			SessionID: "session-1", Triggered: true, FixSessionID: new(fixSessionID),
 			Reason: "Resolve reviews.",
 		})
-		return true
-	}}, nil)
+	}}}, nil)
 	address := strings.TrimPrefix(md.Server.URL, "http://")
 	var stdout bytes.Buffer
 	root := newRootCmd()

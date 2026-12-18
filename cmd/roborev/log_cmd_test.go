@@ -285,25 +285,22 @@ func TestLooksLikeJSON(t *testing.T) {
 func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 	t.Helper()
 	dataDir := os.Getenv("ROBOREV_DATA_DIR")
-	md := NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/job/log" {
-			return false
-		}
+	md := NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/job/log": func(w http.ResponseWriter, r *http.Request) {
 		var id int64
 		_, _ = fmt.Sscan(r.URL.Query().Get("job_id"), &id)
 		w.Header().Set("X-Log-Path", daemon.JobLogPath(id))
 		if r.URL.Query().Get("path") == "true" {
-			return true
+			return
 		}
 		if r.URL.Query().Get("raw") != "true" {
 			if job == nil {
 				http.NotFound(w, r)
-				return true
+				return
 			}
 			identity, err := daemon.ResolveJobLogIdentity(job)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return true
+				return
 			}
 			w.Header().Set("X-Job-Agent", identity.Agent)
 			w.Header().Set("X-Job-Source", identity.Source)
@@ -311,12 +308,11 @@ func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 		f, err := os.Open(daemon.JobLogPath(id))
 		if err != nil {
 			http.NotFound(w, r)
-			return true
+			return
 		}
 		defer f.Close()
 		_, _ = io.Copy(w, f)
-		return true
-	}})
+	}}})
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
 	return newDaemonAPI(md.Server.URL, getDaemonEndpoint().HTTPClient(5*time.Second))
 }

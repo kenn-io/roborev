@@ -117,8 +117,6 @@ func (r *cliUseRecorder) reset() {
 	r.paths, r.telemetry = nil, nil
 }
 
-type mockHook = func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool
-
 // noting wraps a mock hook so the recorder sees the request before the hook or the default handler answers it.
 func (r *cliUseRecorder) noting(next mockHook) mockHook {
 	return func(w http.ResponseWriter, req *http.Request, state *mockRefineState) bool {
