@@ -276,9 +276,16 @@ file (`~/.roborev/config.toml`, or the file passed to
 
 - **Agents** picks the agent, model, and reasoning level for reviews, fixes, and
     analysis, and one backup agent used when the main agent fails or runs out of
-    quota. Choosing **Default** clears that setting. Review and fix agents or
-    models set for one reasoning level, and review and fix backup agents or
-    models, are listed under **Overrides**, where **Clear** removes one.
+    quota. The **Default model** menu uses Codex's catalog when the installed
+    Codex client provides it. Other suggestions come from global workflow
+    settings and completed jobs for the selected agent. You can also type a
+    model ID. Suggestions are available when the default model applies to one
+    agent across the workflow's settings. Choose **Configured default** or clear
+    the field to inherit the default. The backup agent has its own model menu.
+    Choose **Agent default** to use that agent's default model. Review and fix
+    agents or models set for one reasoning level, and review and fix backup
+    agents or models, are listed under **Overrides**, where **Clear** removes
+    one.
 - **Reviews** sets the review instructions, the files to skip, the lowest
     severity that fails a review, and whether passing reviews close by
     themselves.

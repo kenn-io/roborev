@@ -3008,6 +3008,41 @@ func jobStatsQuery(statusFilter, repoFilter string, opts ...ListJobsOption) (str
 	return query + queryFilters, args
 }
 
+// CompletedJobModel records the agent and model fields for a successful job.
+// For synthesis, Agent is the executed agent and the other agent fields retain
+// the configured primary and backup needed to resolve its model.
+type CompletedJobModel struct {
+	Agent, Model                              string
+	ConfiguredAgent, BackupAgent, BackupModel string
+}
+
+// ListCompletedJobModels excludes synthesis results produced without an agent.
+func (db *DB) ListCompletedJobModels(ctx context.Context) ([]CompletedJobModel, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT agent, model, '', '', '' FROM review_jobs
+		WHERE status IN ('done', 'applied', 'rebased') AND model <> ''
+		  AND job_type <> ?
+		UNION
+		SELECT r.agent, COALESCE(j.model, ''), j.agent, j.backup_agent, j.backup_model
+		FROM review_jobs j JOIN reviews r ON r.job_id = j.id
+		WHERE j.status = 'done' AND j.job_type = ? AND j.agent_invoked = 1
+		  AND (j.model <> '' OR j.backup_model <> '')
+	`, JobTypeSynthesis, JobTypeSynthesis)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var models []CompletedJobModel
+	for rows.Next() {
+		var model CompletedJobModel
+		if err := rows.Scan(&model.Agent, &model.Model, &model.ConfiguredAgent, &model.BackupAgent, &model.BackupModel); err != nil {
+			return nil, err
+		}
+		models = append(models, model)
+	}
+	return models, rows.Err()
+}
+
 func (db *DB) GetJobByID(id int64) (*ReviewJob, error) {
 	return db.GetJobByIDContext(context.Background(), id)
 }

@@ -1,6 +1,11 @@
 <script lang="ts">
   import {
     Button,
+    Menu,
+    MenuContent,
+    MenuRadioGroup,
+    MenuRadioItem,
+    MenuTrigger,
     Notice,
     NumberInput,
     SelectDropdown,
@@ -11,6 +16,7 @@
     type SettingsCategory,
     type SelectDropdownOption,
   } from "@kenn-io/kit-ui";
+  import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
   import { Effect } from "effect";
   import { onDestroy, tick } from "svelte";
 
@@ -47,6 +53,7 @@
     review: WebWorkflowSettings;
     fix: WebWorkflowSettings;
     analysis: WebWorkflowSettings;
+    modelPickedFor: Partial<Record<WorkflowKey, string>>;
     backup: WebBackupSettings;
     overrides: WebSettingsOverride[];
     review_guidelines: string;
@@ -192,6 +199,7 @@
       review: { ...value.review },
       fix: { ...value.fix },
       analysis: { ...value.analysis },
+      modelPickedFor: {},
       backup: { ...value.backup },
       overrides: value.overrides.map((override) => ({ ...override })),
       review_guidelines: value.review_guidelines,
@@ -277,6 +285,86 @@
     if (options.some((option) => option.value === current)) return options;
     return [...options, { value: current, label: current }];
   }
+
+  function comparableAgent(name: string): string {
+    const aliases: Record<string, string> = {
+      claude: "claude-code",
+      agent: "cursor",
+      "grok-build": "grok",
+    };
+    return Object.hasOwn(aliases, name) ? aliases[name]! : name;
+  }
+
+  function modelAgentFor(workflow: WorkflowKey, value: Draft): string {
+    if (!settings?.model_suggestions) return "";
+    const selected = value[workflow].agent.trim();
+    const defaultAgent = settings.default_agent?.trim() || "codex";
+    if (workflow !== "analysis") {
+      const baseAgent = selected || defaultAgent;
+      const agentKey = `${workflow}_agent_`;
+      const modelKey = `${workflow}_model_`;
+      const legacyLevel: Record<string, string> = {
+        low: "fast",
+        high: "thorough",
+        xhigh: "maximum",
+        max: "maximum",
+      };
+      const conflicts = value.overrides.some(({ key, value: agent }) => {
+        if (
+          !key.startsWith(agentKey) ||
+          comparableAgent(agent.trim()) === comparableAgent(baseAgent)
+        ) {
+          return false;
+        }
+        const level = key.slice(agentKey.length);
+        return !value.overrides.some(
+          ({ key }) =>
+            key === modelKey + level || key === modelKey + legacyLevel[level],
+        );
+      });
+      return conflicts ? "" : baseAgent;
+    }
+    if (selected) {
+      const conflicts = settings.analysis_model_override_agents?.some(
+        (agent) => comparableAgent(agent) !== comparableAgent(selected),
+      );
+      return conflicts ? "" : selected;
+    }
+
+    // The daemon checks every reasoning level. Only changes to the agents
+    // themselves can make inherited analysis suggestions unsafe.
+    const reviewAgent = comparableAgent(
+      value.review.agent.trim() || defaultAgent,
+    );
+    const clearedAgentOverride = settings.overrides.some(
+      ({ key, value: agent }) =>
+        key.startsWith("review_agent_") &&
+        comparableAgent(agent.trim()) !== reviewAgent &&
+        !value.overrides.some((override) => override.key === key),
+    );
+    if (
+      clearedAgentOverride ||
+      reviewAgent !==
+        comparableAgent(settings.review.agent.trim() || defaultAgent)
+    ) {
+      return "";
+    }
+    return settings.inherited_analysis_model_agent ?? "";
+  }
+
+  $effect(() => {
+    if (draft === null) return;
+    for (const { key } of workflows) {
+      const pickedFor = draft.modelPickedFor[key];
+      if (
+        pickedFor &&
+        pickedFor !== comparableAgent(modelAgentFor(key, draft))
+      ) {
+        draft[key].model = "";
+        delete draft.modelPickedFor[key];
+      }
+    }
+  });
 
   function load(): void {
     request?.interrupt();
@@ -386,6 +474,13 @@
       generation === settingsGeneration
     ) {
       settings.agents = exit.value.agents;
+      if (settings.revision === exit.value.revision) {
+        settings.model_suggestions = exit.value.model_suggestions;
+        settings.inherited_analysis_model_agent =
+          exit.value.inherited_analysis_model_agent;
+        settings.analysis_model_override_agents =
+          exit.value.analysis_model_override_agents;
+      }
     }
   }
 
@@ -427,6 +522,33 @@
 {#snippet dollar()}<span class="unit unit--currency">$</span>{/snippet}
 {#snippet minutes()}<span class="unit">min</span>{/snippet}
 {#snippet days()}<span class="unit">days</span>{/snippet}
+
+{#snippet modelMenu(
+  label: string,
+  selected: string,
+  choices: string[],
+  defaultLabel: string,
+  selectModel: (model: string) => void,
+)}
+  <Menu align="end">
+    <MenuTrigger
+      ariaLabel={`Choose ${label}`}
+      title="Choose a model"
+      class="agent-grid__model-trigger"
+      disabled={locked}
+    >
+      <ChevronDownIcon size={14} />
+    </MenuTrigger>
+    <MenuContent ariaLabel={`Choices for ${label}`}>
+      <MenuRadioGroup value={selected} onchange={selectModel}>
+        <MenuRadioItem value="" closeOnSelect>{defaultLabel}</MenuRadioItem>
+        {#each choices as model (model)}
+          <MenuRadioItem value={model} closeOnSelect>{model}</MenuRadioItem>
+        {/each}
+      </MenuRadioGroup>
+    </MenuContent>
+  </Menu>
+{/snippet}
 
 {#if draft !== null && settings !== null}
   {#snippet settingsFooter()}
@@ -476,6 +598,10 @@
         />
       {/if}
       {#if draft !== null && id === "agents"}
+        {@const backup = draft.backup}
+        {@const backupModelChoices =
+          settings?.model_suggestions?.[comparableAgent(backup.agent.trim())] ??
+          []}
         <SettingsSection
           title="Agents"
           description="Repository settings can override these defaults."
@@ -509,6 +635,10 @@
             </div>
             {#each workflows as workflow (workflow.key)}
               {@const value = draft[workflow.key]}
+              {@const modelAgent = modelAgentFor(workflow.key, draft)}
+              {@const modelChoices =
+                settings?.model_suggestions?.[comparableAgent(modelAgent)] ??
+                []}
               <div class="agent-grid__row">
                 <span class="agent-grid__label">{workflow.label}</span>
                 <SelectDropdown
@@ -518,10 +648,33 @@
                   options={withCurrent(agentOptions, value.agent)}
                   disabled={locked}
                   onchange={(agent) => {
-                    if (value.agent !== agent) value.model = "";
+                    if (
+                      value.agent !== agent &&
+                      !draft?.modelPickedFor[workflow.key]
+                    ) {
+                      value.model = "";
+                    }
                     value.agent = agent;
                   }}
                 />
+                {#snippet modelPicker()}
+                  {@render modelMenu(
+                    `${workflow.label.toLowerCase()} default model`,
+                    value.model,
+                    modelChoices,
+                    "Configured default",
+                    (model) => {
+                      value.model = model;
+                      if (draft === null) return;
+                      if (model) {
+                        draft.modelPickedFor[workflow.key] =
+                          comparableAgent(modelAgent);
+                      } else {
+                        delete draft.modelPickedFor[workflow.key];
+                      }
+                    },
+                  )}
+                {/snippet}
                 <TextInput
                   class="agent-grid__model"
                   ariaLabel={`${workflow.label} default model`}
@@ -529,7 +682,11 @@
                   placeholder="Configured default"
                   disabled={locked}
                   block
-                  oninput={(model) => (value.model = model)}
+                  oninput={(model) => {
+                    value.model = model;
+                    delete draft?.modelPickedFor[workflow.key];
+                  }}
+                  suffix={modelChoices.length > 0 ? modelPicker : undefined}
                 />
                 <SelectDropdown
                   class="agent-grid__control agent-grid__reasoning"
@@ -552,14 +709,12 @@
               <SelectDropdown
                 class="agent-grid__control agent-grid__agent"
                 title="Default backup agent"
-                value={draft.backup.agent}
-                options={withCurrent(backupOptions, draft.backup.agent)}
+                value={backup.agent}
+                options={withCurrent(backupOptions, backup.agent)}
                 disabled={locked}
                 onchange={(agent) => {
-                  if (draft !== null) {
-                    if (draft.backup.agent !== agent) draft.backup.model = "";
-                    draft.backup.agent = agent;
-                  }
+                  if (backup.agent !== agent) backup.model = "";
+                  backup.agent = agent;
                 }}
               />
               <div class="agent-grid__backup-model">
@@ -567,16 +722,26 @@
                   class="agent-grid__field-label"
                   for="settings-backup-model">Model</label
                 >
+                {#snippet backupModelPicker()}
+                  {@render modelMenu(
+                    "backup model",
+                    backup.model,
+                    backupModelChoices,
+                    "Agent default",
+                    (model) => (backup.model = model),
+                  )}
+                {/snippet}
                 <TextInput
                   id="settings-backup-model"
                   ariaLabel="Backup model"
-                  value={draft.backup.model}
+                  value={backup.model}
                   placeholder="Agent default"
                   disabled={locked}
                   block
-                  oninput={(model) => {
-                    if (draft !== null) draft.backup.model = model;
-                  }}
+                  oninput={(model) => (backup.model = model)}
+                  suffix={backupModelChoices.length > 0
+                    ? backupModelPicker
+                    : undefined}
                 />
               </div>
             </div>
@@ -986,6 +1151,15 @@
     color: var(--text-muted);
     font-size: var(--font-size-xs);
     font-weight: 500;
+  }
+
+  .agent-grid :global(.agent-grid__model-trigger) {
+    --kit-menu-trigger-min-height: 20px;
+    --kit-menu-trigger-px: 3px;
+    --kit-menu-trigger-py: 0px;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
   }
 
   .agent-grid :global(.agent-grid__control) {

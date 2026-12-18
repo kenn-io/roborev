@@ -212,6 +212,12 @@ describe("ReviewContent", () => {
 
   it("switches agents, then reruns the failed review with the new one", async () => {
     failOnSignIn();
+    state.getSettings.mockResolvedValue({
+      ...settings(),
+      model_suggestions: { codex: ["previous-model"] },
+      inherited_analysis_model_agent: "codex",
+      analysis_model_override_agents: ["codex"],
+    });
     render(ReviewContent);
 
     const button = await offerButton();
@@ -226,6 +232,15 @@ describe("ReviewContent", () => {
     await vi.waitFor(() =>
       expect(state.rerun).toHaveBeenCalledWith(7, "claude-code"),
     );
+    const update = state.putSettings.mock.calls[0]?.[0];
+    expect(update.review).toEqual({
+      agent: "claude-code",
+      model: "",
+      reasoning: "",
+    });
+    expect(update).not.toHaveProperty("model_suggestions");
+    expect(update).not.toHaveProperty("inherited_analysis_model_agent");
+    expect(update).not.toHaveProperty("analysis_model_override_agents");
     expect(state.recheck).toHaveBeenCalledOnce();
   });
 

@@ -6747,6 +6747,11 @@ components:
           type: array
         analysis:
           $ref: "#/components/schemas/WebWorkflowSettings"
+        analysis_model_override_agents:
+          description: Agents pinned by analysis types that use the shared analysis model.
+          items:
+            type: string
+          type: array
         auto_close_passing_reviews:
           type: boolean
         backup:
@@ -6761,6 +6766,9 @@ components:
           type: array
         fix:
           $ref: "#/components/schemas/WebWorkflowSettings"
+        inherited_analysis_model_agent:
+          description: Agent for a shared analysis model when Analysis uses Default.
+          type: string
         job_log_retention_days:
           description: Days to keep job logs; zero keeps them forever.
           format: int64
@@ -6773,6 +6781,13 @@ components:
           description: Changed values must be at least 1.
           format: int64
           type: integer
+        model_suggestions:
+          additionalProperties:
+            items:
+              type: string
+            type: array
+          description: Suggested model IDs by agent from its catalog or RoboRev settings and job history, supplied for local sessions.
+          type: object
         overrides:
           items:
             $ref: "#/components/schemas/WebSettingsOverride"

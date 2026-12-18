@@ -292,6 +292,249 @@ describe("SettingsView", () => {
     },
   );
 
+  it("offers and saves models for the selected backup agent", async () => {
+    const settings = makeSettings();
+    settings.model_suggestions = {
+      codex: ["codex-backup-model"],
+      "claude-code": ["claude-backup-model"],
+    };
+    api.getWebSettings.mockResolvedValue(settings);
+    await renderLoaded();
+
+    const picker = () =>
+      screen.queryByRole("button", { name: "Choose backup model" });
+    expect(picker()).not.toBeInTheDocument();
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Default backup agent: None" }),
+    );
+    await fireEvent.click(await screen.findByRole("option", { name: "codex" }));
+
+    const input = screen.getByRole("textbox", { name: "Backup model" });
+    await fireEvent.input(input, { target: { value: "custom-backup-model" } });
+    expect(input).toHaveValue("custom-backup-model");
+    await fireEvent.click(picker()!);
+    expect(
+      screen.queryByRole("menuitemradio", { name: "claude-backup-model" }),
+    ).not.toBeInTheDocument();
+    await fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "codex-backup-model" }),
+    );
+    expect(input).toHaveValue("codex-backup-model");
+
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Default backup agent: codex" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("option", { name: "claude-code" }),
+    );
+    expect(input).toHaveValue("");
+    await fireEvent.click(picker()!);
+    await fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "claude-backup-model" }),
+    );
+    await fireEvent.click(picker()!);
+    await fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Agent default" }),
+    );
+    expect(input).toHaveValue("");
+    await fireEvent.click(picker()!);
+    await fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "claude-backup-model" }),
+    );
+
+    settings.backup = { agent: "claude-code", model: "claude-backup-model" };
+    api.putWebSettings.mockResolvedValue(settings);
+    await fireEvent.click(saveButton());
+    expect(api.putWebSettings.mock.calls[0]?.[0].backup).toEqual(
+      settings.backup,
+    );
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+  });
+
+  it("selects a model for the current agent and keeps custom model entry", async () => {
+    const settings = makeSettings();
+    settings.fix.model = "codex-model";
+    settings.model_suggestions = {
+      codex: ["codex-model"],
+      "claude-code": ["claude-model"],
+    };
+    api.getWebSettings.mockResolvedValue(settings);
+    await renderLoaded();
+
+    const pickModel = (workflow: string) =>
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: `Choose ${workflow} default model`,
+        }),
+      );
+    await pickModel("fixes");
+    expect(
+      await screen.findByRole("menuitemradio", { name: "codex-model" }),
+    ).toBeInTheDocument();
+    await fireEvent.click(
+      screen.getByRole("menuitemradio", { name: "Configured default" }),
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Fixes default model" }),
+    ).toHaveValue("");
+
+    await fireEvent.click(
+      screen.getByRole("combobox", { name: "Reviews default agent: codex" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("option", { name: "claude-code" }),
+    );
+    const model = screen.getByRole("textbox", {
+      name: "Reviews default model",
+    });
+    await fireEvent.input(model, { target: { value: "custom-model" } });
+    expect(model).toHaveValue("custom-model");
+    await pickModel("reviews");
+    expect(
+      screen.queryByRole("menuitemradio", { name: "codex-model" }),
+    ).not.toBeInTheDocument();
+    await fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "claude-model" }),
+    );
+    expect(model).toHaveValue("claude-model");
+    settings.review = {
+      agent: "claude-code",
+      model: "claude-model",
+      reasoning: "",
+    };
+    api.putWebSettings.mockResolvedValue(settings);
+    await fireEvent.click(saveButton());
+    expect(api.putWebSettings.mock.calls[0]?.[0].review).toEqual(
+      settings.review,
+    );
+    expect(api.putWebSettings.mock.calls[0]?.[0].fix.model).toBe("");
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["picker", ""],
+    ["manual entry", "custom-model"],
+  ])(
+    "handles analysis model changes from %s when the inherited agent changes",
+    async (_source, expected) => {
+      const settings = makeSettings();
+      settings.default_agent = "claude-code";
+      settings.review.agent = "claude-code";
+      settings.model_suggestions = {
+        codex: ["codex-model"],
+        "claude-code": ["claude-model"],
+      };
+      settings.inherited_analysis_model_agent = "claude-code";
+      settings.overrides = [
+        {
+          key: "fix_backup_model",
+          label: "Fixes · Backup model",
+          value: "codex-model",
+        },
+      ];
+      api.getWebSettings.mockResolvedValue(settings);
+      await renderLoaded();
+
+      const picker = () =>
+        screen.queryByRole("button", { name: "Choose analysis default model" });
+      await fireEvent.click(
+        screen.getByRole("button", { name: "Clear Fixes · Backup model" }),
+      );
+      await fireEvent.click(picker()!);
+      expect(
+        await screen.findByRole("menuitemradio", { name: "claude-model" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("menuitemradio", { name: "codex-model" }),
+      ).not.toBeInTheDocument();
+      await fireEvent.click(
+        screen.getByRole("menuitemradio", { name: "claude-model" }),
+      );
+      for (const [workflow, reasoning] of [
+        ["Analysis", "High"],
+        ["Reviews", "Low"],
+      ]) {
+        await fireEvent.click(
+          screen.getByRole("combobox", {
+            name: `${workflow} reasoning: Default`,
+          }),
+        );
+        await fireEvent.click(
+          await screen.findByRole("option", { name: reasoning }),
+        );
+        expect(picker()).toBeInTheDocument();
+        expect(
+          screen.getByRole("textbox", { name: "Analysis default model" }),
+        ).toHaveValue("claude-model");
+      }
+      await fireEvent.click(
+        screen.getByRole("combobox", {
+          name: "Reviews default agent: claude-code",
+        }),
+      );
+      await fireEvent.click(
+        await screen.findByRole("option", { name: "Default" }),
+      );
+      expect(
+        screen.getByRole("textbox", { name: "Analysis default model" }),
+      ).toHaveValue("claude-model");
+      if (expected) {
+        await fireEvent.input(
+          screen.getByRole("textbox", { name: "Analysis default model" }),
+          { target: { value: expected } },
+        );
+      }
+      await fireEvent.click(
+        screen.getByRole("combobox", {
+          name: "Reviews default agent: Default",
+        }),
+      );
+      await fireEvent.click(
+        await screen.findByRole("option", { name: "codex" }),
+      );
+      expect(picker()).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("textbox", { name: "Analysis default model" }),
+      ).toHaveValue(expected);
+      api.putWebSettings.mockResolvedValue(settings);
+      await fireEvent.click(saveButton());
+      expect(api.putWebSettings.mock.calls[0]?.[0].analysis.model).toBe(
+        expected,
+      );
+    },
+  );
+
+  it.each([
+    ["review", "Reviews"],
+    ["fix", "Fixes"],
+  ] as const)(
+    "hides model suggestions shared by different %s agents",
+    async (key, label) => {
+      const settings = makeSettings();
+      settings[key] = { agent: "codex", model: "", reasoning: "high" };
+      settings.model_suggestions = { codex: ["codex-model"] };
+      settings.overrides = [
+        {
+          key: `${key}_agent_high`,
+          label: "High reasoning agent",
+          value: "claude-code",
+        },
+      ];
+      api.getWebSettings.mockResolvedValue(settings);
+      await renderLoaded();
+
+      const picker = () =>
+        screen.queryByRole("button", {
+          name: `Choose ${label.toLowerCase()} default model`,
+        });
+      expect(picker()).not.toBeInTheDocument();
+      await fireEvent.click(
+        screen.getByRole("button", { name: "Clear High reasoning agent" }),
+      );
+      expect(picker()).toBeInTheDocument();
+    },
+  );
+
   it("renders inherited defaults and severity", async () => {
     await renderLoaded();
     expect(
