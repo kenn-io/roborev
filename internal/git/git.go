@@ -19,10 +19,10 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/procutil"
@@ -348,22 +348,6 @@ func envLastValue(env []string, key string) (string, bool) {
 	return "", false
 }
 
-// normalizeMSYSPath converts MSYS-style paths (e.g., /c/Users/...) to Windows paths (C:\Users\...).
-// On non-Windows systems, it just applies filepath.FromSlash.
-func normalizeMSYSPath(path string) string {
-	path = strings.TrimSpace(path)
-	// On Windows, MSYS paths like /c/Users/... need to be converted to C:\Users\...
-	// Regular paths like C:/Users/... just need slash conversion
-	if runtime.GOOS == "windows" && len(path) >= 3 && path[0] == '/' {
-		// Check for MSYS-style drive letter: /c/ or /C/
-		if (path[1] >= 'a' && path[1] <= 'z' || path[1] >= 'A' && path[1] <= 'Z') && path[2] == '/' {
-			// Convert /c/... to C:/...
-			path = strings.ToUpper(string(path[1])) + ":" + path[2:]
-		}
-	}
-	return filepath.FromSlash(path)
-}
-
 // CommitInfo holds metadata about a commit
 type CommitInfo struct {
 	SHA       string
@@ -382,10 +366,7 @@ func GetCommitInfo(repoPath, sha string) (*CommitInfo, error) {
 func GetCommitInfoCtx(ctx context.Context, repoPath, sha string) (*CommitInfo, error) {
 	// Use record separator (ASCII 30) to delimit fields - won't appear in commit messages
 	const rs = "\x1e"
-	cmd := newGitCmdContext(ctx, "log", "-1", "--format=%H"+rs+"%an"+rs+"%s"+rs+"%aI"+rs+"%b", sha)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
+	out, err := gitRunner.Output(ctx, repoPath, "log", "-1", "--format=%H"+rs+"%an"+rs+"%s"+rs+"%aI"+rs+"%b", sha)
 	if err != nil {
 		return nil, fmt.Errorf("git log: %w", err)
 	}
@@ -415,26 +396,13 @@ func GetCommitInfoCtx(ctx context.Context, repoPath, sha string) (*CommitInfo, e
 }
 
 // GetCurrentBranch returns the current branch name, or empty string if detached HEAD.
-// Uses symbolic-ref (without --short) and strips refs/heads/ directly, because both
-// rev-parse --abbrev-ref and symbolic-ref --short can return "heads/branch" when the
-// name is ambiguous with another ref (remote tracking branch, tag, etc.).
 func GetCurrentBranch(repoPath string) string {
-	return GetCurrentBranchCtx(context.Background(), repoPath)
+	return gitrepo.CurrentBranch(context.Background(), repoPath)
 }
 
 // GetCurrentBranchCtx is GetCurrentBranch with a cancellable context.
 func GetCurrentBranchCtx(ctx context.Context, repoPath string) string {
-	cmd := newGitCmdContext(ctx, "symbolic-ref", "HEAD")
-	cmd.Dir = repoPath
-
-	out, err := cmd.Output()
-	if err != nil {
-		// Detached HEAD or not a git repo
-		return ""
-	}
-
-	ref := strings.TrimSpace(string(out))
-	return strings.TrimPrefix(ref, "refs/heads/")
+	return gitrepo.CurrentBranch(ctx, repoPath)
 }
 
 // LocalBranchSet returns the names of all local branches.
@@ -607,13 +575,6 @@ func FirstParentDistance(ctx context.Context, repoPath, tip, sha string) (dist i
 		return 0, false, nil
 	}
 	return n, true, nil
-}
-
-// LocalBranchName strips the "origin/" prefix from a branch name if present.
-// This normalizes branch names for comparison since GetDefaultBranch may return
-// "origin/main" while GetCurrentBranch returns "main".
-func LocalBranchName(branch string) string {
-	return strings.TrimPrefix(branch, "origin/")
 }
 
 // IgnorePatternForDir returns the root-anchored ignore pattern for dir and a
@@ -815,8 +776,8 @@ func IsOnBaseBranch(repoPath, currentBranch, base string) bool {
 	if !strings.Contains(base, "/") {
 		return currentBranch == base
 	}
-	remoteExists := refExists(repoPath, "refs/remotes/"+base)
-	localExists := refExists(repoPath, "refs/heads/"+base)
+	remoteExists := gitrepo.RefExists(context.Background(), repoPath, "refs/remotes/"+base)
+	localExists := gitrepo.RefExists(context.Background(), repoPath, "refs/heads/"+base)
 	if !remoteExists && !localExists {
 		return false
 	}
@@ -827,7 +788,7 @@ func IsOnBaseBranch(repoPath, currentBranch, base string) bool {
 		return false
 	}
 	// remoteExists && !localExists — unambiguously remote-tracking.
-	stripped := stripRemotePrefix(repoPath, base)
+	stripped := gitrepo.StripRemotePrefix(context.Background(), repoPath, base)
 	if stripped == base {
 		// The prefix did not match any configured remote name; bail out
 		// rather than matching against an unstripped slashy name.
@@ -859,49 +820,6 @@ func UpstreamIsTrunk(repoPath, ref string) bool {
 	return cfg.mergeBranch == strings.TrimPrefix(defaultBranch, "origin/")
 }
 
-// stripRemotePrefix removes the longest configured-remote prefix from ref.
-// "origin/main" → "main", "company/fork/main" → "main" (when "company/fork" is
-// a remote), "origin/team/main" → "team/main" (when only "origin" is a remote
-// — "origin/team" is not), and bare "main" → "main".
-func stripRemotePrefix(repoPath, ref string) string {
-	if !strings.Contains(ref, "/") {
-		return ref
-	}
-	remotes, err := listRemotes(repoPath)
-	if err != nil {
-		return ref
-	}
-	// Longest match first so multi-slash remote names (e.g. "company/fork") are
-	// tested before shorter prefixes that happen to overlap.
-	sort.Slice(remotes, func(i, j int) bool { return len(remotes[i]) > len(remotes[j]) })
-	for _, r := range remotes {
-		if stripped, ok := strings.CutPrefix(ref, r+"/"); ok {
-			return stripped
-		}
-	}
-	return ref
-}
-
-// refExists reports whether the given fully-qualified ref resolves in the repo.
-func refExists(repoPath, fullRef string) bool {
-	cmd := newGitCmd("rev-parse", "--verify", "--quiet", fullRef)
-	cmd.Dir = repoPath
-	return cmd.Run() == nil
-}
-
-// listRemotes returns the names of configured remotes (e.g. ["origin", "upstream"]).
-// Uses strings.Fields so CRLF-terminated output on Windows doesn't leave stray
-// "\r" on remote names (which would break prefix matching downstream).
-func listRemotes(repoPath string) ([]string, error) {
-	cmd := newGitCmd("remote")
-	cmd.Dir = repoPath
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return nil, fmt.Errorf("git remote: %w", err)
-	}
-	return strings.Fields(string(out)), nil
-}
-
 // GetDiff returns the full diff for a commit, excluding generated
 // files like lock files. Extra exclude patterns (filenames or globs)
 // are appended to the built-in exclusion list.
@@ -926,23 +844,6 @@ func GetDiffCtx(
 	return string(out), nil
 }
 
-// GetDiffLimited returns up to maxBytes of a commit diff and reports whether the
-// output was truncated before the full diff was read.
-func GetDiffLimited(
-	repoPath, sha string, maxBytes int, extraExcludes ...string,
-) (string, bool, error) {
-	return GetDiffLimitedCtx(context.Background(), repoPath, sha, maxBytes, extraExcludes...)
-}
-
-// GetDiffLimitedCtx is GetDiffLimited with a cancellable context.
-func GetDiffLimitedCtx(
-	ctx context.Context, repoPath, sha string, maxBytes int, extraExcludes ...string,
-) (string, bool, error) {
-	args := []string{"show", sha, "--format=", "--"}
-	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
-	return reviewDiffLimited(ctx, repoPath, maxBytes, args)
-}
-
 // GetFilesChanged returns the list of files changed in a commit
 func GetFilesChanged(
 	repoPath, sha string,
@@ -954,10 +855,7 @@ func GetFilesChanged(
 func GetFilesChangedCtx(
 	ctx context.Context, repoPath, sha string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
+	out, err := gitRunner.Output(ctx, repoPath, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
 	if err != nil {
 		return nil, fmt.Errorf("git diff-tree: %w", err)
 	}
@@ -973,59 +871,14 @@ func GetFilesChangedCtx(
 	return files, nil
 }
 
-// GetStat returns the stat summary for a commit
-func GetStat(repoPath, sha string) (string, error) {
-	cmd := newGitCmd("show", "--stat", sha, "--format=")
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return "", fmt.Errorf("git show --stat: %w", err)
-	}
-
-	return string(out), nil
-}
-
-// IsUnbornHead returns true if the repository has an unborn HEAD (no commits yet).
-// Returns false if HEAD points to a valid commit, if the path is not a git repo,
-// or if HEAD is corrupt (e.g., ref pointing to a missing object).
-func IsUnbornHead(repoPath string) bool {
-	// Unborn HEAD = symbolic ref exists but the target branch ref doesn't.
-	// Step 1: HEAD must be a symbolic ref (e.g., refs/heads/main)
-	cmd := newGitCmd("symbolic-ref", "-q", "HEAD")
-	cmd.Dir = repoPath
-	out, err := cmd.Output()
-	if err != nil {
-		return false // not a symbolic ref or not a git repo
-	}
-	ref := strings.TrimSpace(string(out))
-	if ref == "" {
-		return false
-	}
-	// Step 2: "rev-parse --verify <ref>" fails only when the ref doesn't
-	// exist at all (unborn). For corrupt refs (file exists but points to a
-	// missing object), rev-parse still succeeds and returns the raw SHA.
-	cmd = newGitCmd("rev-parse", "--verify", ref)
-	cmd.Dir = repoPath
-	return cmd.Run() != nil
-}
-
 // ResolveSHA resolves a ref (like HEAD) to a full SHA
 func ResolveSHA(repoPath, ref string) (string, error) {
-	return ResolveSHACtx(context.Background(), repoPath, ref)
+	return gitrepo.Resolve(context.Background(), repoPath, ref)
 }
 
 // ResolveSHACtx is ResolveSHA with a cancellable context.
 func ResolveSHACtx(ctx context.Context, repoPath, ref string) (string, error) {
-	cmd := newGitCmdContext(ctx, "rev-parse", ref)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse: %w", err)
-	}
-
-	return strings.TrimSpace(string(out)), nil
+	return gitrepo.Resolve(ctx, repoPath, ref)
 }
 
 // ResolveSHAsCtx resolves refs to object IDs in at most one git process, without peeling
@@ -1103,34 +956,8 @@ func ResolveCommitCtx(ctx context.Context, repoPath, ref string) (string, error)
 }
 
 // IsAncestor checks if ancestor is an ancestor of descendant.
-// Returns (true, nil) if ancestor is reachable from descendant via the commit graph.
-// Returns (false, nil) if ancestor is not an ancestor (git exits with status 1).
-// Returns (false, error) for git errors (e.g., bad object, repo issues).
 func IsAncestor(repoPath, ancestor, descendant string) (bool, error) {
-	cmd := newGitCmd("merge-base", "--is-ancestor", ancestor, descendant)
-	cmd.Dir = repoPath
-	_, err := gitOutput(cmd)
-	if err == nil {
-		return true, nil
-	}
-	// Exit code 1 means "not ancestor", which is not an error
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		return false, nil
-	}
-	// Any other error (exit code 128, etc.) is a real git error
-	return false, fmt.Errorf("git merge-base --is-ancestor: %w", err)
-}
-
-// RefMatchesBranchLineage reports whether ref belongs to currentBranch's
-// current lineage. The ref must be reachable from head. For non-default
-// branches, refs already reachable from the default branch are excluded so
-// branchless reviews from trunk history do not follow every feature branch.
-// If the default branch cannot be identified, concrete branchless refs fail
-// closed because there is no trunk boundary to compare against.
-func RefMatchesBranchLineage(repoPath, currentBranch, head, ref string) bool {
-	matcher, err := NewBranchLineageMatcher(repoPath, currentBranch, head)
-	return err == nil && matcher.Matches(ref)
+	return gitrepo.IsAncestor(context.Background(), repoPath, ancestor, descendant)
 }
 
 // BranchLineageMatcher caches the current branch lineage as a commit set so a
@@ -1144,15 +971,7 @@ type BranchLineageMatcher struct {
 	resolvedCommit map[string]string
 }
 
-// NewBranchLineageMatcher builds a reusable matcher for currentBranch's current
-// lineage. Callers that need to test more than one ref should create one matcher
-// and reuse Matches instead of calling RefMatchesBranchLineage repeatedly.
-func NewBranchLineageMatcher(repoPath, currentBranch, head string) (*BranchLineageMatcher, error) {
-	return NewBranchLineageMatcherCtx(context.Background(), repoPath, currentBranch, head)
-}
-
-// NewBranchLineageMatcherCtx is NewBranchLineageMatcher with a cancellable
-// context.
+// NewBranchLineageMatcherCtx builds a reusable matcher for currentBranch's current lineage.
 func NewBranchLineageMatcherCtx(ctx context.Context, repoPath, currentBranch, head string) (*BranchLineageMatcher, error) {
 	currentBranch = strings.TrimSpace(currentBranch)
 	head = strings.TrimSpace(head)
@@ -1290,16 +1109,7 @@ func lineageMatchRef(ref string) string {
 }
 
 func isFullObjectID(ref string) bool {
-	if len(ref) != 40 && len(ref) != 64 {
-		return false
-	}
-	for _, r := range ref {
-		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
-			continue
-		}
-		return false
-	}
-	return true
+	return (len(ref) == 40 || len(ref) == 64) && isHex(ref)
 }
 
 // GetRepoRoot returns the root directory of the git repository
@@ -1321,17 +1131,14 @@ func GetRepoRootCtx(ctx context.Context, path string) (string, error) {
 		return root, nil
 	}
 
-	cmd := newGitCmdContext(ctx, "rev-parse", "--show-toplevel")
-	cmd.Dir = path
-
-	out, err := gitOutput(cmd)
+	out, err := gitRunner.Output(ctx, path, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --show-toplevel: %w", err)
 	}
 
 	// Git on Windows can return MSYS-style paths (/c/Users/...) or forward-slash paths (C:/...).
 	// Convert to native Windows paths for consistency with Go's filepath.
-	return normalizeMSYSPath(string(out)), nil
+	return gitrepo.NormalizePath(string(out)), nil
 }
 
 func linkedWorktreeRoot(path string) (string, bool, error) {
@@ -1414,32 +1221,19 @@ func cleanEvalPath(p string) string {
 }
 
 // ResolveGitDir returns the absolute path to the .git directory for a
-// repository, correctly handling worktrees and MSYS-style paths on
-// Windows.
+// repository, correctly handling worktrees and MSYS-style paths on Windows.
 func ResolveGitDir(repoPath string) (string, error) {
-	cmd := newGitCmd("rev-parse", "--git-dir")
-	cmd.Dir = repoPath
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse --git-dir: %w", err)
-	}
-	gitDir := normalizeMSYSPath(string(out))
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repoPath, gitDir)
-	}
-	return filepath.Clean(gitDir), nil
+	return gitrepo.GitDir(context.Background(), repoPath)
 }
 
 // ResolveGitCommonDir returns the repository-wide git metadata directory.
 // Linked worktrees therefore resolve to the same path as the main worktree.
 func ResolveGitCommonDir(repoPath string) (string, error) {
-	cmd := newGitCmd("rev-parse", "--git-common-dir")
-	cmd.Dir = repoPath
-	out, err := gitOutput(cmd)
+	out, err := gitRunner.Output(context.Background(), repoPath, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --git-common-dir: %w", err)
 	}
-	commonDir := normalizeMSYSPath(string(out))
+	commonDir := gitrepo.NormalizePath(string(out))
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(repoPath, commonDir)
 	}
@@ -1459,21 +1253,17 @@ func GetMainRepoRootCtx(ctx context.Context, path string) (string, error) {
 	// For regular repos: both return ".git" (or absolute path)
 	// For submodules: both return the same path (e.g., "../.git/modules/sub")
 	// For worktrees: --git-dir returns worktree-specific dir, --git-common-dir returns main repo's .git
-	gitDirCmd := newGitCmdContext(ctx, "rev-parse", "--git-dir")
-	gitDirCmd.Dir = path
-	gitDirOut, err := gitOutput(gitDirCmd)
+	gitDirOut, err := gitRunner.Output(ctx, path, "rev-parse", "--git-dir")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --git-dir: %w", err)
 	}
-	gitDir := normalizeMSYSPath(string(gitDirOut))
+	gitDir := gitrepo.NormalizePath(string(gitDirOut))
 
-	commonDirCmd := newGitCmdContext(ctx, "rev-parse", "--git-common-dir")
-	commonDirCmd.Dir = path
-	commonDirOut, err := gitOutput(commonDirCmd)
+	commonDirOut, err := gitRunner.Output(ctx, path, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --git-common-dir: %w", err)
 	}
-	commonDir := normalizeMSYSPath(string(commonDirOut))
+	commonDir := gitrepo.NormalizePath(string(commonDirOut))
 
 	// Make paths absolute for comparison
 	if !filepath.IsAbs(gitDir) {
@@ -1510,12 +1300,11 @@ func GetMainRepoRootCtx(ctx context.Context, path string) (string, error) {
 		}
 
 		// Submodule worktree - read core.worktree from config
-		cmd := newGitCmdContext(ctx, "config", "--file", filepath.Join(commonDir, "config"), "core.worktree")
-		out, err := gitOutput(cmd)
+		out, err := gitRunner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "core.worktree")
 		if err != nil {
 			return "", fmt.Errorf("git config core.worktree for submodule worktree: %w", err)
 		}
-		worktree := normalizeMSYSPath(string(out))
+		worktree := gitrepo.NormalizePath(string(out))
 		if !filepath.IsAbs(worktree) {
 			worktree = filepath.Join(commonDir, worktree)
 		}
@@ -1611,19 +1400,10 @@ func IsMissingPathError(err error) bool {
 		strings.Contains(msg, "exists on disk, but not in")
 }
 
-// GetParentCommits returns the N commits before the given commit (not including it)
-// Returns commits in reverse chronological order (most recent parent first)
-func GetParentCommits(repoPath, sha string, count int) ([]string, error) {
-	return GetParentCommitsCtx(context.Background(), repoPath, sha, count)
-}
-
-// GetParentCommitsCtx is GetParentCommits with a cancellable context.
+// GetParentCommitsCtx returns the N commits before the given commit (not including it),
+// in reverse chronological order (most recent parent first).
 func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count int) ([]string, error) {
-	// Use git log to get parent commits, skipping the commit itself
-	cmd := newGitCmdContext(ctx, "log", "--format=%H", "-n", fmt.Sprintf("%d", count), "--skip=1", sha)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
+	out, err := gitRunner.Output(ctx, repoPath, "log", "--format=%H", "-n", strconv.Itoa(count), "--skip=1", sha)
 	if err != nil {
 		return nil, fmt.Errorf("git log: %w", err)
 	}
@@ -1641,10 +1421,7 @@ func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count int) (
 
 // GetCommitParents returns the direct parent commits for sha.
 func GetCommitParents(repoPath, sha string) ([]string, error) {
-	cmd := newGitCmd("show", "-s", "--format=%P", sha)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
+	out, err := gitRunner.Output(context.Background(), repoPath, "show", "-s", "--format=%P", sha)
 	if err != nil {
 		return nil, fmt.Errorf("git show parents: %w", err)
 	}
@@ -1692,16 +1469,9 @@ func GetRangeCommitsCtx(ctx context.Context, repoPath, rangeRef string) ([]strin
 	return commits, nil
 }
 
-// GetRangeDiff returns the combined diff for a range, excluding
-// generated files like lock files. Extra exclude patterns (filenames
-// or globs) are appended to the built-in exclusion list.
-func GetRangeDiff(
-	repoPath, rangeRef string, extraExcludes ...string,
-) (string, error) {
-	return GetRangeDiffCtx(context.Background(), repoPath, rangeRef, extraExcludes...)
-}
-
-// GetRangeDiffCtx is GetRangeDiff with a cancellable context.
+// GetRangeDiffCtx returns the combined diff for a range, excluding generated
+// files like lock files. Extra exclude patterns (filenames or globs) are
+// appended to the built-in exclusion list.
 func GetRangeDiffCtx(
 	ctx context.Context, repoPath, rangeRef string, extraExcludes ...string,
 ) (string, error) {
@@ -1714,37 +1484,6 @@ func GetRangeDiffCtx(
 	}
 
 	return string(out), nil
-}
-
-// GetRangeDiffLimited returns up to maxBytes of a range diff and reports
-// whether the output was truncated before the full diff was read.
-func GetRangeDiffLimited(
-	repoPath, rangeRef string, maxBytes int, extraExcludes ...string,
-) (string, bool, error) {
-	return GetRangeDiffLimitedCtx(context.Background(), repoPath, rangeRef, maxBytes, extraExcludes...)
-}
-
-// GetRangeDiffLimitedCtx is GetRangeDiffLimited with a cancellable context.
-func GetRangeDiffLimitedCtx(
-	ctx context.Context, repoPath, rangeRef string, maxBytes int, extraExcludes ...string,
-) (string, bool, error) {
-	args := []string{"diff", rangeRef, "--"}
-	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
-	return reviewDiffLimited(ctx, repoPath, maxBytes, args)
-}
-
-// HasUncommittedChanges returns true if there are uncommitted changes (staged, unstaged, or untracked files)
-func HasUncommittedChanges(repoPath string) (bool, error) {
-	// Check for staged or unstaged changes to tracked files
-	cmd := newGitCmd("status", "--porcelain")
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return false, fmt.Errorf("git status: %w", err)
-	}
-
-	return len(strings.TrimSpace(string(out))) > 0, nil
 }
 
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
@@ -2142,104 +1881,6 @@ func reviewDiffOutput(ctx context.Context, repoPath string, args []string) (out 
 	return out, err
 }
 
-func reviewDiffLimited(ctx context.Context, repoPath string, maxBytes int, args []string) (out string, truncated bool, err error) {
-	err = runReviewDiff(args, func(args []string) error {
-		out, truncated, err = captureGitOutputLimited(ctx, repoPath, maxBytes, args...)
-		return err
-	})
-	return out, truncated, err
-}
-
-func captureGitOutputLimited(ctx context.Context, repoPath string, maxBytes int, args ...string) (string, bool, error) {
-	if maxBytes <= 0 {
-		return "", true, nil
-	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	cmd := newGitCmdContext(ctx, args...)
-	cmd.Dir = repoPath
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", false, fmt.Errorf("create git stdout pipe: %w", err)
-	}
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		return "", false, fmt.Errorf("start git command: %w", err)
-	}
-
-	var out bytes.Buffer
-	buf := make([]byte, 32*1024)
-	truncated := false
-
-	for {
-		n, readErr := stdout.Read(buf)
-		if n > 0 {
-			remaining := maxBytes - out.Len()
-			if remaining <= 0 {
-				truncated = true
-				cancel()
-				break
-			}
-			if n > remaining {
-				out.Write(buf[:remaining])
-				truncated = true
-				cancel()
-				break
-			}
-			out.Write(buf[:n])
-		}
-
-		if readErr == nil {
-			continue
-		}
-		if readErr == io.EOF {
-			break
-		}
-		cancel()
-		_ = cmd.Wait()
-		return "", false, fmt.Errorf("read git output: %w", readErr)
-	}
-
-	// Drain remaining stdout so the process can exit cleanly.
-	// On Windows, a killed process may still block if its stdout
-	// pipe buffer is full and no reader is consuming it, which
-	// prevents Wait from returning.
-	if truncated {
-		_, _ = io.Copy(io.Discard, stdout)
-	}
-
-	waitErr := cmd.Wait()
-	if truncated {
-		result := out.Bytes()
-		// Trim at most 3 trailing bytes that form an incomplete
-		// UTF-8 rune left by the byte-boundary truncation. Interior
-		// invalid bytes are preserved and get FFFD replacement below.
-		for i := 0; i < utf8.UTFMax-1 && len(result) > 0; i++ {
-			r, size := utf8.DecodeLastRune(result)
-			if r != utf8.RuneError || size != 1 {
-				break
-			}
-			result = result[:len(result)-1]
-		}
-		return sanitizeToValidUTF8(result), true, nil
-	}
-	if waitErr != nil {
-		return "", false, fmt.Errorf("git command failed: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
-	}
-
-	return out.String(), false, nil
-}
-
-func sanitizeToValidUTF8(b []byte) string {
-	return string(bytes.ToValidUTF8(b, []byte("\uFFFD")))
-}
-
 // isBinaryContent checks if content appears to be binary (contains null bytes in first 8KB)
 func isBinaryContent(content []byte) bool {
 	// Check first 8KB for null bytes
@@ -2252,21 +1893,11 @@ func isBinaryContent(content []byte) bool {
 	return false
 }
 
-// GetRangeFilesChanged returns the list of files changed in a range (e.g. "mergeBase..HEAD").
-func GetRangeFilesChanged(
-	repoPath, rangeRef string,
-) ([]string, error) {
-	return GetRangeFilesChangedCtx(context.Background(), repoPath, rangeRef)
-}
-
-// GetRangeFilesChangedCtx is GetRangeFilesChanged with a cancellable context.
+// GetRangeFilesChangedCtx returns the list of files changed in a range (e.g. "mergeBase..HEAD").
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--name-only", rangeRef)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
+	out, err := gitRunner.Output(ctx, repoPath, "diff", "--name-only", rangeRef)
 	if err != nil {
 		return nil, fmt.Errorf("git diff --name-only: %w", err)
 	}
@@ -2287,12 +1918,7 @@ func GetRangeFilesChangedCtx(
 	return files, nil
 }
 
-// GetRangeStart returns the start commit (first parent before range) for context lookup
-func GetRangeStart(repoPath, rangeRef string) (string, error) {
-	return GetRangeStartCtx(context.Background(), repoPath, rangeRef)
-}
-
-// GetRangeStartCtx is GetRangeStart with a cancellable context.
+// GetRangeStartCtx returns the start commit (first parent before range) for context lookup.
 func GetRangeStartCtx(ctx context.Context, repoPath, rangeRef string) (string, error) {
 	start, _, ok := ParseRange(rangeRef)
 	if !ok {
@@ -2366,132 +1992,8 @@ func GetBranchNameCtx(ctx context.Context, repoPath, sha string) string {
 }
 
 // WorktreePathForBranch returns the worktree directory where branch is checked out.
-// If the branch is checked out in any worktree (including the main repo), returns
-// that path and true. If the branch is not checked out anywhere, returns repoPath
-// and false. Returns a non-nil error if the git command fails.
-// An empty branch always returns repoPath, true, nil.
 func WorktreePathForBranch(repoPath, branch string) (string, bool, error) {
-	if branch == "" {
-		return repoPath, true, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	cmd := newGitCmdContext(ctx, "-C", repoPath, "worktree", "list", "--porcelain")
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return "", false, fmt.Errorf("git worktree list: %w", err)
-	}
-
-	// Parse porcelain output. Each worktree block is separated by blank lines.
-	// Format:
-	//   worktree /path/to/dir
-	//   HEAD <sha>
-	//   branch refs/heads/<name>
-	//   [prunable ...]
-	//   <blank line>
-	//
-	// We collect path+branch pairs, then verify the path exists before
-	// returning it. This avoids returning stale/prunable worktree paths.
-	type wtEntry struct {
-		path, branch string
-	}
-	var entries []wtEntry
-	var currentPath, currentBranch string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if path, ok := strings.CutPrefix(line, "worktree "); ok {
-			currentPath = path
-			currentBranch = ""
-		} else if ref, ok := strings.CutPrefix(line, "branch "); ok {
-			currentBranch = strings.TrimPrefix(ref, "refs/heads/")
-		} else if line == "" && currentPath != "" {
-			if currentBranch != "" {
-				entries = append(entries, wtEntry{currentPath, currentBranch})
-			}
-			currentPath = ""
-			currentBranch = ""
-		}
-	}
-	// Handle last block if output doesn't end with a blank line.
-	if currentPath != "" && currentBranch != "" {
-		entries = append(entries, wtEntry{currentPath, currentBranch})
-	}
-
-	for _, e := range entries {
-		if e.branch == branch {
-			if _, err := os.Stat(e.path); err == nil {
-				return e.path, true, nil
-			}
-			// Path doesn't exist (stale/prunable worktree) — skip it.
-		}
-	}
-	return repoPath, false, nil
-}
-
-// EnsureAbsoluteHooksPath checks whether core.hooksPath is set
-// to a relative value and, if so, resolves it to an absolute
-// path and updates the git config. Relative hooks paths break
-// linked worktrees because git resolves them from the worktree
-// root, not the main repo root.
-func EnsureAbsoluteHooksPath(repoPath string) error {
-	// Read the effective value from any config level
-	// (local, global, system) so we catch relative paths
-	// from ~/.gitconfig too.
-	cmd := newGitCmd(
-		"config", "core.hooksPath",
-	)
-	cmd.Dir = repoPath
-	out, err := cmd.Output()
-	if err != nil {
-		// Not set at any level — nothing to fix.
-		return nil
-	}
-	raw := normalizeMSYSPath(string(out))
-	if raw == "" || filepath.IsAbs(raw) || isGitTildePath(raw) {
-		return nil
-	}
-	// Resolve against the main repo root, not the worktree
-	// root, so the shared config value stays valid after a
-	// linked worktree is removed.
-	mainRoot, err := GetMainRepoRoot(repoPath)
-	if err != nil {
-		return fmt.Errorf(
-			"resolve main repo root: %w", err,
-		)
-	}
-	abs := filepath.Join(mainRoot, raw)
-	set := newGitCmd(
-		"config", "--local", "core.hooksPath", abs,
-	)
-	set.Dir = repoPath
-	if _, err := gitOutput(set); err != nil {
-		return fmt.Errorf(
-			"update core.hooksPath to absolute: %w", err,
-		)
-	}
-	return nil
-}
-
-// isGitTildePath returns true for paths that git expands via
-// tilde expansion: "~", "~/path", "~user", "~user/path".
-// These must not be joined to a repo root. Git calls
-// getpwnam on the text between ~ and the first slash, so
-// ~user must start with a valid POSIX username character
-// (letter or underscore).
-func isGitTildePath(s string) bool {
-	if s == "" || s[0] != '~' {
-		return false
-	}
-	if len(s) == 1 {
-		return true
-	}
-	c := s[1]
-	if c == '/' || c == filepath.Separator {
-		return true
-	}
-	return (c >= 'a' && c <= 'z') ||
-		(c >= 'A' && c <= 'Z') || c == '_'
+	return gitrepo.WorktreePathForBranch(context.Background(), repoPath, branch)
 }
 
 // GetHooksPath returns the path to the hooks directory,
@@ -2499,17 +2001,14 @@ func isGitTildePath(s string) bool {
 // against the main repository root (not the worktree root)
 // so that linked worktrees share the same hooks directory.
 func GetHooksPath(repoPath string) (string, error) {
-	cmd := newGitCmd("rev-parse", "--git-path", "hooks")
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
+	out, err := gitRunner.Output(context.Background(), repoPath, "rev-parse", "--git-path", "hooks")
 	if err != nil {
 		return "", fmt.Errorf(
 			"git rev-parse --git-path hooks: %w", err,
 		)
 	}
 
-	hooksPath := normalizeMSYSPath(string(out))
+	hooksPath := gitrepo.NormalizePath(string(out))
 
 	if !filepath.IsAbs(hooksPath) {
 		// Resolve against the main repo root so linked
@@ -2578,40 +2077,7 @@ func isHookCausingFailure(ctx context.Context, repoPath string) bool {
 
 // GetDefaultBranch detects the default branch (from origin/HEAD, or main/master locally)
 func GetDefaultBranch(repoPath string) (string, error) {
-	// Prefer origin/HEAD as the authoritative source for the default branch
-	cmd := newGitCmd("symbolic-ref", "refs/remotes/origin/HEAD")
-	cmd.Dir = repoPath
-	out, err := cmd.Output()
-	if err == nil {
-		// Returns refs/remotes/origin/main -> extract "main"
-		ref := strings.TrimSpace(string(out))
-		branchName := strings.TrimPrefix(ref, "refs/remotes/origin/")
-		if branchName != "" {
-			// Verify the remote-tracking ref exists before using it
-			checkCmd := newGitCmd("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branchName)
-			checkCmd.Dir = repoPath
-			if checkCmd.Run() == nil {
-				return "origin/" + branchName, nil
-			}
-			// Remote-tracking ref doesn't exist, fall back to local branch
-			checkCmd = newGitCmd("rev-parse", "--verify", "--quiet", branchName)
-			checkCmd.Dir = repoPath
-			if checkCmd.Run() == nil {
-				return branchName, nil
-			}
-		}
-	}
-
-	// Fall back to common local branch names (for repos without origin)
-	for _, branch := range []string{"main", "master"} {
-		cmd := newGitCmd("rev-parse", "--verify", "--quiet", branch)
-		cmd.Dir = repoPath
-		if err := cmd.Run(); err == nil {
-			return branch, nil
-		}
-	}
-
-	return "", fmt.Errorf("could not detect default branch (tried origin/HEAD, main, master)")
+	return gitrepo.DefaultBranch(context.Background(), repoPath)
 }
 
 // UpstreamMissingError reports that a branch's @{upstream} is configured but
@@ -2669,10 +2135,10 @@ func GetUpstream(repoPath, ref string) (string, error) {
 	// remote-tracking ref. Fall back to an unqualified check if the config
 	// can't be read — e.g., for detached HEAD callers.
 	if cfg, ok := readUpstreamConfig(repoPath, ref); ok {
-		if !refExists(repoPath, cfg.qualified) {
+		if !gitrepo.RefExists(context.Background(), repoPath, cfg.qualified) {
 			return "", &UpstreamMissingError{Ref: ref, Upstream: upstream}
 		}
-	} else if !refExists(repoPath, upstream) {
+	} else if !gitrepo.RefExists(context.Background(), repoPath, upstream) {
 		return "", &UpstreamMissingError{Ref: ref, Upstream: upstream}
 	}
 	return upstream, nil
@@ -2754,7 +2220,7 @@ func resolveConfiguredBase(repoPath, configValue string) string {
 	if remoteTracking == "" {
 		return configValue
 	}
-	if !refExists(repoPath, "refs/heads/"+configValue) {
+	if !gitrepo.RefExists(context.Background(), repoPath, "refs/heads/"+configValue) {
 		return remoteTracking
 	}
 	isAncestor, err := IsAncestor(repoPath, configValue, remoteTracking)
@@ -2773,10 +2239,10 @@ func isQualifiedRemoteRef(repoPath, value string) bool {
 	if !strings.Contains(value, "/") {
 		return false
 	}
-	if !refExists(repoPath, "refs/remotes/"+value) {
+	if !gitrepo.RefExists(context.Background(), repoPath, "refs/remotes/"+value) {
 		return false
 	}
-	if refExists(repoPath, "refs/heads/"+value) {
+	if gitrepo.RefExists(context.Background(), repoPath, "refs/heads/"+value) {
 		return false
 	}
 	return true
@@ -2798,15 +2264,15 @@ func isQualifiedRemoteRef(repoPath, value string) bool {
 func preferredRemoteTracking(repoPath, name string) string {
 	if cfg, ok := readUpstreamConfig(repoPath, name); ok {
 		if strings.HasPrefix(cfg.qualified, "refs/remotes/") &&
-			refExists(repoPath, cfg.qualified) {
+			gitrepo.RefExists(context.Background(), repoPath, cfg.qualified) {
 			return cfg.short
 		}
 		return ""
 	}
-	if !refExists(repoPath, "refs/remotes/origin/"+name) {
+	if !gitrepo.RefExists(context.Background(), repoPath, "refs/remotes/origin/"+name) {
 		return ""
 	}
-	if strings.Contains(name, "/") && !refExists(repoPath, "refs/heads/"+name) {
+	if strings.Contains(name, "/") && !gitrepo.RefExists(context.Background(), repoPath, "refs/heads/"+name) {
 		return ""
 	}
 	return "origin/" + name
@@ -2841,7 +2307,7 @@ func remoteValueIsURL(repoPath, remote string) bool {
 }
 
 func remoteNameExists(repoPath, remote string) bool {
-	remotes, err := listRemotes(repoPath)
+	remotes, err := gitrepo.ListRemotes(context.Background(), repoPath)
 	if err != nil {
 		return false
 	}
@@ -2958,12 +2424,6 @@ func (e *CommitError) Unwrap() error {
 type CommitOptions struct {
 	Author    string
 	CoAuthors []string
-}
-
-// CreateCommit stages all changes and creates a commit with the given message
-// Returns the SHA of the new commit
-func CreateCommit(ctx context.Context, repoPath, message string) (string, error) {
-	return CreateCommitWithOptions(ctx, repoPath, message, CommitOptions{})
 }
 
 // CreateCommitWithOptions stages all changes and creates a commit with the
@@ -3196,17 +2656,14 @@ func isHex(s string) bool {
 // ShortSHA returns the first 7 characters of a SHA hash, or
 // the full string if shorter. Matches git's default abbreviation.
 func ShortSHA(sha string) string {
-	if len(sha) > 7 {
-		return sha[:7]
-	}
-	return sha
+	return gitrepo.ShortSHA(sha)
 }
 
 // LooksLikeSHA returns true if s looks like a git commit SHA (7-40 hex chars,
 // case-insensitive). The 7-char minimum matches git's default abbreviation
 // length and safely excludes short hex task labels like "dead" or "cafe".
 func LooksLikeSHA(s string) bool {
-	return len(s) >= 7 && len(s) <= 40 && isHex(s)
+	return gitrepo.LooksLikeSHA(s)
 }
 
 // TreeBlob describes a regular file in a commit's tree.
