@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -187,13 +189,14 @@ type TUIConfig struct {
 }
 
 type WebConfig struct {
-	Enabled       bool   `toml:"enabled" comment:"Serve the browser application on a separate listener."`
-	Listen        string `toml:"listen" comment:"Loopback browser listener address. Port 0 selects an ephemeral port."`
-	PublicOrigin  string `toml:"public_origin" comment:"Exact HTTPS browser origin used by a reverse proxy."`
-	BasePath      string `toml:"base_path" comment:"Optional browser routing prefix; not a same-origin security boundary."`
-	AuthMode      string `toml:"auth_mode" comment:"Browser admission mode. Set proxy to trust an external access boundary."`
-	AuthToken     string `toml:"auth_token" sensitive:"true" comment:"Token exchanged for a process-local browser session."`
-	AuthTokenFile string `toml:"auth_token_file" comment:"Host-local file containing the browser auth token."`
+	Enabled        bool     `toml:"enabled" comment:"Serve the browser application on a separate listener."`
+	Listen         string   `toml:"listen" comment:"Browser listener address. Port 0 selects an ephemeral port. Non-loopback requires allowed_origins and a token or auth_key."`
+	PublicOrigin   string   `toml:"public_origin" comment:"Exact HTTPS browser origin used by a reverse proxy."`
+	AllowedOrigins []string `toml:"allowed_origins" comment:"Exact HTTP or HTTPS browser origins. Requires a token or auth_key."`
+	BasePath       string   `toml:"base_path" comment:"Optional browser routing prefix; not a same-origin security boundary."`
+	AuthMode       string   `toml:"auth_mode" comment:"Browser admission mode. Set proxy to trust an external access boundary."`
+	AuthToken      string   `toml:"auth_token" sensitive:"true" comment:"Token exchanged for a process-local browser session."`
+	AuthTokenFile  string   `toml:"auth_token_file" comment:"Host-local file containing the browser auth token."`
 }
 
 // DaemonTLSConfig enables mutual TLS on the daemon's TCP API listener with
@@ -271,6 +274,7 @@ type Config struct {
 	// project holds the remote-specific defaults selected by ForRepo.
 	project                   ProjectConfig
 	daemonErrs                []error
+	resolvedAuthKey           string
 	legacyAPIKeyEnv           string
 	legacyAPIKeyEnvNote       string
 	legacyAPIKeyEnvRaw        any
@@ -278,7 +282,8 @@ type Config struct {
 	deprecationWarnings       []string
 
 	Projects                   map[string]ProjectConfig        `toml:"projects"`
-	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared key for daemon API access: 64 lowercase hex characters from openssl rand -hex 32. Empty disables authentication. Requires daemon restart."`
+	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared daemon key (64 lowercase hex characters). Takes precedence over auth_key_file, then ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE. Requires daemon restart."`
+	AuthKeyFile                string                          `toml:"auth_key_file" comment:"Owner-only file holding the shared daemon key. Use an absolute path or ~/."`
 	Remote                     RemoteConfig                    `toml:"remote"`
 	RemoteClient               RemoteClientConfig              `toml:"remote_client"`
 	DaemonTLS                  DaemonTLSConfig                 `toml:"daemon_tls"`
@@ -682,6 +687,11 @@ func validateConfig(cfg any, acp ACPAgentConfigs) error {
 		if err := ValidateAuthKey(global.AuthKey); err != nil {
 			return err
 		}
+		if global.AuthKey == "" && global.AuthKeyFile != "" {
+			if err := validateAuthKeyPath(global.AuthKeyFile); err != nil {
+				return fmt.Errorf("auth_key_file: %w", err)
+			}
+		}
 		if err := global.DaemonTLS.Validate(); err != nil {
 			return err
 		}
@@ -791,6 +801,9 @@ func (c *Config) Validate() (err error) {
 		return markExperimentConfigError(err)
 	}
 	if err := validateConfig(c, c.ACP); err != nil {
+		return err
+	}
+	if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
 		return err
 	}
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
@@ -1336,7 +1349,7 @@ func applyDaemonSections(c *Config) []error {
 		{"schedule", c.Schedule.Validate},
 		{"search", func() error { return validateSearchConfig(c.Search) }},
 		{"remote", func() error { return validateRemoteConfig(c.Remote) }},
-		{"web", func() error { return normalizeWebConfig(&c.Web, c.AuthKey) }},
+		{"web", func() error { return normalizeWebConfig(&c.Web, c.authKeyConfigured()) }},
 		{"integrations.kata", c.Integrations.Kata.Validate},
 	} {
 		if err := section.validate(); err != nil {
@@ -1346,7 +1359,7 @@ func applyDaemonSections(c *Config) []error {
 	return errs
 }
 
-func normalizeWebConfig(web *WebConfig, authKey string) error {
+func normalizeWebConfig(web *WebConfig, authKeyConfigured bool) error {
 	if !web.Enabled {
 		return nil
 	}
@@ -1358,9 +1371,8 @@ func normalizeWebConfig(web *WebConfig, authKey string) error {
 	if err != nil {
 		return fmt.Errorf("web listen address: %w", err)
 	}
-	loopback := isLoopbackHost(host)
-	if !loopback {
-		return fmt.Errorf("web listener must use a loopback address")
+	if !isLoopbackHost(host) && len(web.AllowedOrigins) == 0 {
+		return fmt.Errorf("non-loopback web listener requires allowed_origins")
 	}
 
 	if web.BasePath != "" {
@@ -1376,16 +1388,31 @@ func normalizeWebConfig(web *WebConfig, authKey string) error {
 	if web.AuthMode == WebAuthModeProxy && (web.AuthToken != "" || web.AuthTokenFile != "") {
 		return fmt.Errorf("web proxy auth mode must not configure auth_token or auth_token_file")
 	}
+	if web.AuthMode == WebAuthModeProxy && len(web.AllowedOrigins) != 0 {
+		return fmt.Errorf("web proxy auth mode must not configure allowed_origins")
+	}
 	resolvedToken, err := web.ResolveAuthToken()
 	if err != nil {
 		return err
 	}
+	if len(web.AllowedOrigins) != 0 && resolvedToken == "" && !authKeyConfigured {
+		return fmt.Errorf("web auth token or auth_key is required for allowed_origins")
+	}
+	var origins []string
+	for i, raw := range web.AllowedOrigins {
+		origin, err := normalizeWebOrigin(raw, true)
+		if err != nil {
+			return fmt.Errorf("allowed_origins[%d]: %w", i, err)
+		}
+		origins = append(origins, origin)
+	}
+	web.AllowedOrigins = origins
 
 	if web.AuthMode == WebAuthModeProxy && web.PublicOrigin == "" {
 		return fmt.Errorf("web proxy auth mode requires a public origin")
 	}
 	if web.PublicOrigin != "" {
-		origin, err := normalizeWebOrigin(web.PublicOrigin)
+		origin, err := normalizeWebOrigin(web.PublicOrigin, false)
 		if err != nil {
 			return err
 		}
@@ -1397,7 +1424,7 @@ func normalizeWebConfig(web *WebConfig, authKey string) error {
 		if web.AuthMode == WebAuthModeProxy && parsedOrigin.Scheme != "https" {
 			return fmt.Errorf("web proxy auth mode requires an HTTPS public origin")
 		}
-		if web.AuthMode == "" && !isLoopbackHost(parsedOrigin.Hostname()) && resolvedToken == "" && authKey == "" {
+		if web.AuthMode == "" && !isLoopbackHost(parsedOrigin.Hostname()) && resolvedToken == "" && !authKeyConfigured {
 			return fmt.Errorf("web auth token or auth_key is required for a non-loopback public origin")
 		}
 	}
@@ -1480,23 +1507,43 @@ func ValidateWebAuthToken(token string) error {
 	return nil
 }
 
-func normalizeWebOrigin(raw string) (string, error) {
+func normalizeWebOrigin(raw string, listed bool) (string, error) {
 	origin, err := url.Parse(raw)
 	if err != nil || origin.Scheme == "" || origin.Host == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
-		return "", fmt.Errorf("web public origin must be an exact HTTP or HTTPS origin")
+		return "", fmt.Errorf("web origin must be an exact HTTP or HTTPS origin")
 	}
 	scheme := strings.ToLower(origin.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return "", fmt.Errorf("web public origin must use HTTP or HTTPS")
+		return "", fmt.Errorf("web origin must use HTTP or HTTPS")
 	}
 	hostname := strings.ToLower(origin.Hostname())
 	if hostname == "" {
-		return "", fmt.Errorf("web public origin must include a hostname")
-	}
-	if scheme == "http" && !isLoopbackHost(hostname) {
-		return "", fmt.Errorf("web public origin must use HTTPS unless it is loopback")
+		return "", fmt.Errorf("web origin must include a hostname")
 	}
 	port := origin.Port()
+	if listed {
+		if addr, err := netip.ParseAddr(hostname); err == nil {
+			hostname = addr.String()
+		} else {
+			for _, r := range hostname {
+				if r > unicode.MaxASCII {
+					return "", fmt.Errorf("use the punycode form for web origin hostnames")
+				}
+			}
+		}
+		if strings.ContainsAny(raw, "*?#") || strings.HasSuffix(origin.Host, ":") {
+			return "", fmt.Errorf("expected an exact HTTP or HTTPS origin")
+		}
+		if port != "" {
+			number, err := strconv.ParseUint(port, 10, 16)
+			if err != nil {
+				return "", fmt.Errorf("invalid web origin port")
+			}
+			port = strconv.FormatUint(number, 10)
+		}
+	} else if scheme == "http" && !isLoopbackHost(hostname) {
+		return "", fmt.Errorf("web public origin must use HTTPS unless it is loopback")
+	}
 	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 		port = ""
 	}

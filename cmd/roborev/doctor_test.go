@@ -850,3 +850,13 @@ func TestDoctorSignedOutBackupWarns(t *testing.T) {
 	assert.Contains(t, review.Details, "codex isn't signed in. Run `codex login`. (sign-in needed)")
 	assert.Contains(t, review.Fix, "sign in to codex")
 }
+
+func TestDoctorGlobalConfigAuthKeySource(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing-config.toml")
+	t.Setenv("ROBOREV_AUTH_KEY", "")
+	env := &doctorEnv{globalPath: path, global: config.DefaultConfig()}
+	checks := checkDoctorGlobalConfig(env)
+	require.NotEmpty(t, checks)
+	assert.Equal(t, doctorFail, checks[0].Status)
+	assert.Contains(t, strings.Join(checks[0].Details, " "), "ROBOREV_AUTH_KEY")
+}

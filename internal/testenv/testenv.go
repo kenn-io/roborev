@@ -23,6 +23,9 @@ import (
 // isolates tests from the production ~/.roborev directory. It safely manages
 // environment variables and preserves the original test exit code.
 func RunIsolatedMain(m *testing.M) int {
+	// A developer's native daemon credentials must never reach test servers.
+	_ = os.Unsetenv("ROBOREV_AUTH_KEY")
+	_ = os.Unsetenv("ROBOREV_AUTH_KEY_FILE")
 	return runIsolatedMain(m.Run)
 }
 

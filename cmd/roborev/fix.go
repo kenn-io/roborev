@@ -2153,7 +2153,7 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 		if err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("%w: check auth_key in the global config", daemon.ErrDaemonAccessDenied)
+				return fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", daemon.ErrDaemonAccessDenied)
 			}
 			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 				body, _ := io.ReadAll(resp.Body)
@@ -2242,7 +2242,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		if err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("%w: check auth_key in the global config", daemon.ErrDaemonAccessDenied)
+				return fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", daemon.ErrDaemonAccessDenied)
 			}
 
 			// 200 (skipped) and 201 (enqueued) are both fine

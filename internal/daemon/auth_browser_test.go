@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -169,4 +170,80 @@ func TestAuthProxyBrowserRequiresSharedKeyForSession(t *testing.T) {
 	require.NoError(t, err)
 	resp.Body.Close()
 	a.Equal(http.StatusOK, resp.StatusCode)
+}
+
+func TestAuthBrowserAllowedOrigins(t *testing.T) {
+	const plain = "http://server.local:7374"
+	const secure = "https://reviews.example.com"
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name, token, authKey, first, second string
+	}{
+		{"browser token", testBrowserAuthToken, "", plain, secure},
+		{"shared key", "", key, secure, plain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := assert.New(t)
+			path := filepath.Join(t.TempDir(), "config.toml")
+			contents := fmt.Sprintf(`auth_key = %q
+[web]
+listen = "0.0.0.0:0"
+auth_token = %q
+allowed_origins = [%q, %q]
+`, tc.authKey, tc.token, tc.first, tc.second)
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+			cfg, err := config.LoadGlobalFrom(path)
+			require.NoError(t, err)
+			s := newAuthTestServer(t, cfg.AuthKey)
+			s.allowWebCompilationStub = true
+			runtime, err := s.startBrowserServer(t.Context(), cfg.Web)
+			require.NoError(t, err)
+			a.Equal(tc.first, runtime.Origin)
+			base := "http://" + runtime.Address
+			do := func(req *http.Request) *http.Response {
+				t.Helper()
+				resp, err := http.DefaultClient.Do(req.Clone(req.Context()))
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = resp.Body.Close() })
+				return resp
+			}
+			login := func(host, origin string) *http.Response {
+				t.Helper()
+				body := bytes.NewBufferString(`{"token":"` + cmp.Or(tc.token, tc.authKey) + `"}`)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/ui/session/login", body)
+				require.NoError(t, err)
+				req.Host = host
+				req.Header.Set("Origin", origin)
+				req.Header.Set("Content-Type", "application/json")
+				return do(req)
+			}
+			for _, raw := range []string{plain, secure} {
+				origin, err := url.Parse(raw)
+				require.NoError(t, err)
+				resp := login(origin.Host, raw)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				require.Len(t, resp.Cookies(), 1)
+				cookie := resp.Cookies()[0]
+				a.Equal(origin.Scheme == "https", cookie.Secure)
+				var credentials WebSessionCredentials
+				require.NoError(t, json.UnmarshalRead(resp.Body, &credentials))
+
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/api/status", nil)
+				require.NoError(t, err)
+				req.Host = origin.Host
+				req.AddCookie(cookie)
+				req.Header.Set(WebSessionHeader, credentials.Session)
+				a.Equal(http.StatusOK, do(req).StatusCode)
+
+				req.Method = http.MethodDelete
+				req.URL.Path = "/api/ui/session"
+				req.Header.Set("Origin", raw)
+				req.Header.Set(WebCSRFHeader, credentials.CSRF)
+				logout := do(req)
+				require.Equal(t, http.StatusNoContent, logout.StatusCode)
+				require.Len(t, logout.Cookies(), 1)
+				a.Equal(cookie.Secure, logout.Cookies()[0].Secure)
+			}
+		})
+	}
 }

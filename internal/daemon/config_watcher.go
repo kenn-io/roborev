@@ -43,7 +43,8 @@ func (sc *StaticConfig) Config() *config.Config {
 // review_context_count, prompt_retention_days, job_log_retention_days,
 // max_workers.
 //
-// Settings requiring restart: auth_key, server_addr, ci.github_api_url,
+// Settings requiring restart: auth_key, auth_key_file, ROBOREV_AUTH_KEY,
+// ROBOREV_AUTH_KEY_FILE, server_addr, ci.github_api_url,
 // [web], [sync] section.
 // These are read at startup and the running values are preserved even if the
 // config file changes. The config object may show file values after reload,
@@ -223,7 +224,6 @@ func (cw *ConfigWatcher) reloadConfig() error {
 	if err != nil {
 		return err
 	}
-
 	cw.cfgMu.Lock()
 	oldCfg := cw.cfg
 	requestedWeb := newCfg.Web
@@ -249,7 +249,7 @@ func (cw *ConfigWatcher) reloadConfig() error {
 
 	// Log what changed (for debugging)
 	logConfigChanges(oldCfg, newCfg)
-	if requestedWeb != oldCfg.Web {
+	if !reflect.DeepEqual(requestedWeb, oldCfg.Web) {
 		log.Printf("Config change: [web] settings changed (requires daemon restart to take effect)")
 	}
 	if requestedMCP != oldCfg.MCP {

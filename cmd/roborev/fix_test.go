@@ -659,7 +659,7 @@ func TestPostFixWritesAuthDenialDoesNotAttemptRecovery(t *testing.T) {
 			}
 
 			require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
-			require.ErrorContains(t, err, "check auth_key in the global config")
+			require.ErrorContains(t, err, "check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)")
 			assert.EqualValues(t, 1, deniedPosts.Load())
 			assert.False(t, recoveryAttempted.Load())
 		})
