@@ -306,275 +306,235 @@ func installFakeAgentsview(t *testing.T, script string) {
 	require.NoError(t, err)
 }
 
-func TestFetchForSessionUsesSessionUsage(t *testing.T) {
-	// The script errors on any other subcommand, so reaching the JSON
-	// proves command selection.
-	installFakeAgentsview(t, `#!/bin/sh
-if [ "$*" = "session usage s --format json --no-sync" ]; then
-  echo '{"session_id":"s","agent":"codex","total_output_tokens":28800,"peak_context_tokens":118000,"cost_usd":0.42,"has_cost":true}'
-  exit 0
-fi
-echo "unexpected args: $@" >&2
-exit 99
-`)
-
-	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
-	require.NoError(t, err)
-	require.NotNil(t, usage)
-	assert.Equal(t, int64(28800), usage.OutputTokens)
-	assert.Equal(t, int64(118000), usage.PeakContextTokens)
-	assert.True(t, usage.HasCost)
-	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
-}
-
-func TestFetchForSessionWithConfigUsesHTTPEndpoint(t *testing.T) {
-	var gotPath string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.EscapedPath()
-		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "application/json", r.Header.Get("Accept"))
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"session_id":"codex:s/1","agent":"codex",`+
-			`"project":"roborev","total_output_tokens":28800,`+
-			`"peak_context_tokens":118000,"has_token_data":true,`+
-			`"cost_usd":0.42,"has_cost":true}`)
-	}))
-	t.Cleanup(server.Close)
-
-	usage, err := FetchForSessionWithConfig(
-		t.Context(), "codex:s/1",
-		FetchConfig{
-			Endpoint: server.URL + "/api/v1/sessions/{session_id}/usage",
-			Timeout:  time.Second,
-		},
-	)
-
-	require.NoError(t, err)
-	require.NotNil(t, usage)
-	assert.Equal(t, "/api/v1/sessions/codex:s%2F1/usage", gotPath)
-	assert.Equal(t, int64(28800), usage.OutputTokens)
-	assert.Equal(t, int64(118000), usage.PeakContextTokens)
-	assert.True(t, usage.HasCost)
-	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
-}
-
-func TestFetchForSessionWithConfigHonorsUsageFlags(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"session_id":"s","agent":"codex",`+
-			`"total_output_tokens":999,"peak_context_tokens":888,`+
-			`"has_token_data":false,"cost_usd":0.0,"has_cost":true}`)
-	}))
-	t.Cleanup(server.Close)
-
-	usage, err := FetchForSessionWithConfig(
-		t.Context(), "s",
-		FetchConfig{
-			Endpoint: server.URL + "/usage/{session_id}",
-			Timeout:  time.Second,
-		},
-	)
-
-	require.NoError(t, err)
-	require.NotNil(t, usage)
-	assert.Zero(t, usage.OutputTokens)
-	assert.Zero(t, usage.PeakContextTokens)
-	assert.True(t, usage.HasCost)
-	assert.InDelta(t, 0.0, usage.CostUSD, 1e-9)
-}
-
-func TestFetchForSessionWithConfigHTTPNotFoundMeansNoUsage(t *testing.T) {
-	server := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(server.Close)
-
-	usage, err := FetchForSessionWithConfig(
-		t.Context(), "missing",
-		FetchConfig{
-			Endpoint: server.URL + "/usage/{session_id}",
-			Timeout:  time.Second,
-		},
-	)
-
-	require.NoError(t, err)
-	assert.Nil(t, usage)
-}
-
-func TestFetchForSessionWithConfigHTTPStatusErrorReportsExactStatus(t *testing.T) {
+func TestFetchForSessionWithConfigHTTP(t *testing.T) {
 	tests := []struct {
-		name   string
-		status int
-		body   string
+		name         string
+		sessionID    string
+		templatePath string
+		status       int
+		body         string
+		wantPath     string
+		wantUsage    *Usage
+		wantErrSubs  []string
 	}{
 		{
-			name:   "unauthorized",
-			status: http.StatusUnauthorized,
-			body:   `{"error":{"code":"unauthorized"}}`,
+			name:         "fetches usage and escapes session ID",
+			sessionID:    "codex:s/1",
+			templatePath: "/api/v1/sessions/{session_id}/usage",
+			status:       http.StatusOK,
+			body: `{"session_id":"codex:s/1","agent":"codex","project":"roborev",` +
+				`"total_output_tokens":28800,"peak_context_tokens":118000,` +
+				`"has_token_data":true,"cost_usd":0.42,"has_cost":true}`,
+			wantPath:  "/api/v1/sessions/codex:s%2F1/usage",
+			wantUsage: &Usage{OutputTokens: 28800, PeakContextTokens: 118000, CostUSD: 0.42, HasCost: true},
 		},
 		{
-			name:   "unprocessable entity",
-			status: http.StatusUnprocessableEntity,
-			body:   `{"error":{"code":"invalid_session_id"}}`,
+			name:   "honors has_token_data false with zero cost",
+			status: http.StatusOK,
+			body: `{"session_id":"s","agent":"codex","total_output_tokens":999,` +
+				`"peak_context_tokens":888,"has_token_data":false,"cost_usd":0.0,"has_cost":true}`,
+			wantUsage: &Usage{HasCost: true},
 		},
 		{
-			name:   "internal server error",
-			status: http.StatusInternalServerError,
-			body:   `{"error":{"code":"usage_query_failed"}}`,
+			name:      "not found returns nil usage",
+			sessionID: "missing",
+			status:    http.StatusNotFound,
 		},
 		{
-			name:   "service unavailable without body",
-			status: http.StatusServiceUnavailable,
-			body:   "",
+			name:        "unauthorized",
+			status:      http.StatusUnauthorized,
+			body:        `{"error":{"code":"unauthorized"}}`,
+			wantErrSubs: []string{"HTTP 401 Unauthorized", `{"error":{"code":"unauthorized"}}`},
+		},
+		{
+			name:        "unprocessable entity",
+			status:      http.StatusUnprocessableEntity,
+			body:        `{"error":{"code":"invalid_session_id"}}`,
+			wantErrSubs: []string{"HTTP 422 Unprocessable Entity", `{"error":{"code":"invalid_session_id"}}`},
+		},
+		{
+			name:        "internal server error",
+			status:      http.StatusInternalServerError,
+			body:        `{"error":{"code":"usage_query_failed"}}`,
+			wantErrSubs: []string{"HTTP 500 Internal Server Error", `{"error":{"code":"usage_query_failed"}}`},
+		},
+		{
+			name:        "service unavailable without body",
+			status:      http.StatusServiceUnavailable,
+			wantErrSubs: []string{"HTTP 503 Service Unavailable"},
+		},
+		{
+			name:        "rejects bad schema",
+			status:      http.StatusOK,
+			body:        `{"session_id":"s","has_token_data":true,"has_cost":false}`,
+			wantErrSubs: []string{"missing token counts"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if tt.body == "" {
-					w.WriteHeader(tt.status)
+			var gotPath string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.EscapedPath()
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "application/json", r.Header.Get("Accept"))
+				if tt.status != http.StatusOK {
+					if tt.body == "" {
+						w.WriteHeader(tt.status)
+						return
+					}
+					http.Error(w, tt.body, tt.status)
 					return
 				}
-				http.Error(w, tt.body, tt.status)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, tt.body)
 			}))
 			t.Cleanup(server.Close)
 
-			usage, err := FetchForSessionWithConfig(
-				t.Context(), "s",
-				FetchConfig{
-					Endpoint: server.URL + "/usage/{session_id}",
-					Timeout:  time.Second,
-				},
-			)
-
-			require.Error(t, err)
-			assert.Nil(t, usage)
-			assert.Contains(t, err.Error(), fmt.Sprintf("HTTP %d %s", tt.status, http.StatusText(tt.status)))
-			if tt.body != "" {
-				assert.Contains(t, err.Error(), tt.body)
+			sessionID := tt.sessionID
+			if sessionID == "" {
+				sessionID = "s"
 			}
-		})
-	}
-}
+			tpl := tt.templatePath
+			if tpl == "" {
+				tpl = "/usage/{session_id}"
+			}
 
-func TestFetchForSessionWithConfigRejectsBadSchema(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"session_id":"s","has_token_data":true,"has_cost":false}`)
-	}))
-	t.Cleanup(server.Close)
-
-	usage, err := FetchForSessionWithConfig(
-		t.Context(), "s",
-		FetchConfig{
-			Endpoint: server.URL + "/usage/{session_id}",
-			Timeout:  time.Second,
-		},
-	)
-
-	require.Error(t, err)
-	assert.Nil(t, usage)
-	assert.Contains(t, err.Error(), "missing token counts")
-}
-
-func TestFetchForSessionFallsBackWithoutNoSync(t *testing.T) {
-	calls := filepath.Join(t.TempDir(), "calls")
-	t.Setenv("AGENTSVIEW_TEST_CALLS", calls)
-	installFakeAgentsview(t, `#!/bin/sh
-printf '%s\n' "$*" >> "$AGENTSVIEW_TEST_CALLS"
-case "$*" in
-  "session usage s --format json --no-sync")
-    echo "unknown flag: --no-sync" >&2
-    exit 1
-    ;;
-  "session usage s --format json")
-    echo '{"session_id":"s","total_output_tokens":1000,"peak_context_tokens":2000,"cost_usd":0.42,"has_cost":true}'
-    exit 0
-    ;;
-esac
-echo "unexpected args: $@" >&2
-exit 99
-`)
-
-	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
-	require.NoError(t, err)
-	assert.Equal(t, &Usage{
-		OutputTokens: 1000, PeakContextTokens: 2000,
-		CostUSD: 0.42, HasCost: true,
-	}, usage)
-	got, err := os.ReadFile(calls)
-	require.NoError(t, err)
-	assert.Equal(t, "session usage s --format json --no-sync\nsession usage s --format json\n", string(got))
-}
-
-func TestFetchForSessionFallsBackToTokenUse(t *testing.T) {
-	for _, message := range []string{
-		"unknown command: session usage",
-		"unknown subcommand: usage",
-	} {
-		t.Run(message, func(t *testing.T) {
-			installFakeAgentsview(t, fmt.Sprintf(`#!/bin/sh
-case "$*" in
-  "session usage s --format json --no-sync")
-    echo %q >&2
-    exit 1
-    ;;
-  "token-use s")
-    echo '{"session_id":"s","total_output_tokens":1000,"peak_context_tokens":2000}'
-    exit 0
-    ;;
-esac
-echo "unexpected args: $@" >&2
-exit 99
-`, message))
-
-			usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
+			usage, err := FetchForSessionWithConfig(t.Context(), sessionID, FetchConfig{
+				Endpoint: server.URL + tpl,
+				Timeout:  time.Second,
+			})
+			if len(tt.wantErrSubs) > 0 {
+				require.Error(t, err)
+				assert.Nil(t, usage)
+				for _, sub := range tt.wantErrSubs {
+					assert.Contains(t, err.Error(), sub)
+				}
+				return
+			}
 			require.NoError(t, err)
-			assert.Equal(t, &Usage{OutputTokens: 1000, PeakContextTokens: 2000}, usage)
+			if tt.wantPath != "" {
+				assert.Equal(t, tt.wantPath, gotPath)
+			}
+			assert.Equal(t, tt.wantUsage, usage)
 		})
 	}
 }
 
-func TestFetchForSessionDoesNotFallbackOnUsageFailure(t *testing.T) {
-	for _, message := range []string{
-		"usage query failed",
-		"unknown flag: --format",
-	} {
-		t.Run(message, func(t *testing.T) {
-			calls := filepath.Join(t.TempDir(), "calls")
-			t.Setenv("AGENTSVIEW_TEST_CALLS", calls)
-			installFakeAgentsview(t, fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' "$*" >> "$AGENTSVIEW_TEST_CALLS"
-echo %q >&2
-exit 1
-`, message))
-
-			usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
-			require.Error(t, err)
-			assert.Nil(t, usage)
-			assert.Contains(t, err.Error(), message)
-			got, err := os.ReadFile(calls)
-			require.NoError(t, err)
-			assert.Equal(t, "session usage s --format json --no-sync\n", string(got))
-		})
-	}
-}
-
-func TestFetchForSessionExitCodesMeanNoUsage(t *testing.T) {
-	// Exit 2 (not found) and 3 (no token/cost data) are not errors:
-	// FetchForSessionWithConfig returns (nil, nil) for both.
-	for _, code := range []int{2, 3} {
-		t.Run(fmt.Sprintf("exit%d", code), func(t *testing.T) {
-			installFakeAgentsview(t, fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "version" ]; then
-  echo "agentsview v0.30.0 (commit abc, built 2026-05-23)"
+func TestFetchForSessionCLI(t *testing.T) {
+	tests := []struct {
+		name        string
+		sessionID   string
+		script      string
+		wantUsage   *Usage
+		wantCalls   string
+		wantErrSubs []string
+	}{
+		{
+			name: "uses session usage subcommand",
+			script: `if [ "$*" = "session usage s --format json --no-sync" ]; then
+  echo '{"session_id":"s","agent":"codex","total_output_tokens":28800,"peak_context_tokens":118000,"cost_usd":0.42,"has_cost":true}'
   exit 0
 fi
-exit %d
-`, code))
+echo "unexpected args: $@" >&2; exit 99`,
+			wantUsage: &Usage{OutputTokens: 28800, PeakContextTokens: 118000, CostUSD: 0.42, HasCost: true},
+		},
+		{
+			name: "falls back without --no-sync",
+			script: `printf '%s\n' "$*" >> "$AGENTSVIEW_TEST_CALLS"
+case "$*" in
+  "session usage s --format json --no-sync") echo "unknown flag: --no-sync" >&2; exit 1 ;;
+  "session usage s --format json") echo '{"session_id":"s","total_output_tokens":1000,"peak_context_tokens":2000,"cost_usd":0.42,"has_cost":true}'; exit 0 ;;
+esac
+echo "unexpected args: $@" >&2; exit 99`,
+			wantUsage: &Usage{OutputTokens: 1000, PeakContextTokens: 2000, CostUSD: 0.42, HasCost: true},
+			wantCalls: "session usage s --format json --no-sync\nsession usage s --format json\n",
+		},
+		{
+			name: "falls back to token-use on unknown command",
+			script: `case "$*" in
+  "session usage s --format json --no-sync") echo "unknown command: session usage" >&2; exit 1 ;;
+  "token-use s") echo '{"session_id":"s","total_output_tokens":1000,"peak_context_tokens":2000}'; exit 0 ;;
+esac
+echo "unexpected args: $@" >&2; exit 99`,
+			wantUsage: &Usage{OutputTokens: 1000, PeakContextTokens: 2000},
+		},
+		{
+			name: "falls back to token-use on unknown subcommand",
+			script: `case "$*" in
+  "session usage s --format json --no-sync") echo "unknown subcommand: usage" >&2; exit 1 ;;
+  "token-use s") echo '{"session_id":"s","total_output_tokens":1000,"peak_context_tokens":2000}'; exit 0 ;;
+esac
+echo "unexpected args: $@" >&2; exit 99`,
+			wantUsage: &Usage{OutputTokens: 1000, PeakContextTokens: 2000},
+		},
+		{
+			name: "does not fallback on usage query failure",
+			script: `printf '%s\n' "$*" >> "$AGENTSVIEW_TEST_CALLS"
+echo "usage query failed" >&2; exit 1`,
+			wantCalls:   "session usage s --format json --no-sync\n",
+			wantErrSubs: []string{"usage query failed"},
+		},
+		{
+			name: "does not fallback on unknown --format flag",
+			script: `printf '%s\n' "$*" >> "$AGENTSVIEW_TEST_CALLS"
+echo "unknown flag: --format" >&2; exit 1`,
+			wantCalls:   "session usage s --format json --no-sync\n",
+			wantErrSubs: []string{"unknown flag: --format"},
+		},
+		{
+			name:      "exit 2 means not found",
+			sessionID: "missing",
+			script:    `exit 2`,
+		},
+		{
+			name:      "exit 3 means no usage",
+			sessionID: "missing",
+			script:    `exit 3`,
+		},
+		{
+			name:      "parses microdollar cost envelope",
+			script:    `echo '{"session_id":"s","agent":"codex","total_output_tokens":4762,"peak_context_tokens":70092,"has_token_data":true,"cost_usd":null,"cost":{"microdollars":598641},"has_cost":true,"cost_source":"computed"}'`,
+			wantUsage: &Usage{OutputTokens: 4762, PeakContextTokens: 70092, CostUSD: 0.598641, HasCost: true},
+		},
+		{
+			// An unpriced session must not be recorded as a $0 review.
+			name:      "has_cost without amount drops cost",
+			script:    `echo '{"session_id":"s","agent":"codex","total_output_tokens":300,"peak_context_tokens":5000,"has_token_data":true,"has_cost":true}'`,
+			wantUsage: &Usage{OutputTokens: 300, PeakContextTokens: 5000},
+		},
+		{
+			name:   "has_cost without amount or tokens means no usage",
+			script: `echo '{"session_id":"s","agent":"codex","has_token_data":false,"has_cost":true}'`,
+		},
+	}
 
-			usage, err := FetchForSessionWithConfig(t.Context(), "missing", FetchConfig{})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("AGENTSVIEW_TEST_CALLS", calls)
+			installFakeAgentsview(t, "#!/bin/sh\n"+tt.script+"\n")
+
+			sessionID := tt.sessionID
+			if sessionID == "" {
+				sessionID = "s"
+			}
+			usage, err := FetchForSessionWithConfig(t.Context(), sessionID, FetchConfig{})
+			if tt.wantCalls != "" {
+				got, readErr := os.ReadFile(calls)
+				require.NoError(t, readErr)
+				assert.Equal(t, tt.wantCalls, string(got))
+			}
+			if len(tt.wantErrSubs) > 0 {
+				require.Error(t, err)
+				assert.Nil(t, usage)
+				for _, sub := range tt.wantErrSubs {
+					assert.Contains(t, err.Error(), sub)
+				}
+				return
+			}
 			require.NoError(t, err)
-			assert.Nil(t, usage)
+			assert.Equal(t, tt.wantUsage, usage)
 		})
 	}
 }
@@ -598,17 +558,10 @@ func TestFetchForSessionFallbackErrors(t *testing.T) {
 				}
 				installFakeAgentsview(t, fmt.Sprintf(`#!/bin/sh
 case "$*" in
-  "session usage s --format json --no-sync")
-    echo %q >&2
-    exit 1
-    ;;
-  %q)
-    printf '%%s' %q >&2
-    exit %d
-    ;;
+  "session usage s --format json --no-sync") echo %q >&2; exit 1 ;;
+  %q) printf '%%s' %q >&2; exit %d ;;
 esac
-echo "unexpected args: $@" >&2
-exit 99
+echo "unexpected args: $@" >&2; exit 99
 `, unsupported, command, result.stderr, result.code))
 
 				usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
@@ -626,34 +579,20 @@ exit 99
 	}
 }
 
-func TestFetchForSessionSkipsMissingAgentsviewByDefault(t *testing.T) {
+func TestFetchForSessionMissingAgentsview(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("PATH handling differs on Windows")
 	}
-
 	t.Setenv("PATH", t.TempDir())
 
 	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
-
 	require.NoError(t, err)
 	assert.Nil(t, usage)
-}
 
-func TestFetchForSessionWithConfigRequiresAgentsviewWhenRequested(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("PATH handling differs on Windows")
-	}
-
-	t.Setenv("PATH", t.TempDir())
-
-	usage, err := FetchForSessionWithConfig(
-		t.Context(), "s", FetchConfig{RequireCLI: true},
-	)
-
-	require.Error(t, err)
-	assert.Nil(t, usage)
+	usage, err = FetchForSessionWithConfig(t.Context(), "s", FetchConfig{RequireCLI: true})
 	require.ErrorIs(t, err, ErrUsageProviderUnavailable)
 	assert.Contains(t, err.Error(), "agentsview lookup")
+	assert.Nil(t, usage)
 }
 
 // agentsview v0.39.0 moved the cost from a "cost_usd" float to a
@@ -764,60 +703,6 @@ func TestUsageFromSessionPayloadCostShapes(t *testing.T) {
 			assert.InDelta(t, tt.wantUSD, usage.CostUSD, 1e-9)
 		})
 	}
-}
-
-func TestFetchForSessionCLIParsesMicrodollarCost(t *testing.T) {
-	installFakeAgentsview(t, `#!/bin/sh
-if [ "$1" = "session" ] && [ "$2" = "usage" ]; then
-  echo '{"session_id":"s","agent":"codex","total_output_tokens":4762,"peak_context_tokens":70092,"has_token_data":true,"cost_usd":null,"cost":{"microdollars":598641},"has_cost":true,"cost_source":"computed"}'
-  exit 0
-fi
-echo "unexpected args: $@" >&2
-exit 99
-`)
-
-	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
-	require.NoError(t, err)
-	require.NotNil(t, usage)
-	assert.Equal(t, int64(4762), usage.OutputTokens)
-	assert.Equal(t, int64(70092), usage.PeakContextTokens)
-	assert.True(t, usage.HasCost)
-	assert.InDelta(t, 0.598641, usage.CostUSD, 1e-9)
-}
-
-// An unpriced session must not be recorded as a $0 review: dropping the cost
-// flag keeps it out of the priced numerator instead of deflating the total.
-func TestFetchForSessionCLIHasCostWithoutAmountDropsCost(t *testing.T) {
-	installFakeAgentsview(t, `#!/bin/sh
-if [ "$1" = "session" ] && [ "$2" = "usage" ]; then
-  echo '{"session_id":"s","agent":"codex","total_output_tokens":300,"peak_context_tokens":5000,"has_token_data":true,"has_cost":true}'
-  exit 0
-fi
-echo "unexpected args: $@" >&2
-exit 99
-`)
-
-	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
-	require.NoError(t, err)
-	require.NotNil(t, usage)
-	assert.Equal(t, int64(300), usage.OutputTokens)
-	assert.False(t, usage.HasCost)
-	assert.Zero(t, usage.CostUSD)
-}
-
-func TestFetchForSessionCLIHasCostWithoutAmountOrTokensMeansNoUsage(t *testing.T) {
-	installFakeAgentsview(t, `#!/bin/sh
-if [ "$1" = "session" ] && [ "$2" = "usage" ]; then
-  echo '{"session_id":"s","agent":"codex","has_token_data":false,"has_cost":true}'
-  exit 0
-fi
-echo "unexpected args: $@" >&2
-exit 99
-`)
-
-	usage, err := FetchForSessionWithConfig(t.Context(), "s", FetchConfig{})
-	require.NoError(t, err)
-	assert.Nil(t, usage)
 }
 
 func TestToJSON(t *testing.T) {
