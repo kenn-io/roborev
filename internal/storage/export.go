@@ -519,7 +519,7 @@ func (row exportReviewRow) toExportReview(profile ExportProfile, machineID uuid.
 		CommitSHA:           stringPtrNonEmpty(row.exportCommitSHA()),
 		PRNumber:            int64PtrValid(row.ciPRNumber),
 		Agent:               row.agent,
-		Model:               stringPtrNonEmpty(nullStringValue(row.model)),
+		Model:               stringPtrNonEmpty(row.model.String),
 		Cost:                parseExportCost(row.tokenUsage),
 		Subagents:           []ExportSubagent{},
 		Experiments:         []ExperimentAssignment{},
@@ -564,7 +564,7 @@ func (row exportReviewRow) exportCommitSHA() string {
 	}
 	switch row.jobType {
 	case JobTypeReview:
-		return nullStringValue(row.commitSHA)
+		return row.commitSHA.String
 	case JobTypeRange, JobTypeSynthesis:
 		return rangeEndSHA(row.gitRef)
 	default:
@@ -614,7 +614,7 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 			&finishedAt, &tokenUsage, &resumeSource, &nonVoting); err != nil {
 			return nil, err
 		}
-		name := nullStringValue(memberName)
+		name := memberName.String
 		if name == "" {
 			name = agentName
 		}
@@ -623,8 +623,8 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 			Name:        name,
 			NonVoting:   nonVoting,
 			Agent:       agentName,
-			Model:       stringPtrNonEmpty(nullStringValue(model)),
-			ReviewType:  stringPtrNonEmpty(nullStringValue(reviewType)),
+			Model:       stringPtrNonEmpty(model.String),
+			ReviewType:  stringPtrNonEmpty(reviewType.String),
 			Verdict:     exportVerdict(verdictBool),
 			CompletedAt: formatExportTime(parseSQLiteTime(completedAt)),
 			DurationMS:  exportDurationMS(startedAt, finishedAt),
@@ -744,13 +744,6 @@ func firstNonEmpty(values ...sql.NullString) string {
 		}
 	}
 	return ""
-}
-
-func nullStringValue(v sql.NullString) string {
-	if !v.Valid {
-		return ""
-	}
-	return v.String
 }
 
 func rangeEndSHA(ref string) string {

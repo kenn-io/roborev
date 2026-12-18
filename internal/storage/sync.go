@@ -1125,12 +1125,12 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 				AND review_jobs.rubric_sha256 IS excluded.rubric_sha256
 				AND review_jobs.updated_at IS excluded.updated_at
 			)
-	`, j.UUID, repoID, commitID, j.GitRef, nullStr(j.Branch), nullStr(j.SessionID), nullStr(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullStr(j.Model), nullStr(j.Provider), nullStr(j.RequestedModel), nullStr(j.RequestedProvider), j.Reasoning, j.JobType,
-		j.ReviewType, nullStr(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.EnqueuedAt.Format(time.RFC3339Nano),
+	`, j.UUID, repoID, commitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), j.Reasoning, j.JobType,
+		j.ReviewType, nullString(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.EnqueuedAt.Format(time.RFC3339Nano),
 		nullTimeStr(j.StartedAt), nullTimeStr(j.FinishedAt),
-		nullStr(dirtyFilesJSON), nullStr(j.Error), nullStr(j.TokenUsage),
-		nullStr(j.WorktreePath), nullStr(j.Source), normalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,
-		j.PanelRunUUID, nullStr(j.PanelRole), nullStr(j.PanelName), nullStr(j.PanelMemberName), j.PanelMemberIndex, nullStr(j.PanelMemberConfigJSON), j.NonVoting, j.RubricSHA256,
+		nullString(dirtyFilesJSON), nullString(j.Error), nullString(j.TokenUsage),
+		nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,
+		j.PanelRunUUID, nullString(j.PanelRole), nullString(j.PanelName), nullString(j.PanelMemberName), j.PanelMemberIndex, nullString(j.PanelMemberConfigJSON), j.NonVoting, j.RubricSHA256,
 		j.SourceMachineID, j.UpdatedAt.Format(time.RFC3339Nano), now, s.db.attempts.active[localID] != nil, now, attemptOrder < 0)
 	if err != nil {
 		return false, err
@@ -1320,7 +1320,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			synced_at = ?
 			WHERE (json_extract(excluded.structured_output, '$.legacy') IS NULL OR reviews.structured_output IS NULL OR json_extract(reviews.structured_output, '$.legacy') IS NOT NULL)
 	`, r.UUID, jobID, r.Agent, r.Output, r.Closed,
-		verdictBool, nullStr(string(r.StructuredOutput)), r.ReviewedFileCount, r.ExcludedFileCount,
+		verdictBool, nullString(string(r.StructuredOutput)), r.ReviewedFileCount, r.ExcludedFileCount,
 		r.UpdatedByMachineID, r.CreatedAt.Format(time.RFC3339), r.UpdatedAt.Format(time.RFC3339Nano), now, now)
 	if err != nil {
 		return false, err
@@ -1600,13 +1600,6 @@ func (s *pullSession) getOrCreateCommitByRepoAndSHA(ctx context.Context, repoID 
 }
 
 // nullStr returns nil if s is empty, otherwise returns s
-func nullStr(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
-}
-
 // nullTimeStr formats a time pointer or returns nil
 func nullTimeStr(t *time.Time) any {
 	if t == nil {
