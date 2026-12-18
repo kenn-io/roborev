@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -653,52 +654,16 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 	seen := make(map[int64]bool)
 
 	for {
-		// When the branch was auto-resolved (not passed via --branch),
-		// skip the API-level branch filter so jobs from merged branches
-		// are included. filterReachableJobs handles the actual
-		// filtering via commit-graph reachability.
-		apiBranch := branch
-		if !explicitBranch {
-			apiBranch = ""
-		}
-		jobs, err := queryOpenJobs(ctx, roots.mainRepoRoot, apiBranch)
+		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
 		if err != nil {
 			return err
 		}
-		// --all-branches: skip filtering, user wants everything.
-		// --branch X: pass branch so filterReachableJobs uses
-		// branch-field matching (cross-branch from worktree).
-		// Default: pass "" so filterReachableJobs uses commit-graph
-		// reachability for SHA/range refs.
-		if !allBranches {
-			filterBranch := ""
-			if explicitBranch {
-				filterBranch = branch
-			}
-			jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
-		}
-
-		// Filter out jobs we've already processed
-		var newIDs []int64
-		for _, j := range jobs {
-			if !seen[j.ID] {
-				newIDs = append(newIDs, j.ID)
-			}
-		}
-
 		if len(newIDs) == 0 {
 			if len(seen) == 0 && !opts.quiet {
 				cmd.Println("No open jobs found.")
 				printOutsideRepoHint(ctx, cmd, roots)
 			}
 			return nil
-		}
-
-		// API returns newest first; reverse to process oldest first by default
-		if !newestFirst {
-			for i, j := 0, len(newIDs)-1; i < j; i, j = i+1, j-1 {
-				newIDs[i], newIDs[j] = newIDs[j], newIDs[i]
-			}
 		}
 
 		if !opts.quiet {
@@ -716,6 +681,41 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 			return nil
 		}
 	}
+}
+
+// discoverOpenJobIDs returns the IDs of open fix candidates for the current
+// repository that are not in seen, oldest first unless newestFirst.
+func discoverOpenJobIDs(
+	ctx context.Context, roots currentRepoRoots, branch string,
+	allBranches, explicitBranch, newestFirst bool, seen map[int64]bool,
+) ([]int64, error) {
+	// When the branch was auto-resolved (not passed via --branch), skip the
+	// API-level branch filter so jobs from merged branches are included.
+	// filterReachableJobs then uses commit-graph reachability for SHA/range
+	// refs; with --branch X it uses branch-field matching (cross-branch from
+	// a worktree). --all-branches skips filtering: the user wants everything.
+	filterBranch := ""
+	if explicitBranch {
+		filterBranch = branch
+	}
+	jobs, err := queryOpenJobs(ctx, roots.mainRepoRoot, filterBranch)
+	if err != nil {
+		return nil, err
+	}
+	if !allBranches {
+		jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
+	}
+	var ids []int64
+	for _, j := range jobs {
+		if !seen[j.ID] {
+			ids = append(ids, j.ID)
+		}
+	}
+	// The API returns newest first.
+	if !newestFirst {
+		slices.Reverse(ids)
+	}
+	return ids, nil
 }
 
 // filterReachableJobs returns only those jobs relevant to the current worktree
@@ -957,37 +957,10 @@ func runFixList(
 		return err
 	}
 
-	// When the branch was auto-resolved, skip the API-level branch
-	// filter so jobs from merged branches are included.
-	apiBranch := branch
-	if !explicitBranch {
-		apiBranch = ""
-	}
-	jobs, err := queryOpenJobs(ctx, roots.mainRepoRoot, apiBranch)
+	jobIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, nil)
 	if err != nil {
 		return err
 	}
-	if !allBranches {
-		filterBranch := ""
-		if explicitBranch {
-			filterBranch = branch
-		}
-		jobs = filterReachableJobs(ctx,
-			roots.worktreeRoot, filterBranch, jobs,
-		)
-	}
-
-	jobIDs := make([]int64, len(jobs))
-	for i, j := range jobs {
-		jobIDs[i] = j.ID
-	}
-
-	if !newestFirst {
-		for i, j := 0, len(jobIDs)-1; i < j; i, j = i+1, j-1 {
-			jobIDs[i], jobIDs[j] = jobIDs[j], jobIDs[i]
-		}
-	}
-
 	if len(jobIDs) == 0 {
 		cmd.Println("No open jobs found.")
 		printOutsideRepoHint(ctx, cmd, roots)
@@ -1195,13 +1168,6 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		}
 		implementationPrompt, planErr = planFix(ctx, cmd, repoRoot, tracker.base, planningPrompt, implementationPrompt, []int64{jobID}, opts, fixCfg)
 		if planErr != nil {
-			if opts.classify != nil {
-				classification := opts.classify(agent.CanonicalName(tracker.base.Name()), planErr.Error())
-				switch classification.Kind {
-				case agent.LimitKindQuota, agent.LimitKindSession:
-					return &agentLimitError{Classification: classification}
-				}
-			}
 			return planErr
 		}
 		if opts.planOnly {
@@ -1220,34 +1186,57 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 	if err != nil {
 		return err
 	}
+	result, err := runFixStep(ctx, cmd, tracker, opts, addr, resuming, fixJobParams{
+		RepoRoot:      repoRoot,
+		Agent:         currentAgent,
+		Metadata:      metadata,
+		FixGuidelines: fixCfg.FixGuidelines,
+	}, implementationPrompt)
+	if err != nil {
+		return err
+	}
+
+	responseText := buildFixOutcomeResponse(
+		result, "`roborev fix` command", fixCfg.FixGuidelines,
+	)
+	recordAndCloseFixJob(
+		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, opts.quiet,
+	)
+
+	return nil
+}
+
+// runFixStep runs the fix agent in p.Agent on fixPrompt, streams its output,
+// reports whether it committed, and enqueues a review of the fix commit at
+// addr. Quota and session limits come back as *agentLimitError; other agent
+// errors are returned after a warning.
+func runFixStep(
+	ctx context.Context, cmd *cobra.Command, tracker *fixSessionTracker,
+	opts fixOptions, addr string, resuming bool, p fixJobParams, fixPrompt string,
+) (*fixJobResult, error) {
+	agentName := p.Agent.Name()
 	if !opts.quiet {
 		if resuming {
 			cmd.Printf("Resuming session %s\n", shortSessionID(tracker.last))
 		}
-		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", currentAgent.Name())
+		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", agentName)
 	}
 
-	// Set up output
 	underlying := io.Discard
 	var fmtr *streamfmt.Formatter
 	if !opts.quiet {
 		fmtr = streamfmt.New(
 			cmd.OutOrStdout(),
 			streamfmt.WriterIsTerminal(cmd.OutOrStdout()),
-			streamfmt.DecoderForAgent(currentAgent.Name()),
+			streamfmt.DecoderForAgent(agentName),
 		)
 		underlying = fmtr
 	}
 	capture := tracker.CaptureWriter(underlying)
+	p.Output = capture
+	p.Classify = opts.classify
 
-	result, err := fixJobDirect(ctx, fixJobParams{
-		RepoRoot:      repoRoot,
-		Agent:         currentAgent,
-		Output:        capture,
-		Metadata:      metadata,
-		FixGuidelines: fixCfg.FixGuidelines,
-		Classify:      opts.classify,
-	}, implementationPrompt)
+	result, err := fixJobDirect(ctx, p, fixPrompt)
 	// Flush capture FIRST so session extraction completes before reading SessionID.
 	capture.Flush()
 	if fmtr != nil {
@@ -1259,62 +1248,46 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		// quota/session aborts; preserve it instead of re-classifying
 		// its user-facing message string.
 		if _, ok := errors.AsType[*agentLimitError](err); ok {
-			return err
+			return nil, err
 		}
-		cls := opts.classify(agent.CanonicalName(currentAgent.Name()), err.Error())
+		cls := opts.classify(agent.CanonicalName(agentName), err.Error())
 		switch cls.Kind {
 		case agent.LimitKindQuota, agent.LimitKindSession:
-			return &agentLimitError{Classification: cls}
+			return nil, &agentLimitError{Classification: cls}
 		case agent.LimitKindNone:
 			if err.Error() != "" && !opts.quiet {
 				flat := strings.ReplaceAll(err.Error(), "\n", " ")
 				cmd.PrintErrf(
 					"warning: unclassified agent error from %s: %s\n",
-					currentAgent.Name(),
+					agentName,
 					truncateString(flat, 200),
 				)
 			}
 		}
-		return err
+		return nil, err
 	}
 	tracker.Capture(capture.SessionID())
 
 	if !opts.quiet {
 		fmt.Fprintln(cmd.OutOrStdout())
-	}
-
-	// Report commit status
-	if !opts.quiet {
 		if result.CommitCreated {
 			cmd.Println("\nChanges committed successfully.")
 		} else if result.NoChanges {
 			cmd.Println("\nNo changes were made by the fix agent.")
-		} else {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
-				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
-			}
+		} else if hasChanges, err := gitrepo.HasUncommittedChanges(ctx, p.RepoRoot); err == nil && hasChanges {
+			cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
 		}
 	}
 
-	// Enqueue review for fix commit
 	if result.CommitCreated {
 		if !opts.quiet {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if err := enqueueIfNeeded(ctx, addr, repoRoot, result.NewCommitSHA); err != nil && !opts.quiet {
+		if err := enqueueIfNeeded(ctx, addr, p.RepoRoot, result.NewCommitSHA); err != nil && !opts.quiet {
 			cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", err)
 		}
 	}
-
-	responseText := buildFixOutcomeResponse(
-		result, "`roborev fix` command", fixCfg.FixGuidelines,
-	)
-	recordAndCloseFixJob(
-		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, opts.quiet,
-	)
-
-	return nil
+	return result, nil
 }
 
 // batchEntry holds a fetched job and its review for batch processing.
@@ -1356,34 +1329,10 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 
 	seen := make(map[int64]bool)
 	for {
-		apiBranch := branch
-		if !explicitBranch {
-			apiBranch = ""
+		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
+		if err != nil {
+			return err
 		}
-		jobs, queryErr := queryOpenJobs(ctx, roots.mainRepoRoot, apiBranch)
-		if queryErr != nil {
-			return queryErr
-		}
-		if !allBranches {
-			filterBranch := ""
-			if explicitBranch {
-				filterBranch = branch
-			}
-			jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
-		}
-
-		var newIDs []int64
-		for _, j := range jobs {
-			if !seen[j.ID] {
-				newIDs = append(newIDs, j.ID)
-			}
-		}
-		if !newestFirst {
-			for i, j := 0, len(newIDs)-1; i < j; i, j = i+1, j-1 {
-				newIDs[i], newIDs[j] = newIDs[j], newIDs[i]
-			}
-		}
-
 		if len(newIDs) == 0 {
 			if len(seen) == 0 && !opts.quiet {
 				cmd.Println("No open jobs found.")
@@ -1582,13 +1531,6 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 			fixPrompt, planErr = planFix(ctx, cmd, roots.worktreeRoot, tracker.base, planningPrompt, fixPrompt, batchJobIDs, opts, cfg)
 			if planErr != nil {
-				if opts.classify != nil {
-					classification := opts.classify(agent.CanonicalName(tracker.base.Name()), planErr.Error())
-					switch classification.Kind {
-					case agent.LimitKindQuota, agent.LimitKindSession:
-						return &agentLimitError{Classification: classification}
-					}
-				}
 				return planErr
 			}
 			if opts.planOnly {
@@ -1601,91 +1543,21 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			fixPrompt, cleanupPrompt = prepared.Prompt, prepared.Cleanup
 		}
 
-		if !opts.quiet {
-			if resuming {
-				cmd.Printf("Resuming session %s\n", shortSessionID(tracker.last))
-			}
-			cmd.Printf("Running fix agent (%s) to apply changes...\n\n", currentAgent.Name())
-		}
-
-		underlying := io.Discard
-		var fmtr *streamfmt.Formatter
-		if !opts.quiet {
-			fmtr = streamfmt.New(
-				cmd.OutOrStdout(),
-				streamfmt.WriterIsTerminal(cmd.OutOrStdout()),
-				streamfmt.DecoderForAgent(currentAgent.Name()),
-			)
-			underlying = fmtr
-		}
-		capture := tracker.CaptureWriter(underlying)
-
-		result, err := fixJobDirect(ctx, fixJobParams{
+		result, err := runFixStep(ctx, cmd, tracker, opts, batchAddr, resuming, fixJobParams{
 			RepoRoot:      roots.worktreeRoot,
 			Agent:         currentAgent,
-			Output:        capture,
 			Metadata:      metadata,
 			FixGuidelines: cfg.FixGuidelines,
-			Classify:      opts.classify,
 		}, fixPrompt)
 		if cleanupPrompt != nil {
 			cleanupPrompt()
 		}
-		// Flush capture FIRST so session extraction completes before reading SessionID.
-		capture.Flush()
-		if fmtr != nil {
-			fmtr.Flush()
-		}
 		if err != nil {
-			err = tracker.ResetAfterError(err)
-			// Preserve a retry-path agentLimitError without
-			// re-classifying its user-facing message string.
-			if _, ok := errors.AsType[*agentLimitError](err); ok {
-				return err
-			}
-			cls := opts.classify(agent.CanonicalName(currentAgent.Name()), err.Error())
-			switch cls.Kind {
-			case agent.LimitKindQuota, agent.LimitKindSession:
-				return &agentLimitError{Classification: cls}
-			case agent.LimitKindNone:
-				if err.Error() != "" && !opts.quiet {
-					flat := strings.ReplaceAll(err.Error(), "\n", " ")
-					cmd.PrintErrf(
-						"warning: unclassified agent error from %s: %s\n",
-						currentAgent.Name(),
-						truncateString(flat, 200),
-					)
-				}
-			}
-			if errors.Is(err, errStartFixSession) {
+			if _, ok := errors.AsType[*agentLimitError](err); ok || errors.Is(err, errStartFixSession) {
 				return err
 			}
 			cmd.Printf("Warning: error in batch %d: %v\n", i+1, err)
 			continue
-		}
-		tracker.Capture(capture.SessionID())
-
-		if !opts.quiet {
-			fmt.Fprintln(cmd.OutOrStdout())
-			if result.CommitCreated {
-				cmd.Println("Changes committed successfully.")
-			} else if result.NoChanges {
-				cmd.Println("No changes were made by the fix agent.")
-			} else {
-				if hasChanges, hcErr := gitrepo.HasUncommittedChanges(ctx, roots.worktreeRoot); hcErr == nil && hasChanges {
-					cmd.Println("Warning: Changes were made but not committed. Please review and commit manually.")
-				}
-			}
-		}
-
-		// Enqueue review for fix commit
-		if result.CommitCreated {
-			if !opts.quiet {
-				reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
-			}
-			if enqErr := enqueueIfNeeded(ctx, batchAddr, roots.worktreeRoot, result.NewCommitSHA); enqErr != nil && !opts.quiet {
-				cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", enqErr)
-			}
 		}
 
 		// Mark all jobs in this batch as closed
