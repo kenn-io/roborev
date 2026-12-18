@@ -25,8 +25,6 @@ import (
 
 	googlegithub "github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/assert"
-
-	// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/secretref"
 
@@ -39,6 +37,7 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 type ciPollerHarness struct {
 	DB       *storage.DB
 	RepoPath string
@@ -101,6 +100,17 @@ func (h *ciPollerHarness) stubProcessPRGit() {
 	h.Poller.gitFetchPRHeadFn = func(context.Context, string, string, []string) error { return nil }
 	h.Poller.mergeBaseFn = func(_, _, ref2 string) (string, error) { return "base-" + ref2, nil }
 	h.Poller.agentResolverFn = func(name string) (string, error) { return name, nil }
+}
+
+// newProcessPRHarness returns a harness whose poller runs processPR with one
+// security review by codex and no real git or agent lookups.
+func newProcessPRHarness(t *testing.T, identity string) *ciPollerHarness {
+	t.Helper()
+	h := newCIPollerHarness(t, identity)
+	h.Cfg.CI.ReviewTypes = []string{"security"}
+	h.Cfg.CI.Agents = []string{"codex"}
+	h.stubProcessPRGit()
+	return h
 }
 
 func stubCIPollerGitHubSideEffects(p *CIPoller) {
@@ -1119,11 +1129,8 @@ func TestCIPollerProcessPR_AuthorAndBranchFilters(t *testing.T) {
 func TestCIPollerReadsCollaboratorsOncePerPoll(t *testing.T) {
 	t.Setenv("GH_TOKEN", "test-token")
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.stubProcessPRGit()
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	baseSHA := repo.HeadSHA()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return baseSHA, nil }
@@ -1602,11 +1609,7 @@ func TestCIPollerFindLocalRepo_SkipsPlaceholders(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_WhitespaceReasoning(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
 	if err := os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"   \"\n"), 0o644); err != nil {
@@ -1627,11 +1630,7 @@ func TestCIPollerProcessPR_WhitespaceReasoning(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_InvalidReasoning(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
 	if err := os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"invalid\"\n"), 0o644); err != nil {
@@ -1652,11 +1651,7 @@ func TestCIPollerProcessPR_InvalidReasoning(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_IncludesHumanPRDiscussion(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	baseSHA := repo.HeadSHA()
@@ -1722,11 +1717,7 @@ func TestCIPollerProcessPR_IncludesHumanPRDiscussion(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_FallsBackWhenPromptPrebuildFails(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	baseSHA := repo.HeadSHA()
@@ -1759,12 +1750,8 @@ func TestCIPollerProcessPR_FallsBackWhenPromptPrebuildFails(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_PrebuildsCompletePrompt(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.DefaultMaxPromptSize = 10000
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
 
 	repo := testutil.InitTestGitRepo(t, h.RepoPath)
 	baseSHA := repo.HeadSHA()
@@ -2736,11 +2723,7 @@ func TestCIPollerProcessPR_RepoOverrides(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_MalformedRepoConfigFallsBackToGlobal(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
 	require.NoError(t, os.WriteFile(
@@ -2763,11 +2746,7 @@ func TestCIPollerProcessPR_MalformedRepoConfigFallsBackToGlobal(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_RepoConfigLoadFailureDoesNotSetConfigurationStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	statuses := h.CaptureCommitStatuses()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 	h.Poller.loadRepoConfigFn = func(string) (ciRepoConfigSource, error) {
@@ -2958,11 +2937,7 @@ func TestLoadCIRepoConfig_PropagatesParseError(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_SetsPendingCommitStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
 	captured := h.CaptureCommitStatuses()
@@ -3104,14 +3079,8 @@ func TestCIPollerDeferredStatusRepublishesWhenNeeded(t *testing.T) {
 
 func TestCIPollerProcessPR_ThrottlesRecentPR(t *testing.T) {
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "1h"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3176,14 +3145,8 @@ func TestCIPollerProcessPR_ThrottlesRecentPR(t *testing.T) {
 
 func TestCIPollerProcessPR_DistinguishesSameHeadReplayFromCrossHeadThrottle(t *testing.T) {
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "1h"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3220,14 +3183,8 @@ func TestCIPollerProcessPR_DistinguishesSameHeadReplayFromCrossHeadThrottle(t *t
 
 func TestCIPollerProcessPR_LegacyCIReviewDoesNotSuppressPanel(t *testing.T) {
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3250,15 +3207,9 @@ func TestCIPollerProcessPR_LegacyCIReviewDoesNotSuppressPanel(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_ThrottleBypassUser(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "1h"
 	h.Cfg.CI.ThrottleBypassUsers = []string{"wesm"}
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3290,14 +3241,8 @@ func TestCIPollerProcessPR_ThrottleBypassUser(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_ThrottleDisabled(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3785,15 +3730,8 @@ func TestCIPollerProcessPR_RepoReviewsMapOverride(
 func TestCIPollerProcessPR_RepoEmptyReviewsDisables(
 	t *testing.T,
 ) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	// Global config has reviews
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git") // global config has reviews
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3858,14 +3796,8 @@ func TestCIPollerProcessPR_EmptyMatrixSkipsRun(t *testing.T) {
 // will be re-covered when panel supersede lands.
 
 func TestCIPollerProcessPR_AgentFailureSetsErrorStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Cfg.CI.ThrottleInterval = "0"
-	h.Poller = NewCIPoller(
-		h.DB, NewStaticConfig(h.Cfg), nil,
-	)
-	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) {
 		return "base-sha", nil
 	}
@@ -3899,11 +3831,7 @@ func TestCIPollerProcessPR_AgentFailureSetsErrorStatus(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_TransientEnqueueFailureDoesNotSetConfigurationStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.gitFetchFn = func(context.Context, string, []string) error {
 		return errors.New("temporary fetch failure")
 	}
@@ -3948,11 +3876,7 @@ func TestCIPollerProcessPR_ExperimentValidationFailureSetsConfigurationStatus(t 
 }
 
 func TestCIPollerProcessPR_UndefinedPanelSetsConfigurationStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.loadRepoConfigFn = func(string) (ciRepoConfigSource, error) {
 		return ciRepoConfigSource{Config: &config.RepoConfig{CI: config.RepoCIConfig{Panel: "missing"}}}, nil
 	}
@@ -3970,11 +3894,7 @@ func TestCIPollerProcessPR_UndefinedPanelSetsConfigurationStatus(t *testing.T) {
 }
 
 func TestCIPollerProcessPR_RepoExperimentValidationFailureSetsConfigurationStatus(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	enabled := true
 	ratio := 1.0
 	validationErr := config.ValidateExperimentConfigs(&config.Config{
@@ -4887,10 +4807,7 @@ func TestRetryDueReviewAttemptDeletesAdvancedHead(t *testing.T) {
 
 func TestRetryDueReviewAttemptFetchesPRMissingFromOpenPage(t *testing.T) {
 	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"security"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.stubProcessPRGit()
+	h := newProcessPRHarness(t, "https://github.com/acme/api.git")
 	h.CaptureCommitStatuses()
 
 	const headSHA = "offpage00000001"
