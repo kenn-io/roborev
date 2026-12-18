@@ -7,7 +7,6 @@
   } from "@kenn-io/kit-ui";
   import KeyboardIcon from "@lucide/svelte/icons/keyboard";
   import { getStackDepth } from "../keyboard/modal-stack.svelte";
-  import { getAppRuntime } from "../runtime/context";
   import { getReviewStores } from "../stores/context";
   import { getSelectedJob } from "../stores/composition.svelte";
   import FilterBar from "../components/reviews/FilterBar.svelte";
@@ -27,7 +26,6 @@
   let { jobId }: Props = $props();
 
   const stores = getReviewStores();
-  const runtime = getAppRuntime();
 
   let helpOpen = $state(false);
   let activeTab = $state<"review" | "log" | "prompt">("review");
@@ -234,12 +232,8 @@
   $effect(() => {
     const jobs = stores.roborevJobs;
     if (!jobs || !stores.roborevDaemon?.isAvailable()) return;
-    const execution = runtime.runCommand(jobs.loadJobsEffect(), {
-      operation: "hydrate mounted Roborev jobs",
-      safeContext: {},
-      onFailure: () => {},
-    });
-    return execution.interrupt;
+    void jobs.loadJobs();
+    return () => jobs.stopJobs();
   });
 
   $effect(() => {
@@ -254,11 +248,7 @@
     )
       return;
     void revision;
-    runtime.runCommand(review.loadReviewEffect(selectedId), {
-      operation: "hydrate mounted Roborev review",
-      safeContext: { jobId: selectedId },
-      onFailure: () => {},
-    });
+    void review.loadReview(selectedId);
   });
 
   $effect(() => {

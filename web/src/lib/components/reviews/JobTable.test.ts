@@ -5,16 +5,13 @@ import {
   screen,
   within,
 } from "@testing-library/svelte";
-import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ListJobsParams, ReviewJob } from "../../api/generated/models";
-import type { OwnedAppRuntime } from "../../runtime/runtime";
 import {
   createJobsStore,
   type JobsStore,
 } from "../../stores/roborev/jobs.svelte";
-import { makeTestAppRuntime } from "../../testing/runtime";
 import JobTable from "./JobTable.svelte";
 
 const context = vi.hoisted(() => ({
@@ -28,7 +25,6 @@ vi.mock("../../stores/context", () => ({
   }),
 }));
 
-vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 const loadRepositories = vi.hoisted(() => vi.fn());
 const reviewRepository = vi.hoisted(() => vi.fn());
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
@@ -145,8 +141,6 @@ function isPageRequest(query: ListJobsParams): boolean {
   return query.cursor !== undefined;
 }
 
-let runtime: OwnedAppRuntime;
-
 function mountTable(
   listJobs: (query: ListJobsParams) => Promise<JobsPage>,
 ): ReturnType<typeof vi.fn> {
@@ -166,7 +160,6 @@ function mountTable(
   });
   const store = createJobsStore({
     api: { listJobs: api, cancelJob: vi.fn(), rerunJob: vi.fn() } as never,
-    runtime,
     owner: "job-table-test",
     navigate: vi.fn(),
   });
@@ -204,16 +197,14 @@ describe("JobTable infinite scroll", () => {
       ],
     });
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-    runtime = makeTestAppRuntime();
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     cleanup();
     context.jobs?.dispose();
     context.jobs = undefined;
     observers.clear();
     vi.unstubAllGlobals();
-    await Effect.runPromise(runtime.disposeEffect);
   });
 
   it("loads the next page when the table scrolls to its end", async () => {
@@ -311,7 +302,6 @@ describe("JobTable infinite scroll", () => {
         cancelJob: vi.fn(),
         rerunJob: vi.fn(),
       } as never,
-      runtime,
       owner: "job-table-test",
       navigate: vi.fn(),
     });
@@ -629,7 +619,6 @@ describe("JobTable failed first reviews", () => {
     });
     reviewRepository.mockReset();
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-    runtime = makeTestAppRuntime();
     mountTable(async () => ({
       jobs,
       has_more: false,
@@ -638,13 +627,12 @@ describe("JobTable failed first reviews", () => {
     }));
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     cleanup();
     context.jobs?.dispose();
     context.jobs = undefined;
     observers.clear();
     vi.unstubAllGlobals();
-    await Effect.runPromise(runtime.disposeEffect);
   });
 
   // Holds the queued review until every button is pressed, since the list
@@ -724,16 +712,14 @@ describe("JobTable sort reload", () => {
       ],
     });
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-    runtime = makeTestAppRuntime();
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     cleanup();
     context.jobs?.dispose();
     context.jobs = undefined;
     observers.clear();
     vi.unstubAllGlobals();
-    await Effect.runPromise(runtime.disposeEffect);
   });
 
   // Newest first by default; oldest first by ID once the ID header is

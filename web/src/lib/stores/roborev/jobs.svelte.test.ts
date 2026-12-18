@@ -1,8 +1,5 @@
 import { offlineRead } from "../../testing/network";
-import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OwnedAppRuntime } from "../../runtime/runtime";
-import { makeTestAppRuntime } from "../../testing/runtime";
 import {
   createJobsStore as createRuntimeJobsStore,
   type JobsStore,
@@ -14,9 +11,7 @@ const actionReports = vi.hoisted(() => vi.fn());
 vi.mock("../../utils/app-opened", () => ({ reportCoreAction: actionReports }));
 
 const originalFetch = globalThis.fetch;
-const runtimes = new Set<OwnedAppRuntime>();
 const stores = new Set<JobsStore>();
-const storeRuntimes = new WeakMap<JobsStore, OwnedAppRuntime>();
 let ownerSequence = 0;
 
 function fetchSignal(
@@ -28,56 +23,32 @@ function fetchSignal(
     : (init?.signal ?? undefined);
 }
 
-function createJobsStore(options: Omit<JobsStoreOptions, "runtime" | "owner">) {
-  const runtime = makeTestAppRuntime();
-  runtimes.add(runtime);
+function createJobsStore(options: Omit<JobsStoreOptions, "owner">) {
   ownerSequence += 1;
   const store = createRuntimeJobsStore({
     ...options,
-    runtime,
     owner: `jobs-test:${ownerSequence}`,
   });
   stores.add(store);
-  storeRuntimes.set(store, runtime);
   return store;
 }
 
 async function loadJobs(store: JobsStore): Promise<void> {
-  const runtime = storeRuntimes.get(store);
-  if (runtime === undefined) throw new Error("test jobs store has no runtime");
-  const execution = runtime.runCommand(store.loadJobsEffect(), {
-    operation: "test load Roborev jobs",
-    safeContext: {},
-    onFailure: () => {},
-  });
-  const exit = await Effect.runPromise(execution.await);
-  expect(exit._tag).toBe("Success");
+  await store.loadJobs();
 }
 
 async function loadMoreJobs(store: JobsStore): Promise<void> {
-  const runtime = storeRuntimes.get(store);
-  if (runtime === undefined) throw new Error("test jobs store has no runtime");
-  const execution = runtime.runCommand(store.loadMoreEffect(), {
-    operation: "test load more Roborev jobs",
-    safeContext: {},
-    onFailure: () => {},
-  });
-  const exit = await Effect.runPromise(execution.await);
-  expect(exit._tag).toBe("Success");
+  await store.loadMore();
 }
 
 beforeEach(() => {
   localStorage.clear();
 });
 
-afterEach(async () => {
+afterEach(() => {
   globalThis.fetch = originalFetch;
   for (const store of stores) store.dispose();
   stores.clear();
-  await Promise.all(
-    Array.from(runtimes, (runtime) => Effect.runPromise(runtime.disposeEffect)),
-  );
-  runtimes.clear();
   localStorage.clear();
 });
 
@@ -192,7 +163,7 @@ describe("submitted search telemetry", () => {
     );
     await vi.waitFor(() => expect(store.getJobs()).toEqual([makeJob(2)]));
     pending.resolve({ jobs: [] });
-    await Effect.runPromise(execution.await);
+    await execution.promise;
     expect(store.getJobs()).toEqual([makeJob(2)]);
     expect(actionReports).not.toHaveBeenCalled();
     store.disconnectEventStream(eventOwner);
@@ -204,7 +175,7 @@ describe("createJobsStore search", () => {
     const api = { listJobs: vi.fn().mockResolvedValue({ jobs: [] }) };
     const store = createJobsStore({ api: api as never, navigate: vi.fn() });
     const execution = store.submitSearch("#42");
-    await Effect.runPromise(execution.await);
+    await execution.promise;
 
     const query = api.listJobs.mock.calls.at(-1)?.[0] as Record<
       string,
@@ -260,7 +231,9 @@ describe("createJobsStore filter preferences", () => {
 
     store.setFilter("showAutoDesign", true);
     store.setFilter("branch", "(none)");
-    await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(store.getFilteredStatusCounts()).toBeDefined(),
+    );
 
     expect(api.listJobs.mock.calls.at(-1)?.[0]).toEqual(
       expect.objectContaining({ branch_empty: "true", limit: 50 }),
@@ -905,19 +878,9 @@ describe("createJobsStore event stream", () => {
     await vi.waitFor(() => expect(signals).toHaveLength(1));
     const secondLease = store.connectEventStream("/api/roborev");
     await vi.waitFor(() => expect(signals).toHaveLength(2));
+    await vi.waitFor(() => expect(store.isEventStreamConnected()).toBe(true));
 
-    const testRuntime = storeRuntimes.get(store);
-    if (testRuntime === undefined)
-      throw new Error("test jobs store has no runtime");
-    const staleTeardown = testRuntime.runCommand(
-      store.disconnectEventStreamEffect(firstLease),
-      {
-        operation: "disconnect stale Roborev event lease",
-        safeContext: {},
-        onFailure: () => {},
-      },
-    );
-    await Effect.runPromise(staleTeardown.await);
+    store.disconnectEventStream(firstLease);
 
     expect(signals[0]?.aborted).toBe(true);
     expect(signals[1]?.aborted).toBe(false);

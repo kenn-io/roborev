@@ -9,12 +9,15 @@
   import CheckIcon from "@lucide/svelte/icons/check";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import PlusIcon from "@lucide/svelte/icons/plus";
-  import { Effect } from "effect";
   import { onDestroy } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { appPath } from "../../base-path";
-  import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
-  import { isTransientFailure } from "../../api/retry-policy";
+  import {
+    executeRoborevRequest,
+    isAbortError,
+    NetworkRequestError,
+    RoborevHTTPError,
+  } from "../../api/client";
   import type { WebRepository } from "../../api/generated/models";
   import {
     addWebRepository,
@@ -22,7 +25,6 @@
     reviewWebRepository,
     setWebRepositoryPaused,
   } from "../../api/generated/web-ui/web-ui";
-  import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
   import { withPath } from "../../utils/with-path";
   import type { RepositoryReviewFailure } from "../../stores/roborev/jobs.svelte";
@@ -90,7 +92,7 @@
     const http = cause instanceof RoborevHTTPError ? cause : undefined;
     const retryable =
       (http && (retryStatuses.has(http.status) || http.status >= 500)) ||
-      isTransientFailure(cause);
+      cause instanceof NetworkRequestError;
     return {
       message: http?.detail || fallback,
       retry: retryable ? retry : undefined,
@@ -107,7 +109,6 @@
   }
 
   const stores = getReviewStores();
-  const runtime = getAppRuntime();
   let repositories = $state<WebRepository[] | null>(null);
   let loadError = $state(false);
   let path = $state("");
@@ -128,9 +129,9 @@
     agentName: string;
   };
   let frozenView = $state<View | null>(null);
-  let request: ReturnType<typeof runtime.runCommand> | undefined;
-  let addRequest: ReturnType<typeof runtime.runCommand> | undefined;
-  const rowRequests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
+  let loadController: AbortController | undefined;
+  let addController: AbortController | undefined;
+  const rowControllers = new SvelteSet<AbortController>();
   const installingHooks = new SvelteSet<string>();
   const resumingRepos = new SvelteSet<string>();
   const hookErrors = new SvelteMap<string, RepositoryReviewFailure>();
@@ -256,26 +257,15 @@
     const id =
       reviewErrors.get(rootPath)?.requestID ?? globalThis.crypto.randomUUID();
     reviewErrors.delete(rootPath);
-    runtime.runCommand(
-      executeRoborevRequest("review latest commit", () =>
-        reviewWebRepository({ root_path: rootPath, request_id: id }),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            if (result.queued) stores.roborevJobs?.loadJobs();
-            else reviewErrors.set(rootPath, { message: result.reason });
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            stores.roborevJobs.endRepositoryReview(rootPath);
-          }),
-        ),
-      ),
-      {
-        operation: "review latest commit",
-        safeContext: {},
-        onFailure: (cause) => {
+    void executeRoborevRequest("review latest commit", () =>
+      reviewWebRepository({ root_path: rootPath, request_id: id }),
+    )
+      .then(
+        (result) => {
+          if (result.queued) void stores.roborevJobs?.loadJobs();
+          else reviewErrors.set(rootPath, { message: result.reason });
+        },
+        (cause: unknown) => {
           const error = failure(cause, "Could not start the review.", () =>
             review(rootPath),
           );
@@ -292,8 +282,10 @@
             requestID: id,
           });
         },
-      },
-    );
+      )
+      .finally(() => {
+        stores.roborevJobs.endRepositoryReview(rootPath);
+      });
   }
 
   // A refusal with no Retry is fixed outside the page, such as by roborev
@@ -307,38 +299,33 @@
     }
   }
 
-  function load(opts: { silent?: boolean } = {}) {
+  function load(opts: { silent?: boolean } = {}): Promise<void> {
     if (!opts.silent) loadError = false;
-    request?.interrupt();
-    const started = runtime.runCommand(
-      executeRoborevRequest("load repositories", (signal) =>
-        getWebRepositories({ signal }),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            repositories = result.repositories;
-            loadError = false;
-            clearFixedRefusals(result.repositories);
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            checkingAgent = false;
-          }),
-        ),
-      ),
-      {
-        operation: "load repositories",
-        safeContext: {},
-        onFailure: () => {
+    loadController?.abort();
+    const controller = new AbortController();
+    loadController = controller;
+    return executeRoborevRequest(
+      "load repositories",
+      (signal) => getWebRepositories({ signal }),
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          repositories = result.repositories;
+          loadError = false;
+          clearFixedRefusals(result.repositories);
+        },
+        (cause: unknown) => {
+          if (controller.signal.aborted || isAbortError(cause)) return;
           // A failed refresh keeps any already-loaded list; only a page with
           // nothing to show reports the error.
           if (repositories === null) loadError = true;
         },
-      },
-    );
-    request = started;
-    return started;
+      )
+      .finally(() => {
+        if (loadController === controller) checkingAgent = false;
+      });
   }
 
   function refreshExternalState(): void {
@@ -350,7 +337,7 @@
     ) {
       return;
     }
-    load({ silent: repositories !== null });
+    void load({ silent: repositories !== null });
     stores.roborevDaemon?.loadStatus();
   }
 
@@ -359,14 +346,14 @@
     if (!stores.getCapabilities().editSettings) {
       checkingAgent = true;
       daemon?.loadStatus();
-      load({ silent: repositories !== null });
+      void load({ silent: repositories !== null });
       return;
     }
     frozenView = liveView;
     clicking = true;
     recheckFailed = false;
     const recheck = daemon?.recheckAgents() ?? Promise.resolve(true);
-    const list = load({ silent: repositories !== null }).exit;
+    const list = load({ silent: repositories !== null });
     void Promise.allSettled([recheck, list]).then(([result]) => {
       recheckFailed = result.status === "fulfilled" ? !result.value : true;
       clicking = false;
@@ -378,61 +365,54 @@
     if (adding || value === "") return;
     adding = true;
     addError = null;
-    addRequest = runtime.runCommand(
-      executeRoborevRequest("add repository", (signal) =>
-        addWebRepository({ path: value }, { signal }),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            repositories = result.repositories;
-            path = "";
-            stores.roborevDaemon?.loadStatus();
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            adding = false;
-          }),
-        ),
-      ),
-      {
-        operation: "add repository",
-        safeContext: {},
-        onFailure: (cause) => {
+    addController?.abort();
+    const controller = new AbortController();
+    addController = controller;
+    void executeRoborevRequest(
+      "add repository",
+      (signal) => addWebRepository({ path: value }, { signal }),
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          repositories = result.repositories;
+          path = "";
+          stores.roborevDaemon?.loadStatus();
+        },
+        (cause: unknown) => {
+          if (controller.signal.aborted || isAbortError(cause)) return;
           addErrorPath = value;
           addError = failure(cause, "Could not add the repository.", () =>
             add(value),
           );
         },
-      },
-    );
+      )
+      .finally(() => {
+        if (addController === controller) adding = false;
+      });
   }
 
   function installHook(rootPath: string): void {
     if (installingHooks.has(rootPath) || adding) return;
     installingHooks.add(rootPath);
-    const req = runtime.runCommand(
-      executeRoborevRequest("install post-commit hook", (signal) =>
+    const controller = new AbortController();
+    rowControllers.add(controller);
+    void executeRoborevRequest(
+      "install post-commit hook",
+      (signal) =>
         addWebRepository({ path: rootPath, exact_root: true }, { signal }),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            repositories = result.repositories;
-            hookErrors.delete(rootPath);
-            stores.roborevDaemon?.loadStatus();
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            installingHooks.delete(rootPath);
-            rowRequests.delete(req);
-          }),
-        ),
-      ),
-      {
-        operation: "install post-commit hook",
-        safeContext: {},
-        onFailure: (cause) => {
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          repositories = result.repositories;
+          hookErrors.delete(rootPath);
+          stores.roborevDaemon?.loadStatus();
+        },
+        (cause: unknown) => {
+          if (controller.signal.aborted || isAbortError(cause)) return;
           hookErrors.set(
             rootPath,
             failure(cause, "Could not install the post-commit hook.", () =>
@@ -440,40 +420,37 @@
             ),
           );
         },
-      },
-    );
-    rowRequests.add(req);
+      )
+      .finally(() => {
+        installingHooks.delete(rootPath);
+        rowControllers.delete(controller);
+      });
   }
 
   function resumeRepository(rootPath: string): void {
     if (resumingRepos.has(rootPath) || adding) return;
     resumingRepos.add(rootPath);
     resumeErrors.delete(rootPath);
-    const req = runtime.runCommand(
-      executeRoborevRequest("resume repository", (signal) =>
+    const controller = new AbortController();
+    rowControllers.add(controller);
+    void executeRoborevRequest(
+      "resume repository",
+      (signal) =>
         setWebRepositoryPaused(
           { root_path: rootPath, paused: false },
           { signal },
         ),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            repositories = result.repositories;
-            resumeErrors.delete(rootPath);
-            stores.roborevDaemon?.loadStatus();
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            resumingRepos.delete(rootPath);
-            rowRequests.delete(req);
-          }),
-        ),
-      ),
-      {
-        operation: "resume repository",
-        safeContext: {},
-        onFailure: (cause) => {
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          repositories = result.repositories;
+          resumeErrors.delete(rootPath);
+          stores.roborevDaemon?.loadStatus();
+        },
+        (cause: unknown) => {
+          if (controller.signal.aborted || isAbortError(cause)) return;
           resumeErrors.set(
             rootPath,
             failure(cause, "Could not resume reviews.", () =>
@@ -481,9 +458,11 @@
             ),
           );
         },
-      },
-    );
-    rowRequests.add(req);
+      )
+      .finally(() => {
+        resumingRepos.delete(rootPath);
+        rowControllers.delete(controller);
+      });
   }
 
   // Setup, a paused state, a hook install refused with no Retry, and a branch
@@ -508,12 +487,12 @@
     };
   });
 
-  load();
+  void load();
   onDestroy(() => {
     destroyed = true;
-    request?.interrupt();
-    addRequest?.interrupt();
-    for (const req of rowRequests) req.interrupt();
+    loadController?.abort();
+    addController?.abort();
+    for (const controller of rowControllers) controller.abort();
   });
 </script>
 

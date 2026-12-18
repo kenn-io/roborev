@@ -552,12 +552,10 @@ describe("App", () => {
   test("refreshes an off-page deep-linked review from matching events", async () => {
     const createReviewStore = reviewModule.createReviewStore;
     let refresh: ReturnType<typeof vi.spyOn> | undefined;
-    let commands: ReturnType<typeof vi.spyOn> | undefined;
     vi.spyOn(reviewModule, "createReviewStore").mockImplementation(
       (options) => {
-        commands = vi.spyOn(options.runtime, "runCommand");
         const store = createReviewStore(options);
-        refresh = vi.spyOn(store, "loadReviewEffect");
+        refresh = vi.spyOn(store, "loadReview");
         return store;
       },
     );
@@ -566,11 +564,13 @@ describe("App", () => {
     let refreshed = false;
     let release: ((value: Response) => void) | undefined;
     const reviewExecutions = () =>
-      commands!.mock.calls.flatMap(
-        (call: [unknown, { operation: string }], index: number) =>
-          call[1].operation === "hydrate mounted Roborev review"
-            ? [commands!.mock.results[index]!.value.exit]
-            : [],
+      (
+        (refresh?.mock.results ?? []) as Array<{
+          type: string;
+          value: unknown;
+        }>
+      ).flatMap((result) =>
+        result.type === "return" ? [result.value as Promise<void>] : [],
       );
     history.replaceState(null, "", "/reviews/42");
     const encoder = new TextEncoder();

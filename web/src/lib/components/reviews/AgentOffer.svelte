@@ -1,8 +1,7 @@
 <script lang="ts">
   import { Button, Notice } from "@kenn-io/kit-ui";
-  import { Effect } from "effect";
-  import type { Snippet } from "svelte";
-  import { executeRoborevRequest } from "../../api/client";
+  import { onDestroy, type Snippet } from "svelte";
+  import { executeRoborevRequest, isAbortError } from "../../api/client";
   import type {
     WebSettings,
     WebSettingsUpdate,
@@ -11,7 +10,6 @@
     getWebSettings,
     putWebSettings,
   } from "../../api/generated/web-ui/web-ui";
-  import { getAppRuntime } from "../../runtime/context";
   import { getReviewStores } from "../../stores/context";
 
   interface Props {
@@ -23,8 +21,9 @@
   }
   let { signIn, onswitched, actions }: Props = $props();
 
-  const runtime = getAppRuntime();
   const stores = getReviewStores();
+  let switchController: AbortController | undefined;
+  onDestroy(() => switchController?.abort());
   const signedOut = $derived(
     /^(codex|claude-code) isn't signed in\./.exec(signIn)?.[1] ?? "",
   );
@@ -40,10 +39,12 @@
   let switching = $state(false);
   let failed = $state(false);
 
-  const readSettings = executeRoborevRequest(
-    "load Roborev settings",
-    (signal) => getWebSettings({ signal }),
-  );
+  const readSettings = (signal: AbortSignal) =>
+    executeRoborevRequest(
+      "load Roborev settings",
+      (requestSignal) => getWebSettings({ signal: requestSignal }),
+      signal,
+    );
 
   // Settings also take claude-code's alias.
   function agentName(name: string): string {
@@ -85,24 +86,18 @@
     const from = signedOut;
     const agent = offered;
     if (!agent || rechecking || !stores.getCapabilities().editSettings) return;
-    const request = runtime.runCommand(
-      readSettings.pipe(
-        Effect.tap((settings) =>
-          Effect.sync(() => {
-            offeredFor =
-              canOffer(settings, agent, from) && currentAgent(settings) === from
-                ? at
-                : "";
-          }),
-        ),
-      ),
-      {
-        operation: "load Roborev settings",
-        safeContext: {},
-        onFailure: () => {},
+    const controller = new AbortController();
+    void readSettings(controller.signal).then(
+      (settings) => {
+        if (controller.signal.aborted) return;
+        offeredFor =
+          canOffer(settings, agent, from) && currentAgent(settings) === from
+            ? at
+            : "";
       },
+      () => {},
     );
-    return () => request.interrupt();
+    return () => controller.abort();
   });
 
   // Makes the offered agent the Reviews default, if the settings as they are
@@ -113,56 +108,55 @@
     const from = signedOut;
     const agent = offered;
     const then = onswitched;
-    const switched = Effect.sync(() => then?.(agent));
-    runtime.runCommand(
-      readSettings.pipe(
-        Effect.flatMap((settings) => {
-          const current = currentAgent(settings);
-          const allowed = canOffer(settings, agent, from);
-          if (allowed && current === agent) return switched;
-          if (!allowed || current !== from) {
-            return Effect.sync(() => {
-              offeredFor = "";
-            });
-          }
-          const update: WebSettingsUpdate = {
-            revision: settings.revision,
-            fix: settings.fix,
-            analysis: settings.analysis,
-            backup: settings.backup,
-            budget: settings.budget,
-            max_workers: settings.max_workers,
-            job_timeout_minutes: settings.job_timeout_minutes,
-            prompt_retention_days: settings.prompt_retention_days,
-            job_log_retention_days: settings.job_log_retention_days,
-            review_guidelines: settings.review_guidelines,
-            exclude_patterns: settings.exclude_patterns,
-            review_min_severity: settings.review_min_severity,
-            auto_close_passing_reviews: settings.auto_close_passing_reviews,
-            // Review models don't carry over.
-            review: { ...settings.review, agent, model: "" },
-            overrides: settings.overrides.filter(
-              ({ key }) => !key.startsWith("review_model_"),
-            ),
-          };
-          return executeRoborevRequest("switch review agent", (signal) =>
-            putWebSettings(update, { signal }),
-          ).pipe(Effect.andThen(switched));
-        }),
-        Effect.ensuring(
-          Effect.sync(() => {
-            switching = false;
-          }),
-        ),
-      ),
-      {
-        operation: "switch review agent",
-        safeContext: {},
-        onFailure: () => {
-          failed = true;
-        },
-      },
-    );
+    switchController?.abort();
+    const controller = new AbortController();
+    switchController = controller;
+    void (async () => {
+      try {
+        const settings = await readSettings(controller.signal);
+        if (controller.signal.aborted) return;
+        const current = currentAgent(settings);
+        const allowed = canOffer(settings, agent, from);
+        if (allowed && current === agent) {
+          then?.(agent);
+          return;
+        }
+        if (!allowed || current !== from) {
+          offeredFor = "";
+          return;
+        }
+        const update: WebSettingsUpdate = {
+          revision: settings.revision,
+          fix: settings.fix,
+          analysis: settings.analysis,
+          backup: settings.backup,
+          budget: settings.budget,
+          max_workers: settings.max_workers,
+          job_timeout_minutes: settings.job_timeout_minutes,
+          prompt_retention_days: settings.prompt_retention_days,
+          job_log_retention_days: settings.job_log_retention_days,
+          review_guidelines: settings.review_guidelines,
+          exclude_patterns: settings.exclude_patterns,
+          review_min_severity: settings.review_min_severity,
+          auto_close_passing_reviews: settings.auto_close_passing_reviews,
+          // Review models don't carry over.
+          review: { ...settings.review, agent, model: "" },
+          overrides: settings.overrides.filter(
+            ({ key }) => !key.startsWith("review_model_"),
+          ),
+        };
+        await executeRoborevRequest(
+          "switch review agent",
+          (signal) => putWebSettings(update, { signal }),
+          controller.signal,
+        );
+        if (!controller.signal.aborted) then?.(agent);
+      } catch (error) {
+        if (!controller.signal.aborted && !isAbortError(error)) failed = true;
+      } finally {
+        if (switchController === controller) switching = false;
+      }
+    })();
   }
 </script>
 

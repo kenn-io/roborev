@@ -3,7 +3,6 @@ import { SvelteMap } from "svelte/reactivity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ReviewJob } from "../../api/generated/models";
-import { makeTestAppRuntime } from "../../testing/runtime";
 import ReviewContent from "./ReviewContent.svelte";
 
 const state = vi.hoisted(() => ({
@@ -24,8 +23,6 @@ vi.mock("../../api/generated/web-ui/web-ui", () => ({
   getWebSettings: state.getSettings,
   putWebSettings: state.putSettings,
 }));
-const runtime = makeTestAppRuntime();
-vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 // Reactive, so a test can select another review while one is shown.
 const selected = new SvelteMap<"id", number>();
 const errorReports = vi.hoisted(() => vi.fn());

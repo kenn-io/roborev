@@ -6,7 +6,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/svelte";
-import { Effect } from "effect";
 import { SvelteMap } from "svelte/reactivity";
 import {
   afterEach,
@@ -17,7 +16,6 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { makeAppRuntime, type OwnedAppRuntime } from "../../runtime/runtime";
 
 import RepoTreePicker from "./RepoTreePicker.svelte";
 
@@ -33,7 +31,6 @@ const state = {
   repo: undefined as string | undefined,
   branch: undefined as string | undefined,
   jobs: null as JobsStoreStub | null,
-  runtime: null as OwnedAppRuntime | null,
 };
 
 const repoApi = vi.hoisted(() => ({
@@ -49,20 +46,11 @@ vi.mock("../../stores/context", () => ({
   }),
 }));
 
-vi.mock("../../runtime/context", () => ({
-  getAppRuntime: () => {
-    if (state.runtime === null)
-      throw new Error("test runtime was not initialized");
-    return state.runtime;
-  },
-}));
-
 describe("RepoTreePicker", () => {
   beforeEach(() => {
     filters.clear();
     state.repo = undefined;
     state.branch = undefined;
-    state.runtime = makeAppRuntime();
     state.jobs = {
       getFilterRepo: () => filters.get("repo") ?? state.repo,
       getFilterBranch: () => filters.get("branch") ?? state.branch,
@@ -83,15 +71,12 @@ describe("RepoTreePicker", () => {
     });
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     cleanup();
     vi.useRealTimers();
     state.jobs = null;
     repoApi.listBranches.mockReset();
     repoApi.listRepos.mockReset();
-    if (state.runtime !== null)
-      await Effect.runPromise(state.runtime.disposeEffect);
-    state.runtime = null;
   });
 
   it("closes when pressing outside the picker", async () => {

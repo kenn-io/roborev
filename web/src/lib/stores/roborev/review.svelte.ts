@@ -1,9 +1,11 @@
-import { reportCoreAction, reportErrorShown } from "../../utils/app-opened";
 import { copyToClipboard } from "@kenn-io/kit-ui";
-import { Effect, Option } from "effect";
-import type { AppRuntime } from "../../runtime/runtime";
-import { executeRoborevRequest } from "../../api/client";
-import { retryIdempotentRead } from "../../api/retry-policy";
+import { reportCoreAction, reportErrorShown } from "../../utils/app-opened";
+import {
+  executeRoborevRequest,
+  isAbortError,
+  retryIdempotentRead,
+  RoborevHTTPError,
+} from "../../api/client";
 import { addComment as addCommentRequest } from "../../api/generated/comments/comments";
 import { listJobs as listJobsRequest } from "../../api/generated/jobs/jobs";
 import type {
@@ -18,10 +20,12 @@ import {
 } from "../../api/generated/reviews/reviews";
 import { getReviewProjection as getReviewProjectionRequest } from "../../api/generated/web-ui/web-ui";
 import {
+  createRoborevWorkflow,
+  makeRoborevOwner,
   RoborevMutationError,
   roborevMutationFailureMessage,
   RoborevResponseError,
-  RoborevWorkflow,
+  type RoborevWorkflow,
 } from "./workflow";
 
 type ListJobsQuery = ListJobsParams;
@@ -41,13 +45,13 @@ export interface ReviewStoreOptions {
     readonly getReviewProjection: typeof getReviewProjectionRequest;
     readonly listJobs: typeof listJobsRequest;
   };
-  runtime: AppRuntime;
-  owner: string;
+  workflow?: RoborevWorkflow;
+  owner?: string;
   onError?: (msg: string) => void;
-  refreshJobs?: () => Effect.Effect<void, never, RoborevWorkflow>;
+  refreshJobs?: () => Promise<void>;
 }
 
-export function createReviewStore(opts: ReviewStoreOptions) {
+export function createReviewStore(opts: ReviewStoreOptions = {}) {
   const api = opts.api ?? {
     addComment: addCommentRequest,
     closeReview: closeReviewRequest,
@@ -55,6 +59,9 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     getReviewProjection: getReviewProjectionRequest,
     listJobs: listJobsRequest,
   };
+  const ownsWorkflow = opts.workflow === undefined;
+  const workflow = opts.workflow ?? createRoborevWorkflow();
+  const owner = opts.owner ?? makeRoborevOwner("roborev-review");
 
   // State
   let review = $state.raw<Review | null>(null);
@@ -66,95 +73,97 @@ export function createReviewStore(opts: ReviewStoreOptions) {
   let storeError = $state<string | null>(null);
   let activeLoad: { jobId: number; pending: boolean } | undefined;
 
-  const fetchReviewAuthority = Effect.fn("RoborevReview.fetchAuthority")(
-    function* (jobId: number) {
-      const jobRead = executeRoborevRequest(
-        "GET Roborev review job",
-        (signal) =>
-          api.listJobs({ id: jobId, limit: 1 } satisfies ListJobsQuery, {
-            signal,
-          }),
+  async function readOptional404<A>(
+    operation: string,
+    failureMessage: string,
+    request: (signal: AbortSignal) => Promise<A>,
+    signal: AbortSignal,
+  ): Promise<A | undefined> {
+    try {
+      return await retryIdempotentRead(
+        (attemptSignal) =>
+          executeRoborevRequest(operation, request, attemptSignal),
+        signal,
       );
-      const result = yield* Effect.all(
-        {
-          review: executeRoborevRequest("GET Roborev review", (signal) =>
-            api.getReview({ job_id: jobId }, { signal }),
-          ).pipe(
-            retryIdempotentRead,
-            Effect.map(Option.some),
-            Effect.catchTag("RoborevHTTPError", (cause) =>
-              cause.status === 404
-                ? Effect.succeed(Option.none<Review>())
-                : Effect.fail(
-                    RoborevResponseError.make({
-                      operation: "GET Roborev review",
-                      message: "Failed to load review",
-                      cause,
-                    }),
-                  ),
-            ),
-          ),
-          projection: executeRoborevRequest(
-            "GET Roborev review projection",
-            (signal) => api.getReviewProjection({ job_id: jobId }, { signal }),
-          ).pipe(
-            retryIdempotentRead,
-            Effect.map(Option.some),
-            Effect.catchTag("RoborevHTTPError", (cause) =>
-              cause.status === 404
-                ? Effect.succeed(Option.none())
-                : Effect.fail(
-                    RoborevResponseError.make({
-                      operation: "GET Roborev review projection",
-                      message: "Failed to load review comments",
-                      cause,
-                    }),
-                  ),
-            ),
-          ),
-          job: Effect.result(jobRead),
-        },
-        { concurrency: "unbounded" },
+    } catch (cause) {
+      if (cause instanceof RoborevHTTPError) {
+        if (cause.status === 404) return undefined;
+        throw new RoborevResponseError(operation, failureMessage, cause);
+      }
+      throw cause;
+    }
+  }
+
+  async function fetchReviewAuthority(
+    jobId: number,
+    signal: AbortSignal,
+  ): Promise<ReviewAuthority> {
+    const readJob = (attemptSignal: AbortSignal) =>
+      executeRoborevRequest(
+        "GET Roborev review job",
+        (requestSignal) =>
+          api.listJobs({ id: jobId, limit: 1 } satisfies ListJobsQuery, {
+            signal: requestSignal,
+          }),
+        attemptSignal,
       );
 
-      if (Option.isNone(result.review)) {
-        let first = true;
-        const job = yield* Effect.suspend(() => {
-          if (!first) return jobRead;
+    const jobPromise = readJob(signal).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    const [fetchedReview, fetchedProjection, initialJob] = await Promise.all([
+      readOptional404(
+        "GET Roborev review",
+        "Failed to load review",
+        (s) => api.getReview({ job_id: jobId }, { signal: s }),
+        signal,
+      ),
+      readOptional404(
+        "GET Roborev review projection",
+        "Failed to load review comments",
+        (s) => api.getReviewProjection({ job_id: jobId }, { signal: s }),
+        signal,
+      ),
+      jobPromise,
+    ]);
+
+    if (fetchedReview === undefined) {
+      let first = true;
+      const job = await retryIdempotentRead(async (attemptSignal) => {
+        if (first) {
           first = false;
-          return Effect.fromResult(result.job);
-        }).pipe(retryIdempotentRead);
-        return {
-          review: null,
-          selectedJob: job.jobs?.[0] ?? null,
-          responses: Option.isSome(result.projection)
-            ? result.projection.value.responses
-            : [],
-          reviewNotFound: true,
-        } satisfies ReviewAuthority;
-      }
-      if (Option.isNone(result.projection)) {
-        return yield* Effect.fail(
-          RoborevResponseError.make({
-            operation: "GET Roborev review projection",
-            message: "Failed to load review comments",
-            cause: new Error("Review projection was not found"),
-          }),
-        );
-      }
-      const fetchedReview = result.review.value;
-      const job = yield* Effect.option(Effect.fromResult(result.job));
-      const fetchedJob = Option.isSome(job)
-        ? (job.value.jobs?.[0] ?? fetchedReview.job ?? null)
-        : (fetchedReview.job ?? null);
+          if (initialJob.ok) return initialJob.value;
+          throw initialJob.error;
+        }
+        return await readJob(attemptSignal);
+      }, signal);
       return {
-        review: fetchedReview,
-        selectedJob: fetchedJob,
-        responses: result.projection.value.responses ?? [],
-        reviewNotFound: false,
-      } satisfies ReviewAuthority;
-    },
-  );
+        review: null,
+        selectedJob: job.jobs?.[0] ?? null,
+        responses: fetchedProjection?.responses ?? [],
+        reviewNotFound: true,
+      };
+    }
+
+    if (fetchedProjection === undefined) {
+      throw new RoborevResponseError(
+        "GET Roborev review projection",
+        "Failed to load review comments",
+        new Error("Review projection was not found"),
+      );
+    }
+
+    const fetchedJob = initialJob.ok
+      ? (initialJob.value.jobs?.[0] ?? fetchedReview.job ?? null)
+      : (fetchedReview.job ?? null);
+    return {
+      review: fetchedReview,
+      selectedJob: fetchedJob,
+      responses: fetchedProjection.responses ?? [],
+      reviewNotFound: false,
+    };
+  }
 
   // Reloads repeat a failure already on screen; count it once per selection.
   let loadFailureReportedJobId: number | undefined;
@@ -172,223 +181,131 @@ export function createReviewStore(opts: ReviewStoreOptions) {
     rendererFailureReported = false;
   }
 
-  const publishReviewAuthority = (jobId: number, authority: ReviewAuthority) =>
-    Effect.sync(() => {
-      if (selectedJobId !== jobId) return;
-      loadFailureReportedJobId = undefined;
-      review = authority.review;
-      selectedJob = authority.selectedJob;
-      responses = [...authority.responses];
-      reviewNotFound = authority.reviewNotFound;
-      storeError = null;
-    });
-
-  const reconcileReview = (jobId: number) =>
-    fetchReviewAuthority(jobId).pipe(
-      Effect.tap((authority) => publishReviewAuthority(jobId, authority)),
-    );
-
-  const loadReviewEffect = (jobId: number) =>
-    Effect.suspend(() => {
-      if (activeLoad?.jobId === jobId) {
-        activeLoad.pending = true;
-        return Effect.void;
-      }
-      const current = { jobId, pending: false };
-      activeLoad = current;
-      return loadReviewLoop(jobId, current).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            if (activeLoad === current) activeLoad = undefined;
-          }),
-        ),
-      );
-    });
-
-  const loadReviewLoop = (jobId: number, current: { pending: boolean }) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      return yield* workflow.review(
-        opts.owner,
-        jobId,
-        Effect.gen(function* () {
-          do {
-            current.pending = false;
-            yield* reconcileReview(jobId).pipe(
-              Effect.catch(() =>
-                Effect.sync(() => {
-                  if (selectedJobId !== jobId) return;
-                  storeError = "Failed to load review";
-                  if (loadFailureReportedJobId !== jobId) {
-                    loadFailureReportedJobId = jobId;
-                    reportErrorShown("review_viewed");
-                  }
-                }),
-              ),
-            );
-            yield* Effect.sync(() => {
-              if (selectedJobId === jobId) loading = false;
-            });
-          } while (current.pending && selectedJobId === jobId);
-        }).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (selectedJobId !== undefined && selectedJobId !== jobId)
-                return;
-              loading = false;
-            }),
-          ),
-        ),
-      );
-    });
-
-  function loadReview(jobId: number): void {
-    opts.runtime.runCommand(loadReviewEffect(jobId), {
-      operation: "load Roborev review",
-      safeContext: { job_id: jobId, owner: opts.owner },
-      onFailure: () => opts.onError?.("Failed to load review"),
-    });
+  function publishReviewAuthority(
+    jobId: number,
+    authority: ReviewAuthority,
+  ): void {
+    if (selectedJobId !== jobId) return;
+    loadFailureReportedJobId = undefined;
+    review = authority.review;
+    selectedJob = authority.selectedJob;
+    responses = [...authority.responses];
+    reviewNotFound = authority.reviewNotFound;
+    storeError = null;
   }
 
-  const closeReviewEffect = (jobId: number, closed: boolean) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      return yield* workflow
-        .mutate({
-          key: `review:${jobId}`,
-          operation: "close Roborev review",
-          mutation: executeRoborevRequest("close Roborev review", (signal) =>
-            api.closeReview({ job_id: jobId, closed }, { signal }),
-          ).pipe(
-            Effect.catchTag("RoborevHTTPError", (cause) =>
-              Effect.fail(
-                RoborevMutationError.make({
-                  operation: "close Roborev review",
-                  cause,
-                }),
-              ),
-            ),
-            Effect.as(closed),
-          ),
-          reconcile: (acknowledged) =>
-            reconcileReview(jobId).pipe(
-              Effect.map((authority) =>
-                authority.review?.closed === closed
-                  ? Option.some(Option.getOrElse(acknowledged, () => closed))
-                  : Option.none<boolean>(),
-              ),
-            ),
-          onAcknowledgedRefreshFailure: () =>
-            Effect.sync(() => {
-              reportErrorShown("review_closed");
-              opts.onError?.(
-                "Review state changed, but the refreshed review is unavailable",
-              );
-            }),
-        })
-        .pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              if (closed) reportCoreAction("review_closed");
-            }),
-          ),
-          Effect.tap(() => opts.refreshJobs?.() ?? Effect.void),
-        );
-    });
+  async function reconcileReview(
+    jobId: number,
+    signal: AbortSignal,
+  ): Promise<ReviewAuthority> {
+    const authority = await fetchReviewAuthority(jobId, signal);
+    publishReviewAuthority(jobId, authority);
+    return authority;
+  }
 
-  function closeReview(jobId: number): void {
-    if (selectedJobId !== jobId || review?.job_id !== jobId) {
-      opts.onError?.("Failed to close review");
+  async function loadReview(jobId: number): Promise<void> {
+    if (activeLoad?.jobId === jobId) {
+      activeLoad.pending = true;
       return;
     }
-    const closed = !review.closed;
-    opts.runtime.runCommand(closeReviewEffect(jobId, closed), {
-      operation: "close Roborev review",
-      safeContext: { job_id: jobId, owner: opts.owner },
-      onFailure: (failure) => {
-        reportErrorShown("review_closed");
-        opts.onError?.(
-          roborevMutationFailureMessage("Failed to close review", failure),
-        );
-      },
-    });
+    const current = { jobId, pending: false };
+    activeLoad = current;
+    try {
+      await workflow.review(owner, async (signal) => {
+        try {
+          do {
+            current.pending = false;
+            try {
+              await reconcileReview(jobId, signal);
+            } catch (cause) {
+              if (signal.aborted || isAbortError(cause)) return;
+              if (selectedJobId === jobId) {
+                storeError = "Failed to load review";
+                if (loadFailureReportedJobId !== jobId) {
+                  loadFailureReportedJobId = jobId;
+                  reportErrorShown("review_viewed");
+                }
+              }
+            }
+            if (selectedJobId === jobId) loading = false;
+          } while (
+            current.pending &&
+            selectedJobId === jobId &&
+            !signal.aborted
+          );
+        } finally {
+          if (selectedJobId === undefined || selectedJobId === jobId) {
+            loading = false;
+          }
+        }
+      });
+    } catch (cause) {
+      if (!isAbortError(cause)) opts.onError?.("Failed to load review");
+    } finally {
+      if (activeLoad === current) activeLoad = undefined;
+    }
   }
 
-  // Reads the submitted job's own comments when the request runs, so an older
-  // identical comment can't pass for the new one after a job switch.
-  const postComment = (
-    jobId: number,
-    text: string,
-    setBaseline: (ids: ReadonlySet<number>) => void,
-  ) =>
-    Effect.gen(function* () {
-      const existing = (yield* reconcileReview(jobId)).responses;
-      setBaseline(new Set(existing.map((r) => r.id)));
-      return yield* executeRoborevRequest("add Roborev comment", (signal) =>
-        api.addComment(
-          { job_id: jobId, commenter: "web", comment: text },
-          { signal },
-        ),
-      );
-    });
-
-  const addCommentEffect = (
-    jobId: number,
-    text: string,
-    callbacks?: { readonly onSuccess?: () => void },
-  ) =>
-    Effect.gen(function* () {
-      const workflow = yield* RoborevWorkflow;
-      let baselineResponseIDs: ReadonlySet<number> | undefined;
-      const response = yield* workflow.mutate({
+  function closeReview(jobId: number): Promise<void> {
+    if (selectedJobId !== jobId || review?.job_id !== jobId) {
+      opts.onError?.("Failed to close review");
+      return Promise.resolve();
+    }
+    const closed = !review.closed;
+    return workflow
+      .mutate({
         key: `review:${jobId}`,
-        operation: "add Roborev comment",
-        mutation: postComment(jobId, text, (ids) => {
-          baselineResponseIDs = ids;
-        }).pipe(
-          Effect.tap(() => Effect.sync(() => callbacks?.onSuccess?.())),
-          Effect.catchTag("RoborevHTTPError", (cause) =>
-            Effect.fail(
-              RoborevMutationError.make({
-                operation: "add Roborev comment",
-                cause,
-              }),
-            ),
-          ),
-        ),
-        reconcile: (acknowledged) =>
-          reconcileReview(jobId).pipe(
-            Effect.map((authority) => {
-              const accepted = authority.responses.find(
-                (candidate) =>
-                  baselineResponseIDs?.has(candidate.id) === false &&
-                  candidate.responder === "web" &&
-                  candidate.response === text,
-              );
-              if (accepted !== undefined && Option.isNone(acknowledged))
-                callbacks?.onSuccess?.();
-              return accepted === undefined
-                ? Option.none<ReviewResponse>()
-                : Option.some(Option.getOrElse(acknowledged, () => accepted));
-            }),
-          ),
-        onAcknowledgedRefreshFailure: () =>
-          Effect.sync(() =>
-            opts.onError?.(
-              "Comment was added, but the refreshed review is unavailable",
-            ),
-          ),
-      });
-      yield* Effect.sync(() => {
-        if (
-          selectedJobId !== jobId ||
-          responses.some((candidate) => candidate.id === response.id)
-        )
-          return;
-        responses = [...responses, response];
-      });
-      return response;
-    });
+        operation: "close Roborev review",
+        mutation: async (signal) => {
+          try {
+            await executeRoborevRequest(
+              "close Roborev review",
+              (requestSignal) =>
+                api.closeReview(
+                  { job_id: jobId, closed },
+                  { signal: requestSignal },
+                ),
+              signal,
+            );
+            return closed;
+          } catch (cause) {
+            if (cause instanceof RoborevHTTPError) {
+              throw new RoborevMutationError("close Roborev review", cause);
+            }
+            throw cause;
+          }
+        },
+        reconcile: async (acknowledged, signal) => {
+          const authority = await reconcileReview(jobId, signal);
+          if (authority.review?.closed === closed) {
+            return {
+              found: true,
+              value: acknowledged.acknowledged ? acknowledged.value : closed,
+            };
+          }
+          return { found: false };
+        },
+        onAcknowledgedRefreshFailure: () => {
+          reportErrorShown("review_closed");
+          opts.onError?.(
+            "Review state changed, but the refreshed review is unavailable",
+          );
+        },
+      })
+      .then(
+        async () => {
+          if (closed) reportCoreAction("review_closed");
+          await opts.refreshJobs?.();
+        },
+        (failure: unknown) => {
+          if (isAbortError(failure)) return;
+          reportErrorShown("review_closed");
+          opts.onError?.(
+            roborevMutationFailureMessage("Failed to close review", failure),
+          );
+        },
+      );
+  }
 
   function addComment(
     jobId: number,
@@ -397,22 +314,76 @@ export function createReviewStore(opts: ReviewStoreOptions) {
       readonly onSuccess?: () => void;
       readonly onFailure?: () => void;
     },
-  ): void {
-    opts.runtime.runCommand(
-      addCommentEffect(jobId, text, callbacks).pipe(
-        Effect.onInterrupt(() => Effect.sync(() => callbacks?.onFailure?.())),
-      ),
-      {
+  ): Promise<void> {
+    let baselineResponseIDs: ReadonlySet<number> | undefined;
+    return workflow
+      .mutate({
+        key: `review:${jobId}`,
         operation: "add Roborev comment",
-        safeContext: { job_id: jobId, owner: opts.owner },
-        onFailure: (failure) => {
-          opts.onError?.(
-            roborevMutationFailureMessage("Failed to add comment", failure),
+        mutation: async (signal) => {
+          // Reads the submitted job's own comments when the request runs, so an
+          // older identical comment can't pass for the new one after a job switch.
+          const existing = (await reconcileReview(jobId, signal)).responses;
+          baselineResponseIDs = new Set(existing.map((r) => r.id));
+          try {
+            const created = await executeRoborevRequest(
+              "add Roborev comment",
+              (requestSignal) =>
+                api.addComment(
+                  { job_id: jobId, commenter: "web", comment: text },
+                  { signal: requestSignal },
+                ),
+              signal,
+            );
+            callbacks?.onSuccess?.();
+            return created;
+          } catch (cause) {
+            if (cause instanceof RoborevHTTPError) {
+              throw new RoborevMutationError("add Roborev comment", cause);
+            }
+            throw cause;
+          }
+        },
+        reconcile: async (acknowledged, signal) => {
+          const authority = await reconcileReview(jobId, signal);
+          const accepted = authority.responses.find(
+            (candidate) =>
+              baselineResponseIDs?.has(candidate.id) === false &&
+              candidate.responder === "web" &&
+              candidate.response === text,
           );
+          if (accepted === undefined) return { found: false };
+          if (!acknowledged.acknowledged) callbacks?.onSuccess?.();
+          return {
+            found: true,
+            value: acknowledged.acknowledged ? acknowledged.value : accepted,
+          };
+        },
+        onAcknowledgedRefreshFailure: () => {
+          opts.onError?.(
+            "Comment was added, but the refreshed review is unavailable",
+          );
+        },
+      })
+      .then(
+        (response) => {
+          if (
+            selectedJobId !== jobId ||
+            responses.some((candidate) => candidate.id === response.id)
+          ) {
+            return;
+          }
+          responses = [...responses, response];
+        },
+        (failure: unknown) => {
+          if (!isAbortError(failure)) {
+            opts.onError?.(
+              roborevMutationFailureMessage("Failed to add comment", failure),
+            );
+          }
           callbacks?.onFailure?.();
         },
-      },
-    );
+      );
   }
 
   function copyOutput(): void {
@@ -445,73 +416,34 @@ export function createReviewStore(opts: ReviewStoreOptions) {
       selectedJob = null;
       responses = [];
       reviewNotFound = false;
-      opts.runtime.runCommand(
-        Effect.gen(function* () {
-          const workflow = yield* RoborevWorkflow;
-          yield* workflow.stopReview(opts.owner);
-        }),
-        {
-          operation: "stop Roborev review load",
-          safeContext: { owner: opts.owner },
-          onFailure: () => {},
-        },
-      );
+      workflow.stopReview(owner);
     }
   }
 
-  // Getters
-  function getReview(): Review | null {
-    return review;
-  }
-  function getResponses(): ReviewResponse[] {
-    return responses;
-  }
-  function isLoading(): boolean {
-    return loading;
-  }
-  function getSelectedJobId(): number | undefined {
-    return selectedJobId;
-  }
-  function isReviewNotFound(): boolean {
-    return reviewNotFound;
-  }
-  function getPrompt(): string {
-    return review?.prompt ?? selectedJob?.prompt ?? "";
-  }
-  function getOutput(): string {
-    return review?.output ?? "";
-  }
-  function isClosed(): boolean {
-    return review?.closed ?? false;
-  }
-  function getError(): string | null {
-    return storeError;
-  }
-  function getSelectedJob(): ReviewJob | null {
-    return selectedJob;
+  function dispose(): void {
+    if (ownsWorkflow) workflow.dispose();
+    else workflow.stopReview(owner);
   }
 
   return {
-    getReview,
-    getSelectedJob,
-    getResponses,
-    isLoading,
-    getSelectedJobId,
+    getReview: () => review,
+    getSelectedJob: () => selectedJob,
+    getResponses: () => responses,
+    isLoading: () => loading,
+    getSelectedJobId: () => selectedJobId,
     reportRendererFailure,
     retryRenderer,
-    isReviewNotFound,
-    getError,
-    getPrompt,
-    getOutput,
-    isClosed,
+    isReviewNotFound: () => reviewNotFound,
+    getError: () => storeError,
+    getPrompt: () => review?.prompt ?? selectedJob?.prompt ?? "",
+    getOutput: () => review?.output ?? "",
+    isClosed: () => review?.closed ?? false,
     loadReview,
-    loadReviewEffect,
     closeReview,
-    closeReviewEffect,
     addComment,
-    addCommentEffect,
     copyOutput,
     setSelectedJobId,
+    dispose,
   };
 }
 

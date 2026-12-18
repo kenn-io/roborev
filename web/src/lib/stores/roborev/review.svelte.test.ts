@@ -1,10 +1,7 @@
-import { Effect } from "effect";
 import { it, expect, vi } from "vitest";
-import { makeAppRuntime } from "../../runtime/runtime";
 import { createReviewStore } from "./review.svelte";
 
 it("keeps a failed queued comment when another job is selected", async () => {
-  const runtime = makeAppRuntime();
   const close = Promise.withResolvers<{ success: boolean }>();
   const oldComment = { id: 1, responder: "web", response: "LGTM" };
   const api = {
@@ -20,7 +17,6 @@ it("keeps a failed queued comment when another job is selected", async () => {
   const failure = vi.fn();
   const store = createReviewStore({
     api: api as never,
-    runtime,
     owner: "queued-comment-switch",
   });
   try {
@@ -44,7 +40,7 @@ it("keeps a failed queued comment when another job is selected", async () => {
     expect(failure).toHaveBeenCalledOnce();
   } finally {
     close.resolve({ success: true });
-    await Effect.runPromise(runtime.disposeEffect);
+    store.dispose();
   }
 });
 
@@ -62,7 +58,6 @@ it("copies the review output through the fallback when the Clipboard API is bloc
   vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
     new DOMException("denied", "NotAllowedError"),
   );
-  const runtime = makeAppRuntime();
   const api = {
     getReview: vi.fn(({ job_id }) => Promise.resolve({ job_id, output })),
     getReviewProjection: vi.fn(() => Promise.resolve({ responses: [] })),
@@ -71,7 +66,6 @@ it("copies the review output through the fallback when the Clipboard API is bloc
   const onError = vi.fn<(msg: string) => void>();
   const store = createReviewStore({
     api: api as never,
-    runtime,
     owner: "copy-output",
     onError,
   });
@@ -100,6 +94,6 @@ it("copies the review output through the fallback when the Clipboard API is bloc
   } finally {
     vi.restoreAllMocks();
     Reflect.deleteProperty(document, "execCommand");
-    await Effect.runPromise(runtime.disposeEffect);
+    store.dispose();
   }
 });

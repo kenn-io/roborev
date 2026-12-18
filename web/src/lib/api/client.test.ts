@@ -1,19 +1,24 @@
-import { Effect, Stream } from "effect";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   decodeRoborevNdjson,
   executeRoborevRequest,
+  parseLogLinePayload,
+  retryIdempotentRead,
   roborevEventStream,
   roborevJobOutputStream,
+  RoborevStreamError,
 } from "./client";
-import { retryIdempotentRead } from "./retry-policy";
 import { roborevFetch } from "./generated-fetch";
 import type { Fetch } from "./session";
 import { getListJobsUrl } from "./generated/jobs/jobs";
 import { getGetWebAnalyticsUrl } from "./generated/web-ui/web-ui";
-import { StreamingFetch } from "../browser/streaming-fetch";
-import { RoborevLogLinePayload } from "./schemas";
+
+async function collectAsync<T>(iterable: AsyncIterable<T>): Promise<T[]> {
+  const items: T[] = [];
+  for await (const item of iterable) items.push(item);
+  return items;
+}
 
 afterEach(() => {
   document.head.querySelector('meta[name="roborev-base-path"]')?.remove();
@@ -21,12 +26,17 @@ afterEach(() => {
 
 describe("native Roborev client", () => {
   const readJobs = (fetch: Fetch) =>
-    executeRoborevRequest("jobs", (signal) =>
-      roborevFetch("/api/jobs", {
+    retryIdempotentRead((signal) =>
+      executeRoborevRequest(
+        "jobs",
+        (requestSignal) =>
+          roborevFetch("/api/jobs", {
+            signal: requestSignal,
+            roborevTransport: { baseUrl: "/", fetch },
+          }),
         signal,
-        roborevTransport: { baseUrl: "/", fetch },
-      }),
-    ).pipe(retryIdempotentRead, Effect.exit);
+      ),
+    );
 
   test.each(["body", "loader", "malformed"])(
     "handles %s read failures",
@@ -34,12 +44,11 @@ describe("native Roborev client", () => {
       vi.useFakeTimers();
       try {
         const request = vi.fn();
-        let effect;
+        let promise: Promise<unknown>;
         if (kind === "loader") {
           request.mockRejectedValue(new TypeError("bad access"));
-          effect = executeRoborevRequest("jobs", request).pipe(
-            retryIdempotentRead,
-            Effect.exit,
+          promise = retryIdempotentRead((signal) =>
+            executeRoborevRequest("jobs", request, signal),
           );
         } else {
           if (kind === "body") {
@@ -54,20 +63,26 @@ describe("native Roborev client", () => {
             request
               .mockResolvedValueOnce(broken)
               .mockResolvedValue(Response.json({ jobs: [] }));
-          } else
+          } else {
             request.mockResolvedValue(
               new Response("{", {
                 headers: { "Content-Type": "application/json" },
               }),
             );
-          effect = readJobs(request);
+          }
+          promise = readJobs(request);
         }
-        const result = Effect.runPromise(effect);
+        const settled = promise.then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
         await vi.runAllTimersAsync();
-        const exit = await result;
-        if (kind === "body")
-          expect(exit).toMatchObject({ _tag: "Success", value: { jobs: [] } });
-        else expect(exit._tag).toBe("Failure");
+        const result = await settled;
+        if (kind === "body") {
+          expect(result).toEqual({ ok: true, value: { jobs: [] } });
+        } else {
+          expect(result.ok).toBe(false);
+        }
         expect(request).toHaveBeenCalledTimes(kind === "body" ? 2 : 1);
       } finally {
         vi.useRealTimers();
@@ -152,19 +167,11 @@ describe("native Roborev client", () => {
       '{"ts":"one","text":"first"}\n{"ts":"two","text":"second"}',
     );
 
-    const records = await Effect.runPromise(
-      decodeRoborevNdjson(
-        response,
-        RoborevLogLinePayload,
-        "test stream",
-        "fail",
-      ).pipe(Stream.runCollect),
+    const records = await collectAsync(
+      decodeRoborevNdjson(response, parseLogLinePayload, "test stream", "fail"),
     );
 
-    expect(Array.from(records).map((record) => record.text)).toEqual([
-      "first",
-      "second",
-    ]);
+    expect(records.map((record) => record.text)).toEqual(["first", "second"]);
   });
 
   test("skips malformed output records when the stream policy allows it", async () => {
@@ -172,93 +179,83 @@ describe("native Roborev client", () => {
       '{"text":"first"}\nnot-json\n{"text":"second"}\n',
     );
 
-    const records = await Effect.runPromise(
-      decodeRoborevNdjson(
-        response,
-        RoborevLogLinePayload,
-        "test stream",
-        "skip",
-      ).pipe(Stream.runCollect),
+    const records = await collectAsync(
+      decodeRoborevNdjson(response, parseLogLinePayload, "test stream", "skip"),
     );
 
-    expect(Array.from(records).map((record) => record.text)).toEqual([
-      "first",
-      "second",
-    ]);
+    expect(records.map((record) => record.text)).toEqual(["first", "second"]);
   });
 });
 
 describe("job output stream", () => {
   test("emits line records and requires a completion marker", async () => {
-    const stream = roborevJobOutputStream("http://roborev.test", 7).pipe(
-      Stream.provideService(StreamingFetch, {
+    const records = await collectAsync(
+      roborevJobOutputStream("http://roborev.test", 7, {
         fetch: async () =>
           new Response(
             '{"type":"line","text":"one"}\n{"type":"complete","status":"done"}\n',
             { status: 200 },
           ),
       }),
-      Stream.runCollect,
     );
 
-    const records = await Effect.runPromise(stream);
-    expect(Array.from(records).map((record) => record.text)).toEqual(["one"]);
+    expect(records.map((record) => record.text)).toEqual(["one"]);
   });
 
   test("fails retryably when output ends before its completion marker", async () => {
-    const stream = roborevJobOutputStream("http://roborev.test", 7).pipe(
-      Stream.provideService(StreamingFetch, {
-        fetch: async () =>
-          new Response('{"type":"line","text":"partial"}\n', {
-            status: 200,
-          }),
-      }),
-      Stream.runCollect,
-      Effect.flip,
+    await expect(
+      collectAsync(
+        roborevJobOutputStream("http://roborev.test", 7, {
+          fetch: async () =>
+            new Response('{"type":"line","text":"partial"}\n', {
+              status: 200,
+            }),
+        }),
+      ),
+    ).rejects.toSatisfy(
+      (failure: unknown) =>
+        failure instanceof RoborevStreamError && failure.retryable,
     );
-
-    const failure = await Effect.runPromise(stream);
-    expect(failure.retryable).toBe(true);
   });
 
   test("classifies transient HTTP failures as retryable", async () => {
-    const stream = roborevJobOutputStream("http://roborev.test", 7).pipe(
-      Stream.provideService(StreamingFetch, {
-        fetch: async () => new Response(null, { status: 503 }),
-      }),
-      Stream.runCollect,
-      Effect.flip,
+    await expect(
+      collectAsync(
+        roborevJobOutputStream("http://roborev.test", 7, {
+          fetch: async () => new Response(null, { status: 503 }),
+        }),
+      ),
+    ).rejects.toSatisfy(
+      (failure: unknown) =>
+        failure instanceof RoborevStreamError && failure.retryable,
     );
-
-    const failure = await Effect.runPromise(stream);
-    expect(failure.retryable).toBe(true);
   });
 
   test("retries an unauthorized open so it reconnects after session renewal", async () => {
-    const failure = await Effect.runPromise(
-      roborevJobOutputStream("http://roborev.test", 7).pipe(
-        Stream.provideService(StreamingFetch, {
+    await expect(
+      collectAsync(
+        roborevJobOutputStream("http://roborev.test", 7, {
           fetch: async () => new Response(null, { status: 401 }),
         }),
-        Stream.runCollect,
-        Effect.flip,
       ),
+    ).rejects.toSatisfy(
+      (failure: unknown) =>
+        failure instanceof RoborevStreamError && failure.retryable,
     );
-    expect(failure.retryable).toBe(true);
   });
 });
 
 describe("event stream", () => {
   test("retries an unauthorized open so it reconnects after session renewal", async () => {
-    const failure = await Effect.runPromise(
-      roborevEventStream("http://roborev.test").pipe(
-        Stream.provideService(StreamingFetch, {
+    await expect(
+      collectAsync(
+        roborevEventStream("http://roborev.test", {
           fetch: async () => new Response(null, { status: 401 }),
         }),
-        Stream.runCollect,
-        Effect.flip,
       ),
+    ).rejects.toSatisfy(
+      (failure: unknown) =>
+        failure instanceof RoborevStreamError && failure.retryable,
     );
-    expect(failure.retryable).toBe(true);
   });
 });

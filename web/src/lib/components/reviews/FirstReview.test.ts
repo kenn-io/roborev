@@ -15,12 +15,10 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { Effect } from "effect";
 import { tick } from "svelte";
-import { makeTestAppRuntime } from "../../testing/runtime";
 import { createDaemonStore } from "../../stores/roborev/daemon.svelte";
 import { createJobsStore } from "../../stores/roborev/jobs.svelte";
-import { NetworkRequestError } from "../../api/effect-errors";
+import { NetworkRequestError } from "../../api/client";
 import FirstReview from "./FirstReview.svelte";
 
 const state = vi.hoisted(() => ({
@@ -71,7 +69,6 @@ vi.mock("../../stores/context", () => ({
     roborevJobs: jobs,
   }),
 }));
-vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
   getWebRepositories: state.load,
   reviewWebRepository: state.review,
@@ -80,7 +77,6 @@ vi.mock("../../api/generated/web-ui/web-ui", () => ({
   getWebSettings: state.getSettings,
   putWebSettings: state.putSettings,
 }));
-let runtime: ReturnType<typeof makeTestAppRuntime>;
 let jobs: ReturnType<typeof createJobsStore>;
 let onError: Mock<(msg: string) => void>;
 
@@ -128,10 +124,8 @@ function settings(
 }
 
 beforeEach(() => {
-  runtime = makeTestAppRuntime();
   onError = vi.fn<(msg: string) => void>();
   jobs = createJobsStore({
-    runtime,
     owner: "first-review-test",
     navigate: vi.fn(),
     onError,
@@ -234,11 +228,10 @@ const actions = {
 function step(name: string) {
   return within(screen.getByRole("listitem", { name }));
 }
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers();
   cleanup();
   jobs.dispose();
-  await Effect.runPromise(runtime.disposeEffect);
 });
 
 describe("first review", () => {
@@ -354,7 +347,6 @@ describe("first review", () => {
           version: "v1",
         })) as never,
         recheckAgents: recheck as never,
-        runtime,
       });
       state.daemon = store;
       return store;
