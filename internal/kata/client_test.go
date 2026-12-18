@@ -11,100 +11,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBindingReadsKataToml(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"),
-		[]byte("version = 1\n[project]\nname = \"myproj\"\n"), 0o644))
-
-	c := NewCLIClient(dir)
-	b, err := c.Binding(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, "myproj", b.Project)
-}
-
-func TestBindingWalksUp(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
-		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
-	child := filepath.Join(root, "a", "b")
-	require.NoError(t, os.MkdirAll(child, 0o755))
-
-	b, err := NewCLIClient(child).Binding(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, "parentproj", b.Project)
-}
-
-func TestBindingNoBinding(t *testing.T) {
-	_, err := NewCLIClient(t.TempDir()).Binding(t.Context())
-	assert.ErrorIs(t, err, ErrNoBinding)
-}
-
-func TestBindingEmptyNameKeepsWalking(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
-		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
-	child := filepath.Join(root, "child")
-	require.NoError(t, os.MkdirAll(child, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(child, ".kata.toml"),
-		[]byte("[project]\n"), 0o644)) // present but no name
-
-	b, err := NewCLIClient(child).Binding(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, "parentproj", b.Project)
-}
-
-func TestBindingMalformedTomlStops(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
-		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
-	child := filepath.Join(root, "child")
-	require.NoError(t, os.MkdirAll(child, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(child, ".kata.toml"),
-		[]byte("this is not valid toml ===\n"), 0o644))
-
-	b, err := NewCLIClient(child).Binding(t.Context())
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrNoBinding)
-	assert.Empty(t, b.Project)
-}
-
-func TestBindingLocalTomlOverrides(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"),
-		[]byte("[project]\nname = \"committed\"\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.local.toml"),
-		[]byte("[project]\nname = \"local\"\n"), 0o644))
-
-	b, err := NewCLIClient(dir).Binding(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, "local", b.Project)
-}
-
-func TestBindingLocalServerOnlyFallsThrough(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.toml"),
-		[]byte("[project]\nname = \"committed\"\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".kata.local.toml"),
-		[]byte("[server]\nurl = \"http://x\"\n"), 0o644))
-
-	b, err := NewCLIClient(dir).Binding(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, "committed", b.Project)
-}
-
-func TestBindingMalformedLocalTomlStops(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".kata.toml"),
-		[]byte("[project]\nname = \"parentproj\"\n"), 0o644))
-	child := filepath.Join(root, "child")
-	require.NoError(t, os.MkdirAll(child, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(child, ".kata.local.toml"),
-		[]byte("this is not valid toml ===\n"), 0o644))
-
-	b, err := NewCLIClient(child).Binding(t.Context())
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrNoBinding)
-	assert.Empty(t, b.Project)
+func TestBinding(t *testing.T) {
+	parent := "[project]\nname = \"parentproj\"\n"
+	committed := "[project]\nname = \"committed\"\n"
+	tests := []struct {
+		name, workdir, wantProject string
+		files                      map[string]string
+		wantNoBind, wantErr        bool
+	}{
+		{name: "reads kata toml", files: map[string]string{".kata.toml": "version = 1\n[project]\nname = \"myproj\"\n"}, wantProject: "myproj"},
+		{name: "walks up", files: map[string]string{".kata.toml": parent}, workdir: filepath.Join("a", "b"), wantProject: "parentproj"},
+		{name: "no binding", wantNoBind: true},
+		{name: "empty name keeps walking", files: map[string]string{".kata.toml": parent, filepath.Join("child", ".kata.toml"): "[project]\n"}, workdir: "child", wantProject: "parentproj"},
+		{name: "malformed toml stops", files: map[string]string{".kata.toml": parent, filepath.Join("child", ".kata.toml"): "this is not valid toml ===\n"}, workdir: "child", wantErr: true},
+		{name: "local toml overrides", files: map[string]string{".kata.toml": committed, ".kata.local.toml": "[project]\nname = \"local\"\n"}, wantProject: "local"},
+		{name: "local server only falls through", files: map[string]string{".kata.toml": committed, ".kata.local.toml": "[server]\nurl = \"http://x\"\n"}, wantProject: "committed"},
+		{name: "malformed local toml stops", files: map[string]string{".kata.toml": parent, filepath.Join("child", ".kata.local.toml"): "this is not valid toml ===\n"}, workdir: "child", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for rel, content := range tc.files {
+				full := filepath.Join(root, rel)
+				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+				require.NoError(t, os.WriteFile(full, []byte(content), 0o644))
+			}
+			workdir := filepath.Join(root, tc.workdir)
+			require.NoError(t, os.MkdirAll(workdir, 0o755))
+			b, err := NewCLIClient(workdir).Binding(t.Context())
+			switch {
+			case tc.wantNoBind:
+				require.ErrorIs(t, err, ErrNoBinding)
+			case tc.wantErr:
+				require.Error(t, err)
+				require.NotErrorIs(t, err, ErrNoBinding)
+				assert.Empty(t, b.Project)
+			default:
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantProject, b.Project)
+			}
+		})
+	}
 }
 
 // stubClient returns a CLIClient whose exec is replaced by a canned response.
