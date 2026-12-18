@@ -29,6 +29,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -39,7 +40,7 @@ import (
 func TestGetDaemonEndpointAvoidsDefaultDaemonPortInTests(t *testing.T) {
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	if !isGoTestBinaryPath(exe) {
+	if !procutil.IsGoTestBinaryPath(exe) {
 		t.Skipf("expected go test binary path, got %q", exe)
 	}
 
@@ -65,7 +66,7 @@ func TestGetDaemonEndpointAvoidsDefaultDaemonPortInTests(t *testing.T) {
 func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *testing.T) {
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	if !isGoTestBinaryPath(exe) {
+	if !procutil.IsGoTestBinaryPath(exe) {
 		t.Skipf("expected go test binary path, got %q", exe)
 	}
 

@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/searchdoc"
 	"go.kenn.io/roborev/internal/searchindex"
 	"go.kenn.io/roborev/internal/storage"
@@ -330,7 +331,7 @@ func daemonRunCmd() *cobra.Command {
 			// The spawn sites (startDaemon, upgrade) filter these out, but
 			// clear them here too in case the daemon is started manually.
 			for _, e := range os.Environ() {
-				if isGitRepoEnvKey(e) {
+				if procutil.IsGitRepoEnvKey(e) {
 					key, _, _ := strings.Cut(e, "=")
 					os.Unsetenv(key)
 				}
