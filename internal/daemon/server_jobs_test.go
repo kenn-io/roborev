@@ -802,28 +802,11 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 		ReviewType: config.ReviewTypeDefault,
 	})
 	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("test-worker"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-123", prevJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed session_id: %v", err)
-	}
-	candidate, err := db.FindReusableSessionCandidate(repo.ID, "feature/session", "test", config.ReviewTypeDefault, "")
-	require.NoError(t, err, "FindReusableSessionCandidate failed")
-	require.NotNil(t, candidate, "expected reusable session candidate")
-	assert.Equal(t, "session-123", candidate.SessionID, "candidate session_id")
-
-	reused := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", sha)
-	require.Equal(t, "session-123", reused, "findReusableSessionID() = %q, want %q", reused, "session-123")
+	_, err = db.ClaimJob("test-worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."))
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-123", prevJob.ID)
+	require.NoError(t, err)
 	reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Branch: "feature/session", Agent: "test"}
 	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
 	w := httptest.NewRecorder()
@@ -845,526 +828,153 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 	require.Equal(t, "session-123", stored.SessionID, "stored session_id = %q, want %q", stored.SessionID, "session-123")
 }
 
-func TestFindReusableSessionIDUsesDirtyBaseCommit(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	repo := testutil.InitTestRepo(t)
-	repoRoot := repo.Path()
-	baseSHA := repo.HeadSHA()
+// sessionReuseFixture is a checkout on feature/session with session reuse
+// enabled, for driving findCompatibleReusableSession against real history.
+type sessionReuseFixture struct {
+	t    *testing.T
+	cfg  *config.Config
+	db   *storage.DB
+	git  *testutil.TestRepo
+	repo *storage.Repo
+}
 
+// sessionCandidate is a finished review of sha that left sessionID behind.
+type sessionCandidate struct {
+	sha       string
+	sessionID string
+	age       time.Duration
+	dirty     bool // reviewed the dirty tree on top of sha
+}
+
+func newSessionReuseFixture(t *testing.T) *sessionReuseFixture {
+	t.Helper()
+	server, db, tmpDir := newTestServer(t)
+	testRepo := testutil.InitTestGitRepo(t, filepath.Join(tmpDir, "testrepo"))
+	testRepo.CheckoutNewBranch("feature/session")
+
+	cfg := server.configWatcher.Config()
 	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
+	cfg.ReuseReviewSession = &reuseSessions
 
-	storedRepo, err := db.GetOrCreateRepo(repoRoot)
+	repoRoot, err := gitpkg.GetMainRepoRoot(testRepo.Path())
 	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(storedRepo.ID, baseSHA, "Author", "Subject", time.Now())
+	repo, err := db.GetOrCreateRepo(repoRoot)
 	require.NoError(t, err)
+	return &sessionReuseFixture{t: t, cfg: cfg, db: db, git: testRepo, repo: repo}
+}
 
-	const dirtyDiff = "diff --git a/base.txt b/base.txt\n" +
-		"--- a/base.txt\n" +
-		"+++ b/base.txt\n" +
-		"@@ -1 +1 @@\n" +
-		"-base\n" +
-		"+dirty\n"
-	prevJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:      storedRepo.ID,
-		CommitID:    commit.ID,
-		GitRef:      "dirty",
-		Branch:      "feature/session",
-		Agent:       "test",
-		ReviewType:  config.ReviewTypeDefault,
-		JobType:     storage.JobTypeDirty,
-		DiffContent: dirtyDiff,
-	})
-	require.NoError(t, err)
-	claimed, err := db.ClaimJob("test-worker")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	require.Equal(t, prevJob.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."))
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-dirty", prevJob.ID)
-	require.NoError(t, err)
+func (f *sessionReuseFixture) seed(c sessionCandidate) {
+	f.t.Helper()
+	commit, err := f.db.GetOrCreateCommit(f.repo.ID, c.sha, "Author", "Subject", time.Now())
+	require.NoError(f.t, err)
+	opts := storage.EnqueueOpts{
+		RepoID: f.repo.ID, CommitID: commit.ID, GitRef: c.sha, Branch: "feature/session",
+		Agent: "test", Reasoning: "thorough", ReviewType: config.ReviewTypeDefault,
+	}
+	if c.dirty {
+		opts.GitRef = "dirty"
+		opts.JobType = storage.JobTypeDirty
+		opts.DiffContent = "diff --git a/base.txt b/base.txt\n--- a/base.txt\n+++ b/base.txt\n@@ -1 +1 @@\n-base\n+dirty\n"
+	}
+	job, err := f.db.EnqueueJob(opts)
+	require.NoError(f.t, err)
+	claimed, err := f.db.ClaimJob("session-worker")
+	require.NoError(f.t, err)
+	require.Equal(f.t, job.ID, claimed.ID)
+	require.NoError(f.t, testutil.CompleteReviewFixture(f.db, job.ID, "test", "prompt", "No issues found."))
+	_, err = f.db.ExecContext(f.t.Context(),
+		`UPDATE review_jobs SET session_id = ?, finished_at = ? WHERE id = ?`,
+		c.sessionID, time.Now().Add(-c.age).Format(time.RFC3339Nano), job.ID)
+	require.NoError(f.t, err)
+}
 
-	reused := server.findReusableSessionID(
-		t.Context(), repoRoot, storedRepo.ID, "feature/session", "test",
-		config.ReviewTypeDefault, "", baseSHA,
+// reusableSession returns the session a new review of targetSHA would resume.
+func (f *sessionReuseFixture) reusableSession(targetSHA string) string {
+	f.t.Helper()
+	sessionID, _, _ := findCompatibleReusableSession(
+		f.t.Context(), f.db, f.repo.RootPath, targetSHA,
+		storage.EnqueueOpts{
+			RepoID: f.repo.ID, GitRef: targetSHA, Branch: "feature/session",
+			Agent: "test", Reasoning: "thorough", ReviewType: config.ReviewTypeDefault,
+		},
+		nil, nil, f.cfg, nil, 0,
 	)
-
-	assert.Equal(t, "session-dirty", reused)
+	return sessionID
 }
 
-func TestFindReusableSessionIDRejectsReusedBranchNameFromUnrelatedHistory(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
+func TestFindCompatibleReusableSessionHistory(t *testing.T) {
+	t.Run("dirty review is reused from its base commit", func(t *testing.T) {
+		f := newSessionReuseFixture(t)
+		base := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: base, sessionID: "session-dirty", dirty: true})
 
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	unrelatedSHA := testRepo.UnrelatedCommit("unrelated history")
-
-	prevCommit, err := db.GetOrCreateCommit(repo.ID, unrelatedSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	prevJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   prevCommit.ID,
-		GitRef:     unrelatedSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
+		assert.Equal(t, "session-dirty", f.reusableSession(base))
 	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("test-worker"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-old", prevJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed session_id: %v", err)
-	}
 
-	targetSHA := testRepo.HeadSHA()
+	t.Run("reused branch name from unrelated history is rejected", func(t *testing.T) {
+		f := newSessionReuseFixture(t)
+		target := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: f.git.UnrelatedCommit("unrelated history"), sessionID: "session-old"})
 
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() = %q, want empty for unrelated history", got)
-	}
-}
-
-func TestFindReusableSessionIDRejectsCandidateThatIsTooOldOnBranch(t *testing.T) {
-	t.Parallel()
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	candidateSHA := testRepo.HeadSHA()
-	candidateCommit, err := db.GetOrCreateCommit(repo.ID, candidateSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	prevJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   candidateCommit.ID,
-		GitRef:     candidateSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
+		assert.Empty(t, f.reusableSession(target))
 	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("test-worker"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-old", prevJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed session_id: %v", err)
-	}
 
-	for i := range 51 {
-		testRepo.CommitFile(
-			fmt.Sprintf("commit-%02d.txt", i),
-			fmt.Sprintf("%d\n", i),
-			fmt.Sprintf("commit %02d", i),
-		)
-	}
-	targetSHA := testRepo.HeadSHA()
+	t.Run("candidate more than 50 commits back is rejected", func(t *testing.T) {
+		t.Parallel()
+		f := newSessionReuseFixture(t)
+		f.seed(sessionCandidate{sha: f.git.HeadSHA(), sessionID: "session-old"})
 
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() = %q, want empty for old candidate", got)
-	}
-}
-
-func TestFindReusableSessionIDFallsBackToOlderValidCandidate(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	validSHA := testRepo.HeadSHA()
-	validCommit, err := db.GetOrCreateCommit(repo.ID, validSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	validJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   validCommit.ID,
-		GitRef:     validSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-valid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, validJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', '-1 minute') WHERE id = ?`, "session-valid", validJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed valid session_id: %v", err)
-	}
-
-	invalidSHA := testRepo.UnrelatedCommit("new unrelated history")
-	invalidCommit, err := db.GetOrCreateCommit(repo.ID, invalidSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	invalidJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   invalidCommit.ID,
-		GitRef:     invalidSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-invalid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, invalidJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now') WHERE id = ?`, "session-invalid", invalidJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed invalid session_id: %v", err)
-	}
-
-	targetSHA := testRepo.HeadSHA()
-
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "session-valid" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() = %q, want %q", got, "session-valid")
-	}
-}
-
-func TestFindReusableSessionIDUsesConfigurableLookback(t *testing.T) {
-	t.Parallel()
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-	server.configWatcher.Config().ReuseReviewSessionLookback = 0
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	validSHA := testRepo.HeadSHA()
-	validCommit, err := db.GetOrCreateCommit(repo.ID, validSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	validJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   validCommit.ID,
-		GitRef:     validSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-valid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, validJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', '-4 minutes') WHERE id = ?`, "session-valid", validJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed valid session_id: %v", err)
-	}
-
-	for i := range 3 {
-		invalidSHA := testRepo.UnrelatedCommit(fmt.Sprintf("unrelated %02d", i))
-		invalidCommit, err := db.GetOrCreateCommit(repo.ID, invalidSHA, "Author", "Subject", time.Now())
-		require.NoError(t, err, "GetOrCreateCommit failed")
-		invalidJob, err := db.EnqueueJob(storage.EnqueueOpts{
-			RepoID:     repo.ID,
-			CommitID:   invalidCommit.ID,
-			GitRef:     invalidSHA,
-			Branch:     "feature/session",
-			Agent:      "test",
-			ReviewType: config.ReviewTypeDefault,
-		})
-		require.NoError(t, err, "EnqueueJob failed")
-		if _, err := db.ClaimJob(fmt.Sprintf("worker-invalid-%02d", i)); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ClaimJob failed: %v", err)
+		var atLimit string
+		for i := range 51 {
+			if i == 50 {
+				atLimit = f.git.HeadSHA()
+			}
+			f.git.CommitFile(fmt.Sprintf("commit-%02d.txt", i), fmt.Sprintf("%d\n", i), fmt.Sprintf("commit %02d", i))
 		}
-		if err := testutil.CompleteReviewFixture(db, invalidJob.ID, "test", "prompt", "No issues found."); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "CompleteJob failed: %v", err)
+
+		assert.Equal(t, "session-old", f.reusableSession(atLimit), "50 commits back")
+		assert.Empty(t, f.reusableSession(f.git.HeadSHA()), "51 commits back")
+	})
+
+	t.Run("falls back to an older valid candidate", func(t *testing.T) {
+		f := newSessionReuseFixture(t)
+		target := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: target, sessionID: "session-valid", age: time.Minute})
+		f.seed(sessionCandidate{sha: f.git.UnrelatedCommit("new unrelated history"), sessionID: "session-invalid"})
+
+		assert.Equal(t, "session-valid", f.reusableSession(target))
+	})
+
+	t.Run("lookback bounds how many candidates are checked", func(t *testing.T) {
+		t.Parallel()
+		f := newSessionReuseFixture(t)
+		target := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: target, sessionID: "session-valid", age: 4 * time.Minute})
+		for i := range 3 {
+			f.seed(sessionCandidate{
+				sha:       f.git.UnrelatedCommit(fmt.Sprintf("unrelated %02d", i)),
+				sessionID: fmt.Sprintf("session-invalid-%02d", i),
+				age:       time.Duration(3-i) * time.Minute,
+			})
 		}
-		offsetMinutes := 3 - i
-		if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', ?) WHERE id = ?`, fmt.Sprintf("session-invalid-%02d", i), fmt.Sprintf("-%d minutes", offsetMinutes), invalidJob.ID); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "failed to seed invalid session_id: %v", err)
-		}
-	}
 
-	targetSHA := testRepo.HeadSHA()
-
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "session-valid" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with default lookback = %q, want %q", got, "session-valid")
-	}
-
-	server.configWatcher.Config().ReuseReviewSessionLookback = 3
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with capped lookback = %q, want empty", got)
-	}
-
-	server.configWatcher.Config().ReuseReviewSessionLookback = 4
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "session-valid" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with expanded lookback = %q, want %q", got, "session-valid")
-	}
-}
-
-func TestFindReusableSessionIDLookbackIgnoresUnusableRefs(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-	server.configWatcher.Config().ReuseReviewSessionLookback = 1
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	targetSHA := testRepo.HeadSHA()
-	validCommit, err := db.GetOrCreateCommit(repo.ID, targetSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	validJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   validCommit.ID,
-		GitRef:     targetSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
+		f.cfg.ReuseReviewSessionLookback = 0
+		assert.Equal(t, "session-valid", f.reusableSession(target), "unlimited lookback")
+		f.cfg.ReuseReviewSessionLookback = 3
+		assert.Empty(t, f.reusableSession(target), "lookback of 3")
+		f.cfg.ReuseReviewSessionLookback = 4
+		assert.Equal(t, "session-valid", f.reusableSession(target), "lookback of 4")
 	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-valid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, validJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', '-2 minutes') WHERE id = ?`, "session-valid", validJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed valid session_id: %v", err)
-	}
 
-	dirtyJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		GitRef:     "dirty",
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
+	t.Run("newest candidate wins and its session ID is opaque", func(t *testing.T) {
+		f := newSessionReuseFixture(t)
+		f.cfg.ReuseReviewSessionLookback = 1
+		target := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: target, sessionID: "session-valid", age: time.Minute})
+		f.seed(sessionCandidate{sha: target, sessionID: "-opaque-session"})
+
+		assert.Equal(t, "-opaque-session", f.reusableSession(target))
 	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-dirty"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, dirtyJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now') WHERE id = ?`, "session-dirty", dirtyJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed dirty session_id: %v", err)
-	}
-
-	malformedJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   validCommit.ID,
-		GitRef:     targetSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-malformed"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, malformedJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET git_ref = ?, session_id = ?, finished_at = datetime('now', '-1 minute') WHERE id = ?`, targetSHA+"..", "session-malformed", malformedJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed malformed session candidate: %v", err)
-	}
-
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "session-valid" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with unusable newer refs = %q, want %q", got, "session-valid")
-	}
-}
-
-func TestFindReusableSessionIDAcceptsOpaqueStoredSessionID(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-	server.configWatcher.Config().ReuseReviewSessionLookback = 1
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	targetSHA := testRepo.HeadSHA()
-	commit, err := db.GetOrCreateCommit(repo.ID, targetSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-
-	validJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   commit.ID,
-		GitRef:     targetSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-valid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, validJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', '-1 minute') WHERE id = ?`, "session-valid", validJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed valid session_id: %v", err)
-	}
-
-	opaqueJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   commit.ID,
-		GitRef:     targetSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-opaque"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, opaqueJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now') WHERE id = ?`, "-opaque-session", opaqueJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed opaque session_id: %v", err)
-	}
-
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "-opaque-session" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with opaque stored session_id = %q, want %q", got, "-opaque-session")
-	}
 }
 
 func TestHandleEnqueueBranchFallback(t *testing.T) {

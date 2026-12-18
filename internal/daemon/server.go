@@ -1365,62 +1365,6 @@ func validateRerunAgent(repoPath string, agentName string, backupAgent string, c
 	return nil
 }
 
-func (s *Server) findReusableSessionID(
-	ctx context.Context,
-	repoPath string, repoID int64, branch, agentName, reviewType, worktreePath, targetSHA string,
-) string {
-	cfg := s.configWatcher.Config()
-	if !config.ResolveReuseReviewSession(repoPath, cfg) || branch == "" || targetSHA == "" {
-		return ""
-	}
-
-	candidates, err := s.db.FindReusableSessionCandidates(
-		repoID,
-		branch,
-		agentName,
-		reviewType,
-		worktreePath,
-		config.ResolveReuseReviewSessionLookback(repoPath, cfg),
-	)
-	if err != nil {
-		log.Printf("enqueue: lookup reusable session failed for repo=%d branch=%q agent=%q: %v", repoID, branch, agentName, err)
-		return ""
-	}
-	if len(candidates) == 0 {
-		return ""
-	}
-
-	const maxSessionReuseDistance = 50
-	for _, candidate := range candidates {
-		candidateSHA := strings.TrimSpace(candidate.ReusableSessionTarget)
-		if candidateSHA == "" {
-			candidateSHA = reusableSessionTarget(candidate.GitRef)
-		}
-		if candidateSHA == "" {
-			continue
-		}
-
-		isAncestor, err := gitrepo.IsAncestor(ctx, repoPath, candidateSHA, targetSHA)
-		if err != nil {
-			log.Printf("enqueue: validate reusable session failed for job %d (%q -> %q): %v", candidate.ID, candidateSHA, targetSHA, err)
-			continue
-		}
-		if !isAncestor {
-			continue
-		}
-		commitsSinceCandidate, err := git.GetRangeCommitsCtx(ctx, repoPath, candidateSHA+".."+targetSHA)
-		if err != nil {
-			log.Printf("enqueue: compute reusable session distance failed for job %d (%q -> %q): %v", candidate.ID, candidateSHA, targetSHA, err)
-			continue
-		}
-		if len(commitsSinceCandidate) > maxSessionReuseDistance {
-			continue
-		}
-		return candidate.SessionID
-	}
-	return ""
-}
-
 func findCompatibleReusableSession(
 	ctx context.Context,
 	db *storage.DB,
@@ -1497,17 +1441,6 @@ func findCompatibleReusableSession(
 		return candidate.SessionID, candidate.SessionCLI, candidate.UUID
 	}
 	return "", "", nil
-}
-
-func reusableSessionTarget(gitRef string) string {
-	if gitRef == "" || gitRef == "dirty" {
-		return ""
-	}
-	if strings.Contains(gitRef, "..") {
-		parts := strings.SplitN(gitRef, "..", 2)
-		return strings.TrimSpace(parts[1])
-	}
-	return strings.TrimSpace(gitRef)
 }
 
 // getMachineID returns the machine ID, or nil when it is unavailable.
