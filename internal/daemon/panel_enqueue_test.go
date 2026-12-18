@@ -173,8 +173,8 @@ func TestEnqueuePanelRunBroadcastsAndLogsSynthesisJob(t *testing.T) {
 
 func TestEnqueuePanelPreservesAutoDesignFollowUp(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 	server, db, _ := newTestServer(t)
 
 	const autoDesignPanel = `
@@ -213,13 +213,13 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"default panel enqueue should preserve auto-design follow-up coverage")
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 	server, db, _ := newTestServer(t)
 
 	repo := testutil.NewGitRepo(t)
@@ -240,7 +240,7 @@ func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testi
 	require.NoError(t, err)
 	assert.Equal(0, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"explicit design panel member should satisfy design coverage without an auto_design duplicate")
-	assert.EqualValues(0, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(0, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 // TestEnqueuePanelNonVotingDesignMemberKeepsAutoDesign verifies a non-voting
@@ -249,8 +249,8 @@ func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testi
 // authoritative design findings from the panel.
 func TestEnqueuePanelNonVotingDesignMemberKeepsAutoDesign(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 	server, db, _ := newTestServer(t)
 
 	repo := testutil.NewGitRepo(t)
@@ -1103,8 +1103,8 @@ synthesis_agent = "test"
 
 func TestPostCommitHookAutoDesignUsesHTTPSource(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 	server, db, _ := newTestServer(t)
 
 	const hookOnlyAutoDesign = `
@@ -1133,7 +1133,7 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should see the post_commit source from HTTP enqueue")
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 // TestEnqueueStoredPromptSkipsPanel verifies a stored-prompt job (run/analyze/

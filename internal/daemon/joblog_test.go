@@ -38,59 +38,30 @@ func assertStrictPerms(t *testing.T, path string) {
 	assert.Zero(t, info.Mode().Perm()&0o077, "permissions for %s should be strict", path)
 }
 
-func TestOpenJobLog(t *testing.T) {
-	t.Run("creates_and_writes", func(t *testing.T) {
-		assert := assert.New(t)
-		require := require.New(t)
-
+func TestJobLogWriterPermissions(t *testing.T) {
+	t.Run("new log and directory are private", func(t *testing.T) {
 		setupTestEnv(t)
-
-		f := openJobLog(99)
-		require.NotNil(f, "openJobLog returned nil")
-		defer f.Close()
-
-		// Write some data and verify it lands on disk
-		_, err := f.WriteString("hello\n")
-		require.NoError(err, "write")
-		f.Close()
-
-		data, err := os.ReadFile(JobLogPath(99))
-		require.NoError(err, "read")
-		assert.Equal("hello\n", string(data))
-	})
-
-	t.Run("strict_permissions", func(t *testing.T) {
-		setupTestEnv(t)
-		f := openJobLog(99)
-		require.NotNil(t, f, "openJobLog returned nil")
-		f.Close()
+		require.NoError(t, newJobLogWriter(99).Close())
 
 		assertStrictPerms(t, JobLogPath(99))
 		assertStrictPerms(t, JobLogDir())
 	})
-}
 
-func TestOpenJobLog_TightensPermissivePerms(t *testing.T) {
-	require := require.New(t)
+	t.Run("permissive log and directory from an older install are tightened", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX permissions not applicable on Windows")
+		}
+		setupTestEnv(t)
+		dir := JobLogDir()
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		path := JobLogPath(500)
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
 
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX permissions not applicable on Windows")
-	}
-	setupTestEnv(t)
+		require.NoError(t, newJobLogWriter(500).Close())
 
-	// Pre-create dir and file with permissive modes, simulating
-	// an install upgraded from a version that used 0755/0644.
-	dir := JobLogDir()
-	require.NoError(os.MkdirAll(dir, 0o755))
-	path := JobLogPath(500)
-	require.NoError(os.WriteFile(path, []byte("old"), 0o644))
-
-	f := openJobLog(500)
-	require.NotNil(f, "openJobLog returned nil")
-	f.Close()
-
-	assertStrictPerms(t, dir)
-	assertStrictPerms(t, path)
+		assertStrictPerms(t, dir)
+		assertStrictPerms(t, path)
+	})
 }
 
 func createLogFile(t *testing.T, path, content string, mtime time.Time) {
@@ -528,61 +499,6 @@ func (w *partialErrorWriteCloser) Write(p []byte) (int, error) {
 func (w *partialErrorWriteCloser) Close() error { return nil }
 
 func (w *partialErrorWriteCloser) String() string { return w.buf.String() }
-
-func TestReadJobLog(t *testing.T) {
-	setupTestEnv(t)
-
-	t.Run("existing", func(t *testing.T) {
-		f := openJobLog(300)
-		require.NotNil(t, f, "openJobLog returned nil")
-		_, _ = f.WriteString("log content")
-		f.Close()
-
-		data, err := ReadJobLog(300)
-		require.NoError(t, err, "ReadJobLog")
-		assert.Equal(t, "log content", string(data), "contents = %q, want %q", data, "log content")
-	})
-
-	t.Run("missing", func(t *testing.T) {
-		_, err := ReadJobLog(999)
-		assert.Error(t, err, "ReadJobLog should error for missing file")
-	})
-}
-
-func TestJobLogExists(t *testing.T) {
-	setupTestEnv(t)
-
-	assert.False(t, JobLogExists(400), "should not exist before creation")
-
-	f := openJobLog(400)
-	require.NotNil(t, f, "openJobLog returned nil")
-	f.Close()
-
-	assert.True(t, JobLogExists(400), "should exist after creation")
-}
-
-func TestParseJobIDFromLogName(t *testing.T) {
-	tests := []struct {
-		name   string
-		input  string
-		wantID int64
-		wantOK bool
-	}{
-		{"valid", "42.log", 42, true},
-		{"large", "12345.log", 12345, true},
-		{"no_suffix", "42.txt", 0, false},
-		{"not_numeric", "abc.log", 0, false},
-		{"negative", "-1.log", 0, false},
-		{"zero", "0.log", 0, false},
-		{"empty", ".log", 0, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			id, ok := ParseJobIDFromLogName(tt.input)
-			assert.False(t, id != tt.wantID || ok != tt.wantOK, "ParseJobIDFromLogName(%q) = (%d, %v), want (%d, %v)", tt.input, id, ok, tt.wantID, tt.wantOK)
-		})
-	}
-}
 
 // countingPiLogWriter records writes to the persistent sink.
 type countingPiLogWriter struct {

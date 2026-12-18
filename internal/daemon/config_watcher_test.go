@@ -14,6 +14,13 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
+// StaticConfig is a ConfigGetter that always returns the same config.
+type StaticConfig struct{ cfg *config.Config }
+
+func NewStaticConfig(cfg *config.Config) *StaticConfig { return &StaticConfig{cfg: cfg} }
+
+func (sc *StaticConfig) Config() *config.Config { return sc.cfg }
+
 // configWatcherHarness encapsulates the watcher, broadcaster, temp paths, and event channel.
 type configWatcherHarness struct {
 	Watcher     *ConfigWatcher

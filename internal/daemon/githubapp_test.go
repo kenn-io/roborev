@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -88,7 +89,7 @@ func parseInsecureJWT(t *testing.T, token string) (map[string]any, map[string]an
 	parts := strings.Split(token, ".")
 	require.Len(t, parts, 3, "expected 3 JWT parts, got %d", len(parts))
 
-	headerBytes, err := base64URLDecode(parts[0])
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	require.NoError(t, err, "decode header")
 	var header map[string]any
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
@@ -97,7 +98,7 @@ func parseInsecureJWT(t *testing.T, token string) (map[string]any, map[string]an
 		}, "parse header: %v", err)
 	}
 
-	payloadBytes, err := base64URLDecode(parts[1])
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	require.NoError(t, err, "decode payload")
 	var payload map[string]any
 	if err := json.Unmarshal(payloadBytes, &payload); err != nil {

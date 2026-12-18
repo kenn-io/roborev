@@ -373,7 +373,7 @@ func TestConfigureSynthesisAgentUsesStoredBackupWhenPrimaryUnavailable(t *testin
 	require.Equal(t, primaryAgent, synth.Agent)
 	require.Equal(t, backupAgent, synth.BackupAgent)
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, synth)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, synth)
 	require.NoError(t, err)
 
 	assert.Equal(backupAgent, agentName)
@@ -463,7 +463,7 @@ func TestConfigureSynthesisAgentKeepsPrimaryModelWhenBackupMatchesPrimary(t *tes
 	job, err := tc.DB.GetJobByID(synthJob.ID)
 	require.NoError(t, err)
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, job)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
 
 	assert.Equal(synthAgent, agentName)
@@ -503,7 +503,7 @@ func TestConfigureSynthesisAgentKeepsPrimaryModelForConfiguredACPAlias(t *testin
 	job, err := tc.DB.GetJobByID(synthJob.ID)
 	require.NoError(t, err)
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, job)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
 
 	assert.Equal("acp.primary-acp", agentName)
@@ -541,7 +541,7 @@ func TestConfigureSynthesisAgentUsesBackupModelForNamedACPBackup(t *testing.T) {
 	job, err := tc.DB.GetJobByID(synthJob.ID)
 	require.NoError(t, err)
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, job)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
 
 	assert.Equal("acp.goose", agentName)
@@ -582,7 +582,7 @@ func TestConfigureSynthesisAgentUsesCISnapshottedACPConfig(t *testing.T) {
 	job, err := tc.DB.GetJobByID(synthJob.ID)
 	require.NoError(t, err)
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, job)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)
 	configuredACP, ok := configured.(*agent.ACPAgent)

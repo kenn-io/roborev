@@ -586,7 +586,7 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 
 	// Should skip both the newer feature run and the newer empty-suggestion main run,
 	// recovering olderWithSuggestion plus a disjoint post-prior window.
-	prior, err := server.fetchPriorInsights(t.Context(), mainRoot, "main", now.Add(-30*24*time.Hour), now)
+	prior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "main", now.Add(-30*24*time.Hour), now)
 	require.NoError(t, err)
 	require.NotNil(t, prior)
 	assert.Equal(olderWithSuggestion, prior.JobID)
@@ -598,7 +598,7 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 	// Legacy headerless run matches by Branch column and leaves Baseline nil.
 	legacyID := addPrior("release", nil, now.Add(-3*time.Hour),
 		"## 5. Suggested Guideline Additions\n\n```guideline\nLegacy release rule.\n```\n")
-	legacyPrior, err := server.fetchPriorInsights(t.Context(), mainRoot, "release", now.Add(-30*24*time.Hour), now)
+	legacyPrior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "release", now.Add(-30*24*time.Hour), now)
 	require.NoError(t, err)
 	require.NotNil(t, legacyPrior)
 	assert.Equal(legacyID, legacyPrior.JobID)

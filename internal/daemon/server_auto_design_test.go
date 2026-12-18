@@ -19,6 +19,15 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+// resetAutoDesignMetrics zeroes the package-global counters.
+func resetAutoDesignMetrics() {
+	autoDesignMetrics.triggeredHeuristic.Store(0)
+	autoDesignMetrics.skippedHeuristic.Store(0)
+	autoDesignMetrics.triggeredClassifier.Store(0)
+	autoDesignMetrics.skippedClassifier.Store(0)
+	autoDesignMetrics.classifierFailed.Store(0)
+}
+
 func newAutoDesignTestServer(t *testing.T) (*Server, *storage.Repo) {
 	t.Helper()
 	db, repoPath := testutil.OpenTestDBWithDir(t)
@@ -279,8 +288,8 @@ func TestMaybeDispatchAutoDesign_HookEnabledRunsForPostCommitSource(t *testing.T
 
 func TestPostCommitHookAutoDesignUsesActiveConfig(t *testing.T) {
 	assert := assert.New(t)
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	db, tmpDir := testutil.OpenTestDBWithDir(t)
 	configPath := filepath.Join(tmpDir, "custom-config.toml")
@@ -312,12 +321,12 @@ trigger_paths = ["migrations/**"]
 	require.NoError(t, err)
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should use the daemon's active config, not the default global path")
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestAutoDesignMetrics_RecordHeuristic(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	srv, repo := newAutoDesignTestServer(t)
 	enableAutoDesignReviewForRepo(t, repo.RootPath)
@@ -333,13 +342,13 @@ func TestAutoDesignMetrics_RecordHeuristic(t *testing.T) {
 	}
 	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
 
-	snap := AutoDesignMetricsSnapshot()
+	snap := autoDesignMetrics.Snapshot()
 	assert.EqualValues(t, 1, snap.TriggeredHeuristic)
 	assert.EqualValues(t, 0, snap.SkippedHeuristic)
 }
 
 func TestAutoDesignStatusForResponse_DisabledOmitted(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
+	resetAutoDesignMetrics()
 	srv, _ := newAutoDesignTestServer(t)
 	// No repo enables auto_design_review.
 	srv.autoDesignStatusForResponse()
@@ -349,7 +358,7 @@ func TestAutoDesignStatusForResponse_DisabledOmitted(t *testing.T) {
 }
 
 func TestAutoDesignStatusForResponse_DisabledRegularRepoDoesNotSpawnGit(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
+	resetAutoDesignMetrics()
 	db := testutil.OpenTestDB(t)
 	repo := testutil.NewGitRepo(t)
 	_, err := db.GetOrCreateRepo(repo.Path())
@@ -552,7 +561,7 @@ func TestAutoDesignStatusForResponse_GlobalEnableBypassesCache(t *testing.T) {
 }
 
 func TestAutoDesignStatusForResponse_EnabledRepoSurfaces(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
+	resetAutoDesignMetrics()
 	srv, repo := newAutoDesignTestServer(t)
 	enableAutoDesignReviewForRepo(t, repo.RootPath)
 
@@ -564,7 +573,7 @@ func TestAutoDesignStatusForResponse_EnabledRepoSurfaces(t *testing.T) {
 }
 
 func TestAutoDesignStatusForResponse_HookEnabledRepoSurfaces(t *testing.T) {
-	ResetAutoDesignMetricsForTest()
+	resetAutoDesignMetrics()
 	srv, repo := newAutoDesignTestServer(t)
 	enableHookAutoDesignReviewForRepo(t, repo.RootPath)
 

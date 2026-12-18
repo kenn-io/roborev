@@ -33,8 +33,8 @@ type autoDesignE2E struct {
 
 func newAutoDesignE2E(t *testing.T) *autoDesignE2E {
 	t.Helper()
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	// A real git repo on disk, with an initial commit so later commits
 	// resolve against a non-empty base.
@@ -163,7 +163,7 @@ func TestE2EAutoDesign_HeuristicTrigger_Migration(t *testing.T) {
 	assert.NotEqual(storage.JobStatusSkipped, got.Status, "migration path must not skip")
 	assert.Empty(got.SkipReason, "trigger path must not carry a skip reason")
 
-	snap := AutoDesignMetricsSnapshot()
+	snap := autoDesignMetrics.Snapshot()
 	assert.EqualValues(1, snap.TriggeredHeuristic)
 	assert.EqualValues(0, snap.SkippedHeuristic)
 }
@@ -215,7 +215,7 @@ func TestE2EAutoDesign_HeuristicSkip_DocsOnly(t *testing.T) {
 	assert.NotEmpty(got.SkipReason)
 	assert.Contains(got.SkipReason, "doc/test-only")
 
-	snap := AutoDesignMetricsSnapshot()
+	snap := autoDesignMetrics.Snapshot()
 	assert.EqualValues(1, snap.SkippedHeuristic)
 }
 
@@ -293,7 +293,7 @@ func TestE2EAutoDesign_ClassifierPath_PromotesToDesignReview(t *testing.T) {
 	assert.Equal(1, rowCount)
 
 	// RecordClassifier runs before the promotion checked above.
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().TriggeredClassifier)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredClassifier)
 }
 
 func TestE2EAutoDesign_ClassifierPath_SkipsAmbiguous(t *testing.T) {
@@ -322,7 +322,7 @@ func TestE2EAutoDesign_ClassifierPath_SkipsAmbiguous(t *testing.T) {
 	assert.Contains(got.SkipReason, "local rename")
 
 	// RecordClassifier runs before the skip checked above.
-	snap := AutoDesignMetricsSnapshot()
+	snap := autoDesignMetrics.Snapshot()
 	assert.EqualValues(1, snap.SkippedClassifier)
 	assert.EqualValues(0, snap.ClassifierFailed)
 }
@@ -348,7 +348,7 @@ func TestE2EAutoDesign_LargeDiff_Trigger(t *testing.T) {
 	assert.Equal("review", got.JobType)
 	assert.NotEqual(storage.JobStatusSkipped, got.Status)
 	assert.Equal("auto_design", got.Source)
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestE2EAutoDesign_LargeFileCount_Trigger(t *testing.T) {
@@ -401,7 +401,7 @@ func TestE2EAutoDesign_Dedup_SecondDispatchNoOp(t *testing.T) {
 
 	// Metrics: the second dispatch short-circuits before the heuristic
 	// fires, so TriggeredHeuristic still shows 1, not 2.
-	assert.EqualValues(t, 1, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(t, 1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestE2EAutoDesign_ClassifierFailed_MarksSkipped(t *testing.T) {
@@ -441,7 +441,7 @@ classifier_timeout_seconds = 1
 	assert.NotEmpty(got.SkipReason)
 
 	// RecordClassifier runs before the skip checked above.
-	assert.EqualValues(1, AutoDesignMetricsSnapshot().ClassifierFailed)
+	assert.EqualValues(1, autoDesignMetrics.Snapshot().ClassifierFailed)
 }
 
 // e2eAutoDesignAgentCols returns the (agent, model) pair persisted on
@@ -465,8 +465,8 @@ func e2eAutoDesignAgentCols(t *testing.T, db *storage.DB, repoID int64, sha stri
 func TestE2EAutoDesign_HeuristicTriggerPersistsAgentModel(t *testing.T) {
 	// Configure a design agent + model; heuristic trigger path must
 	// enqueue with those values, not with the AutoDesignAgentSentinel.
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	repo := testutil.NewTestRepoWithCommit(t)
 	repo.CommitFile(".roborev.toml", `agent = "test"
@@ -510,8 +510,8 @@ func TestE2EAutoDesign_HTTP_ExplicitDesignBypasses(t *testing.T) {
 	// HTTP handler's gate skips maybeDispatchAutoDesign. Only the one
 	// explicitly-typed design row should exist (source NULL, not
 	// "auto_design").
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	server, db, tmpDir := newTestServer(t)
 	repoDir := filepath.Join(tmpDir, "repo")
@@ -546,7 +546,7 @@ func TestE2EAutoDesign_HTTP_ExplicitDesignBypasses(t *testing.T) {
 	`, dbRepo.ID).Scan(&autoCount))
 	assert.Equal(t, 0, autoCount,
 		"explicit --type design must bypass auto-design path (including skipped rows)")
-	assert.EqualValues(t, 0, AutoDesignMetricsSnapshot().TriggeredHeuristic)
+	assert.EqualValues(t, 0, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
 func TestE2EAutoDesign_HTTP_RangeReviewBypasses(t *testing.T) {
@@ -557,8 +557,8 @@ func TestE2EAutoDesign_HTTP_RangeReviewBypasses(t *testing.T) {
 	// excludes range. Regression guard so a future refactor that
 	// re-adds JobTypeRange to the gate without fixing diff acquisition
 	// fails this test.
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	server, db, tmpDir := newTestServer(t)
 	repoDir := filepath.Join(tmpDir, "repo")
@@ -593,14 +593,14 @@ func TestE2EAutoDesign_HTTP_RangeReviewBypasses(t *testing.T) {
 	`, dbRepo.ID).Scan(&autoCount))
 	assert.Equal(t, 0, autoCount,
 		"range jobs must bypass auto-design (no auto_design row, including skipped)")
-	assert.EqualValues(t, 0, AutoDesignMetricsSnapshot().SkippedHeuristic,
+	assert.EqualValues(t, 0, autoDesignMetrics.Snapshot().SkippedHeuristic,
 		"range jobs must not bump heuristic counters")
 }
 
 func TestE2EAutoDesign_HTTP_SecurityReviewBypasses(t *testing.T) {
 	// Non-default review_type (security) must also bypass auto-design.
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	server, db, tmpDir := newTestServer(t)
 	repoDir := filepath.Join(tmpDir, "repo")
@@ -632,8 +632,8 @@ func TestE2EAutoDesign_HTTP_SecurityReviewBypasses(t *testing.T) {
 func TestE2EAutoDesign_Disabled_NoOp(t *testing.T) {
 	// Repo exists and has commits but .roborev.toml doesn't enable
 	// auto-design. No auto_design row should appear for any commit.
-	ResetAutoDesignMetricsForTest()
-	t.Cleanup(ResetAutoDesignMetricsForTest)
+	resetAutoDesignMetrics()
+	t.Cleanup(resetAutoDesignMetrics)
 
 	repo := testutil.NewTestRepoWithCommit(t)
 	db, _ := testutil.OpenTestDBWithDir(t)
@@ -670,7 +670,7 @@ func TestE2EAutoDesign_Disabled_NoOp(t *testing.T) {
 		}
 	}
 	// Counters don't tick for disabled.
-	snap := AutoDesignMetricsSnapshot()
+	snap := autoDesignMetrics.Snapshot()
 	assert.EqualValues(t, 0, snap.TriggeredHeuristic)
 	assert.EqualValues(t, 0, snap.SkippedHeuristic)
 }

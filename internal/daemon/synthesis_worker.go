@@ -775,15 +775,9 @@ func (wp *WorkerPool) runSynthesisAgent(
 	return doc, agentName, collected, nil
 }
 
-// configureSynthesisAgent resolves and configures the read-only synthesis agent,
-// returning the agent and its resolved name. Failures route through
-// failOrRetryAgent before returning the error.
-func (wp *WorkerPool) configureSynthesisAgent(
-	workerID string, job *storage.ReviewJob,
-) (agent.Agent, string, error) {
-	return wp.configureSynthesisAgentContext(context.Background(), workerID, job)
-}
-
+// configureSynthesisAgentContext resolves and configures the read-only
+// synthesis agent, returning the agent and its resolved name. Failures route
+// through failOrRetryAgentContext before returning the error.
 func (wp *WorkerPool) configureSynthesisAgentContext(
 	ctx context.Context, workerID string, job *storage.ReviewJob,
 ) (agent.Agent, string, error) {

@@ -1349,11 +1349,6 @@ func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path,
 	return model, nil
 }
 
-func resolveRerunModelProvider(job *storage.ReviewJob, cfg *config.Config) (string, string, error) {
-	opts, err := resolveRerunOpts(job, cfg, nil, "")
-	return opts.Model, opts.Provider, err
-}
-
 func validateRerunAgent(repoPath string, agentName string, backupAgent string, cfg *config.Config) error {
 	_, err := agent.GetPreferredOrBackupWithConfig(repoPath, agentName, cfg, backupAgent)
 	if err != nil {

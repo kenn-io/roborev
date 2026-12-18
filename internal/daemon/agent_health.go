@@ -323,9 +323,6 @@ func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailabi
 	return c.availability
 }
 
-// wait blocks until a running background check finishes.
-func (c *agentHealthCache) wait() { c.wg.Wait() }
-
 // stop cancels the context, which ends the running check between routes, and
 // waits for it. A probe in progress ends at its own deadline.
 func (c *agentHealthCache) stop() {

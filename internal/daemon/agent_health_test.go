@@ -25,6 +25,9 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+// wait blocks until a running background check finishes.
+func (c *agentHealthCache) wait() { c.wg.Wait() }
+
 func TestDiscoverPATHLogsDirectoriesAddedByProbe(t *testing.T) {
 	initial, added, concurrent := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("PATH", initial)

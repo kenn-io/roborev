@@ -831,10 +831,10 @@ func TestResolveRerunModelProviderUsesWorktreeConfig(t *testing.T) {
 	// Pair review_model with the job's agent so the configured model applies.
 	cfg := config.DefaultConfig()
 	cfg.ReviewAgent = "test"
-	model, provider, err := resolveRerunModelProvider(job, cfg)
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
 	require.NoError(t, err)
-	assert.Equal(t, "worktree-model", model)
-	assert.Empty(t, provider)
+	assert.Equal(t, "worktree-model", opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
 func TestResolveRerunModelProviderRejectsInvalidWorktreeConfig(t *testing.T) {
@@ -853,13 +853,11 @@ func TestResolveRerunModelProviderRejectsInvalidWorktreeConfig(t *testing.T) {
 		WorktreePath: stalePath,
 	}
 
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
+	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "rerun job worktree path is stale or invalid")
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
+	assert.Empty(t, opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
 func TestGoalReviewRerunFallsBackToMainRepoWhenWorktreeIsMissing(t *testing.T) {
@@ -906,13 +904,11 @@ func TestResolveRerunModelProviderRejectsInvalidWorktreeWithRequestedOverrides(t
 		RequestedProvider: "anthropic",
 	}
 
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
+	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "rerun job worktree path is stale or invalid")
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
+	assert.Empty(t, opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
 func TestResolveRerunModelProviderRejectsParseableInvalidConfigWithRequestedOverrides(t *testing.T) {
@@ -930,13 +926,11 @@ func TestResolveRerunModelProviderRejectsParseableInvalidConfigWithRequestedOver
 		RequestedProvider: "anthropic",
 	}
 
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
+	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "review_reasoning")
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
+	assert.Empty(t, opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
 func TestResolveRerunModelProviderRejectsMalformedConfigWithRequestedOverrides(t *testing.T) {
@@ -958,13 +952,11 @@ func TestResolveRerunModelProviderRejectsMalformedConfigWithRequestedOverrides(t
 		RequestedProvider: "anthropic",
 	}
 
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
+	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "resolve workflow config")
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
+	assert.Empty(t, opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
 func TestResolveRerunModelProviderRejectsInvalidAgentWithRequestedOverrides(t *testing.T) {
@@ -980,13 +972,11 @@ func TestResolveRerunModelProviderRejectsInvalidAgentWithRequestedOverrides(t *t
 		RequestedProvider: "anthropic",
 	}
 
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
+	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
 	require.Error(t, err)
 	require.ErrorContains(t, err, `invalid agent: unknown agent "missing-agent"`)
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
+	assert.Empty(t, opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
 func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.T) {
@@ -1003,11 +993,11 @@ func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.
 	cfg := config.DefaultConfig()
 	cfg.ReviewBackupAgent = "test"
 
-	model, provider, err := resolveRerunModelProvider(job, cfg)
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
 
 	require.NoError(t, err)
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
+	assert.Empty(t, opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
 func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithStoredBackup(t *testing.T) {
@@ -1023,11 +1013,11 @@ func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithStoredBackup(t *te
 		RepoPath:    mainRepo,
 	}
 
-	model, provider, err := resolveRerunModelProvider(job, config.DefaultConfig())
+	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
 
 	require.NoError(t, err)
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
+	assert.Empty(t, opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
 // TestHandleAddCommentToJobStates tests that comments can be added to jobs

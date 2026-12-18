@@ -711,7 +711,7 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	assert.JSONEq(t, string(snapshot), newSynth.PanelMemberConfigJSON)
 
 	pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
-	configured, agentName, err := pool.configureSynthesisAgent(testWorkerID, newSynth)
+	configured, agentName, err := pool.configureSynthesisAgentContext(t.Context(), testWorkerID, newSynth)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)
 	configuredACP, ok := configured.(*agent.ACPAgent)

@@ -81,11 +81,6 @@ func (m *AutoDesignMetrics) Snapshot() storage.AutoDesignStatus {
 	}
 }
 
-// AutoDesignMetricsSnapshot returns the package-global metrics snapshot.
-func AutoDesignMetricsSnapshot() storage.AutoDesignStatus {
-	return autoDesignMetrics.Snapshot()
-}
-
 // autoDesignStatusForResponse returns a populated AutoDesignStatus when
 // auto-design is effectively enabled (globally, or by at least one
 // registered repo). Returns nil otherwise so the JSON omits the field.
@@ -149,15 +144,6 @@ func anyRepoEnablesAutoDesign(repos []storage.Repo) bool {
 		}
 	}
 	return false
-}
-
-// ResetAutoDesignMetricsForTest zeroes the global counters. Tests only.
-func ResetAutoDesignMetricsForTest() {
-	autoDesignMetrics.triggeredHeuristic.Store(0)
-	autoDesignMetrics.skippedHeuristic.Store(0)
-	autoDesignMetrics.triggeredClassifier.Store(0)
-	autoDesignMetrics.skippedClassifier.Store(0)
-	autoDesignMetrics.classifierFailed.Store(0)
 }
 
 // maybeDispatchAutoDesign decides whether to enqueue a follow-up design
