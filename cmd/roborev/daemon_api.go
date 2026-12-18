@@ -80,10 +80,10 @@ func checkDaemonResponse(resp *http.Response, what string, ok ...int) error {
 		return nil
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: %s (%d)", daemon.ErrDaemonAccessDenied, what, resp.StatusCode)
+		return fmt.Errorf("%w: %s (%s)", daemon.ErrDaemonAccessDenied, what, resp.Status)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	return &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("%s (%d): %s", what, resp.StatusCode, bytes.TrimSpace(body))}
+	return &daemon.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("%s (%s): %s", what, resp.Status, bytes.TrimSpace(body))}
 }
 
 // decodeDaemonResponse closes resp, checks its status with
