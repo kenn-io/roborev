@@ -27,12 +27,10 @@ func TestRunSynthesisAgentPrefersSchemaReviewOverPlainReview(t *testing.T) {
 		gotRepoPath  string
 	)
 	a := &structuredBatchAgent{
-		mockAgent: mockAgent{
-			name: "structured-synthesis",
-			reviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-				reviewCalled = true
-				return "", errors.New("plain review must not be used when ReviewWithSchema exists")
-			},
+		name: "structured-synthesis",
+		reviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			reviewCalled = true
+			return "", errors.New("plain review must not be used when ReviewWithSchema exists")
 		},
 		schemaFn: func(_ context.Context, repoPath, _, _ string, schema jsontext.Value, _ io.Writer) (jsontext.Value, error) {
 			gotSchema = schema
