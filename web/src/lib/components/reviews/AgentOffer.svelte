@@ -11,6 +11,7 @@
     putWebSettings,
   } from "../../api/generated/web-ui/web-ui";
   import { getReviewStores } from "../../stores/context";
+  import { comparableAgent } from "../../utils/roborev-agent";
 
   interface Props {
     // The daemon's "<agent> isn't signed in. ..." instruction.
@@ -46,15 +47,10 @@
       signal,
     );
 
-  // Settings also take claude-code's alias.
-  function agentName(name: string): string {
-    return name === "claude" ? "claude-code" : name;
-  }
-
   // The agent the global settings give reviews. Per-repository settings don't
   // count, since a switch doesn't change them.
   function currentAgent(settings: WebSettings): string {
-    return agentName(
+    return comparableAgent(
       settings.review.agent || settings.default_agent || "codex",
     );
   }
@@ -76,7 +72,7 @@
       ) &&
       !settings.overrides.some(
         ({ key, value }) =>
-          key.startsWith("review_agent_") && agentName(value) === from,
+          key.startsWith("review_agent_") && comparableAgent(value) === from,
       )
     );
   }

@@ -36,6 +36,7 @@
     putWebSettings,
   } from "../api/generated/web-ui/web-ui";
   import { getReviewStores } from "../stores/context";
+  import { comparableAgent } from "../utils/roborev-agent";
   import RepositoriesSettings from "./settings/RepositoriesSettings.svelte";
 
   interface Props {
@@ -285,15 +286,6 @@
   ): SelectDropdownOption[] {
     if (options.some((option) => option.value === current)) return options;
     return [...options, { value: current, label: current }];
-  }
-
-  function comparableAgent(name: string): string {
-    const aliases: Record<string, string> = {
-      claude: "claude-code",
-      agent: "cursor",
-      "grok-build": "grok",
-    };
-    return Object.hasOwn(aliases, name) ? aliases[name]! : name;
   }
 
   function modelAgentFor(workflow: WorkflowKey, value: Draft): string {
