@@ -39,13 +39,6 @@ func DefaultZcodeConfigPath() string {
 	return filepath.Join(home, ".zcode", "cli", "config.json")
 }
 
-// DefaultZcodePluginRoot returns the roborev ZCode plugin directory used
-// for ZCode's default configuration. The plugin is registered by appending
-// the directory to plugins.dirs in the target configuration.
-func DefaultZcodePluginRoot() string {
-	return zcodePluginRoot("")
-}
-
 // zcodeTargetConfigPath resolves the configuration file an install or
 // dump operates on.
 func zcodeTargetConfigPath(opts InstallOptions) string {
