@@ -1022,6 +1022,7 @@ roborev fix --plan-only --batch    # Print a joint plan without edits
 roborev fix --batch 42 43 44       # Batch specific jobs into one prompt
 roborev fix --batch-size 5         # Pack up to 5 reviews per agent invocation
 roborev fix --resume               # Reuse agent session across calls
+roborev fix 123 --agent codex --resume-session SESSION_ID
 roborev fix --branch main          # Fix all open on a specific branch
 roborev fix --all-branches         # Fix all open across all branches
 roborev fix --list                 # List open reviews without fixing
@@ -1041,9 +1042,16 @@ roborev fix --min-severity medium  # Skip low-severity findings
 | `--batch` | Concatenate multiple reviews into a single agent prompt instead of fixing one at a time |
 | `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
 | `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |
+| `--resume-session <id>` | Start fixing in an existing agent session and reuse it across calls |
 | `--list` | List open reviews with details (job ID, ref, branch, agent, verdict) without running any fixes |
 | `--newest-first` | Process jobs newest first instead of oldest first |
 | `--min-severity <level>` | Only fix findings at or above this severity (`low`/`medium`/`high`/`critical`) |
+
+For `--resume-session`, use the session ID from the agent that created it. Pass
+`--agent` if that agent differs from your configured fix agent. The selected
+agent must support session resume. Availability and checkout requirements depend
+on the agent. If the adapter reports that the supplied session cannot resume,
+the fix exits with an error.
 
 Planned fixes require a clean working tree. Each planning call uses a fresh
 session in a disposable worktree using the agent's planning or read-only
@@ -1062,8 +1070,9 @@ jobs and exits; plans still print with `--quiet`. Plan-only processing stops at
 the first job or planning error; remaining reviews stay open. Planning errors
 stop implementation. Both phases use the complete prompt file transport when
 their context exceeds the configured inline threshold. `--list` is incompatible
-with either flag, and `--resume` is incompatible with `--plan-only`. With
-`--plan --resume`, only implementation resumes a session.
+with either planning flag and with `--resume-session`. `--resume` and
+`--resume-session` are incompatible with `--plan-only`. With `--plan`, only
+implementation resumes a session.
 
 Planning adds Superpowers guidance when it finds both `brainstorming` and
 `writing-plans` skills in immediate subdirectories of the repository's

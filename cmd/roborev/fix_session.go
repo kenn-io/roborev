@@ -1,44 +1,38 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
 	"go.kenn.io/roborev/internal/agent"
 )
 
-// fixSessionTracker keeps the most-recent agent session ID across
-// calls within a single roborev fix run and produces the agent to
-// invoke next. See spec for full contract.
+var errStartFixSession = errors.New("could not start fix in the requested session")
+
+// fixSessionTracker selects the session for each implementation call.
 type fixSessionTracker struct {
-	enabled           bool        // --resume passed
+	enabled           bool        // --resume or --resume-session passed
 	base              agent.Agent // resolved once (already WithAgentic/WithReasoning/WithModel)
-	last              string      // most recent non-empty captured session ID
+	last              string      // supplied session ID or latest non-empty captured ID
+	initial           bool        // the supplied session has not completed its first call
 	warned            bool        // emit "agent X doesn't support resume" only once
 	warnedUnresumable bool        // emit "agent X cannot resume session" only once
 	quiet             bool        // suppress warnings under --quiet
 	out               io.Writer   // where to write the unsupported-agent warning
 }
 
-// NextAgent returns the agent to use for the next invocation along
-// with a resuming flag indicating whether this call is actually
-// resumed. The flag is the source of truth for "Resuming session ..."
-// — relying on agent identity equality is brittle.
-//
-// Decision order (kept exact for contract clarity):
-//  1. !enabled                        → (base, false)
-//  2. !SessionAgent                   → warn once (respect quiet); (base, false)
-//  3. last == ""                      → (base, false)
-//  4. checker rejects last in dir     → warn once (respect quiet); (base, false)
-//  5. otherwise                       → (sa.WithSessionID(last), true)
-//
-// dir is the directory the next invocation runs in.
-func (t *fixSessionTracker) NextAgent(dir string) (agent.Agent, bool) {
+// NextAgent selects an agent for the next implementation call in dir. The
+// returned flag reports whether the agent was configured to resume a session.
+func (t *fixSessionTracker) NextAgent(dir string) (agent.Agent, bool, error) {
 	if !t.enabled {
-		return t.base, false
+		return t.base, false, nil
 	}
 	sa, ok := t.base.(agent.SessionAgent)
 	if !ok {
+		if t.initial {
+			return nil, false, fmt.Errorf("%w: agent %s does not support session resume", errStartFixSession, t.base.Name())
+		}
 		if !t.warned {
 			t.warned = true
 			if !t.quiet && t.out != nil {
@@ -48,13 +42,17 @@ func (t *fixSessionTracker) NextAgent(dir string) (agent.Agent, bool) {
 				)
 			}
 		}
-		return t.base, false
+		return t.base, false, nil
 	}
 	if t.last == "" {
-		return t.base, false
+		return t.base, false, nil
 	}
 	if checker, ok := t.base.(agent.SessionResumeChecker); ok {
 		if err := checker.CheckSessionResume(t.last, dir); err != nil {
+			if t.initial {
+				return nil, false, fmt.Errorf("%w: %s cannot resume session %s here: %w",
+					errStartFixSession, t.base.Name(), shortSessionID(t.last), err)
+			}
 			if !t.warnedUnresumable {
 				t.warnedUnresumable = true
 				if !t.quiet && t.out != nil {
@@ -64,24 +62,41 @@ func (t *fixSessionTracker) NextAgent(dir string) (agent.Agent, bool) {
 					)
 				}
 			}
-			return t.base, false
+			return t.base, false, nil
 		}
 	}
-	return sa.WithSessionID(t.last), true
+	return sa.WithSessionID(t.last), true, nil
+}
+
+// CaptureWriter keeps an adapter from switching to a fresh session during
+// the first call when the user supplied an existing session ID.
+func (t *fixSessionTracker) CaptureWriter(out io.Writer) *agent.SessionCaptureWriter {
+	if t.initial {
+		return agent.NewSessionCaptureWriter(out, nil, func() error {
+			return fmt.Errorf("agent %s did not resume the supplied session", t.base.Name())
+		})
+	}
+	return agent.NewSessionCaptureWriter(out, nil, nil)
 }
 
 // Capture stores a non-empty provider session ID.
 func (t *fixSessionTracker) Capture(id string) {
+	t.initial = false
 	if id == "" {
 		return
 	}
 	t.last = id
 }
 
-// Reset clears the tracked session ID. Called on any agent error so a
-// stale session token does not poison every subsequent batch.
-func (t *fixSessionTracker) Reset() {
+// ResetAfterError clears the session so later calls can start fresh. A failure
+// during the first call with a supplied ID aborts the fix run.
+func (t *fixSessionTracker) ResetAfterError(err error) error {
 	t.last = ""
+	if t.initial {
+		t.initial = false
+		return fmt.Errorf("%w: %w", errStartFixSession, err)
+	}
+	return err
 }
 
 // shortSessionID returns the first 12 characters of id for log lines.
@@ -102,6 +117,9 @@ func ensureBaseAgent(repoRoot string, opts fixOptions, tracker *fixSessionTracke
 	}
 	base, err := resolveFixAgent(repoRoot, opts)
 	if err != nil {
+		if tracker.initial {
+			return fmt.Errorf("%w: %w", errStartFixSession, err)
+		}
 		return err
 	}
 	tracker.base = base

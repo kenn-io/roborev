@@ -51,7 +51,8 @@ func TestFixSessionTracker_UnresumableSessionWarnsOnceAndRunsFresh(t *testing.T)
 	tr.Capture("0123456789abcdef")
 
 	for range 2 {
-		a, resuming := tr.NextAgent(t.TempDir())
+		a, resuming, err := tr.NextAgent(t.TempDir())
+		require.NoError(t, err)
 		assert.Same(t, agent.Agent(base), a)
 		assert.False(t, resuming)
 	}
@@ -62,7 +63,8 @@ func TestFixSessionTracker_UnresumableSessionWarnsOnceAndRunsFresh(t *testing.T)
 	quiet := &strings.Builder{}
 	tr = &fixSessionTracker{enabled: true, base: base, quiet: true, out: quiet}
 	tr.Capture("0123456789abcdef")
-	_, resuming := tr.NextAgent(t.TempDir())
+	_, resuming, err := tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	assert.False(t, resuming)
 	assert.Empty(t, quiet.String())
 }
@@ -84,9 +86,39 @@ func TestFixSessionTracker_ResumableSessionResumes(t *testing.T) {
 	tr := &fixSessionTracker{enabled: true, base: base, out: io.Discard}
 	tr.Capture("sess")
 
-	a, resuming := tr.NextAgent(t.TempDir())
+	a, resuming, err := tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	assert.True(t, resuming)
 	assert.Equal(t, "sess", a.(*sessionBoundAgent).id)
+}
+
+func TestFixSessionTracker_RejectsUnusableExplicitSession(t *testing.T) {
+	tests := []struct {
+		name string
+		base agent.Agent
+		want string
+	}{
+		{"unsupported", &nonSessionAgent{}, "does not support session resume"},
+		{"other checkout", &checkerSessionAgent{err: errors.New("recorded in another directory")}, "recorded in another directory"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr := &fixSessionTracker{enabled: true, base: tt.base, last: "existing-session", initial: true}
+			a, resuming, err := tr.NextAgent(t.TempDir())
+			require.ErrorIs(t, err, errStartFixSession)
+			require.ErrorContains(t, err, tt.want)
+			assert.Nil(t, a)
+			assert.False(t, resuming)
+		})
+	}
+}
+
+func TestFixSessionTracker_FreshFallbackRequiresAnEstablishedFixSession(t *testing.T) {
+	tr := &fixSessionTracker{enabled: true, base: agent.NewTestAgent(), last: "existing-session", initial: true}
+	require.ErrorContains(t, tr.CaptureWriter(io.Discard).ResetSessionID(), "did not resume the supplied session")
+
+	tr.Capture("existing-session")
+	require.NoError(t, tr.CaptureWriter(io.Discard).ResetSessionID())
 }
 
 func TestFixSessionTracker_DisabledAlwaysReturnsBase(t *testing.T) {
@@ -98,12 +130,14 @@ func TestFixSessionTracker_DisabledAlwaysReturnsBase(t *testing.T) {
 		out:     logged,
 	}
 
-	a, resuming := tr.NextAgent(t.TempDir())
+	a, resuming, err := tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	assert.Same(t, agent.Agent(base), a)
 	assert.False(t, resuming)
 
 	tr.Capture("test-session-1")
-	a, resuming = tr.NextAgent(t.TempDir())
+	a, resuming, err = tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	assert.Same(t, agent.Agent(base), a, "disabled tracker ignores Capture")
 	assert.False(t, resuming)
 	assert.Empty(t, logged.String(), "disabled tracker never logs")
@@ -113,7 +147,8 @@ func TestFixSessionTracker_EnabledFirstCallReturnsBase(t *testing.T) {
 	base := agent.NewTestAgent()
 	tr := &fixSessionTracker{enabled: true, base: base, out: io.Discard}
 
-	a, resuming := tr.NextAgent(t.TempDir())
+	a, resuming, err := tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	assert.Same(t, agent.Agent(base), a)
 	assert.False(t, resuming)
 }
@@ -123,7 +158,8 @@ func TestFixSessionTracker_AfterCaptureReturnsResumedAgent(t *testing.T) {
 	tr := &fixSessionTracker{enabled: true, base: base, out: io.Discard}
 
 	tr.Capture("test-session-1")
-	a, resuming := tr.NextAgent(t.TempDir())
+	a, resuming, err := tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	require.True(t, resuming)
 	resumed, ok := a.(*agent.TestAgent)
 	require.True(t, ok)
@@ -135,12 +171,14 @@ func TestFixSessionTracker_EmptyIDDroppedAndOpaqueIDCaptured(t *testing.T) {
 	tr := &fixSessionTracker{enabled: true, base: base, out: io.Discard}
 
 	tr.Capture("")
-	a, resuming := tr.NextAgent(t.TempDir())
+	a, resuming, err := tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	assert.Same(t, agent.Agent(base), a)
 	assert.False(t, resuming)
 
 	tr.Capture("contains spaces")
-	a, resuming = tr.NextAgent(t.TempDir())
+	a, resuming, err = tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	require.True(t, resuming)
 	resumed, ok := a.(*agent.TestAgent)
 	require.True(t, ok)
@@ -152,9 +190,12 @@ func TestFixSessionTracker_ResetClearsLast(t *testing.T) {
 	tr := &fixSessionTracker{enabled: true, base: base, out: io.Discard}
 
 	tr.Capture("test-session-1")
-	tr.Reset()
+	err := tr.ResetAfterError(errors.New("agent failed"))
+	require.ErrorContains(t, err, "agent failed")
+	require.NotErrorIs(t, err, errStartFixSession, "a failure after the session is established does not abort the run")
 
-	a, resuming := tr.NextAgent(t.TempDir())
+	a, resuming, err := tr.NextAgent(t.TempDir())
+	require.NoError(t, err)
 	assert.Same(t, agent.Agent(base), a)
 	assert.False(t, resuming)
 }
@@ -169,7 +210,8 @@ func TestFixSessionTracker_NonSessionAgentWarnsOnce(t *testing.T) {
 	}
 
 	for range 5 {
-		a, resuming := tr.NextAgent(t.TempDir())
+		a, resuming, err := tr.NextAgent(t.TempDir())
+		require.NoError(t, err)
 		assert.Same(t, agent.Agent(base), a)
 		assert.False(t, resuming)
 	}
