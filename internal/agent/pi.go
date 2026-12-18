@@ -13,8 +13,6 @@ import (
 	"strings"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/proctrack"
-	"go.kenn.io/roborev/internal/procutil"
 )
 
 const (
@@ -47,67 +45,47 @@ func NewPiAgent(command string) *PiAgent {
 	}
 }
 
-func (a *PiAgent) clone(opts ...agentCloneOption) *PiAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &PiAgent{
-		Command:             cfg.Command,
-		Model:               cfg.Model,
-		Provider:            a.Provider,
-		Reasoning:           cfg.Reasoning,
-		Agentic:             cfg.Agentic,
-		SessionID:           cfg.SessionID,
-		JSONSchemaExtension: a.JSONSchemaExtension,
-		LaunchArgs:          slices.Clone(a.LaunchArgs),
+func (a *PiAgent) clone(mut func(*PiAgent)) *PiAgent {
+	c := *a
+	c.LaunchArgs = slices.Clone(a.LaunchArgs)
+	if mut != nil {
+		mut(&c)
 	}
+	return &c
 }
 
 func (a *PiAgent) Name() string {
 	return "pi"
 }
 
-// WithReasoning returns a copy of the agent configured with the specified reasoning level.
 func (a *PiAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return a.clone(func(c *PiAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *PiAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return a.clone(func(c *PiAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *PiAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return a.clone(func(c *PiAgent) { c.Model = model })
 }
 
-// WithProvider returns a copy of the agent configured to use the specified provider.
 func (a *PiAgent) WithProvider(provider string) Agent {
 	if provider == "" {
 		return a
 	}
-	cloned := a.clone()
-	cloned.Provider = provider
-	return cloned
+	return a.clone(func(c *PiAgent) { c.Provider = provider })
 }
 
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *PiAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return a.clone(func(c *PiAgent) { c.SessionID = sessionID })
 }
 
-// WithCommand returns a copy of the agent that runs command.
 func (a *PiAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
+	return a.clone(func(c *PiAgent) { c.Command = command })
 }
 
 func (a *PiAgent) CommandName() string {
@@ -236,8 +214,6 @@ func (a *PiAgent) classifyArgs(promptPath, outputPath string, schema jsontext.Va
 	)
 }
 
-var piNoApproveSupport capabilityCache
-
 // piUntrustedCheckoutArgs returns the flags an untrusted checkout needs.
 // Pi loads extensions, MCP servers and packages from a trusted project's .pi
 // directory, and a user setting or saved trust entry can trust it. Pi also
@@ -280,19 +256,8 @@ func piDefaultSessionDir(cwd string) (string, error) {
 }
 
 func piSupportsNoApprove(ctx context.Context, command string) bool {
-	cacheKey := capabilityCacheKey(command)
-	if cached, ok := piNoApproveSupport.Load(cacheKey); ok {
-		return cached.(bool)
-	}
-	cmd := procutil.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return false
-	}
-	supported := strings.Contains(string(output), "--no-approve")
-	piNoApproveSupport.Store(cacheKey, supported)
-	return supported
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, false)
+	return err == nil && exitedZero && strings.Contains(out, "--no-approve")
 }
 
 func (a *PiAgent) jsonSchemaExtension() string {
@@ -313,62 +278,7 @@ func (a *PiAgent) ClassifyWithSchema(
 	schema jsontext.Value,
 	out io.Writer,
 ) (jsontext.Value, error) {
-	tmpDir, err := os.MkdirTemp("", "roborev-pi-classify-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp classify dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	promptPath := filepath.Join(tmpDir, "prompt.md")
-	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-		return nil, fmt.Errorf("write classify prompt: %w", err)
-	}
-	outputPath := filepath.Join(tmpDir, "result.json")
-
-	args := a.classifyArgs(promptPath, outputPath, schema)
-	// Classification already runs with --no-session.
-	untrustedArgs, err := a.piUntrustedCheckoutArgs(ctx, repoPath, false)
-	if err != nil {
-		return nil, err
-	}
-	args = append(args, untrustedArgs...)
-	cmd := procutil.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(ctx, cmd)
-
-	var stdoutBuf bytes.Buffer
-	var stderrBuf bytes.Buffer
-	if out != nil {
-		sw := newSyncWriter(out)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-
-	if err := proctrack.Run(ctx, cmd); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return nil, ctxErr
-		}
-		stderr := strings.TrimSpace(stderrBuf.String())
-		if piMissingJSONSchemaExtension(stderr) {
-			return nil, fmt.Errorf(
-				"pi classifier failed: %w\nstderr: %s\n\nPi JSON Schema extension is required for classify_agent = \"pi\". Install it with: %s",
-				err, stderr, piJSONSchemaInstallCommand)
-		}
-		return nil, fmt.Errorf("pi classifier failed: %w\nstderr: %s", err, stderr)
-	}
-
-	result, err := os.ReadFile(outputPath)
-	if err != nil {
-		return nil, piMissingOutputError(stdoutBuf.Bytes(), "classifier", err)
-	}
-	result = bytes.TrimSpace(result)
-	if !jsontext.Value(result).IsValid() {
-		return nil, fmt.Errorf("pi classifier output is not valid JSON: %q", string(result))
-	}
-	return jsontext.Value(result), nil
+	return a.runSchema(ctx, repoPath, prompt, schema, true, out)
 }
 
 func (a *PiAgent) ReviewWithSchema(
@@ -377,77 +287,103 @@ func (a *PiAgent) ReviewWithSchema(
 	schema jsontext.Value,
 	out io.Writer,
 ) (jsontext.Value, error) {
-	tmpDir, err := os.MkdirTemp("", "roborev-pi-review-*")
+	return a.runSchema(ctx, repoPath, prompt, schema, false, out)
+}
+
+func (a *PiAgent) runSchema(
+	ctx context.Context,
+	repoPath, prompt string,
+	schema jsontext.Value,
+	classify bool,
+	out io.Writer,
+) (jsontext.Value, error) {
+	tmpPrefix, label, installHint := "roborev-pi-review-*", "structured review", "Pi JSON Schema extension is required. Install it with: "
+	if classify {
+		tmpPrefix, label, installHint = "roborev-pi-classify-*", "classifier", `Pi JSON Schema extension is required for classify_agent = "pi". Install it with: `
+	}
+	tmpDir, err := os.MkdirTemp("", tmpPrefix)
 	if err != nil {
-		return nil, fmt.Errorf("create temp structured review dir: %w", err)
+		return nil, fmt.Errorf("create temp %s dir: %w", label, err)
 	}
 	defer os.RemoveAll(tmpDir)
+
 	promptPath := filepath.Join(tmpDir, "prompt.md")
 	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-		return nil, fmt.Errorf("write structured review prompt: %w", err)
+		return nil, fmt.Errorf("write %s prompt: %w", label, err)
 	}
 	outputPath := filepath.Join(tmpDir, "result.json")
-	sessionPath := resolvePiSessionPath(a.SessionID)
-	if a.SessionID != "" && sessionPath == "" {
-		return nil, fmt.Errorf("pi session not found; cannot resume requested session")
-	}
-	agenticMode := effectiveAgentic(ctx, a.Agentic)
-	// Planning and a --no-extensions launch argument disable discovered
-	// extensions, so either way the schema extension is loaded explicitly,
-	// even when the user installed it.
-	readOnly := planningReadOnly(ctx)
-	untrustedArgs, err := a.piUntrustedCheckoutArgs(ctx, repoPath, sessionPath == "")
-	if err != nil {
-		return nil, err
-	}
-	// Pi ignores an untrusted checkout's settings, so its package list does
-	// not install the schema extension.
-	settingsRepo := repoPath
-	if untrustedCheckout(ctx) {
-		settingsRepo = ""
-	}
-	schemaInstalled := !readOnly && !piDisablesExtensions(a.LaunchArgs) &&
-		piSettingsInstallPackage(settingsRepo, a.jsonSchemaExtension())
-	args := a.structuredReviewArgs(promptPath, outputPath, schema, agenticMode, sessionPath, schemaInstalled)
-	if readOnly {
-		// Disable discovered extensions; the explicit schema extension remains enabled.
-		args = append(args, "--no-extensions")
-	}
-	args = append(args, untrustedArgs...)
 
-	cmd := procutil.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(ctx, cmd)
-	var stdoutBuf, stderrBuf bytes.Buffer
-	if out != nil {
-		sw := newSyncWriter(out)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-	if err := proctrack.Run(ctx, cmd); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return nil, ctxErr
+	var args []string
+	if classify {
+		args = a.classifyArgs(promptPath, outputPath, schema)
+		// Classification already runs with --no-session.
+		untrustedArgs, err := a.piUntrustedCheckoutArgs(ctx, repoPath, false)
+		if err != nil {
+			return nil, err
 		}
-		stderr := strings.TrimSpace(stderrBuf.String())
+		args = append(args, untrustedArgs...)
+	} else {
+		sessionPath := resolvePiSessionPath(a.SessionID)
+		if a.SessionID != "" && sessionPath == "" {
+			return nil, fmt.Errorf("pi session not found; cannot resume requested session")
+		}
+		agenticMode := effectiveAgentic(ctx, a.Agentic)
+		// Planning and a --no-extensions launch argument disable discovered
+		// extensions, so either way the schema extension is loaded explicitly,
+		// even when the user installed it.
+		readOnly := planningReadOnly(ctx)
+		untrustedArgs, err := a.piUntrustedCheckoutArgs(ctx, repoPath, sessionPath == "")
+		if err != nil {
+			return nil, err
+		}
+		// Pi ignores an untrusted checkout's settings, so its package list does
+		// not install the schema extension.
+		settingsRepo := repoPath
+		if untrustedCheckout(ctx) {
+			settingsRepo = ""
+		}
+		schemaInstalled := !readOnly && !piDisablesExtensions(a.LaunchArgs) &&
+			piSettingsInstallPackage(settingsRepo, a.jsonSchemaExtension())
+		args = a.structuredReviewArgs(promptPath, outputPath, schema, agenticMode, sessionPath, schemaInstalled)
+		if readOnly {
+			// Disable discovered extensions; the explicit schema extension remains enabled.
+			args = append(args, "--no-extensions")
+		}
+		args = append(args, untrustedArgs...)
+	}
+
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.Command,
+		Args:         args,
+		Dir:          repoPath,
+		Output:       out,
+		StreamStdout: true,
+		StreamStderr: true,
+	})
+	if res.RunErr != nil {
+		if res.CtxErr != nil {
+			return nil, res.CtxErr
+		}
+		stderr := strings.TrimSpace(res.Stderr)
 		if piMissingJSONSchemaExtension(stderr) {
 			return nil, fmt.Errorf(
-				"pi structured review failed: %w\nstderr: %s\n\nPi JSON Schema extension is required. Install it with: %s",
-				err, stderr, piJSONSchemaInstallCommand,
+				"pi %s failed: %w\nstderr: %s\n\n%s%s",
+				label, res.RunErr, stderr, installHint, piJSONSchemaInstallCommand,
 			)
 		}
-		return nil, fmt.Errorf(
-			"pi structured review failed: %w\nstderr: %s", err, stderr,
-		)
+		return nil, fmt.Errorf("pi %s failed: %w\nstderr: %s", label, res.RunErr, stderr)
 	}
+
 	result, err := os.ReadFile(outputPath)
 	if err != nil {
-		return nil, piMissingOutputError(stdoutBuf.Bytes(), "structured review", err)
+		return nil, piMissingOutputError([]byte(res.Stdout), label, err)
 	}
 	result = bytes.TrimSpace(result)
-	if !jsontext.Value(result).IsValid() || len(result) == 0 || result[0] != '{' {
+	if classify {
+		if !jsontext.Value(result).IsValid() {
+			return nil, fmt.Errorf("pi classifier output is not valid JSON: %q", string(result))
+		}
+	} else if !jsontext.Value(result).IsValid() || len(result) == 0 || result[0] != '{' {
 		return nil, fmt.Errorf("pi structured review output is not a JSON object")
 	}
 	return jsontext.Value(result), nil
@@ -506,35 +442,25 @@ func (a *PiAgent) Review(
 	// We might need to add a small trigger message like "Follow the instructions in the attached file."
 	args = append(args, "@"+promptPath, "Please follow the instructions in the attached file to review the code.")
 
-	cmd := procutil.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(ctx, cmd)
-
-	// Capture stdout for the result
-	var stdoutBuf bytes.Buffer
-	var stderrBuf bytes.Buffer
-
-	// Stream stdout to output writer if provided
-	if output != nil {
-		sw := newSyncWriter(output)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-
-	if err := proctrack.Run(ctx, cmd); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return "", ctxErr
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.Command,
+		Args:         args,
+		Dir:          repoPath,
+		Output:       output,
+		StreamStdout: true,
+		StreamStderr: true,
+	})
+	if res.RunErr != nil {
+		if res.CtxErr != nil {
+			return "", res.CtxErr
 		}
-		return "", fmt.Errorf("pi failed: %w\nstderr: %s", err, stderrBuf.String())
+		return "", fmt.Errorf("pi failed: %w\nstderr: %s", res.RunErr, res.Stderr)
 	}
 
-	result := stdoutBuf.String()
+	result := res.Stdout
 	if result == "" {
-		if stderrBuf.Len() > 0 {
-			return stderrBuf.String(), nil
+		if res.Stderr != "" {
+			return res.Stderr, nil
 		}
 		return "No review output generated", nil
 	}
@@ -548,8 +474,8 @@ func (a *PiAgent) Review(
 	}
 	parsed := stream.Text
 	if parsed == "" {
-		if stderrBuf.Len() > 0 {
-			return stderrBuf.String(), nil
+		if res.Stderr != "" {
+			return res.Stderr, nil
 		}
 		return "No review output generated", nil
 	}

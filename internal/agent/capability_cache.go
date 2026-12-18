@@ -1,24 +1,38 @@
 package agent
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"go.kenn.io/kit/pathresolve"
+
+	"go.kenn.io/roborev/internal/procutil"
 )
 
 // capabilityProbeKey identifies the executable and invocation used by a probe.
 // Resolve symlinks so package-manager upgrades invalidate cached capabilities
 // even when the command name and the target's size and modtime stay the same.
 type capabilityProbeKey struct {
-	path             string
-	size             int64
-	modTime          int64
-	ignoreUserConfig bool
+	path    string
+	size    int64
+	modTime int64
+	args    string
 }
 
-func capabilityCacheKey(command string) capabilityProbeKey {
+type helpProbeEntry struct {
+	output     string
+	exitedZero bool
+}
+
+// helpProbeCache caches raw --help output per (resolved executable, args).
+// An unresolved executable never reuses or populates the cache.
+var helpProbeCache sync.Map
+
+func capabilityCacheKey(command string, args ...string) capabilityProbeKey {
 	path, err := resolveExecutable(command)
 	if err != nil {
 		return capabilityProbeKey{}
@@ -35,24 +49,68 @@ func capabilityCacheKey(command string) capabilityProbeKey {
 	if err != nil {
 		return capabilityProbeKey{}
 	}
-	return capabilityProbeKey{path: path, size: info.Size(), modTime: info.ModTime().UnixNano()}
-}
-
-// capabilityCache keeps successful probe results while the executable matches.
-// An unresolved executable must never reuse or populate the cache.
-type capabilityCache struct {
-	entries sync.Map
-}
-
-func (c *capabilityCache) Load(key capabilityProbeKey) (any, bool) {
-	if key.path == "" {
-		return nil, false
+	return capabilityProbeKey{
+		path:    path,
+		size:    info.Size(),
+		modTime: info.ModTime().UnixNano(),
+		args:    strings.Join(args, "\x00"),
 	}
-	return c.entries.Load(key)
 }
 
-func (c *capabilityCache) Store(key capabilityProbeKey, supported bool) {
+// probeHelpOutput runs command with args and caches successful (exit-0) output
+// keyed by the resolved executable identity and args. When cacheFailure is true,
+// non-context exit failures are also cached with exitedZero=false.
+func probeHelpOutput(ctx context.Context, command string, args []string, cacheFailure bool) (string, bool, error) {
+	key := capabilityCacheKey(command, args...)
 	if key.path != "" {
-		c.entries.Store(key, supported)
+		if cached, ok := helpProbeCache.Load(key); ok {
+			entry := cached.(helpProbeEntry)
+			return entry.output, entry.exitedZero, nil
+		}
 	}
+	cmd := procutil.CommandContext(ctx, command, args...)
+	configureCapabilityProbe(ctx, cmd)
+	output, err := cmd.CombinedOutput()
+	outStr := string(output)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return outStr, false, ctxErr
+		}
+		if cacheFailure && key.path != "" {
+			helpProbeCache.Store(key, helpProbeEntry{exitedZero: false})
+		}
+		return outStr, false, err
+	}
+	if key.path != "" {
+		helpProbeCache.Store(key, helpProbeEntry{output: outStr, exitedZero: true})
+	}
+	return outStr, true, nil
+}
+
+// probeHelpFlag reports whether command's help output for args contains flag.
+// A non-zero exit that still printed flag counts as supported; otherwise an
+// error is returned.
+func probeHelpFlag(ctx context.Context, command string, args []string, flag string) (bool, error) {
+	out, _, err := probeHelpOutput(ctx, command, args, false)
+	supported := strings.Contains(out, flag)
+	if err != nil && !supported {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, ctxErr
+		}
+		return false, fmt.Errorf("check %s %s: %w: %s", command, strings.Join(args, " "), err, out)
+	}
+	return supported, nil
+}
+
+// probeHelpFlagStrict reports whether command exits 0 with args and emits flag.
+// Non-context failures are cached as unsupported.
+func probeHelpFlagStrict(ctx context.Context, command string, args []string, flag string) (bool, error) {
+	out, exitedZero, err := probeHelpOutput(ctx, command, args, true)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, ctxErr
+		}
+		return false, nil
+	}
+	return exitedZero && strings.Contains(out, flag), nil
 }

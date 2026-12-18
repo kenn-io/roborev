@@ -293,7 +293,7 @@ func executeReviewTest(t *testing.T, opts reviewTestOpts) (string, []string, str
 		a.Model = opts.Model
 	}
 	if opts.SessionID != "" {
-		a = a.WithSessionID(opts.SessionID).(*OpenCodeAgent)
+		a = a.WithSessionID(opts.SessionID).(*sessionCLIAgent)
 	}
 
 	out, err := a.Review(

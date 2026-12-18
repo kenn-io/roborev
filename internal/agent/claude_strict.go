@@ -12,10 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/procutil"
 )
 
 // claudeStrictNativeTools are the only built-in tools a strict review loads.
@@ -28,15 +26,11 @@ var claudeStrictFlags = []string{
 	"--permission-mode", "--permission-prompts", "--no-session-persistence", "--disable-slash-commands",
 }
 
-// claudeHelpFlagCache maps a capabilityProbeKey to the flag set parsed from
-// that executable's `--help` output.
-var claudeHelpFlagCache sync.Map
-
 // WithStrictReview returns a copy that runs reviews in a fresh, locked-down
 // Claude session limited to policy. mcp.ConfigPath is the only MCP config the
 // session loads.
 func (a *ClaudeAgent) WithStrictReview(policy config.ReviewToolPolicy, mcp ReviewMCP) Agent {
-	clone := a.clone()
+	clone := a.clone(nil)
 	clone.strictPolicy = policy.Clone()
 	clone.strictMCP = mcp
 	clone.strictSettingsPath = ""
@@ -139,26 +133,15 @@ func writeClaudeStrictSettings(dir string) (string, error) {
 }
 
 func claudeHelpFlags(ctx context.Context, command string) (map[string]bool, error) {
-	key := capabilityCacheKey(command)
-	if key.path != "" {
-		if cached, ok := claudeHelpFlagCache.Load(key); ok {
-			return cached.(map[string]bool), nil
-		}
-	}
-	cmd := procutil.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
+	output, _, err := probeHelpOutput(ctx, command, []string{"--help"}, false)
 	if err != nil {
 		return nil, fmt.Errorf("check %s --help: %w", command, err)
 	}
 	flags := make(map[string]bool)
-	for field := range strings.FieldsSeq(string(output)) {
+	for field := range strings.FieldsSeq(output) {
 		if strings.HasPrefix(field, "--") {
 			flags[strings.TrimRight(field, ",")] = true
 		}
-	}
-	if key.path != "" {
-		claudeHelpFlagCache.Store(key, flags)
 	}
 	return flags, nil
 }

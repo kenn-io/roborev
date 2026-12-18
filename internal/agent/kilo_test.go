@@ -69,7 +69,7 @@ func TestKiloReviewSessionFlag(t *testing.T) {
 		StdoutLines:  []string{kiloTextEvent("ok")},
 	})
 
-	a := NewKiloAgent(mock.CmdPath).WithSessionID("ses_123").(*KiloAgent)
+	a := NewKiloAgent(mock.CmdPath).WithSessionID("ses_123").(*sessionCLIAgent)
 	_, err := a.Review(t.Context(), t.TempDir(), "HEAD", "prompt", nil)
 	require.NoError(t, err)
 

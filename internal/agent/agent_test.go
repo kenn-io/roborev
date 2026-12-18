@@ -274,7 +274,7 @@ func TestOtherReasoningEffortMappings(t *testing.T) {
 		{
 			name: "droid",
 			mapEffort: func(level ReasoningLevel) string {
-				return NewDroidAgent("").WithReasoning(level).(*DroidAgent).droidReasoningEffort()
+				return droidReasoningEffort(NewDroidAgent("").WithReasoning(level).(*cliAgent).Reasoning)
 			},
 			levels: []effortCase{
 				{ReasoningMaximum, "high"},
@@ -291,7 +291,7 @@ func TestOtherReasoningEffortMappings(t *testing.T) {
 		{
 			name: "kilo",
 			mapEffort: func(level ReasoningLevel) string {
-				return NewKiloAgent("").WithReasoning(level).(*KiloAgent).kiloVariant()
+				return kiloVariant(NewKiloAgent("").WithReasoning(level).(*sessionCLIAgent).Reasoning)
 			},
 			levels: []effortCase{
 				{ReasoningMaximum, "high"},
@@ -531,7 +531,7 @@ func TestSessionAgentsPreserveStateAcrossCloneMethods(t *testing.T) {
 				WithReasoning(ReasoningThorough).
 				WithAgentic(true),
 			verify: func(t *testing.T, a Agent) {
-				opencode, ok := a.(*OpenCodeAgent)
+				opencode, ok := a.(*sessionCLIAgent)
 				require.True(t, ok)
 				assert.Equal(t, "session-123", opencode.SessionID)
 				assert.Equal(t, "anthropic/claude-sonnet-4", opencode.Model)
@@ -547,7 +547,7 @@ func TestSessionAgentsPreserveStateAcrossCloneMethods(t *testing.T) {
 				WithReasoning(ReasoningThorough).
 				WithAgentic(true),
 			verify: func(t *testing.T, a Agent) {
-				kilo, ok := a.(*KiloAgent)
+				kilo, ok := a.(*sessionCLIAgent)
 				require.True(t, ok)
 				assert.Equal(t, "session-123", kilo.SessionID)
 				assert.Equal(t, "anthropic/claude-sonnet-4", kilo.Model)

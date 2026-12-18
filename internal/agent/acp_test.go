@@ -81,74 +81,6 @@ func TestCommandLineForPlanningShowsACPReadOnlyMode(t *testing.T) {
 	assert.Contains(t, commandLine, "acp-agent --quiet")
 }
 
-func TestApplyACPAgentConfigOverrideModeResolution(t *testing.T) {
-	tests := []struct {
-		name               string
-		override           *config.ACPAgentConfig
-		wantReadOnly       string
-		wantMode           string
-		wantDisableModeNeg bool
-	}{
-		{
-			name: "read_only_mode only",
-			override: &config.ACPAgentConfig{
-				ReadOnlyMode: "safe-plan",
-			},
-			wantReadOnly:       "safe-plan",
-			wantMode:           "safe-plan",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "mode only",
-			override: &config.ACPAgentConfig{
-				Mode: "custom-mode",
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           "custom-mode",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "both mode and read_only_mode",
-			override: &config.ACPAgentConfig{
-				ReadOnlyMode: "safe-plan",
-				Mode:         "agentic-mode",
-			},
-			wantReadOnly:       "safe-plan",
-			wantMode:           "agentic-mode",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "disable mode negotiation",
-			override: &config.ACPAgentConfig{
-				DisableModeNegotiation: true,
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           "",
-			wantDisableModeNeg: true,
-		},
-		{
-			name: "neither mode nor read_only_mode",
-			override: &config.ACPAgentConfig{
-				Model: "devstral-2",
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           defaultACPReadOnlyMode,
-			wantDisableModeNeg: false,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := defaultACPAgentConfig()
-			applyACPAgentConfigOverride(cfg, tc.override)
-
-			require.Equal(t, tc.wantReadOnly, cfg.ReadOnlyMode, "ReadOnlyMode = %q, want %q", cfg.ReadOnlyMode, tc.wantReadOnly)
-			require.Equal(t, tc.wantMode, cfg.Mode, "Mode = %q, want %q", cfg.Mode, tc.wantMode)
-			require.Equal(t, tc.wantDisableModeNeg, cfg.DisableModeNegotiation, "DisableModeNegotiation = %v, want %v", cfg.DisableModeNegotiation, tc.wantDisableModeNeg)
-		})
-	}
-}
-
 func TestNewACPAgentFromConfigDisableModeNegotiation(t *testing.T) {
 	t.Parallel()
 
@@ -672,15 +604,7 @@ func TestACPNoDoubleMutexUnlockPanics(t *testing.T) {
 func TestBoundedWriter(t *testing.T) {
 	t.Run("Write within limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   10,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 10}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -692,15 +616,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exactly at limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -712,15 +628,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit with ASCII", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("hello world"))
 		require.NoError(t, err, "Write failed: %v")
@@ -738,15 +646,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit with UTF-8 characters", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("héllo world"))
 		require.NoError(t, err, "Write failed: %v")
@@ -758,15 +658,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit inside first UTF-8 rune keeps valid boundary", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   1,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 1}
 
 		n, err := writer.Write([]byte("é"))
 		require.NoError(t, err, "Write failed: %v")
@@ -778,15 +670,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write with zero limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   0,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 0}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -798,15 +682,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Multiple writes within limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   11,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 11}
 
 		n1, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "First write failed: %v")

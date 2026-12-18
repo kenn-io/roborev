@@ -73,7 +73,7 @@ func TestCodex_buildArgs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			args := a.buildArgs("/repo", tt.agentic, tt.autoApprove, tt.sandboxBroken)
+			args := a.buildArgsWithSchema("/repo", tt.agentic, tt.autoApprove, tt.sandboxBroken, "")
 
 			for _, flag := range tt.wantFlags {
 				assert.Contains(t, args, flag, "buildArgs() missing expected flag %q, args: %v", flag, args)
@@ -94,7 +94,7 @@ func TestCodexBuildArgsWithSessionResume(t *testing.T) {
 		WithModel("o4-mini").
 		WithReasoning(ReasoningThorough).(*CodexAgent)
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	assert.Equal(t, []string{
 		"exec",
@@ -118,7 +118,7 @@ func TestCodexBuildArgsOmitsThreadSourceWhenUnsupported(t *testing.T) {
 	a := NewCodexAgent("codex")
 	a.omitThreadSource = true
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	assert.NotContains(t, args, "--thread-source")
 	assert.NotContains(t, args, "roborev")
@@ -152,7 +152,7 @@ exit 2
 func TestCodexBuildArgsCanDisableSkills(t *testing.T) {
 	a := WithCodexSkillsDisabled(NewCodexAgent("codex"), true).(*CodexAgent)
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	assert.Contains(t, args, "-c")
 	assert.Contains(t, args, "skills.include_instructions=false")
@@ -161,7 +161,7 @@ func TestCodexBuildArgsCanDisableSkills(t *testing.T) {
 func TestCodexBuildArgsLeavesSkillsEnabledByDefault(t *testing.T) {
 	a := NewCodexAgent("codex")
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	assert.NotContains(t, args, "skills.include_instructions=false")
 }
@@ -169,7 +169,7 @@ func TestCodexBuildArgsLeavesSkillsEnabledByDefault(t *testing.T) {
 func TestCodexBuildArgsCanIgnoreUserConfig(t *testing.T) {
 	a := WithCodexUserConfigIgnored(NewCodexAgent("codex"), true).(*CodexAgent)
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	assert.Contains(t, args, codexIgnoreUserConfigFlag)
 }
@@ -177,7 +177,7 @@ func TestCodexBuildArgsCanIgnoreUserConfig(t *testing.T) {
 func TestCodexBuildArgsLoadsUserConfigByDefault(t *testing.T) {
 	a := NewCodexAgent("codex")
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	assert.NotContains(t, args, codexIgnoreUserConfigFlag)
 }
@@ -289,7 +289,7 @@ func TestCodexBuildArgsIncludesConfigOverrides(t *testing.T) {
 		`model_providers.my-custom.base_url="https://api.example.com/v1"`,
 	}
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	for _, override := range a.ConfigOverrides {
 		assertContainsArg(t, args, override)
@@ -300,7 +300,7 @@ func TestCodexBuildArgsConfigOverridesPrecedeSafetyFlags(t *testing.T) {
 	a := WithCodexSkillsDisabled(NewCodexAgent("codex"), true).(*CodexAgent)
 	a.ConfigOverrides = []string{`skills.include_instructions=true`}
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	userIdx := slices.Index(args, `skills.include_instructions=true`)
 	safetyIdx := slices.Index(args, codexDisableSkillsConfig)
@@ -312,7 +312,7 @@ func TestCodexBuildArgsConfigOverridesPrecedeSafetyFlags(t *testing.T) {
 func TestCodexBuildArgsWithOpaqueSessionResume(t *testing.T) {
 	a := NewCodexAgent("codex").WithSessionID("-bad-session").(*CodexAgent)
 
-	args := a.buildArgs("/repo", false, true, false)
+	args := a.buildArgsWithSchema("/repo", false, true, false, "")
 
 	require.GreaterOrEqual(t, len(args), 2)
 	assert.Equal(t, "exec", args[0])

@@ -209,7 +209,7 @@ func TestCopilotBuildArgs(t *testing.T) {
 
 	t.Run("review mode includes deny list", func(t *testing.T) {
 		assert := assert.New(t)
-		args := a.buildArgs(false)
+		args := copilotCommandArgs(a, false, true, true, true, true)
 		assert.Contains(args, "-s")
 		assert.Contains(args, "--allow-all-tools")
 		assertArgPair(t, args, "--stream", "off")
@@ -228,7 +228,7 @@ func TestCopilotBuildArgs(t *testing.T) {
 
 	t.Run("agentic mode has no deny list", func(t *testing.T) {
 		assert := assert.New(t)
-		args := a.buildArgs(true)
+		args := copilotCommandArgs(a, true, true, true, true, true)
 		assert.Contains(args, "-s")
 		assert.Contains(args, "--allow-all-tools")
 		assertArgPair(t, args, "--stream", "off")
@@ -236,8 +236,8 @@ func TestCopilotBuildArgs(t *testing.T) {
 	})
 
 	t.Run("model flag included when set", func(t *testing.T) {
-		withModel := NewCopilotAgent("copilot").WithModel("gpt-4o").(*CopilotAgent)
-		args := withModel.buildArgs(false)
+		withModel := NewCopilotAgent("copilot").WithModel("gpt-4o").(*cliAgent)
+		args := copilotCommandArgs(withModel, false, true, true, true, true)
 		found := false
 		for i, arg := range args {
 			if arg == "--model" && i+1 < len(args) && args[i+1] == "gpt-4o" {
@@ -250,7 +250,7 @@ func TestCopilotBuildArgs(t *testing.T) {
 }
 
 func TestCopilotCommandLineUsesPreviewArgs(t *testing.T) {
-	a := NewCopilotAgent("copilot").WithModel("gpt-4o").(*CopilotAgent)
+	a := NewCopilotAgent("copilot").WithModel("gpt-4o").(*cliAgent)
 
 	cmdLine := a.CommandLine()
 

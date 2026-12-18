@@ -16,7 +16,7 @@ func TestDroidBuildArgs(t *testing.T) {
 	tests := []struct {
 		name     string
 		agentic  bool
-		setup    func(*DroidAgent) *DroidAgent
+		setup    func(*cliAgent) *cliAgent
 		wantArgs []string
 		dontWant []string
 	}{
@@ -33,17 +33,17 @@ func TestDroidBuildArgs(t *testing.T) {
 		},
 		{
 			name:     "Reasoning Thorough",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningThorough).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningThorough).(*cliAgent) },
 			wantArgs: []string{"--reasoning-effort", "high"},
 		},
 		{
 			name:     "Reasoning Fast",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningFast).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningFast).(*cliAgent) },
 			wantArgs: []string{"--reasoning-effort", "low"},
 		},
 		{
 			name:     "Reasoning Standard",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningStandard).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningStandard).(*cliAgent) },
 			dontWant: []string{"--reasoning-effort"},
 		},
 	}
@@ -55,7 +55,7 @@ func TestDroidBuildArgs(t *testing.T) {
 				a = tt.setup(a)
 			}
 
-			args := a.buildArgs(tt.agentic, false)
+			args := droidBuildArgs(a, tt.agentic, false)
 
 			for _, want := range tt.wantArgs {
 				assertContainsArg(t, args, want)
@@ -69,7 +69,7 @@ func TestDroidBuildArgs(t *testing.T) {
 
 func TestDroidPlanningCommandLine(t *testing.T) {
 	withUnsafeAgents(t, true)
-	a := NewDroidAgent("droid").WithAgentic(true).WithReasoning(ReasoningThorough).(*DroidAgent)
+	a := NewDroidAgent("droid").WithAgentic(true).WithReasoning(ReasoningThorough).(*cliAgent)
 
 	assert.Equal(t, "droid exec --tag roborev --reasoning-effort high", a.PlanningCommandLine())
 }

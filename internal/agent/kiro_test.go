@@ -85,7 +85,7 @@ func TestStripKiroOutput(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := stripKiroOutput(tt.input)
+			got, _ := stripKiroReview(tt.input)
 			if tt.exactMatch != "" {
 				assert.Equal(t, tt.exactMatch, got)
 				return
@@ -105,14 +105,12 @@ func TestStripKiroOutput(t *testing.T) {
 }
 
 func TestKiroBuildArgs(t *testing.T) {
-	a := NewKiroAgent("kiro-cli")
-
-	args := a.buildArgs(false)
+	args := kiroBuildArgs(false)
 	assertContainsArg(t, args, "chat")
 	assertContainsArg(t, args, "--no-interactive")
 	assertNotContainsArg(t, args, "--trust-all-tools")
 
-	args = a.buildArgs(true)
+	args = kiroBuildArgs(true)
 	assertContainsArg(t, args, "chat")
 	assertContainsArg(t, args, "--no-interactive")
 	assertContainsArg(t, args, "--trust-all-tools")
@@ -230,7 +228,7 @@ func TestKiroReviewAgenticMode(t *testing.T) {
 	})
 
 	a := NewKiroAgent(mock.CmdPath)
-	a2 := a.WithAgentic(true).(*KiroAgent)
+	a2 := a.WithAgentic(true).(*cliAgent)
 
 	_, err := a2.Review(t.Context(), t.TempDir(), "HEAD", "prompt", nil)
 	require.NoError(t, err, "Review failed")

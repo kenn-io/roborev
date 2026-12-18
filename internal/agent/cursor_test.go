@@ -48,12 +48,12 @@ func TestCursorBuildArgs_Table(t *testing.T) {
 			a := NewCursorAgent("agent")
 			if tt.model != "" {
 				var ok bool
-				a, ok = a.WithModel(tt.model).(*CursorAgent)
-				require.True(t, ok, "expected *CursorAgent")
+				a, ok = a.WithModel(tt.model).(*cliAgent)
+				require.True(t, ok, "expected *cliAgent")
 
 			}
 
-			args := a.buildArgs(tt.agentic)
+			args := cursorBuildArgs(a, tt.agentic)
 
 			for _, want := range tt.wantArgs {
 				assertContainsArg(t, args, want)
@@ -65,7 +65,7 @@ func TestCursorBuildArgs_Table(t *testing.T) {
 	}
 }
 
-func setupMockCursorAgent(t *testing.T, opts MockCLIOpts) (*CursorAgent, *MockCLIResult) {
+func setupMockCursorAgent(t *testing.T, opts MockCLIOpts) (*cliAgent, *MockCLIResult) {
 	t.Helper()
 	skipIfWindows(t)
 	mock := mockAgentCLI(t, opts)
@@ -79,8 +79,8 @@ func TestCursorReviewPassesModelFlag(t *testing.T) {
 	})
 
 	b := a.WithModel("test-model")
-	cursor, ok := b.(*CursorAgent)
-	require.True(t, ok, "expected *CursorAgent, got %T", b)
+	cursor, ok := b.(*cliAgent)
+	require.True(t, ok, "expected *cliAgent, got %T", b)
 
 	_, err := cursor.Review(t.Context(), t.TempDir(), "head", "test prompt", nil)
 	require.NoError(t, err, "Review failed: %v")
@@ -115,8 +115,7 @@ func TestCursorParseStreamJSON(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cursor := NewCursorAgent("dummy")
-			res, err := cursor.parseStreamJSON(strings.NewReader(tt.input), nil)
+			res, err := parseStreamJSON(strings.NewReader(tt.input), nil)
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedResult, res, "expected %q, got %q", tt.expectedResult, res)
 		})

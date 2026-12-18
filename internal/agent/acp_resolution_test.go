@@ -39,7 +39,7 @@ func TestConfiguredACPAgent(t *testing.T) {
 		},
 	}}
 
-	agent, err := configuredACPAgent("acp.custom-acp", "/tmp/repo", cfg)
+	agent, err := configuredACPAgentFromConfig("acp.custom-acp", nil, cfg)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.custom-acp", agent.agentName)
 	assert.Equal(t, "custom-cmd", agent.Command)

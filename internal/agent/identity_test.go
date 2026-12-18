@@ -119,8 +119,8 @@ func TestCommandLooksLikeGrok_SameFileSymlink(t *testing.T) {
 	agent := filepath.Join(dir, "agent")
 	require.NoError(t, os.Symlink(grok, agent))
 
-	assert.True(t, commandLooksLikeGrok(agent))
-	assert.True(t, commandLooksLikeGrok(grok))
+	assert.Equal(t, identityGrok, resolveCommandIdentity(agent))
+	assert.Equal(t, identityGrok, resolveCommandIdentity(grok))
 	assert.False(t, commandIsUsableCursorCandidate(agent))
 	assert.Equal(t, identityGrok, resolveCommandIdentity(agent))
 }
@@ -133,8 +133,8 @@ func TestCommandLooksLikeGrok_VersionProbeCopy(t *testing.T) {
 	grok := writeProbeScript(t, dir, "grok", "grok 0.2.118 (abc) [stable]")
 	agent := writeProbeScript(t, dir, "agent", "grok 0.2.118 (abc) [stable]")
 
-	assert.True(t, commandLooksLikeGrok(grok))
-	assert.True(t, commandLooksLikeGrok(agent), "copied agent that versions as grok must be detected")
+	assert.Equal(t, identityGrok, resolveCommandIdentity(grok))
+	assert.Equal(t, identityGrok, resolveCommandIdentity(agent), "copied agent that versions as grok must be detected")
 	assert.False(t, commandIsUsableCursorCandidate(agent))
 }
 
@@ -163,7 +163,7 @@ func TestCursorNeverReceivesPositionalProbe(t *testing.T) {
 	cursor := writeProbeScriptWithMarker(t, dir, "agent", "cursor agent 1.2.3", marker)
 
 	assert.True(t, commandIsUsableCursorCandidate(cursor))
-	assert.False(t, commandLooksLikeGrok(cursor))
+	assert.NotEqual(t, identityGrok, resolveCommandIdentity(cursor))
 
 	// Sanity: official flags work; bare positionals would mark.
 	out, err := exec.CommandContext(t.Context(), cursor, "--version").CombinedOutput()
@@ -195,7 +195,7 @@ func TestCommandIsUsableCursorCandidate_FailClosedOnUnknown(t *testing.T) {
 		bin := writeFailingProbe(t, dir, "err-agent", "error")
 		assert.Equal(t, identityUnknown, resolveCommandIdentity(bin))
 		assert.False(t, commandIsUsableCursorCandidate(bin))
-		assert.False(t, commandLooksLikeGrok(bin))
+		assert.NotEqual(t, identityGrok, resolveCommandIdentity(bin))
 	})
 
 	t.Run("empty version output", func(t *testing.T) {
@@ -356,7 +356,7 @@ func TestCommandIsUsableCursorCandidate_DistinctBinary(t *testing.T) {
 	_ = writeProbeScript(t, dir, "grok", "grok 0.2.118 (abc) [stable]")
 	cursor := writeProbeScript(t, dir, "agent", "cursor agent 1.2.3")
 
-	assert.False(t, commandLooksLikeGrok(cursor))
+	assert.NotEqual(t, identityGrok, resolveCommandIdentity(cursor))
 	assert.True(t, commandIsUsableCursorCandidate(cursor))
 	assert.Equal(t, identityNotGrok, resolveCommandIdentity(cursor))
 }
@@ -567,12 +567,12 @@ func TestIdentityProbeCache_AvoidsRepeatedSubprocesses(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
 	}
 
-	assert.True(t, versionOutputLooksLikeGrok(path))
+	assert.Equal(t, identityGrok, versionProbeIdentity(path))
 	first := countProbeInvocations(t, counter)
 	require.Positive(t, first)
 
-	assert.True(t, versionOutputLooksLikeGrok(path))
-	assert.True(t, versionOutputLooksLikeGrok(path))
+	assert.Equal(t, identityGrok, versionProbeIdentity(path))
+	assert.Equal(t, identityGrok, versionProbeIdentity(path))
 	assert.Equal(t, first, countProbeInvocations(t, counter),
 		"cached probes must not spawn additional subprocesses")
 }
@@ -600,8 +600,8 @@ func TestVersionOutputLooksLikeGrok(t *testing.T) {
 	dir := t.TempDir()
 	g := writeProbeScript(t, dir, "g", "grok 1.0.0")
 	c := writeProbeScript(t, dir, "c", "cursor-agent 1.0.0")
-	assert.True(t, versionOutputLooksLikeGrok(g))
-	assert.False(t, versionOutputLooksLikeGrok(c))
+	assert.Equal(t, identityGrok, versionProbeIdentity(g))
+	assert.NotEqual(t, identityGrok, versionProbeIdentity(c))
 	assert.Equal(t, identityNotGrok, versionProbeIdentity(c))
 }
 
