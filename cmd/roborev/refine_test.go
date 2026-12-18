@@ -708,7 +708,7 @@ func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 
 func TestRefinePatchPreservesGlobalLineEndings(t *testing.T) {
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.Run("config", "--file", globalConfig, "core.autocrlf", "true")
 	parent.CommitFile("file.txt", "before\ncontext\n", "base")
 	path := filepath.Join(parent.Dir, "file.txt")
@@ -750,7 +750,7 @@ func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *te
 	}
 
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	markerPath := filepath.Join(t.TempDir(), "post-checkout.marker")
 	t.Setenv("ROBOREV_HOOK_MARKER", filepath.ToSlash(markerPath))
 	hookPath := filepath.Join(submoduleSource.Dir, ".githooks", "post-checkout")
@@ -763,7 +763,7 @@ func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *te
 	clone := exec.CommandContext(t.Context(), "git", "clone", "--bare", submoduleSource.Dir, barePath)
 	require.NoError(t, clone.Run())
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
 	gitmodules := "[submodule \"vendor/sub\"]\n\tpath = vendor/sub\n\turl = file:///roborev-test-placeholder/sub.git\n"
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".gitmodules"), []byte(gitmodules), 0o644))
@@ -795,7 +795,7 @@ func TestCreateRefineWorktreeIgnoresInheritedGitEnvironment(t *testing.T) {
 	}
 
 	testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
 	parentHead := parent.Run("rev-parse", "HEAD")
 	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "not-a-repo"))
@@ -816,7 +816,7 @@ func TestCreateRefineWorktreeDoesNotRunUserHooksOnWorktreeAdd(t *testing.T) {
 	}
 
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
 	hookDir := t.TempDir()
 	markerPath := filepath.Join(t.TempDir(), "post-checkout.marker")
@@ -869,9 +869,9 @@ func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
 	}))
 	defer server.Close()
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSHA := submoduleSource.CommitFile("sub.txt", "submodule content\n", "submodule base")
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
 	gitmodules := fmt.Sprintf("[submodule \"vendor/sub\"]\n\tpath = vendor/sub\n\turl = %s/sub.git\n", server.URL)
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".gitmodules"), []byte(gitmodules), 0o644))
@@ -908,10 +908,10 @@ func TestChangedRefineSubmodulesDetectsDirtySubmoduleIgnoredByParentStatus(t *te
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
@@ -938,10 +938,10 @@ func TestChangedRefineSubmodulesDetectsGitlinkOnlyChange(t *testing.T) {
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
@@ -963,10 +963,10 @@ func TestChangedRefineSubmodulesDetectsGitmodulesOnlyChange(t *testing.T) {
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
@@ -987,10 +987,10 @@ func TestCommitWithHookRetryDoesNotRunHookFixAgentWithSubmodules(t *testing.T) {
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
@@ -1018,10 +1018,10 @@ func TestCommitWithHookRetryRestoresSubmoduleGitlinkFromFailedHook(t *testing.T)
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
@@ -1056,10 +1056,10 @@ func TestCommitWithHookRetryRestoresSubmoduleWorktreeFromFailedHook(t *testing.T
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")
@@ -1096,10 +1096,10 @@ func TestCommitWithHookRetryRestoresNewSubmoduleFromFailedHook(t *testing.T) {
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	submoduleSourcePath := filepath.ToSlash(submoduleSource.Dir)
 	hookScript := fmt.Sprintf(`#!/bin/sh
@@ -1133,10 +1133,10 @@ func TestCommitWithHookRetryPreservesExistingPathFromFailedHook(t *testing.T) {
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	newSubmoduleSHA := submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile(".gitignore", "/vendor/existing/\n", "ignore existing vendor path")
 	existingFile := filepath.Join(parent.Dir, "vendor", "existing", "keep.txt")
 	require.NoError(t, os.MkdirAll(filepath.Dir(existingFile), 0o755))
@@ -1173,10 +1173,10 @@ func TestCommitWithHookRetryPreservesGitmodulesWithoutPriorGitlinks(t *testing.T
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	originalGitmodules := "[submodule \"historical\"]\n\tpath = historical\n\turl = https://example.invalid/historical.git\n"
 	parent.CommitFile(".gitmodules", originalGitmodules, "historical gitmodules")
 	submoduleSourcePath := filepath.ToSlash(submoduleSource.Dir)
@@ -1212,7 +1212,7 @@ func TestCommitWithHookRetryRestoresGitmodulesOnlyFailedHook(t *testing.T) {
 		t.Skip("git not available")
 	}
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
 cat > .gitmodules <<'EOF'
@@ -1245,7 +1245,7 @@ func TestCommitWithHookRetryRollsBackIndexedGitmodulesFromSuccessfulHook(t *test
 		t.Skip("git not available")
 	}
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	headBefore := parent.Run("rev-parse", "HEAD")
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
@@ -1271,10 +1271,10 @@ func TestCommitWithHookRetryRollsBackSubmoduleGitlinkFromSuccessfulHook(t *testi
 		t.Skip("git not available")
 	}
 
-	submoduleSource := NewGitTestRepo(t)
+	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
-	parent := NewGitTestRepo(t)
+	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	parent.Run("-c", "protocol.file.allow=always", "submodule", "add", submoduleSource.Dir, "vendor/sub")
 	parent.Run("commit", "-m", "add submodule")

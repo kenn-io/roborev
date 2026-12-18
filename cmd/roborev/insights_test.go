@@ -86,7 +86,7 @@ func TestParseSinceDuration(t *testing.T) {
 }
 
 func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
-	repo := NewGitTestRepo(t)
+	repo := newTestGitRepo(t)
 	repo.CommitFile("README.md", "hello\n", "init")
 	repo.Run("checkout", "-b", "feature")
 

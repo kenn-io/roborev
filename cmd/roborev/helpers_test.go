@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -28,8 +26,10 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-// TestGitRepo wraps a temporary git repository for test use.
+// TestGitRepo wraps a temporary git repository for test use. Commits fall
+// back to the git CLI when the repository has hooks, so they fire.
 type TestGitRepo struct {
+	*testutil.TestRepo
 	Dir string
 	t   *testing.T
 }
@@ -41,7 +41,7 @@ func newTestGitRepo(t *testing.T) *TestGitRepo {
 		t.Skip("git not available")
 	}
 	repo := testutil.NewGitRepo(t)
-	return &TestGitRepo{Dir: repo.Path(), t: t}
+	return &TestGitRepo{TestRepo: repo, Dir: repo.Path(), t: t}
 }
 
 // chdir changes to dir and registers a t.Cleanup to restore the original directory.
@@ -113,15 +113,6 @@ func (r *TestGitRepo) CommitFiles(files map[string]string, msg string) string {
 	return commitPaths(r.t, r.Dir, msg, paths...)
 }
 
-func (r *TestGitRepo) HeadSHA() string {
-	r.t.Helper()
-	repo, err := gogit.PlainOpen(r.Dir)
-	require.NoError(r.t, err, "open repo %q", r.Dir)
-	head, err := repo.Head()
-	require.NoError(r.t, err, "read HEAD")
-	return head.Hash().String()
-}
-
 func (r *TestGitRepo) SetHeadBranch(branch string) {
 	r.t.Helper()
 	writeGitFile(r.t, r.Dir, "HEAD", "ref: refs/heads/"+branch+"\n")
@@ -132,86 +123,11 @@ func (r *TestGitRepo) DetachHead(sha string) {
 	writeGitFile(r.t, r.Dir, "HEAD", sha+"\n")
 }
 
-func (r *TestGitRepo) CheckoutNewBranch(branch string, start ...string) {
-	r.t.Helper()
-	require.LessOrEqual(r.t, len(start), 1, "CheckoutNewBranch accepts at most one start ref")
-	repo, err := gogit.PlainOpen(r.Dir)
-	require.NoError(r.t, err, "open repo %q", r.Dir)
-	var hash plumbing.Hash
-	if len(start) == 1 {
-		resolved, err := repo.ResolveRevision(plumbing.Revision(start[0]))
-		require.NoError(r.t, err, "resolve ref %q", start[0])
-		hash = *resolved
-	} else {
-		head, err := repo.Head()
-		require.NoError(r.t, err, "read HEAD")
-		hash = head.Hash()
-	}
-	wt, err := repo.Worktree()
-	require.NoError(r.t, err, "open worktree")
-	err = wt.Checkout(&gogit.CheckoutOptions{
-		Branch: plumbing.NewBranchReferenceName(branch),
-		Create: true,
-		Hash:   hash,
-	})
-	require.NoError(r.t, err, "checkout new branch %q", branch)
-}
-
-func (r *TestGitRepo) SetRef(ref, sha string) {
-	r.t.Helper()
-	writeGitFile(r.t, r.Dir, ref, sha+"\n")
-}
-
-func (r *TestGitRepo) AddRemote(name, url string) {
-	r.t.Helper()
-	appendGitConfig(r.t, r.Dir, "remote", name, map[string]string{
-		"url":   url,
-		"fetch": "+refs/heads/*:refs/remotes/" + name + "/*",
-	})
-}
-
-func (r *TestGitRepo) SetRemoteHead(remote, branch string) {
-	r.t.Helper()
-	writeGitFile(r.t, r.Dir, "refs/remotes/"+remote+"/HEAD",
-		"ref: refs/remotes/"+remote+"/"+branch+"\n")
-}
-
-func (r *TestGitRepo) SetBranchConfig(branch, key, value string) {
-	r.t.Helper()
-	appendGitConfig(r.t, r.Dir, "branch", branch, map[string]string{key: value})
-}
-
 func writeGitFile(t *testing.T, repoDir, relPath, content string) {
 	t.Helper()
 	path := filepath.Join(repoDir, ".git", filepath.FromSlash(relPath))
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-}
-
-func appendGitConfig(t *testing.T, repoDir, section, subsection string, values map[string]string) {
-	t.Helper()
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
-	var b strings.Builder
-	b.WriteByte('\n')
-	if subsection == "" {
-		fmt.Fprintf(&b, "[%s]\n", section)
-	} else {
-		fmt.Fprintf(&b, "[%s %q]\n", section, subsection)
-	}
-	for _, key := range keys {
-		fmt.Fprintf(&b, "\t%s = %s\n", key, values[key])
-	}
-
-	f, err := os.OpenFile(filepath.Join(repoDir, ".git", "config"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	require.NoError(t, err)
-	defer f.Close()
-	_, err = f.WriteString(b.String())
-	require.NoError(t, err)
 }
 
 func commitPaths(t *testing.T, dir, msg string, paths ...string) string {

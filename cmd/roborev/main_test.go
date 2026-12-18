@@ -101,7 +101,7 @@ func setupRefineRepo(t *testing.T) (string, string) {
 	t.Helper()
 
 	testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	repo := NewGitTestRepo(t)
+	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "base", "base commit")
 
 	repo.Run("checkout", "-b", "feature")

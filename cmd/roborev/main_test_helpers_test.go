@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,41 +20,8 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
-
-// GitTestRepo encapsulates a temporary git repository for tests.
-type GitTestRepo struct {
-	Dir string
-	t   *testing.T
-}
-
-// NewGitTestRepo creates a new temporary git repository.
-func NewGitTestRepo(t *testing.T) *GitTestRepo {
-	t.Helper()
-	repo := testutil.NewGitRepo(t)
-	return &GitTestRepo{Dir: repo.Path(), t: t}
-}
-
-// Run executes a git command in the repository.
-func (r *GitTestRepo) Run(args ...string) string {
-	r.t.Helper()
-	cmd := exec.CommandContext(r.t.Context(), "git", args...)
-	cmd.Dir = r.Dir
-	out, err := cmd.CombinedOutput()
-	require.NoError(r.t, err, "git %v failed\n%s", args, out)
-	return strings.TrimSpace(string(out))
-}
-
-// CommitFile writes a file and commits it.
-func (r *GitTestRepo) CommitFile(name, content, msg string) string {
-	r.t.Helper()
-	path := filepath.Join(r.Dir, name)
-	require.NoError(r.t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(r.t, os.WriteFile(path, []byte(content), 0o644))
-	return commitPaths(r.t, r.Dir, msg, name)
-}
 
 // MockDaemon encapsulates a mock daemon server and its state.
 type MockDaemon struct {

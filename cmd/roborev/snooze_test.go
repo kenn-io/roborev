@@ -15,7 +15,7 @@ import (
 
 func TestSnoozeCommandSetsAndClearsCurrentWorkspace(t *testing.T) {
 	assert := assert.New(t)
-	repo := NewGitTestRepo(t)
+	repo := newTestGitRepo(t)
 	repo.CommitFile("main.go", "package main\n", "initial")
 	repo.Run("checkout", "-b", "feature/snooze")
 
