@@ -3224,14 +3224,14 @@ func (s *Server) humaEnqueue(
 	req := input.Body
 	if req.HoldSynthesis && (req.Panel == "" || req.Panel == "none" || req.Source != "" ||
 		req.CustomPrompt != "" || req.ReviewPrompt != "" || req.ReviewType == config.ReviewTypeGoal) {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "hold_synthesis requires an explicitly named foreground review panel"})
+		return errorJSON(http.StatusBadRequest, "hold_synthesis requires an explicitly named foreground review panel"), nil
 	}
 	if err := validateSuppliedReviewSettings(&req); err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		return errorJSON(http.StatusBadRequest, err.Error()), nil
 	}
 	if req.ReviewPrompt != "" {
 		if err := validateReviewPromptRequest(req); err != nil {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+			return errorJSON(http.StatusBadRequest, err.Error()), nil
 		}
 		req.Source = storage.JobSourceReviewPrompt
 	}
@@ -3239,7 +3239,7 @@ func (s *Server) humaEnqueue(
 		return s.enqueueGoalReview(ctx, req)
 	}
 	if req.SpecFile != nil || req.PlanFile != nil || req.JobType == storage.JobTypeGoalReview {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "artifact selection and goal_review jobs require review_type goal"})
+		return errorJSON(http.StatusBadRequest, "artifact selection and goal_review jobs require review_type goal"), nil
 	}
 	gitRef := req.GitRef
 	if gitRef == "" {
@@ -3247,10 +3247,7 @@ func (s *Server) humaEnqueue(
 	}
 
 	if req.RepoPath == "" || gitRef == "" {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: "repo_path and git_ref (or commit_sha) are required"},
-		)
+		return errorJSON(http.StatusBadRequest, "repo_path and git_ref (or commit_sha) are required"), nil
 	}
 
 	if req.ReviewType == "" {
@@ -3260,18 +3257,12 @@ func (s *Server) humaEnqueue(
 	metadata := git.OpenEnqueueMetadataReader(ctx, req.RepoPath)
 	checkoutRoot, err := metadata.Root()
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("not a git repository: %v", err)},
-		)
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("not a git repository: %v", err)), nil
 	}
 
 	repoRoot, err := gitrepo.MainRoot(ctx, req.RepoPath)
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("not a git repository: %v", err)},
-		)
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("not a git repository: %v", err)), nil
 	}
 
 	var worktreePath string
@@ -3284,19 +3275,13 @@ func (s *Server) humaEnqueue(
 		repoCfg, err = config.LoadRepoConfig(checkoutRoot)
 	}
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("resolve workflow config: %v", err)},
-		)
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err)), nil
 	}
 	canonical, err := config.ValidateReviewTypesFromConfig(
 		[]string{req.ReviewType}, repoCfg, cfg,
 	)
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: err.Error()},
-		)
+		return errorJSON(http.StatusBadRequest, err.Error()), nil
 	}
 	req.ReviewType = canonical[0]
 
@@ -3339,10 +3324,7 @@ func (s *Server) humaEnqueue(
 				"server", fmt.Sprintf("get repo: %v", err), 0,
 			)
 		}
-		return rawJSONOutput(
-			http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("get repo: %v", err)},
-		)
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("get repo: %v", err)), nil
 	}
 
 	workflow := workflowForJob(req.JobType, req.ReviewType)
@@ -3357,10 +3339,7 @@ func (s *Server) humaEnqueue(
 			req.MinSeverity,
 		)
 		if err != nil {
-			return rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: err.Error()},
-			)
+			return errorJSON(http.StatusBadRequest, err.Error()), nil
 		}
 	}
 
@@ -3372,10 +3351,7 @@ func (s *Server) humaEnqueue(
 		repoCfg, rawRepoCfg, err = config.LoadRepoConfigWithRaw(resolutionPath)
 	}
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("resolve workflow config: %v", err)},
-		)
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err)), nil
 	}
 	// The descriptor is agent-independent, so freeze it before resolving the
 	// single-review agent. Selecting a panel ahead of the single-agent
@@ -3440,8 +3416,7 @@ func (s *Server) humaEnqueue(
 			RawRepo: rawRepoCfg,
 		})
 		if selectErr != nil {
-			return rawJSONOutput(http.StatusBadRequest,
-				ErrorResponse{Error: fmt.Sprintf("select review experiment: %v", selectErr)})
+			return errorJSON(http.StatusBadRequest, fmt.Sprintf("select review experiment: %v", selectErr)), nil
 		}
 		repoCfg = selection.RepoConfig
 		if selection.RawRepoConfig != nil {
@@ -3453,8 +3428,7 @@ func (s *Server) humaEnqueue(
 				normalizedMinSev, repoCfg, cfg,
 			)
 			if selectErr != nil {
-				return rawJSONOutput(http.StatusBadRequest,
-					ErrorResponse{Error: fmt.Sprintf("resolve review severity: %v", selectErr)})
+				return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve review severity: %v", selectErr)), nil
 			}
 		}
 	}
@@ -3464,7 +3438,7 @@ func (s *Server) humaEnqueue(
 		workflow = analyze.Workflow(req.AnalysisType)
 		resolved, resolveErr := config.ResolveAnalyzeConfigFromConfig("", req.Model, req.Reasoning, repoCfg, cfg, req.AnalysisType, workflow, "")
 		if resolveErr != nil {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: resolveErr.Error()})
+			return errorJSON(http.StatusBadRequest, resolveErr.Error()), nil
 		}
 		req.Agent, reasoning, analysisAgent = cmp.Or(strings.TrimSpace(req.Agent), resolved.Agent), resolved.Reasoning, resolved.Agent
 	} else if workflow == "fix" {
@@ -3475,7 +3449,7 @@ func (s *Server) humaEnqueue(
 		)
 	}
 	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		return errorJSON(http.StatusBadRequest, err.Error()), nil
 	}
 
 	merged := config.MergeReviewConfigFromConfig(repoCfg, cfg)
@@ -3483,7 +3457,7 @@ func (s *Server) humaEnqueue(
 	// Stored-prompt targets, such as insights jobs, build their prompt after
 	// the upfront check and never run as panels, so the hold would be ignored.
 	if req.HoldSynthesis && panelName == "" {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "hold_synthesis requires an explicitly named foreground review panel"})
+		return errorJSON(http.StatusBadRequest, "hold_synthesis requires an explicitly named foreground review panel"), nil
 	}
 	if req.Source == storage.JobSourcePostCommit {
 		if s.testBeforePostCommitCheck != nil {
@@ -3493,7 +3467,7 @@ func (s *Server) humaEnqueue(
 		defer s.settingsMu.Unlock()
 		state, err := s.db.RepoReviewState(ctx, repoRoot)
 		if err != nil {
-			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+			return errorJSON(http.StatusInternalServerError, err.Error()), nil
 		}
 		if state != "" {
 			return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -3590,8 +3564,7 @@ func (s *Server) resolveSingleAgent(
 	if in.req.ReviewSettings != nil {
 		execution, err := resolveSuppliedReviewExecution(in)
 		if err != nil {
-			out, _ := rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
-			return resolvedSingleAgent{}, out
+			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, err.Error())
 		}
 		return execution, nil
 	}
@@ -3599,11 +3572,7 @@ func (s *Server) resolveSingleAgent(
 		in.req.Agent, in.repoCfg, in.cfg, in.workflow, in.reasoning,
 	)
 	if err != nil {
-		out, _ := rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("resolve workflow config: %v", err)},
-		)
-		return resolvedSingleAgent{}, out
+		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err))
 	}
 	agentName := resolution.PreferredAgent
 	resolved, err := agent.GetPreferredOrBackupWithConfigFromConfig(
@@ -3611,26 +3580,14 @@ func (s *Server) resolveSingleAgent(
 	)
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
-			out, _ := rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: fmt.Sprintf("invalid agent: %v", err)},
-			)
-			return resolvedSingleAgent{}, out
+			return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 		}
-		out, _ := rawJSONOutput(
-			http.StatusServiceUnavailable,
-			ErrorResponse{Error: fmt.Sprintf("no review agent available: %v", err)},
-		)
-		return resolvedSingleAgent{}, out
+		return resolvedSingleAgent{}, errorJSON(http.StatusServiceUnavailable, fmt.Sprintf("no review agent available: %v", err))
 	}
 	if err := agent.ValidateStructuredReviewSelection(
 		in.req.ReviewType, resolved,
 	); err != nil {
-		out, _ := rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("invalid agent: %v", err)},
-		)
-		return resolvedSingleAgent{}, out
+		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
 	agentName = resolved.Name()
 	target := storage.ReviewJob{JobType: storage.JobTypeForEnqueue(in.descriptor.baseOpts()), ReviewType: in.req.ReviewType}
@@ -3642,17 +3599,12 @@ func (s *Server) resolveSingleAgent(
 		err = agent.ValidateReviewToolBackup(settings.Tools, resolution, agentName)
 	}
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
-		return resolvedSingleAgent{}, out
+		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, err.Error())
 	}
 	if err := agent.ValidateStructuredReviewBackup(
 		in.req.ReviewType, resolution, agentName,
 	); err != nil {
-		out, _ := rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("invalid agent: %v", err)},
-		)
-		return resolvedSingleAgent{}, out
+		return resolvedSingleAgent{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err))
 	}
 	backupAgent, backupModel := backupExecutionForSelectedAgent(
 		resolution, agentName, in.repoCfg, in.cfg,
@@ -3693,7 +3645,7 @@ func (s *Server) enqueueSingleAgent(
 		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel
 		// Even an empty severity is supplied policy, not an invitation to resolve local defaults.
 		if err := snapshotSuppliedReviewSettings(&o, *in.req.ReviewSettings); err != nil {
-			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+			return errorJSON(http.StatusInternalServerError, err.Error()), nil
 		}
 	}
 	if in.experiment != nil {
@@ -3704,20 +3656,19 @@ func (s *Server) enqueueSingleAgent(
 		if target.IsReviewJob() && !target.IsGoalReviewJob() {
 			snapshot, snapshotErr := json.Marshal(execution.Settings)
 			if snapshotErr != nil {
-				return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: snapshotErr.Error()})
+				return errorJSON(http.StatusInternalServerError, snapshotErr.Error()), nil
 			}
 			o.PanelMemberConfigJSON = string(snapshot)
 		}
 		plan, planErr := experimentPlanForJob(o)
 		if planErr != nil {
-			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: planErr.Error()})
+			return errorJSON(http.StatusInternalServerError, planErr.Error()), nil
 		}
 		assignment, assignErr := storageAssignmentForExperiment(
 			in.experiment, plan,
 		)
 		if assignErr != nil {
-			return rawJSONOutput(http.StatusInternalServerError,
-				ErrorResponse{Error: fmt.Sprintf("fingerprint experiment plan: %v", assignErr)})
+			return errorJSON(http.StatusInternalServerError, fmt.Sprintf("fingerprint experiment plan: %v", assignErr)), nil
 		}
 		o.Experiment = assignment
 	}
@@ -3737,10 +3688,7 @@ func (s *Server) enqueueSingleAgent(
 		job, err = s.db.EnqueueJob(o)
 	}
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("enqueue job: %v", err)},
-		)
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue job: %v", err)), nil
 	}
 	if duplicate {
 		return postCommitDuplicateResponse()
@@ -4022,27 +3970,18 @@ func (s *Server) humaFixJob(
 ) (*RawJSONOutput, error) {
 	req := input.Body
 	if req.ParentJobID == 0 {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: "parent_job_id is required"},
-		)
+		return errorJSON(http.StatusBadRequest, "parent_job_id is required"), nil
 	}
 
 	parentJob, err := s.db.GetJobByIDContext(ctx, req.ParentJobID)
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusNotFound,
-			ErrorResponse{Error: "parent job not found"},
-		)
+		return errorJSON(http.StatusNotFound, "parent job not found"), nil
 	}
 	if parentJob.IsGoalReviewJob() {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "goal reviews cannot be fixed as code"})
+		return errorJSON(http.StatusBadRequest, "goal reviews cannot be fixed as code"), nil
 	}
 	if parentJob.IsFixJob() {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: "parent job must be a review, not a fix job"},
-		)
+		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
 	}
 
 	fixPrompt := ""
@@ -4051,43 +3990,25 @@ func (s *Server) humaFixJob(
 	if req.StaleJobID > 0 {
 		staleJob, err := s.db.GetJobByIDContext(ctx, req.StaleJobID)
 		if err != nil {
-			return rawJSONOutput(
-				http.StatusNotFound,
-				ErrorResponse{Error: "stale job not found"},
-			)
+			return errorJSON(http.StatusNotFound, "stale job not found"), nil
 		}
 		if staleJob.JobType != storage.JobTypeFix {
-			return rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: "stale job is not a fix job"},
-			)
+			return errorJSON(http.StatusBadRequest, "stale job is not a fix job"), nil
 		}
 		if staleJob.RepoID != parentJob.RepoID {
-			return rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: "stale job belongs to a different repo"},
-			)
+			return errorJSON(http.StatusBadRequest, "stale job belongs to a different repo"), nil
 		}
 		if staleJob.ParentJobID == nil ||
 			*staleJob.ParentJobID != req.ParentJobID {
-			return rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: "stale job is not linked to the specified parent"},
-			)
+			return errorJSON(http.StatusBadRequest, "stale job is not linked to the specified parent"), nil
 		}
 		switch staleJob.Status {
 		case storage.JobStatusDone, storage.JobStatusApplied, storage.JobStatusRebased:
 		default:
-			return rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: "stale job is not in a terminal state"},
-			)
+			return errorJSON(http.StatusBadRequest, "stale job is not in a terminal state"), nil
 		}
 		if staleJob.Patch == nil || *staleJob.Patch == "" {
-			return rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: "stale job has no patch to rebase from"},
-			)
+			return errorJSON(http.StatusBadRequest, "stale job has no patch to rebase from"), nil
 		}
 		fixPrompt = buildRebasePrompt(staleJob.Patch)
 	}
@@ -4108,22 +4029,16 @@ func (s *Server) humaFixJob(
 				"", effectivePath, cfg,
 			)
 			if resolveErr != nil {
-				return rawJSONOutput(
-					http.StatusBadRequest,
-					ErrorResponse{Error: fmt.Sprintf(
-						"resolve fix min-severity: %v", resolveErr,
-					)},
-				)
+				return errorJSON(http.StatusBadRequest, fmt.Sprintf(
+					"resolve fix min-severity: %v", resolveErr,
+				)), nil
 			}
 			fixMinSev = resolved
 		}
 
 		review, err := s.db.GetReviewByJobID(req.ParentJobID)
 		if err != nil || review == nil {
-			return rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: "parent job has no review to fix"},
-			)
+			return errorJSON(http.StatusBadRequest, "parent job has no review to fix"), nil
 		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()
@@ -4153,10 +4068,7 @@ func (s *Server) humaFixJob(
 		parentJob.WorktreePath, parentJob.RepoPath,
 	)
 	if parentJob.WorktreePath != "" && worktreePath == "" {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: "parent job worktree path is stale or invalid"},
-		)
+		return errorJSON(http.StatusBadRequest, "parent job worktree path is stale or invalid"), nil
 	}
 	if worktreePath != "" {
 		resolutionPath = worktreePath
@@ -4165,40 +4077,25 @@ func (s *Server) humaFixJob(
 		"", resolutionPath, cfg,
 	)
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: err.Error()},
-		)
+		return errorJSON(http.StatusBadRequest, err.Error()), nil
 	}
 	if err := config.ValidateRepoConfig(resolutionPath); err != nil {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("resolve workflow config: %v", err)},
-		)
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err)), nil
 	}
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", resolutionPath, cfg, "fix", reasoning,
 	)
 	if err != nil {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("resolve workflow config: %v", err)},
-		)
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve workflow config: %v", err)), nil
 	}
 	agentName := resolution.PreferredAgent
 	if resolved, err := agent.GetPreferredOrBackupWithConfig(
 		resolutionPath, agentName, cfg, resolution.BackupAgent,
 	); err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
-			return rawJSONOutput(
-				http.StatusBadRequest,
-				ErrorResponse{Error: fmt.Sprintf("invalid agent: %v", err)},
-			)
+			return errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid agent: %v", err)), nil
 		}
-		return rawJSONOutput(
-			http.StatusServiceUnavailable,
-			ErrorResponse{Error: fmt.Sprintf("no agent available: %v", err)},
-		)
+		return errorJSON(http.StatusServiceUnavailable, fmt.Sprintf("no agent available: %v", err)), nil
 	} else {
 		agentName = resolved.Name()
 	}
@@ -4207,10 +4104,7 @@ func (s *Server) humaFixJob(
 
 	req.GitRef = strings.TrimSpace(req.GitRef)
 	if req.GitRef != "" && !isValidGitRef(req.GitRef) {
-		return rawJSONOutput(
-			http.StatusBadRequest,
-			ErrorResponse{Error: "invalid git_ref"},
-		)
+		return errorJSON(http.StatusBadRequest, "invalid git_ref"), nil
 	}
 
 	// A rebase must run against the branch tip the patch will be applied
@@ -4244,7 +4138,7 @@ func (s *Server) humaFixJob(
 		}
 		planningPrompt, planErr := prompt.BuildFixPlanPrompt(resolutionPath, cfg, findings, fixMinSev, planComments, kataDiscussion, req.Prompt)
 		if planErr != nil {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: fmt.Sprintf("build fix plan: %v", planErr)})
+			return errorJSON(http.StatusBadRequest, fmt.Sprintf("build fix plan: %v", planErr)), nil
 		}
 		fixPrompt = prompt.EncodeFixPlan(planningPrompt, fixPrompt)
 	}
@@ -4273,10 +4167,7 @@ func (s *Server) humaFixJob(
 				0,
 			)
 		}
-		return rawJSONOutput(
-			http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("enqueue fix job: %v", err)},
-		)
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue fix job: %v", err)), nil
 	}
 	s.workerPool.wake()
 	if commitID > 0 {
@@ -5054,6 +4945,12 @@ func (s *Server) humaStreamEvents(
 			flusher.Flush()
 		}
 	}}, nil
+}
+
+// errorJSON is the {"error": ...} body that the enqueue, fix, and panel
+// endpoints have always returned in place of problem+json.
+func errorJSON(status int, message string) *RawJSONOutput {
+	return &RawJSONOutput{Status: status, Body: ErrorResponse{Error: message}}
 }
 
 func rawJSONOutput(status int, body any) (*RawJSONOutput, error) {

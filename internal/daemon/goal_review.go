@@ -51,7 +51,7 @@ func (s *Server) enqueueGoalGateReview(ctx context.Context, root string, snapsho
 
 func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueRequest, configRoot string, captured *goalreview.Snapshot) (*RawJSONOutput, error) {
 	bad := func(err error) (*RawJSONOutput, error) {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		return errorJSON(http.StatusBadRequest, err.Error()), nil
 	}
 	if req.RepoPath == "" || req.CustomPrompt != "" || req.Agentic || req.GitRef != "" || req.CommitSHA != "" || req.Branch != "" || req.Since != "" || req.Panel != "" || req.DiffContent != "" || len(req.DirtyFiles) > 0 || req.MinSeverity != "" || req.OutputPrefix != "" || (req.JobType != "" && req.JobType != storage.JobTypeGoalReview) {
 		return bad(fmt.Errorf("goal review requires repo_path and rejects commit selectors, panels, custom prompts and agentic inputs"))
@@ -96,7 +96,7 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	identity, source := config.ResolveRepoIdentitySource(mainRoot, nil)
 	repo, err := s.db.GetOrCreateRepo(mainRoot, identity, source)
 	if err != nil {
-		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		return errorJSON(http.StatusInternalServerError, err.Error()), nil
 	}
 	worktree := ""
 	if filepath.Clean(root) != filepath.Clean(mainRoot) {
@@ -104,7 +104,7 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	}
 	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: a.Name(), Model: resolution.ModelForSelectedAgent(a.Name(), req.Model), Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
 	if err != nil {
-		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		return errorJSON(http.StatusInternalServerError, err.Error()), nil
 	}
 	job.RepoPath = repo.RootPath
 	job.RepoName = repo.Name
