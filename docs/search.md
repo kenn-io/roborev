@@ -268,8 +268,8 @@ they do not tokenize or enforce per-input admission.
 Two deadlines apply:
 
 - Indexing: a normal background pass stops after **30 seconds** and keeps the
-    reviews it finished. If the pass reaches that deadline without finishing
-    a review, the next pass retries the interrupted review alone without the
+    reviews it finished. If the pass reaches that deadline without finishing a
+    review, the next pass retries the interrupted review alone without the
     30-second limit. Each embedding request must still finish within
     `timeout_seconds`. A request that takes longer fails as a provider error on
     every attempt, so the replacement generation never activates and `auto`
