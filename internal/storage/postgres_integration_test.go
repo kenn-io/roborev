@@ -831,8 +831,9 @@ func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // sha
 
 	jobs, err := db.ListJobs("", "", 100, 0)
 	require.NoError(t, err, "ListJobs failed")
-	assert.Len(t, jobs, 1, "Expected 1 job in local DB, got %d", len(jobs))
-	assert.False(t, len(jobs) > 0 && (jobs[0].UUID == nil || *jobs[0].UUID != remoteJobUUID), "Expected job UUID '%s', got %s", remoteJobUUID, jobs[0].UUID)
+	require.Len(t, jobs, 1)
+	require.NotNil(t, jobs[0].UUID)
+	assert.Equal(t, remoteJobUUID, *jobs[0].UUID)
 }
 
 func TestIntegration_SyncNowBackfillsVerifiedJobIdentity(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema

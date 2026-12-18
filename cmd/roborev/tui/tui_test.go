@@ -329,8 +329,9 @@ func TestTUIGetVisibleJobs(t *testing.T) {
 	// Filter to repo-a
 	m.activeRepoFilter = []string{"/path/to/repo-a"}
 	visible = m.getVisibleJobs()
-	assert.Len(t, visible, 2, "Filter repo-a: expected 2 visible, got %d", len(visible))
-	assert.False(t, visible[0].ID != 1 || visible[1].ID != 3, "Expected IDs 1 and 3, got %d and %d", visible[0].ID, visible[1].ID)
+	require.Len(t, visible, 2, "Filter repo-a")
+	assert.Equal(t, int64(1), visible[0].ID)
+	assert.Equal(t, int64(3), visible[1].ID)
 
 	// Filter to non-existent repo
 	m.activeRepoFilter = []string{"/path/to/repo-xyz"}
@@ -1496,8 +1497,9 @@ func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROB
 
 		// getVisibleJobs should only return 2 jobs
 		visible := m.getVisibleJobs()
-		assert.Len(t, visible, 2, "Expected 2 visible jobs, got %d", len(visible))
-		assert.False(t, visible[0].ID != 2 || visible[1].ID != 5, "Expected visible jobs 2 and 5, got %d and %d", visible[0].ID, visible[1].ID)
+		require.Len(t, visible, 2)
+		assert.Equal(t, int64(2), visible[0].ID)
+		assert.Equal(t, int64(5), visible[1].ID)
 	})
 	t.Run("SelectionMovesToVisible", func(t *testing.T) {
 		m := newModel(testEndpoint, withExternalIODisabled())
