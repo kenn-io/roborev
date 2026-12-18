@@ -3,8 +3,6 @@
   import type { Component } from "svelte";
 
   import type { ReleaseNote } from "../api/generated/models";
-  import { pushModalFrame } from "../keyboard/modal-stack.svelte";
-  import { untrack } from "svelte";
 
   type ReleaseContentComponent = Component<{
     output: string;
@@ -33,11 +31,6 @@
   const selectedRelease = $derived(
     releases.find((release) => release.tag_name === selectedTag) ?? releases[0],
   );
-
-  $effect(() => {
-    if (!open) return;
-    return untrack(() => pushModalFrame("roborev-release-notes", []));
-  });
 
   $effect(() => {
     if (open && !ReleaseContent) void loadRenderer();

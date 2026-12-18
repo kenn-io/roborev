@@ -6,7 +6,6 @@
     StatusBar,
   } from "@kenn-io/kit-ui";
   import KeyboardIcon from "@lucide/svelte/icons/keyboard";
-  import { getStackDepth } from "../keyboard/modal-stack.svelte";
   import { getReviewStores } from "../stores/context";
   import { getSelectedJob } from "../stores/composition.svelte";
   import FilterBar from "../components/reviews/FilterBar.svelte";
@@ -71,7 +70,7 @@
       return;
     }
 
-    if (getStackDepth() > 0) return;
+    if (document.querySelector('[aria-modal="true"]') !== null) return;
 
     const drawerOpen = stores.roborevJobs?.getSelectedJobId() !== undefined;
 
