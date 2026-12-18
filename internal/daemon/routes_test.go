@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -1070,6 +1071,30 @@ func TestHumaOpenAPISpec(t *testing.T) {
 	assert.Equal(t, "#/components/schemas/EnqueueCreatedResponse", createdRefs[0])
 	assert.Contains(t, createdRefs, "#/components/schemas/PanelEnqueueResponse")
 	assert.Contains(t, createdRefs, "#/components/schemas/EnqueueSkippedResponse")
+}
+
+// The mux routes by method, so one walk over the registered operations pins
+// the 405 contract for every route.
+func TestRoutesRejectUnregisteredMethods(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	paths := (&Server{}).registerHumaAPI(http.NewServeMux()).OpenAPI().Paths
+	require.NotEmpty(t, paths)
+	for path, item := range paths {
+		method, registered := http.MethodDelete, item.Delete
+		switch {
+		case item.Get == nil:
+			method = http.MethodGet
+		case item.Post == nil:
+			method = http.MethodPost
+		}
+		t.Run(method+" "+path, func(t *testing.T) {
+			if method == http.MethodDelete {
+				require.Nil(t, registered, "no unregistered method to try")
+			}
+			target := strings.NewReplacer("{", "", "}", "").Replace(path)
+			assert.Equal(t, http.StatusMethodNotAllowed, serveHuma(t, srv, method, target, nil).Code)
+		})
+	}
 }
 
 func TestMutationOpenAPIDocumentsHandlerErrorResponses(t *testing.T) {

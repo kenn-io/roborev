@@ -35,13 +35,6 @@ func decodeActivityResponse(t *testing.T, w *httptest.ResponseRecorder) activity
 	return resp
 }
 
-func TestHandleActivity_MethodNotAllowed(t *testing.T) {
-	s := setupTestServer(t)
-	w := requestActivity(t.Context(), s, http.MethodPost, "")
-	assert.Equal(t, http.StatusMethodNotAllowed, w.Code,
-		"assertion failed", "expected 405, got %d", w.Code)
-}
-
 func TestHandleActivity_Limits(t *testing.T) {
 	tests := []struct {
 		name          string

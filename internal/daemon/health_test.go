@@ -151,12 +151,6 @@ func TestHealth(t *testing.T) {
 		assert.Positive(t, health.ErrorCount, "Expected error count > 0")
 		assert.True(t, hasError(health.RecentErrors, "worker", 456), "Expected error for component 'worker' with JobID 456")
 	})
-
-	t.Run("Method Not Allowed", func(t *testing.T) {
-		server := setupTestServer(t)
-		w := executeHealthCheck(t.Context(), server, http.MethodPost)
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
 }
 
 func TestHealthAllowsRunningJobsWithinTheirTimeout(t *testing.T) {

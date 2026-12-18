@@ -302,17 +302,6 @@ func TestHandleJobLog(t *testing.T) {
 		assert.Equal(t, "running", w.Header().Get("X-Job-Status"))
 		assert.Equal(t, 0, w.Body.Len(), "expected empty body, got %q", w.Body.String())
 	})
-
-	t.Run("POST returns 405", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodPost,
-			fmt.Sprintf("/api/job/log?job_id=%d", job.ID),
-			nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
 }
 
 func TestHandleJobLogOffset(t *testing.T) {

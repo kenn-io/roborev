@@ -62,15 +62,6 @@ func TestHandleStatus(t *testing.T) {
 		assert.NotEmpty(t, status.Version)
 	})
 
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/status", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
-
 	t.Run("returns max_workers from pool not config", func(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil)
 		w := httptest.NewRecorder()
@@ -151,15 +142,6 @@ func TestHandlePing(t *testing.T) {
 		require.NotEmpty(t, ping.Version)
 		require.NotEqual(t, 0, ping.PID)
 	})
-
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/ping", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		require.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
 }
 
 func TestHandleCancelJob(t *testing.T) {
@@ -222,16 +204,6 @@ func TestHandleCancelJob(t *testing.T) {
 				return testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/cancel", map[string]any{})
 			},
 			wantStatus: http.StatusUnprocessableEntity,
-		},
-		{
-			name: "cancel with wrong method",
-			setup: func(t *testing.T, _ *Server, db *storage.DB, tmpDir string) int64 {
-				return 0
-			},
-			request: func(t *testing.T, jobID int64) *http.Request {
-				return httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/cancel", nil)
-			},
-			wantStatus: http.StatusMethodNotAllowed,
 		},
 		{
 			name: "cancel running job",
@@ -721,15 +693,6 @@ func TestHandleRerunJob(t *testing.T) {
 		server.httpServer.Handler.ServeHTTP(w, req)
 
 		assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
-	})
-
-	t.Run("rerun with invalid method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/rerun", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 }
 

@@ -243,15 +243,6 @@ func TestHandleListRepos(t *testing.T) {
 		}
 		assert.True(t, found)
 	})
-
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/repos", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
 }
 
 func TestHandleListReposWithBranchFilter(t *testing.T) {
@@ -534,26 +525,9 @@ func TestHandleListBranches(t *testing.T) {
 		assert.Len(t, response.Branches, 3, "Expected 3 branches (empty repo = no filter), got %d", len(response.Branches))
 		assert.Equal(t, 5, response.TotalCount)
 	})
-
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/branches", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
 }
 
 func TestHandleRegisterRepo(t *testing.T) {
-	t.Run("GET returns 405", func(t *testing.T) {
-		server, _, _ := newTestServer(t)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/register", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
-
 	t.Run("empty body returns 400", func(t *testing.T) {
 		server, _, _ := newTestServer(t)
 		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{})

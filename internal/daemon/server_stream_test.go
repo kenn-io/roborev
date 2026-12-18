@@ -74,16 +74,6 @@ func TestHandleStreamEvents(t *testing.T) {
 		})
 	})
 
-	t.Run("wrong method fails", func(t *testing.T) {
-		server, _, _ := newTestServer(t)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/stream/events", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
-
 	t.Run("streams events as JSONL", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			server, _, _ := newTestServer(t)

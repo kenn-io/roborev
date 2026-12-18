@@ -86,13 +86,6 @@ func TestHandleBatchJobs(t *testing.T) {
 		assert.Equal(t, want, got)
 	})
 
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs/batch", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusMethodNotAllowed)
-	})
-
 	t.Run("empty job_ids fails", func(t *testing.T) {
 		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/jobs/batch", map[string][]int64{"job_ids": {}})
 		w := httptest.NewRecorder()
