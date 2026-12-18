@@ -230,7 +230,8 @@ func TestWebRepositoriesReviewOrigin(t *testing.T) {
 	clone := testutil.NewGitRepo(t)
 	clone.AddRemote("origin", "git@example.com:team/app.git")
 	for _, path := range []string{main.Path(), linked, clone.Path()} {
-		_, err := server.db.GetOrCreateRepo(path, "custom-id", "explicit")
+		identity, source := config.ResolveRepoIdentitySource(path, nil)
+		_, err := server.db.GetOrCreateRepo(path, identity, source)
 		require.NoError(t, err)
 	}
 
@@ -244,6 +245,42 @@ func TestWebRepositoriesReviewOrigin(t *testing.T) {
 	row, found := listedWebRepository(out, linked)
 	require.True(t, found)
 	assert.Empty(t, row.ReviewOrigin)
+}
+
+func TestWebRepositoryStateFollowsOrigin(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	first := testutil.NewTestRepoWithCommit(t)
+	first.AddRemote("origin", "https://example.com/team/app.git")
+	clone := testutil.NewTestRepoWithCommit(t)
+	clone.AddRemote("origin", "git@example.com:team/app.git")
+	fork := testutil.NewTestRepoWithCommit(t)
+	fork.AddRemote("origin", "https://example.com/other/app.git")
+	for _, path := range []string{first.Path(), clone.Path(), fork.Path()} {
+		_, err := addWebRepository(ctx, server, path)
+		require.NoError(t, err)
+	}
+	out := setWebRepositoryPaused(t, ctx, server, first.Path(), true)
+	for _, path := range []string{first.Path(), clone.Path(), fork.Path()} {
+		row, found := listedWebRepository(out, path)
+		require.True(t, found)
+		assert.Equal(t, path != fork.Path(), row.Paused)
+	}
+	response := postCommitEnqueue(t, server, clone, clone.HeadSHA())
+	require.Contains(t, response.Body.String(), "paused")
+	late := testutil.NewTestRepoWithCommit(t)
+	late.AddRemote("origin", "https://example.com/team/app")
+	response = postCommitEnqueue(t, server, late, late.HeadSHA())
+	require.Contains(t, response.Body.String(), "paused")
+	out, err := removeWebRepository(ctx, server, clone.Path())
+	require.NoError(t, err)
+	require.Len(t, out.Body.Repositories, 1)
+	assert.Equal(t, filepath.ToSlash(fork.Path()), out.Body.Repositories[0].RootPath)
+	out, err = addWebRepository(ctx, server, late.Path())
+	require.NoError(t, err)
+	require.Len(t, out.Body.Repositories, 4)
+	for _, row := range out.Body.Repositories {
+		assert.False(t, row.Paused)
+	}
 }
 
 func TestWebRepositoriesLocalBareOrigin(t *testing.T) {

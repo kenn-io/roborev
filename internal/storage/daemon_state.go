@@ -6,8 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 )
 
 const (
@@ -193,11 +199,64 @@ const (
 
 const repoReviewStatePrefix = "repo_reviews:"
 
-// RepoReviewState returns the stored review state for a repository path, or
-// "" when automatic reviews are on.
+// ReviewOrigin is the repository identity that owns automatic review settings.
+// Keep explicit IDs separate from similarly spelled remotes, as for history.
+// Local worktrees without a remote share the common Git directory.
+func (r Repo) ReviewOrigin() string {
+	key := r.historyKey()
+	switch {
+	case key.remote != "":
+		return key.remote
+	case r.IdentitySource == "remote" && r.Identity != "":
+		remote := r.Identity
+		if u, err := url.Parse(remote); err == nil && u.Scheme == "file" && (u.Host == "" || u.Host == "localhost") {
+			remote = u.Path
+			if runtime.GOOS == "windows" && filepath.IsAbs(strings.TrimPrefix(remote, "/")) {
+				remote = strings.TrimPrefix(remote, "/")
+			}
+		}
+		// Resolve relative remotes separately for each clone before comparing.
+		if !filepath.IsAbs(remote) && !strings.Contains(remote, ":") {
+			remote = filepath.Join(r.RootPath, remote)
+		}
+		if filepath.IsAbs(remote) {
+			return "file:" + filepath.ToSlash(filepath.Clean(remote))
+		}
+		return "remote:" + config.RedactRemoteCredentials(remote)
+	case key.exact != "":
+		if strings.Contains(key.exact, "://") {
+			return "id:" + config.RedactRemoteCredentials(key.exact)
+		}
+		return "id:" + key.exact
+	}
+	if dir, common, err := git.CheckoutGitDirs(r.RootPath); err == nil && dir != common {
+		return filepath.ToSlash(common)
+	}
+	return r.RootPath
+}
+
+func (db *DB) reviewOrigin(ctx context.Context, path string) (string, error) {
+	r, err := scanRepo(db.QueryRowContext(ctx, "SELECT "+repoColumns+" FROM repos WHERE root_path = ?", path))
+	if errors.Is(err, sql.ErrNoRows) {
+		return path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return r.ReviewOrigin(), nil
+}
+
+// RepoReviewState reads the shared setting, falling back to a pre-existing
+// checkout setting until the user changes the repository's state.
 func (db *DB) RepoReviewState(ctx context.Context, rootPath string) (string, error) {
+	path := normalizeRepoPathBestEffort(rootPath)
+	origin, err := db.reviewOrigin(ctx, path)
+	if err != nil {
+		return "", err
+	}
 	var value string
-	err := db.QueryRowContext(ctx, `SELECT value FROM daemon_state WHERE key = ?`, repoReviewStatePrefix+normalizeRepoPathBestEffort(rootPath)).Scan(&value)
+	err = db.QueryRowContext(ctx, `SELECT value FROM daemon_state WHERE key IN (?, ?)
+		ORDER BY key = ? DESC LIMIT 1`, repoReviewStatePrefix+origin, repoReviewStatePrefix+path, repoReviewStatePrefix+origin).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -216,22 +275,46 @@ func validateRepoReviewState(value string) (string, error) {
 
 // SetRepoReviewState stores a repository's review state; "" clears it.
 func (db *DB) SetRepoReviewState(ctx context.Context, rootPath, state string) error {
-	key := repoReviewStatePrefix + normalizeRepoPathBestEffort(rootPath)
-	var err error
+	path := normalizeRepoPathBestEffort(rootPath)
+	origin, err := db.reviewOrigin(ctx, path)
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	key := repoReviewStatePrefix + origin
 	if state == "" {
-		_, err = db.ExecContext(ctx, `DELETE FROM daemon_state WHERE key = ?`, key)
+		_, err = tx.ExecContext(ctx, `DELETE FROM daemon_state WHERE key = ?`, key)
 	} else {
-		_, err = db.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
+		_, err = tx.ExecContext(ctx, `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
 			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, state)
 	}
 	if err != nil {
 		return fmt.Errorf("set repo review state: %w", err)
 	}
-	return nil
+	// Clear legacy path settings together so resuming cannot expose an old
+	// pause or removal on a different checkout.
+	if state == "" && origin != path {
+		repos, err := historyRepos(ctx, tx, Repo{})
+		if err != nil {
+			return err
+		}
+		for _, repo := range repos {
+			if filepath.IsAbs(repo.RootPath) && repo.ReviewOrigin() == origin {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM daemon_state WHERE key = ?`, repoReviewStatePrefix+repo.RootPath); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 // RepoReviewStates returns every stored repository review state keyed by
-// normalized repository path.
+// review origin or legacy checkout path.
 func (db *DB) RepoReviewStates(ctx context.Context) (map[string]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT key, value FROM daemon_state WHERE substr(key, 1, ?) = ?`, len(repoReviewStatePrefix), repoReviewStatePrefix)
 	if err != nil {

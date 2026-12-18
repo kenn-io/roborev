@@ -16,7 +16,6 @@ import (
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
@@ -94,7 +93,9 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 		}
 		if isCheckoutRoot(ctx, repo.RootPath) {
 			row.PostCommitHook = repo.postCommitHookActive(ctx)
-			row.ReviewOrigin = reviewOrigin(ctx, repo.RootPath)
+			if ownsReviewSettings(ctx, repo.RootPath) {
+				row.ReviewOrigin = repo.ReviewOrigin()
+			}
 		}
 		if head, err := gitpkg.GetCommitInfoCtx(ctx, repo.RootPath, "HEAD"); err == nil {
 			row.HeadSHA = head.SHA
@@ -108,33 +109,14 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 	return out, nil
 }
 
-// Automatic review controls target the same root as post-commit enqueue.
-// A bare repository has no main checkout, so its worktrees are their own
-// targets. Use the current remote even when the saved identity is an explicit ID.
-func reviewOrigin(ctx context.Context, root string) string {
-	info, err := os.Stat(filepath.Join(root, ".git"))
-	gitFile := err == nil && !info.IsDir()
-	if gitFile {
-		main, err := gitrepo.MainRoot(ctx, root)
-		if err != nil || !samePath(main, root) {
-			return ""
-		}
+// Post-commit enqueue uses the main checkout unless the worktree is
+// backed by a bare repository. Only show roots that own review settings.
+func ownsReviewSettings(ctx context.Context, root string) bool {
+	if info, err := os.Stat(filepath.Join(root, ".git")); err == nil && info.IsDir() {
+		return true
 	}
-	remote := gitpkg.GetRemoteURLCtx(ctx, root, "")
-	if filepath.IsAbs(remote) {
-		return filepath.ToSlash(filepath.Clean(remote))
-	}
-	if origin := config.RemoteIdentity(remote); origin != "" {
-		return origin
-	}
-	if gitFile {
-		// Remote-less worktrees of a bare repository share its Git directory.
-		common, err := gitcmd.New().Output(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-		if err == nil {
-			return filepath.ToSlash(gitrepo.NormalizePath(string(common)))
-		}
-	}
-	return root
+	main, err := gitrepo.MainRoot(ctx, root)
+	return err == nil && samePath(main, root)
 }
 
 // Keep Git probes out of this list. Agent discovery can stop as soon as it
@@ -150,8 +132,14 @@ func (s *Server) watchedRepos(ctx context.Context) ([]watchedRepo, error) {
 	}
 	watched := make([]watchedRepo, 0, len(repos))
 	for _, repo := range repos {
-		state := states[repo.RootPath]
-		if !filepath.IsAbs(repo.RootPath) || state == storage.RepoReviewsRemoved {
+		if !filepath.IsAbs(repo.RootPath) {
+			continue
+		}
+		state := states[repo.ReviewOrigin()]
+		if state == "" {
+			state = states[repo.RootPath]
+		}
+		if state == storage.RepoReviewsRemoved {
 			continue
 		}
 		watched = append(watched, watchedRepo{Repo: repo, Paused: state == storage.RepoReviewsPaused})
