@@ -32,17 +32,6 @@ func reviewPathCensusForJob(
 	return &census
 }
 
-// reviewFileCoverageForJob measures the paths supplied to a committed review.
-// Measurement failures leave the informational metadata unknown.
-func reviewFileCoverageForJob(
-	ctx context.Context,
-	repoPath string,
-	job *storage.ReviewJob,
-	excludes []string,
-) *storage.ReviewFileCoverage {
-	return coverageFromCensus(reviewPathCensusForJob(ctx, repoPath, job, excludes))
-}
-
 func coverageFromCensus(census *prompt.ReviewPathCensus) *storage.ReviewFileCoverage {
 	if census == nil {
 		return nil

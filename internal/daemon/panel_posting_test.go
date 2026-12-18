@@ -37,7 +37,7 @@ func TestPanelPRCommentFiltersStructuredFindingsWithoutChangingReview(t *testing
 		{Agent: "gemini", Status: "failed"},
 		{Agent: "codex", Status: "done", Output: "Found issues."},
 	}
-	comment := formatPanelPRCommentWithHead(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev, "F", members, false, "abc1234")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev), rev, "F", members, false, "abc1234")
 	assert := assert.New(t)
 	assert.Contains(comment, "### High\n\n- `worker.go:10`: State is lost.\n\n  **Fix:** Persist it.")
 	assert.NotContains(comment, "Reported by")
@@ -56,7 +56,7 @@ func TestPanelPRCommentFiltersProseWithoutChangingReview(t *testing.T) {
 		Output:      prose,
 		Job:         &storage.ReviewJob{MinSeverity: "low"},
 	}
-	comment := formatPanelPRCommentWithHead(reviewpkg.CommentConfig{MinSeverity: "high"}, rev, "F", nil, false, "abc1234")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "high"}, rev), rev, "F", nil, false, "abc1234")
 	assert.NotContains(t, comment, "Minor naming issue.")
 	assert.Contains(t, comment, "State is lost. Persist it.")
 	assert.Equal(t, prose, rev.Output)

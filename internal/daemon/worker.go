@@ -774,14 +774,6 @@ func (wp *WorkerPool) ownsJob(workerID string, jobID int64) bool {
 	return ownedJobID == workerClaimingJobID || ownedJobID == jobID || pendingRequeue
 }
 
-// unregisterRunningJob removes a job from the running jobs map
-func (wp *WorkerPool) unregisterRunningJob(jobID int64) {
-	wp.runningJobsMu.Lock()
-	delete(wp.runningJobs, jobID)
-	delete(wp.pendingCancels, jobID) // Clean up any stale pending cancel
-	wp.runningJobsMu.Unlock()
-}
-
 // resolveEffectiveRepoPath returns the non-CI checkout a job should run
 // against: its worktree when set and still a valid checkout of the same repo,
 // otherwise the main repo path.
@@ -2341,12 +2333,9 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 	return a
 }
 
-// failOrRetry attempts to retry the job, or marks it as failed if max retries reached.
-// This is used for non-agent errors (e.g., prompt build failures) where switching agents won't help.
-func (wp *WorkerPool) failOrRetry(workerID string, job *storage.ReviewJob, agentName string, errorMsg string) {
-	wp.failOrRetryContext(context.Background(), workerID, job, agentName, errorMsg)
-}
-
+// failOrRetryContext attempts to retry the job, or marks it as failed if max
+// retries reached. This is used for non-agent errors (e.g., prompt build
+// failures) where switching agents won't help.
 func (wp *WorkerPool) failOrRetryContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
@@ -2366,13 +2355,9 @@ func agentTimeoutMessage(ctx context.Context) string {
 	return fmt.Sprintf("%s %s", agentTimeoutErrorPrefix, timeout.Round(time.Second))
 }
 
-// failOrRetryAgent is like failOrRetry but allows failover to a backup agent
-// when retries are exhausted. Used for agent-execution errors where switching
-// agents may resolve the issue.
-func (wp *WorkerPool) failOrRetryAgent(workerID string, job *storage.ReviewJob, agentName string, errorMsg string) {
-	wp.failOrRetryAgentContext(context.Background(), workerID, job, agentName, errorMsg)
-}
-
+// failOrRetryAgentContext is like failOrRetryContext but allows failover to a
+// backup agent when retries are exhausted. Used for agent-execution errors
+// where switching agents may resolve the issue.
 func (wp *WorkerPool) failOrRetryAgentContext(
 	ctx context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
@@ -2456,12 +2441,6 @@ func (wp *WorkerPool) finalErrorMsg(agentName, errorMsg string, agentError bool)
 	default:
 		return errorMsg
 	}
-}
-
-func (wp *WorkerPool) failOrRetryInner(workerID string, job *storage.ReviewJob, agentName string, errorMsg string, agentError bool) {
-	wp.runAttemptTransition(workerID, job, func() {
-		wp.failOrRetryInnerLocked(workerID, job, agentName, errorMsg, agentError, nil)
-	})
 }
 
 func (wp *WorkerPool) cooldownAgentForLimit(
@@ -3115,14 +3094,6 @@ func (wp *WorkerPool) clampAgentCooldownExpiry(expiry, now time.Time) time.Time 
 
 func (wp *WorkerPool) failCooldownOrFailoverContext(
 	_ context.Context,
-	workerID string, job *storage.ReviewJob,
-	agentName, errorMsg string,
-) {
-	wp.failoverOrFailWithPrefixContext(workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota")
-}
-
-// failoverOrFail attempts failover to a configured backup agent.
-func (wp *WorkerPool) failoverOrFail(
 	workerID string, job *storage.ReviewJob,
 	agentName, errorMsg string,
 ) {

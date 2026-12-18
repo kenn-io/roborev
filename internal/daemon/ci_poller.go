@@ -2202,13 +2202,9 @@ func ensureCloneRemoteURL(ctx context.Context, path, ghRepo, rawBaseURL string) 
 	return nil
 }
 
-// ownerRepoFromURL extracts "owner/repo" from a GitHub remote URL.
+// ownerRepoFromURLForBase extracts "owner/repo" from a GitHub remote URL.
 // Handles HTTPS, SSH (scp-style), and ssh:// forms. Returns "" if
 // the URL doesn't point to the configured GitHub host.
-func ownerRepoFromURL(raw string) string {
-	return ownerRepoFromURLForBase(raw, "")
-}
-
 func ownerRepoFromURLForBase(raw, rawBaseURL string) string {
 	host, err := gitHostForBaseURL(rawBaseURL)
 	if err != nil {
@@ -3137,14 +3133,11 @@ func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string)
 	return state, desc
 }
 
-// supersedePriorPanels finishes cancellation of retired runs. With includeActive,
-// it also retires and cancels active runs for older heads before their replacement
-// enqueues. Mappings remain non-postable throttle memory, and failures remain
-// eligible for later polls. Current-head attempts retain their retry backoff.
-func (p *CIPoller) supersedePriorPanels(ghRepo string, prNumber int, newHeadSHA string, includeActive bool) error {
-	return p.supersedePriorPanelsContext(context.Background(), ghRepo, prNumber, newHeadSHA, includeActive)
-}
-
+// supersedePriorPanelsContext finishes cancellation of retired runs. With
+// includeActive, it also retires and cancels active runs for older heads before
+// their replacement enqueues. Mappings remain non-postable throttle memory, and
+// failures remain eligible for later polls. Current-head attempts retain their
+// retry backoff.
 func (p *CIPoller) supersedePriorPanelsContext(ctx context.Context, ghRepo string, prNumber int, newHeadSHA string, includeActive bool) error {
 	rows, err := p.db.GetUnpostedPanelsForPR(ghRepo, prNumber)
 	if err != nil {
@@ -3944,13 +3937,6 @@ func (p *CIPoller) callBuildReviewPromptResult(ctx context.Context, repoPath, gi
 	)
 }
 
-// callBuildReviewPrompt preserves the prompt-only test and helper API while
-// the CI path also retains the rendered rubric digest.
-func (p *CIPoller) callBuildReviewPrompt(ctx context.Context, repoPath, gitRef string, repoID int64, contextCount int, agentName, reviewType, minSeverity, additionalContext string, pr prompt.PullRequest, repoCfg *config.RepoConfig, repoCfgRef string, cfg *config.Config) (string, error) {
-	result, err := p.callBuildReviewPromptResult(ctx, repoPath, gitRef, repoID, contextCount, agentName, reviewType, minSeverity, additionalContext, pr, repoCfg, repoCfgRef, cfg)
-	return result.Prompt, err
-}
-
 func (p *CIPoller) callPostPRComment(ghRepo string, prNumber int, body string) error {
 	if p.postPRCommentFn != nil {
 		return p.postPRCommentFn(ghRepo, prNumber, body)
@@ -4327,14 +4313,6 @@ func toReviewResult(
 	return result
 }
 
-func formatPanelPRComment(cfg reviewpkg.CommentConfig, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool) string {
-	return formatPanelPRCommentWithHead(cfg, review, verdict, members, includeCosts, "")
-}
-
-func formatPanelPRCommentWithHead(cfg reviewpkg.CommentConfig, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool, headSHA string) string {
-	return formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(cfg, review), review, verdict, members, includeCosts, headSHA)
-}
-
 func preparePanelReviewComment(cfg reviewpkg.CommentConfig, review *storage.Review) reviewpkg.PreparedComment {
 	result := reviewpkg.ReviewResult{Output: review.Output}
 	if len(review.StructuredOutput) > 0 {
@@ -4381,10 +4359,6 @@ func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, re
 }
 
 const panelCommentTruncSuffix = "\n\n...(truncated)"
-
-func appendPanelPRFooter(body string, review *storage.Review, members []storage.BatchReviewResult, includeCosts bool) string {
-	return appendPanelPRFooterWithNotice(body, nil, "", review, members, includeCosts)
-}
 
 func appendPanelPRFooterWithNotice(body string, foldAt *reviewpkg.CommentFold, notice string, review *storage.Review, members []storage.BatchReviewResult, includeCosts bool) string {
 	var footer string

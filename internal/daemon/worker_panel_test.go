@@ -247,7 +247,7 @@ func TestReleaseOnAllMembersFailed(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 
 	// Members use a FakeAgent so agent lookup succeeds; the failure is driven
-	// through the real failOrRetry path, not the agent.
+	// through the real failOrRetryContext path, not the agent.
 	const agentName = "panel-fail"
 	registerPassingAgent(t, agentName)
 
@@ -260,7 +260,7 @@ func TestReleaseOnAllMembersFailed(t *testing.T) {
 	// chokepoint: exhaust retries, then one non-retryable fail.
 	first := claimNext(t, tc)
 	first = tc.exhaustRetries(t, first, testWorkerID, agentName)
-	tc.Pool.failOrRetry(testWorkerID, first, agentName, "terminal failure")
+	tc.Pool.failOrRetryContext(t.Context(), testWorkerID, first, agentName, "terminal failure")
 	tc.assertJobStatus(t, first.ID, storage.JobStatusFailed)
 	synth, err := tc.DB.GetSynthesisJob(runUUID)
 	require.NoError(t, err)
@@ -269,7 +269,7 @@ func TestReleaseOnAllMembersFailed(t *testing.T) {
 	// Second member fails the same way — now all members terminal, release.
 	second := claimNext(t, tc)
 	second = tc.exhaustRetries(t, second, testWorkerID, agentName)
-	tc.Pool.failOrRetry(testWorkerID, second, agentName, "terminal failure")
+	tc.Pool.failOrRetryContext(t.Context(), testWorkerID, second, agentName, "terminal failure")
 	tc.assertJobStatus(t, second.ID, storage.JobStatusFailed)
 	synth, err = tc.DB.GetSynthesisJob(runUUID)
 	require.NoError(t, err)

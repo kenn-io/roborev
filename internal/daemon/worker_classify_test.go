@@ -332,7 +332,7 @@ func TestApplyClassifyVerdict_SkipBroadcastsTerminalEvent(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-skip", claimed, false, "trivial diff")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-skip", claimed, false, "trivial diff")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.completed broadcast after classify skip")
@@ -362,7 +362,7 @@ func TestApplyClassifyVerdict_PromoteDoesNotBroadcast(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-promote", claimed, true, "worth reviewing")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-promote", claimed, true, "worth reviewing")
 
 	_, ok := waitForEvent(t, ch, 200*time.Millisecond) //nolint:kennlint // deadlinetest: bounded absence check; promoting a job must emit no terminal event
 	assert.False(t, ok, "promote path must not broadcast a terminal event")
@@ -390,7 +390,7 @@ func TestCompleteClassifyAsSkip_BroadcastsTerminalEvent(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.completeClassifyAsSkip("worker-fail", claimed, "classifier timed out", "exec: timeout")
+	tc.Pool.completeClassifyAsSkipContext(t.Context(), "worker-fail", claimed, "classifier timed out", "exec: timeout")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.completed broadcast after classifier failure skip")
@@ -437,7 +437,7 @@ func TestApplyClassifyVerdict_PromoteFailureMarksJobFailed(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-promote-fail", claimed, true, "")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-promote-fail", claimed, true, "")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.failed broadcast after promote DB failure")
@@ -474,7 +474,7 @@ func TestApplyClassifyVerdict_SkipMarkFailureMarksJobFailed(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-skip-fail", claimed, false, "trivial diff")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-skip-fail", claimed, false, "trivial diff")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.failed broadcast after skip-mark DB failure")
@@ -508,7 +508,7 @@ func TestCompleteClassifyAsSkip_MarkFailureMarksJobFailed(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.completeClassifyAsSkip("worker-classifier-fail", claimed,
+	tc.Pool.completeClassifyAsSkipContext(t.Context(), "worker-classifier-fail", claimed,
 		"classifier timed out", "exec: timeout after 30s")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)

@@ -753,7 +753,7 @@ func TestFormatPanelPRComment_TruncationUTF8Safe(t *testing.T) {
 		},
 	}
 
-	comment := formatPanelPRComment(review.CommentConfig{}, storedReview, "F", nil, false)
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "")
 
 	require.True(t, utf8.ValidString(comment), "truncated panel comment is not valid UTF-8")
 	assert.Contains(t, comment, "...(truncated)", "expected truncation suffix")
@@ -770,7 +770,7 @@ func TestFormatPanelPRComment_DoesNotTruncateWhenCommentFits(t *testing.T) {
 		},
 	}
 
-	comment := formatPanelPRComment(review.CommentConfig{}, storedReview, "F", nil, false)
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(review.CommentConfig{}, storedReview), storedReview, "F", nil, false, "")
 
 	assert.LessOrEqual(t, len(comment), review.MaxCommentLen)
 	assert.NotContains(t, comment, "...(truncated)")
@@ -809,7 +809,7 @@ func TestAppendPanelPRFooterBoundsOversizedFooter(t *testing.T) {
 		})
 	}
 
-	comment := appendPanelPRFooter("body\n", storedReview, members, false)
+	comment := appendPanelPRFooterWithNotice("body\n", nil, "", storedReview, members, false)
 
 	assert.LessOrEqual(t, len(comment), review.MaxCommentLen)
 	assert.True(t, utf8.ValidString(comment), "bounded comment must be valid UTF-8")
@@ -2532,8 +2532,8 @@ func TestOwnerRepoFromURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ownerRepoFromURL(tt.url)
-			assert.Equal(t, tt.want, got, "ownerRepoFromURL(%q) = %q, want %q", tt.url, got, tt.want)
+			got := ownerRepoFromURLForBase(tt.url, "")
+			assert.Equal(t, tt.want, got, "ownerRepoFromURLForBase(%q) = %q, want %q", tt.url, got, tt.want)
 		})
 	}
 }
@@ -5384,11 +5384,11 @@ func TestCIPromptPrebuildNeverIncludesKataContext(t *testing.T) {
 	cfg.KataContext.Mode = config.KataModeOpen
 	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
 
-	out, err := p.callBuildReviewPrompt(t.Context(), repo.Path(), sha, 0, 0, "test", "", "", "", prompt.PullRequest{}, nil, "", cfg)
+	out, err := p.callBuildReviewPromptResult(t.Context(), repo.Path(), sha, 0, 0, "test", "", "", "", prompt.PullRequest{}, nil, "", cfg)
 	require.NoError(t, err)
-	assert.NotContains(t, out, "Task Context (kata)",
+	assert.NotContains(t, out.Prompt, "Task Context (kata)",
 		"CI prompt prebuilds must never include kata task-ledger content")
-	assert.NotContains(t, out, "Secret kata body.",
+	assert.NotContains(t, out.Prompt, "Secret kata body.",
 		"fake kata output must never reach the prompt")
 }
 
