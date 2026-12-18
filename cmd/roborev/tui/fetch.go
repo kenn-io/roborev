@@ -81,7 +81,7 @@ func (m model) loadJobsPage(params neturl.Values) (*jobsPageResult, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result jobsPageResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -104,7 +104,7 @@ func (m model) loadRepoList(branchFilter string) (*repoListResult, bool, error) 
 		return nil, false, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, false, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result repoListResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -126,7 +126,7 @@ func (m model) loadBranchList(rootPaths []string) (*branchListResult, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return nil, apiStatusError(resp.StatusCode, resp.Body)
 	}
 	var result branchListResult
 	if err := decodeAPIBody(resp.Body, &result); err != nil {
@@ -341,7 +341,7 @@ func (m model) fetchStatus() tea.Cmd {
 		}
 		if resp.StatusCode != http.StatusOK {
 			return statusErrMsg{
-				err: apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
+				err: apiStatusError(resp.StatusCode, resp.Body),
 				gen: gen,
 			}
 		}
@@ -706,7 +706,7 @@ func (m model) loadReview(jobID int64) (*storage.Review, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		err := apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err := apiStatusError(resp.StatusCode, resp.Body)
 		if errors.Is(err, errNotFound) {
 			return nil, fmt.Errorf("no review found")
 		}
@@ -768,7 +768,7 @@ func (m model) loadPatch(jobID int64) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		err := apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err := apiStatusError(resp.StatusCode, resp.Body)
 		if errors.Is(err, errNotFound) {
 			return "", fmt.Errorf("no patch available")
 		}
@@ -793,7 +793,7 @@ func (m model) loadComments(
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		return apiStatusError(resp.StatusCode, resp.Body)
 	}
 	return decodeAPIBody(resp.Body, out)
 }
