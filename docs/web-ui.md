@@ -97,6 +97,8 @@ review, `no` for an open review, and `--` when no closed state is available.
 Panel member rows show `--` because the synthesis row owns the panel's closed
 state.
 
+Open **All Repos** and start typing to filter repositories by name or path.
+
 If loading branches or a review fails, use **Retry** in the affected view. If
 the page cannot reach the daemon at all, or the list of reviews fails to load,
 it shows the error code with **Try again** and **Copy details**. Rows already on
@@ -135,6 +137,10 @@ The detail drawer shows the job's recorded reasoning level beside the agent and
 model. In an owner-local browser session, the Prompt tab shows the recorded
 agent command above the prompt; click it to copy. Remote token and proxy
 sessions omit command lines because agent arguments can contain credentials.
+
+With **Follow** enabled in the **Log** tab, the view stays at the bottom as new
+lines arrive. Scroll up to read earlier output without losing your place. Scroll
+back to the bottom or select **Follow** to catch up.
 
 The Type column identifies standard reviews as `default` and shows the
 configured name for specialized or custom reviews. The detail drawer repeats
@@ -272,9 +278,16 @@ file (`~/.roborev/config.toml`, or the file passed to
 
 - **Agents** picks the agent, model, and reasoning level for reviews, fixes, and
     analysis, and one backup agent used when the main agent fails or runs out of
-    quota. Choosing **Default** clears that setting. Review and fix agents or
-    models set for one reasoning level, and review and fix backup agents or
-    models, are listed under **Overrides**, where **Clear** removes one.
+    quota. The **Default model** menu uses Codex's catalog when the installed
+    Codex client provides it. Other suggestions come from global workflow
+    settings and completed jobs for the selected agent. You can also type a
+    model ID. Suggestions are available when the default model applies to one
+    agent across the workflow's settings. Choose **Configured default** or clear
+    the field to inherit the default. The backup agent has its own model menu.
+    Choose **Agent default** to use that agent's default model. Review and fix
+    agents or models set for one reasoning level, and review and fix backup
+    agents or models, are listed under **Overrides**, where **Clear** removes
+    one.
 - **Reviews** sets the review instructions, the files to skip, the lowest
     severity that fails a review, and whether passing reviews close by
     themselves.
@@ -325,10 +338,10 @@ settings, only a session on the daemon's own computer can make these changes.
 
 ## Private Network Access
 
-Remote browser access requires an HTTPS reverse proxy. Keep both the CLI
-listener and browser listener on loopback; expose only the browser listener
-through the proxy. Roborev rejects a non-loopback browser listener because the
-daemon-to-proxy connection uses plain HTTP.
+Keep the CLI listener on loopback. Expose only the browser listener through your
+reverse proxy. If the proxy runs on the same host, keep the browser listener on
+loopback too and use HTTPS. For a separate container, see
+[Proxy in Another Container](#proxy-in-another-container).
 
 Choose whether Roborev authenticates each browser with a token or delegates
 admission to an external proxy and private-network boundary.
@@ -374,6 +387,39 @@ roborev daemon restart
 The restart output prints the canonical `Web UI` URL. You can retrieve it again
 at any time with `roborev daemon status`; if browser serving is disabled, both
 commands report `Web UI: unavailable` explicitly.
+
+### Proxy in Another Container
+
+In Docker Compose, put the proxy and Roborev on a private network. Point the
+proxy at `http://roborev:7374` if the service is named `roborev`. Publish only
+the proxy port. Mount the [browser token file](#token-authentication) in the
+Roborev container and list the exact origins users open in their browsers. When
+`public_origin` is unset, list the origin opened by `roborev ui` first. Use one
+origin per hostname and a fixed backend port.
+
+```toml
+[web]
+listen = "0.0.0.0:7374"
+allowed_origins = ["http://server.local:7374", "http://192.0.2.10:7374"]
+auth_token_file = "/etc/roborev/web-auth-token"
+```
+
+Restart the daemon. It advertises the first listed origin unless you also set
+`public_origin`, which takes precedence. The proxy must preserve the browser's
+`Host`, including any non-default port, and pass through `Origin` when present.
+Both must match the same configured origin. Forwarding headers cannot add a
+host, and binding an address does not add it to the list.
+
+Use a browser token or a
+[daemon auth key](configuration.md#daemon-authentication). Every session on this
+listener has [remote permissions](#browser-sessions), even when the connection
+comes from loopback. Leave `auth_mode` unset.
+
+**Use trusted networks only.** Plain HTTP exposes the login credential, session
+cookie and review data to anyone who can read the traffic. Prefer HTTPS at the
+proxy and a dedicated browser token. The proxy-to-daemon hop still uses HTTP.
+HTTPS logins receive a `Secure` cookie even if another listed host uses HTTP.
+Serve only trusted content at every listed origin.
 
 ### Proxy Authentication
 
@@ -430,7 +476,7 @@ network admission boundary.
 
 ### Other Reverse Proxies
 
-An alternative proxy must:
+For the loopback deployments above, an alternative proxy must:
 
 - terminate HTTPS and preserve the public `Host`;
 - set conventional forwarding headers;

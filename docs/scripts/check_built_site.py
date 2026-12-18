@@ -59,9 +59,7 @@ REQUIRED_OG_IMAGES = [
     ("og:image", f"{ORIGIN}/docs/assets/static/og-image.png"),
     ("og:image:width", "1200"),
     ("og:image:height", "630"),
-    ("og:image", f"{ORIGIN}/docs/assets/static/og-image-square.png"),
-    ("og:image:width", "1200"),
-    ("og:image:height", "1200"),
+    ("og:image:alt", "roborev. Continuous code review for coding agents."),
 ]
 
 REQUIRED_DOCS_META = {
@@ -346,7 +344,7 @@ def check_docs_metadata(current: pathlib.Path, parser: LinkParser) -> None:
         if meta.get("property", "").startswith("og:image")
     ]
     if images != REQUIRED_OG_IMAGES:
-        fail(f"expected wide then square Open Graph images with dimensions in {current}, got {images}")
+        fail(f"expected one wide Open Graph image with dimensions and alt text in {current}, got {images}")
     for (kind, name), value in REQUIRED_DOCS_META.items():
         found = any(
             meta.get(kind) == name and meta.get("content") == value for meta in parser.meta

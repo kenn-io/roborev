@@ -168,21 +168,36 @@ roborev repo delete old-project   # Remove one you no longer need
 
 ### Multiple Clones
 
-You can have multiple local clones of the same remote repository (e.g.,
-`~/project-main` and `~/project-feature`). Each clone is tracked separately in
-roborev while sharing the same repository identity for sync purposes.
+Two clones with the same repository identity share commit and range reviews. For
+example, after a review in one clone, `roborev job show HEAD` in another clone
+at the same commit shows that review. `job wait` and `refine` use the same
+history. A new review can use earlier findings and comments from either clone.
+Each run keeps its own job ID, comments, and open or closed state.
+
+A valid `.roborev-id` takes precedence and matches exactly. Otherwise roborev
+uses the Git remote, preferring `origin`. HTTPS, `ssh://`, and
+`git@host:owner/repo.git` addresses share history for the same host and
+case-sensitive path. The default ports and a trailing `.git` are optional. Other
+user-relative SSH addresses require an exact match. Without a remote or explicit
+ID, each independent clone keeps its own history. Linked worktrees use the main
+checkout.
+
+Each checkout still owns its hooks, working files, and uncommitted reviews. Use
+`job list --repo <path>` or `job search --repo <path>` to narrow results to that
+checkout.
 
 When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), new jobs match a
 checkout with the same remote, including SSH and HTTPS addresses for the same
 host and path. An exact identity match takes priority. If multiple checkouts
-match equally, sync uses a placeholder repository. Jobs already pulled stay in
-their existing repository, along with their commits and later reviews.
-Equivalent remote matching requires both the job and checkout to have a Git
-remote identity. An SSH URL using `ssh://` can match HTTPS when the host and
-path match. SCP-style absolute paths such as `host:/abs/path` and `.roborev-id`
-identities match only by exact identity. Older jobs can match equivalent remotes
-after their originating machine records their identity source and syncs. A
-checkout whose source cannot be verified matches only by exact identity.
+match equally, sync stores the job on a placeholder. All matching checkouts can
+still find the committed review. Jobs already pulled stay with their original
+owner, along with their commits and later reviews.
+
+Sync uses the same remote matching rules as local history. Both sides must
+identify the value as a Git remote before roborev matches different URLs. Sync
+can recover missing identity sources for older placeholders from PostgreSQL once
+the originating machine has recorded and synced them. Until then, an unverified
+identity can match only its exact spelling.
 
 SSH and HTTPS matching assumes the same host and path serve the same repository.
 If a host maps an SSH path and the matching HTTPS path to different

@@ -2020,7 +2020,7 @@ func (db *DB) migrateSyncColumns() error {
 	// Note: identity is NOT unique because multiple local clones of the same repo
 	// (e.g., ~/project-1 and ~/project-2 both cloned from the same remote)
 	// should be allowed and will share the same identity.
-	// See: https://github.com/roborev-dev/roborev/issues/131
+	// See: https://github.com/kenn-io/roborev/issues/131
 
 	// Migration: If an old UNIQUE index exists, drop it first
 	var indexSQL sql.NullString

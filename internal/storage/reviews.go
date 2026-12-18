@@ -72,6 +72,9 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 	return &r, nil
 }
 
+const refReviewSQL = `j.job_type IN ('review','range','dirty','synthesis','compact')
+		  AND COALESCE(j.panel_role, '') != 'member'`
+
 // GetReviewByCommitSHA finds the review for a commit SHA (searches git_ref
 // field). It first resolves the latest review-producing JOB for the ref (newest
 // enqueued first), then returns that job's review. The first query is restricted
@@ -85,16 +88,24 @@ func (db *DB) getReviewByJobID(jobID int64, includeFindingCounts bool) (*Review,
 // "no review yet" signal callers already handle — instead of a stale older
 // review.
 func (db *DB) GetReviewByCommitSHA(sha string) (*Review, error) {
+	return db.ReviewByRef(context.Background(), sha, nil)
+}
+
+// ReviewByRef selects the latest canonical job within the requested history.
+// A nil scope preserves global lookup for callers without a checkout.
+func (db *DB) ReviewByRef(ctx context.Context, sha string, ids []int64) (*Review, error) {
+	filter, args := "1=1", []any(nil)
+	if ids != nil {
+		filter, args = repoIDFilter(ids)
+	}
 	var jobID int64
-	err := db.QueryRow(`
+	err := db.QueryRowContext(ctx, `
 		SELECT j.id
 		FROM review_jobs j
-		WHERE j.git_ref = ?
-		  AND j.job_type IN ('review','range','dirty','synthesis','compact')
-		  AND COALESCE(j.panel_role, '') != 'member'
+		WHERE `+filter+` AND j.git_ref = ? AND `+refReviewSQL+`
 		ORDER BY `+sqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
-	`, sha).Scan(&jobID)
+	`, append(args, sha)...).Scan(&jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -102,15 +113,16 @@ func (db *DB) GetReviewByCommitSHA(sha string) (*Review, error) {
 }
 
 // GetAllReviewsForGitRef returns all reviews for a git ref (commit SHA or range) for re-review context
-func (db *DB) GetAllReviewsForGitRef(gitRef string) ([]Review, error) {
-	rows, err := db.Query(`
+func (db *DB) GetAllReviewsForGitRef(ctx context.Context, gitRef string, ids []int64) ([]Review, error) {
+	filter, args := repoIDFilter(ids)
+	rows, err := db.QueryContext(ctx, `
 		SELECT `+reviewSelectColumns+`
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
-		WHERE j.git_ref = ?
+		WHERE `+filter+` AND j.git_ref = ?
 		  AND COALESCE(j.panel_role, '') != 'member'
 		ORDER BY rv.created_at ASC
-	`, gitRef)
+	`, append(args, gitRef)...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,16 +154,21 @@ func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) 
 	if repoID <= 0 {
 		return nil, nil
 	}
+	ids, err := db.HistoryRepoIDs(ctx, Repo{ID: repoID})
+	if err != nil {
+		return nil, err
+	}
+	filter, args := repoIDFilter(ids)
 	rows, err := db.QueryContext(ctx, `
 		SELECT j.id, j.git_ref
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
-		WHERE j.repo_id = ?
+		WHERE `+filter+`
 		  AND COALESCE(NULLIF(j.job_type, ''), 'review') IN ('review', 'range', 'dirty', 'synthesis', 'compact')
 		  AND j.git_ref LIKE '%..%'
 		  AND COALESCE(j.panel_role, '') != 'member'
 		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` DESC, rv.id DESC
-	`, repoID)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -159,7 +159,7 @@ func TestSearchLexicalAppliesEveryMirrorFilterBeforeLimit(t *testing.T) {
 	require.NoError(t, err)
 
 	hits, err := flatten(index.SearchLexical(ctx, "needle", SearchFilters{
-		RepoID: 7, Branch: "feature/search", Since: &cutoff, Verdict: "pass", State: StateOpen,
+		RepoIDs: []int64{7}, Branch: "feature/search", Since: &cutoff, Verdict: "pass", State: StateOpen,
 	}, 1))
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
@@ -319,13 +319,13 @@ func TestSemanticCandidatesApplyFiltersAfterTheCandidateWindow(t *testing.T) {
 	require.True(t, ok)
 
 	candidates, err := flatten(index.SearchSemantic(ctx, serving.Key, vector.Vector{1, 0}, 3,
-		SearchFilters{RepoID: 7, State: StateOpen}))
+		SearchFilters{RepoIDs: []int64{7}, State: StateOpen}))
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
 	assert.Equal(t, open.DocKey, candidates[0].DocKey)
 
 	windowed, err := flatten(index.SearchSemantic(ctx, serving.Key, vector.Vector{1, 0}, 1,
-		SearchFilters{RepoID: 7, State: StateOpen}))
+		SearchFilters{RepoIDs: []int64{7}, State: StateOpen}))
 	require.NoError(t, err)
 	assert.Empty(t, windowed, "filters run after the raw candidate window, not before it")
 }

@@ -904,6 +904,14 @@ func TestIntegration_SyncNowBackfillsVerifiedJobIdentity(t *testing.T) { //nolin
 	_, err = source.SyncNow()
 	require.NoError(t, err)
 
+	// A peer already imported this job without its source. Move the job
+	// outside the lookback so only a published source change can reach it.
+	peer := env.openDB("identity-peer.db")
+	reader := NewSyncWorker(peer, testSyncConfig())
+	require.NoError(t, reader.pullChanges(t.Context(), env.Pool))
+	_, err = env.Pool.pool.Exec(t.Context(), `UPDATE review_jobs SET updated_at = NOW() - INTERVAL '1 year' WHERE uuid = $1`, *job.UUID)
+	require.NoError(t, err)
+
 	_, err = sourceDB.GetOrCreateRepo(root, identity, "remote")
 	require.NoError(t, err)
 	_, err = source.SyncNow()
@@ -911,6 +919,12 @@ func TestIntegration_SyncNowBackfillsVerifiedJobIdentity(t *testing.T) { //nolin
 	var sourceType string
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT COALESCE(repo_identity_source, '') FROM roborev.review_jobs WHERE uuid = $1`, *job.UUID).Scan(&sourceType))
 	assert.Equal(t, "remote", sourceType)
+	require.NoError(t, reader.pullChanges(t.Context(), env.Pool))
+	owner, err := peer.GetRepoByIdentity(identity)
+	require.NoError(t, err)
+	require.NotNil(t, owner)
+	assert.Equal(t, "remote", owner.IdentitySource)
+
 	targetDB := env.openDB("identity-target.db")
 	targetRepo, err := targetDB.GetOrCreateRepo(filepath.Join(env.TmpDir, "target"), "git@example.com:example/project.git", "remote")
 	require.NoError(t, err)
@@ -921,6 +935,62 @@ func TestIntegration_SyncNowBackfillsVerifiedJobIdentity(t *testing.T) { //nolin
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, targetRepo.ID, jobs[0].RepoID)
+}
+
+func TestIntegration_RecoveryOfSyncedRepositoryIdentity(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	const ssh = "git@example.com:team/shared.git"
+	source := env.setupNodeNoSync("source", ssh, "1h")
+	_, err := source.DB.GetOrCreateRepo(source.Repo.RootPath, ssh, "remote")
+	require.NoError(t, err)
+	job, _ := createCompletedReview(t, source.DB, source.Repo.ID, "feedface12345678", "Test", "Subject", "prompt", "review")
+	_, err = source.Worker.SyncNow()
+	require.NoError(t, err)
+
+	db := env.openDB("target.db")
+	var clones []int64
+	for range 2 {
+		clone, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/shared", "remote")
+		require.NoError(t, err)
+		clones = append(clones, clone.ID)
+	}
+	worker := NewSyncWorker(db, testSyncConfig())
+	require.NoError(t, worker.pullChanges(ctx, env.Pool))
+	jobs, err := db.ListJobs("", "", 10, 0)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.Equal(t, job.UUID, jobs[0].UUID)
+	owner := jobs[0].RepoID
+	require.NotContains(t, clones, owner)
+
+	// Simulate an older client that imported the job but lost its source.
+	_, err = db.ExecContext(ctx, `UPDATE repos SET identity_source = '' WHERE id = ?`, owner)
+	require.NoError(t, err)
+	_, err = env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET updated_at = NOW() - INTERVAL '1 year' WHERE uuid = $1`, *job.UUID)
+	require.NoError(t, err)
+	restarted := NewSyncWorker(db, testSyncConfig())
+	stats, err := restarted.pullChangesWithStats(ctx, env.Pool)
+	require.NoError(t, err)
+	assert.Zero(t, stats.Jobs, "recovery does not replay old jobs")
+	ids, err := db.SearchRepoIDs(ctx, ssh)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{owner, clones[0], clones[1]}, ids)
+
+	// Identity alone cannot recover the source once both kinds of jobs exist.
+	explicit := env.setupNodeNoSync("explicit", ssh, "1h")
+	_, err = explicit.DB.GetOrCreateRepo(explicit.Repo.RootPath, ssh, "explicit")
+	require.NoError(t, err)
+	createCompletedReview(t, explicit.DB, explicit.Repo.ID, "abcdef1234567890", "Test", "Other", "prompt", "review")
+	_, err = explicit.Worker.SyncNow()
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE repos SET identity_source = '' WHERE id = ?`, owner)
+	require.NoError(t, err)
+	session := newNotifyingPullSession(t, restarted)
+	require.NoError(t, restarted.recoverPlaceholderSources(ctx, env.Pool, session))
+	placeholder, err := db.GetRepoByID(owner)
+	require.NoError(t, err)
+	assert.Empty(t, placeholder.IdentitySource)
 }
 
 func TestIntegration_SearchWakeFollowsCommittedPullsWithoutPostgresSidecars(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL

@@ -93,20 +93,46 @@ func resolveTrackedRepo(
 	return resolved, nil
 }
 
-func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
-	_ context.Context, repoRoot, branch string,
-) ([]storage.ReviewJob, bool) {
-	opts := []storage.ListJobsOption{
-		storage.WithoutPrompt(),
-		storage.WithOpenFailedReviews(),
-		storage.WithExcludePanelRole(storage.PanelRoleMember),
+// A duplicate hook request may reuse a review owned by another checkout.
+// Branch names only describe the checkout that recorded them. Pass shared
+// reviews through the hook's existing branchless commit and range checks.
+func (s daemonAgentHookSource) listReviewJobs(
+	ctx context.Context, repoRoot, branch, status string, opts ...storage.ListJobsOption,
+) ([]storage.ReviewJob, error) {
+	repo, err := s.db.GetRepoByPath(repoRoot)
+	if err != nil {
+		return nil, err
 	}
-	if branch != "" {
+	ids, err := s.db.HistoryRepoIDs(ctx, *repo)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, storage.WithRepoIDs(ids), storage.WithHistoryCheckout(repo.ID),
+		storage.WithExcludePanelRole(storage.PanelRoleMember))
+	if len(ids) == 1 && branch != "" {
 		opts = append(opts, storage.WithBranchOrEmpty(branch))
 	}
-	jobs, err := s.db.ListJobs(
-		string(storage.JobStatusDone), repoRoot, 0, 0, opts...,
-	)
+	jobs, err := s.db.ListJobs(status, "", 0, 0, opts...)
+	if err != nil || len(ids) == 1 || branch == "" {
+		return jobs, err
+	}
+	kept := jobs[:0]
+	for _, job := range jobs {
+		if job.RepoID != repo.ID {
+			job.Branch = ""
+		} else if job.Branch != "" && job.Branch != branch {
+			continue
+		}
+		kept = append(kept, job)
+	}
+	return kept, nil
+}
+
+func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
+	ctx context.Context, repoRoot, branch string,
+) ([]storage.ReviewJob, bool) {
+	jobs, err := s.listReviewJobs(ctx, repoRoot, branch, string(storage.JobStatusDone),
+		storage.WithoutPrompt(), storage.WithOpenFailedReviews())
 	if err != nil {
 		// The agent-hook contract reports this as ok=false and every
 		// reminder goes quiet, so the database error must stay visible.
@@ -120,18 +146,10 @@ func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
 }
 
 func (s daemonAgentHookSource) ListJobsForCommits(
-	_ context.Context, repoRoot, branch string, shas []string, observed []int64,
+	ctx context.Context, repoRoot, branch string, shas []string, observed []int64,
 ) ([]storage.ReviewJob, bool) {
-	opts := []storage.ListJobsOption{
-		storage.WithGitRefsOrRanges(shas...),
-		storage.WithActiveOrJobIDs(observed),
-		storage.WithoutAnyPrompt(),
-		storage.WithExcludePanelRole(storage.PanelRoleMember),
-	}
-	if branch != "" {
-		opts = append(opts, storage.WithBranchOrEmpty(branch))
-	}
-	jobs, err := s.db.ListJobs("", repoRoot, 0, 0, opts...)
+	jobs, err := s.listReviewJobs(ctx, repoRoot, branch, "",
+		storage.WithGitRefsOrRanges(shas...), storage.WithActiveOrJobIDs(observed), storage.WithoutAnyPrompt())
 	if err != nil {
 		if s.errorLog != nil {
 			s.errorLog.LogError("agent-hook", fmt.Sprintf(

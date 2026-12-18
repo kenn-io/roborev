@@ -659,7 +659,7 @@ func TestPostFixWritesAuthDenialDoesNotAttemptRecovery(t *testing.T) {
 			}
 
 			require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
-			require.ErrorContains(t, err, "check auth_key in the global config")
+			require.ErrorContains(t, err, "check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)")
 			assert.EqualValues(t, 1, deniedPosts.Load())
 			assert.False(t, recoveryAttempted.Load())
 		})
@@ -1344,6 +1344,31 @@ func TestFixCmdFlagValidation(t *testing.T) {
 			name:    "--list with positional args",
 			args:    []string{"--list", "123"},
 			wantErr: "--list cannot be used with positional job IDs",
+		},
+		{
+			name:    "--resume-session with an empty ID",
+			args:    []string{"--resume-session= "},
+			wantErr: "--resume-session requires a non-empty session ID",
+		},
+		{
+			name:    "--resume-session with a CLI option as ID",
+			args:    []string{"--resume-session=--last"},
+			wantErr: "--resume-session requires an ID without a leading dash or control characters",
+		},
+		{
+			name:    "--resume-session with a terminal escape in the ID",
+			args:    []string{"--resume-session", "existing\x1b[2J"},
+			wantErr: "--resume-session requires an ID without a leading dash or control characters",
+		},
+		{
+			name:    "--resume-session with --list",
+			args:    []string{"--resume-session", "existing", "--list"},
+			wantErr: "--resume-session cannot be used with --list or --plan-only",
+		},
+		{
+			name:    "--resume-session with --plan-only",
+			args:    []string{"--resume-session", "existing", "--plan-only"},
+			wantErr: "--resume-session cannot be used with --list or --plan-only",
 		},
 		{
 			name:    "--list with --batch",

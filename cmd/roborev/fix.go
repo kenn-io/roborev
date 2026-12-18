@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -46,23 +47,24 @@ var (
 
 func fixCmd() *cobra.Command {
 	var (
-		agentName   string
-		model       string
-		reasoning   string
-		minSeverity string
-		quiet       bool
-		open        bool // deprecated, silently ignored
-		unaddressed bool // deprecated, silently ignored
-		allBranches bool
-		newestFirst bool
-		branch      string
-		batch       bool
-		batchSize   int
-		list        bool
-		resume      bool
-		plan        bool
-		planOnly    bool
-		goal        bool
+		agentName     string
+		model         string
+		reasoning     string
+		minSeverity   string
+		quiet         bool
+		open          bool // deprecated, silently ignored
+		unaddressed   bool // deprecated, silently ignored
+		allBranches   bool
+		newestFirst   bool
+		branch        string
+		batch         bool
+		batchSize     int
+		list          bool
+		resume        bool
+		resumeSession string
+		plan          bool
+		planOnly      bool
+		goal          bool
 	)
 
 	cmd := &cobra.Command{
@@ -94,6 +96,7 @@ Examples:
   roborev fix --batch-size 5             # Up to 5 reviews per agent call
   roborev fix --batch                    # Pack until max_prompt_size
   roborev fix --resume                   # Resume agent session across calls
+  roborev fix 123 --agent codex --resume-session SESSION_ID
   roborev fix --batch-size 5 --resume    # 5 per call, session resumed
   roborev fix --list                     # List open jobs without fixing
 `,
@@ -117,6 +120,17 @@ Examples:
 			}
 			if goal && (list || planOnly) {
 				return usageErr(cmd, fmt.Errorf("--goal cannot be used with --list or --plan-only"))
+			}
+			if cmd.Flags().Changed("resume-session") {
+				if strings.TrimSpace(resumeSession) == "" {
+					return validationErr(cmd, fmt.Errorf("--resume-session requires a non-empty session ID"))
+				}
+				if strings.HasPrefix(resumeSession, "-") || strings.ContainsFunc(resumeSession, unicode.IsControl) {
+					return validationErr(cmd, fmt.Errorf("--resume-session requires an ID without a leading dash or control characters"))
+				}
+				if list || planOnly {
+					return usageErr(cmd, fmt.Errorf("--resume-session cannot be used with --list or --plan-only"))
+				}
 			}
 			if allBranches && branch != "" {
 				return usageErr(cmd, fmt.Errorf("--all-branches and --branch are mutually exclusive"))
@@ -159,16 +173,17 @@ Examples:
 				)
 			}
 			opts := fixOptions{
-				agentName:   agentName,
-				model:       model,
-				reasoning:   reasoning,
-				minSeverity: minSeverity,
-				quiet:       quiet,
-				resume:      resume,
-				plan:        plan,
-				planOnly:    planOnly,
-				goal:        goal,
-				classify:    agent.ClassifyLimit,
+				agentName:     agentName,
+				model:         model,
+				reasoning:     reasoning,
+				minSeverity:   minSeverity,
+				quiet:         quiet,
+				resume:        resume,
+				resumeSession: resumeSession,
+				plan:          plan,
+				planOnly:      planOnly,
+				goal:          goal,
+				classify:      agent.ClassifyLimit,
 			}
 
 			roots, err := resolveCurrentRepoRoots(ctx)
@@ -176,7 +191,9 @@ Examples:
 				return err
 			}
 			tracker := &fixSessionTracker{
-				enabled: opts.resume,
+				enabled: opts.resume || opts.resumeSession != "",
+				last:    opts.resumeSession,
+				initial: opts.resumeSession != "",
 				quiet:   opts.quiet,
 				out:     cmd.OutOrStdout(),
 			}
@@ -250,6 +267,7 @@ Examples:
 	cmd.Flags().BoolVar(&planOnly, "plan-only", false, "print and store fix plans without editing or closing reviews")
 	cmd.Flags().BoolVar(&goal, "goal", false, "continue in Codex Goal mode until the fix goal is complete")
 	cmd.Flags().BoolVar(&resume, "resume", false, "resume the agent's session ID across calls within this run")
+	cmd.Flags().StringVar(&resumeSession, "resume-session", "", "start fixing in an existing agent session ID and reuse it across calls")
 	_ = cmd.Flags().MarkHidden("open")
 	_ = cmd.Flags().MarkHidden("unaddressed")
 	registerAgentCompletion(cmd)
@@ -259,15 +277,16 @@ Examples:
 }
 
 type fixOptions struct {
-	agentName   string
-	model       string
-	reasoning   string
-	minSeverity string
-	quiet       bool
-	resume      bool
-	plan        bool
-	planOnly    bool
-	goal        bool
+	agentName     string
+	model         string
+	reasoning     string
+	minSeverity   string
+	quiet         bool
+	resume        bool
+	resumeSession string
+	plan          bool
+	planOnly      bool
+	goal          bool
 
 	// classify is the rate-limit classifier. Defaults to
 	// agent.ClassifyLimit in the production cobra command's RunE; tests
@@ -561,9 +580,11 @@ func resolveFixAgent(repoPath string, opts fixOptions) (agent.Agent, error) {
 		return nil, fmt.Errorf("resolve workflow config: %w", err)
 	}
 
-	a, err := agent.GetPreferredOrBackupWithConfig(
-		repoPath, resolution.PreferredAgent, cfg, resolution.BackupAgent,
-	)
+	var backups []string
+	if opts.resumeSession == "" {
+		backups = append(backups, resolution.BackupAgent)
+	}
+	a, err := agent.GetPreferredOrBackupWithConfig(repoPath, resolution.PreferredAgent, cfg, backups...)
 	if err != nil {
 		return nil, fmt.Errorf("get agent: %w", err)
 	}
@@ -622,6 +643,9 @@ func runFixWithSeen(cmd *cobra.Command, jobIDs []int64, opts fixOptions, seen ma
 				return err
 			}
 			if _, ok := errors.AsType[*planningStateError](err); ok {
+				return err
+			}
+			if errors.Is(err, errStartFixSession) {
 				return err
 			}
 			// Keep discovery best-effort for ordinary fixes. Plan-only
@@ -878,7 +902,7 @@ func queryOpenJobs(
 	ctx context.Context,
 	repoRoot, branch string,
 ) ([]storage.ReviewJob, error) {
-	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch, nil)
+	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch, generated.ListJobsQuery{})
 	if err != nil {
 		return nil, err
 	}
@@ -886,25 +910,24 @@ func queryOpenJobs(
 }
 
 // queryOpenJobMetadata lists the open completed jobs without choosing among
-// them, so each command applies its own eligibility rule. A non-nil findings
-// value requests the existing per-job finding counts.
+// them. Callers can request shared history or per-job finding counts.
 func queryOpenJobMetadata(
 	ctx context.Context,
-	repoRoot, branch string, findings *generated.ListJobsQueryIncludeFindings,
+	repoRoot, branch string, query generated.ListJobsQuery,
 ) ([]storage.ReviewJob, error) {
+	// Discovery only needs metadata. Prompts can add megabytes to the response.
+	query.OmitStats = new(generated.ListJobsQueryOmitStatsTrue)
+	query.Status = new("done")
+	query.Repo = []string{repoRoot}
+	query.Closed = new(generated.ListJobsQueryClosedFalse)
+	query.Limit = new(int64(0))
+	query.OmitPrompt = new(generated.ListJobsQueryOmitPromptTrue)
+	if branch != "" {
+		query.Branch = &branch
+		query.BranchIncludeEmpty = new(generated.ListJobsQueryBranchIncludeEmptyTrue)
+	}
 	jobs, err := withFixDaemonRetryContext(ctx, getDaemonEndpoint().BaseURL(), func(addr string) ([]storage.ReviewJob, error) {
-		// omit_prompt: discovery only needs job metadata; prompts would add
-		// megabytes of JSON on repos with a long review history.
-		query := &generated.ListJobsQuery{
-			OmitStats: new(generated.ListJobsQueryOmitStatsTrue),
-			Status:    new("done"), Repo: []string{repoRoot}, Closed: new(generated.ListJobsQueryClosedFalse),
-			Limit: new(int64(0)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), IncludeFindings: findings,
-		}
-		if branch != "" {
-			query.Branch = &branch
-			query.BranchIncludeEmpty = new(generated.ListJobsQueryBranchIncludeEmptyTrue)
-		}
-		resp, err := newDaemonAPI(addr, getDaemonHTTPClientForURL(addr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: query})
+		resp, err := newDaemonAPI(addr, getDaemonHTTPClientForURL(addr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &query})
 		if err != nil {
 			return nil, err
 		}
@@ -1267,8 +1290,10 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		}
 		implementationPrompt = prepared.Prompt
 	}
-	currentAgent, resuming := tracker.NextAgent(repoRoot)
-
+	currentAgent, resuming, err := tracker.NextAgent(repoRoot)
+	if err != nil {
+		return err
+	}
 	if !opts.quiet {
 		if resuming {
 			cmd.Printf("Resuming session %s\n", shortSessionID(tracker.last))
@@ -1287,7 +1312,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		)
 		underlying = fmtr
 	}
-	capture := agent.NewSessionCaptureWriter(underlying, nil, nil)
+	capture := tracker.CaptureWriter(underlying)
 
 	result, err := fixJobDirect(ctx, fixJobParams{
 		RepoRoot:      repoRoot,
@@ -1304,7 +1329,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		fmtr.Flush()
 	}
 	if err != nil {
-		tracker.Reset()
+		err = tracker.ResetAfterError(err)
 		// fixJobDirect already returns *agentLimitError for retry-path
 		// quota/session aborts; preserve it instead of re-classifying
 		// its user-facing message string.
@@ -1603,7 +1628,10 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			cmd.Printf("\n=== Batch %d/%d (jobs %s) ===\n\n", i+1, len(batches), formatJobIDs(batchJobIDs))
 		}
 		// After the header so a "cannot resume" warning belongs to its batch.
-		currentAgent, resuming := tracker.NextAgent(roots.worktreeRoot)
+		currentAgent, resuming, err := tracker.NextAgent(roots.worktreeRoot)
+		if err != nil {
+			return err
+		}
 
 		if !opts.quiet {
 			w := cmd.OutOrStdout()
@@ -1616,9 +1644,6 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 				if e.job.IsReadableReview() {
 					reportCLIActionOutput(w, telemetry.EventReviewViewed)
 				}
-			}
-			if resuming {
-				cmd.Printf("Resuming session %s\n", shortSessionID(tracker.last))
 			}
 		}
 
@@ -1652,6 +1677,9 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		}
 
 		if !opts.quiet {
+			if resuming {
+				cmd.Printf("Resuming session %s\n", shortSessionID(tracker.last))
+			}
 			cmd.Printf("Running fix agent (%s) to apply changes...\n\n", currentAgent.Name())
 		}
 
@@ -1665,7 +1693,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			)
 			underlying = fmtr
 		}
-		capture := agent.NewSessionCaptureWriter(underlying, nil, nil)
+		capture := tracker.CaptureWriter(underlying)
 
 		result, err := fixJobDirect(ctx, fixJobParams{
 			RepoRoot:      roots.worktreeRoot,
@@ -1685,7 +1713,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			fmtr.Flush()
 		}
 		if err != nil {
-			tracker.Reset()
+			err = tracker.ResetAfterError(err)
 			// Preserve a retry-path agentLimitError without
 			// re-classifying its user-facing message string.
 			if _, ok := errors.AsType[*agentLimitError](err); ok {
@@ -1704,6 +1732,9 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 						truncateString(flat, 200),
 					)
 				}
+			}
+			if errors.Is(err, errStartFixSession) {
+				return err
 			}
 			if opts.goal {
 				return fmt.Errorf("error in batch %d: %w", i+1, err)
@@ -2203,7 +2234,7 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 		if err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("%w: check auth_key in the global config", daemon.ErrDaemonAccessDenied)
+				return fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", daemon.ErrDaemonAccessDenied)
 			}
 			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 				body, _ := io.ReadAll(resp.Body)
@@ -2292,7 +2323,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		if err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("%w: check auth_key in the global config", daemon.ErrDaemonAccessDenied)
+				return fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", daemon.ErrDaemonAccessDenied)
 			}
 
 			// 200 (skipped) and 201 (enqueued) are both fine

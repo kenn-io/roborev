@@ -283,12 +283,12 @@ func TestSearchEndpointResolvesRepositoryAndKeepsGlobalScope(t *testing.T) {
 	for _, identifier := range []string{repo.RootPath, repo.Name, repo.Identity} {
 		response := executeSearch(t.Context(), server, url.Values{"q": {"needle"}, "repo": {identifier}})
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		assert.Equal(t, repo.ID, searcher.lastParams(t).RepoID)
+		assert.Equal(t, []int64{repo.ID}, searcher.lastParams(t).RepoIDs)
 	}
 
 	response := executeSearch(t.Context(), server, url.Values{"q": {"needle"}})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Zero(t, searcher.lastParams(t).RepoID)
+	assert.Nil(t, searcher.lastParams(t).RepoIDs)
 
 	response = executeSearch(t.Context(), server, url.Values{"q": {"needle"}, "repo": {"missing"}})
 	assert.Equal(t, http.StatusBadRequest, response.Code)
@@ -304,19 +304,19 @@ func TestResolveSearchRepoSentinelsPreserveLookupCause(t *testing.T) {
 	)
 	t.Cleanup(func() { _ = server.Close() })
 
-	repoID, err := server.resolveSearchRepo("missing")
+	repoID, err := server.resolveSearchRepo(t.Context(), "missing")
 	assert.Zero(repoID)
 	require.Error(err)
 	require.ErrorIs(err, errSearchRepoNotFound)
 
-	repoID, err = server.resolveSearchRepo("")
+	repoID, err = server.resolveSearchRepo(t.Context(), "")
 	assert.Zero(repoID)
 	assert.NoError(err)
 
 	// Storage failures wrap the lookup sentinel and keep the cause so
 	// server-side logs can record what actually failed.
 	require.NoError(db.Close())
-	repoID, err = server.resolveSearchRepo("/src/example")
+	repoID, err = server.resolveSearchRepo(t.Context(), "/src/example")
 	assert.Zero(repoID)
 	require.Error(err)
 	require.ErrorIs(err, errSearchRepoLookup)
@@ -622,7 +622,7 @@ func TestSearchEveryWordHintEligibility(t *testing.T) {
 		{name: "partial", query: "nil pointer", partial: true, params: searchindex.SearchParams{State: searchindex.StateAll}},
 		{name: "hit", query: "nil pointer", hit: true, params: searchindex.SearchParams{State: searchindex.StateAll}},
 		{name: "punctuation field", query: "nil ?", params: searchindex.SearchParams{State: searchindex.StateAll}},
-		{name: "repo", query: "nil pointer", params: searchindex.SearchParams{RepoID: 1, State: searchindex.StateAll}},
+		{name: "repo", query: "nil pointer", params: searchindex.SearchParams{RepoIDs: []int64{1}, State: searchindex.StateAll}},
 		{name: "branch", query: "nil pointer", params: searchindex.SearchParams{Branch: "other", State: searchindex.StateAll}},
 		{name: "since", query: "nil pointer", params: searchindex.SearchParams{Since: new(time.Now()), State: searchindex.StateAll}},
 		{name: "verdict", query: "nil pointer", params: searchindex.SearchParams{Verdict: "pass", State: searchindex.StateAll}},

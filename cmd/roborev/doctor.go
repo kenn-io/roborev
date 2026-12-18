@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/roborev/internal/agent"
@@ -189,14 +190,22 @@ var doctorCategoryTitles = map[string]string{
 	"integrations": "Integrations",
 }
 
-var doctorStatusLabels = map[doctorStatus]string{
-	doctorOK:   "[ok]  ",
-	doctorInfo: "[info]",
-	doctorWarn: "[warn]",
-	doctorFail: "[FAIL]",
-}
-
 func renderDoctorReport(w io.Writer, report doctorReport) {
+	profile := termenv.Ascii
+	if streamfmt.WriterIsTerminal(w) {
+		profile = streamfmt.ResolveColorProfile()
+	}
+	ok := profile.String().Foreground(termenv.ANSIGreen)
+	info := profile.String().Foreground(termenv.ANSICyan)
+	warn := profile.String().Foreground(termenv.ANSIYellow)
+	fail := profile.String().Foreground(termenv.ANSIRed)
+	labels := map[doctorStatus]string{
+		doctorOK:   ok.Styled("[ok]") + "  ",
+		doctorInfo: info.Styled("[info]"),
+		doctorWarn: warn.Styled("[warn]"),
+		doctorFail: fail.Styled("[FAIL]"),
+	}
+
 	fmt.Fprintf(w, "roborev doctor (%s)\n", report.Version)
 	if report.Repo != "" {
 		fmt.Fprintf(w, "Repository: %s\n", report.Repo)
@@ -211,7 +220,7 @@ func renderDoctorReport(w io.Writer, report doctorReport) {
 			}
 			fmt.Fprintf(w, "\n%s\n", title)
 		}
-		fmt.Fprintf(w, "  %s %s\n", doctorStatusLabels[c.Status], doctorDisplay(c.Summary))
+		fmt.Fprintf(w, "  %s %s\n", labels[c.Status], doctorDisplay(c.Summary))
 		if c.Status == doctorOK {
 			continue
 		}
@@ -226,10 +235,17 @@ func renderDoctorReport(w io.Writer, report doctorReport) {
 	s := report.Summary
 	fmt.Fprintln(w)
 	if s.Fail == 0 && s.Warn == 0 {
-		fmt.Fprintln(w, "No problems found.")
+		fmt.Fprintln(w, ok.Styled("No problems found."))
 		return
 	}
-	fmt.Fprintf(w, "%s, %s.\n", plural(s.Fail, "failure"), plural(s.Warn, "warning"))
+	failures, warnings := plural(s.Fail, "failure"), plural(s.Warn, "warning")
+	if s.Fail > 0 {
+		failures = fail.Styled(failures)
+	}
+	if s.Warn > 0 {
+		warnings = warn.Styled(warnings)
+	}
+	fmt.Fprintf(w, "%s, %s.\n", failures, warnings)
 }
 
 // doctorDisplay strips terminal escapes from text that can carry agent

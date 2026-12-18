@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -308,6 +309,12 @@ func TestAgentHookListJobsForCommitsShowsReviewCanceledBeforeFirstLook(t *testin
 	superseded := enqueue("aaa")
 	require.NoError(t, db.CancelJob(superseded.ID))
 	rerun := enqueue("aaa")
+	// Sync assigns a higher local ID to this earlier attempt.
+	older := rerun.EnqueuedAt.Add(-time.Hour)
+	require.NoError(t, db.UpsertPulledJob(storage.PulledJob{
+		UUID: uuid.New(), SourceMachineID: uuid.New(), GitRef: "aaa", Branch: "main",
+		Agent: "test", JobType: storage.JobTypeRange, Status: "canceled", EnqueuedAt: older, UpdatedAt: older,
+	}, repo.ID, nil))
 	canceled := enqueue("aaa..bbb")
 	require.NoError(t, db.CancelJob(canceled.ID))
 	design, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "aaa..bbb", Branch: "main", Agent: "test", JobType: storage.JobTypeRange, ReviewType: "design", Prompt: "design prompt"})
@@ -357,4 +364,68 @@ func TestAgentHookResolveTrackedRepoReadsActiveWorktreeSetting(t *testing.T) {
 
 	repo.CommitFiles(map[string]string{".roborev.toml": guidelines}, "disable")
 	assert.False(t, resolve().ActOnFirstFailedReview)
+}
+
+func TestAgentHookReusesReviewAcrossCheckouts(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	server, db, _ := newTestServer(t)
+	ctx := t.Context()
+	repo := testutil.NewGitRepo(t)
+	const origin = "https://example.com/team/project.git"
+	repo.AddRemote("origin", origin)
+	base := repo.CommitFile(".roborev.toml", "review_guidelines = \"Check error handling.\"\n", "guidelines")
+	local, err := db.GetOrCreateRepo(repo.Path(), origin, "remote")
+	require.NoError(t, err)
+	peer, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/project", "remote")
+	require.NoError(t, err)
+	event := func(name string) agenthook.Response {
+		t.Helper()
+		response, err := server.agentHookState.RecordContext(ctx, agenthook.Request{
+			Event: agenthook.Input{
+				SessionID: "session", CWD: repo.Path(), HookEventName: name, ToolName: "Bash",
+				ToolInput: map[string]jsontext.Value{"command": jsontext.Value(`"git commit -m change"`)},
+			},
+			Threshold: 100, FailedReviewThreshold: 1, Instruction: "Resolve failed reviews.",
+		})
+		require.NoError(t, err)
+		return response
+	}
+	event("PreToolUse")
+	head := repo.CommitFile("main.go", "package main\n", "change")
+	event("PostToolUse")
+	require.True(t, server.agentHookState.Sessions()["session"].OwnedCommits[head])
+
+	testutil.CreateCompletedReview(t, db, peer.ID, base, "test", "High: unrelated finding")
+	opts := storage.EnqueueOpts{RepoID: peer.ID, GitRef: head, Branch: "topic", JobType: storage.JobTypeReview, Agent: "test"}
+	job, duplicate, err := db.EnqueuePostCommitJob(ctx, opts)
+	require.NoError(t, err)
+	require.False(t, duplicate)
+	opts.RepoID, opts.Branch = local.ID, "main"
+	_, duplicate, err = db.EnqueuePostCommitJob(ctx, opts)
+	require.NoError(t, err)
+	require.True(t, duplicate)
+
+	// Matching the SHA alone must not include another repository or a
+	// checkout-specific job carrying that ref.
+	fork, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/fork/project.git", "remote")
+	require.NoError(t, err)
+	_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: fork.ID, Agent: "test", GitRef: head, JobType: storage.JobTypeReview})
+	require.NoError(t, err)
+	_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: peer.ID, Agent: "test", GitRef: head, JobType: storage.JobTypeFix})
+	require.NoError(t, err)
+	source := daemonAgentHookSource{db: db}
+	for _, branch := range []string{"main", "topic"} {
+		jobs, ok := source.ListJobsForCommits(ctx, local.RootPath, branch, []string{head}, nil)
+		require.True(t, ok)
+		if assert.Len(t, jobs, 1, branch) {
+			assert.Equal(t, job.ID, jobs[0].ID)
+			assert.Equal(t, storage.JobStatusQueued, jobs[0].Status)
+		}
+	}
+	setJobStatus(t, db, job.ID, storage.JobStatusRunning)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "review", "High: missing error check"))
+	response := event("Stop")
+	assert.Contains(t, response.Reason, fmt.Sprintf("Review job IDs: %d.", job.ID))
+	assert.Equal(t, "failed_reviews", response.TriggeredBy)
+	assert.Equal(t, 1, response.FailedReviewCount)
 }

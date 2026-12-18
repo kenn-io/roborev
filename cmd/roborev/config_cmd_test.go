@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1259,4 +1260,21 @@ func TestSetKataRubricsModeRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "current", globalCfg.KataRubrics.Mode)
 	assert.Equal(t, "off", config.ResolveKataRubricsMode(repoCfg, globalCfg))
+}
+
+func TestConfigValidateAuthKeyFile(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	path := filepath.Join(t.TempDir(), "auth.key")
+	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("auth_key_file = "+strconv.Quote(path)+"\n"), 0o600))
+	cmd := configValidateCmd()
+	cmd.SetArgs([]string{"--global"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "auth_key_file")
+	assert.NotContains(t, err.Error(), path)
+
+	require.NoError(t, secretref.WriteFile(path, strings.Repeat("a", 64)))
+	cmd = configValidateCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"--global"})
+	require.NoError(t, cmd.Execute())
 }

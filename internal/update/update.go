@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	releaseOwner         = "roborev-dev"
+	releaseOwner         = "kenn-io"
 	releaseRepo          = "roborev"
 	binaryName           = "roborev"
 	cacheFileName        = "update_check.json"

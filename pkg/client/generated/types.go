@@ -5965,15 +5965,21 @@ func (w WebSessionStatus) Validate() error {
 
 type WebSettings struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema                  *string             `json:"$schema,omitempty"`
-	Agents                  []WebSettingsAgent  `json:"agents" validate:"required"`
-	Analysis                WebWorkflowSettings `json:"analysis"`
-	AutoClosePassingReviews bool                `json:"auto_close_passing_reviews"`
-	Backup                  WebBackupSettings   `json:"backup"`
-	Budget                  WebBudgetSettings   `json:"budget"`
-	DefaultAgent            string              `json:"default_agent" validate:"required"`
-	ExcludePatterns         []string            `json:"exclude_patterns" validate:"required"`
-	Fix                     WebWorkflowSettings `json:"fix"`
+	Schema   *string             `json:"$schema,omitempty"`
+	Agents   []WebSettingsAgent  `json:"agents" validate:"required"`
+	Analysis WebWorkflowSettings `json:"analysis"`
+
+	// AnalysisModelOverrideAgents Agents pinned by analysis types that use the shared analysis model.
+	AnalysisModelOverrideAgents []string            `json:"analysis_model_override_agents,omitempty"`
+	AutoClosePassingReviews     bool                `json:"auto_close_passing_reviews"`
+	Backup                      WebBackupSettings   `json:"backup"`
+	Budget                      WebBudgetSettings   `json:"budget"`
+	DefaultAgent                string              `json:"default_agent" validate:"required"`
+	ExcludePatterns             []string            `json:"exclude_patterns" validate:"required"`
+	Fix                         WebWorkflowSettings `json:"fix"`
+
+	// InheritedAnalysisModelAgent Agent for a shared analysis model when Analysis uses Default.
+	InheritedAnalysisModelAgent *string `json:"inherited_analysis_model_agent,omitempty"`
 
 	// JobLogRetentionDays Days to keep job logs; zero keeps them forever.
 	JobLogRetentionDays int64 `json:"job_log_retention_days"`
@@ -5982,7 +5988,10 @@ type WebSettings struct {
 	JobTimeoutMinutes int64 `json:"job_timeout_minutes"`
 
 	// MaxWorkers Changed values must be at least 1.
-	MaxWorkers       int64                 `json:"max_workers"`
+	MaxWorkers int64 `json:"max_workers"`
+
+	// ModelSuggestions Suggested model IDs by agent from its catalog or RoboRev settings and job history, supplied for local sessions.
+	ModelSuggestions map[string][]string   `json:"model_suggestions,omitempty"`
 	Overrides        []WebSettingsOverride `json:"overrides" validate:"required"`
 	PinnedMaxWorkers int64                 `json:"pinned_max_workers"`
 

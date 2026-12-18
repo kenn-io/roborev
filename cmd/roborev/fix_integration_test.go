@@ -205,6 +205,79 @@ func TestRunFix_ResumeChainsSessionAcrossSingleJobCalls(t *testing.T) {
 		"third call resumes session 1 — chain preserved because the test agent echoes incoming IDs")
 }
 
+func TestFixCmdResumeExistingSession(t *testing.T) {
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			tester := withFreshTestAgent(t)
+			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+			jobs := []storage.ReviewJob{
+				{ID: 11, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+				{ID: 12, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+			}
+			newMockDaemonBuilder(t).WithJobs(jobs).
+				WithReview(11, "Issue 1").
+				WithReview(12, "Issue 2").
+				Build()
+
+			const sessionID = "test-session-from-earlier-run"
+			args := []string{"--agent", "test", "--resume-session", sessionID, "11", "12"}
+			if mode == "batch" {
+				args = append(args, "--batch-size", "1")
+			}
+			out, err := runWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
+				cmd := fixCmd()
+				cmd.SetOut(parent.OutOrStdout())
+				cmd.SetArgs(args)
+				return cmd.ExecuteContext(parent.Context())
+			})
+			require.NoError(t, err)
+
+			calls := tester.Calls()
+			require.Len(t, calls, 2)
+			assert := assert.New(t)
+			assert.Equal(sessionID, calls[0].SessionID)
+			assert.Equal(sessionID, calls[1].SessionID)
+			assert.Equal(2, strings.Count(out, "Resuming session test-session"))
+			t.Logf("First and second fix calls received session ID %q and %q", calls[0].SessionID, calls[1].SessionID)
+		})
+	}
+}
+
+func TestFixCmdResumeExistingSessionStopsWhenFirstCallFails(t *testing.T) {
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			tester := withFreshTestAgent(t)
+			tester.Fail = true
+			repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+			jobs := []storage.ReviewJob{
+				{ID: 11, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+				{ID: 12, Status: storage.JobStatusDone, RepoPath: repo.Dir, GitRef: "abc123", Agent: "test"},
+			}
+			newMockDaemonBuilder(t).WithJobs(jobs).
+				WithReview(11, "Issue 1").
+				WithReview(12, "Issue 2").
+				Build()
+
+			args := []string{"--agent", "test", "--resume-session", "test-session-from-earlier-run", "11", "12"}
+			if mode == "batch" {
+				// Batch mode otherwise warns and continues past a failed batch.
+				args = append(args, "--batch-size", "1")
+			}
+			_, err := runWithOutput(t, repo.Dir, func(parent *cobra.Command) error {
+				cmd := fixCmd()
+				cmd.SetOut(parent.OutOrStdout())
+				cmd.SetArgs(args)
+				return cmd.ExecuteContext(parent.Context())
+			})
+			require.ErrorIs(t, err, errStartFixSession)
+
+			calls := tester.Calls()
+			require.Len(t, calls, 1, "no fresh session starts after the supplied session fails")
+			assert.Equal(t, "test-session-from-earlier-run", calls[0].SessionID)
+		})
+	}
+}
+
 func TestRunFix_BatchSizeAndResumeCombined(t *testing.T) {
 	tester := withFreshTestAgent(t)
 

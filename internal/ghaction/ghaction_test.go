@@ -207,7 +207,7 @@ func TestGenerate(t *testing.T) {
 				`ROBOREV_VERSION="0.33.1"`,
 			},
 			notWantStrs: []string{
-				"https://github.com/roborev-dev/roborev/releases/latest",
+				"https://github.com/kenn-io/roborev/releases/latest",
 			},
 		},
 		{
@@ -357,7 +357,7 @@ printf '%s' "$CURL_URL"
 			}
 			called, err := os.ReadFile(args)
 			require.NoError(t, err)
-			assert.Equal(t, "https://github.com/roborev-dev/roborev/releases/latest\n", string(called))
+			assert.Equal(t, "https://github.com/kenn-io/roborev/releases/latest\n", string(called))
 		})
 	}
 }

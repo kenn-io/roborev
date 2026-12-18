@@ -173,7 +173,13 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 
 	// Query by git_ref and repo to avoid matching jobs from different repos.
 	// Fetch every match: newer fix and task jobs can share the ref.
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Repo: []string{normalizedRepo}, Limit: new(int64(0))}})
+	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
+		OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
+		GitRef:        &sha,
+		Repo:          []string{normalizedRepo},
+		SharedHistory: new(true),
+		Limit:         new(int64(0)),
+	}})
 	if err != nil {
 		return nil, err
 	}

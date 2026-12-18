@@ -49,8 +49,13 @@ func TestMigrateRepoIDsPreservesHistory(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `INSERT INTO repos (id, root_path, name, identity, created_at)
 		VALUES (42, ?, 'Custom name', 'https://example.com/team/repo', '2025-01-02 03:04:05')`, repoPath)
 	require.NoError(t, err)
-	repo, err := db.GetRepoByID(42)
-	require.NoError(t, err)
+	// This fixture predates identity_source. Assert the fields independently
+	// of the current schema's repository reader.
+	repo := &Repo{
+		ID: 42, RootPath: repoPath, Name: "Custom name",
+		Identity:  "https://example.com/team/repo",
+		CreatedAt: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
 	commit, err := db.GetOrCreateCommit(repo.ID, "abc123", "Author", "Subject", time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC))
 	require.NoError(t, err)
 	job := enqueueJobBeforeSessionCLIMigration(t, db, repo.ID, commit.ID, "abc123")

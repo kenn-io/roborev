@@ -66,6 +66,31 @@ func TestAuthProtectsAllRoutes(t *testing.T) {
 	assert.False(t, shutdown, "unauthorized request initiated shutdown")
 }
 
+func TestAuthResolvedStartupKey(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	t.Setenv("ROBOREV_AUTH_KEY", key)
+	cfg := config.DefaultConfig()
+	require.NoError(t, cfg.ResolveAuthKey())
+	t.Setenv("ROBOREV_AUTH_KEY", strings.Repeat("b", 64))
+
+	db, _ := testutil.OpenTestDBWithDir(t)
+	s := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	for _, tc := range []struct {
+		header string
+		want   int
+	}{
+		{"", http.StatusUnauthorized},
+		{"Bearer " + key, http.StatusOK},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil)
+		req.Header.Set("Authorization", tc.header)
+		w := httptest.NewRecorder()
+		s.httpServer.Handler.ServeHTTP(w, req)
+		assert.Equal(t, tc.want, w.Code)
+	}
+}
+
 func TestAuthBearerCredentials(t *testing.T) {
 	s := newAuthTestServer(t, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	for _, tc := range []struct {

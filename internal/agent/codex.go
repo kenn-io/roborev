@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -981,37 +980,21 @@ type codexLoginResult struct {
 }
 
 func codexLoginProbe(ctx context.Context, a *CodexAgent, resetProvider bool) (codexLoginResult, bool) {
-	args := []string{"app-server"}
+	var args []string
 	if resetProvider {
 		args = append(args, "-c", `model_provider="openai"`)
 	}
-	for _, override := range a.ConfigOverrides {
-		args = append(args, "-c", override)
-	}
-	cmd := procutil.CommandContext(ctx, a.Command, args...)
-	configureCapabilityProbe(ctx, cmd)
-	cmd.WaitDelay = identityProbeWaitDelay
-	in, err := cmd.StdinPipe()
+	in, reader, stop, err := startCodexAppServerProbe(ctx, a, args)
 	if err != nil {
 		return codexLoginResult{}, false
 	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return codexLoginResult{}, false
-	}
-	if err = cmd.Start(); err != nil {
-		return codexLoginResult{}, false
-	}
-	stopClose := context.AfterFunc(ctx, func() { _ = out.Close() })
-	defer stopClose()
-	defer func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	defer stop()
 	_, err = io.WriteString(in, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"roborev\",\"version\":\"1\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n{\"id\":3,\"method\":\"config/read\",\"params\":{\"includeLayers\":false}}\n")
 	if err != nil {
 		return codexLoginResult{}, false
 	}
 	var result codexLoginResult
 	seenAccount, seenConfig := false, false
-	reader := bufio.NewReader(out)
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err != nil {

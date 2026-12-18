@@ -39,14 +39,16 @@ type ReconcilerConfig struct {
 	CredentialReason string
 	MirrorPageSize   int
 	// MaxFillBatches is the maximum number of pending documents kit Fill may
-	// start in one turn. Kit completes every started document, including
-	// those that span multiple provider calls.
+	// start in one turn.
 	MaxFillBatches int
-	MaxFillTime    time.Duration
-	SweepInterval  time.Duration
-	MinBackoff     time.Duration
-	MaxBackoff     time.Duration
-	Now            func() time.Time
+	// MaxFillTime bounds a fill turn. Documents saved before it elapses are
+	// kept. When a turn saves nothing before it elapses, the next turn embeds
+	// one document without this bound.
+	MaxFillTime   time.Duration
+	SweepInterval time.Duration
+	MinBackoff    time.Duration
+	MaxBackoff    time.Duration
+	Now           func() time.Time
 }
 
 // Reconciler keeps the disposable search sidecar current with canonical data.
@@ -61,6 +63,7 @@ type Reconciler struct {
 	health             HealthSnapshot
 	mirrorCursor       int64
 	fillAfter          *string
+	soloDoc            string
 	mirrorHead         int64
 	mirrorSeen         map[string]struct{}
 	mirrorRequested    bool
@@ -401,6 +404,9 @@ func (r *Reconciler) fillGeneration(ctx context.Context) (bool, error) {
 	}
 	r.beginGeneration(key, counts, activeGeneration)
 	if counts.Backlog == 0 {
+		r.mu.Lock()
+		r.soloDoc = ""
+		r.mu.Unlock()
 		if err := r.index.ActivateGeneration(ctx, key); err != nil {
 			return false, err
 		}
@@ -408,11 +414,31 @@ func (r *Reconciler) fillGeneration(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	fillCtx, cancel := context.WithTimeout(ctx, r.config.MaxFillTime)
-	defer cancel()
+	// A solo turn embeds one document without the turn deadline, because the
+	// last turn spent MaxFillTime on it without saving anything. Kit saves a
+	// document only after all of its chunks are embedded, so a document that
+	// needs more provider time than MaxFillTime could never finish otherwise.
+	// Each provider request keeps the transport's own timeout.
 	r.mu.Lock()
-	limiter := &turnLimitedStore{Store: store, remaining: r.config.MaxFillBatches, resume: r.fillAfter}
+	limiter := &turnLimitedStore{
+		Store: store, remaining: r.config.MaxFillBatches, resume: r.fillAfter, soloDoc: r.soloDoc,
+	}
 	r.mu.Unlock()
+	fillCtx := ctx
+	if limiter.soloDoc != "" {
+		// Kit's cursor is exclusive. Seek just before the interrupted review
+		// even if the mirror gained earlier keys between turns.
+		limiter.remaining = 1
+		if err := r.index.db.QueryRowContext(ctx,
+			"SELECT max(doc_key) FROM review_mirror WHERE doc_key < ?", limiter.soloDoc,
+		).Scan(&limiter.resume); err != nil {
+			return false, err
+		}
+	} else {
+		var cancel context.CancelFunc
+		fillCtx, cancel = context.WithTimeout(ctx, r.config.MaxFillTime)
+		defer cancel()
+	}
 	_, err = r.index.Fill(
 		fillCtx,
 		limiter,
@@ -421,19 +447,27 @@ func (r *Reconciler) fillGeneration(ctx context.Context) (bool, error) {
 		r.embedder.Batch(),
 		nil,
 	)
+	// A provider timeout can precede the turn deadline even when the
+	// coverage recount below finishes after it.
+	turnExpired := fillCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil &&
+		errors.Is(err, context.DeadlineExceeded)
 	if err == nil {
 		r.mu.Lock()
-		// An exhausted scan wraps next turn; failed fills retry the same cursor.
-		r.fillAfter = limiter.last
-		if sharing != nil {
+		// A solo retry leaves the normal cursor in place for earlier arrivals.
+		if limiter.soloDoc != "" {
+			r.soloDoc = ""
+		} else if sharing != nil {
 			r.fillAfter = sharing.scanned
+		} else {
+			r.fillAfter = limiter.last
 		}
 		r.mu.Unlock()
 	}
+	handledBefore := counts.Embedded + counts.Skipped
 	countsAfter, countErr := r.index.GenerationCounts(ctx, key)
 	if countErr == nil {
 		counts = countsAfter
-		if counts.Backlog == 0 && err == nil {
+		if counts.Backlog == 0 && (err == nil || turnExpired) {
 			if activateErr := r.index.ActivateGeneration(ctx, key); activateErr != nil {
 				return false, activateErr
 			}
@@ -441,19 +475,37 @@ func (r *Reconciler) fillGeneration(ctx context.Context) (bool, error) {
 		}
 		r.updateGenerationHealth(key, counts, activeGeneration)
 	}
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return counts.Backlog > 0, err
-		}
-		return counts.Backlog > 0, providerFailure(err)
+	if err == nil {
+		return counts.Backlog > 0, nil
 	}
-	return counts.Backlog > 0, nil
+	if ctx.Err() != nil {
+		return counts.Backlog > 0, err
+	}
+	// Reaching the turn deadline bounds the turn; it is not a failure. Kept
+	// documents are saved, and the same cursor retries the rest. A turn that
+	// saved nothing hands its first document to a solo turn.
+	if turnExpired {
+		if countErr != nil {
+			return true, countErr
+		}
+		if counts.Embedded+counts.Skipped == handledBefore {
+			r.mu.Lock()
+			r.soloDoc = limiter.first
+			r.mu.Unlock()
+		}
+		return counts.Backlog > 0, nil
+	}
+	// Other fill errors are reported as provider failures, including a single
+	// provider request that times out while the turn still has time.
+	return counts.Backlog > 0, providerFailure(err)
 }
 
 type turnLimitedStore struct {
 	vector.Store[string, string]
 	remaining int
 	resume    *string
+	soloDoc   string
+	first     string
 	last      *string
 }
 
@@ -477,6 +529,13 @@ func (s *turnLimitedStore) PendingForGeneration(ctx context.Context, gen string,
 	}
 	s.remaining -= len(pending)
 	if len(pending) > 0 {
+		// The interrupted review may have been deleted or imported by now.
+		if s.soloDoc != "" && pending[0].Doc != s.soloDoc {
+			return nil, nil
+		}
+		if s.first == "" {
+			s.first = pending[0].Doc
+		}
 		s.last = new(pending[len(pending)-1].Doc)
 	}
 	return pending, nil

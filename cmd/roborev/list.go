@@ -116,6 +116,9 @@ Examples:
 				params.RepoPrefix = new(repoPrefix)
 			} else if repoPath != "" {
 				params.Repo = []string{repoPath}
+				if !cmd.Flags().Changed("repo") {
+					params.SharedHistory = new(true)
+				}
 			}
 			if branch != "" && (repoPrefix == "" || cmd.Flags().Changed("branch")) {
 				params.Branch = new(branch)

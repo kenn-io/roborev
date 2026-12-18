@@ -339,7 +339,9 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	}
 
 	// Query open review jobs, including previous compact results.
-	allJobs, err := queryOpenJobMetadata(ctx, roots.mainRepoRoot, apiBranch, new(generated.ListJobsQueryIncludeFindingsTrue))
+	allJobs, err := queryOpenJobMetadata(ctx, roots.mainRepoRoot, apiBranch, generated.ListJobsQuery{
+		IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue),
+	})
 	if err != nil {
 		return err
 	}

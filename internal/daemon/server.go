@@ -240,7 +240,7 @@ func newServerWithLogs(
 	}
 
 	s := &Server{
-		authKey:            cfg.AuthKey,
+		authKey:            cfg.EffectiveAuthKey(),
 		syncEnabledAtStart: cfg.Sync.Enabled,
 		goalGate:           newGoalGate(),
 		hookBinary:         daemonHookBinary,
@@ -292,7 +292,7 @@ func newServerWithLogs(
 	requestContext, cancelRequests := context.WithCancel(context.Background())
 	s.httpServer = &http.Server{
 		Addr:    cfg.ServerAddr,
-		Handler: withAPIAuthentication(mux, cfg.AuthKey),
+		Handler: withAPIAuthentication(mux, s.authKey),
 		BaseContext: func(net.Listener) context.Context {
 			return requestContext
 		},
@@ -1833,7 +1833,19 @@ func (s *Server) humaListJobs(
 		fetchLimit = limit + 1
 	}
 
-	listOpts := remoteJobOptions(ctx)
+	var historyOpts []storage.ListJobsOption
+	if input.SharedHistory {
+		if remoteScoped(ctx) || repo == "" {
+			return nil, huma.Error400BadRequest("shared history requires one local checkout")
+		}
+		id, ids, err := s.checkoutHistory(ctx, repo)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("resolve repository history", err)
+		}
+		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(ids), storage.WithHistoryCheckout(id)}
+		repo = ""
+	}
+	listOpts := append(remoteJobOptions(ctx), historyOpts...)
 	if input.OmitPrompt == "true" {
 		listOpts = append(listOpts, storage.WithoutPrompt())
 	}
@@ -1997,7 +2009,7 @@ func (s *Server) humaListJobs(
 	// listing: queue consumers use Stats to report both open and closed totals.
 	// FilteredStats below carries the exact closed-filtered counts for browser
 	// views that need counts matching the visible rows.
-	statsOpts := remoteJobOptions(ctx)
+	statsOpts := append(remoteJobOptions(ctx), historyOpts...)
 	if input.IncludeTotals == "true" {
 		statsOpts = append(statsOpts, storage.WithJobTotals())
 	}
@@ -2103,6 +2115,19 @@ func (s *Server) humaListJobs(
 	return resp, nil
 }
 
+// checkoutHistory does not register a fresh clone or enable hooks on a read.
+func (s *Server) checkoutHistory(ctx context.Context, path string) (int64, []int64, error) {
+	repo, err := s.db.GetRepoByPath(path)
+	if errors.Is(err, sql.ErrNoRows) {
+		identity, source := config.ResolveRepoIdentitySource(path, func(root, name string) string { return git.GetRemoteURLCtx(ctx, root, name) })
+		repo = &storage.Repo{ID: -1, RootPath: filepath.ToSlash(path), Identity: identity, IdentitySource: source}
+	} else if err != nil {
+		return 0, nil, err
+	}
+	ids, err := s.db.HistoryRepoIDs(ctx, *repo)
+	return repo.ID, ids, err
+}
+
 func (s *Server) humaGetReview(
 	ctx context.Context, input *GetReviewInput,
 ) (*GetReviewOutput, error) {
@@ -2112,7 +2137,21 @@ func (s *Server) humaGetReview(
 	if input.JobID >= 0 {
 		review, err = s.db.GetReviewByJobID(input.JobID)
 	} else if input.SHA != "" {
-		review, err = s.db.GetReviewByCommitSHA(input.SHA)
+		var ids []int64
+		if input.Repo != "" {
+			if remoteScoped(ctx) {
+				return nil, huma.Error400BadRequest("checkout paths are local only")
+			}
+			id, scope, scopeErr := s.checkoutHistory(ctx, input.Repo)
+			if scopeErr != nil {
+				return nil, huma.Error500InternalServerError("resolve repository history", scopeErr)
+			}
+			ids = scope
+			if input.SHA == "dirty" {
+				ids = []int64{id}
+			}
+		}
+		review, err = s.db.ReviewByRef(ctx, input.SHA, ids)
 	} else {
 		return nil, huma.Error400BadRequest(
 			"job_id or sha parameter required",

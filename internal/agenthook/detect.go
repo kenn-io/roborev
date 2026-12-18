@@ -11,16 +11,14 @@ import (
 	kitagenthook "go.kenn.io/kit/agenthook"
 )
 
+// Installed reports recorded hooks only. Foreign entries return ErrForeignHook,
+// including when a config also contains hooks we own.
 func Installed(agent kitagenthook.Agent, path string) (bool, error) {
 	result, err := kitagenthook.PlanUninstall(agent, kitagenthook.InstallOptions{
-		ConfigPath:     path,
-		Marker:         agentHookMarker,
-		ReplaceForeign: true,
+		ConfigPath: path,
+		Marker:     agentHookMarker,
 	})
-	if err != nil {
-		return false, err
-	}
-	return result.Changed, nil
+	return result.Changed, hookOwnershipError(result, err)
 }
 
 func InstalledForAgent(path, agent string) (bool, error) {

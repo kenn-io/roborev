@@ -7,7 +7,7 @@
       "source": "./",
       "author": {
         "name": "roborev",
-        "url": "https://github.com/roborev-dev"
+        "url": "https://github.com/kenn-io"
       }
     }
   ],
@@ -15,6 +15,6 @@
   "description": "Marketplace for roborev agent skills.",
   "owner": {
     "name": "roborev",
-    "url": "https://github.com/roborev-dev"
+    "url": "https://github.com/kenn-io"
   }
 }

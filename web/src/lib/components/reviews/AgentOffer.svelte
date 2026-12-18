@@ -125,18 +125,26 @@
               offeredFor = "";
             });
           }
-          const update: WebSettingsUpdate & Partial<WebSettings> = {
-            ...settings,
+          const update: WebSettingsUpdate = {
+            revision: settings.revision,
+            fix: settings.fix,
+            analysis: settings.analysis,
+            backup: settings.backup,
+            budget: settings.budget,
+            max_workers: settings.max_workers,
+            job_timeout_minutes: settings.job_timeout_minutes,
+            prompt_retention_days: settings.prompt_retention_days,
+            job_log_retention_days: settings.job_log_retention_days,
+            review_guidelines: settings.review_guidelines,
+            exclude_patterns: settings.exclude_patterns,
+            review_min_severity: settings.review_min_severity,
+            auto_close_passing_reviews: settings.auto_close_passing_reviews,
             // Review models don't carry over.
             review: { ...settings.review, agent, model: "" },
             overrides: settings.overrides.filter(
               ({ key }) => !key.startsWith("review_model_"),
             ),
           };
-          // The update takes no read-only fields.
-          delete update.agents;
-          delete update.default_agent;
-          delete update.pinned_max_workers;
           return executeRoborevRequest("switch review agent", (signal) =>
             putWebSettings(update, { signal }),
           ).pipe(Effect.andThen(switched));
