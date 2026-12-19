@@ -192,10 +192,14 @@ func TestClaimJobOrdersMixedEnqueueTimestampFormats(t *testing.T) {
 func TestClaimJobPersistsPreciseAttemptStart(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, "/tmp/precise-attempt-start", "precise-start")
+	require.NotEmpty(t, env.job.UUID, "enqueue must assign a job UUID")
 
 	claimed, err := env.db.ClaimJob("precise-start-worker")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
+	assert.Equal(t, env.job.ID, claimed.ID)
+	assert.Equal(t, env.job.UUID, claimed.UUID,
+		"claimed job must carry the stored UUID so completion events keep UUID-based hook idempotency")
 	var startedAt string
 	require.NoError(t, env.db.QueryRowContext(t.Context(),
 		`SELECT started_at FROM review_jobs WHERE id = ?`, claimed.ID,
@@ -2404,18 +2408,6 @@ func TestGetJobCounts_IncludesSkipped(t *testing.T) {
 	assert.Equal(t, 0, applied)
 	assert.Equal(t, 0, rebased)
 	assert.Equal(t, 1, skipped)
-}
-
-func TestClaimJobHydratesUUID(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	_, _, enqueued := createJobChain(t, db, "/repo/uuid-hydration", "abc123")
-	require.NotEmpty(t, enqueued.UUID, "enqueue must assign a job UUID")
-
-	claimed := claimJob(t, db, "worker-1")
-	assert.Equal(t, enqueued.ID, claimed.ID)
-	assert.Equal(t, enqueued.UUID, claimed.UUID,
-		"claimed job must carry the stored UUID so completion events keep UUID-based hook idempotency")
 }
 
 func TestEnqueuePostCommitJobDeduplicatesNonCanceled(t *testing.T) {
