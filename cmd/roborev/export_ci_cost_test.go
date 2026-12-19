@@ -162,9 +162,9 @@ func TestExportCICostCmdPropagatesLimitAndLegacy(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
-			assert.Equal("1000", r.URL.Query().Get("limit"))
+			assert.Equal("2", r.URL.Query().Get("limit"))
 			assert.Equal("true", r.URL.Query().Get("legacy"))
-			jobs := make([]map[string]any, 1000)
+			jobs := make([]map[string]any, 2)
 			for i := range jobs {
 				jobs[i] = map[string]any{
 					"job_uuid": testUUID(fmt.Sprintf("cost-job-%d", i)), "finished_at": "2026-08-01T01:00:00Z",
@@ -175,7 +175,7 @@ func TestExportCICostCmdPropagatesLimitAndLegacy(t *testing.T) {
 		}},
 	})
 
-	output := runExportCmd(t, "ci-costs", "--legacy", "--limit", "1000")
+	output := runExportCmd(t, "ci-costs", "--legacy", "--limit", "2")
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal([]byte(output), &doc))
 	assert.Equal(true, doc["truncated"])
