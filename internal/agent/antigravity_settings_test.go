@@ -149,6 +149,23 @@ func TestEnsureAntigravityReviewPermissionsDoesNotClobberInvalidJSON(t *testing.
 	assert.Equal(t, "{not-json", string(readRaw(t, path)))
 }
 
+func TestEnsureAntigravityReviewPermissionsDoesNotClobberNonJSONWhitespace(t *testing.T) {
+	for name, content := range map[string]string{
+		"vertical tab": "\v",
+		"form feed":    "\f",
+		"nbsp":         "\u00a0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+
+			err := ensureAntigravityReviewPermissions(t.Context(), path)
+			require.Error(t, err)
+			assert.Equal(t, content, string(readRaw(t, path)))
+		})
+	}
+}
+
 func TestEnsureAntigravityReviewPermissionsRejectsNonObjectPermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	writeSettings(t, path, map[string]any{"permissions": "always-proceed"})

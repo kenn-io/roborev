@@ -102,7 +102,8 @@ func ensureAntigravityReviewPermissions(ctx context.Context, settingsPath string
 	raw, err := os.ReadFile(settingsPath)
 	switch {
 	case err == nil:
-		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+		// Trim only JSON whitespace so other space characters fail validation.
+		if trimmed := bytes.Trim(raw, " \t\r\n"); len(trimmed) > 0 {
 			decoder := jsontext.NewDecoder(bytes.NewReader(raw))
 			if err := json.UnmarshalDecode(decoder, &doc, json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
 				if dec.PeekKind() != '0' {
