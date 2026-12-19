@@ -25,12 +25,16 @@ use `--panel none` to run it alone even when `default_panel` is set.
 - Plugin install — `/roborev:roborev-review --type facts --panel none`
 
 If [providers are restricted](../roborev-setup-review/SKILL.md#confidential-material),
-verify that the reviewer and any backups use approved agents. With budget
-routing enabled, use a one-member panel instead of `--panel none`. Its member
-must use the requested type (`review_type = "facts"` here) because the member's
+verify that the reviewer and any backups use approved agents. If budget routing
+is also enabled, a standalone review can switch providers. Require a one-member
+panel with the requested type (`review_type = "facts"` here) because the member's
 type overrides `--type`. Verify that the member, synthesis agent, and all backups
 are approved. If no panel qualifies, stop and ask the user. Before submitting,
-show the user the selected panel and its member's review type.
+show the user the matching panel and its member's review type.
+
+When these restrictions require a panel and the user explicitly requests
+`--panel none`, stop before submitting. Ask for approval for a revised invocation
+with `--panel <name>`. Wait for the user's explicit approval before proceeding.
 
 ## Explicit invocation only
 

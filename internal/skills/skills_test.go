@@ -1118,6 +1118,7 @@ func TestReviewSkillsCustomTypes(t *testing.T) {
 				assert.Contains(usage, "[--type <type>]")
 				assert.NotContains(content, "--type security|design")
 				checkSetupLinks(t, usage, string(setup))
+				checkRestrictedPanelRequest(t, usage)
 				example := name + " --type " + reviewType + " --panel none`"
 				assert.Contains(usage, "`"+prefix+example)
 				if agent == AgentCodex || agent == AgentClaude {
@@ -1129,6 +1130,14 @@ func TestReviewSkillsCustomTypes(t *testing.T) {
 			})
 		}
 	}
+}
+
+func checkRestrictedPanelRequest(t *testing.T, guide string) {
+	t.Helper()
+	beforeRun, _, _ := strings.Cut(guide, "## Instructions")
+	policy := strings.Join(strings.Fields(beforeRun), " ")
+	assert.Contains(t, policy, "`--panel none`, stop before submitting")
+	assert.Contains(t, policy, "approval for a revised invocation")
 }
 
 func checkSetupLinks(t *testing.T, review, setup string) {

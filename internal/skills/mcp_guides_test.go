@@ -92,6 +92,11 @@ func TestMCPGuidesPreserveWorkflowBoundaries(t *testing.T) {
 	for _, guide := range guides {
 		byName[guide.Name] = guide.Markdown
 	}
+	for _, name := range []string{"roborev-review", "roborev-review-branch"} {
+		t.Run(name, func(t *testing.T) {
+			checkRestrictedPanelRequest(t, byName[name])
+		})
+	}
 	// Check policy independently of the shared installer renderer.
 	for name, phrases := range map[string][]string{
 		"roborev-fix": {
