@@ -185,71 +185,6 @@ func (db *DB) GetRecentRangeReviewCandidates(ctx context.Context, repoID int64) 
 	return candidates, rows.Err()
 }
 
-// FindReusableSessionCandidates returns recent completed jobs with reusable
-// sessions for the same repo, branch, agent, and review type, newest first.
-func (db *DB) FindReusableSessionCandidates(
-	repoID int64, branch, agent, reviewType, worktreePath string, limit int,
-) ([]ReviewJob, error) {
-	if repoID == 0 || branch == "" || agent == "" {
-		return nil, nil
-	}
-	if reviewType == "" {
-		reviewType = "default"
-	}
-	query := `
-		SELECT j.id, j.git_ref, j.session_id, COALESCE(c.sha, '')
-		FROM review_jobs j
-		LEFT JOIN commits c ON c.id = j.commit_id
-		WHERE j.repo_id = ?
-		  AND j.branch = ?
-		  AND j.agent = ?
-		  AND j.status = 'done'
-		  AND COALESCE(NULLIF(j.job_type, ''), 'review') IN ('review', 'range', 'dirty')
-		  AND COALESCE(j.panel_role, '') = ''
-		  AND j.session_id IS NOT NULL
-		  AND j.session_id <> ''
-		  AND j.session_isolated = 0
-		  AND COALESCE(NULLIF(j.review_type, ''), 'default') = ?
-		  AND COALESCE(j.worktree_path, '') = ?
-		ORDER BY ` + sqliteNormalizedTimestampExpr("COALESCE(j.finished_at, j.updated_at, j.enqueued_at)") + ` DESC, j.id DESC`
-	baseArgs := []any{repoID, branch, agent, reviewType, worktreePath}
-	if limit <= 0 {
-		jobs, _, err := db.scanReusableSessionCandidates(query, baseArgs, 0)
-		return jobs, err
-	}
-
-	batchSize := max(limit*2, 20)
-
-	var jobs []ReviewJob
-	for offset := 0; len(jobs) < limit; offset += batchSize {
-		batchQuery := query + "\n\t\tLIMIT ? OFFSET ?"
-		batchArgs := append(append([]any{}, baseArgs...), batchSize, offset)
-		batch, scanned, err := db.scanReusableSessionCandidates(batchQuery, batchArgs, limit-len(jobs))
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, batch...)
-		if scanned < batchSize {
-			break
-		}
-	}
-	return jobs, nil
-}
-
-// FindReusableSessionCandidate returns the newest reusable session candidate.
-func (db *DB) FindReusableSessionCandidate(
-	repoID int64, branch, agent, reviewType, worktreePath string,
-) (*ReviewJob, error) {
-	jobs, err := db.FindReusableSessionCandidates(repoID, branch, agent, reviewType, worktreePath, 1)
-	if err != nil {
-		return nil, err
-	}
-	if len(jobs) == 0 {
-		return nil, nil
-	}
-	return &jobs[0], nil
-}
-
 // ReusableSessionQuery is the fully resolved compatibility key for a new
 // review job. PanelMemberName is empty for standalone reviews.
 type ReusableSessionQuery struct {
@@ -372,40 +307,6 @@ func (db *DB) FindCompatibleReusableSessionCandidates(q ReusableSessionQuery) ([
 		jobs = append(jobs, job)
 	}
 	return jobs, rows.Err()
-}
-
-func (db *DB) scanReusableSessionCandidates(query string, args []any, remaining int) ([]ReviewJob, int, error) {
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	var jobs []ReviewJob
-	scanned := 0
-	for rows.Next() {
-		scanned++
-		var job ReviewJob
-		var sessionID string
-		var commitSHA string
-		if err := rows.Scan(&job.ID, &job.GitRef, &sessionID, &commitSHA); err != nil {
-			return nil, 0, err
-		}
-		target := reusableSessionCandidateTarget(job.GitRef, commitSHA)
-		if target == "" {
-			continue
-		}
-		job.SessionID = sessionID
-		job.ReusableSessionTarget = target
-		jobs = append(jobs, job)
-		if remaining > 0 && len(jobs) >= remaining {
-			break
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	return jobs, scanned, nil
 }
 
 func reusableSessionCandidateTarget(gitRef, commitSHA string) string {

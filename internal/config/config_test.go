@@ -3690,7 +3690,9 @@ func TestResolveReuseReviewSession(t *testing.T) {
 	t.Run("loads repo config from disk", func(t *testing.T) {
 		dir := t.TempDir()
 		writeRepoConfigStr(t, dir, `reuse_review_session = false`)
-		assert.False(t, ResolveReuseReviewSession(dir, &Config{ReuseReviewSession: new(true)}))
+		repoCfg, err := LoadRepoConfig(dir)
+		require.NoError(t, err)
+		assert.False(t, ResolveReuseReviewSessionFromConfig(repoCfg, &Config{ReuseReviewSession: new(true)}))
 	})
 }
 
@@ -3785,7 +3787,9 @@ func TestResolveReuseReviewSessionLookback(t *testing.T) {
 	t.Run("loads repo config from disk", func(t *testing.T) {
 		dir := t.TempDir()
 		writeRepoConfigStr(t, dir, `reuse_review_session_lookback = 5`)
-		assert.Equal(t, 5, ResolveReuseReviewSessionLookback(dir, &Config{ReuseReviewSessionLookback: 25}))
+		repoCfg, rawRepo, err := LoadRepoConfigWithRaw(dir)
+		require.NoError(t, err)
+		assert.Equal(t, 5, ResolveReuseReviewSessionLookbackFromConfig(repoCfg, rawRepo, &Config{ReuseReviewSessionLookback: 25}))
 	})
 }
 
@@ -3796,11 +3800,11 @@ func TestResolveReuseReviewSessionLookbackInheritsGlobalAfterUnrelatedRepoSave(t
 	})
 	require.NoError(t, err)
 
-	rawRepo, err := LoadRawRepo(dir)
+	repoCfg, rawRepo, err := LoadRepoConfigWithRaw(dir)
 	require.NoError(t, err)
 	assert.False(t, IsKeyInTOMLFile(rawRepo, "reuse_review_session_lookback"))
 
-	got := ResolveReuseReviewSessionLookback(dir, &Config{ReuseReviewSessionLookback: 25})
+	got := ResolveReuseReviewSessionLookbackFromConfig(repoCfg, rawRepo, &Config{ReuseReviewSessionLookback: 25})
 	assert.Equal(t, 25, got)
 }
 

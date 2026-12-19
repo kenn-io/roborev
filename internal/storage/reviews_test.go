@@ -680,10 +680,12 @@ func TestGetAllReviewsForGitRefExcludesPanelMembers(t *testing.T) {
 	assert.NotEqual(t, member.ID, reviews[0].JobID)
 }
 
-func TestFindReusableSessionCandidatesExcludesPanelAndNonReviewJobs(t *testing.T) {
+func TestFindCompatibleReusableSessionCandidatesExcludesPanelAndNonReviewJobs(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
 
 	repo := createRepo(t, db, "/tmp/session-candidates")
 	branch := "feature/session"
@@ -736,9 +738,10 @@ func TestFindReusableSessionCandidatesExcludesPanelAndNonReviewJobs(t *testing.T
 	}, "fix output")
 	setJobSession(t, db, fix.ID, "session-fix")
 
-	candidates, err := db.FindReusableSessionCandidates(
-		repo.ID, branch, "codex", "default", "", 10,
-	)
+	candidates, err := db.FindCompatibleReusableSessionCandidates(ReusableSessionQuery{
+		RepoID: repo.ID, Branch: branch, Agent: "codex", Reasoning: "thorough",
+		ReviewType: "default", SourceMachineID: machineID, Limit: 10,
+	})
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
 	assert.Equal(normal.ID, candidates[0].ID)
@@ -748,7 +751,7 @@ func TestFindReusableSessionCandidatesExcludesPanelAndNonReviewJobs(t *testing.T
 	assert.NotEqual(fix.ID, candidates[0].ID)
 }
 
-func TestFindReusableSessionCandidatesIncludesRangeAndDirtyReviewJobs(t *testing.T) {
+func TestFindCompatibleReusableSessionCandidatesIncludesRangeAndDirtyReviewJobs(t *testing.T) {
 	t.Parallel()
 	const branch = "feature/session"
 	cases := []struct {
@@ -802,6 +805,8 @@ func TestFindReusableSessionCandidatesIncludesRangeAndDirtyReviewJobs(t *testing
 			t.Parallel()
 			assert := assert.New(t)
 			db := openTestDB(t)
+			machineID, err := db.GetMachineID()
+			require.NoError(t, err)
 
 			repo := createRepo(t, db, tc.repoPath)
 			opts := tc.opts
@@ -813,9 +818,10 @@ func TestFindReusableSessionCandidatesIncludesRangeAndDirtyReviewJobs(t *testing
 			job := createCompletedJobWithOptions(t, db, opts, tc.output)
 			setJobSession(t, db, job.ID, tc.sessionID)
 
-			candidates, err := db.FindReusableSessionCandidates(
-				repo.ID, branch, "codex", "default", "", 10,
-			)
+			candidates, err := db.FindCompatibleReusableSessionCandidates(ReusableSessionQuery{
+				RepoID: repo.ID, Branch: branch, Agent: "codex", Reasoning: "thorough",
+				ReviewType: "default", SourceMachineID: machineID, Limit: 10,
+			})
 			require.NoError(t, err)
 			require.Len(t, candidates, 1)
 			assert.Equal(job.ID, candidates[0].ID)

@@ -1932,13 +1932,6 @@ func parsePostCommitQuietPeriod(value string) (time.Duration, error) {
 	return period, nil
 }
 
-// ResolveReuseReviewSession returns whether reviews should try to resume a
-// prior session from the same branch. Priority: repo > global > default false.
-func ResolveReuseReviewSession(repoPath string, globalCfg *Config) bool {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	return ResolveReuseReviewSessionFromConfig(repoCfg, globalCfg)
-}
-
 // ResolveReuseReviewSessionFromConfig is the config-taking core used by
 // experiment-aware enqueue paths.
 func ResolveReuseReviewSessionFromConfig(repoCfg *RepoConfig, globalCfg *Config) bool {
@@ -1967,15 +1960,6 @@ func ResolveIgnoreCodexReviewUserConfig(_ string, globalCfg *Config) bool {
 		return globalCfg.Agent.Codex.IgnoreReviewUserConfig
 	}
 	return true
-}
-
-// ResolveReuseReviewSessionLookback returns how many recent reusable-session
-// candidates should be considered. Priority: repo > global > default unlimited.
-// Non-positive values disable the cap.
-func ResolveReuseReviewSessionLookback(repoPath string, globalCfg *Config) int {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	rawRepo, _ := LoadRawRepo(repoPath)
-	return ResolveReuseReviewSessionLookbackFromConfig(repoCfg, rawRepo, globalCfg)
 }
 
 // ResolveReuseReviewSessionLookbackFromConfig preserves explicit zero values
