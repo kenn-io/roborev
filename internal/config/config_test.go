@@ -2476,6 +2476,24 @@ func TestResolveBackupModelForWorkflow(t *testing.T) {
 		writeRepoConfig(t, repoDir, M{"review_backup_model": "repo-model"})
 		assert.Equal(t, "repo-model", ResolveBackupModelForWorkflow(repoDir, &Config{ReviewBackupModel: "global-model"}, "review"))
 	})
+
+	// The workflow-scoped resolver stops before the global
+	// default_backup_model, which pairs with default_backup_agent instead.
+	for _, tt := range []struct {
+		name   string
+		repo   map[string]string
+		global *Config
+		expect string
+	}{
+		{"global default excluded", nil, &Config{DefaultBackupModel: "gpt-4"}, ""},
+		{"global workflow-specific", nil, &Config{DefaultBackupModel: "gpt-4", ReviewBackupModel: "claude-3"}, "claude-3"},
+		{"repo workflow-specific", M{"review_backup_model": "specific", "backup_model": "generic"}, &Config{DefaultBackupModel: "gpt-4"}, "specific"},
+		{"repo generic", M{"backup_model": "repo"}, &Config{DefaultBackupModel: "gpt-4"}, "repo"},
+	} {
+		t.Run("workflow scoped "+tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expect, ResolveWorkflowScopedBackupModelFromConfig(decodeRepoConfigMap(t, tt.repo), tt.global, "review"))
+		})
+	}
 }
 
 func TestResolvedReviewTypes(t *testing.T) {

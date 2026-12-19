@@ -539,6 +539,23 @@ func TestFormatMapDeterministic(t *testing.T) {
 	assert.Equal("a/repo:alpha,b/repo:bravo,c/repo:charlie", got)
 }
 
+type collidingKey int
+
+func (k collidingKey) String() string { return "same" }
+
+func TestFormatMapCollidingKeys(t *testing.T) {
+	m := map[collidingKey]string{
+		collidingKey(3): "charlie",
+		collidingKey(1): "alpha",
+		collidingKey(2): "bravo",
+	}
+
+	assertDeterministic(t, func() string {
+		return formatMap(reflect.ValueOf(m))
+	})
+	assert.Equal(t, "same:alpha,same:bravo,same:charlie", formatMap(reflect.ValueOf(m)))
+}
+
 func TestIsValidKey(t *testing.T) {
 	tests := []struct {
 		key  string
