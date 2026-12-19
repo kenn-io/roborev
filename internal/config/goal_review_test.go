@@ -21,14 +21,13 @@ func TestGoalReviewConfig(t *testing.T) {
 	})
 
 	t.Run("repo settings", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(root, ".roborev.toml"), []byte(`
+		root := newTempRepo(t, `
 [goal_review]
 enabled = true
 spec_file = "docs/superpowers/specs/feature-design.md"
 plan_file = "docs/superpowers/plans/feature.md"
 watch = []
-`), 0o600))
+`)
 		repo, err := LoadRepoConfig(root)
 		require.NoError(t, err)
 		cfg := ResolveGoalReview(repo)
@@ -63,9 +62,7 @@ func TestGoalReviewGatePolicyIsGlobalOnly(t *testing.T) {
 	assert.Equal(t, "warn", ResolveGoalReviewGate(global))
 	assert.True(t, IsGlobalKey("goal_review.kata_gate.default"))
 
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".roborev.toml"),
-		[]byte("[goal_review.kata_gate]\ndefault = \"off\"\n"), 0o600))
+	root := newTempRepo(t, "[goal_review.kata_gate]\ndefault = \"off\"\n")
 	_, err = LoadRepoConfig(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "global-only")
