@@ -88,7 +88,7 @@ func (w *analysisScheduler) poll(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		if states[repo.RootPath] == storage.RepoReviewsRemoved {
+		if repoReviewState(states, repo) == storage.RepoReviewsRemoved {
 			continue
 		}
 		if err := w.pollRepo(ctx, repo, global, now); err != nil && ctx.Err() == nil {

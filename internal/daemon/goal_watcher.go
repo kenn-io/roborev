@@ -233,7 +233,7 @@ func (s *Server) goalCheckouts(ctx context.Context) ([]goalCheckout, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if states[repo.RootPath] == storage.RepoReviewsRemoved {
+		if repoReviewState(states, repo) == storage.RepoReviewsRemoved {
 			continue
 		}
 		if _, err := os.Stat(repo.RootPath); os.IsNotExist(err) {
