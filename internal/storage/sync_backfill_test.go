@@ -215,6 +215,8 @@ func TestUpsertPulledJobMergesMetadata(t *testing.T) {
 	got := read()
 	assert.Equal("gpt-4", got.model.String, "the pulled model backfills the NULL column")
 	assert.Equal("openai", got.provider.String)
+	assert.Equal("gpt-4", got.requestedModel.String, "the pulled requested model backfills the NULL column")
+	assert.Equal("openai", got.requestedProvider.String)
 	assert.Equal("/worktrees/my-branch", got.worktree)
 	assert.Equal(JobSourceCI, got.source)
 	assert.True(parseSQLiteTime(got.updatedAt).Equal(base))

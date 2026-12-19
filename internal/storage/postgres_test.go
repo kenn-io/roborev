@@ -362,6 +362,33 @@ func countSuccesses(success []bool) int {
 	return count
 }
 
+// Upgrading from a release that kept its tables in public: the roborev schema
+// does not exist yet, so EnsureSchema must create it before moving the table.
+func TestIntegration_EnsureSchema_MigratesLegacyTables(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
+	ctx := t.Context()
+	env := setupMigrationEnv(t)
+	env.SkipIfTableInSchema("roborev", "schema_version")
+	env.SkipIfTableInSchema("public", "schema_version")
+	env.Exec(`CREATE TABLE IF NOT EXISTS public.schema_version (version INTEGER PRIMARY KEY)`)
+	env.Exec(`INSERT INTO public.schema_version (version) VALUES (1) ON CONFLICT DO NOTHING`)
+
+	pool, err := NewPgPool(ctx, getTestPostgresURL(t), DefaultPgPoolConfig())
+	require.NoError(t, err)
+	t.Cleanup(func() { pool.Close() })
+	require.NoError(t, pool.EnsureSchema(ctx))
+
+	var publicExists bool
+	require.NoError(t, pool.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM information_schema.tables
+			WHERE table_schema = 'public' AND table_name = 'schema_version'
+		)`).Scan(&publicExists))
+	assert.False(t, publicExists, "the legacy table must leave public")
+	var version int
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT version FROM schema_version`).Scan(&version))
+	assert.Equal(t, 1, version, "the migrated table keeps its data")
+}
+
 func TestIntegration_EnsureSchema_MigratesMultipleTablesAndMixedState(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	// This test verifies migration with multiple tables in public and mixed state
 	// (some tables already in roborev, some in public)
