@@ -70,6 +70,7 @@ func reviewCmd() *cobra.Command {
 		specFile    string
 		planFile    string
 	)
+	var findingPreview bool
 
 	cmd := &cobra.Command{
 		Use:   "review [commit | start end]",
@@ -139,6 +140,9 @@ Examples:
 						return usageErr(cmd, fmt.Errorf("goal review does not support --%s", name))
 					}
 				}
+				if err := validateGoalFindingFlags(true, local, cmd.Flags().Changed("kata-finding"), findingPreview, quiet); err != nil {
+					return usageErr(cmd, err)
+				}
 				var spec, plan *string
 				if cmd.Flags().Changed("spec") {
 					spec = &specFile
@@ -147,6 +151,9 @@ Examples:
 					plan = &planFile
 				}
 				return runGoalReview(cmd, root, goalreview.AgentOptions{Agent: agent, Model: model, Provider: provider, Reasoning: reasoning}, local, wait, quiet, all, spec, plan)
+			}
+			if err := validateGoalFindingFlags(false, local, cmd.Flags().Changed("kata-finding"), findingPreview, quiet); err != nil {
+				return usageErr(cmd, err)
 			}
 			if cmd.Flags().Changed("spec") || cmd.Flags().Changed("plan") {
 				return usageErr(cmd, fmt.Errorf("--spec and --plan require --type goal"))
@@ -466,6 +473,8 @@ Examples:
 	cmd.Flags().StringVar(&reviewType, "type", "", "review type (security, design, lookahead, test-value, exhaustive, goal)")
 	cmd.Flags().StringVar(&specFile, "spec", "", "Superpowers design spec for --type goal")
 	cmd.Flags().StringVar(&planFile, "plan", "", "Superpowers implementation plan for --type goal")
+	cmd.Flags().String("kata-finding", "", "include a prior Kata finding thread (project#issue/n) in a goal review")
+	cmd.Flags().BoolVar(&findingPreview, "kata-finding-preview", false, "show the selected thread without enqueuing")
 	cmd.Flags().StringVar(&provider, "provider", "", "provider for pi agent (e.g. anthropic, openai)")
 	cmd.Flags().StringVar(&minSeverity, "min-severity", "", "minimum severity threshold: critical, high, medium, low")
 	cmd.Flags().StringVar(&panel, "panel", "", "review panel to fan out to (config panel name; 'none' forces single-agent)")
@@ -741,4 +750,20 @@ func tryBranchReviewForRef(
 	}
 
 	return rangeRef, true
+}
+
+func validateGoalFindingFlags(goal, local, finding, preview, quiet bool) error {
+	if quiet && preview {
+		return fmt.Errorf("--kata-finding-preview does not support --quiet")
+	}
+	if (finding || preview) && !goal {
+		return fmt.Errorf("kata finding selection requires --type goal")
+	}
+	if (finding || preview) && local {
+		return fmt.Errorf("kata finding selection does not support --local")
+	}
+	if preview && !finding {
+		return fmt.Errorf("--kata-finding-preview requires --kata-finding")
+	}
+	return nil
 }

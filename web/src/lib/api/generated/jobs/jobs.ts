@@ -19,6 +19,7 @@ import type {
   JobIDRequest,
   JobInvocationsOutputBody,
   JobStatusOutputBody,
+  KataFindingPreviewResponse,
   ListJobsOutputBody,
   ListJobsParams,
   PanelEnqueueResponse,
@@ -101,6 +102,92 @@ export const enqueueJob = async (
   return roborevFetch<
     EnqueueCreatedResponse | PanelEnqueueResponse | EnqueueSkippedResponse
   >(getEnqueueJobUrl(), {
+    ...options,
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getHeaders(options?.headers),
+    },
+    body: JSON.stringify(enqueueRequest),
+  });
+};
+
+export const getPreviewGoalFindingUrl = () => {
+  return `/api/goal-finding/preview`;
+};
+
+/**
+ * @summary Preview a goal review finding thread
+ */
+export const previewGoalFinding = async (
+  enqueueRequest: NonReadonly<EnqueueRequest>,
+  options?: RequestInit,
+): Promise<KataFindingPreviewResponse> => {
+  const getHeaders = (
+    h?: NonNullable<RequestInit["headers"]>,
+  ): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(
+          h as Iterable<Iterable<string>>,
+          (entry) => Array.from(entry) as [string, string],
+        ),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<
+      string | readonly string[] | undefined
+    >(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+  return roborevFetch<KataFindingPreviewResponse>(getPreviewGoalFindingUrl(), {
+    ...options,
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getHeaders(options?.headers),
+    },
+    body: JSON.stringify(enqueueRequest),
+  });
+};
+
+export const getSubmitGoalFindingUrl = () => {
+  return `/api/goal-finding/submit`;
+};
+
+/**
+ * @summary Enqueue a goal review with a previewed finding thread
+ */
+export const submitGoalFinding = async (
+  enqueueRequest: NonReadonly<EnqueueRequest>,
+  options?: RequestInit,
+): Promise<EnqueueCreatedResponse> => {
+  const getHeaders = (
+    h?: NonNullable<RequestInit["headers"]>,
+  ): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(
+          h as Iterable<Iterable<string>>,
+          (entry) => Array.from(entry) as [string, string],
+        ),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<
+      string | readonly string[] | undefined
+    >(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+  return roborevFetch<EnqueueCreatedResponse>(getSubmitGoalFindingUrl(), {
     ...options,
     method: "POST",
     headers: {

@@ -178,6 +178,20 @@ type ExportReviewsErrorResponseApplicationProblemPlusJSON = ErrorModel
 
 type ExportReviewsErrorResponseApplicationProblemPlusJSONDefault = ErrorModel
 
+type PreviewGoalFindingResponse = KataFindingPreviewResponse
+
+type PreviewGoalFindingErrorResponse = ErrorResponse
+
+type PreviewGoalFindingErrorResponseJSON = ErrorResponse
+
+type SubmitGoalFindingResponse = EnqueueCreatedResponse
+
+type SubmitGoalFindingErrorResponse = ErrorResponse
+
+type SubmitGoalFindingErrorResponseJSON = ErrorResponse
+
+type SubmitGoalFindingErrorResponseJSON409 = ErrorResponse
+
 type GoalReviewResponse = GoalGateResponse
 
 type GoalReviewErrorResponse = GoalGateResponse
@@ -665,6 +679,25 @@ type ExportReviewsResp struct {
 	ApplicationProblemPlusJSON400     *ExportReviewsErrorResponse
 	ApplicationProblemPlusJSON409     *ExportReviewsErrorResponseApplicationProblemPlusJSON
 	ApplicationProblemPlusJSONDefault *ExportReviewsErrorResponseApplicationProblemPlusJSONDefault
+}
+
+type PreviewGoalFindingResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *PreviewGoalFindingResponse
+	JSON400      *PreviewGoalFindingErrorResponse
+	JSON403      *PreviewGoalFindingErrorResponseJSON
+}
+
+type SubmitGoalFindingResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON201      *SubmitGoalFindingResponse
+	JSON400      *SubmitGoalFindingErrorResponse
+	JSON403      *SubmitGoalFindingErrorResponseJSON
+	JSON409      *SubmitGoalFindingErrorResponseJSON409
 }
 
 type GoalReviewResp struct {
@@ -1501,6 +1534,38 @@ func (c *RawClient) ExportReviewsRaw(ctx context.Context, options *ExportReviews
 		RequestURL: c.apiClient.GetBaseURL() + "/api/export/reviews",
 		Method:     "GET",
 		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) PreviewGoalFindingRaw(ctx context.Context, options *PreviewGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &PreviewGoalFindingRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/goal-finding/preview",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SubmitGoalFindingRaw(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SubmitGoalFindingRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/goal-finding/submit",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
 	}, reqEditors...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)

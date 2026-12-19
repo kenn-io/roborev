@@ -492,6 +492,19 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 			o.Tags = []string{"jobs"}
 		})
 
+	huma.Post(api, "/api/goal-finding/submit", s.humaGoalFindingSubmit, func(o *huma.Operation) {
+		o.DefaultStatus = http.StatusCreated
+		o.OperationID = "submit-goal-finding"
+		o.Summary = "Enqueue a goal review with a previewed finding thread"
+		o.Tags = []string{"jobs"}
+		o.Responses = jsonResponses(map[string]*huma.Schema{"201": jsonSchema(api, EnqueueCreatedResponse{}), "400": errorSchema, "403": errorSchema, "409": errorSchema})
+	})
+	huma.Post(api, "/api/goal-finding/preview", s.humaGoalFindingPreview, func(o *huma.Operation) {
+		o.OperationID = "preview-goal-finding"
+		o.Summary = "Preview a goal review finding thread"
+		o.Tags = []string{"jobs"}
+		o.Responses = jsonResponses(map[string]*huma.Schema{"200": jsonSchema(api, KataFindingPreviewResponse{}), "400": errorSchema, "403": errorSchema})
+	})
 	huma.Post(api, "/api/enqueue", s.humaEnqueue,
 		func(o *huma.Operation) {
 			o.OperationID = "enqueue-job"

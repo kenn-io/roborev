@@ -112,6 +112,25 @@ enqueue a new review to capture the new evidence. Goal reviews cannot be used as
 parents or candidates in the code-fix workflow; address their findings in the
 spec, plan, or Kata authoring workflow.
 
+## Include a prior finding thread
+
+Use `--kata-finding reviews#abc/2` to include finding 2 and its replies from one
+issue in the workspace's bound Kata project. Enable `[integrations.kata]` first.
+If a publication hook uses `project` or `default_project`, it must name that
+bound project for its findings to be selectable. The selected text is sent to
+the review agent as untrusted evidence and stored with the prompt. Anyone with
+access to stored job prompts can read it. With `findings = "summary"`, the
+published root identifies the finding but omits its claim and remedy.
+
+Roborev prints the selected thread before enqueueing. Add
+`--kata-finding-preview` to print it without creating a job. If the snapshot
+captured for submission differs from the preview, enqueue fails with a conflict;
+rerun the command to preview the new snapshot. These options require a daemon
+that supports finding previews. Each command invocation captures a fresh
+preview; a separate preview-only invocation does not bind a later command.
+`--quiet` suppresses the thread output while retaining the digest check; it
+cannot be combined with `--kata-finding-preview`.
+
 ## Select the artifacts
 
 With no explicit paths, roborev requires exactly one file matching
@@ -229,7 +248,18 @@ apply.
 
 Goal jobs emit `goal_review.*` events. Custom command hooks can subscribe to
 these events explicitly. Existing `review.*` hooks and built-in Kata/Beads hooks
-do not handle goal events, avoiding feedback into the reviewed task graph.
+do not automatically publish goal findings. To publish explicitly, enable
+`[integrations.kata]`, configure a `review.completed` hook with
+`findings = "comments"` or `"summary"` and matching `branches` and `sources`,
+then run `roborev kata create <goal-job-id>`. A review with `--kata-finding` has
+source `goal_evidence`; include it in a hook's `sources` filter if configured.
+This hook also auto-publishes matching failing code reviews. Publishing a goal
+review started without `--kata-finding` requires a hook with no `sources`
+filter. To publish only `--kata-finding` reviews on request, use
+`sources = ["goal_evidence"]`.
+
+Publication does not change the verdict or close an issue. Publication can
+change the watched Kata graph.
 
 ## Candidate gate for downstream integrations
 

@@ -239,9 +239,12 @@ include. Replies appear in their own untrusted-evidence section with quoted
 bodies and Kata's attribution (`author`/`teammate`, kind, handle, and edited
 state). Conflicting replies remain visible. Fixing, passing, re-reviewing, or
 closing a roborev review never auto-confirms a finding or closes its Kata
-discussion. CI reviews never read Kata finding discussions. Because replies are
-embedded into stored review and fix prompts, any remote reader permitted to
-inspect stored job prompts can see replies included in those prompts.
+discussion. Goal reviews can explicitly include one prior thread with
+`--kata-finding`; see
+[goal reviews](/docs/integrations/goal-review/#include-a-prior-finding-thread).
+CI reviews never read Kata finding discussions. Because replies are embedded
+into stored review and fix prompts, any remote reader permitted to inspect
+stored job prompts can see replies included in those prompts.
 
 ## Confirm or refute findings with a swarm
 

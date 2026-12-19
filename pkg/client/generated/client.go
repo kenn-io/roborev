@@ -95,6 +95,14 @@ type ClientInterface interface {
 	ExportReviews(ctx context.Context, options *ExportReviewsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ExportReviewsResponse, error)
 	ExportReviewsWithResponse(ctx context.Context, options *ExportReviewsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ExportReviewsResp, error)
 
+	// PreviewGoalFinding Preview a goal review finding thread
+	PreviewGoalFinding(ctx context.Context, options *PreviewGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PreviewGoalFindingResponse, error)
+	PreviewGoalFindingWithResponse(ctx context.Context, options *PreviewGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PreviewGoalFindingResp, error)
+
+	// SubmitGoalFinding Enqueue a goal review with a previewed finding thread
+	SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SubmitGoalFindingResponse, error)
+	SubmitGoalFindingWithResponse(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SubmitGoalFindingResp, error)
+
 	// GoalReview Review Superpowers intent and a proposed Kata graph edit
 	GoalReview(ctx context.Context, options *GoalReviewRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GoalReviewResponse, error)
 	GoalReviewWithResponse(ctx context.Context, options *GoalReviewRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GoalReviewResp, error)
@@ -1445,6 +1453,134 @@ func (c *Client) ExportReviews(ctx context.Context, options *ExportReviewsReques
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/export/reviews")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// PreviewGoalFinding Preview a goal review finding thread
+func (c *Client) PreviewGoalFinding(ctx context.Context, options *PreviewGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PreviewGoalFindingResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/goal-finding/preview",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*PreviewGoalFindingResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(PreviewGoalFindingErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "PreviewGoalFindingErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(PreviewGoalFindingResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "PreviewGoalFindingResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/goal-finding/preview")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// SubmitGoalFinding Enqueue a goal review with a previewed finding thread
+func (c *Client) SubmitGoalFinding(ctx context.Context, options *SubmitGoalFindingRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SubmitGoalFindingResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/goal-finding/submit",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*SubmitGoalFindingResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 201 {
+			target := new(SubmitGoalFindingErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "SubmitGoalFindingErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(SubmitGoalFindingResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "SubmitGoalFindingResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/goal-finding/submit")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

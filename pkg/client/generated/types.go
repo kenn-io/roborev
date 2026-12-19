@@ -1243,6 +1243,8 @@ type DurationStats struct {
 }
 
 type EnqueueCreatedResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                *string                `json:"$schema,omitempty"`
 	Agent                 string                 `json:"agent" validate:"required"`
 	Agentic               bool                   `json:"agentic"`
 	AnalysisCommitSha     *string                `json:"analysis_commit_sha,omitempty"`
@@ -1389,34 +1391,36 @@ func (e EnqueueCreatedResponse) Validate() error {
 
 type EnqueueRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema            *string                 `json:"$schema,omitempty"`
-	Agent             *string                 `json:"agent,omitempty"`
-	Agentic           *bool                   `json:"agentic,omitempty"`
-	AnalysisCommitSha *string                 `json:"analysis_commit_sha,omitempty"`
-	AnalysisFiles     []string                `json:"analysis_files,omitempty"`
-	AnalysisType      *string                 `json:"analysis_type,omitempty"`
-	Branch            *string                 `json:"branch,omitempty"`
-	CommitSha         *string                 `json:"commit_sha,omitempty"`
-	CustomPrompt      *string                 `json:"custom_prompt,omitempty"`
-	DiffContent       *string                 `json:"diff_content,omitempty"`
-	DirtyFiles        []string                `json:"dirty_files,omitempty"`
-	GitRef            *string                 `json:"git_ref,omitempty"`
-	HoldSynthesis     *bool                   `json:"hold_synthesis,omitempty"`
-	JobType           *string                 `json:"job_type,omitempty"`
-	MinSeverity       *string                 `json:"min_severity,omitempty"`
-	Model             *string                 `json:"model,omitempty"`
-	OutputPrefix      *string                 `json:"output_prefix,omitempty"`
-	Panel             *string                 `json:"panel,omitempty"`
-	PlanFile          *string                 `json:"plan_file,omitempty"`
-	Provider          *string                 `json:"provider,omitempty"`
-	Reasoning         *string                 `json:"reasoning,omitempty"`
-	RepoPath          string                  `json:"repo_path" validate:"required"`
-	ReviewPrompt      *string                 `json:"review_prompt,omitempty"`
-	ReviewSettings    *SuppliedReviewSettings `json:"review_settings,omitempty"`
-	ReviewType        *string                 `json:"review_type,omitempty"`
-	Since             *string                 `json:"since,omitempty"`
-	Source            *string                 `json:"source,omitempty"`
-	SpecFile          *string                 `json:"spec_file,omitempty"`
+	Schema                *string                 `json:"$schema,omitempty"`
+	Agent                 *string                 `json:"agent,omitempty"`
+	Agentic               *bool                   `json:"agentic,omitempty"`
+	AnalysisCommitSha     *string                 `json:"analysis_commit_sha,omitempty"`
+	AnalysisFiles         []string                `json:"analysis_files,omitempty"`
+	AnalysisType          *string                 `json:"analysis_type,omitempty"`
+	Branch                *string                 `json:"branch,omitempty"`
+	CommitSha             *string                 `json:"commit_sha,omitempty"`
+	CustomPrompt          *string                 `json:"custom_prompt,omitempty"`
+	DiffContent           *string                 `json:"diff_content,omitempty"`
+	DirtyFiles            []string                `json:"dirty_files,omitempty"`
+	GitRef                *string                 `json:"git_ref,omitempty"`
+	HoldSynthesis         *bool                   `json:"hold_synthesis,omitempty"`
+	JobType               *string                 `json:"job_type,omitempty"`
+	KataFinding           *string                 `json:"kata_finding,omitempty"`
+	KataFindingSnapshotID *string                 `json:"kata_finding_snapshot_id,omitempty"`
+	MinSeverity           *string                 `json:"min_severity,omitempty"`
+	Model                 *string                 `json:"model,omitempty"`
+	OutputPrefix          *string                 `json:"output_prefix,omitempty"`
+	Panel                 *string                 `json:"panel,omitempty"`
+	PlanFile              *string                 `json:"plan_file,omitempty"`
+	Provider              *string                 `json:"provider,omitempty"`
+	Reasoning             *string                 `json:"reasoning,omitempty"`
+	RepoPath              string                  `json:"repo_path" validate:"required"`
+	ReviewPrompt          *string                 `json:"review_prompt,omitempty"`
+	ReviewSettings        *SuppliedReviewSettings `json:"review_settings,omitempty"`
+	ReviewType            *string                 `json:"review_type,omitempty"`
+	Since                 *string                 `json:"since,omitempty"`
+	Source                *string                 `json:"source,omitempty"`
+	SpecFile              *string                 `json:"spec_file,omitempty"`
 }
 
 func (e EnqueueRequest) Validate() error {
@@ -2988,6 +2992,33 @@ func (f FindingStatsRow) Validate() error {
 	return errors
 }
 
+type FindingThread struct {
+	Finding   int64       `json:"finding"`
+	IssueUID  string      `json:"issue_uid" validate:"required"`
+	Ref       string      `json:"ref" validate:"required"`
+	Root      FindingRoot `json:"root"`
+	Truncated *bool       `json:"truncated,omitempty"`
+}
+
+func (f FindingThread) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(f.IssueUID, "required"); err != nil {
+		errors = errors.Append("IssueUID", err)
+	}
+	if err := typesValidator.Var(f.Ref, "required"); err != nil {
+		errors = errors.Append("Ref", err)
+	}
+	if v, ok := any(f.Root).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Root", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type FixJobRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema      *string `json:"$schema,omitempty"`
@@ -3358,6 +3389,29 @@ func (k KataDiscussionResponse) Validate() error {
 	}
 	if err := typesValidator.Var(k.State, "required"); err != nil {
 		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type KataFindingPreviewResponse struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string       `json:"$schema,omitempty"`
+	Finding    FindingThread `json:"finding"`
+	SnapshotID string        `json:"snapshot_id" validate:"required"`
+}
+
+func (k KataFindingPreviewResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(k.Finding).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Finding", err)
+		}
+	}
+	if err := typesValidator.Var(k.SnapshotID, "required"); err != nil {
+		errors = errors.Append("SnapshotID", err)
 	}
 	if len(errors) == 0 {
 		return nil

@@ -21,12 +21,13 @@ type Edge struct {
 }
 
 type Snapshot struct {
-	Source    string       `json:"source"`
-	Stage     string       `json:"stage"`
-	Project   string       `json:"project"`
-	Artifacts []Artifact   `json:"artifacts"`
-	Issues    []kata.Issue `json:"issues"`
-	Edges     []Edge       `json:"edges"`
+	Finding   *FindingThread `json:"kata_finding,omitempty"`
+	Source    string         `json:"source"`
+	Stage     string         `json:"stage"`
+	Project   string         `json:"project"`
+	Artifacts []Artifact     `json:"artifacts"`
+	Issues    []kata.Issue   `json:"issues"`
+	Edges     []Edge         `json:"edges"`
 }
 
 // Capture bounds filesystem retries. It detects artifact edits across the ledger
@@ -118,6 +119,19 @@ func (s Snapshot) ref(id string) string {
 }
 
 func (s Snapshot) clone() Snapshot {
+	if s.Finding != nil {
+		f := *s.Finding
+		f.Root.Replies = slices.Clone(f.Root.Replies)
+		f.Root.Backlinks = slices.Clone(f.Root.Backlinks)
+		for i := range f.Root.Replies {
+			f.Root.Replies[i].Backlinks = slices.Clone(f.Root.Replies[i].Backlinks)
+			if f.Root.Replies[i].EditedAt != nil {
+				t := *f.Root.Replies[i].EditedAt
+				f.Root.Replies[i].EditedAt = &t
+			}
+		}
+		s.Finding = &f
+	}
 	s.Artifacts = slices.Clone(s.Artifacts)
 	s.Issues = slices.Clone(s.Issues)
 	for i := range s.Issues {
