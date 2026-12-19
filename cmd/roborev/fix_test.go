@@ -121,6 +121,12 @@ func (a *fixJobsAPI) handle(w http.ResponseWriter, r *http.Request) {
 	writeJobs(w, []storage.ReviewJob{{ID: id, Status: storage.JobStatusDone, Agent: "test"}})
 }
 
+func (a *fixJobsAPI) queryCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.queries
+}
+
 func (a *fixJobsAPI) fetchedIDs() []int64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1663,7 +1669,7 @@ func TestRunFixOpenRequery(t *testing.T) {
 
 	assert.Contains(t, out, "Found 1 open job(s)")
 	assert.Contains(t, out, "Found 1 new open job(s)")
-	assert.Equal(t, 3, jobs.queries)
+	assert.Equal(t, 3, jobs.queryCount())
 }
 
 func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
@@ -2863,7 +2869,7 @@ func TestRunFixBatchRequery(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, 3, jobs.queries,
+	assert.Equal(t, 3, jobs.queryCount(),
 		"expected 3 discovery queries: initial, requery picks up job 20, requery sees nothing")
 	assert.Contains(t, out, "Found 1 open job(s)")
 	assert.Contains(t, out, "Found 1 new open job(s)")

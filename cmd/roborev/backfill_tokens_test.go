@@ -71,11 +71,15 @@ func TestMaintenanceCommandsReportDaemonFailureDetail(t *testing.T) {
 		body, want  string
 	}{
 		{
-			"backfill verdicts", backfillVerdictsCmd, nil, problemJSON, http.StatusInternalServerError,
+			"backfill verdicts", backfillVerdictsCmd,
+			[]string{},
+			problemJSON, http.StatusInternalServerError,
 			`{"status":500,"title":"Internal Server Error","detail":"could not repair review verdicts"}`, "could not repair review verdicts",
 		},
 		{
-			"sync status", syncStatusCmd, nil, problemJSON, http.StatusInternalServerError,
+			"sync status", syncStatusCmd,
+			[]string{},
+			problemJSON, http.StatusInternalServerError,
 			`{"status":500,"title":"Internal Server Error","detail":"could not read pending sync work"}`, "could not read pending sync work",
 		},
 		{
