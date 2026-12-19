@@ -3,6 +3,7 @@ package kata
 import (
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// TestRealRunErrorTransport runs this binary as a fake kata that exits 1.
+	// Exit before RunIsolatedMain creates a temp home the exit would skip.
+	if os.Getenv("ROBOREV_KATA_TRANSPORT_CHILD") == "1" {
+		fmt.Fprint(os.Stdout, os.Getenv("ROBOREV_KATA_TRANSPORT_STDOUT"))
+		fmt.Fprint(os.Stderr, os.Getenv("ROBOREV_KATA_TRANSPORT_STDERR"))
+		os.Exit(1)
+	}
 	os.Exit(testenv.RunIsolatedMain(m))
 }
 

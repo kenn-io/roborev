@@ -17,6 +17,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 // TestRepo encapsulates a temporary git repository for tests.
@@ -45,8 +47,9 @@ var (
 
 // templateFor returns the path to a cached template repository for key,
 // building it once via build the first time it is requested. The template
-// persists for the process lifetime (the OS reclaims the temp dir); it is only
-// ever read from after creation, so concurrent callers safely share it.
+// persists until the package's tests finish, when testenv.RunIsolatedMain
+// removes it; it is only ever read from after creation, so concurrent callers
+// safely share it.
 func templateFor(key string, build func(dir string)) string {
 	templateMu.Lock()
 	defer templateMu.Unlock()
@@ -57,6 +60,7 @@ func templateFor(key string, build func(dir string)) string {
 	if err != nil {
 		panic("testutil: create template dir: " + err.Error())
 	}
+	testenv.RemoveAfterMain(dir)
 	build(dir)
 	templateDirs[key] = dir
 	return dir

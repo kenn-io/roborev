@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,6 +70,7 @@ func runIsolatedMain(run func() int) (code int) {
 	defer restoreAgentConfigEnv()
 
 	code = run()
+	removeAfterMainDirs()
 
 	// Hard barrier: fail if tests polluted production logs.
 	if barrier != nil {
@@ -80,6 +82,32 @@ func runIsolatedMain(run func() int) (code int) {
 		}
 	}
 	return code
+}
+
+var (
+	afterMainMu   sync.Mutex
+	afterMainDirs []string
+)
+
+// RemoveAfterMain registers a per-process fixture directory, such as a
+// template built once and shared by every test in the package, for removal
+// once RunIsolatedMain's tests finish. Use t.TempDir for anything owned by a
+// single test.
+func RemoveAfterMain(dir string) {
+	afterMainMu.Lock()
+	defer afterMainMu.Unlock()
+	afterMainDirs = append(afterMainDirs, dir)
+}
+
+func removeAfterMainDirs() {
+	afterMainMu.Lock()
+	defer afterMainMu.Unlock()
+	for _, dir := range afterMainDirs {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to remove test fixture dir: %v\n", err)
+		}
+	}
+	afterMainDirs = nil
 }
 
 func stopAgentsview(ctx context.Context, binary, dir string) ([]byte, error) {
