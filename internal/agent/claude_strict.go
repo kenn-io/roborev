@@ -133,7 +133,7 @@ func writeClaudeStrictSettings(dir string) (string, error) {
 }
 
 func claudeHelpFlags(ctx context.Context, command string) (map[string]bool, error) {
-	output, _, err := probeHelpOutput(ctx, command, []string{"--help"}, false)
+	output, _, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("check %s --help: %w", command, err)
 	}

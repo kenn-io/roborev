@@ -256,7 +256,7 @@ func piDefaultSessionDir(cwd string) (string, error) {
 }
 
 func piSupportsNoApprove(ctx context.Context, command string) bool {
-	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, false)
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
 	return err == nil && exitedZero && strings.Contains(out, "--no-approve")
 }
 

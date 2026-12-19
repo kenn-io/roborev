@@ -29,6 +29,7 @@ type capabilityProbeKey struct {
 type helpProbeEntry struct {
 	output     string
 	exitedZero bool
+	err        error
 }
 
 // helpProbeCache caches raw --help output per (invocation, resolved
@@ -66,15 +67,16 @@ func capabilityCacheKey(command string, args ...string) capabilityProbeKey {
 	}
 }
 
-// probeHelpOutput runs command with args and caches successful (exit-0) output
-// keyed by the resolved executable identity and args. When cacheFailure is true,
-// non-context exit failures are also cached with exitedZero=false.
-func probeHelpOutput(ctx context.Context, command string, args []string, cacheFailure bool) (string, bool, error) {
+// probeHelpOutput runs command with args and caches its result keyed by the
+// invocation, resolved executable identity, and args. Exit-0 output is always
+// cached. A non-context failure is cached with its output and error only when
+// cacheFailure accepts that output, so later callers see the same failure.
+func probeHelpOutput(ctx context.Context, command string, args []string, cacheFailure func(output string) bool) (string, bool, error) {
 	key := capabilityCacheKey(command, args...)
 	if key.path != "" {
 		if cached, ok := helpProbeCache.Load(key); ok {
 			entry := cached.(helpProbeEntry)
-			return entry.output, entry.exitedZero, nil
+			return entry.output, entry.exitedZero, entry.err
 		}
 	}
 	cmd := procutil.CommandContext(ctx, command, args...)
@@ -85,8 +87,8 @@ func probeHelpOutput(ctx context.Context, command string, args []string, cacheFa
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outStr, false, ctxErr
 		}
-		if cacheFailure && key.path != "" {
-			helpProbeCache.Store(key, helpProbeEntry{exitedZero: false})
+		if cacheFailure != nil && cacheFailure(outStr) && key.path != "" {
+			helpProbeCache.Store(key, helpProbeEntry{output: outStr, err: err})
 		}
 		return outStr, false, err
 	}
@@ -100,7 +102,9 @@ func probeHelpOutput(ctx context.Context, command string, args []string, cacheFa
 // A non-zero exit that still printed flag counts as supported; otherwise an
 // error is returned.
 func probeHelpFlag(ctx context.Context, command string, args []string, flag string) (bool, error) {
-	out, _, err := probeHelpOutput(ctx, command, args, false)
+	out, _, err := probeHelpOutput(ctx, command, args, func(out string) bool {
+		return strings.Contains(out, flag)
+	})
 	supported := strings.Contains(out, flag)
 	if err != nil && !supported {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -114,7 +118,7 @@ func probeHelpFlag(ctx context.Context, command string, args []string, flag stri
 // probeHelpFlagStrict reports whether command exits 0 with args and emits flag.
 // Non-context failures are cached as unsupported.
 func probeHelpFlagStrict(ctx context.Context, command string, args []string, flag string) (bool, error) {
-	out, exitedZero, err := probeHelpOutput(ctx, command, args, true)
+	out, exitedZero, err := probeHelpOutput(ctx, command, args, func(string) bool { return true })
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return false, ctxErr

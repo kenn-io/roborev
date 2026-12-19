@@ -309,7 +309,9 @@ func claudeSupportsDangerousFlag(ctx context.Context, command string) (bool, err
 }
 
 func claudeSupportsEffortFlag(ctx context.Context, command string) bool {
-	out, _, _ := probeHelpOutput(ctx, command, []string{"--help"}, false)
+	out, _, _ := probeHelpOutput(ctx, command, []string{"--help"}, func(out string) bool {
+		return strings.Contains(out, claudeEffortFlag)
+	})
 	return strings.Contains(out, claudeEffortFlag)
 }
 
@@ -320,12 +322,12 @@ func claudeSupportsEffortFlag(ctx context.Context, command string) bool {
 // against untrusted commit text. Errors are treated as "unsupported"
 // so the caller fails closed.
 func claudeSupportsToolsFlag(ctx context.Context, command string) bool {
-	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, false)
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
 	return err == nil && exitedZero && strings.Contains(out, "--tools")
 }
 
 func claudeSupportsBareFlag(ctx context.Context, command string) bool {
-	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, false)
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
 	return err == nil && exitedZero && strings.Contains(out, "--bare")
 }
 
