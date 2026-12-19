@@ -364,6 +364,8 @@ func reviewerStatusLine(results []reviewpkg.ReviewResult, labels []string) strin
 			status = "skipped (timeout)"
 		case reviewpkg.IsTransientFailure(r):
 			status = "skipped (unavailable)"
+		case reviewpkg.IsTooLargeFailure(r):
+			status = "failed (change too large to read)"
 		case r.Status == string(storage.JobStatusCanceled):
 			status = "canceled"
 		case r.Status == reviewpkg.ResultDone:
@@ -423,7 +425,9 @@ func allMembersPassed(
 	}
 	ignored := 0
 	for _, r := range results {
-		if r.AllowFailure && (r.Status == reviewpkg.ResultFailed || r.Status == "canceled") {
+		// A member split into smaller ranges is represented by those reviews.
+		if (r.AllowFailure && (r.Status == reviewpkg.ResultFailed || r.Status == "canceled")) ||
+			(r.Skipped && r.SkipReason == splitReviewReason) {
 			ignored++
 		}
 	}

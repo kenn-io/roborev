@@ -132,6 +132,21 @@ func TestAllMembersPassedIgnoresAllowedFailure(t *testing.T) {
 	assert.True(t, allMembersPassed(results, succeeded))
 }
 
+// A member split into smaller ranges is represented by its halves, so a panel
+// whose halves all passed still skips the synthesis agent.
+func TestAllMembersPassedIgnoresSplitMember(t *testing.T) {
+	passed := reviewpkg.ReviewResult{Status: reviewpkg.ResultDone, Output: "No issues found.", Verdict: storage.VerdictPass}
+	results := []reviewpkg.ReviewResult{
+		{Status: reviewpkg.ResultSkipped, Skipped: true, SkipReason: splitReviewReason},
+		passed,
+		passed,
+	}
+	assert.True(t, allMembersPassed(results, filterSucceeded(results)))
+
+	results[0].SkipReason = "nothing to review"
+	assert.False(t, allMembersPassed(results, filterSucceeded(results)))
+}
+
 // TestSynthesisExcludesNonVotingMember verifies a non_voting member's findings
 // never reach synthesis or the verdict: with one voting member that passed and
 // one non-voting member that failed the review, the panel passes without ever

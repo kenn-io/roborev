@@ -233,6 +233,36 @@ func TestPanelCommitStatus(t *testing.T) {
 			wantDesc:  "Review complete",
 		},
 		{
+			name: "too-large failures name the cause",
+			members: []storage.BatchReviewResult{
+				member("codex", "review", "done", ""),
+				member("codex", "review", "failed", reviewpkg.TooLargeErrorPrefix+"too big"),
+				member("codex", "security", "failed", reviewpkg.TooLargeErrorPrefix+"too big"),
+			},
+			wantState: "failure",
+			wantDesc:  "Review incomplete (2/3 jobs could not read the whole change)",
+		},
+		{
+			name: "too-large beside another failure stays generic",
+			members: []storage.BatchReviewResult{
+				member("codex", "review", "done", ""),
+				member("codex", "review", "failed", reviewpkg.TooLargeErrorPrefix+"too big"),
+				member("gemini", "security", "failed", "boom"),
+			},
+			wantState: "failure",
+			wantDesc:  "Review complete (2/3 jobs failed)",
+		},
+		{
+			name: "split member is not a failure",
+			members: []storage.BatchReviewResult{
+				{Agent: "codex", ReviewType: "review", Status: "skipped", SkipReason: splitReviewReason},
+				member("codex", "review", "done", ""),
+				member("codex", "review", "done", ""),
+			},
+			wantState: "success",
+			wantDesc:  "Review complete",
+		},
+		{
 			name: "done plus skip is success with note",
 			members: []storage.BatchReviewResult{
 				member("codex", "review", "done", ""),
