@@ -1,7 +1,6 @@
 package skills
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -97,69 +96,6 @@ func TestCodexSkillsEmbedInvocationPolicies(t *testing.T) {
 		content, err := fs.ReadFile(codexSkills, path.Join("codex", skill, "agents", "openai.yaml"))
 		require.NoError(t, err, "read policy for %s", skill)
 		assert.Equal(t, wantPolicy, string(content), "policy for %s", skill)
-	}
-}
-
-func TestKataEvidenceSkillCommands(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skipf("bash unavailable: %v", err)
-	}
-	content, err := fs.ReadFile(codexSkills, "codex/roborev-kata-evidence/SKILL.md")
-	require.NoError(t, err)
-	fences := regexp.MustCompile("(?s)```bash\n(.*?)\n```")
-	blocks := fences.FindAllStringSubmatch(strings.ReplaceAll(string(content), "\r\n", "\n"), -1)
-	// Simulate a lost reply response and an unavailable original without
-	// resolving installed CLIs. A readable copy makes unguarded reads observable.
-	const stubs = `
-roborev() { printf '%s\n' roborev "$@"; [[ "$1 $2" != "kata comment" ]]; }
-kata() { printf '%s\n' kata "$@"; if [[ "$1" == docbank ]]; then return 42; fi; }
-wc() { printf '%s\n' unexpected-read; }
-shasum() { printf '%s\n' unexpected-hash; }
-`
-	for _, tc := range []struct {
-		name, prefix string
-		want         []string
-		wantStderr   string
-		wantExit     int
-	}{
-		{
-			name: "lost response reads back the same job once", prefix: "roborev kata comment",
-			wantStderr: "Reply unverified. Check the thread before retrying.\n",
-			want: []string{
-				"roborev", "kata", "comment", "--from-skill", "42", "--refute", "c:000003", "--reason", "false-positive", "-m", "The save test disproves the finding on plan A.",
-				"roborev", "kata", "show", "--from-skill", "42", "--json",
-			},
-		},
-		{
-			name: "missing original stops at the pin", prefix: "kata docbank attachments get",
-			want:     []string{"kata", "docbank", "attachments", "get", "plans#abc4", "pin-a", "-o", "plan A.md"},
-			wantExit: 42,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var scripts []string
-			for _, block := range blocks {
-				if strings.HasPrefix(block[1], tc.prefix) {
-					scripts = append(scripts, block[1])
-				}
-			}
-			require.Len(t, scripts, 1)
-			cmd := exec.CommandContext(t.Context(), bash, "-u", "-c", stubs+scripts[0])
-			cmd.Dir = t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(cmd.Dir, "plan A.md"), []byte("synthetic original"), 0o600))
-			cmd.Env = []string{
-				"PATH=" + cmd.Dir, "job=42", "root=c:000003", "issue=plans#abc4",
-				"evidence=The save test disproves the finding on plan A.", "full_id=pin-a", "copy=plan A.md",
-			}
-			var stderr bytes.Buffer
-			cmd.Stderr = &stderr
-			out, err := cmd.Output()
-			assert.Equal(t, tc.wantStderr, stderr.String())
-			require.NotNil(t, cmd.ProcessState, "%v", err)
-			assert.Equal(t, tc.wantExit, cmd.ProcessState.ExitCode(), "%v", err)
-			assert.Equal(t, tc.want, strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"))
-		})
 	}
 }
 
@@ -993,11 +929,7 @@ func TestDerivedExplicitInvocationWordingUsesTargetAgent(t *testing.T) {
 		skillName := path.Base(path.Dir(relPath))
 		assert.NotContains(t, text, "structured Codex skill selection", "%s retains Codex-specific wording", relPath)
 		assert.NotContains(t, text, "$roborev:", "%s retains Codex plugin namespace", relPath)
-		namespaceText := text
-		if relPath == "claude/roborev-kata-evidence/SKILL.md" {
-			namespaceText = strings.ReplaceAll(namespaceText, "`/roborev:roborev-kata-evidence`", "")
-		}
-		assert.NotContains(t, namespaceText, "roborev:", "%s retains unexpected plugin namespace", relPath)
+		assert.NotContains(t, text, "roborev:", "%s retains unexpected plugin namespace", relPath)
 		switch {
 		case strings.HasPrefix(relPath, "droid/"):
 			assert.Contains(t, text, "`/"+skillName+"`, or structured Factory skill selection", relPath)
@@ -1017,11 +949,7 @@ func TestDerivedExplicitInvocationWordingUsesTargetAgent(t *testing.T) {
 				assert.Contains(t, text, "disable-model-invocation: true", "%s missing frontmatter policy", relPath)
 			}
 		default:
-			if skillName == "roborev-kata-evidence" {
-				assert.Contains(t, text, "`/"+skillName+"`, plugin `/roborev:"+skillName+"`, or structured Claude Code skill selection", relPath)
-			} else {
-				assert.Contains(t, text, "`/"+skillName+"`, or structured Claude Code skill selection", relPath)
-			}
+			assert.Contains(t, text, "`/"+skillName+"`, or structured Claude Code skill selection", relPath)
 			if skillName == "roborev-fix" {
 				assert.NotContains(t, text, "disable-model-invocation",
 					"roborev-fix must stay model-invocable for the agent-hook instruction")

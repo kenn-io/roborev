@@ -113,9 +113,6 @@ func skillDerivations() []skillDerivation {
 				New: "`dangerouslyDisableSandbox: true`",
 			},
 		}
-		if skillName == "roborev-kata-evidence" {
-			replacements[0].New = ", plugin\n`/roborev:" + skillName + "`, or structured\nClaude Code skill selection"
-		}
 		// roborev-fix must stay model-invocable: the agent-hook Stop hook
 		// instructs the Claude Code model to invoke it, and
 		// disable-model-invocation would block that path. Its explicit-only
