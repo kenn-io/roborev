@@ -32,6 +32,9 @@ func TestMCPGuidesReuseInstalledContentAndPolicy(t *testing.T) {
 			assert.True(strings.HasSuffix(guide.Markdown, string(installed)), "retains the entire rendered authored guide")
 			assert.Contains(guide.Markdown, "`$"+guide.Name+"`")
 			assert.Contains(guide.Markdown, "`/"+guide.Name+"`")
+			if guide.Name == "roborev-review" || guide.Name == "roborev-review-branch" {
+				assert.Contains(strings.TrimSuffix(guide.Markdown, string(installed)), `roborev_skills {"name":"roborev-setup-review"}`)
+			}
 			assert.Contains(guide.Markdown, "Reading it does not invoke")
 			assert.Contains(guide.Markdown, "quoted,")
 			assert.Contains(guide.Markdown, "exact review IDs supplied by an Agent Hook")
@@ -88,6 +91,11 @@ func TestMCPGuidesPreserveWorkflowBoundaries(t *testing.T) {
 	byName := make(map[string]string, len(guides))
 	for _, guide := range guides {
 		byName[guide.Name] = guide.Markdown
+	}
+	for _, name := range []string{"roborev-review", "roborev-review-branch"} {
+		t.Run(name, func(t *testing.T) {
+			checkRestrictedPanelRequest(t, byName[name])
+		})
 	}
 	// Check policy independently of the shared installer renderer.
 	for name, phrases := range map[string][]string{

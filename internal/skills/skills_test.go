@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/autofix"
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -1086,6 +1087,74 @@ func loadReviewBranchIssueArtifact(t *testing.T) reviewBranchIssueArtifact {
 	return artifact
 }
 
+func TestReviewSkillsCustomTypes(t *testing.T) {
+	const reviewType = "facts"
+	for _, agent := range Agents() {
+		dir := t.TempDir()
+		_, err := InstallToPath(agent, dir, new(false))
+		require.NoError(t, err)
+		repo := setupReviewExampleRepo(t, os.DirFS(dir), ".", "# .roborev.toml")
+		cfg, err := config.LoadRepoConfig(repo)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		_, ok := config.ResolveCustomReviewTypeFromConfig(reviewType, cfg, nil)
+		require.True(t, ok, "%s setup must define %s", agent, reviewType)
+		setup, err := os.ReadFile(filepath.Join(dir, "roborev-setup-review", "SKILL.md"))
+		require.NoError(t, err)
+		prefix := "/"
+		switch agent {
+		case AgentCodex:
+			prefix = "$"
+		case AgentOmp:
+			prefix = "/skill:"
+		}
+		for _, name := range []string{"roborev-review", "roborev-review-branch"} {
+			t.Run(string(agent)+"/"+name, func(t *testing.T) {
+				data, err := os.ReadFile(filepath.Join(dir, name, "SKILL.md"))
+				require.NoError(t, err)
+				content := string(data)
+				usage, _, _ := strings.Cut(content, "## Explicit invocation only")
+				assert := assert.New(t)
+				assert.Contains(usage, "[--type <type>]")
+				assert.NotContains(content, "--type security|design")
+				checkSetupLinks(t, usage, string(setup))
+				checkRestrictedPanelRequest(t, usage)
+				example := name + " --type " + reviewType + " --panel none`"
+				assert.Contains(usage, "`"+prefix+example)
+				if agent == AgentCodex || agent == AgentClaude {
+					assert.Contains(usage, "`"+prefix+"roborev:"+example)
+				} else {
+					assert.NotContains(usage, "roborev:")
+					assert.Equal(1, strings.Count(usage, example))
+				}
+			})
+		}
+	}
+}
+
+func checkRestrictedPanelRequest(t *testing.T, guide string) {
+	t.Helper()
+	beforeRun, _, _ := strings.Cut(guide, "## Instructions")
+	policy := strings.Join(strings.Fields(beforeRun), " ")
+	assert.Contains(t, policy, "`--panel none`, stop before submitting")
+	assert.Contains(t, policy, "approval for a revised invocation")
+}
+
+func checkSetupLinks(t *testing.T, review, setup string) {
+	t.Helper()
+	var linked []string
+	for _, section := range strings.Split(setup, "\n## ")[1:] {
+		heading, body, _ := strings.Cut(section, "\n")
+		anchor := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(heading)), " ", "-")
+		if strings.Contains(review, "](../roborev-setup-review/SKILL.md#"+anchor+")") {
+			linked = append(linked, body)
+		}
+	}
+	destinations := strings.Join(linked, "\n")
+	assert.Contains(t, destinations, "[review.types.facts]")
+	assert.Contains(t, destinations, "budget.enabled")
+}
+
 func TestReviewBranchSkillsShareOneRefValidationSnippet(t *testing.T) {
 	wantCounts := map[Agent]int{
 		AgentClaude: 2,
@@ -1478,7 +1547,8 @@ func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
 
 	omp := render(AgentOmp)
 	assert.Contains(t, omp, "/skill:roborev-fix")
-	assert.NotRegexp(t, `(^|[^:])/roborev-`, omp)
+	// Relative links to sibling skills (../roborev-*) are not invocations.
+	assert.NotRegexp(t, `(^|[^:.])/roborev-`, omp)
 	assert.Contains(t, render(AgentQwen), "/roborev-fix")
 }
 

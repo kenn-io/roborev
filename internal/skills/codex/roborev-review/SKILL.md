@@ -10,8 +10,30 @@ Request a code review for a commit and present the results.
 ## Usage
 
 ```
-$roborev-review [commit] [--type security|design] [--panel <name>|none]
+$roborev-review [commit] [--type <type>] [--panel <name>|none]
 ```
+
+Use `--type` for a built-in review such as `security` or `design`, or a custom
+type configured in the repository or global config. For `--type goal`, use the
+separate goal review workflow without a commit, branch, or panel.
+
+After configuring [the setup skill’s `facts` rubric](../roborev-setup-review/SKILL.md#turn-answers-into-configuration),
+use `--panel none` to run it alone even when `default_panel` is set.
+
+- Personal install — `$roborev-review --type facts --panel none`
+- Plugin install — `$roborev:roborev-review --type facts --panel none`
+
+If [providers are restricted](../roborev-setup-review/SKILL.md#confidential-material),
+verify that the reviewer and any backups use approved agents. If budget routing
+is also enabled, a standalone review can switch providers. Require a one-member
+panel with the requested type (`review_type = "facts"` here) because the member's
+type overrides `--type`. Verify that the member, synthesis agent, and all backups
+are approved. If no panel qualifies, stop and ask the user. Before submitting,
+show the user the matching panel and its member's review type.
+
+When these restrictions require a panel and the user explicitly requests
+`--panel none`, stop before submitting. Ask for approval for a revised invocation
+with `--panel <name>`. Wait for the user's explicit approval before proceeding.
 
 ## Explicit invocation only
 
@@ -43,7 +65,7 @@ AGENTS.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `$roborev-review [commit] [--type security|design] [--panel <name>|none]`:
+When the user invokes `$roborev-review [commit] [--type <type>] [--panel <name>|none]`:
 
 ### 1. Validate inputs
 
