@@ -18,119 +18,26 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func assertContains(t *testing.T, s, substr string) {
-	t.Helper()
-	assert.Contains(t, s, substr)
-}
-
-// commonMockAgent provides default no-op chaining methods
-type commonMockAgent struct {
-	self agent.Agent
-}
-
-func (a *commonMockAgent) WithReasoning(_ agent.ReasoningLevel) agent.Agent { return a.self }
-func (a *commonMockAgent) WithAgentic(_ bool) agent.Agent                   { return a.self }
-func (a *commonMockAgent) WithModel(_ string) agent.Agent                   { return a.self }
-
-// failingSynthAgent always returns an error from Review,
-// used to force synthesis fallback deterministically.
-type failingSynthAgent struct {
-	commonMockAgent
-}
-
-func newFailingSynthAgent() *failingSynthAgent {
-	a := &failingSynthAgent{}
-	a.self = a
-	return a
-}
-
-func (a *failingSynthAgent) Name() string { return "failing-synth" }
-func (a *failingSynthAgent) Review(
-	_ context.Context, _, _, _ string, _ io.Writer,
-) (string, error) {
-	return "", errors.New("agent exploded")
-}
-func (a *failingSynthAgent) CommandLine() string { return "failing-synth" }
-
-// capturingAgent records the gitRef passed to Review.
-type capturingAgent struct {
-	commonMockAgent
-	capturedGitRef string
-}
-
-func newCapturingAgent() *capturingAgent {
-	a := &capturingAgent{}
-	a.self = a
-	return a
-}
-
-func (a *capturingAgent) Name() string { return "capture" }
-func (a *capturingAgent) Review(
-	_ context.Context, _, gitRef, _ string, _ io.Writer,
-) (string, error) {
-	a.capturedGitRef = gitRef
-	return `{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`, nil
-}
-func (a *capturingAgent) CommandLine() string { return "capture" }
-
-type synthesisEntrypointAgent struct {
-	commonMockAgent
-	synthPrompt  string
-	reviewCalled bool
-}
-
-func newSynthesisEntrypointAgent() *synthesisEntrypointAgent {
-	a := &synthesisEntrypointAgent{}
-	a.self = a
-	return a
-}
-
-func (a *synthesisEntrypointAgent) Name() string { return "synthesis-entrypoint" }
-func (a *synthesisEntrypointAgent) Review(
-	_ context.Context, _, _, prompt string, _ io.Writer,
-) (string, error) {
-	a.reviewCalled = true
-	a.synthPrompt = prompt
-	return `{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`, nil
-}
-func (a *synthesisEntrypointAgent) CommandLine() string { return "synthesis-entrypoint" }
-
-type structuredSynthesisAgent struct {
-	commonMockAgent
-	schema       jsontext.Value
-	repoPath     string
-	reviewCalled bool
-}
-
-func newStructuredSynthesisAgent() *structuredSynthesisAgent {
-	a := &structuredSynthesisAgent{}
-	a.self = a
-	return a
-}
-
-func (a *structuredSynthesisAgent) Name() string { return "structured-synthesis" }
-func (a *structuredSynthesisAgent) Review(
-	context.Context, string, string, string, io.Writer,
-) (string, error) {
-	a.reviewCalled = true
-	return "", errors.New("plain review must not be used when ReviewWithSchema exists")
-}
-
-func (a *structuredSynthesisAgent) ClassifyWithSchema(context.Context, string, string, string, jsontext.Value, io.Writer) (jsontext.Value, error) {
-	return nil, errors.New("synthesis uses the ordinary review entrypoint")
-}
-
-func (a *structuredSynthesisAgent) ReviewWithSchema(
-	_ context.Context, repoPath, _, _ string, schema jsontext.Value, _ io.Writer,
-) (jsontext.Value, error) {
-	a.schema = schema
-	a.repoPath = repoPath
-	return jsontext.Value(`{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`), nil
-}
-func (a *structuredSynthesisAgent) CommandLine() string { return a.Name() }
+const validSynthesisJSON = `{"schema_version":4,"summary":"synthesized output","verdict":"pass","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"combined","fix":"fix","file":"file.go","start_line":1,"end_line":1,"sources":[1]}]}`
 
 func TestRunSynthesisAgentPrefersSchemaReviewOverPlainReview(t *testing.T) {
-	a := newStructuredSynthesisAgent()
+	var (
+		reviewCalled bool
+		gotSchema    jsontext.Value
+		gotRepoPath  string
+	)
+	a := &structuredBatchAgent{
+		name: "structured-synthesis",
+		reviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			reviewCalled = true
+			return "", errors.New("plain review must not be used when ReviewWithSchema exists")
+		},
+		schemaFn: func(_ context.Context, repoPath, _, _ string, schema jsontext.Value, _ io.Writer) (jsontext.Value, error) {
+			gotSchema = schema
+			gotRepoPath = repoPath
+			return jsontext.Value(validSynthesisJSON), nil
+		},
+	}
 	reviews := []ReviewResult{{Agent: "codex", Status: ResultDone, Output: "Found issue A"}}
 	cleaned := false
 
@@ -141,30 +48,12 @@ func TestRunSynthesisAgentPrefersSchemaReviewOverPlainReview(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert := assert.New(t)
-	assert.False(a.reviewCalled)
-	assert.JSONEq(string(SynthesisSchema), string(a.schema))
-	assert.Equal("/repo", a.repoPath, "schema review runs against the reviewed checkout")
+	assert.False(reviewCalled)
+	assert.JSONEq(string(SynthesisSchema), string(gotSchema))
+	assert.Equal("/repo", gotRepoPath, "schema review runs against the reviewed checkout")
 	assert.True(cleaned, "checkout cleanup must run after the agent")
 	assert.Equal([]int{1}, doc.Findings[0].Sources)
 }
-
-type invalidSynthesisAgent struct {
-	commonMockAgent
-}
-
-func newInvalidSynthesisAgent() *invalidSynthesisAgent {
-	a := &invalidSynthesisAgent{}
-	a.self = a
-	return a
-}
-
-func (a *invalidSynthesisAgent) Name() string { return "invalid-synthesis" }
-func (a *invalidSynthesisAgent) Review(
-	context.Context, string, string, string, io.Writer,
-) (string, error) {
-	return "Markdown without structured synthesis JSON.", nil
-}
-func (a *invalidSynthesisAgent) CommandLine() string { return a.Name() }
 
 func TestSynthesize_Formatting(t *testing.T) {
 	tests := []struct {
@@ -354,7 +243,7 @@ func TestSynthesize_Formatting(t *testing.T) {
 				require.NoError(t, err)
 			}
 			for _, text := range tt.expectedTexts {
-				assertContains(t, comment, text)
+				assert.Contains(t, comment, text)
 			}
 			assert.NotContains(t, comment, "Agent:")
 			assert.NotContains(t, comment, "Type:")
@@ -362,155 +251,126 @@ func TestSynthesize_Formatting(t *testing.T) {
 	}
 }
 
-func TestSynthesize_MultipleResults_FallsBackToRaw(t *testing.T) {
+func TestSynthesize_FallsBackToRaw(t *testing.T) {
 	t.Parallel()
-	// Register an agent that always fails so the test is
-	// deterministic regardless of what other agents exist
-	// in the global registry.
-	ag := newFailingSynthAgent()
-	agent.RegisterForTest(t, ag)
-
-	results := []ReviewResult{
+	tests := []struct {
+		name           string
+		agent          *mockAgent
+		agentName      string
+		results        []ReviewResult
+		wantContains   []string
+		wantNotContain []string
+	}{
 		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found issue A",
+			name:      "agent error",
+			agent:     &mockAgent{name: "failing-synth", err: errors.New("agent exploded")},
+			agentName: "failing-synth",
+			results: []ReviewResult{
+				{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found issue A"},
+				{Agent: "codex", ReviewType: "design", Status: "done", Output: "Design looks good"},
+			},
+			wantContains:   []string{"Synthesis unavailable", "Found issue A", "Design looks good"},
+			wantNotContain: []string{"codex —", "security", "design"},
 		},
 		{
-			Agent:      "codex",
-			ReviewType: "design",
-			Status:     "done",
-			Output:     "Design looks good",
+			name: "invalid JSON",
+			agent: &mockAgent{
+				name: "invalid-synthesis",
+				reviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+					return "Markdown without structured synthesis JSON.", nil
+				},
+			},
+			agentName: "invalid-synthesis",
+			results: []ReviewResult{
+				{Status: ResultDone, Output: "Finding A"},
+				{Status: ResultDone, Output: "Finding B"},
+			},
+			wantContains: []string{"Synthesis unavailable", "Finding A", "Finding B"},
+		},
+		{
+			name:      "missing agent with mixed success and failure",
+			agentName: "nonexistent-synthesis-agent",
+			results: []ReviewResult{
+				{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found vulnerability"},
+				{Agent: "gemini", ReviewType: "security", Status: "failed", Error: "agent crashed"},
+			},
+			wantContains: []string{"Combined Review"},
 		},
 	}
 
-	synthesis, err := Synthesize(
-		t.Context(), results, SynthesizeOpts{
-			Agent:   "failing-synth",
-			HeadSHA: "def456789012",
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.agent != nil {
+				agent.RegisterForTest(t, tt.agent)
+			}
+			synthesis, err := Synthesize(t.Context(), tt.results, SynthesizeOpts{
+				Agent:   tt.agentName,
+				HeadSHA: "def456789012",
+			})
+			require.NoError(t, err)
+			for _, want := range tt.wantContains {
+				assert.Contains(t, synthesis.GitHubComment, want)
+			}
+			for _, unwanted := range tt.wantNotContain {
+				assert.NotContains(t, synthesis.GitHubComment, unwanted)
+			}
 		})
-	comment := synthesis.GitHubComment
-	require.NoError(t, err)
-
-	// Should fall back to raw format
-	assertContains(t, comment, "Synthesis unavailable")
-	assertContains(t, comment, "Found issue A")
-	assertContains(t, comment, "Design looks good")
-	assert.NotContains(t, comment, "codex —")
-	assert.NotContains(t, comment, "security")
-	assert.NotContains(t, comment, "design")
-}
-
-func TestSynthesize_InvalidJSONFallsBackToRaw(t *testing.T) {
-	t.Parallel()
-	ag := newInvalidSynthesisAgent()
-	agent.RegisterForTest(t, ag)
-
-	results := []ReviewResult{
-		{Status: ResultDone, Output: "Finding A"},
-		{Status: ResultDone, Output: "Finding B"},
 	}
-	synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{
-		Agent: ag.Name(), HeadSHA: "def456789012",
-	})
-	comment := synthesis.GitHubComment
-	require.NoError(t, err)
-	assert.Contains(t, comment, "Synthesis unavailable")
-	assert.Contains(t, comment, "Finding A")
-	assert.Contains(t, comment, "Finding B")
-}
-
-func TestSynthesize_MixedSuccessAndFailure(t *testing.T) {
-	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found vulnerability",
-		},
-		{
-			Agent:      "gemini",
-			ReviewType: "security",
-			Status:     "failed",
-			Error:      "agent crashed",
-		},
-	}
-
-	synthesis, err := Synthesize(
-		t.Context(), results, SynthesizeOpts{
-			Agent:   "nonexistent-synthesis-agent",
-			HeadSHA: "abc123456789",
-		})
-	comment := synthesis.GitHubComment
-	require.NoError(t, err)
-
-	// Should fall back to raw format since synthesis agent
-	// doesn't exist
-	assertContains(t, comment, "Combined Review")
 }
 
 func TestSynthesize_PassesGitRefToAgent(t *testing.T) {
 	t.Parallel()
-	cap := newCapturingAgent()
+	var capturedGitRef string
+	cap := &mockAgent{
+		name: "capture",
+		reviewFn: func(_ context.Context, _, gitRef, _ string, _ io.Writer) (string, error) {
+			capturedGitRef = gitRef
+			return validSynthesisJSON, nil
+		},
+	}
 	agent.RegisterForTest(t, cap)
 
 	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found issue A",
-		},
-		{
-			Agent:      "codex",
-			ReviewType: "design",
-			Status:     "done",
-			Output:     "Design looks good",
-		},
+		{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found issue A"},
+		{Agent: "codex", ReviewType: "design", Status: "done", Output: "Design looks good"},
 	}
 
-	_, err := Synthesize(
-		t.Context(), results, SynthesizeOpts{
-			Agent:   "capture",
-			GitRef:  "aaa111..bbb222",
-			HeadSHA: "bbb222",
-		})
+	_, err := Synthesize(t.Context(), results, SynthesizeOpts{
+		Agent: "capture", GitRef: "aaa111..bbb222", HeadSHA: "bbb222",
+	})
 	require.NoError(t, err)
-	assert.Equal(t, "aaa111..bbb222", cap.capturedGitRef, "gitRef")
+	assert.Equal(t, "aaa111..bbb222", capturedGitRef, "gitRef")
 }
 
 func TestSynthesize_UsesReviewEntrypoint(t *testing.T) {
 	t.Parallel()
-	synth := newSynthesisEntrypointAgent()
+	var (
+		reviewCalled bool
+		synthPrompt  string
+	)
+	synth := &mockAgent{
+		name: "synthesis-entrypoint",
+		reviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+			reviewCalled = true
+			synthPrompt = prompt
+			return validSynthesisJSON, nil
+		},
+	}
 	agent.RegisterForTest(t, synth)
 
 	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "default",
-			Status:     "done",
-			Output:     "Found issue A",
-		},
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found issue B",
-		},
+		{Agent: "codex", ReviewType: "default", Status: "done", Output: "Found issue A"},
+		{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found issue B"},
 	}
 
 	synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{
-		Agent:   "synthesis-entrypoint",
-		GitRef:  "aaa111..bbb222",
-		HeadSHA: "bbb222",
+		Agent: "synthesis-entrypoint", GitRef: "aaa111..bbb222", HeadSHA: "bbb222",
 	})
-	comment := synthesis.GitHubComment
 	require.NoError(t, err)
-	assertContains(t, comment, "`file.go:1`: combined\n\n  **Fix:** fix")
-	assert.True(t, synth.reviewCalled, "synthesis uses the ordinary review entrypoint")
-	assertContains(t, synth.synthPrompt, "Found issue A")
-	assert.NotContains(t, synth.synthPrompt, "Review the code changes in commit")
+	assert.Contains(t, synthesis.GitHubComment, "`file.go:1`: combined\n\n  **Fix:** fix")
+	assert.True(t, reviewCalled, "synthesis uses the ordinary review entrypoint")
+	assert.Contains(t, synthPrompt, "Found issue A")
+	assert.NotContains(t, synthPrompt, "Review the code changes in commit")
 }
 
 func TestSynthesizeFiltersStructuredResultWithoutReparsingSummary(t *testing.T) {
@@ -623,32 +483,27 @@ func TestSynthesizeGroupsVisibleFindings(t *testing.T) {
 func TestSynthesize_EmptyAgentAutoSelectsAvailableAgent(t *testing.T) {
 	t.Setenv("PATH", "")
 
-	synth := newSynthesisEntrypointAgent()
+	var reviewCalled bool
+	synth := &mockAgent{
+		name: "synthesis-entrypoint",
+		reviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			reviewCalled = true
+			return validSynthesisJSON, nil
+		},
+	}
 	agent.RegisterForTest(t, synth)
 
 	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "default",
-			Status:     "done",
-			Output:     "Found issue A",
-		},
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "Found issue B",
-		},
+		{Agent: "codex", ReviewType: "default", Status: "done", Output: "Found issue A"},
+		{Agent: "codex", ReviewType: "security", Status: "done", Output: "Found issue B"},
 	}
 
 	synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{
-		GitRef:  "aaa111..bbb222",
-		HeadSHA: "bbb222",
+		GitRef: "aaa111..bbb222", HeadSHA: "bbb222",
 	})
-	comment := synthesis.GitHubComment
 	require.NoError(t, err)
-	assertContains(t, comment, "`file.go:1`: combined\n\n  **Fix:** fix")
-	assert.True(t, synth.reviewCalled, "synthesis uses the ordinary review entrypoint")
+	assert.Contains(t, synthesis.GitHubComment, "`file.go:1`: combined\n\n  **Fix:** fix")
+	assert.True(t, reviewCalled, "synthesis uses the ordinary review entrypoint")
 }
 
 func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
@@ -657,7 +512,7 @@ func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
 
 	var seenAgent string
 	var seenCfg *config.Config
-	cap := newCapturingAgent()
+	cap := &mockAgent{name: "capture", output: validSynthesisJSON}
 	getAvailableWithConfig = func(repoPath string, agentName string, cfg *config.Config, backups ...string) (agent.Agent, error) {
 		seenAgent = agentName
 		seenCfg = cfg
@@ -665,36 +520,20 @@ func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
 	}
 
 	cfg := &config.Config{ACP: config.ACPAgentConfigs{
-		"custom-acp": {
-			Command: "acp-agent",
-		},
+		"custom-acp": {Command: "acp-agent"},
 	}}
 	results := []ReviewResult{
-		{
-			Agent:      "codex",
-			ReviewType: "security",
-			Status:     "done",
-			Output:     "issue A",
-		},
-		{
-			Agent:      "codex",
-			ReviewType: "design",
-			Status:     "done",
-			Output:     "issue B",
-		},
+		{Agent: "codex", ReviewType: "security", Status: "done", Output: "issue A"},
+		{Agent: "codex", ReviewType: "design", Status: "done", Output: "issue B"},
 	}
 
 	synthesis, err := Synthesize(t.Context(), results, SynthesizeOpts{
-		Agent:        "custom-acp",
-		GlobalConfig: cfg,
-		HeadSHA:      "abc123",
-		GitRef:       "abc123..def456",
+		Agent: "custom-acp", GlobalConfig: cfg, HeadSHA: "abc123", GitRef: "abc123..def456",
 	})
-	comment := synthesis.GitHubComment
 	require.NoError(t, err)
 	require.Equal(t, "custom-acp", seenAgent, "resolver agent")
 	require.Same(t, cfg, seenCfg, "resolver cfg pointer mismatch")
-	assertContains(t, comment, "`file.go:1`: combined\n\n  **Fix:** fix")
+	assert.Contains(t, synthesis.GitHubComment, "`file.go:1`: combined\n\n  **Fix:** fix")
 }
 
 func TestSynthesisDisplayPolicyAcrossOutcomes(t *testing.T) {

@@ -73,11 +73,7 @@ func TestWorkerPoolCancelRunningJob(t *testing.T) {
 	tc.assertJobStatus(t, job.ID, storage.JobStatusRunning)
 
 	// Cancel the job
-	if err := tc.DB.CancelJob(job.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CancelJob failed: %v", err)
-	}
+	require.NoError(t, tc.DB.CancelJob(job.ID), "CancelJob failed")
 	tc.Pool.CancelJob(job.ID)
 
 	// Stop waits for the worker to finish handling the canceled job.

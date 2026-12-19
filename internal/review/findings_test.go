@@ -360,7 +360,7 @@ func TestFormatCommentLeavesKindAndTopicOut(t *testing.T) {
 		Verdict: structuredreview.VerdictFail, Findings: []structuredreview.Finding{defect, test},
 	}
 
-	got := FormatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
+	got := formatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
 
 	assert := assert.New(t)
 	assert.Contains(got, "- `a.go:3`: Nil map write.")

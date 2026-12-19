@@ -19,28 +19,6 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-type fileSynthesisAgent struct {
-	commonMockAgent
-	read func(string, string) (string, error)
-}
-
-func (a *fileSynthesisAgent) Name() string        { return "test" }
-func (a *fileSynthesisAgent) CommandLine() string { return "test" }
-func (a *fileSynthesisAgent) Review(_ context.Context, repo, _, prompt string, _ io.Writer) (string, error) {
-	return a.read(repo, prompt)
-}
-
-type fileSchemaSynthesisAgent struct{ *fileSynthesisAgent }
-
-func (a *fileSchemaSynthesisAgent) ClassifyWithSchema(context.Context, string, string, string, jsontext.Value, io.Writer) (jsontext.Value, error) {
-	return nil, errors.New("file inputs cannot use classifier tools")
-}
-
-func (a *fileSchemaSynthesisAgent) ReviewWithSchema(_ context.Context, repo, _, prompt string, schema jsontext.Value, _ io.Writer) (jsontext.Value, error) {
-	result, err := a.read(repo, prompt)
-	return jsontext.Value(result), err
-}
-
 func TestSynthesisReadsCompleteReviewsFromFiles(t *testing.T) {
 	for _, schema := range []bool{false, true} {
 		for _, fail := range []bool{false, true} {
@@ -52,9 +30,7 @@ func TestSynthesisReadsCompleteReviewsFromFiles(t *testing.T) {
 					{Status: ResultDone, Output: strings.Repeat("second review\n", 1500) + "finding at end two"},
 				}
 				var files []string
-				a := &fileSynthesisAgent{}
-				a.self = a
-				a.read = func(gotRepo, prompt string) (string, error) {
+				read := func(gotRepo, prompt string) (string, error) {
 					assert.Equal(t, repo, gotRepo)
 					assert.Less(t, len(prompt), 4096)
 					assert.Contains(t, prompt, "Read the complete task prompt")
@@ -71,9 +47,21 @@ func TestSynthesisReadsCompleteReviewsFromFiles(t *testing.T) {
 					}
 					return `{"schema_version":4,"summary":"combined","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.8,"problem":"finding at end two","fix":"fix","file":null,"start_line":null,"end_line":null,"sources":[2]}]}`, nil
 				}
-				var selected agent.Agent = a
+				base := mockAgent{
+					name: "test",
+					reviewFn: func(_ context.Context, gotRepo, _, prompt string, _ io.Writer) (string, error) {
+						return read(gotRepo, prompt)
+					},
+				}
+				var selected agent.Agent = &base
 				if schema {
-					selected = &fileSchemaSynthesisAgent{a}
+					selected = &structuredBatchAgent{
+						mockAgent: base,
+						schemaFn: func(_ context.Context, gotRepo, _, prompt string, _ jsontext.Value, _ io.Writer) (jsontext.Value, error) {
+							result, err := read(gotRepo, prompt)
+							return jsontext.Value(result), err
+						},
+					}
 				}
 				doc, _, err := RunSynthesisAgent(t.Context(), selected, reviews, BuildSynthesisPrompt(reviews, false, ""), "", nil, SynthesisHooks{
 					ConfigRepoPath: repo,
@@ -113,18 +101,19 @@ func TestSynthesisUsesConfigPathResolvedWithCheckout(t *testing.T) {
 	))
 	reviews := []ReviewResult{{Status: ResultDone, Output: strings.Repeat("finding ", 100)}}
 	fullPrompt := BuildSynthesisPrompt(reviews, false, "")
-	a := &fileSynthesisAgent{}
-	a.self = a
-	a.read = func(gotRepo, prompt string) (string, error) {
-		assert.Equal(t, repo, gotRepo)
-		assert.Contains(t, prompt, "Read the complete task prompt")
-		files, err := filepath.Glob(filepath.Join(repo, "review-snapshots", "*", "prompt.md"))
-		require.NoError(t, err)
-		require.Len(t, files, 1)
-		content, err := os.ReadFile(files[0])
-		require.NoError(t, err)
-		assert.Equal(t, fullPrompt, string(content))
-		return `{"schema_version":4,"summary":"combined","verdict":"pass","findings":[]}`, nil
+	a := &mockAgent{
+		name: "test",
+		reviewFn: func(_ context.Context, gotRepo, _, prompt string, _ io.Writer) (string, error) {
+			assert.Equal(t, repo, gotRepo)
+			assert.Contains(t, prompt, "Read the complete task prompt")
+			files, err := filepath.Glob(filepath.Join(repo, "review-snapshots", "*", "prompt.md"))
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+			content, err := os.ReadFile(files[0])
+			require.NoError(t, err)
+			assert.Equal(t, fullPrompt, string(content))
+			return `{"schema_version":4,"summary":"combined","verdict":"pass","findings":[]}`, nil
+		},
 	}
 
 	_, _, err := RunSynthesisAgent(t.Context(), a, reviews, fullPrompt, "", nil, SynthesisHooks{

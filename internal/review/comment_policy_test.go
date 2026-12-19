@@ -53,7 +53,7 @@ func TestCommentMaxFindings(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 			assert.Empty(t, prepared.nits)
 			assert.Empty(t, prepared.unlikely)
-			body := FormatComment(prepared)
+			body := formatComment(prepared)
 			if tc.omitted != "" {
 				assert.Contains(t, body, tc.omitted)
 			} else {
@@ -64,8 +64,8 @@ func TestCommentMaxFindings(t *testing.T) {
 		})
 	}
 	prose := "### High\nFirst\n\n### High\nSecond"
-	assert.Equal(t, prose, FormatComment(PrepareComment(CommentConfig{MaxFindings: 1}, ReviewResult{Output: prose})))
-	assert.Contains(t, FormatComment(PrepareComment(CommentConfig{MinSeverity: "high", MaxFindings: 1}, ReviewResult{Output: prose})), "Second")
+	assert.Equal(t, prose, formatComment(PrepareComment(CommentConfig{MaxFindings: 1}, ReviewResult{Output: prose})))
+	assert.Contains(t, formatComment(PrepareComment(CommentConfig{MinSeverity: "high", MaxFindings: 1}, ReviewResult{Output: prose})), "Second")
 }
 
 func TestCommentCleanMetadata(t *testing.T) {
@@ -170,7 +170,7 @@ func TestCommentMinConfidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prepared := PrepareComment(CommentConfig{MinSeverity: tc.minSeverity, MinConfidence: 0.7}, ReviewResult{Structured: &StructuredReview{Findings: tc.findings}})
 			assert.True(t, prepared.IsClean())
-			assert.Equal(t, "**Verdict:** "+tc.message+"\n", FormatComment(prepared))
+			assert.Equal(t, "**Verdict:** "+tc.message+"\n", formatComment(prepared))
 		})
 	}
 }
@@ -183,7 +183,7 @@ func TestCommentFold(t *testing.T) {
 			{Severity: "medium", Nit: true, Problem: "Medium nit"},
 			{Severity: "medium", Unlikely: true, Problem: "Medium unlikely"},
 		}}
-		body := FormatComment(PrepareComment(CommentConfig{MinSeverity: "medium"}, ReviewResult{Structured: &doc}))
+		body := formatComment(PrepareComment(CommentConfig{MinSeverity: "medium"}, ReviewResult{Structured: &doc}))
 		assert.NotContains(t, body, "Low nit")
 		assert.NotContains(t, body, "Low unlikely")
 		assert.Contains(t, body, "Medium nit")
@@ -196,15 +196,15 @@ func TestCommentFold(t *testing.T) {
 		{Severity: "medium", Problem: "rare", Unlikely: true},
 		{Severity: "medium", Problem: "another"},
 	}}
-	mixed := FormatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
+	mixed := formatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
 	assert.Contains(t, mixed, "2 findings shown; 3 folded findings")
 	assert.Less(t, strings.Index(mixed, "another"), strings.Index(mixed, "<details>"))
 	assert.Greater(t, strings.Index(mixed, "rename variable"), strings.Index(mixed, "<details>"))
 	assert.Contains(t, mixed, "2 nits and 1 unlikely finding hidden")
 	folded := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: doc.Findings[1:3]}})
 	assert.True(t, folded.IsClean())
-	assert.Contains(t, FormatComment(folded), "Changes require fixes before merge.")
-	assert.Contains(t, FormatComment(folded), "0 findings shown; 2 folded findings")
+	assert.Contains(t, formatComment(folded), "Changes require fixes before merge.")
+	assert.Contains(t, formatComment(folded), "0 findings shown; 2 folded findings")
 	visible := PrepareComment(CommentConfig{}, ReviewResult{Structured: &StructuredReview{Findings: []StructuredFinding{
 		{Severity: "high", Problem: "high rare", Unlikely: true},
 		{Severity: "critical", Problem: "critical rare", Unlikely: true},
@@ -212,7 +212,7 @@ func TestCommentFold(t *testing.T) {
 		{Severity: "medium", Topic: "security", Problem: "medium security", Unlikely: true},
 	}}})
 	assert.False(t, visible.IsClean())
-	visibleBody := FormatComment(visible)
+	visibleBody := formatComment(visible)
 	assert.Contains(t, visibleBody, "4 findings")
 	assert.NotContains(t, visibleBody, "<details>")
 }
@@ -224,7 +224,7 @@ func TestCommentShowAll(t *testing.T) {
 		{Severity: "low", Kind: "defect", Confidence: .88, Problem: "below floor"},
 		{Severity: "high", Problem: "unscored", Unlikely: true},
 	}}
-	showAll := FormatComment(PrepareComment(CommentConfig{ShowAll: true, MinSeverity: "high", MinConfidence: .95, MaxFindings: 1}, ReviewResult{Structured: &confidenceDoc}))
+	showAll := formatComment(PrepareComment(CommentConfig{ShowAll: true, MinSeverity: "high", MinConfidence: .95, MaxFindings: 1}, ReviewResult{Structured: &confidenceDoc}))
 	assert.Contains(t, showAll, "filtered nit")
 	assert.Contains(t, showAll, "filtered rare")
 	assert.Contains(t, showAll, "4 findings shown; 0 folded findings")
@@ -241,7 +241,7 @@ func TestCommentShowAll(t *testing.T) {
 				doc := StructuredReview{Findings: tc.findings}
 				prepared := PrepareComment(CommentConfig{ShowAll: true, MinSeverity: "high"}, ReviewResult{Structured: &doc})
 				assert.False(t, prepared.IsClean())
-				body := FormatComment(prepared)
+				body := formatComment(prepared)
 				assert.Contains(t, body, tc.verdict)
 				assert.Contains(t, body, "Low issue")
 			})
@@ -255,7 +255,7 @@ func TestCommentShowAll(t *testing.T) {
 			{Output: prose},
 			{StructuredOutput: jsontext.Value(`{"schema_version":0,"legacy":{"markdown":"### High\nHigh issue.\n\n### Low\nLow issue.","recorded_verdict":false}}`)},
 		} {
-			output := FormatComment(PrepareComment(policy, result))
+			output := formatComment(PrepareComment(policy, result))
 			assert.Contains(t, output, "High issue")
 			assert.NotContains(t, output, "Low issue")
 		}
@@ -273,7 +273,7 @@ func TestCommentFoldEscapesDetailsTags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := StructuredReview{Findings: []StructuredFinding{{Severity: "low", Nit: true, Problem: tc.problem, Fix: tc.fix}}}
-			body := FormatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
+			body := formatComment(PrepareComment(CommentConfig{}, ReviewResult{Structured: &doc}))
 			var rendered bytes.Buffer
 			source := []byte(body)
 			require.NoError(t, html.New(html.WithUnsafe()).Render(&rendered, source, parser.New().Parse(source)))
