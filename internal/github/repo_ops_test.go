@@ -342,7 +342,7 @@ func TestNewClient_UsesCustomHTTPClient(t *testing.T) {
 }
 
 func TestCloneURL_DoesNotEmbedToken(t *testing.T) {
-	plain, err := CloneURL("owner/repo")
+	plain, err := CloneURLForBase("owner/repo", "")
 	require.NoError(t, err)
 	assert.Equal(t, "https://github.com/owner/repo.git", plain)
 }
@@ -382,7 +382,7 @@ func TestHostnameFromAPIBaseURL_RespectsGHHost(t *testing.T) {
 func TestGitAuthEnv_UsesTransientExtraHeader(t *testing.T) {
 	baseEnv := []string{"PATH=" + os.Getenv("PATH")}
 
-	env := GitAuthEnv(baseEnv, "abc123")
+	env := GitAuthEnvForBase(baseEnv, "abc123", "")
 	joined := strings.Join(env, "\n")
 
 	assert.Contains(t, joined, "GIT_CONFIG_COUNT=1")

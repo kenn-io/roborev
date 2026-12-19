@@ -332,7 +332,7 @@ func TestApplyClassifyVerdict_SkipBroadcastsTerminalEvent(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-skip", claimed, false, "trivial diff")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-skip", claimed, false, "trivial diff")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.completed broadcast after classify skip")
@@ -362,7 +362,7 @@ func TestApplyClassifyVerdict_PromoteDoesNotBroadcast(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-promote", claimed, true, "worth reviewing")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-promote", claimed, true, "worth reviewing")
 
 	_, ok := waitForEvent(t, ch, 200*time.Millisecond) //nolint:kennlint // deadlinetest: bounded absence check; promoting a job must emit no terminal event
 	assert.False(t, ok, "promote path must not broadcast a terminal event")
@@ -390,7 +390,7 @@ func TestCompleteClassifyAsSkip_BroadcastsTerminalEvent(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.completeClassifyAsSkip("worker-fail", claimed, "classifier timed out", "exec: timeout")
+	tc.Pool.completeClassifyAsSkipContext(t.Context(), "worker-fail", claimed, "classifier timed out", "exec: timeout")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.completed broadcast after classifier failure skip")
@@ -437,7 +437,7 @@ func TestApplyClassifyVerdict_PromoteFailureMarksJobFailed(t *testing.T) {
 
 	_, ch := tc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-promote-fail", claimed, true, "")
+	tc.Pool.applyClassifyVerdictContext(t.Context(), "worker-promote-fail", claimed, true, "")
 
 	ev, ok := waitForEvent(t, ch, 1*time.Second)
 	require.True(t, ok, "expected review.failed broadcast after promote DB failure")
@@ -452,71 +452,50 @@ func TestApplyClassifyVerdict_PromoteFailureMarksJobFailed(t *testing.T) {
 		"job must transition out of running to failed")
 }
 
-func TestApplyClassifyVerdict_SkipMarkFailureMarksJobFailed(t *testing.T) {
-	// Same recovery contract on the clean-skip path: if
-	// MarkClassifyAsSkippedDesign fails, the row is marked 'failed'
-	// rather than left stranded in 'running'.
-	tc := newWorkerTestContext(t, 1)
+func TestClassifySkipMarkFailureMarksJobFailed(t *testing.T) {
+	// Both skip paths recover from a DB failure on Mark: the row is marked
+	// 'failed' rather than left stranded in 'running'.
+	for _, tc := range []struct {
+		name    string
+		skip    func(*WorkerPool, context.Context, string, *storage.ReviewJob)
+		wantErr string
+	}{
+		{"clean verdict", func(p *WorkerPool, ctx context.Context, worker string, job *storage.ReviewJob) {
+			p.applyClassifyVerdictContext(ctx, worker, job, false, "trivial diff")
+		}, "mark classify as skipped"},
+		{"classifier failure", func(p *WorkerPool, ctx context.Context, worker string, job *storage.ReviewJob) {
+			p.completeClassifyAsSkipContext(ctx, worker, job, "classifier timed out", "exec: timeout after 30s")
+		}, "mark classify as skipped (failure path)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wc := newWorkerTestContext(t, 1)
 
-	_, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, "eeee", "Author", "s", time.Now())
-	require.NoError(t, err)
-	jobID, err := tc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:     tc.Repo.ID,
-		GitRef:     "eeee",
-		JobType:    storage.JobTypeClassify,
-		ReviewType: "design",
-	})
-	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob("worker-skip-fail")
-	require.NoError(t, err)
+			_, err := wc.DB.GetOrCreateCommit(wc.Repo.ID, "eeee", "Author", "s", time.Now())
+			require.NoError(t, err)
+			jobID, err := wc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
+				RepoID:     wc.Repo.ID,
+				GitRef:     "eeee",
+				JobType:    storage.JobTypeClassify,
+				ReviewType: "design",
+			})
+			require.NoError(t, err)
+			claimed, err := wc.DB.ClaimJob("worker-skip-fail")
+			require.NoError(t, err)
 
-	breakClassifySource(t, tc, claimed.ID)
+			breakClassifySource(t, wc, claimed.ID)
 
-	_, ch := tc.Broadcaster.Subscribe("")
+			_, ch := wc.Broadcaster.Subscribe("")
 
-	tc.Pool.applyClassifyVerdict("worker-skip-fail", claimed, false, "trivial diff")
+			tc.skip(wc.Pool, t.Context(), "worker-skip-fail", claimed)
 
-	ev, ok := waitForEvent(t, ch, 1*time.Second)
-	require.True(t, ok, "expected review.failed broadcast after skip-mark DB failure")
-	assert.Equal(t, "review.failed", ev.Type)
-	assert.Contains(t, ev.Error, "mark classify as skipped")
+			ev, ok := waitForEvent(t, ch, 1*time.Second)
+			require.True(t, ok, "expected review.failed broadcast after skip-mark DB failure")
+			assert.Equal(t, "review.failed", ev.Type)
+			assert.Contains(t, ev.Error, tc.wantErr)
 
-	got, err := tc.DB.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusFailed, got.Status)
-}
-
-func TestCompleteClassifyAsSkip_MarkFailureMarksJobFailed(t *testing.T) {
-	// The classifier-failure skip path must also recover from a DB
-	// failure on Mark — otherwise a transient error during the
-	// degrade-to-skip step strands the row.
-	tc := newWorkerTestContext(t, 1)
-
-	_, err := tc.DB.GetOrCreateCommit(tc.Repo.ID, "ffff", "Author", "s", time.Now())
-	require.NoError(t, err)
-	jobID, err := tc.DB.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:     tc.Repo.ID,
-		GitRef:     "ffff",
-		JobType:    storage.JobTypeClassify,
-		ReviewType: "design",
-	})
-	require.NoError(t, err)
-	claimed, err := tc.DB.ClaimJob("worker-classifier-fail")
-	require.NoError(t, err)
-
-	breakClassifySource(t, tc, claimed.ID)
-
-	_, ch := tc.Broadcaster.Subscribe("")
-
-	tc.Pool.completeClassifyAsSkip("worker-classifier-fail", claimed,
-		"classifier timed out", "exec: timeout after 30s")
-
-	ev, ok := waitForEvent(t, ch, 1*time.Second)
-	require.True(t, ok, "expected review.failed broadcast after failure-skip DB failure")
-	assert.Equal(t, "review.failed", ev.Type)
-	assert.Contains(t, ev.Error, "mark classify as skipped (failure path)")
-
-	got, err := tc.DB.GetJobByID(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusFailed, got.Status)
+			got, err := wc.DB.GetJobByID(jobID)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusFailed, got.Status)
+		})
+	}
 }

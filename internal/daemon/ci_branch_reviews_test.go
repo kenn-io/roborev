@@ -633,50 +633,38 @@ func TestCIDefaultBranchReviewsFollowNewDefaultBranchWhenOldOneRemains(t *testin
 	assert.Equal("develop", runs[0].HookBranch())
 }
 
-func TestCIDefaultBranchReviewsFollowNewDefaultBranchInSingleBranchCheckout(t *testing.T) {
-	h := newBranchReviewHarness(t)
-	// A registered checkout can fetch only the branch it was cloned from.
-	out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "config",
-		"remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main").CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	h.poll(t)
-	h.origin.CheckoutNewBranch("develop")
-	switched := h.origin.CommitFile("app.txt", "develop\n", "first commit on the new default")
+func TestCIDefaultBranchReviewsFollowMovedDefaultBranchInSingleBranchCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		name, branch string
+		move         func(origin *testutil.TestRepo)
+	}{
+		{"new default branch", "develop", func(origin *testutil.TestRepo) { origin.CheckoutNewBranch("develop") }},
+		// Renaming deletes main, the only branch the checkout fetches.
+		{"renamed default branch", "trunk", func(origin *testutil.TestRepo) { origin.Run("branch", "-m", "main", "trunk") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBranchReviewHarness(t)
+			// A registered checkout can fetch only the branch it was cloned from.
+			out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "config",
+				"remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main").CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			h.poll(t)
+			tc.move(h.origin)
+			moved := h.origin.CommitFile("app.txt", "moved\n", "first commit on the new default")
 
-	h.poll(t)
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
-	require.NoError(t, err)
-	require.NotNil(t, cursor)
-	assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "develop", HeadSHA: switched}, *cursor)
+			h.poll(t)
+			cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
+			require.NoError(t, err)
+			require.NotNil(t, cursor)
+			assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: tc.branch, HeadSHA: moved}, *cursor)
 
-	landed := h.origin.CommitFile("app.txt", "next\n", "next commit on the new default")
-	h.poll(t)
-	runs := h.synthesisJobs(t)
-	require.Len(t, runs, 1, "commits on the new default branch are fetched and reviewed")
-	assert.Equal(t, switched+".."+landed, runs[0].GitRef)
-}
-
-func TestCIDefaultBranchReviewsFollowRenamedDefaultBranchInSingleBranchCheckout(t *testing.T) {
-	h := newBranchReviewHarness(t)
-	out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "config",
-		"remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main").CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	h.poll(t)
-	// Renaming deletes main, the only branch the checkout fetches.
-	h.origin.Run("branch", "-m", "main", "trunk")
-	renamed := h.origin.CommitFile("app.txt", "renamed\n", "landed after the rename")
-
-	h.poll(t)
-	cursor, err := h.db.GetCIBranchCursor(t.Context(), branchReviewRepo)
-	require.NoError(t, err)
-	require.NotNil(t, cursor)
-	assert.Equal(t, storage.CIBranchCursor{GithubRepo: branchReviewRepo, Branch: "trunk", HeadSHA: renamed}, *cursor)
-
-	landed := h.origin.CommitFile("app.txt", "next\n", "next")
-	h.poll(t)
-	runs := h.synthesisJobs(t)
-	require.Len(t, runs, 1)
-	assert.Equal(t, renamed+".."+landed, runs[0].GitRef)
+			landed := h.origin.CommitFile("app.txt", "next\n", "next commit on the new default")
+			h.poll(t)
+			runs := h.synthesisJobs(t)
+			require.Len(t, runs, 1, "commits on the new default branch are fetched and reviewed")
+			assert.Equal(t, moved+".."+landed, runs[0].GitRef)
+		})
+	}
 }
 
 func TestCIDefaultBranchReviewsReportFetchFailures(t *testing.T) {

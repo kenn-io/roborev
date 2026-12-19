@@ -240,18 +240,7 @@ func TestTokenCostReconcilerRecoversSessionFromJobLogAtStartup(t *testing.T) {
 		job.ID, "codex", "prompt", "No issues found.",
 	))
 
-	logPath := JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"recovered-session"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":1024,`+
-			`"output_tokens":64}}`+"\n",
-	), 0o600))
-	// Filesystem write timestamps can lag the nanosecond-precision job start.
-	// Give this current-attempt fixture an explicit, whole-second timestamp.
-	require.NotNil(t, job.StartedAt)
-	logTime := job.StartedAt.Add(time.Second).Truncate(time.Second)
-	require.NoError(t, os.Chtimes(logPath, logTime, logTime))
+	writeCodexUsageLog(t, job, "recovered-session", 1024, 0, 64)
 
 	tc.Pool.tokenUsageFetcher = func(_ context.Context, sessionID string) (*tokens.Usage, error) {
 		assert.Equal(t, "recovered-session", sessionID)
@@ -323,15 +312,9 @@ func TestTokenCostReconcilerRejectsJobLogFromPriorAttempt(t *testing.T) {
 	completed, err := tc.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
 	require.NotNil(t, completed.StartedAt)
-	logPath := JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"prior-session"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":512,`+
-			`"output_tokens":32}}`+"\n",
-	), 0o600))
+	writeCodexUsageLog(t, completed, "prior-session", 512, 0, 32)
 	priorAttempt := completed.StartedAt.Add(-time.Minute)
-	require.NoError(t, os.Chtimes(logPath, priorAttempt, priorAttempt))
+	require.NoError(t, os.Chtimes(JobLogPath(job.ID), priorAttempt, priorAttempt))
 
 	tc.Pool.recoverTokenUsageLogs(t.Context())
 
@@ -609,11 +592,7 @@ func TestTokenCostPageHandlesBatchFailures(t *testing.T) {
 			logMessage:          "batch usage lookup",
 			wantDue:             0,
 		},
-		{
-			name:        "batch cancellation leaves candidates due",
-			cancelBatch: true,
-			wantDue:     2,
-		},
+		{name: "batch cancellation leaves candidates due", cancelBatch: true, wantDue: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			worker := newWorkerTestContext(t, 1)

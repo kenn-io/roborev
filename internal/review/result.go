@@ -181,22 +181,6 @@ func truncateFold(body string, fold *CommentFold, limit int, suffix string) stri
 	return TrimPartialRune(body[:min(fold.Start, budget)]) + notice + suffix
 }
 
-// OutputTruncSuffix marks a single review's output as cut short. It is
-// deliberately not CommentTruncSuffix: this is one section being capped inside a
-// larger body, not the comment as a whole hitting the forge's size limit.
-const OutputTruncSuffix = "\n\n...(truncated)"
-
-// TruncateOutput caps one review's output at limit, appending OutputTruncSuffix
-// and keeping the cut UTF-8 safe. limit is the budget for the output itself, so
-// the suffix sits outside it — unlike TruncateComment, where the suffix has to
-// fit inside a hard cap.
-func TruncateOutput(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	return TrimPartialRune(s[:limit]) + OutputTruncSuffix
-}
-
 // TrimPartialRune removes a trailing incomplete UTF-8 sequence that
 // may result from slicing a string at an arbitrary byte offset. Only
 // the last rune is inspected — pre-existing invalid bytes elsewhere

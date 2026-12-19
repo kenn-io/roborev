@@ -63,24 +63,43 @@ func (f *fakeSchemaAgent) ClassifyWithSchema(
 	return f.result, f.err
 }
 
-func TestClassifierAdapter_Yes(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{
-		result: []byte(`{"design_review": true, "reason": "new package"}`),
-	}, 20*1024, nil)
-	yes, reason, err := ad.Decide(t.Context(), autotype.Input{})
-	require.NoError(t, err)
-	assert.True(t, yes)
-	assert.Equal(t, "new package", reason)
-}
-
-func TestClassifierAdapter_No(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{
-		result: []byte(`{"design_review": false, "reason": "local fix"}`),
-	}, 20*1024, nil)
-	yes, reason, err := ad.Decide(t.Context(), autotype.Input{})
-	require.NoError(t, err)
-	assert.False(t, yes)
-	assert.Equal(t, "local fix", reason)
+func TestClassifierAdapterDecide(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		result     string
+		err        error
+		wantYes    bool
+		wantReason string
+		wantErr    string
+	}{
+		{name: "yes", result: `{"design_review": true, "reason": "new package"}`, wantYes: true, wantReason: "new package"},
+		{name: "no", result: `{"design_review": false, "reason": "local fix"}`, wantReason: "local fix"},
+		{name: "agent error", err: errors.New("boom"), wantErr: "boom"},
+		{name: "invalid JSON", result: `not json`, wantErr: "invalid"},
+		{
+			name:       "reason is truncated",
+			result:     `{"design_review":false,"reason":"` + strings.Repeat("a", 1000) + `"}`,
+			wantReason: strings.Repeat("a", classifyReasonMaxLen),
+		},
+		{
+			// BEL is dropped and the newline folds to a space.
+			name:       "reason loses control characters",
+			result:     `{"design_review":false,"reason":"hello\u0007world\nlocal"}`,
+			wantReason: "helloworld local",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ad := newClassifierAdapter(&fakeSchemaAgent{result: []byte(tc.result), err: tc.err}, 20*1024, nil)
+			yes, reason, err := ad.Decide(t.Context(), autotype.Input{})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantYes, yes)
+			assert.Equal(t, tc.wantReason, reason)
+		})
+	}
 }
 
 func TestClassifierAdapter_ForwardsProgressOutput(t *testing.T) {
@@ -96,18 +115,6 @@ func TestClassifierAdapter_ForwardsProgressOutput(t *testing.T) {
 	assert.False(t, yes)
 	assert.Equal(t, "local fix", reason)
 	assert.Equal(t, "classifier progress\n", out.String())
-}
-
-func TestClassifierAdapter_AgentError(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{err: errors.New("boom")}, 20*1024, nil)
-	_, _, err := ad.Decide(t.Context(), autotype.Input{})
-	assert.ErrorContains(t, err, "boom")
-}
-
-func TestClassifierAdapter_InvalidJSON(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{result: []byte(`not json`)}, 20*1024, nil)
-	_, _, err := ad.Decide(t.Context(), autotype.Input{})
-	assert.ErrorContains(t, err, "invalid")
 }
 
 func TestClassifierAdapter_MarksInvocationOnlyAfterPromptBuild(t *testing.T) {
@@ -179,29 +186,6 @@ func TestDecodeClassifyResult(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "design_review")
 	})
-}
-
-func TestClassifierAdapter_SanitizesReason_Length(t *testing.T) {
-	long := strings.Repeat("a", 1000)
-	ad := newClassifierAdapter(&fakeSchemaAgent{
-		result: []byte(`{"design_review":false,"reason":"` + long + `"}`),
-	}, 20*1024, nil)
-	_, reason, err := ad.Decide(t.Context(), autotype.Input{})
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(reason), classifyReasonMaxLen)
-}
-
-func TestClassifierAdapter_SanitizesReason_StripsControlChars(t *testing.T) {
-	ad := newClassifierAdapter(&fakeSchemaAgent{
-		result: []byte(`{"design_review":false,"reason":"hello\u0007world\nlocal"}`),
-	}, 20*1024, nil)
-	_, reason, err := ad.Decide(t.Context(), autotype.Input{})
-	require.NoError(t, err)
-	// BEL control char dropped; \n folded to space.
-	assert.NotContains(t, reason, "\x07")
-	assert.NotContains(t, reason, "\n")
-	assert.Contains(t, reason, "hello")
-	assert.Contains(t, reason, "world")
 }
 
 func TestClassifierAdapter_RespectsMaxBytes(t *testing.T) {
