@@ -341,47 +341,55 @@ describe("createLogStore", () => {
 
   it("reconciles partial output before reconnecting without duplicates", async () => {
     vi.useFakeTimers();
+    const bothLines = [
+      { text: "first", line_type: "text" },
+      { text: "second", line_type: "text" },
+    ];
+    let online = false;
+    let streamRequests = 0;
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response('{"type":"line","text":"first","line_type":"text"}\n', {
+      .mockImplementation(async (input) => {
+        const streamed = new URL(requestURL(input)).searchParams.has("stream");
+        if (streamed) streamRequests += 1;
+        if (streamed && streamRequests === 1) {
+          // The live stream emits output, then drops before completing.
+          return new Response(
+            '{"type":"line","text":"first","line_type":"text"}\n',
+            { status: 200 },
+          );
+        }
+        if (!online) return new Response(null, { status: 503 });
+        if (streamed) {
+          return ndjsonResponse(
+            bothLines.map((line) => ({ type: "line", ...line })),
+          );
+        }
+        return new Response(JSON.stringify({ lines: bothLines }), {
           status: 200,
-        }),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            lines: [
-              { text: "first", line_type: "text" },
-              { text: "second", line_type: "text" },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        ndjsonResponse([
-          { type: "line", text: "first", line_type: "text" },
-          { type: "line", text: "second", line_type: "text" },
-        ]),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            lines: [
-              { text: "first", line_type: "text" },
-              { text: "second", line_type: "text" },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    const store = makeLogStore({ baseUrl: "http://roborev.test" });
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+    const onError = vi.fn();
+    const store = makeLogStore({ baseUrl: "http://roborev.test", onError });
 
     store.startStreaming(80);
-    await vi.advanceTimersByTimeAsync(1_000);
+    // Long enough to exhaust several rounds of reconciliation snapshot retries.
+    await vi.advanceTimersByTimeAsync(10_000);
 
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const snapshotRequests = fetchMock.mock.calls.filter(
+      ([input]) => !new URL(requestURL(input)).searchParams.has("stream"),
+    ).length;
+    expect(snapshotRequests).toBeGreaterThan(3);
+    expect(streamRequests).toBeGreaterThan(1);
+    expect(store.isStreaming()).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+    expect(store.getLines().map((line) => line.text)).toEqual(["first"]);
+
+    online = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onError).not.toHaveBeenCalled();
     expect(store.getLines().map((line) => line.text)).toEqual([
       "first",
       "second",

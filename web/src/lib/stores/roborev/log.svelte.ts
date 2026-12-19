@@ -126,12 +126,20 @@ export function createLogStore(opts: LogStoreOptions) {
             if (failure.status === "queued") {
               appendAfterRequeue = true;
             } else if (lines.length > 0) {
-              await loadSnapshotWithRetry(
-                opts.baseUrl,
-                jobId,
-                setOwnedLines(logOwner),
-                signal,
-              );
+              try {
+                await loadSnapshotWithRetry(
+                  opts.baseUrl,
+                  jobId,
+                  setOwnedLines(logOwner),
+                  signal,
+                );
+              } catch (snapshotFailure) {
+                // A live job keeps reconnecting while the daemon is
+                // unreachable; the replayed stream reconciles the kept lines.
+                if (signal.aborted || !isRetryableLoad(snapshotFailure)) {
+                  throw snapshotFailure;
+                }
+              }
             }
             await sleepAbortable(reconnectDelayMs(reconnectAttempt++), signal);
           }
