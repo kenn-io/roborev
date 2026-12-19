@@ -1,9 +1,7 @@
 package skills
 
 import (
-	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,7 +31,7 @@ func TestInstallSetupReviewWorkflow(t *testing.T) {
 // load and validate as roborev reads it, and its hook panel must resolve to the
 // custom review types it names.
 func TestSetupReviewConfigExampleValidates(t *testing.T) {
-	repo := setupReviewExampleRepo(t, codexSkills, "codex", "# .roborev.toml")
+	repo := setupReviewExampleRepo(t, AgentCodex, "# .roborev.toml")
 	repoCfg, err := config.LoadRepoConfig(repo)
 	require.NoError(t, err)
 	require.NotNil(t, repoCfg)
@@ -70,10 +68,20 @@ func TestSetupReviewConfigExampleValidates(t *testing.T) {
 	}
 }
 
-func setupReviewExampleRepo(t *testing.T, source fs.FS, dir, marker string) string {
+func setupReviewExampleRepo(t *testing.T, agent Agent, marker string) string {
 	t.Helper()
-	content, err := fs.ReadFile(source, path.Join(dir, "roborev-setup-review", "SKILL.md"))
+	spec, ok := lookupAgent(agent)
+	require.True(t, ok)
+	embedded, err := embeddedSkillsForAgent(spec)
 	require.NoError(t, err)
+	var content []byte
+	for _, skill := range embedded {
+		if skill.DirName == "roborev-setup-review" {
+			content = skill.Content
+			break
+		}
+	}
+	require.NotEmpty(t, content, "roborev-setup-review skill not found for %s", agent)
 	example := setupReviewTOMLExample(t, string(content), marker)
 	repo := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".roborev.toml"), []byte(example), 0o644))
@@ -107,17 +115,9 @@ func setupReviewTOMLExample(t *testing.T, content, marker string) string {
 
 // Each distinct embedded setup workflow proposes loadable experiment settings.
 func TestSetupReviewExperimentExampleValidates(t *testing.T) {
-	for _, spec := range []struct {
-		name   string
-		source fs.FS
-	}{
-		{"claude", claudeSkills},
-		{"codex", codexSkills},
-		{"droid", droidSkills},
-		{"grok", grokSkills},
-	} {
-		t.Run(spec.name, func(t *testing.T) {
-			repo := setupReviewExampleRepo(t, spec.source, spec.name, "# Experiment with an immutable success bar")
+	for _, agent := range []Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok} {
+		t.Run(string(agent), func(t *testing.T) {
+			repo := setupReviewExampleRepo(t, agent, "# Experiment with an immutable success bar")
 			cfg, raw, err := config.LoadRepoConfigWithRaw(repo)
 			require.NoError(t, err)
 			require.NoError(t, config.ValidateRepoExperimentConfigs(cfg, raw, nil))

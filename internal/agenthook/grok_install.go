@@ -53,7 +53,7 @@ func planGrokInstall(opts InstallOptions) (kitagenthook.Result, error) {
 	if err != nil {
 		return kitagenthook.Result{}, fmt.Errorf("encode existing Grok Build hook config %s: %w", path, err)
 	}
-	hooks, err := hooksObject(root, path, "Grok Build")
+	hooks, err := objectField(root, "hooks", path, "Grok Build")
 	if err != nil {
 		return kitagenthook.Result{}, err
 	}

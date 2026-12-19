@@ -92,20 +92,25 @@ func TestGeneratePostCommit(t *testing.T) {
 	})
 }
 
-func TestGeneratePostRewrite(t *testing.T) {
+func TestGenerateHooks(t *testing.T) {
 	t.Parallel()
-	content := GeneratePostRewrite()
-	assert.True(t, strings.HasPrefix(content, shebang), "hook should start with #!/bin/sh")
-	assert.Contains(t, content, PostRewriteVersionMarker, "hook should contain version marker")
-	assert.Contains(t, content, "remap --quiet", "hook should call remap --quiet")
-}
-
-func TestGeneratePrePush(t *testing.T) {
-	t.Parallel()
-	content := GeneratePrePush()
-	assert.True(t, strings.HasPrefix(content, shebang))
-	assert.Contains(t, content, PrePushVersionMarker)
-	assert.Contains(t, content, "post-commit --flush-push")
+	cases := []struct {
+		name    string
+		content string
+		marker  string
+		command string
+	}{
+		{hookPostRewrite, GeneratePostRewrite(), PostRewriteVersionMarker, "remap --quiet"},
+		{hookPrePush, GeneratePrePushWithBinary("/usr/local/bin/roborev"), PrePushVersionMarker, "post-commit --flush-push"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.True(t, strings.HasPrefix(tc.content, shebang), "hook should start with #!/bin/sh")
+			assert.Contains(t, tc.content, tc.marker, "hook should contain version marker")
+			assert.Contains(t, tc.content, tc.command)
+		})
+	}
 }
 
 func TestEmbeddablePrePushReplaysStdinToExistingHook(t *testing.T) {
@@ -123,7 +128,7 @@ func TestEmbeddablePrePushReplaysStdinToExistingHook(t *testing.T) {
 
 	hook := embedSnippet(
 		"#!/bin/sh\ncat > \"$DOWNSTREAM_CAPTURE\"\n",
-		generateEmbeddablePrePushWithBinary(fakeRoborev),
+		generateEmbeddableWithBinary(hookPrePush, fakeRoborev),
 	)
 	hookPath := filepath.Join(tmpDir, "pre-push")
 	require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
@@ -181,7 +186,7 @@ func TestEmbeddablePrePushMasksFlushFailureUnderSetE(t *testing.T) {
 	downstreamCapture := filepath.Join(tmpDir, "downstream-ran")
 	hook := embedSnippet(
 		"#!/bin/sh\nset -e\ntouch \"$DOWNSTREAM_CAPTURE\"\n",
-		generateEmbeddablePrePushWithBinary(fakeRoborev),
+		generateEmbeddableWithBinary(hookPrePush, fakeRoborev),
 	)
 	hookPath := filepath.Join(tmpDir, "pre-push")
 	require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
@@ -373,31 +378,29 @@ func stubRoborevPathDeps(t *testing.T, current, pathRoborev string) binaryResolv
 	}
 }
 
-func TestGenerateEmbeddablePostCommit(t *testing.T) {
+func TestGenerateEmbeddableHooks(t *testing.T) {
 	t.Parallel()
-	content := generateEmbeddablePostCommit()
-	assert.False(t, strings.HasPrefix(content, "#!"), "embeddable should not have shebang")
-	assert.Contains(t, content, "_roborev_hook() {", "embeddable should use function wrapper")
-	assert.Contains(t, content, "return 0", "embeddable should use return, not exit")
-	assert.NotContains(t, content, "exit 0", "embeddable must not use exit 0")
-	assert.Contains(t, content, PostCommitVersionMarker, "embeddable should contain version marker")
-	// Ends with function call
-	lines := strings.Split(
-		strings.TrimRight(content, "\n"), "\n",
-	)
-	last := strings.TrimSpace(lines[len(lines)-1])
-	assert.Equal(t, "_roborev_hook", last, "embeddable should end with function call, got: %s", last)
-}
-
-func TestGenerateEmbeddablePostRewrite(t *testing.T) {
-	t.Parallel()
-	content := generateEmbeddablePostRewrite()
-
-	assert.False(t, strings.HasPrefix(content, "#!"), "embeddable should not have shebang")
-	assert.Contains(t, content, "_roborev_remap() {", "embeddable should use function wrapper")
-	assert.Contains(t, content, "return 0", "embeddable should use return, not exit")
-	assert.NotContains(t, content, "exit 0", "embeddable must not use exit 0")
-	assert.Contains(t, content, PostRewriteVersionMarker, "embeddable should contain version marker")
+	cases := []struct {
+		hookName string
+		funcName string
+		marker   string
+	}{
+		{hookPostCommit, "_roborev_hook", PostCommitVersionMarker},
+		{hookPostRewrite, "_roborev_remap", PostRewriteVersionMarker},
+	}
+	for _, tc := range cases {
+		t.Run(tc.hookName, func(t *testing.T) {
+			t.Parallel()
+			content := generateEmbeddableWithBinary(tc.hookName, "/usr/local/bin/roborev")
+			assert.False(t, strings.HasPrefix(content, "#!"), "embeddable should not have shebang")
+			assert.Contains(t, content, tc.funcName+"() {", "embeddable should use function wrapper")
+			assert.Contains(t, content, "return 0", "embeddable should use return, not exit")
+			assert.NotContains(t, content, "exit 0", "embeddable must not use exit 0")
+			assert.Contains(t, content, tc.marker, "embeddable should contain version marker")
+			lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+			assert.Equal(t, tc.funcName, strings.TrimSpace(lines[len(lines)-1]), "embeddable should end with function call")
+		})
+	}
 }
 
 func TestEmbedSnippet(t *testing.T) {
@@ -756,12 +759,9 @@ func TestInstall(t *testing.T) {
 			err := Install(repo.HooksDir, tc.hookName, tc.force)
 
 			if tc.expectedError != nil {
-				require.Error(t, err)
 				require.ErrorIs(t, err, tc.expectedError)
-			} else if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "Install: %v", err)
+			} else {
+				require.NoError(t, err, "Install")
 			}
 
 			assertInstallResult(t, hookPath, tc)
@@ -831,7 +831,7 @@ func TestInstallWithOptionsUpdatesCurrentHookBinary(t *testing.T) {
 		require.NoError(t, os.WriteFile(
 			hookPath,
 			[]byte(shebang+
-				generateEmbeddablePostCommitWithBinary("/old/roborev")+
+				generateEmbeddableWithBinary(hookPostCommit, "/old/roborev")+
 				"echo 'user code'\n"),
 			0o755,
 		))
@@ -856,7 +856,7 @@ func TestInstallWithOptionsUpdatesCurrentHookBinary(t *testing.T) {
 		require.NoError(t, os.WriteFile(
 			hookPath,
 			[]byte(shebang+
-				generateEmbeddablePrePushWithBinary("/old/roborev")+
+				generateEmbeddableWithBinary(hookPrePush, "/old/roborev")+
 				"cat > downstream-input\n"),
 			0o755,
 		))
@@ -928,21 +928,12 @@ func TestInstallAll(t *testing.T) {
 
 	repo := setupHooksRepo(t)
 
-	if err := InstallAll(repo.HooksDir, false); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "InstallAll: %v", err)
-	}
+	require.NoError(t, InstallAllWithOptions(repo.HooksDir, InstallOptions{}))
 
 	for _, name := range []string{hookPostCommit, hookPostRewrite, hookPrePush} {
 		path := filepath.Join(repo.HooksDir, name)
 		content, err := os.ReadFile(path)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "%s hook not created: %v", name, err)
-			continue
-		}
+		require.NoError(t, err, "%s hook not created", name)
 		assert.Contains(t, string(content), VersionMarker(name), "%s should contain version marker", name)
 	}
 }
@@ -976,7 +967,7 @@ func TestUninstall(t *testing.T) {
 			name:     "v3 function wrapper removed",
 			hookName: hookPostCommit,
 			initialContent: shebang +
-				generateEmbeddablePostCommit() +
+				generateEmbeddableWithBinary(hookPostCommit, "roborev") +
 				"echo 'user code after'\n",
 			expectContent: []string{"echo 'user code after'"},
 			expectMissing: []string{"_roborev_hook", "return 0"},
@@ -985,7 +976,7 @@ func TestUninstall(t *testing.T) {
 			name:     "v3 mixed hook preserves user content",
 			hookName: hookPostCommit,
 			initialContent: shebang +
-				generateEmbeddablePostCommit() +
+				generateEmbeddableWithBinary(hookPostCommit, "roborev") +
 				"echo 'before'\necho 'after'\n",
 			expectContent: []string{"echo 'before'", "echo 'after'"},
 			expectMissing: []string{"roborev"},
@@ -994,7 +985,7 @@ func TestUninstall(t *testing.T) {
 			name:     "embedded pre-push block removed cleanly",
 			hookName: hookPrePush,
 			initialContent: shebang +
-				generateEmbeddablePrePushWithBinary("/old/roborev") +
+				generateEmbeddableWithBinary(hookPrePush, "/old/roborev") +
 				"cat > downstream-input\n",
 			expectExact: shebang + "cat > downstream-input\n",
 		},
@@ -1002,7 +993,7 @@ func TestUninstall(t *testing.T) {
 			name:     "unmarked pre-push v1 block removed cleanly",
 			hookName: hookPrePush,
 			initialContent: shebang + strings.Replace(
-				generateEmbeddablePrePushWithBinary("/old/roborev"),
+				generateEmbeddableWithBinary(hookPrePush, "/old/roborev"),
 				roborevHookEndMarker+"\n", "", 1,
 			) + "cat > downstream-input\n",
 			expectExact: shebang + "cat > downstream-input\n",
