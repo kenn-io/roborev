@@ -293,3 +293,87 @@ func TestInstallRefreshesExistingOmpSkillsInPiAgentDirAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, "stale", string(content))
 }
+
+func putPiOnPath(t *testing.T, executable string) {
+	t.Helper()
+	bin := t.TempDir()
+	name := executable
+	if runtime.GOOS == "windows" {
+		name += ".bat"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("exit 0\n"), 0o755))
+	t.Setenv("PATH", bin)
+}
+
+func TestPiDetectionUsesPiExecutables(t *testing.T) {
+	for _, executable := range []string{"pi", "pi-bolt"} {
+		t.Run(executable, func(t *testing.T) {
+			setupTestEnv(t)
+			root := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", root)
+			putPiOnPath(t, executable)
+
+			assert.True(t, Detected(AgentPi))
+			_, err := Install(nil)
+			require.NoError(t, err)
+			assert.FileExists(t, filepath.Join(root, "skills", "roborev-fix", "SKILL.md"))
+		})
+	}
+}
+
+func TestPiDirectoryFromPiAgentDirAloneIsNotAvailableUntilInstalled(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+
+	status, ok := StatusForAgent(AgentPi)
+	require.True(t, ok)
+	assert.False(t, status.Available)
+
+	results, err := Install(nil)
+	require.NoError(t, err)
+	for _, result := range results {
+		if result.Agent == AgentPi {
+			assert.True(t, result.Skipped)
+			assert.Contains(t, result.SkipReason, "PI_CODING_AGENT_DIR")
+		}
+	}
+
+	_, err = InstallToPath(AgentPi, filepath.Join(root, "skills"), nil)
+	require.NoError(t, err)
+	status, _ = StatusForAgent(AgentPi)
+	assert.True(t, status.Available)
+	assert.Equal(t, SkillCurrent, status.Skills["roborev-fix"])
+}
+
+func TestPiDetectionSkipsSelectedOmpProfile(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("OMP_PROFILE", "work")
+	putPiOnPath(t, "pi")
+
+	assert.False(t, Detected(AgentPi))
+	results, err := Install(nil)
+	require.NoError(t, err)
+	for _, result := range results {
+		if result.Agent == AgentPi {
+			assert.True(t, result.Skipped)
+			assert.Contains(t, result.SkipReason, "OMP_PROFILE")
+			assert.NotEmpty(t, result.ConfigDir)
+		}
+	}
+	assert.NoDirExists(t, filepath.Join(root, "skills"))
+}
+
+func TestPiDetectionOmpProfilePrecedence(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("OMP_PROFILE", "default")
+	t.Setenv("PI_PROFILE", "work")
+	putPiOnPath(t, "pi")
+
+	assert.True(t, Detected(AgentPi))
+}

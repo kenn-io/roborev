@@ -1599,6 +1599,44 @@ func TestRecordPreToolUseBaselineLetsFirstCommitCount(t *testing.T) {
 	assert.Equal(1, commitsSincePrompt(store.sessions["session-1"]))
 }
 
+func TestRecordPiBashToolEventsTrackCommits(t *testing.T) {
+	assert := assert.New(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("main.go", "package main\n", "initial")
+
+	store := &StateStore{
+		reviews:  reviewSourceWithJobs(),
+		path:     filepath.Join(t.TempDir(), "state.json"),
+		sessions: map[string]SessionState{},
+	}
+	assert.True(isShellCommandTool("bash"))
+	req := Request{
+		Event: Input{
+			SessionID:     "pi-session",
+			CWD:           repo.Path(),
+			HookEventName: "PreToolUse",
+			ToolName:      "bash",
+			ToolInput:     map[string]jsontext.Value{"command": jsontext.Value(`"git commit -m second"`)},
+		},
+		CommitThreshold: 5,
+		Instruction:     "Run roborev fix.",
+	}
+
+	pre, err := store.Record(req)
+	require.NoError(t, err)
+	assert.False(pre.Skipped)
+	assert.Equal(0, store.sessions["pi-session"].CommitCount)
+
+	repo.CommitFile("feature.go", "package main\n", "second")
+	post := req
+	post.Event.HookEventName = "PostToolUse"
+	postResp, err := store.Record(post)
+	require.NoError(t, err)
+	assert.False(postResp.Skipped)
+	assert.Equal(1, store.sessions["pi-session"].CommitCount)
+	assert.Len(store.sessions["pi-session"].OwnedCommits, 1)
+}
+
 func TestRecordPostToolUseCountsCommitAfterBaseline(t *testing.T) {
 	assert := assert.New(t)
 	repo := testutil.NewGitRepo(t)

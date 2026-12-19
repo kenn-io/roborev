@@ -166,11 +166,10 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 }
 
 func ompProfileSelectedEnv() bool {
-	for _, name := range []string{"OMP_PROFILE", "PI_PROFILE"} {
-		value := strings.TrimSpace(os.Getenv(name))
-		if value != "" && value != "default" {
-			return true
-		}
+	raw, ok := os.LookupEnv("OMP_PROFILE")
+	if !ok {
+		raw = os.Getenv("PI_PROFILE")
 	}
-	return false
+	value := strings.TrimSpace(raw)
+	return value != "" && value != "default"
 }

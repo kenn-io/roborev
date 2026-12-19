@@ -8,6 +8,12 @@ const stderrGraceMs = 250;
 const stdoutLimit = 16 * 1024 * 1024;
 const customType = "roborev-agent-hook";
 
+const exitFailure = (code, exitSignal) => {
+	if (exitSignal) return `killed by ${exitSignal}`;
+	if (code === 0) return null;
+	return `exited with status ${code}`;
+};
+
 function runCommand(payload, timeout, collect, signal) {
 	return new Promise((resolve) => {
 		if (signal?.aborted) {
@@ -93,12 +99,10 @@ function runCommand(payload, timeout, collect, signal) {
 		child.once("error", (error) => finish(`could not start: ${error.message}`));
 		child.once("exit", (code, exitSignal) => {
 			clearTimeout(timer);
-			const failure = exitSignal ? `killed by ${exitSignal}` : code === 0 ? null : `exited with status ${code}`;
-			grace = setTimeout(() => finish(failure), stderrGraceMs);
+			grace = setTimeout(() => finish(exitFailure(code, exitSignal)), stderrGraceMs);
 		});
 		child.once("close", (code, exitSignal) => {
-			const failure = exitSignal ? `killed by ${exitSignal}` : code === 0 ? null : `exited with status ${code}`;
-			finish(failure);
+			finish(exitFailure(code, exitSignal));
 		});
 		child.stdin.on("error", () => {});
 		child.stdin.end(JSON.stringify(payload));
@@ -123,12 +127,12 @@ const textOf = (content) => {
 		.join("\n");
 };
 
-const additionalContextOf = (response) =>
-	typeof response?.additionalContext === "string"
-		? response.additionalContext.trim()
-		: typeof response?.hookSpecificOutput?.additionalContext === "string"
-			? response.hookSpecificOutput.additionalContext.trim()
-			: "";
+const additionalContextOf = (response) => {
+	if (typeof response?.additionalContext === "string") return response.additionalContext.trim();
+	const specific = response?.hookSpecificOutput?.additionalContext;
+	if (typeof specific === "string") return specific.trim();
+	return "";
+};
 
 const stopReminderOf = (response) => {
 	if (response?.decision === "block" && typeof response?.reason === "string" && response.reason.trim()) {
@@ -235,23 +239,13 @@ export default function (pi) {
 				tool_use_id: event.toolCallId,
 				tool_input: event.input ?? {},
 			};
-			const { failure, response } = await runCommand(
+			const { failure } = await runCommand(
 				payload,
 				timeoutFor("PreToolUse"),
-				true,
+				false,
 				ctx.signal,
 			);
-			if (failure) {
-				notify(ctx, failure);
-				return undefined;
-			}
-			if (response?.block === true) {
-				return { block: true, reason: typeof response.reason === "string" ? response.reason : "roborev" };
-			}
-			const context = additionalContextOf(response);
-			if (context) {
-				pi.sendMessage({ customType, content: context, display: false }, { deliverAs: "steer" });
-			}
+			if (failure) notify(ctx, failure);
 			return undefined;
 		}),
 	);
@@ -270,14 +264,17 @@ export default function (pi) {
 				tool_name: event.toolName,
 				tool_use_id: event.toolCallId,
 				tool_input: event.input ?? {},
-				...(failed
-					? {
-							error:
-								textOf(event.content).trim() ||
-								(event.details?.exitCode != null ? `exit code ${event.details.exitCode}` : "tool failed"),
-						}
-					: { tool_response: { content: event.content, details: event.details } }),
 			};
+			if (failed) {
+				let errorText = textOf(event.content).trim();
+				if (!errorText) {
+					const exitCode = event.details?.exitCode;
+					errorText = exitCode !== null && exitCode !== undefined ? `exit code ${exitCode}` : "tool failed";
+				}
+				payload.error = errorText;
+			} else {
+				payload.tool_response = { content: event.content, details: event.details };
+			}
 			const { failure, response } = await runCommand(payload, timeoutFor(name), true, ctx.signal);
 			if (failure) {
 				notify(ctx, failure);

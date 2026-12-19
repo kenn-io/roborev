@@ -250,8 +250,14 @@ func ompDetection(home string, spec agentSpec) (detected bool, dir, reason strin
 // PI_CODING_AGENT_DIR is shared with omp, so without a Pi executable it is
 // not evidence of Pi.
 func piDetection(home string, spec agentSpec) (detected bool, dir, reason string) {
-	if os.Getenv("PI_CODING_AGENT_DIR") != "" && ompProfileSelected() {
-		dir, _ := agentConfigDir(home, spec)
+	if os.Getenv("PI_CODING_AGENT_DIR") == "" {
+		return true, "", ""
+	}
+	dir, err := agentConfigDir(home, spec)
+	if ompProfileSelected() {
+		if err != nil {
+			return false, "", "could not resolve Pi config directory: " + err.Error()
+		}
 		return false, dir, "OMP_PROFILE or PI_PROFILE selects an omp profile"
 	}
 	for _, executable := range []string{"pi", "pi-bolt"} {
@@ -259,14 +265,16 @@ func piDetection(home string, spec agentSpec) (detected bool, dir, reason string
 			return true, "", ""
 		}
 	}
-	if os.Getenv("PI_CODING_AGENT_DIR") != "" {
-		dir, err := agentConfigDir(home, spec)
-		if err != nil {
-			return false, "", ""
+	if err == nil {
+		installed, listErr := installedSkillFilePaths(home, spec)
+		if listErr == nil && anyFileExists(installed) {
+			return true, "", ""
 		}
-		return false, dir, "the directory is set only by PI_CODING_AGENT_DIR and pi is not on PATH"
 	}
-	return true, "", ""
+	if err != nil {
+		return false, "", "could not resolve Pi config directory: " + err.Error()
+	}
+	return false, dir, "the directory is set only by PI_CODING_AGENT_DIR and pi is not on PATH"
 }
 
 // ompConfigRoot is omp's config root, ~/.omp unless PI_CONFIG_DIR renames it.
