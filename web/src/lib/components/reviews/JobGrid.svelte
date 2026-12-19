@@ -13,10 +13,12 @@
 
   let {
     scroller,
+    stale,
     panelFeedback,
     onopen,
   }: {
     scroller: HTMLDivElement | undefined;
+    stale: boolean;
     panelFeedback: Snippet<[string]>;
     onopen: (id: number) => void;
   } = $props();
@@ -27,7 +29,7 @@
     duplicateRepoNames(Array.from(groups.values(), ([job]) => job.repo_name)),
   );
 
-  function gridPosition() {
+  function gridPosition(warning = false) {
     if (!scroller) return {};
     const focused =
       document.activeElement?.closest<HTMLElement>("[data-grid-id]");
@@ -38,6 +40,20 @@
       return rect.bottom > top && rect.top < bottom;
     }
     let anchor = focus && visible(focus) ? focus : undefined;
+    if (!anchor && warning) {
+      const opener = jobs.getGridOpener();
+      const tile =
+        opener &&
+        scroller.querySelector<HTMLElement>(`[data-grid-id="${opener.id}"]`);
+      if (tile && visible(tile)) anchor = tile;
+    }
+    const keepVisible = warning && !!anchor;
+    if (!anchor) {
+      const hovered = scroller.querySelector<HTMLElement>(
+        "[data-grid-id]:hover",
+      );
+      if (hovered && visible(hovered)) anchor = hovered;
+    }
     if (!anchor && scroller.scrollTop) {
       for (const job of scroller.querySelectorAll<HTMLElement>(
         "[data-grid-id]",
@@ -52,6 +68,7 @@
       focus: focus && Number(focus.dataset.gridId),
       toggle: document.activeElement?.matches(".toggle"),
       anchor: anchor && Number(anchor.dataset.gridId),
+      keepVisible,
       offset: anchor && anchor.getBoundingClientRect().top - top,
     };
   }
@@ -68,14 +85,29 @@
   // Restore the control independently of the visible row's residual drift.
   let scope: string | undefined;
   let position: ReturnType<typeof gridPosition> | undefined;
+  let clampedOffset: number | undefined;
   $effect.pre(() => {
     void groups;
+    const warning = stale || clampedOffset !== undefined;
     const next = jobs.getPageScope();
-    position = scope === next ? gridPosition() : undefined;
+    const current = scope === next ? gridPosition(warning) : undefined;
+    // Undo only our own adjustment when the warning clears. A different
+    // control or a manual scroll establishes a new position.
+    if (
+      current &&
+      position &&
+      clampedOffset !== undefined &&
+      current.anchor === position.anchor &&
+      current.offset === clampedOffset
+    )
+      current.offset = position.offset;
+    position = current;
+    clampedOffset = undefined;
     scope = next;
   });
   $effect(() => {
     void groups;
+    const warning = stale;
     if (!position || !scroller) return;
     const { focus, toggle, anchor, offset } = position;
     if (focus !== undefined) {
@@ -88,11 +120,20 @@
     const tile = scroller.querySelector<HTMLElement>(
       `[data-grid-id="${anchor}"]`,
     );
-    if (tile)
-      scroller.scrollTop +=
-        tile.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top -
-        offset;
+    if (!tile) return;
+    const rect = tile.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    // The warning takes space from the bottom of the scroll region.
+    const target =
+      warning && position.keepVisible
+        ? Math.max(
+            0,
+            Math.min(offset, Math.floor(viewport.height - rect.height)),
+          )
+        : offset;
+    scroller.scrollTop += rect.top - viewport.top - target;
+    if (target !== offset)
+      clampedOffset = tile.getBoundingClientRect().top - viewport.top;
   });
 </script>
 

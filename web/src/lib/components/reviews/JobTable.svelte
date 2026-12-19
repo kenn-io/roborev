@@ -244,7 +244,12 @@
       {#if jobsStore.getSortError() !== null}
         {@render sortError()}
       {/if}
-      <JobGrid {scroller} onopen={onGridOpen} {panelFeedback} />
+      <JobGrid
+        {scroller}
+        stale={!!staleGrid}
+        onopen={onGridOpen}
+        {panelFeedback}
+      />
     {:else if !showFirstReview}
       <table
         class="job-table"

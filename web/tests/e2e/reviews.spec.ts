@@ -168,6 +168,9 @@ test.describe("Reviews grid", () => {
       "toggle",
       "drawer",
       "layout",
+      "hover",
+      "outage",
+      "drawer outage",
       "move",
       "retry",
       "stale",
@@ -175,8 +178,12 @@ test.describe("Reviews grid", () => {
     ]) {
       test(`keeps position and focus on ${scenario}`, async ({ page }) => {
         const size = 50;
-        const drawer = ["drawer", "layout", "removed"].includes(scenario);
-        let fail = scenario === "retry" || scenario === "stale";
+        const drawer =
+          scenario.startsWith("drawer") ||
+          scenario === "layout" ||
+          scenario === "removed";
+        const outage = scenario.endsWith("outage");
+        let fail = outage || scenario === "retry" || scenario === "stale";
         const pending = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
         const stream = Promise.withResolvers<void>();
@@ -262,11 +269,17 @@ test.describe("Reviews grid", () => {
           .locator(".review-drawer")
           .getByRole("button", { name: "Review", exact: true });
         const control =
-          scenario === "toggle"
-            ? page.getByRole("button", { name: "Expand panel" })
-            : tile;
-        if (drawer) {
+          scenario === "stale" || scenario === "hover"
+            ? first
+            : scenario === "toggle"
+              ? page.getByRole("button", { name: "Expand panel" })
+              : tile;
+        if (drawer || outage || scenario === "hover")
           await page.setViewportSize({ width: 390, height: 844 });
+        if (scenario === "hover") {
+          await first.hover();
+          await expect(page.getByRole("tooltip")).toContainText("abcd50");
+        } else if (drawer) {
           await tile.tap();
           await expect(page).toHaveURL(/\/reviews\/1$/);
           await expect(review).toBeFocused();
@@ -275,18 +288,25 @@ test.describe("Reviews grid", () => {
           await region.evaluate((el) => (el.scrollTop = el.scrollHeight));
         } else if (scenario === "move") {
           await page.locator('[data-job-id="2"]').focus();
-        } else if (scenario === "stale") {
-          await first.focus();
         } else {
           await control.focus();
         }
-        await expect(scenario === "stale" ? first : control).toBeInViewport();
+        await expect(control).toBeInViewport();
         const top = () =>
           control.evaluate((el) => el.getBoundingClientRect().top);
         let before = await top();
         const scroll = await region.evaluate((el) => el.scrollTop);
         opened = true;
         stream.resolve();
+        if (scenario === "hover") {
+          expect(scroll).toBe(0);
+          await expect(first).toContainText("done");
+          // A locator click would move the pointer to follow the tile.
+          await page.mouse.down();
+          await page.mouse.up();
+          await expect(page).toHaveURL(/\/reviews\/50$/);
+          return;
+        }
         if (scenario === "move") {
           await pending.promise;
           await page.keyboard.press("j");
@@ -298,18 +318,18 @@ test.describe("Reviews grid", () => {
           name: "Try again",
           exact: true,
         });
-        if (scenario === "stale") {
+        if (scenario === "stale" || outage) {
           await expect(warning).toBeInViewport();
           await expect(retry).toBeInViewport();
-          await expect(first).toBeInViewport();
-          await expect(first).toBeFocused();
+          await expect(drawer ? review : control).toBeFocused();
+          await expect(control).toBeInViewport({ ratio: 1 });
           return;
         }
         expect(scroll).toBeGreaterThan(0);
         if (fail) {
           await expect(warning).toBeVisible();
           await expect(control).toBeFocused();
-          expect(await top()).toBeCloseTo(before, 0);
+          await expect(control).toBeInViewport({ ratio: 1 });
           await expect(first).toContainText("queued");
           fail = false;
           await retry.click();
