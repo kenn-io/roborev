@@ -1623,10 +1623,6 @@ components:
           type: boolean
         job_type:
           type: string
-        kata_finding:
-          type: string
-        kata_finding_snapshot_id:
-          type: string
         min_severity:
           type: string
         model:
@@ -3247,6 +3243,81 @@ components:
           type: integer
       required:
         - parent_job_id
+      type: object
+    GoalFindingRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/GoalFindingRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        agent:
+          type: string
+        agentic:
+          type: boolean
+        analysis_commit_sha:
+          type: string
+        analysis_files:
+          items:
+            type: string
+          type: array
+        analysis_type:
+          type: string
+        branch:
+          type: string
+        commit_sha:
+          type: string
+        custom_prompt:
+          type: string
+        diff_content:
+          type: string
+        dirty_files:
+          items:
+            type: string
+          type: array
+        git_ref:
+          type: string
+        hold_synthesis:
+          type: boolean
+        job_type:
+          type: string
+        kata_finding:
+          type: string
+        kata_finding_snapshot_id:
+          type: string
+        min_severity:
+          type: string
+        model:
+          type: string
+        output_prefix:
+          type: string
+        panel:
+          type: string
+        plan_file:
+          type: string
+        provider:
+          type: string
+        reasoning:
+          type: string
+        repo_path:
+          type: string
+        review_prompt:
+          type: string
+        review_settings:
+          $ref: "#/components/schemas/SuppliedReviewSettings"
+        review_type:
+          type: string
+        since:
+          type: string
+        source:
+          type: string
+        spec_file:
+          type: string
+      required:
+        - repo_path
       type: object
     GoalGateRequest:
       additionalProperties: false
@@ -7729,7 +7800,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/EnqueueRequest"
+              $ref: "#/components/schemas/GoalFindingRequest"
         required: true
       responses:
         "200":
@@ -7760,7 +7831,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/EnqueueRequest"
+              $ref: "#/components/schemas/GoalFindingRequest"
         required: true
       responses:
         "201":

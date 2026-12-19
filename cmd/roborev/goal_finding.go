@@ -15,7 +15,7 @@ import (
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
-func previewGoalFinding(cmd *cobra.Command, ep daemon.DaemonEndpoint, req daemon.EnqueueRequest, quiet bool) (string, error) {
+func previewGoalFinding(cmd *cobra.Command, ep daemon.DaemonEndpoint, req daemon.GoalFindingRequest, quiet bool) (string, error) {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return "", err
@@ -30,7 +30,7 @@ func previewGoalFinding(cmd *cobra.Command, ep daemon.DaemonEndpoint, req daemon
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("goal finding preview failed: %s", body)
+		return "", fmt.Errorf("goal finding preview failed: %s", formatDaemonErrorBody(body, resp.Status))
 	}
 	var preview daemon.KataFindingPreviewResponse
 	if err := json.Unmarshal(body, &preview); err != nil {
@@ -49,6 +49,17 @@ func previewGoalFinding(cmd *cobra.Command, ep daemon.DaemonEndpoint, req daemon
 		}
 	}
 	return preview.SnapshotID, nil
+}
+
+func formatDaemonErrorBody(body []byte, fallback string) string {
+	var errResp daemon.ErrorResponse
+	if err := json.Unmarshal(body, &errResp); err == nil && errResp.Error != "" {
+		return sanitizeSearchSingleLine(errResp.Error)
+	}
+	if trimmed := strings.TrimSpace(string(body)); trimmed != "" {
+		return sanitizeSearchSingleLine(trimmed)
+	}
+	return sanitizeSearchSingleLine(fallback)
 }
 
 // escapeFindingJSON retains the exact JSON values while making terminal controls visible.

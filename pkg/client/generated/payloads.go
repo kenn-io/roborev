@@ -14,9 +14,9 @@ type AddCommentBody = AddCommentRequest
 
 type EnqueueJobBody = EnqueueRequest
 
-type PreviewGoalFindingBody = EnqueueRequest
+type PreviewGoalFindingBody = GoalFindingRequest
 
-type SubmitGoalFindingBody = EnqueueRequest
+type SubmitGoalFindingBody = GoalFindingRequest
 
 type GoalReviewBody = GoalGateRequest
 

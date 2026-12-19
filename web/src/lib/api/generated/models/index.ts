@@ -135,6 +135,7 @@ export * from "./getSummaryFindings";
 export * from "./getSummaryParams";
 export * from "./getWebAnalyticsParams";
 export * from "./getWebAnalyticsSplit";
+export * from "./goalFindingRequest";
 export * from "./goalGateRequest";
 export * from "./goalGateResponse";
 export * from "./healthStatus";

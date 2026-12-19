@@ -30,7 +30,7 @@ func TestPreviewGoalFinding(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	cmd.SetOut(&out)
-	id, err := previewGoalFinding(cmd, ep, daemon.EnqueueRequest{}, false)
+	id, err := previewGoalFinding(cmd, ep, daemon.GoalFindingRequest{}, false)
 	require.NoError(t, err)
 	assert.Equal(t, "digest", id)
 	assert.Contains(t, out.String(), `\u007f`)
@@ -40,12 +40,29 @@ func TestPreviewGoalFinding(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
 	assert.Equal(t, thread, decoded)
 	out.Reset()
-	_, err = previewGoalFinding(cmd, ep, daemon.EnqueueRequest{}, true)
+	_, err = previewGoalFinding(cmd, ep, daemon.GoalFindingRequest{}, true)
 	require.NoError(t, err)
 	assert.Empty(t, out.String())
 	cmd.SetOut(failingCLISearchWriter{})
-	_, err = previewGoalFinding(cmd, ep, daemon.EnqueueRequest{}, false)
+	_, err = previewGoalFinding(cmd, ep, daemon.GoalFindingRequest{}, false)
 	require.ErrorContains(t, err, "output unavailable")
+}
+
+func TestPreviewGoalFindingSanitizesDaemonError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respondJSON(w, http.StatusBadRequest, daemon.ErrorResponse{Error: "bad\x1b[31m\nfinding\x7f"})
+	}))
+	t.Cleanup(server.Close)
+	ep, err := daemon.ParseEndpoint(server.URL)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	_, err = previewGoalFinding(cmd, ep, daemon.GoalFindingRequest{}, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "goal finding preview failed:")
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.NotContains(t, err.Error(), "\x7f")
+	assert.NotContains(t, err.Error(), "\n")
 }
 
 func TestGoalFindingBoundSubmission(t *testing.T) {
@@ -57,7 +74,7 @@ func TestGoalFindingBoundSubmission(t *testing.T) {
 			return
 		}
 		requests = append(requests, r.URL.Path)
-		var req daemon.EnqueueRequest
+		var req daemon.GoalFindingRequest
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		assert.NotNil(t, req.KataFinding)
 		if r.URL.Path == "/api/goal-finding/preview" {
