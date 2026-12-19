@@ -64,7 +64,7 @@
     for (const section of grid.children) {
       const row = measureRow(section, sizes, target);
       rows.set(Number(section.getAttribute("data-repo-id")), row);
-      if (sizes.has(target)) return { rows, sizes, height, section };
+      if (sizes.has(target)) return { rows, sizes, height, section, row };
     }
   }
 
@@ -81,25 +81,21 @@
     if (scope !== jobs.getPageScope() || !row?.some((job) => job.id === id))
       return releaseHover();
     const grid = scroller?.querySelector<HTMLElement>(".job-grid");
-    const held = untrack(() => layout) ?? (grid && measureLayout(grid, id));
-    layout = held && !panelChanged(row, id, held) ? held : undefined;
+    if (grid) layout = untrack(() => layout) ?? measureLayout(grid, id);
   });
 
   const groups = $derived.by(() => {
     if (!layout || !hover) return latest;
-    const { repo: target, id: hoveredId } = hover;
     const result = new SvelteMap<number, (ReviewJob | { id: number })[]>();
     for (const [repo, { ids }] of layout.rows) {
       const row = latest.get(repo);
-      if (!row || (repo !== target && panelChanged(row, hoveredId, layout))) {
-        result.set(repo, row ?? []);
+      if (!row) {
+        result.set(repo, []);
         continue;
       }
       const fresh = new Map(row.map((job) => [job.id, job]));
       const slots = ids.map((id) => fresh.get(id) ?? { id });
-      // Defer new prepends, but keep previously visible tiles that sorted
-      // across the pointer, including a focused button.
-      if (repo === target) appendVisible(slots, row, hoveredId, layout);
+      appendVisible(slots, row, hover.id, layout);
       result.set(repo, slots);
     }
     for (const [repo, row] of latest)
@@ -107,26 +103,28 @@
     return result;
   });
 
-  // Let a toggled panel reflow its own row without dropping the hover
-  // or releasing deferred arrivals in other repositories. For a parent
-  // before the pointer, the first member also has a slot when expanded.
-  function panelChanged(
-    row: ReviewJob[],
-    target: number,
+  // A held parent can gain reviewers while the pointer is stationary.
+  // Show them after the measured slots, without admitting unrelated prepends.
+  function crossings(
+    prefix: ReviewJob[],
     held: NonNullable<typeof layout>,
+    section?: Element,
   ) {
-    return row.some((job) => {
-      const run = job.panel_run_uuid;
-      if (
-        !run ||
-        job.id === target ||
-        !isPanelParent(job) ||
-        !held.sizes.has(job.id)
-      )
-        return false;
-      const first = jobs.getPanelMembers(run)?.[0];
-      return first && held.sizes.has(first.id) !== jobs.isPanelExpanded(run);
-    });
+    const incoming = prefix.filter((job) => !held.sizes.has(job.id));
+    if (!incoming.length) return [];
+    const panels = new Set(
+      prefix
+        .filter((job) => isPanelParent(job) && held.sizes.has(job.id))
+        .map((job) => job.panel_run_uuid),
+    );
+    // A previously visible (possibly focused) tile can sort across the pointer.
+    const tiles = section?.getElementsByClassName("job") ?? [];
+    const shown = new Set(Array.from(tiles, tileId));
+    return incoming.filter(
+      (job) =>
+        shown.has(job.id) ||
+        (job.panel_role === "member" && panels.has(job.panel_run_uuid)),
+    );
   }
 
   function appendVisible(
@@ -136,13 +134,12 @@
     held: NonNullable<typeof layout>,
   ) {
     const end = row.findIndex((job) => job.id === target);
+    const prefix = end < 0 ? row : row.slice(0, end);
+    const section = end < 0 ? undefined : held.section;
+    for (const job of crossings(prefix, held, section)) slots.push(job);
+    if (end < 0) return;
     for (const job of row.slice(end + 1))
       if (!held.sizes.has(job.id)) slots.push(job);
-    const crossing = row.slice(0, end).filter((job) => !held.sizes.has(job.id));
-    if (!crossing.length) return;
-    const tiles = held.section.getElementsByClassName("job");
-    const shown = new Set(Array.from(tiles, tileId));
-    for (const job of crossing) if (shown.has(job.id)) slots.push(job);
   }
 
   // A keyed trigger can move without resizing or scrolling. Notify Kit's
@@ -168,8 +165,9 @@
     return panels;
   });
 
+  // Reveal deferred rows on activation. A stationary mouse may still be here.
   function openTile(id: number) {
-    releaseHover();
+    layout = undefined;
     onopen(id);
   }
 
@@ -289,6 +287,7 @@
   {#each groups as [repoId, row] (repoId)}
     {@const head = latest.get(repoId)?.[0]}
     {@const held = layout?.rows.get(repoId)}
+    {@const above = held && held !== layout?.row}
     {@const label =
       head &&
       repoDisplayName(
@@ -300,7 +299,8 @@
       data-repo-id={repoId}
       aria-label={label}
       aria-hidden={!head}
-      style:height={head ? undefined : held?.height + "px"}
+      class:above={!!above}
+      style:height={above ? held.height + "px" : undefined}
     >
       <h3
         title={label}
@@ -407,6 +407,13 @@
     padding: 12px 14px;
     border-bottom: 1px solid var(--border-default);
     font-size: var(--font-size-sm);
+  }
+  /* Wrapped reviewers must not push a later target away from the mouse. */
+  section.above .tiles {
+    /* Leave room for the focus ring inside the scroll area. */
+    margin: -4px;
+    padding: 4px;
+    overflow: auto;
   }
   h3 {
     margin: 0;

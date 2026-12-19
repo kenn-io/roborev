@@ -151,6 +151,12 @@
     jobsStore.loadJobs();
   }
 
+  function panelState(run: string) {
+    if (jobsStore.isLoadingMembers(run))
+      return jobsStore.getPanelMembers(run) ? "Refreshing" : "Loading";
+    return jobsStore.getPanelMemberError(run) ? "error" : undefined;
+  }
+
   function sortDirection(col: ColumnDef) {
     return jobsStore?.getSortColumn() === col.key
       ? jobsStore.getSortDirection()
@@ -158,12 +164,12 @@
   }
 </script>
 
-{#snippet panelFeedback(run: string, label?: string)}
-  {#if jobsStore.isLoadingMembers(run)}
+{#snippet panelFeedback(run: string, label = "", state = panelState(run))}
+  {#if state && state !== "error"}
     <span role="status" class:grid-feedback={!!label}
-      >{label}{jobsStore.getPanelMembers(run) ? "Refreshing" : "Loading"} reviewers…</span
+      >{label}{state} reviewers…</span
     >
-  {:else if jobsStore.getPanelMemberError(run)}
+  {:else if state}
     <span role="alert" class="members-error" class:grid-feedback={!!label}>
       {label}Could not refresh reviewers.
       <button
@@ -315,10 +321,11 @@
                     onclick={() => jobsStore.selectJob(panelMember.id)}
                   />
                 {/each}
-                {#if jobsStore.isLoadingMembers(runUuid) || jobsStore.getPanelMemberError(runUuid)}
+                {@const state = panelState(runUuid)}
+                {#if state}
                   <tr class="members-status-row">
                     <td colspan={columns.length}
-                      >{@render panelFeedback(runUuid)}</td
+                      >{@render panelFeedback(runUuid, "", state)}</td
                     >
                   </tr>
                 {/if}

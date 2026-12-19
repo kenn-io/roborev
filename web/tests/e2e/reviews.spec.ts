@@ -197,11 +197,60 @@ test.describe("Reviews grid refresh", () => {
     await expect(page.locator('[data-job-id="54"]')).toBeVisible();
   });
 
-  for (const panel of ["earlier", "later"]) {
+  for (const drawer of ["open", "closed"]) {
+    test(`keeps the pointer target after activation with the drawer ${drawer}`, async ({
+      page,
+    }) => {
+      const stream = await holdUpdate(page, 53);
+      let updated = false;
+      await page.route("**/api/jobs?**", async (route) => {
+        if (new URL(route.request().url()).searchParams.has("id"))
+          return route.continue();
+        const rows = [makeJob(52), makeJob(51)];
+        if (updated) {
+          rows[0]!.status = "running";
+          rows.unshift(makeJob(53));
+        }
+        await route.fulfill({ json: jobsPage(rows, {}) });
+      });
+      await openReviews(page);
+      await page.getByRole("radio", { name: "Grid" }).click();
+      const tile = page.locator('[data-job-id="51"]');
+      await tile.click();
+      await expect(page).toHaveURL(/\/reviews\/51$/);
+      if (drawer === "closed") {
+        await page.keyboard.press("Escape");
+        await expect(tile).toBeFocused();
+      }
+      const before = await tile.boundingBox();
+      updated = true;
+      stream.resolve();
+      await expect(page.locator('[data-job-id="52"]')).toContainText("running");
+      expect(await tile.boundingBox()).toEqual(before);
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect(page.locator(".tile").first()).toHaveAttribute(
+        "data-job-id",
+        "53",
+      );
+      await expect(page).toHaveURL(/\/reviews\/51$/);
+    });
+  }
+
+  for (const panel of [
+    "earlier",
+    "later",
+    "before the target",
+    "above on mobile",
+  ]) {
     test(`keeps the hovered job after toggling a panel ${panel} in the grid`, async ({
       page,
     }) => {
-      await page.setViewportSize({ width: 1780, height: 1200 });
+      const mobile = panel === "above on mobile";
+      const delayed = mobile || panel === "before the target";
+      const members = Promise.withResolvers<void>();
+      if (!delayed) members.resolve();
+      await page.setViewportSize({ width: mobile ? 320 : 1780, height: 1200 });
       const stream = await holdUpdate(page, 53);
       let updated = false;
       await page.route("**/api/jobs?**", async (route) => {
@@ -210,30 +259,46 @@ test.describe("Reviews grid refresh", () => {
         const parent = makePanelParent(56);
         const row = (updated ? [53, 52] : [52]).map((id) => ({
           ...makeJob(id),
-          repo_id: panel === "earlier" ? 2 : 1,
+          repo_id: panel === "earlier" || mobile ? 2 : 1,
           commit_subject: updated ? "Updated" : "Original",
         }));
+        // Force the reviewers to wrap in the preceding repository.
+        if (mobile)
+          row.unshift({ ...makeJob(50), repo_id: 1, commit_subject: "Extra" });
+        if (params.has("panel_run")) await members.promise;
         const jobs = params.has("panel_run")
           ? [makeMember(54, "run-56", 0), makeMember(55, "run-56", 1)]
-          : panel === "earlier"
-            ? [parent, ...row]
-            : [...row, parent];
+          : panel === "later"
+            ? [...row, parent]
+            : [parent, ...row];
         await route.fulfill({ json: jobsPage(jobs, {}) });
       });
       await openReviews(page);
       await page.getByRole("radio", { name: "Grid" }).click();
-      await page.getByRole("button", { name: "Expand panel" }).focus();
-      await page.locator('[data-job-id="52"]').hover();
+      const expand = page.getByRole("button", { name: "Expand panel" });
+      if (delayed) await expand.click();
+      else await expand.focus();
+      const tile = page.locator('[data-job-id="52"]');
+      await tile.hover();
+      const before = await tile.boundingBox();
       const preview = page.getByRole("tooltip");
       await expect(preview).toContainText("Original");
       const member = page.locator('[data-job-id="54"]');
-      await page.keyboard.press("ArrowRight");
-      await expect(member).toBeVisible();
+      if (!delayed) {
+        await page.keyboard.press("ArrowRight");
+        await expect(member).toBeVisible();
+      } else {
+        await expect(page.getByText(/Loading reviewers/)).toBeVisible();
+      }
       updated = true;
       stream.resolve();
       await expect(preview).toContainText("Updated");
+      members.resolve();
+      await expect(member).toBeVisible();
+      expect(await tile.boundingBox()).toEqual(before);
       await page.keyboard.press("ArrowLeft");
       await expect(member).toBeHidden();
+      expect(await tile.boundingBox()).toEqual(before);
       await page.keyboard.press("ArrowRight");
       await expect(member).toBeVisible();
       await expect(preview).toContainText("deadbeef52");
