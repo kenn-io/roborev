@@ -752,6 +752,16 @@ func ConfigDir(agent Agent) (string, error) {
 	return agentConfigDir(home, spec)
 }
 
+// Other agents use the personal example with their native invocation prefix.
+func withoutCodexPluginExample(text, name string) string {
+	before, rest, found := strings.Cut(text, "- Plugin install — `$roborev:"+name+" ")
+	if !found {
+		return text
+	}
+	_, after, _ := strings.Cut(rest, "\n")
+	return before + after
+}
+
 func renderAgentSkill(spec agentSpec, content []byte) []byte {
 	if spec.embedDir != "codex" || spec.agent == AgentCodex {
 		return content
@@ -764,7 +774,7 @@ func renderAgentSkill(spec agentSpec, content []byte) []byte {
 		// omp invokes skills as /skill:<name>.
 		invocation = "/skill:roborev"
 	}
-	text = strings.ReplaceAll(text, "$roborev:roborev-", "$roborev-")
+	text = withoutCodexPluginExample(text, name)
 	text = strings.ReplaceAll(text, "$roborev", invocation)
 	text = strings.ReplaceAll(text, "`sandbox_permissions: \"require_escalated\"`", "the agent's supported sandbox escalation mechanism")
 	return []byte(text)

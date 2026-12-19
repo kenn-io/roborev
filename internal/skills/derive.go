@@ -78,7 +78,6 @@ func skillDerivations() []skillDerivation {
 				Old: ", plugin\n`$roborev:" + skillName + "`, or structured Codex skill selection",
 				New: ", or structured\nFactory skill selection",
 			},
-			{Old: "$roborev:" + skillName, New: "/" + skillName},
 			{Old: "$roborev", New: "/roborev"},
 			{
 				Old: "`sandbox_permissions: \"require_escalated\"`",
@@ -134,7 +133,6 @@ func skillDerivations() []skillDerivation {
 				Old: ", plugin\n`$roborev:" + skillName + "`, or structured Codex skill selection",
 				New: ", or structured\nGrok Build skill selection",
 			},
-			{Old: "$roborev:" + skillName, New: "/" + skillName},
 			{Old: "$roborev", New: "/roborev"},
 			{
 				Old: "`sandbox_permissions: \"require_escalated\"`",
@@ -170,7 +168,7 @@ func renderDerivedSkills(fsys fs.FS) (map[string][]byte, error) {
 			return nil, fmt.Errorf("read source skill %s: %w", derivation.SkillName, err)
 		}
 
-		rendered := string(content)
+		rendered := withoutCodexPluginExample(string(content), derivation.SkillName)
 		for _, replacement := range derivation.Replacements {
 			rendered = strings.ReplaceAll(rendered, replacement.Old, replacement.New)
 		}

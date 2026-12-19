@@ -1087,29 +1087,39 @@ func loadReviewBranchIssueArtifact(t *testing.T) reviewBranchIssueArtifact {
 }
 
 func TestReviewSkillsCustomTypes(t *testing.T) {
-	for _, spec := range supportedAgents {
-		skills, err := embeddedSkillsForAgent(spec)
+	for _, agent := range Agents() {
+		dir := t.TempDir()
+		_, err := InstallToPath(agent, dir, new(false))
 		require.NoError(t, err)
-		contents := make(map[string]string)
-		for _, skill := range skills {
-			contents[skill.DirName] = string(skill.Content)
-		}
 		prefix := "/"
-		switch spec.agent {
+		switch agent {
 		case AgentCodex:
-			prefix = "$roborev:"
+			prefix = "$"
 		case AgentOmp:
 			prefix = "/skill:"
 		}
 		for _, name := range []string{"roborev-review", "roborev-review-branch"} {
-			t.Run(string(spec.agent)+"/"+name, func(t *testing.T) {
-				content := contents[name]
+			t.Run(string(agent)+"/"+name, func(t *testing.T) {
+				data, err := os.ReadFile(filepath.Join(dir, name, "SKILL.md"))
+				require.NoError(t, err)
+				content := string(data)
 				usage, _, _ := strings.Cut(content, "## Explicit invocation only")
 				assert := assert.New(t)
 				assert.Contains(usage, "[--type <type>]")
 				assert.NotContains(content, "--type security|design")
 				assert.Contains(content, "../roborev-setup-review/SKILL.md#turn-answers-into-configuration")
-				assert.Contains(content, "`"+prefix+name+" --type facts --panel none`")
+				example := name + " --type facts --panel none`"
+				assert.Contains(usage, "`"+prefix+example)
+				if agent == AgentCodex || agent == AgentClaude {
+					assert.Contains(usage, "`"+prefix+"roborev:"+example)
+				} else {
+					assert.NotContains(usage, "roborev:")
+					assert.Equal(1, strings.Count(usage, example))
+				}
+				assert.Contains(usage, `review_type = "facts"`)
+				assert.Contains(usage, "synthesis")
+				assert.Contains(usage, "backups")
+				assert.Contains(usage, "show the user")
 			})
 		}
 	}
