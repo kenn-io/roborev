@@ -3,8 +3,10 @@
     EmptyState,
     IconButton,
     LoadError,
+    SegmentedControl,
     StatusBar,
   } from "@kenn-io/kit-ui";
+  import { tick } from "svelte";
   import KeyboardIcon from "@lucide/svelte/icons/keyboard";
   import { getStackDepth } from "../keyboard/modal-stack.svelte";
   import { getAppRuntime } from "../runtime/context";
@@ -28,6 +30,23 @@
 
   const stores = getReviewStores();
   const runtime = getAppRuntime();
+
+  let layout = $state("table");
+  const grid = $derived(layout === "grid");
+  let reviews: HTMLDivElement;
+
+  function tile(id: number | undefined) {
+    return reviews.querySelector<HTMLButtonElement>(`[data-job-id="${id}"]`);
+  }
+
+  async function openJob(id: number) {
+    stores.roborevJobs.selectJob(id);
+    if (!grid) return;
+    await tick();
+    reviews
+      .querySelector<HTMLButtonElement>(".review-drawer .tab")
+      ?.focus({ preventScroll: true });
+  }
 
   let helpOpen = $state(false);
   let activeTab = $state<"review" | "log" | "prompt">("review");
@@ -57,7 +76,7 @@
   });
 
   function handleKeydown(e: KeyboardEvent): void {
-    if (!(e.target instanceof HTMLElement)) return;
+    if (e.defaultPrevented || !(e.target instanceof HTMLElement)) return;
     const tag = e.target.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
@@ -79,13 +98,17 @@
 
     switch (e.key) {
       case "j":
+      case "k": {
         e.preventDefault();
-        stores.roborevJobs?.highlightNextJob();
+        const jobs = stores.roborevJobs;
+        const order = grid
+          ? Array.from(jobs.getGridGroups().values()).flat()
+          : undefined;
+        if (e.key === "j") jobs.highlightNextJob(order);
+        else jobs.highlightPrevJob(order);
+        if (grid) tile(jobs.getHighlightedJobId())?.focus();
         break;
-      case "k":
-        e.preventDefault();
-        stores.roborevJobs?.highlightPrevJob();
-        break;
+      }
       case "ArrowRight":
       case "ArrowLeft": {
         const jobsStore = stores.roborevJobs;
@@ -120,14 +143,17 @@
         const id = stores.roborevJobs?.getHighlightedJobId();
         if (id !== undefined && !drawerOpen && !e.target.closest("button, a")) {
           e.preventDefault();
-          stores.roborevJobs?.selectJob(id);
+          void openJob(id);
         }
         break;
       }
       case "Escape":
         if (drawerOpen) {
           e.preventDefault();
-          stores.roborevJobs?.deselectJob();
+          const id = stores.roborevJobs.getSelectedJobId();
+          stores.roborevJobs.deselectJob();
+          if (grid)
+            void tick().then(() => tile(id)?.focus({ preventScroll: true }));
         }
         break;
       case "x": {
@@ -279,7 +305,7 @@
   });
 </script>
 
-<div class="reviews-view">
+<div class="reviews-view" bind:this={reviews}>
   {#if !stores.roborevDaemon}
     <EmptyState title="Roborev integration is not configured." />
   {:else if !stores.roborevDaemon.isAvailable() && !stores.roborevDaemon.getWasEverAvailable()}
@@ -294,6 +320,15 @@
   {:else}
     <div class="reviews-header">
       <FilterBar disabled={!stores.roborevDaemon.isAvailable()} />
+      <SegmentedControl
+        ariaLabel="Reviews layout"
+        options={[
+          { label: "Table", value: "table" },
+          { label: "Grid", value: "grid" },
+        ]}
+        value={layout}
+        onchange={(value) => (layout = value)}
+      />
       <IconButton
         class="shortcuts-button"
         ariaLabel="Keyboard shortcuts"
@@ -305,7 +340,7 @@
     </div>
     <div class="reviews-body">
       <div class="reviews-table">
-        <JobTable />
+        <JobTable {grid} onopen={openJob} />
       </div>
       <ReviewDrawer bind:activeTab />
     </div>
@@ -341,15 +376,13 @@
     margin-left: auto;
   }
 
-  /* Once the filters wrap, the shortcuts button stays beside their first
-     line instead of taking a line of its own. */
   @media (max-width: 640px) {
     .reviews-header {
       align-items: flex-start;
     }
 
     .reviews-header > :global(.filter-bar) {
-      flex: 1;
+      flex: 1 0 100%;
       min-width: 0;
     }
   }

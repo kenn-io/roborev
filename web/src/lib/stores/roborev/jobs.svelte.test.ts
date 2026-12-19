@@ -1936,6 +1936,38 @@ describe("createJobsStore pagination", () => {
     );
   });
 
+  it("extends the refreshed prefix only up to the job limit for a displaced grid anchor", async () => {
+    const jobs = Array.from({ length: 9999 }, (_, i) => makeJob(9999 - i));
+    const listJobs = vi
+      .fn()
+      .mockResolvedValueOnce({ jobs, has_more: true, next_cursor: "original" })
+      .mockResolvedValueOnce({
+        jobs: [makeJob(10000), ...jobs.slice(0, -1)],
+        has_more: true,
+        next_cursor: "displaced",
+      })
+      .mockResolvedValueOnce({
+        jobs: [makeJob(1)],
+        has_more: true,
+        next_cursor: "older",
+      });
+    const store = createJobsStore({
+      api: { listJobs } as never,
+      navigate: vi.fn(),
+    });
+    await loadJobs(store);
+    store.trackGridAnchor(() => 1);
+    await loadJobs(store);
+    expect(listJobs.mock.calls.at(-1)?.[0]).toMatchObject({
+      cursor: "displaced",
+      limit: 1,
+    });
+    expect(store.getJobs()).toHaveLength(10000);
+    expect(store.getJobs().at(-1)?.id).toBe(1);
+    expect(store.getHasMore()).toBe(false);
+    expect(store.areAllJobsLoaded()).toBe(false);
+  });
+
   it("does not load beyond the daemon result limit", async () => {
     const api = {
       listJobs: vi.fn().mockResolvedValue({

@@ -45,7 +45,7 @@ let rowsAtScrollEnd = -1;
 const observers = new Set<FakeIntersectionObserver>();
 
 function renderedRows(): number {
-  return document.querySelectorAll(".job-row").length;
+  return document.querySelectorAll(".job-row, [data-job-id]").length;
 }
 
 function renderedIds(): number[] {
@@ -149,6 +149,7 @@ let runtime: OwnedAppRuntime;
 
 function mountTable(
   listJobs: (query: ListJobsParams) => Promise<JobsPage>,
+  grid = false,
 ): ReturnType<typeof vi.fn> {
   const api = vi.fn(async (query: ListJobsParams) => {
     const page = await listJobs(query);
@@ -171,7 +172,7 @@ function mountTable(
     navigate: vi.fn(),
   });
   context.jobs = store;
-  render(JobTable);
+  render(JobTable, { grid });
   store.loadJobs();
   return api;
 }
@@ -214,6 +215,72 @@ describe("JobTable infinite scroll", () => {
     observers.clear();
     vi.unstubAllGlobals();
     await Effect.runPromise(runtime.disposeEffect);
+  });
+
+  it("groups pages by repository identity and retries expanded reviewers in place", async () => {
+    const parent = {
+      ...makeJob(5),
+      panel_role: "synthesis",
+      panel_run_uuid: "panel",
+      panel_summary: {
+        panel_run_uuid: "panel",
+        members_total: 1,
+        members_canceled: 0,
+        members_failed: 0,
+        members_skipped: 0,
+        members_succeeded: 1,
+        members_terminal: 1,
+      },
+    };
+    const member = {
+      ...makeJob(6),
+      panel_role: "member",
+      panel_run_uuid: "panel",
+    };
+    let fail = true;
+    mountTable(async (query) => {
+      if (query.panel_run && fail) throw new Response(null, { status: 503 });
+      const jobs = query.panel_run
+        ? [member]
+        : query.cursor
+          ? [makeJob(2), { ...makeJob(1), repo_id: 3 }]
+          : [parent, { ...makeJob(4), repo_id: 2 }, makeJob(3)];
+      const more = !query.panel_run && !query.cursor;
+      return {
+        jobs: jobs.map((job) =>
+          job.repo_id === 3
+            ? job
+            : { ...job, repo_name: "app", repo_path: "/work/" + job.repo_id },
+        ),
+        has_more: more,
+        next_cursor: more ? "more" : null,
+        stats: { done: 5, open: 5, closed: 0 },
+      };
+    }, true);
+
+    const first = await screen.findByRole("region", { name: "app (/work/1)" });
+    const ids = (row: HTMLElement) =>
+      Array.from(row.querySelectorAll<HTMLElement>("[data-job-id]"), (tile) =>
+        Number(tile.dataset.jobId),
+      );
+    expect(ids(first)).toEqual([5, 3]);
+    expect(ids(screen.getByRole("region", { name: "app (/work/2)" }))).toEqual([
+      4,
+    ]);
+    scrollToEnd();
+    await screen.findByRole("region", { name: "Repo 3" });
+    expect(ids(first)).toEqual([5, 3, 2]);
+    await fireEvent.click(
+      within(first).getByRole("button", { name: "Expand panel" }),
+    );
+    const error = await within(first).findByRole("alert");
+    fail = false;
+    await fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
+    await vi.waitFor(() => expect(ids(first)).toEqual([5, 6, 3, 2]));
+    await fireEvent.click(
+      within(first).getByRole("button", { name: "Collapse panel" }),
+    );
+    expect(ids(first)).toEqual([5, 3, 2]);
   });
 
   it("loads the next page when the table scrolls to its end", async () => {

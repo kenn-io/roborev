@@ -11,11 +11,20 @@
   import type { SortColumn } from "../../stores/roborev/jobs.svelte";
   import { isPanelParent } from "../../utils/roborev-panel";
   import { withPath } from "../../utils/with-path";
+  import JobGrid from "./JobGrid.svelte";
   import JobRow from "./JobRow.svelte";
   import FirstReview from "./FirstReview.svelte";
 
   const stores = getReviewStores();
   const jobsStore = stores.roborevJobs;
+
+  let {
+    grid = false,
+    onopen = (id: number) => jobsStore.selectJob(id),
+  }: {
+    grid?: boolean;
+    onopen?: (id: number) => void;
+  } = $props();
 
   interface ColumnDef {
     key: SortColumn;
@@ -128,6 +137,19 @@
   }
 </script>
 
+{#snippet sortError()}
+  <div class="sort-error" role="alert">
+    Could not sort jobs.
+    <button
+      type="button"
+      class="sort-retry"
+      onclick={() => jobsStore.retrySort()}
+    >
+      Retry
+    </button>
+  </div>
+{/snippet}
+
 <div class="table-frame" bind:this={frame}>
   <!-- Scrollable regions need keyboard access. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -165,6 +187,13 @@
           </span>
         </div>
       {/each}
+    {/if}
+    {#if !showFirstReview && grid}
+      {#if jobsStore.getSortError() !== null}
+        {@render sortError()}
+      {/if}
+      <JobGrid {scroller} {onopen} />
+    {:else if !showFirstReview}
       <table
         class="job-table"
         class:sorting={jobsStore?.isSortPending()}
@@ -186,16 +215,7 @@
           {#if jobsStore && jobsStore.getSortError() !== null}
             <tr class="sort-error-row">
               <td colspan={columns.length}>
-                <div class="sort-error" role="alert">
-                  Could not sort jobs.
-                  <button
-                    type="button"
-                    class="sort-retry"
-                    onclick={() => jobsStore.retrySort()}
-                  >
-                    Retry
-                  </button>
-                </div>
+                {@render sortError()}
               </td>
             </tr>
           {/if}
@@ -224,7 +244,7 @@
                 {expanded}
                 selected={jobsStore.getSelectedJobId() === job.id}
                 highlighted={jobsStore.getHighlightedJobId() === job.id}
-                onclick={() => jobsStore.selectJob(job.id)}
+                onclick={() => onopen(job.id)}
                 ontoggle={() => jobsStore.togglePanel(job)}
               />
               {#if expanded && runUuid !== undefined}
@@ -240,7 +260,7 @@
                       selected={jobsStore.getSelectedJobId() === panelMember.id}
                       highlighted={jobsStore.getHighlightedJobId() ===
                         panelMember.id}
-                      onclick={() => jobsStore.selectJob(panelMember.id)}
+                      onclick={() => onopen(panelMember.id)}
                     />
                   {/each}
                   {#if jobsStore.isLoadingMembers(runUuid)}
@@ -339,7 +359,7 @@
     {#if hitJobLimit && jobsStore}
       <div class="loading-bar">
         Showing the first {jobsStore.getJobs().length.toLocaleString()} jobs in this
-        order, the most the table loads. Filter the list to reach the rest.
+        order, the most the list loads. Filter the list to reach the rest.
       </div>
     {/if}
   </div>

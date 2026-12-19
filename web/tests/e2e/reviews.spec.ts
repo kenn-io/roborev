@@ -12,6 +12,202 @@ import {
   selectStatus,
 } from "./support";
 
+test.describe("Reviews grid", () => {
+  test("previews job status and verdict, navigates in row order and returns focus", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    const table = page.getByRole("radio", { name: "Table" });
+    await expect(table).toBeChecked();
+    await table.press("ArrowRight");
+    const tile = page.getByRole("button", { name: /^52 done$/ });
+    const preview = page.getByRole("tooltip");
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (/\/api\/(review|jobs\?id=)/.test(request.url()))
+        requests.push(request.url());
+    });
+    await page.getByRole("button", { name: /^48 failed$/ }).hover();
+    await expect(preview).toContainText("Fixture change 48");
+    await expect(preview).not.toContainText("Fail");
+    await page.mouse.move(0, 0);
+    await expect(preview).toHaveCount(0);
+
+    await page.getByRole("button", { name: /^56 done$/ }).focus();
+    await page.keyboard.press("j");
+    await expect(tile).toBeFocused();
+    await expect(preview).toContainText("Fixture change 52");
+    await expect(preview).toContainText(
+      "0000000000000000000000000000000000000034",
+    );
+    await expect(preview).toContainText("Fail");
+    await page.keyboard.press("Escape");
+    await expect(preview).toHaveCount(0);
+    await expect(page).toHaveURL(/\/reviews$/);
+    expect(requests).toEqual([]);
+    await page.keyboard.press("k");
+    await expect(page.getByRole("button", { name: /^56 done$/ })).toBeFocused();
+    await page.keyboard.press("j");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/reviews\/52$/);
+    await expect(
+      page.getByRole("button", { name: "Review", exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(tile).toBeFocused();
+    await expect(page).toHaveURL(/\/reviews$/);
+    await page.goBack();
+    await expect(
+      page.getByRole("region", { name: "Review details" }),
+    ).toBeVisible();
+    await expect(tile).toHaveAttribute("aria-current", "true");
+    await table.click();
+    await expect(jobRow(page, 52)).toHaveClass(/selected/);
+  });
+
+  test("keeps a filtered boundary tile in place when a new repository arrives", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 680 });
+    const stream = Promise.withResolvers<void>();
+    await page.route(
+      "**/api/stream/events",
+      async (route) => {
+        await stream.promise;
+        await route.fulfill({
+          contentType: "application/x-ndjson",
+          body:
+            JSON.stringify({
+              type: "review.updated",
+              job_id: 51,
+              ts: "2026-08-04T13:00:00Z",
+              repo: "new",
+              repo_name: "new",
+              sha: "abc",
+            }) + "\n",
+        });
+      },
+      { times: 1 },
+    );
+    let refreshed = false;
+    let opened = false;
+    const cursorRequests: string[] = [];
+    await page.route("**/api/jobs?**", async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get("search") !== "grid") return route.continue();
+      // The stream's initial open reconciles once before the event does.
+      const total = refreshed ? 51 : 50;
+      if (opened) refreshed = true;
+      const cursor = params.get("cursor");
+      if (cursor) cursorRequests.push(cursor);
+      const start = cursor ? Number(cursor) : 0;
+      const end = Math.min(total, start + Number(params.get("limit")));
+      const jobs = Array.from({ length: end - start }, (_, index) => {
+        const id = total - start - index;
+        const repo = id === 51 ? 3 : id > 25 ? 1 : 2;
+        return {
+          id,
+          repo_id: repo,
+          repo_name: "project-" + repo,
+          git_ref: "grid-" + id,
+          enqueued_at: "2026-04-11T10:00:00Z",
+          status: "done",
+          agent: "test",
+          job_type: "review",
+        };
+      });
+      await route.fulfill({
+        json: {
+          jobs,
+          has_more: end < total,
+          next_cursor: end < total ? String(end) : null,
+        },
+      });
+    });
+    await openReviews(page);
+    const search = page.getByRole("searchbox", { name: "Search by ref" });
+    await search.fill("grid");
+    await search.press("Enter");
+    await expect(jobRow(page, 1)).toBeVisible();
+    await page.getByRole("radio", { name: "Grid" }).click();
+    const region = page.getByRole("region", { name: "Review jobs" });
+    await region.evaluate((el) => (el.style.overflowAnchor = "none"));
+    const tile = page.getByRole("button", { name: "1 done", exact: true });
+    await tile.focus();
+    await expect(tile).toBeInViewport();
+    const top = () => tile.evaluate((el) => el.getBoundingClientRect().top);
+    const before = await top();
+    const scroll = await region.evaluate((el) => el.scrollTop);
+    expect(scroll).toBeGreaterThan(0);
+    opened = true;
+    stream.resolve();
+    await expect(region.getByRole("heading").first()).toHaveText("project-3");
+    await expect(tile).toBeFocused();
+    expect(await top()).toBeCloseTo(before, 0);
+    expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(scroll);
+    expect(cursorRequests).toEqual(["50"]);
+    await expect(search).toHaveValue("grid");
+  });
+
+  test("keeps the first visible tile in place when older jobs wrap above it", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 410 });
+    const pageReady = Promise.withResolvers<void>();
+    await page.route("**/api/jobs?**", async (route) => {
+      if (new URL(route.request().url()).searchParams.has("cursor"))
+        await pageReady.promise;
+      await route.continue();
+    });
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    const region = page.getByRole("region", { name: "Review jobs" });
+    await region.evaluate((el) => {
+      el.style.overflowAnchor = "none";
+      el.scrollTop = el.scrollHeight - el.clientHeight - 40;
+    });
+    const firstVisible = () =>
+      region.evaluate((el) => {
+        const top = el.getBoundingClientRect().top;
+        const tile = Array.from(
+          el.querySelectorAll<HTMLElement>("[data-job-id]"),
+        ).find((button) => button.getBoundingClientRect().bottom > top)!;
+        return {
+          id: tile.dataset.jobId,
+          top: tile.getBoundingClientRect().top,
+        };
+      });
+    const before = await firstVisible();
+    await expect(
+      region
+        .getByRole("region", { name: "project-beta" })
+        .locator(`[data-job-id="${before.id}"]`),
+    ).toBeInViewport();
+    const scroll = await region.evaluate((el) => el.scrollTop);
+    expect(scroll).toBeGreaterThan(0);
+    pageReady.resolve();
+    await expect(
+      page.getByRole("button", { name: "1 done", exact: true }),
+    ).toBeVisible();
+    expect(await firstVisible()).toEqual(before);
+    expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(scroll);
+  });
+
+  test.describe("phone", () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+    test("opens the drawer with one tap", async ({ page }) => {
+      await openReviews(page);
+      await page.getByRole("radio", { name: "Grid" }).tap();
+      await page.getByRole("button", { name: "52 done", exact: true }).tap();
+      await expect(page).toHaveURL(/\/reviews\/52$/);
+      await expect(
+        page.getByRole("region", { name: "Review details" }),
+      ).toBeVisible();
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+    });
+  });
+});
+
 test.describe.serial("native review workspace", () => {
   test("keeps a review comment through navigation and reload", async ({
     page,

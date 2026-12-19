@@ -201,6 +201,14 @@ export function createJobsStore(opts: JobsStoreOptions) {
     RepositoryReviewFailure
   >();
   let loadedLimit = DEFAULT_PAGE_LIMIT;
+  let readGridAnchor: (() => number | undefined) | undefined;
+
+  function trackGridAnchor(read: () => number | undefined) {
+    readGridAnchor = read;
+    return () => {
+      if (readGridAnchor === read) readGridAnchor = undefined;
+    };
+  }
   let jobsAuthorityGeneration = 0;
   let publishedJobsRevision = 0;
   let publishedJobsAuthority = $state.raw<JobsAuthority | undefined>(undefined);
@@ -356,6 +364,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       sortPending = false;
       sortError = null;
       jobs = [...authority.jobs];
+      loadedLimit = Math.max(loadedLimit, jobs.length);
       hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
       allResultsLoaded = !authority.hasMore;
       nextCursor = authority.nextCursor;
@@ -377,6 +386,61 @@ export function createJobsStore(opts: JobsStoreOptions) {
       return Array.from(runs);
     });
 
+  // An insertion can push the visible tile just beyond the refreshed
+  // prefix. Continue from its cursor before replacing the DOM, keeping
+  // the original counts and request ownership. Stop once we have covered
+  // the displaced prefix even if the job itself stopped matching.
+  const fetchAnchoredJobs = (query: ListJobsQuery, generation: number) =>
+    Effect.gen(function* () {
+      const first = yield* fetchJobsAuthority(query);
+      if (
+        generation !== jobsAuthorityGeneration ||
+        pageScope !== filterScope() ||
+        !first.hasMore ||
+        first.jobs.length >= MAX_LOADED_JOBS
+      )
+        return first;
+      const id = readGridAnchor?.();
+      if (id === undefined) return first;
+      if (first.jobs.some((job) => job.id === id)) return first;
+      const anchor = getPanelParentForMemberId(id)?.id ?? id;
+      if (anchor !== id && first.jobs.some((job) => job.id === anchor))
+        return first;
+
+      const oldIds = new Set(jobs.map((job) => job.id));
+      const rows = [...first.jobs];
+      const seen = new Set(rows.map((job) => job.id));
+      let page = first;
+      while (page.hasMore && page.nextCursor && rows.length < MAX_LOADED_JOBS) {
+        const overlap = page.jobs.filter((job) => oldIds.has(job.id)).length;
+        const remaining = MAX_LOADED_JOBS - rows.length;
+        const limit = Math.min(
+          remaining,
+          Math.max(DEFAULT_PAGE_LIMIT, jobs.length - overlap),
+        );
+        page = yield* fetchJobsAuthority({
+          ...query,
+          cursor: page.nextCursor,
+          limit,
+          omit_stats: "true",
+        });
+        if (generation !== jobsAuthorityGeneration) return first;
+        const fresh = page.jobs.filter((job) => !seen.has(job.id));
+        if (!fresh.length) break;
+        for (const job of fresh) {
+          rows.push(job);
+          seen.add(job.id);
+        }
+        if (seen.has(anchor) || overlap) break;
+      }
+      return {
+        ...first,
+        jobs: rows,
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+      };
+    });
+
   // A failed request reports its error only while no newer request has
   // started. A newer request owns the rows, and its result replaces them.
   // The newest request also decides a pending sort, whoever started it: a
@@ -387,7 +451,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         jobsAuthorityGeneration += 1;
         return jobsAuthorityGeneration;
       });
-      const authority = yield* fetchJobsAuthority(query).pipe(
+      const authority = yield* fetchAnchoredJobs(query, generation).pipe(
         Effect.tapError((failure) =>
           Effect.sync(() => {
             if (generation !== jobsAuthorityGeneration) return;
@@ -1150,13 +1214,16 @@ export function createJobsStore(opts: JobsStoreOptions) {
     return visible;
   }
 
+  const gridGroups = $derived(
+    Map.groupBy(getVisibleJobs(), (job) => job.repo_id),
+  );
+
   // Highlight navigation (j/k without opening drawer)
   function highlightJob(id: number): void {
     highlightedJobId = id;
   }
 
-  function highlightNextJob(): void {
-    const visibleJobs = getVisibleJobs();
+  function highlightNextJob(visibleJobs = getVisibleJobs()): void {
     if (visibleJobs.length === 0) return;
     if (highlightedJobId === undefined) {
       highlightedJobId = visibleJobs[0]!.id;
@@ -1168,8 +1235,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     }
   }
 
-  function highlightPrevJob(): void {
-    const visibleJobs = getVisibleJobs();
+  function highlightPrevJob(visibleJobs = getVisibleJobs()): void {
     if (visibleJobs.length === 0) return;
     if (highlightedJobId === undefined) {
       highlightedJobId = visibleJobs[visibleJobs.length - 1]!.id;
@@ -1293,6 +1359,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
   return {
     getJobs,
     getVisibleJobs,
+    getGridGroups: () => gridGroups,
+    getPageScope: () => pageScope,
+    trackGridAnchor,
     isLoading,
     hasLoadedJobs,
     isFirstReviewEligible,
