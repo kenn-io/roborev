@@ -336,44 +336,15 @@ func TestSyncWorker_StartStopStart(t *testing.T) {
 	})
 }
 
-func TestSyncWorker_SyncNowReturnsErrorWhenNotRunning(t *testing.T) {
+// A worker that was never started refuses SyncNow but treats FinalPush as
+// nothing to push.
+func TestSyncWorker_NotRunning(t *testing.T) {
 	t.Parallel()
-	a := assert.New(t)
-	r := require.New(t)
+	worker := NewSyncWorker(openTestDB(t), config.SyncConfig{Enabled: true})
 
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "test.db")
-	db, err := Open(dbPath)
-	r.NoError(err, "Failed to open database: %v", err)
-	defer db.Close()
+	_, err := worker.SyncNow()
+	require.Error(t, err, "Expected error from SyncNow when worker not running")
+	assert.Contains(t, err.Error(), "not running")
 
-	cfg := config.SyncConfig{
-		Enabled: true,
-	}
-	worker := NewSyncWorker(db, cfg)
-
-	// SyncNow should return error when worker is not running
-	_, err = worker.SyncNow()
-	r.Error(err, "Expected error from SyncNow when worker not running")
-	a.Contains(err.Error(), "not running")
-}
-
-func TestSyncWorker_FinalPushReturnsNilWhenNotConnected(t *testing.T) {
-	t.Parallel()
-	r := require.New(t)
-
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "test.db")
-	db, err := Open(dbPath)
-	r.NoError(err, "Failed to open database: %v", err)
-	defer db.Close()
-
-	cfg := config.SyncConfig{
-		Enabled: true,
-	}
-	worker := NewSyncWorker(db, cfg)
-
-	// FinalPush should return nil when not connected (nothing to push)
-	err = worker.FinalPush()
-	r.NoError(err, "FinalPush should return nil when not connected, got: %v", err)
+	require.NoError(t, worker.FinalPush(), "FinalPush should return nil when not connected")
 }

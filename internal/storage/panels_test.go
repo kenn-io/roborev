@@ -194,27 +194,15 @@ func TestMaybeReleasePanelSynthesis(t *testing.T) {
 				setStatus(t, db, members[i].ID, st)
 			}
 
-			require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-"+tt.name)))
+			// Repeated calls are no-ops after the first.
+			for range 2 {
+				require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-"+tt.name)))
+			}
 
 			assert.Equal(t, !tt.wantClear, claimBlockedOf(t, db, synth.ID),
 				"claim_blocked after release")
 		})
 	}
-}
-
-func TestMaybeReleasePanelSynthesisIdempotent(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, "/tmp/release-idem")
-	synth, members := enqueuePanelRun(t, db, repo.ID, "run-idem", 2)
-	setStatus(t, db, members[0].ID, JobStatusDone)
-	setStatus(t, db, members[1].ID, JobStatusDone)
-
-	// Calling repeatedly is a no-op after the first release.
-	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-idem")))
-	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-idem")))
-	require.NoError(t, db.MaybeReleasePanelSynthesis(testUUID("run-idem")))
-	assert.False(t, claimBlockedOf(t, db, synth.ID))
 }
 
 func TestMaybeReleasePanelSynthesisUnknownRun(t *testing.T) {

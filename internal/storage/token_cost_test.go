@@ -216,33 +216,71 @@ func TestListTokenCostCandidatesPagesByExclusiveJobID(t *testing.T) {
 	assert.Nil(t, got)
 }
 
-func TestListTokenCostCandidatesExcludesAttemptsBeforeCutoff(t *testing.T) {
+// Both reconciliation listings skip attempts that started before the cutoff,
+// and a zero cutoff lists every candidate.
+func TestTokenCandidateListsExcludeAttemptsBeforeCutoff(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	_, jobs := seedJobs(t, db, "/tmp/token-cost-cutoff", 2)
-	for i, startedAt := range []string{
-		"datetime('now', '-30 days')", "datetime('now', '-1 hour')",
-	} {
-		_, err := db.ExecContext(t.Context(), `
-			UPDATE review_jobs
-			SET status = 'done', started_at = `+startedAt+`,
-			    finished_at = datetime('now'), session_id = ?,
-			    agent_invoked = 1, token_usage = '{}'
-			WHERE id = ?`,
-			fmt.Sprintf("cutoff-session-%d", i), jobs[i].ID)
-		require.NoError(t, err)
+	tests := []struct {
+		name string
+		// sessionID and tokenUsage make a finished attempt a candidate for list.
+		sessionID  func(i int) string
+		tokenUsage string
+		list       func(db *DB, cutoff time.Time) ([]int64, error)
+	}{
+		{
+			name:       "token cost",
+			sessionID:  func(i int) string { return fmt.Sprintf("cutoff-session-%d", i) },
+			tokenUsage: "{}",
+			list: func(db *DB, cutoff time.Time) ([]int64, error) {
+				c, err := db.ListTokenCostCandidates(0, 100, cutoff)
+				ids := make([]int64, len(c))
+				for i := range c {
+					ids[i] = c[i].JobID
+				}
+				return ids, err
+			},
+		},
+		{
+			name:       "token usage log",
+			sessionID:  func(int) string { return "" },
+			tokenUsage: "",
+			list: func(db *DB, cutoff time.Time) ([]int64, error) {
+				c, err := db.ListTokenUsageLogCandidates(0, 100, cutoff)
+				ids := make([]int64, len(c))
+				for i := range c {
+					ids[i] = c[i].JobID
+				}
+				return ids, err
+			},
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			_, jobs := seedJobs(t, db, "/tmp/token-cutoff", 2)
+			for i, startedAt := range []string{
+				"datetime('now', '-30 days')", "datetime('now', '-1 hour')",
+			} {
+				_, err := db.ExecContext(t.Context(), `
+					UPDATE review_jobs
+					SET status = 'done', started_at = `+startedAt+`,
+					    finished_at = datetime('now'), session_id = ?,
+					    agent_invoked = 1, token_usage = ?
+					WHERE id = ?`,
+					tt.sessionID(i), tt.tokenUsage, jobs[i].ID)
+				require.NoError(t, err)
+			}
 
-	bounded, err := db.ListTokenCostCandidates(
-		0, 100, time.Now().Add(-7*24*time.Hour),
-	)
-	require.NoError(t, err)
-	require.Len(t, bounded, 1)
-	assert.Equal(t, jobs[1].ID, bounded[0].JobID)
+			bounded, err := tt.list(db, time.Now().Add(-7*24*time.Hour))
+			require.NoError(t, err)
+			assert.Equal(t, []int64{jobs[1].ID}, bounded)
 
-	unbounded, err := db.ListTokenCostCandidates(0, 100, time.Time{})
-	require.NoError(t, err)
-	assert.Len(t, unbounded, 2)
+			unbounded, err := tt.list(db, time.Time{})
+			require.NoError(t, err)
+			assert.Len(t, unbounded, 2)
+		})
+	}
 }
 
 func TestListTokenCostCandidatesIncludesSerializedUnpricedUsage(t *testing.T) {
@@ -288,34 +326,6 @@ func TestListTokenUsageLogCandidatesSelectsMissingSession(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, jobs[0].ID, got[0].JobID)
 	assert.False(t, got[0].StartedAt.IsZero())
-}
-
-func TestListTokenUsageLogCandidatesExcludesAttemptsBeforeCutoff(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	_, jobs := seedJobs(t, db, "/tmp/token-log-cutoff", 2)
-	for i, startedAt := range []string{
-		"datetime('now', '-30 days')", "datetime('now', '-1 hour')",
-	} {
-		_, err := db.ExecContext(t.Context(), `
-			UPDATE review_jobs
-			SET status = 'done', started_at = `+startedAt+`,
-			    finished_at = datetime('now'), session_id = '',
-			    agent_invoked = 1, token_usage = ''
-			WHERE id = ?`, jobs[i].ID)
-		require.NoError(t, err)
-	}
-
-	bounded, err := db.ListTokenUsageLogCandidates(
-		0, 100, time.Now().Add(-7*24*time.Hour),
-	)
-	require.NoError(t, err)
-	require.Len(t, bounded, 1)
-	assert.Equal(t, jobs[1].ID, bounded[0].JobID)
-
-	unbounded, err := db.ListTokenUsageLogCandidates(0, 100, time.Time{})
-	require.NoError(t, err)
-	assert.Len(t, unbounded, 2)
 }
 
 func TestTokenReconciliationWaitsForCanceledWorkerRelease(t *testing.T) {

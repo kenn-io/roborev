@@ -24,54 +24,29 @@ func TestGetSummary_Empty(t *testing.T) {
 	assert.Equal(t, 0, s.Failures.Total)
 }
 
-func TestGetSummary_Overview(t *testing.T) {
+func TestGetSummary_OverviewAndVerdicts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 	commit := createCommit(t, db, repo.ID, "abc123")
 
-	j1 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	j2 := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	_ = enqueueJob(t, db, repo.ID, commit.ID, "abc123") // stays queued
-
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j1.ID, "codex", "prompt", "No issues found."))
-
-	claimJob(t, db, "w2")
-	require.NoError(t, completeReviewFixture(db, j2.ID, "codex", "prompt", "- Medium — Bug found"))
-
-	s, err := db.GetSummary(SummaryOptions{
-		Since: time.Now().Add(-1 * time.Hour),
-	})
-	require.NoError(t, err)
-
-	assert.Equal(t, 3, s.Overview.Total)
-	assert.Equal(t, 2, s.Overview.Done)
-	assert.Equal(t, 1, s.Overview.Queued)
-}
-
-func TestGetSummary_Verdicts(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/test-repo")
-	commit := createCommit(t, db, repo.ID, "abc123")
-
-	// 2 pass, 1 fail
-	for range 2 {
+	// 2 pass, 1 fail, 1 still queued
+	for _, output := range []string{"No issues found.", "No issues found.", "- High — Security issue"} {
 		j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
 		claimJob(t, db, "w1")
-		require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "No issues found."))
+		require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", output))
 	}
-	j := enqueueJob(t, db, repo.ID, commit.ID, "abc123")
-	claimJob(t, db, "w1")
-	require.NoError(t, completeReviewFixture(db, j.ID, "codex", "p", "- High — Security issue"))
+	_ = enqueueJob(t, db, repo.ID, commit.ID, "abc123")
 
 	s, err := db.GetSummary(SummaryOptions{
 		Since: time.Now().Add(-1 * time.Hour),
 	})
 	require.NoError(t, err)
+
+	assert.Equal(t, 4, s.Overview.Total)
+	assert.Equal(t, 3, s.Overview.Done)
+	assert.Equal(t, 1, s.Overview.Queued)
 
 	assert.Equal(t, 3, s.Verdicts.Total)
 	assert.Equal(t, 2, s.Verdicts.Passed)

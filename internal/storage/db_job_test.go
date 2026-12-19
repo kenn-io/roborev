@@ -822,96 +822,50 @@ func TestResponseOperations(t *testing.T) {
 	assert.Len(t, comments, 1)
 }
 
+// A review can be closed and reopened by its own ID or by its job's ID;
+// an unknown ID reports sql.ErrNoRows.
 func TestMarkReviewClosed(t *testing.T) {
 	t.Parallel()
-	env := setupJobEnv(t, "/tmp/test-repo", "addr123")
-	_, err := env.db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NoError(t, completeReviewFixture(env.db,
-		env.job.ID, "codex", "prompt", "output",
-	))
+	tests := []struct {
+		name string
+		mark func(db *DB, review *Review, closed bool) error
+		// missing marks an ID that matches no review.
+		missing func(db *DB) error
+	}{
+		{
+			name:    "by review ID",
+			mark:    func(db *DB, r *Review, closed bool) error { return db.MarkReviewClosed(r.ID, closed) },
+			missing: func(db *DB) error { return db.MarkReviewClosed(999999, true) },
+		},
+		{
+			name:    "by job ID",
+			mark:    func(db *DB, r *Review, closed bool) error { return db.MarkReviewClosedByJobID(r.JobID, closed) },
+			missing: func(db *DB) error { return db.MarkReviewClosedByJobID(999999, true) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupJobEnv(t, "/tmp/test-repo", "addr123")
+			_, err := env.db.ClaimJob("worker-1")
+			require.NoError(t, err)
+			require.NoError(t, completeReviewFixture(env.db,
+				env.job.ID, "codex", "prompt", "output",
+			))
+			review, err := env.db.GetReviewByJobID(env.job.ID)
+			require.NoError(t, err, "GetReviewByJobID failed")
+			assert.False(t, review.Closed, "initially open")
 
-	// Get the review
-	review, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err, "GetReviewByJobID failed")
+			for _, closed := range []bool{true, false} {
+				require.NoError(t, tt.mark(env.db, review, closed))
+				updated, err := env.db.GetReviewByJobID(env.job.ID)
+				require.NoError(t, err)
+				assert.Equal(t, closed, updated.Closed)
+			}
 
-	// Initially not closed
-	assert.False(t, review.Closed)
-
-	// Mark as closed
-	err = env.db.MarkReviewClosed(review.ID, true)
-	require.NoError(t, err, "MarkReviewClosed failed")
-
-	// Verify it's closed
-	updated, err := env.db.GetReviewByJobID(review.JobID)
-	require.NoError(t, err)
-	assert.True(t, updated.Closed, "Review should be closed after MarkReviewClosed(true)")
-
-	// Mark as open
-	err = env.db.MarkReviewClosed(review.ID, false)
-	require.NoError(t, err, "MarkReviewClosed(false) failed")
-
-	updated2, err := env.db.GetReviewByJobID(review.JobID)
-	require.NoError(t, err)
-	assert.False(t, updated2.Closed, "Review should not be closed after MarkReviewClosed(false)")
-}
-
-func TestMarkReviewClosedNotFound(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	// Try to mark a non-existent review
-	err := db.MarkReviewClosed(999999, true)
-	require.Error(t, err)
-
-	// Should be sql.ErrNoRows
-	require.ErrorIs(t, err, sql.ErrNoRows)
-}
-
-func TestMarkReviewClosedByJobID(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/test-repo", "jobaddr123")
-	_, err := env.db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.NoError(t, completeReviewFixture(env.db,
-		env.job.ID, "codex", "prompt", "output",
-	))
-
-	// Get the review to verify initial state
-	review, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err, "GetReviewByJobID failed")
-
-	// Initially not closed
-	assert.False(t, review.Closed)
-
-	// Mark as closed using job ID
-	err = env.db.MarkReviewClosedByJobID(env.job.ID, true)
-	require.NoError(t, err, "MarkReviewClosedByJobID failed")
-
-	// Verify it's closed
-	updated, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err)
-	assert.True(t, updated.Closed, "Review should be closed after MarkReviewClosedByJobID(true)")
-
-	// Mark as open using job ID
-	err = env.db.MarkReviewClosedByJobID(env.job.ID, false)
-	require.NoError(t, err, "MarkReviewClosedByJobID(false) failed")
-
-	updated2, err := env.db.GetReviewByJobID(env.job.ID)
-	require.NoError(t, err)
-	assert.False(t, updated2.Closed, "Review should not be closed after MarkReviewClosedByJobID(false)")
-}
-
-func TestMarkReviewClosedByJobIDNotFound(t *testing.T) {
-	t.Parallel()
-	env := setupJobEnv(t, "/tmp/test-repo", "jobaddr-missing")
-
-	// Try to mark a non-existent job
-	err := env.db.MarkReviewClosedByJobID(999999, true)
-	require.Error(t, err)
-
-	// Should be sql.ErrNoRows
-	require.ErrorIs(t, err, sql.ErrNoRows)
+			require.ErrorIs(t, tt.missing(env.db), sql.ErrNoRows)
+		})
+	}
 }
 
 func TestRetryJob(t *testing.T) {
