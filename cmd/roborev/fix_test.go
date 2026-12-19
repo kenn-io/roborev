@@ -1316,6 +1316,16 @@ func TestFixCmdFlagValidation(t *testing.T) {
 		wantErr string
 	}{
 		{
+			name:    "--goal with --list",
+			args:    []string{"--goal", "--list"},
+			wantErr: "--goal cannot be used with --list or --plan-only",
+		},
+		{
+			name:    "--goal with --plan-only",
+			args:    []string{"--goal", "--plan-only"},
+			wantErr: "--goal cannot be used with --list or --plan-only",
+		},
+		{
 			name:    "--all-branches with positional args",
 			args:    []string{"--all-branches", "123"},
 			wantErr: "--all-branches cannot be used with positional job IDs",
