@@ -157,6 +157,15 @@ func NewTestRepoWithCommit(t *testing.T) *TestRepo {
 	return repo
 }
 
+// newMainRepo creates a repository on branch main with one commit.
+func newMainRepo(t *testing.T) *TestRepo {
+	t.Helper()
+	repo := NewTestRepo(t)
+	repo.SetHeadBranch("main")
+	repo.CommitFile("file.txt", "content", "initial")
+	return repo
+}
+
 func NewBareTestRepo(t *testing.T) *TestRepo {
 	t.Helper()
 	dir := t.TempDir()
@@ -1262,9 +1271,7 @@ func TestGetUpstream(t *testing.T) {
 	})
 
 	t.Run("returns upstream tracking branch", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 
 		// Name the remote "upstream" to match the user's fork-style setup.
@@ -1279,9 +1286,7 @@ func TestGetUpstream(t *testing.T) {
 	})
 
 	t.Run("returns upstream for named ref", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 
 		repo.AddRemote("origin", "/dev/null")
@@ -1300,9 +1305,7 @@ func TestGetUpstream(t *testing.T) {
 	})
 
 	t.Run("returns upstream for fully qualified branch ref", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 
 		repo.AddRemote("origin", "/dev/null")
@@ -1317,9 +1320,7 @@ func TestGetUpstream(t *testing.T) {
 	})
 
 	t.Run("empty ref defaults to HEAD", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 
 		repo.AddRemote("origin", "/dev/null")
@@ -1336,9 +1337,7 @@ func TestGetUpstream(t *testing.T) {
 		// under refs/heads/... (no remote involved). GetUpstream must not
 		// reject this as "missing" just because refs/remotes/<upstream>
 		// doesn't exist.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		repo.CheckoutNewBranch("dev")
 		repo.SetBranchUpstream("dev", ".", "main")
 
@@ -1354,9 +1353,7 @@ func TestGetUpstream(t *testing.T) {
 		// able to distinguish this from "no upstream configured" so the
 		// user isn't silently switched to a different base branch that
 		// could yield the wrong commit range.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		repo.AddRemote("upstream", "/dev/null")
 		repo.SetBranchUpstream("main", "upstream", "main")
 
@@ -1372,9 +1369,7 @@ func TestGetUpstream(t *testing.T) {
 		// never been fetched. rev-parse @{upstream} fails with exit 128,
 		// but branch.<name>.remote/merge are set, so callers must still
 		// see UpstreamMissingError, not ("", nil).
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		repo.SetBranchUpstream("main", "upstream", "main")
 
 		upstream, err := GetUpstream(repo.Dir, "HEAD")
@@ -1385,9 +1380,7 @@ func TestGetUpstream(t *testing.T) {
 	})
 
 	t.Run("errors for missing slash-named remote tracking config", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		repo.SetBranchUpstream("main", "company/fork", "main")
 
 		upstream, err := GetUpstream(repo.Dir, "HEAD")
@@ -1398,9 +1391,7 @@ func TestGetUpstream(t *testing.T) {
 	})
 
 	t.Run("ignores url remote tracking config", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		repo.CheckoutNewBranch("feature")
 		repo.SetBranchUpstream("feature", "https://example.com/fork.git", "feature")
 
@@ -1415,9 +1406,7 @@ func TestGetUpstream(t *testing.T) {
 		// extracts subsection "release/1.2.3" and key "remote". Confirm
 		// GetUpstream returns UpstreamMissingError for a dotted branch name
 		// whose tracking ref has been removed.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		repo.AddRemote("upstream", "/dev/null")
 		repo.CheckoutNewBranch("release/1.2.3")
 		repo.SetBranchUpstream("release/1.2.3", "upstream", "main")
@@ -1436,9 +1425,7 @@ func TestGetUpstream(t *testing.T) {
 		// a missing refs/remotes/<upstream>/... and causing downstream
 		// merge-base to use the wrong ref. Verify the tracking config's
 		// qualified ref explicitly.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		repo.AddRemote("upstream", "/dev/null")
 		repo.SetBranchUpstream("main", "upstream", "main")
 		// Create a local ref with the identical short name so an
@@ -1887,9 +1874,7 @@ func TestResetWorkingTree(t *testing.T) {
 
 func TestUpstreamIsTrunk(t *testing.T) {
 	t.Run("trunk-named upstream matches", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", head)
@@ -1900,9 +1885,7 @@ func TestUpstreamIsTrunk(t *testing.T) {
 	})
 
 	t.Run("self-counterpart upstream does not match", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		mainHead := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", mainHead)
@@ -1919,9 +1902,7 @@ func TestUpstreamIsTrunk(t *testing.T) {
 	t.Run("multi-remote trunk matches", func(t *testing.T) {
 		// Fork workflow: local main tracks upstream/main while the default
 		// branch is origin/main. Both refs strip to "main" → trunk.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", head)
@@ -1934,9 +1915,7 @@ func TestUpstreamIsTrunk(t *testing.T) {
 	})
 
 	t.Run("missing trunk ref remains a trunk candidate without a configured remote", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("initial.txt", "initial", "initial")
+		repo := newMainRepo(t)
 		repo.CheckoutNewBranch("feature")
 		// The remote may have been removed as well as the tracking ref.
 		repo.SetBranchUpstream("feature", "upstream", "main")
@@ -1945,9 +1924,7 @@ func TestUpstreamIsTrunk(t *testing.T) {
 	})
 
 	t.Run("missing PR head is not a trunk candidate", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("initial.txt", "initial", "initial")
+		repo := newMainRepo(t)
 		repo.CheckoutNewBranch("feature")
 		repo.SetBranchUpstream("feature", "origin", "feature")
 		repo.Run("config", "branch.feature.merge", "refs/pull/123/head")
@@ -1979,9 +1956,7 @@ func TestUpstreamIsTrunk(t *testing.T) {
 		// last path segment "main" and would wrongly match the default
 		// leaf. UpstreamIsTrunk must compare the full branch name after
 		// stripping the configured remote prefix, not just the leaf.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", head)
@@ -2000,9 +1975,7 @@ func TestUpstreamIsTrunk(t *testing.T) {
 		// Regression: callers that pass a fully-qualified ref (e.g.,
 		// "refs/heads/feature" or output of ResolveSHA) must still hit
 		// the branch.<name>.* config keys after the prefix is stripped.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", head)
@@ -2021,9 +1994,7 @@ func TestUpstreamIsTrunk(t *testing.T) {
 		// and misclassify the local upstream as trunk. The namespace
 		// check (refs/heads/... vs refs/remotes/...) must reject the
 		// local-branch upstream.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", head)
@@ -2047,9 +2018,7 @@ func TestIsOnBaseBranch(t *testing.T) {
 	})
 
 	t.Run("matches origin-prefixed ref", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", head)
@@ -2059,9 +2028,7 @@ func TestIsOnBaseBranch(t *testing.T) {
 	})
 
 	t.Run("matches non-origin remote prefix", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("upstream", "/dev/null")
 		repo.SetRef("refs/remotes/upstream/main", head)
@@ -2075,9 +2042,7 @@ func TestIsOnBaseBranch(t *testing.T) {
 		// remote named "feature" is configured, we must not treat base
 		// "feature/foo" as if it were a remote-tracking ref and strip the
 		// prefix — that would falsely match a local branch named "foo".
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		repo.AddRemote("feature", "/dev/null")
 		repo.CheckoutNewBranch("feature/foo")
 		repo.CommitFile("b.txt", "b", "work")
@@ -2101,9 +2066,7 @@ func TestIsOnBaseBranch(t *testing.T) {
 		// slash ("company/") would leave "fork/main" and wrongly match
 		// a local branch of that name. The full remote prefix
 		// "company/fork/" must be stripped to yield "main".
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("company/fork", "/dev/null")
 		repo.SetRef("refs/remotes/company/fork/main", head)
@@ -2120,9 +2083,7 @@ func TestIsOnBaseBranch(t *testing.T) {
 		// remote-tracking ref of the same short name. The two are distinct
 		// refs in different namespaces; when both exist, the guardrail
 		// must refuse to match rather than assume they're the same.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", head)
@@ -2140,9 +2101,7 @@ func TestIsOnBaseBranch(t *testing.T) {
 		// (no refs/remotes/origin/foo) made currentBranch "foo" appear
 		// "already on base origin/foo". That would wrongly block
 		// review --branch / refine on a perfectly valid feature branch.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		// Create a local branch literally named "origin/foo" — no remote involved.
 		repo.SetRef("refs/heads/origin/foo", repo.HeadSHA())
 
@@ -2158,9 +2117,7 @@ func TestIsOnBaseBranch(t *testing.T) {
 		// (local branch or remote-tracking?), so the safe response is to
 		// refuse to match either way. The downstream merge-base / range
 		// check will surface any real "nothing to review" condition.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("file.txt", "content", "initial")
+		repo := newMainRepo(t)
 		head := repo.HeadSHA()
 		repo.AddRemote("feature", "/dev/null")
 		repo.SetRef("refs/heads/feature/foo", head)
@@ -3054,18 +3011,14 @@ func TestLooksLikeSHA(t *testing.T) {
 
 func TestGetBranchBase(t *testing.T) {
 	t.Run("returns empty when not configured", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		repo.CheckoutNewBranch("feature")
 
 		assert.Empty(t, GetBranchBase(repo.Dir, "HEAD"))
 	})
 
 	t.Run("returns local bare name when no remote-tracking exists", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		repo.CheckoutNewBranch("feature")
 		repo.SetBranchBase("feature", "main")
 
@@ -3077,9 +3030,7 @@ func TestGetBranchBase(t *testing.T) {
 		// a stale local main pulls extra origin/main commits into the merge-
 		// base..HEAD range. The fix translates the bare name to origin/main
 		// when local main is just an ancestor of origin/main.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		staleMainSHA := repo.HeadSHA()
 		repo.CommitFile("trunk.txt", "trunk", "trunk advance")
 		freshOriginSHA := repo.HeadSHA()
@@ -3098,9 +3049,7 @@ func TestGetBranchBase(t *testing.T) {
 		// Divergence (local main has commits not on origin/main) means the
 		// user's local branch is not just stale — respect their config
 		// rather than silently picking a different base.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		baseSHA := repo.HeadSHA()
 		repo.CommitFile("origin.txt", "origin", "origin-only commit")
 		originMainSHA := repo.HeadSHA()
@@ -3132,9 +3081,7 @@ func TestGetBranchBase(t *testing.T) {
 	})
 
 	t.Run("returns qualified ref unchanged", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		repo.CheckoutNewBranch("feature")
 		repo.SetBranchBase("feature", "upstream/main")
 
@@ -3164,9 +3111,7 @@ func TestGetBranchBase(t *testing.T) {
 	t.Run("passes qualified remote-tracking ref through unchanged", func(t *testing.T) {
 		// An unambiguous remote-tracking ref (refs/remotes/<value> exists,
 		// no shadowing local branch) is not subject to translation.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		mainSHA := repo.HeadSHA()
 		repo.AddRemote("upstream", "/dev/null")
 		repo.SetRef("refs/remotes/upstream/main", mainSHA)
@@ -3181,9 +3126,7 @@ func TestGetBranchBase(t *testing.T) {
 		// but upstream/main has not been fetched. origin/main (the user's
 		// fork) must NOT be silently substituted — that would compute the
 		// merge-base against a different remote than the user intended.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		mainSHA := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", mainSHA)
@@ -3203,9 +3146,7 @@ func TestGetBranchBase(t *testing.T) {
 		// "origin/upstream/main" just because a stray refs/remotes/origin/
 		// upstream/main happens to exist. The user explicitly remote-
 		// qualified the value; either it resolves or git surfaces an error.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		mainSHA := repo.HeadSHA()
 		repo.AddRemote("origin", "/dev/null")
 		// origin holds a stray ref shaped like a remote-qualified path —
@@ -3242,9 +3183,7 @@ func TestGetBranchBase(t *testing.T) {
 		// Fork workflow: local main tracks upstream/main, and origin/main
 		// also exists (e.g., points at the user's fork). The base should
 		// resolve to upstream/main because that's what local main tracks.
-		repo := NewTestRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("base.txt", "base", "initial")
+		repo := newMainRepo(t)
 		mainSHA := repo.HeadSHA()
 		repo.CommitFile("trunk.txt", "trunk", "upstream advance")
 		upstreamSHA := repo.HeadSHA()
