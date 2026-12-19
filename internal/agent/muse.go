@@ -18,50 +18,20 @@ import (
 	"go.kenn.io/kit/atomicfile"
 )
 
-// MuseAgent runs Meta's Muse Code CLI in headless mode.
-type MuseAgent struct {
-	Command   string
-	Model     string
-	Reasoning ReasoningLevel
-	Agentic   bool
+var museDriver = &cliDriver{
+	name:           "muse",
+	defaultCommand: "muse",
+	commandLine: func(a *cliAgent, agentic, _ bool) string {
+		return a.Command + " " + strings.Join(museBuildArgs(a, agentic, "<prompt-file>"), " ")
+	},
+	review: museReview,
 }
 
-func NewMuseAgent(command string) *MuseAgent {
-	if command == "" {
-		command = "muse"
-	}
-	return &MuseAgent{Command: command, Reasoning: ReasoningStandard}
+func NewMuseAgent(command string) *cliAgent {
+	return newCLIAgent(museDriver, command)
 }
 
-func (a *MuseAgent) clone(opts ...agentCloneOption) *MuseAgent {
-	cfg := newAgentCloneConfig(a.Command, a.Model, a.Reasoning, a.Agentic, "", opts...)
-	return &MuseAgent{Command: cfg.Command, Model: cfg.Model, Reasoning: cfg.Reasoning, Agentic: cfg.Agentic}
-}
-
-func (a *MuseAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
-}
-
-func (a *MuseAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
-}
-
-func (a *MuseAgent) WithModel(model string) Agent {
-	if model == "" {
-		return a
-	}
-	return a.clone(withClonedModel(model))
-}
-
-// WithCommand returns a copy of the agent that runs command.
-func (a *MuseAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
-}
-
-func (a *MuseAgent) Name() string        { return "muse" }
-func (a *MuseAgent) CommandName() string { return a.Command }
-
-func (a *MuseAgent) buildArgs(agentic bool, promptFile string) []string {
+func museBuildArgs(a *cliAgent, agentic bool, promptFile string) []string {
 	args := []string{"exec", "--no-session-log", "--contributor-mode", "off"}
 	if a.Model != "" {
 		args = append(args, "--model", a.Model)
@@ -77,15 +47,7 @@ func (a *MuseAgent) buildArgs(agentic bool, promptFile string) []string {
 	return append(args, "--prompt-file", promptFile)
 }
 
-func (a *MuseAgent) CommandLine() string {
-	return a.Command + " " + strings.Join(a.buildArgs(a.Agentic || AllowUnsafeAgents(), "<prompt-file>"), " ")
-}
-
-func (a *MuseAgent) PlanningCommandLine() string {
-	return a.Command + " " + strings.Join(a.buildArgs(false, "<prompt-file>"), " ")
-}
-
-func (a *MuseAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
+func museReview(ctx context.Context, a *cliAgent, repoPath, _, prompt string, output io.Writer) (string, error) {
 	// Muse requires a real file for prompts that exceed argv limits.
 	agentic := effectiveAgentic(ctx, a.Agentic)
 	promptPath, env, cleanup, err := prepareMuseRun(prompt, agentic)
@@ -95,7 +57,7 @@ func (a *MuseAgent) Review(ctx context.Context, repoPath, commitSHA, prompt stri
 	defer cleanup()
 	result, err := runStreamingCLI(ctx, streamingCLISpec{
 		Name: "muse", Command: a.Command,
-		Args: a.buildArgs(agentic, promptPath),
+		Args: museBuildArgs(a, agentic, promptPath),
 		Dir:  repoPath, Env: env, Output: output, StreamStderr: true, DrainStdout: true,
 		Parse: parsePlainTextOutput,
 	})

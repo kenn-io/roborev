@@ -21,10 +21,10 @@ type CodexSandbox struct {
 
 // WithSandbox returns a copy configured to run inside the job's nono sandbox.
 func (a *CodexAgent) WithSandbox(s *CodexSandbox) *CodexAgent {
-	clone := a.clone()
-	clone.sandbox = s
-	clone.omitThreadSource = true
-	return clone
+	return cloneAgent(a, func(c *CodexAgent) {
+		c.sandbox = s
+		c.omitThreadSource = true
+	})
 }
 
 // schemaDir places the review schema where a sandboxed Codex can read it.

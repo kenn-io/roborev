@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -282,7 +283,7 @@ func TestOtherReasoningEffortMappings(t *testing.T) {
 		{
 			name: "droid",
 			mapEffort: func(level ReasoningLevel) string {
-				return NewDroidAgent("").WithReasoning(level).(*DroidAgent).droidReasoningEffort()
+				return droidReasoningEffort(NewDroidAgent("").WithReasoning(level).(*cliAgent).Reasoning)
 			},
 			levels: []effortCase{
 				{ReasoningMaximum, "high"},
@@ -299,7 +300,7 @@ func TestOtherReasoningEffortMappings(t *testing.T) {
 		{
 			name: "kilo",
 			mapEffort: func(level ReasoningLevel) string {
-				return NewKiloAgent("").WithReasoning(level).(*KiloAgent).kiloVariant()
+				return kiloVariant(NewKiloAgent("").WithReasoning(level).(*sessionCLIAgent).Reasoning)
 			},
 			levels: []effortCase{
 				{ReasoningMaximum, "high"},
@@ -495,132 +496,45 @@ func TestAgentBuildArgsDefaultModel(t *testing.T) {
 
 func TestSessionAgentsPreserveStateAcrossCloneMethods(t *testing.T) {
 	tests := []struct {
-		name   string
-		agent  Agent
-		verify func(*testing.T, Agent)
+		name    string
+		base    SessionAgent
+		model   string
+		extraFn func(*testing.T, Agent)
 	}{
+		{name: "codex", base: NewCodexAgent("codex"), model: "o4-mini"},
+		{name: "claude", base: NewClaudeAgent("claude"), model: "opus"},
+		{name: "opencode", base: NewOpenCodeAgent("opencode"), model: "anthropic/claude-sonnet-4"},
+		{name: "kilo", base: NewKiloAgent("kilo"), model: "anthropic/claude-sonnet-4"},
 		{
-			name: "codex",
-			agent: NewCodexAgent("codex").
-				WithSessionID("session-123").
-				WithModel("o4-mini").
-				WithReasoning(ReasoningThorough).
-				WithAgentic(true),
-			verify: func(t *testing.T, a Agent) {
-				codex, ok := a.(*CodexAgent)
-				require.True(t, ok)
-				assert.Equal(t, "session-123", codex.SessionID)
-				assert.Equal(t, "o4-mini", codex.Model)
-				assert.Equal(t, ReasoningThorough, codex.Reasoning)
-				assert.True(t, codex.Agentic)
-			},
-		},
-		{
-			name: "claude",
-			agent: NewClaudeAgent("claude").
-				WithSessionID("session-123").
-				WithModel("opus").
-				WithReasoning(ReasoningThorough).
-				WithAgentic(true),
-			verify: func(t *testing.T, a Agent) {
-				claude, ok := a.(*ClaudeAgent)
-				require.True(t, ok)
-				assert.Equal(t, "session-123", claude.SessionID)
-				assert.Equal(t, "opus", claude.Model)
-				assert.Equal(t, ReasoningThorough, claude.Reasoning)
-				assert.True(t, claude.Agentic)
-			},
-		},
-		{
-			name: "opencode",
-			agent: NewOpenCodeAgent("opencode").
-				WithSessionID("session-123").
-				WithModel("anthropic/claude-sonnet-4").
-				WithReasoning(ReasoningThorough).
-				WithAgentic(true),
-			verify: func(t *testing.T, a Agent) {
-				opencode, ok := a.(*OpenCodeAgent)
-				require.True(t, ok)
-				assert.Equal(t, "session-123", opencode.SessionID)
-				assert.Equal(t, "anthropic/claude-sonnet-4", opencode.Model)
-				assert.Equal(t, ReasoningThorough, opencode.Reasoning)
-				assert.True(t, opencode.Agentic)
-			},
-		},
-		{
-			name: "kilo",
-			agent: NewKiloAgent("kilo").
-				WithSessionID("session-123").
-				WithModel("anthropic/claude-sonnet-4").
-				WithReasoning(ReasoningThorough).
-				WithAgentic(true),
-			verify: func(t *testing.T, a Agent) {
-				kilo, ok := a.(*KiloAgent)
-				require.True(t, ok)
-				assert.Equal(t, "session-123", kilo.SessionID)
-				assert.Equal(t, "anthropic/claude-sonnet-4", kilo.Model)
-				assert.Equal(t, ReasoningThorough, kilo.Reasoning)
-				assert.True(t, kilo.Agentic)
-			},
-		},
-		{
-			name: "pi",
-			agent: func() Agent {
-				pi := NewPiAgent("pi").WithProvider("anthropic").(*PiAgent)
-				return pi.
-					WithSessionID("session-123").
-					WithModel("claude-sonnet-4").
-					WithReasoning(ReasoningThorough).
-					WithAgentic(true)
-			}(),
-			verify: func(t *testing.T, a Agent) {
-				pi, ok := a.(*PiAgent)
-				require.True(t, ok)
+			name:  "pi",
+			base:  NewPiAgent("pi").WithProvider("anthropic").(*PiAgent),
+			model: "claude-sonnet-4",
+			extraFn: func(t *testing.T, a Agent) {
+				pi := a.(*PiAgent)
 				assert.Equal(t, "anthropic", pi.Provider)
-				assert.Equal(t, "session-123", pi.SessionID)
-				assert.Equal(t, "claude-sonnet-4", pi.Model)
-				assert.Equal(t, ReasoningThorough, pi.Reasoning)
-				assert.True(t, pi.Agentic)
 				assert.Equal(t, config.DefaultPiJSONSchemaExtension, pi.JSONSchemaExtension)
 			},
 		},
-		{
-			name: "omp",
-			agent: NewOmpAgent("omp").
-				WithSessionID("session-123").
-				WithModel("anthropic/claude-sonnet-4-5").
-				WithReasoning(ReasoningThorough).
-				WithAgentic(true),
-			verify: func(t *testing.T, a Agent) {
-				omp, ok := a.(*OmpAgent)
-				require.True(t, ok)
-				assert.Equal(t, "session-123", omp.SessionID)
-				assert.Equal(t, "anthropic/claude-sonnet-4-5", omp.Model)
-				assert.Equal(t, ReasoningThorough, omp.Reasoning)
-				assert.True(t, omp.Agentic)
-			},
-		},
-		{
-			name: "grok",
-			agent: NewGrokAgent("grok").
-				WithSessionID("session-123").
-				WithModel("grok-4.5").
-				WithReasoning(ReasoningThorough).
-				WithAgentic(true),
-			verify: func(t *testing.T, a Agent) {
-				grok, ok := a.(*GrokAgent)
-				require.True(t, ok)
-				assert.Equal(t, "session-123", grok.SessionID)
-				assert.Equal(t, "grok-4.5", grok.Model)
-				assert.Equal(t, ReasoningThorough, grok.Reasoning)
-				assert.True(t, grok.Agentic)
-			},
-		},
+		{name: "omp", base: NewOmpAgent("omp"), model: "anthropic/claude-sonnet-4-5"},
+		{name: "grok", base: NewGrokAgent("grok"), model: "grok-4.5"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tt.verify(t, tt.agent)
+			cloned := tt.base.
+				WithSessionID("session-123").
+				WithModel(tt.model).
+				WithReasoning(ReasoningThorough).
+				WithAgentic(true)
+			require.IsType(t, tt.base, cloned)
+			v := reflect.ValueOf(cloned).Elem()
+			assert.Equal(t, "session-123", v.FieldByName("SessionID").String())
+			assert.Equal(t, tt.model, v.FieldByName("Model").String())
+			assert.Equal(t, ReasoningThorough, v.FieldByName("Reasoning").Interface())
+			assert.True(t, v.FieldByName("Agentic").Bool())
+			if tt.extraFn != nil {
+				tt.extraFn(t, cloned)
+			}
 		})
 	}
 }
@@ -685,264 +599,170 @@ func TestAgentReviewPassesModelFlag(t *testing.T) {
 	}
 }
 
-func TestGetAvailableRejectsUnknownAgent(t *testing.T) {
-	_, err := GetAvailable("typo-agent")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown agent")
-}
-
-func TestGetAvailableFallsBackForKnownUnavailable(t *testing.T) {
-	// Isolate registry: "codex" has a missing binary, "claude-code"
-	// has its binary on PATH. Request "codex" and verify fallback
-	// returns "claude-code" without an "unknown agent" error.
+func installFakePathBins(t *testing.T, bins ...string) string {
+	t.Helper()
 	fakeBin := t.TempDir()
-	binName := "claude"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	claudeBin := filepath.Join(fakeBin, binName)
-	require.NoError(t, os.WriteFile(claudeBin, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex":       NewCodexAgent("definitely-not-on-path"),
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	resolved, err := GetAvailable("codex")
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", resolved.Name())
-}
-
-func TestGetAvailableTriesBackupBeforeChain(t *testing.T) {
-	// Setup: codex unavailable, gemini available, claude-code available.
-	// Without backup: GetAvailable("codex") → claude-code (first in chain).
-	// With backup "gemini": GetAvailable("codex", "gemini") → gemini.
-	fakeBin := t.TempDir()
-	for _, bin := range []string{"gemini", "claude"} {
+	for _, bin := range bins {
 		name := bin
 		if runtime.GOOS == "windows" {
 			name += ".exe"
 		}
-		p := filepath.Join(fakeBin, name)
-		require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(fakeBin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	}
 	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex":       NewCodexAgent("definitely-not-on-path"),
-		"gemini":      NewGeminiAgent(""),
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	// With backup, should pick gemini (not claude-code from chain)
-	resolved, err := GetAvailable("codex", "gemini")
-	require.NoError(t, err)
-	assert.Equal(t, "gemini", resolved.Name())
-
-	// Without backup, should still fall through to claude-code
-	resolved, err = GetAvailable("codex")
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", resolved.Name())
+	return fakeBin
 }
 
-func TestGetAvailablePrefersAntigravityForGemini(t *testing.T) {
-	fakeBin := t.TempDir()
-	for _, bin := range []string{"agy", "gemini"} {
-		name := bin
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		p := filepath.Join(fakeBin, name)
-		require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	}
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"gemini": NewGeminiAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	resolved, err := GetAvailable("gemini")
-	require.NoError(t, err)
-	require.IsType(t, &GeminiAgent{}, resolved)
-	gemini := resolved.(*GeminiAgent)
-	assert.Equal(t, "gemini", gemini.Name())
-	assert.Equal(t, "agy", gemini.CommandName())
+func withIsolatedRegistry(t *testing.T, reg map[string]Agent) {
+	t.Helper()
+	original := registry
+	registry = reg
+	t.Cleanup(func() { registry = original })
 }
 
-func TestGeminiWithModelKeepsAutoSelectedAntigravity(t *testing.T) {
-	fakeBin := t.TempDir()
-	for _, bin := range []string{"agy", "gemini"} {
-		name := bin
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		p := filepath.Join(fakeBin, name)
-		require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+func TestGetAvailable(t *testing.T) {
+	t.Run("rejects unknown agent", func(t *testing.T) {
+		_, err := GetAvailable("typo-agent")
+		require.ErrorContains(t, err, "unknown agent")
+	})
+
+	tests := []struct {
+		name        string
+		bins        []string
+		reg         func() map[string]Agent
+		preferred   string
+		backups     []string
+		cfg         *config.Config
+		wantName    string
+		wantCmd     string
+		wantErr     string
+		checkFollow func(*testing.T, Agent)
+	}{
+		{
+			name: "falls back for known unavailable",
+			bins: []string{"claude"},
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent("definitely-not-on-path"), "claude-code": NewClaudeAgent("")}
+			},
+			preferred: "codex",
+			wantName:  "claude-code",
+		},
+		{
+			name: "tries backup before chain",
+			bins: []string{"gemini", "claude"},
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent("definitely-not-on-path"), "gemini": NewGeminiAgent(""), "claude-code": NewClaudeAgent("")}
+			},
+			preferred: "codex",
+			backups:   []string{"gemini"},
+			wantName:  "gemini",
+		},
+		{
+			name: "without backup falls through to chain",
+			bins: []string{"gemini", "claude"},
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent("definitely-not-on-path"), "gemini": NewGeminiAgent(""), "claude-code": NewClaudeAgent("")}
+			},
+			preferred: "codex",
+			wantName:  "claude-code",
+		},
+		{
+			name:      "prefers antigravity for gemini and keeps it across WithModel",
+			bins:      []string{"agy", "gemini"},
+			reg:       func() map[string]Agent { return map[string]Agent{"gemini": NewGeminiAgent("")} },
+			preferred: "gemini",
+			wantName:  "gemini",
+			wantCmd:   "agy",
+			checkFollow: func(t *testing.T, resolved Agent) {
+				withModel := resolved.WithModel("gemini-1.5-pro")
+				require.IsType(t, &GeminiAgent{}, withModel)
+				gemini := withModel.(*GeminiAgent)
+				assert.Equal(t, "agy", gemini.CommandName())
+				assert.True(t, gemini.ModelExplicit)
+				assert.Equal(t, "agy --print-timeout 30m --model gemini-1.5-pro", gemini.CommandLine())
+			},
+		},
+		{
+			name:      "gemini_cmd pins legacy command",
+			bins:      []string{"agy", "gemini"},
+			reg:       func() map[string]Agent { return map[string]Agent{"gemini": NewGeminiAgent("")} },
+			preferred: "gemini",
+			cfg:       &config.Config{GeminiCmd: "gemini"},
+			wantName:  "gemini",
+			wantCmd:   "gemini",
+		},
+		{
+			name:      "gemini_cmd unavailable does not fall back to antigravity",
+			bins:      []string{"agy"},
+			reg:       func() map[string]Agent { return map[string]Agent{"gemini": NewGeminiAgent("")} },
+			preferred: "gemini",
+			cfg:       &config.Config{GeminiCmd: "gemini"},
+			wantErr:   "no agents available",
+		},
+		{
+			name:      "falls back to gemini when antigravity missing",
+			bins:      []string{"gemini"},
+			reg:       func() map[string]Agent { return map[string]Agent{"gemini": NewGeminiAgent("")} },
+			preferred: "gemini",
+			wantName:  "gemini",
+			wantCmd:   "gemini",
+		},
+		{
+			name: "backup skips duplicate and empty",
+			bins: []string{"claude"},
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent("definitely-not-on-path"), "claude-code": NewClaudeAgent("")}
+			},
+			preferred: "codex",
+			backups:   []string{"codex", ""},
+			wantName:  "claude-code",
+		},
+		{
+			name: "backup resolves aliases",
+			bins: []string{"claude"},
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent("definitely-not-on-path"), "claude-code": NewClaudeAgent("")}
+			},
+			preferred: "codex",
+			backups:   []string{"claude"},
+			wantName:  "claude-code",
+		},
+		{
+			name: "unavailable backup falls to chain",
+			bins: []string{"claude"},
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent("definitely-not-on-path"), "gemini": NewGeminiAgent("also-not-on-path"), "claude-code": NewClaudeAgent("")}
+			},
+			preferred: "codex",
+			backups:   []string{"gemini"},
+			wantName:  "claude-code",
+		},
 	}
-	t.Setenv("PATH", fakeBin)
 
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"gemini": NewGeminiAgent(""),
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			installFakePathBins(t, tt.bins...)
+			withIsolatedRegistry(t, tt.reg())
+
+			var resolved Agent
+			var err error
+			if tt.cfg != nil {
+				resolved, err = GetAvailableWithConfig("", tt.preferred, tt.cfg, tt.backups...)
+			} else {
+				resolved, err = GetAvailable(tt.preferred, tt.backups...)
+			}
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantName, resolved.Name())
+			if tt.wantCmd != "" {
+				assert.Equal(t, tt.wantCmd, resolved.(CommandAgent).CommandName())
+			}
+			if tt.checkFollow != nil {
+				tt.checkFollow(t, resolved)
+			}
+		})
 	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	resolved, err := GetAvailable("gemini")
-	require.NoError(t, err)
-
-	withModel := resolved.WithModel("gemini-1.5-pro")
-	require.IsType(t, &GeminiAgent{}, withModel)
-	gemini := withModel.(*GeminiAgent)
-	assert.Equal(t, "agy", gemini.CommandName())
-	assert.True(t, gemini.ModelExplicit)
-	assert.Equal(t, "agy --print-timeout 30m --model gemini-1.5-pro", gemini.CommandLine())
-}
-
-func TestGetAvailableWithConfigGeminiCmdPinsLegacyCommand(t *testing.T) {
-	fakeBin := t.TempDir()
-	for _, bin := range []string{"agy", "gemini"} {
-		name := bin
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		p := filepath.Join(fakeBin, name)
-		require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	}
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"gemini": NewGeminiAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	resolved, err := GetAvailableWithConfig("", "gemini", &config.Config{GeminiCmd: "gemini"})
-	require.NoError(t, err)
-	require.IsType(t, &GeminiAgent{}, resolved)
-	gemini := resolved.(*GeminiAgent)
-	assert.Equal(t, "gemini", gemini.CommandName())
-}
-
-func TestGetAvailableWithConfigGeminiCmdUnavailableDoesNotFallBackToAntigravity(t *testing.T) {
-	fakeBin := t.TempDir()
-	name := "agy"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	p := filepath.Join(fakeBin, name)
-	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"gemini": NewGeminiAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	_, err := GetAvailableWithConfig("", "gemini", &config.Config{GeminiCmd: "gemini"})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no agents available")
-}
-
-func TestGetAvailableFallsBackToGeminiWhenAntigravityMissing(t *testing.T) {
-	fakeBin := t.TempDir()
-	name := "gemini"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	p := filepath.Join(fakeBin, name)
-	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"gemini": NewGeminiAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	resolved, err := GetAvailable("gemini")
-	require.NoError(t, err)
-	require.IsType(t, &GeminiAgent{}, resolved)
-	gemini := resolved.(*GeminiAgent)
-	assert.Equal(t, "gemini", gemini.CommandName())
-}
-
-func TestGetAvailableBackupSkipsDuplicateAndEmpty(t *testing.T) {
-	// Backup that matches preferred or is empty should be skipped.
-	fakeBin := t.TempDir()
-	binName := "claude"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	p := filepath.Join(fakeBin, binName)
-	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex":       NewCodexAgent("definitely-not-on-path"),
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	// Backup same as preferred → skipped, falls through to chain
-	resolved, err := GetAvailable("codex", "codex", "")
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", resolved.Name())
-}
-
-func TestGetAvailableBackupResolvesAliases(t *testing.T) {
-	// Backup "claude" should resolve to "claude-code" via alias.
-	fakeBin := t.TempDir()
-	binName := "claude"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	p := filepath.Join(fakeBin, binName)
-	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex":       NewCodexAgent("definitely-not-on-path"),
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	resolved, err := GetAvailable("codex", "claude")
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", resolved.Name())
-}
-
-func TestGetAvailableBackupUnavailableFallsToChain(t *testing.T) {
-	// Backup agent that is unavailable should be skipped, chain used.
-	fakeBin := t.TempDir()
-	binName := "claude"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	p := filepath.Join(fakeBin, binName)
-	require.NoError(t, os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex":       NewCodexAgent("definitely-not-on-path"),
-		"gemini":      NewGeminiAgent("also-not-on-path"),
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	// Backup gemini is registered but unavailable → falls to chain
-	resolved, err := GetAvailable("codex", "gemini")
-	require.NoError(t, err)
-	assert.Equal(t, "claude-code", resolved.Name())
 }

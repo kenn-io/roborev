@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -302,69 +301,7 @@ func IsAvailable(name string) bool {
 // before the hardcoded fallback chain. This lets callers honor
 // default_backup_agent config without changing the global chain order.
 func GetAvailable(preferred string, backups ...string) (Agent, error) {
-	// Resolve alias upfront for consistent comparisons
-	preferred = resolveAlias(preferred)
-
-	// Reject unknown agent names (typos, config mistakes).
-	// Known-but-unavailable agents still fall back below.
-	if preferred != "" {
-		registryMu.RLock()
-		_, ok := registry[preferred]
-		registryMu.RUnlock()
-		if !ok {
-			known := Available()
-			sort.Strings(known)
-			return nil, &UnknownAgentError{
-				Name:  preferred,
-				Known: known,
-			}
-		}
-	}
-
-	// Try preferred agent first
-	if preferred != "" && IsAvailable(preferred) {
-		a, _ := Get(preferred)
-		return applyResolvedCommand(a), nil
-	}
-
-	// Try backup agents before the hardcoded fallback chain.
-	for _, b := range backups {
-		b = resolveAlias(b)
-		if b == "" || b == preferred {
-			continue
-		}
-		registryMu.RLock()
-		_, ok := registry[b]
-		registryMu.RUnlock()
-		if ok && IsAvailable(b) {
-			a, _ := Get(b)
-			return applyResolvedCommand(a), nil
-		}
-	}
-
-	for _, name := range fallbackAgentOrder {
-		if name != preferred && IsAvailable(name) {
-			a, _ := Get(name)
-			return applyResolvedCommand(a), nil
-		}
-	}
-
-	// List what's actually available for error message (exclude test agent)
-	// Iterate a snapshot: IsAvailable takes registryMu itself, and a
-	// recursive RLock deadlocks once a Register call is waiting.
-	var available []string
-	for _, name := range Available() {
-		if name != "test" && IsAvailable(name) {
-			available = append(available, name)
-		}
-	}
-
-	if len(available) == 0 {
-		return nil, fmt.Errorf("no agents available (install one of: %s)\nAfter installing an agent, retry; if it still isn't found, run 'roborev daemon restart' from a shell where it runs", strings.Join(installHintAgentNames(), ", "))
-	}
-
-	a, _ := Get(available[0])
-	return applyResolvedCommand(a), nil
+	return resolveAgent(nil, nil, preferred, backups, resolveAllowFallback)
 }
 
 func firstAvailableCommand(a CommandAgent) string {

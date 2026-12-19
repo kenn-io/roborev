@@ -10,80 +10,25 @@ import (
 	"unicode"
 )
 
-// OpenCodeAgent runs code reviews using the OpenCode CLI
-type OpenCodeAgent struct {
-	Command   string         // The opencode command to run (default: "opencode")
-	Model     string         // Model to use (provider/model format, e.g., "anthropic/claude-sonnet-4-20250514")
-	Reasoning ReasoningLevel // Reasoning level (for future support)
-	Agentic   bool           // Whether agentic mode is enabled (OpenCode auto-approves in non-interactive mode)
-	SessionID string         // Existing session ID to resume
+var openCodeDriver = &cliDriver{
+	name:           "opencode",
+	defaultCommand: "opencode",
+	commandLine: func(a *cliAgent, _, planning bool) string {
+		args := openCodeBuildArgs(a)
+		if planning {
+			args = append(args, "--agent", "plan")
+		}
+		return a.Command + " " + strings.Join(args, " ")
+	},
+	review: openCodeReview,
 }
 
-// NewOpenCodeAgent creates a new OpenCode agent
-func NewOpenCodeAgent(command string) *OpenCodeAgent {
-	if command == "" {
-		command = "opencode"
-	}
-	return &OpenCodeAgent{Command: command, Reasoning: ReasoningStandard}
+// NewOpenCodeAgent creates a new OpenCode agent.
+func NewOpenCodeAgent(command string) *sessionCLIAgent {
+	return newSessionCLIAgent(openCodeDriver, command)
 }
 
-func (a *OpenCodeAgent) clone(opts ...agentCloneOption) *OpenCodeAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &OpenCodeAgent{
-		Command:   cfg.Command,
-		Model:     cfg.Model,
-		Reasoning: cfg.Reasoning,
-		Agentic:   cfg.Agentic,
-		SessionID: cfg.SessionID,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the model preserved (reasoning not yet supported).
-func (a *OpenCodeAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
-}
-
-// WithAgentic returns a copy of the agent configured for agentic mode.
-// Note: OpenCode's `run` command auto-approves all permissions in non-interactive mode,
-// so agentic mode is effectively always enabled when running through roborev.
-func (a *OpenCodeAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
-}
-
-// WithModel returns a copy of the agent configured to use the specified model.
-func (a *OpenCodeAgent) WithModel(model string) Agent {
-	if model == "" {
-		return a
-	}
-	return a.clone(withClonedModel(model))
-}
-
-// WithSessionID returns a copy of the agent configured to resume a prior session.
-func (a *OpenCodeAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
-}
-
-// WithCommand returns a copy of the agent that runs command.
-func (a *OpenCodeAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
-}
-
-func (a *OpenCodeAgent) Name() string {
-	return "opencode"
-}
-
-func (a *OpenCodeAgent) CommandName() string {
-	return a.Command
-}
-
-func (a *OpenCodeAgent) buildArgs() []string {
+func openCodeBuildArgs(a *cliAgent) []string {
 	args := []string{"run", "--format", "json"}
 	if a.SessionID != "" {
 		args = append(args, "--session", a.SessionID)
@@ -94,23 +39,13 @@ func (a *OpenCodeAgent) buildArgs() []string {
 	return args
 }
 
-func (a *OpenCodeAgent) CommandLine() string {
-	args := a.buildArgs()
-	return a.Command + " " + strings.Join(args, " ")
-}
-
-// PlanningCommandLine returns OpenCode's representative read-only planning command.
-func (a *OpenCodeAgent) PlanningCommandLine() string {
-	args := append(a.buildArgs(), "--agent", "plan")
-	return a.Command + " " + strings.Join(args, " ")
-}
-
-func (a *OpenCodeAgent) Review(
+func openCodeReview(
 	ctx context.Context,
-	repoPath, commitSHA, prompt string,
+	a *cliAgent,
+	repoPath, _, prompt string,
 	output io.Writer,
 ) (string, error) {
-	args := a.buildArgs()
+	args := openCodeBuildArgs(a)
 	if planningReadOnly(ctx) {
 		args = append(args, "--agent", "plan")
 	}

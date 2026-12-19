@@ -81,74 +81,6 @@ func TestCommandLineForPlanningShowsACPReadOnlyMode(t *testing.T) {
 	assert.Contains(t, commandLine, "acp-agent --quiet")
 }
 
-func TestApplyACPAgentConfigOverrideModeResolution(t *testing.T) {
-	tests := []struct {
-		name               string
-		override           *config.ACPAgentConfig
-		wantReadOnly       string
-		wantMode           string
-		wantDisableModeNeg bool
-	}{
-		{
-			name: "read_only_mode only",
-			override: &config.ACPAgentConfig{
-				ReadOnlyMode: "safe-plan",
-			},
-			wantReadOnly:       "safe-plan",
-			wantMode:           "safe-plan",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "mode only",
-			override: &config.ACPAgentConfig{
-				Mode: "custom-mode",
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           "custom-mode",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "both mode and read_only_mode",
-			override: &config.ACPAgentConfig{
-				ReadOnlyMode: "safe-plan",
-				Mode:         "agentic-mode",
-			},
-			wantReadOnly:       "safe-plan",
-			wantMode:           "agentic-mode",
-			wantDisableModeNeg: false,
-		},
-		{
-			name: "disable mode negotiation",
-			override: &config.ACPAgentConfig{
-				DisableModeNegotiation: true,
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           "",
-			wantDisableModeNeg: true,
-		},
-		{
-			name: "neither mode nor read_only_mode",
-			override: &config.ACPAgentConfig{
-				Model: "devstral-2",
-			},
-			wantReadOnly:       defaultACPReadOnlyMode,
-			wantMode:           defaultACPReadOnlyMode,
-			wantDisableModeNeg: false,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := defaultACPAgentConfig()
-			applyACPAgentConfigOverride(cfg, tc.override)
-
-			require.Equal(t, tc.wantReadOnly, cfg.ReadOnlyMode, "ReadOnlyMode = %q, want %q", cfg.ReadOnlyMode, tc.wantReadOnly)
-			require.Equal(t, tc.wantMode, cfg.Mode, "Mode = %q, want %q", cfg.Mode, tc.wantMode)
-			require.Equal(t, tc.wantDisableModeNeg, cfg.DisableModeNegotiation, "DisableModeNegotiation = %v, want %v", cfg.DisableModeNegotiation, tc.wantDisableModeNeg)
-		})
-	}
-}
-
 func TestNewACPAgentFromConfigDisableModeNegotiation(t *testing.T) {
 	t.Parallel()
 
@@ -176,16 +108,8 @@ func TestACPAgentWithPlanningMode(t *testing.T) {
 		mode     string
 		wantMode string
 	}{
-		{
-			name:     "preserves disabled mode negotiation",
-			mode:     "",
-			wantMode: "",
-		},
-		{
-			name:     "selects read-only mode when negotiation is enabled",
-			mode:     "auto-approve",
-			wantMode: "plan",
-		},
+		{name: "preserves disabled mode negotiation", mode: "", wantMode: ""},
+		{name: "selects read-only mode when negotiation is enabled", mode: "auto-approve", wantMode: "plan"},
 	}
 
 	for _, tc := range tests {
@@ -672,15 +596,7 @@ func TestACPNoDoubleMutexUnlockPanics(t *testing.T) {
 func TestBoundedWriter(t *testing.T) {
 	t.Run("Write within limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   10,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 10}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -692,15 +608,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exactly at limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -712,15 +620,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit with ASCII", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("hello world"))
 		require.NoError(t, err, "Write failed: %v")
@@ -738,15 +638,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit with UTF-8 characters", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   5,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 5}
 
 		n, err := writer.Write([]byte("héllo world"))
 		require.NoError(t, err, "Write failed: %v")
@@ -758,15 +650,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write exceeding limit inside first UTF-8 rune keeps valid boundary", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   1,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 1}
 
 		n, err := writer.Write([]byte("é"))
 		require.NoError(t, err, "Write failed: %v")
@@ -778,15 +662,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Write with zero limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   0,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 0}
 
 		n, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "Write failed: %v")
@@ -798,15 +674,7 @@ func TestBoundedWriter(t *testing.T) {
 
 	t.Run("Multiple writes within limit", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		mutex := &sync.Mutex{}
-		writer := &boundedWriter{
-			writer: &threadSafeWriter{
-				buf:   buf,
-				mutex: mutex,
-			},
-			maxSize:   11,
-			truncated: false,
-		}
+		writer := &boundedWriter{buf: buf, maxSize: 11}
 
 		n1, err := writer.Write([]byte("hello"))
 		require.NoError(t, err, "First write failed: %v")
@@ -855,30 +723,10 @@ func TestReadTextFileWindow(t *testing.T) {
 		limit     *int
 		expected  string
 	}{
-		{
-			name:      "keep suffix when no limit",
-			startLine: 1,
-			limit:     nil,
-			expected:  "line2\nline3\n",
-		},
-		{
-			name:      "apply limit",
-			startLine: 1,
-			limit:     new(1),
-			expected:  "line2",
-		},
-		{
-			name:      "start beyond content",
-			startLine: 10,
-			limit:     nil,
-			expected:  "",
-		},
-		{
-			name:      "zero limit returns empty",
-			startLine: 0,
-			limit:     new(0),
-			expected:  "",
-		},
+		{name: "keep suffix when no limit", startLine: 1, limit: nil, expected: "line2\nline3\n"},
+		{name: "apply limit", startLine: 1, limit: new(1), expected: "line2"},
+		{name: "start beyond content", startLine: 10, limit: nil, expected: ""},
+		{name: "zero limit returns empty", startLine: 0, limit: new(0), expected: ""},
 	}
 
 	for _, tc := range tests {
@@ -1067,122 +915,51 @@ func TestGetAvailableWithConfigUsesConfigCmdForAvailability(t *testing.T) {
 }
 
 func TestGetAvailableWithConfigBackupUsesConfigCmd(t *testing.T) {
-	// Neither default "codex" nor "claude" in PATH, but the configured
-	// claude_code_cmd is. Preferred=codex should fall back to the
-	// backup claude-code via its configured command.
-	fakeBin := t.TempDir()
-	wrapper := "my-claude"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"codex":       NewCodexAgent(""),
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig(
-		"", "codex", cfg, "claude-code",
-	)
-	require.NoError(t, err,
-		"backup agent should be available via configured command")
-	assert.Equal(t, "claude-code", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigACPFallbackBackupUsesConfigCmd(t *testing.T) {
-	// Configured ACP alias is requested but ACP command is
-	// unavailable. The backup agent's default command is also
-	// unavailable, but its *_cmd override points to a real binary.
-	// The config-aware backup path should find it.
-	fakeBin := t.TempDir()
-	wrapper := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
-	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ACP: config.ACPAgentConfigs{
-			"my-acp": {
-				Command: "nonexistent-acp-binary",
+	tests := []struct {
+		name      string
+		preferred string
+		reg       func() map[string]Agent
+		acpCfg    config.ACPAgentConfigs
+	}{
+		{
+			name:      "preferred built-in unavailable falls back to backup config cmd",
+			preferred: "codex",
+			reg: func() map[string]Agent {
+				return map[string]Agent{"codex": NewCodexAgent(""), "claude-code": NewClaudeAgent("")}
 			},
 		},
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
+		{
+			name:      "preferred ACP unavailable falls back to backup config cmd",
+			preferred: "acp.my-acp",
+			reg:       func() map[string]Agent { return map[string]Agent{"claude-code": NewClaudeAgent("")} },
+			acpCfg:    config.ACPAgentConfigs{"my-acp": {Command: "nonexistent-acp-binary"}},
+		},
+		{
+			name:      "empty preferred uses backup config cmd",
+			preferred: "",
+			reg:       func() map[string]Agent { return map[string]Agent{"claude-code": NewClaudeAgent("")} },
+		},
 	}
 
-	resolved, err := GetAvailableWithConfig(
-		"", "acp.my-acp", cfg, "claude-code",
-	)
-	require.NoError(t, err,
-		"backup should resolve via config cmd when ACP is unavailable")
-	assert.Equal(t, "claude-code", resolved.Name())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeBin := installFakePathBins(t, "claude-wrapper")
+			wrapper := "claude-wrapper"
+			if runtime.GOOS == "windows" {
+				wrapper += ".exe"
+			}
+			wrapperPath := filepath.Join(fakeBin, wrapper)
+			withIsolatedRegistry(t, tt.reg())
 
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
-}
-
-func TestGetAvailableWithConfigEmptyPreferredBackupUsesConfigCmd(t *testing.T) {
-	// preferred="" with a backup agent whose default command isn't in
-	// PATH but whose configured command is. The backup should still
-	// be resolved via the config override.
-	fakeBin := t.TempDir()
-	wrapper := "claude-wrapper"
-	if runtime.GOOS == "windows" {
-		wrapper += ".exe"
+			cfg := &config.Config{ACP: tt.acpCfg, ClaudeCodeCmd: wrapperPath}
+			resolved, err := GetAvailableWithConfig("", tt.preferred, cfg, "claude-code")
+			require.NoError(t, err)
+			assert.Equal(t, "claude-code", resolved.Name())
+			ca, ok := resolved.(CommandAgent)
+			require.True(t, ok)
+			assert.Equal(t, wrapperPath, ca.CommandName())
+		})
 	}
-	err := os.WriteFile(
-		filepath.Join(fakeBin, wrapper),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	)
-	require.NoError(t, err)
-	t.Setenv("PATH", fakeBin)
-
-	originalRegistry := registry
-	registry = map[string]Agent{
-		"claude-code": NewClaudeAgent(""),
-	}
-	t.Cleanup(func() { registry = originalRegistry })
-
-	cfg := &config.Config{
-		ClaudeCodeCmd: filepath.Join(fakeBin, wrapper),
-	}
-
-	resolved, err := GetAvailableWithConfig("", "", cfg, "claude-code")
-	require.NoError(t, err,
-		"backup agent should be available via config cmd even with empty preferred")
-	assert.Equal(t, "claude-code", resolved.Name())
-
-	ca, ok := resolved.(CommandAgent)
-	require.True(t, ok)
-	assert.Equal(t, filepath.Join(fakeBin, wrapper), ca.CommandName())
 }
 
 func TestACPTerminalOnlyLimitsOutputWhenRequested(t *testing.T) {
