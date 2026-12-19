@@ -305,121 +305,77 @@ func TestGetReviewsToSync_PendingLocalEdits(t *testing.T) {
 	assert.False(t, pending[0].MetadataOnly)
 }
 
-// TestUpsertPulledJob_SessionTerminalOverwrite verifies the SQLite pull path
-// treats session_id like token_usage and agent_invoked: a terminal row
-// overwrites it (including to empty), so a rerun whose terminal attempt captured
-// no session cannot retain the prior attempt's session id and reattach stale
-// cost to it. A non-terminal row still preserves an existing session.
-func TestUpsertPulledJob_SessionTerminalOverwrite(t *testing.T) {
+// TestUpsertPulledJobPerAttemptMarkers verifies the SQLite pull path treats the
+// per-attempt markers (session_id, token_usage, agent_invoked) by status. A
+// terminal row, including a skipped rerun, overwrites them even to empty: a
+// cleared token_usage binds as NULL, so a COALESCE merge would keep a prior
+// attempt's cost, and since command_line is not synced the cost fallback in
+// costEligible would then count it, or reattach it through a stale session id.
+// A non-terminal (requeued or running) row preserves them until the
+// re-attempt completes.
+func TestUpsertPulledJobPerAttemptMarkers(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	dst := newSyncTestHelper(t)
-
 	t1 := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	t2 := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	t2 := t1.Add(24 * time.Hour)
+	for _, tc := range []struct {
+		status  string
+		cleared bool
+	}{
+		{"done", true},
+		{"skipped", true},
+		{"queued", false},
+		{"running", false},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			dst := newSyncTestHelper(t)
+			started := t1.Add(-time.Minute)
+			first := PulledJob{
+				UUID:            testUUID("rerun"),
+				GitRef:          "ref",
+				SessionID:       "session-1",
+				Agent:           "test",
+				JobType:         "review",
+				Status:          "done",
+				AgentInvoked:    true,
+				TokenUsage:      `{"cost_usd":2.50,"has_cost":true}`,
+				EnqueuedAt:      t1,
+				StartedAt:       &started,
+				FinishedAt:      &t1,
+				SourceMachineID: testUUID("remote-machine"),
+				UpdatedAt:       t1,
+			}
+			require.NoError(t, dst.db.UpsertPulledJob(first, dst.repo.ID, nil))
 
-	pull := func(label, sessionID, status string, updatedAt time.Time) {
-		jobUUID := testUUID(label)
-		started := updatedAt.Add(-time.Minute)
-		var finished *time.Time
-		if status != "running" && status != "queued" {
-			finished = &updatedAt
-		}
-		pj := PulledJob{
-			UUID:            jobUUID,
-			GitRef:          "ref-" + label,
-			SessionID:       sessionID,
-			Agent:           "test",
-			JobType:         "review",
-			Status:          status,
-			EnqueuedAt:      t1,
-			StartedAt:       &started,
-			FinishedAt:      finished,
-			SourceMachineID: testUUID("remote-machine"),
-			UpdatedAt:       updatedAt,
-		}
-		require.NoError(t, dst.db.UpsertPulledJob(pj, dst.repo.ID, nil),
-			"UpsertPulledJob(%s, status=%s)", label, status)
+			rerun := first
+			rerun.Status = tc.status
+			rerun.SessionID = ""
+			rerun.AgentInvoked = false
+			rerun.TokenUsage = ""
+			rerun.FinishedAt = nil
+			if tc.cleared {
+				rerun.FinishedAt = &t2
+			}
+			rerun.UpdatedAt = t2
+			require.NoError(t, dst.db.UpsertPulledJob(rerun, dst.repo.ID, nil))
+
+			var session, tokenUsage sql.NullString
+			var invoked int
+			require.NoError(t, dst.db.QueryRowContext(t.Context(),
+				`SELECT session_id, token_usage, agent_invoked FROM review_jobs WHERE uuid = ?`,
+				first.UUID).Scan(&session, &tokenUsage, &invoked))
+			if tc.cleared {
+				assert.Empty(session.String, "stale session id cleared")
+				assert.Empty(tokenUsage.String, "stale token usage cleared")
+				assert.Equal(0, invoked, "stale agent_invoked marker cleared")
+				return
+			}
+			assert.Equal("session-1", session.String, "session id preserved")
+			assert.Contains(tokenUsage.String, "2.50", "prior cost preserved")
+			assert.Equal(1, invoked, "agent_invoked preserved")
+		})
 	}
-
-	sessionOf := func(label string) string {
-		var s sql.NullString
-		require.NoError(t, dst.db.QueryRowContext(t.Context(),
-			`SELECT session_id FROM review_jobs WHERE uuid = ?`, testUUID(label)).Scan(&s))
-		return s.String
-	}
-
-	// A terminal rerun overwrites the synced session, even when empty.
-	pull("term-uuid", "session-1", "done", t1)
-	require.Equal(t, "session-1", sessionOf("term-uuid"), "first sync stores the session")
-	pull("term-uuid", "", "done", t2)
-	assert.Empty(sessionOf("term-uuid"),
-		"terminal rerun with no session clears the stale session id")
-
-	// A non-terminal update preserves an existing session.
-	pull("run-uuid", "keep-me", "done", t1)
-	pull("run-uuid", "", "running", t2)
-	assert.Equal("keep-me", sessionOf("run-uuid"),
-		"non-terminal update preserves the existing session id")
-}
-
-// TestUpsertPulledJob_SkippedRerunOverwritesStaleMarkers verifies that a
-// skipped row — a synced, rerun-eligible terminal state — overwrites the
-// per-attempt markers (session_id, token_usage, agent_invoked) instead of
-// merging them. A rerun that ends in skip after a priced attempt must not
-// retain the prior attempt's cost, session, or agent-ran markers.
-func TestUpsertPulledJob_SkippedRerunOverwritesStaleMarkers(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	dst := newSyncTestHelper(t)
-
-	t1 := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	t2 := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	started := t1.Add(-time.Minute)
-	jobUUID := testUUID("skip-rerun")
-
-	// Attempt 1: a priced agent run synced as done.
-	require.NoError(t, dst.db.UpsertPulledJob(PulledJob{
-		UUID:            jobUUID,
-		GitRef:          "ref",
-		SessionID:       "session-1",
-		Agent:           "test",
-		JobType:         "review",
-		Status:          "done",
-		AgentInvoked:    true,
-		TokenUsage:      `{"cost_usd":5.0,"has_cost":true}`,
-		EnqueuedAt:      t1,
-		StartedAt:       &started,
-		FinishedAt:      &t1,
-		SourceMachineID: testUUID("remote-machine"),
-		UpdatedAt:       t1,
-	}, dst.repo.ID, nil), "UpsertPulledJob (done)")
-
-	// Attempt 2: a rerun that ends in skip, with the markers cleared at source.
-	require.NoError(t, dst.db.UpsertPulledJob(PulledJob{
-		UUID:            jobUUID,
-		GitRef:          "ref",
-		SessionID:       "",
-		Agent:           "test",
-		JobType:         "review",
-		Status:          "skipped",
-		AgentInvoked:    false,
-		TokenUsage:      "",
-		EnqueuedAt:      t1,
-		FinishedAt:      &t2,
-		SourceMachineID: testUUID("remote-machine"),
-		UpdatedAt:       t2,
-	}, dst.repo.ID, nil), "UpsertPulledJob (skipped)")
-
-	var session, tokenUsage sql.NullString
-	var invoked int
-	require.NoError(t, dst.db.QueryRowContext(t.Context(),
-		`SELECT session_id, token_usage, agent_invoked FROM review_jobs WHERE uuid = ?`,
-		jobUUID).Scan(&session, &tokenUsage, &invoked))
-
-	assert.Empty(session.String, "skipped rerun clears the stale session id")
-	assert.Empty(tokenUsage.String, "skipped rerun clears the stale token usage")
-	assert.Equal(0, invoked, "skipped rerun clears the stale agent_invoked marker")
 }
 
 // TestReenqueueClearsSyncedAtForSameSecondRerun reproduces the priced-to-unpriced
