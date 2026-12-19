@@ -155,7 +155,7 @@ func TestDetailPaneStates(t *testing.T) {
 	assert.Contains(lines, "live log")
 	assert.Contains(lines, "Waiting for output...")
 
-	m.paneLogLines = []logLine{{text: "Read internal/example/main.go"}}
+	m.paneLog.lines = []logLine{{text: "Read internal/example/main.go"}}
 	lines = stripANSI(strings.Join(m.renderDetailPane(88, 25), "\n"))
 	assert.Contains(lines, "Read internal/example/main.go")
 	assert.NotContains(lines, "Waiting for output...")
@@ -333,9 +333,9 @@ func TestSplitDragBackToStartRestartsPaneLogAtRestoredWidth(t *testing.T) { //no
 	// splitReconcileDetail starts the live tail at the temporary width.
 	started, _ := m.startPaneLog(job)
 	m = started.(model)
-	m.paneLogLines = []logLine{{text: "temporary-width line"}}
-	m.paneLogOffset = 12
-	seq := m.paneLogSeq
+	m.paneLog.lines = []logLine{{text: "temporary-width line"}}
+	m.paneLog.offset = 12
+	seq := m.paneLog.seq
 
 	res, _ = m.Update(mouseMotionAt(startX, 5))
 	m = res.(model)
@@ -352,11 +352,11 @@ func TestSplitDragBackToStartRestartsPaneLogAtRestoredWidth(t *testing.T) { //no
 		}
 	}
 
-	assert.Greater(t, m.paneLogSeq, seq)
-	assert.Zero(t, m.paneLogOffset)
-	assert.Empty(t, m.paneLogLines)
-	require.NotNil(t, m.paneLogFmtr)
-	assert.Equal(t, m.paneLogWidth(), m.paneLogFmtr.Width(),
+	assert.Greater(t, m.paneLog.seq, seq)
+	assert.Zero(t, m.paneLog.offset)
+	assert.Empty(t, m.paneLog.lines)
+	require.NotNil(t, m.paneLog.fmtr)
+	assert.Equal(t, m.paneLogWidth(), m.paneLog.fmtr.Width(),
 		"the live log must be re-wrapped at the restored pane width")
 
 	_, err := os.Stat(filepath.Join(tmpDir, "config.toml"))
@@ -872,7 +872,7 @@ func TestResizeRefillsDuringPaneTailRestart(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running
-	m.paneLogJobID, m.paneLogStreaming = 3, true
+	m.paneLog.jobID, m.paneLog.streaming = 3, true
 	m.hasMore = true
 	m.loadingJobs = false
 
@@ -881,7 +881,7 @@ func TestResizeRefillsDuringPaneTailRestart(t *testing.T) {
 	assert.True(got.loadingJobs,
 		"a resize that grows the pane past the loaded rows must refill even while restarting the tail")
 	assert.NotNil(cmd)
-	assert.True(got.paneLogStreaming, "the tail restart itself still happens")
+	assert.True(got.paneLog.streaming, "the tail restart itself still happens")
 }
 
 // TestSplitEngageKeepsTasksOriginReviewScroll: a tasks-origin fix-job review
@@ -1260,17 +1260,17 @@ func TestWindowResizeRestartsPaneLogAtNewWidth(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
-	m.paneLogLines = []logLine{{text: "stale-width line"}}
-	m.paneLogOffset = 42
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.paneLog.lines = []logLine{{text: "stale-width line"}}
+	m.paneLog.offset = 42
 
 	res, cmd := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 180, Height: 45})
 	got := res.(model)
 	assert.Equal(splitlayout.Split, got.layout)
-	assert.Greater(got.paneLogSeq, uint64(5))
-	assert.Equal(int64(0), got.paneLogOffset)
-	assert.Empty(got.paneLogLines)
-	assert.NotNil(got.paneLogFmtr)
+	assert.Greater(got.paneLog.seq, uint64(5))
+	assert.Equal(int64(0), got.paneLog.offset)
+	assert.Empty(got.paneLog.lines)
+	assert.NotNil(got.paneLog.fmtr)
 	assert.NotNil(cmd)
 }
 
@@ -1289,14 +1289,14 @@ func TestWindowResizeLeavesPaneLogAloneInStacked(t *testing.T) {
 	)
 	m.layout = splitlayout.Stacked
 	m.preferredLayout = splitlayout.Stacked
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
-	m.paneLogLines = []logLine{{text: "line"}}
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.paneLog.lines = []logLine{{text: "line"}}
 
 	res, _ := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 100, Height: 30})
 	got := res.(model)
 	assert.Equal(splitlayout.Stacked, got.layout)
-	assert.Equal(uint64(5), got.paneLogSeq)
-	assert.Equal([]logLine{{text: "line"}}, got.paneLogLines)
+	assert.Equal(uint64(5), got.paneLog.seq)
+	assert.Equal([]logLine{{text: "line"}}, got.paneLog.lines)
 }
 
 // TestWindowResizeRunsLogViewBehindActivePaneLog:
@@ -1312,28 +1312,28 @@ func TestWindowResizeRunsLogViewBehindActivePaneLog(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
-	m.paneLogLines = []logLine{{text: "pane tail line"}}
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.paneLog.lines = []logLine{{text: "pane tail line"}}
 
 	m.currentView = viewLog
-	m.logJobID = 1
-	m.logLines = []logLine{{text: "full log line"}}
-	m.logFetchSeq = 2
+	m.fullLog.jobID = 1
+	m.fullLog.lines = []logLine{{text: "full log line"}}
+	m.fullLog.seq = 2
 
 	res, cmd := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 180, Height: 45})
 	got := res.(model)
 
 	// viewLog's own resize re-render ran (existing behavior).
-	assert.Greater(got.logFetchSeq, uint64(2))
-	assert.Nil(got.logLines)
+	assert.Greater(got.fullLog.seq, uint64(2))
+	assert.Nil(got.fullLog.lines)
 	assert.True(got.logLoading)
 	assert.NotNil(cmd)
 
 	// The pane restart branch invalidated the background tail instead of
 	// firing its own fetch or clobbering the buffered lines.
-	assert.Equal(uint64(6), got.paneLogSeq)
-	assert.False(got.paneLogStreaming)
-	assert.Equal([]logLine{{text: "pane tail line"}}, got.paneLogLines)
+	assert.Equal(uint64(6), got.paneLog.seq)
+	assert.False(got.paneLog.streaming)
+	assert.Equal([]logLine{{text: "pane tail line"}}, got.paneLog.lines)
 }
 
 func TestToggleLayoutKey(t *testing.T) {
@@ -1573,7 +1573,7 @@ func TestResizeAcrossBreakpointPreservesLogView(t *testing.T) {
 	m := splitModel()
 	m.width, m.height = 150, 40
 	m.currentView = viewLog
-	m.logLines = nil
+	m.fullLog.lines = nil
 
 	res, _ := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = res.(model)
@@ -1633,8 +1633,8 @@ func TestStartPaneLogInitializesState(t *testing.T) {
 	job, _ := m.selectedJob()
 	res, cmd := m.startPaneLog(*job)
 	got := res.(model)
-	assert.Equal(int64(3), got.paneLogJobID)
-	assert.True(got.paneLogStreaming)
+	assert.Equal(int64(3), got.paneLog.jobID)
+	assert.True(got.paneLog.streaming)
 	assert.NotNil(cmd)
 }
 
@@ -1659,11 +1659,11 @@ func TestPaneLogOutputAppendsAndSchedulesTick(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3))
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	// Stale seq: dropped.
 	res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 3, seq: 4, lines: []logLine{{text: "old"}}})
-	assert.Empty(res.(model).paneLogLines)
+	assert.Empty(res.(model).paneLog.lines)
 	assert.Nil(cmd)
 
 	// Live seq: appended, tick scheduled while running.
@@ -1671,7 +1671,7 @@ func TestPaneLogOutputAppendsAndSchedulesTick(t *testing.T) {
 		jobID: 3, seq: 5, hasMore: true, append: true, lines: []logLine{{text: "Analyzing diff..."}},
 	})
 	got := res.(model)
-	assert.Len(got.paneLogLines, 1)
+	assert.Len(got.paneLog.lines, 1)
 	assert.NotNil(cmd)
 
 	// Render shows the tail.
@@ -1689,22 +1689,22 @@ func TestPaneLogOutputReplacesOnNonIncrementalFetch(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3))
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
-	m.paneLogLines = []logLine{{text: "stale line 1"}, {text: "stale line 2"}}
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.paneLog.lines = []logLine{{text: "stale line 1"}, {text: "stale line 2"}}
 
 	// append=false: replaces, stale lines gone.
 	res, _ := m.handlePaneLogOutputMsg(paneLogOutputMsg{
 		jobID: 3, seq: 5, hasMore: true, append: false, lines: []logLine{{text: "fresh line"}},
 	})
 	got := res.(model)
-	assert.Equal([]logLine{{text: "fresh line"}}, got.paneLogLines)
+	assert.Equal([]logLine{{text: "fresh line"}}, got.paneLog.lines)
 
 	// append=true: appends onto the (now fresh-only) buffer.
 	res, _ = got.handlePaneLogOutputMsg(paneLogOutputMsg{
 		jobID: 3, seq: 5, hasMore: true, append: true, lines: []logLine{{text: "more"}},
 	})
 	got = res.(model)
-	assert.Equal([]logLine{{text: "fresh line"}, {text: "more"}}, got.paneLogLines)
+	assert.Equal([]logLine{{text: "fresh line"}, {text: "more"}}, got.paneLog.lines)
 
 	// append=true past the cap: trims from the front.
 	big := make([]logLine, paneLogMaxLines+10)
@@ -1713,20 +1713,24 @@ func TestPaneLogOutputReplacesOnNonIncrementalFetch(t *testing.T) {
 	}
 	res, _ = got.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 3, seq: 5, hasMore: true, append: true, lines: big})
 	got = res.(model)
-	assert.Len(got.paneLogLines, paneLogMaxLines)
-	assert.Equal(fmt.Sprintf("line %d", len(big)-1), got.paneLogLines[len(got.paneLogLines)-1].text)
+	assert.Len(got.paneLog.lines, paneLogMaxLines)
+	assert.Equal(fmt.Sprintf("line %d", len(big)-1), got.paneLog.lines[len(got.paneLog.lines)-1].text)
 }
 
 // TestPaneLogCompletionTriggersReviewFetch covers the running->done swap:
-// once the job stops streaming, the pane reconciles via a review fetch.
+// once the job stops streaming, the pane reconciles via a review fetch and
+// drops a stale log error.
 func TestPaneLogCompletionTriggersReviewFetch(t *testing.T) {
 	t.Parallel()
-	m := splitModel(withSelection(0, 3))
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m := splitModel(withSelection(0, 3)) // job 3: running
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.splitDetailErr = errors.New("stale log error")
 	// hasMore=false: job stopped streaming -- reconcile via a review fetch.
 	res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 3, seq: 5, hasMore: false})
-	assert.False(t, res.(model).paneLogStreaming)
+	got := res.(model)
+	assert.False(t, got.paneLog.streaming)
 	assert.NotNil(t, cmd)
+	assert.NoError(t, got.splitDetailErr)
 }
 
 // TestPaneLogTickRefetchesWhileRunning covers handlePaneLogTickMsg: a
@@ -1736,7 +1740,7 @@ func TestPaneLogTickRefetchesWhileRunning(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3))
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	// Stale seq: no-op.
 	_, cmd := m.handlePaneLogTickMsg(paneLogTickMsg{seq: 4})
@@ -1747,7 +1751,7 @@ func TestPaneLogTickRefetchesWhileRunning(t *testing.T) {
 	assert.NotNil(cmd)
 
 	// Selection moved to a different job: no-op.
-	m.paneLogJobID = 999
+	m.paneLog.jobID = 999
 	_, cmd = m.handlePaneLogTickMsg(paneLogTickMsg{seq: 5})
 	assert.Nil(cmd)
 }
@@ -1760,7 +1764,7 @@ func TestSplitReconcileDetailOnJobsUpdate(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running
-	m.paneLogJobID, m.paneLogStreaming = 3, true
+	m.paneLog.jobID, m.paneLog.streaming = 3, true
 
 	doneJobs := testQueueJobs()
 	doneJobs[0].Status = storage.JobStatusDone // job 3 finished
@@ -1775,7 +1779,7 @@ func TestSplitReconcileDetailOnJobsUpdate(t *testing.T) {
 // running out from under a poll tick (it flips to failed/canceled/done in
 // m.jobs, e.g. via an SSE push landing between ticks), the tick must stop
 // claiming an active tail rather than just silently dropping the fetch.
-// Pre-fix, paneLogStreaming stayed true here, which made both
+// Pre-fix, paneLog.streaming stayed true here, which made both
 // splitReconcileDetail's running-branch restart guard and startPaneLog's
 // already-tailing no-op guard believe the tail was still alive -- freezing
 // the pane permanently once a rerun reused this job ID and returned it to
@@ -1784,64 +1788,64 @@ func TestPaneLogTickClearsStreamingWhenJobStopsRunning(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	m.jobs[0].Status = storage.JobStatusFailed // job 3 stopped running
 
 	res, cmd := m.handlePaneLogTickMsg(paneLogTickMsg{seq: 5})
 	got := res.(model)
 	assert.Nil(cmd)
-	assert.False(got.paneLogStreaming)
-	assert.Greater(got.paneLogSeq, uint64(5))
+	assert.False(got.paneLog.streaming)
+	assert.Greater(got.paneLog.seq, uint64(5))
 }
 
 // TestPaneLogTickStaleSeqLeavesActiveTailAlone is the negative case for the
 // fix above: a stale-seq tick (superseded by a later restart, e.g. via
 // scheduleDetailFollow or startPaneLog) must not touch a live tail's state.
 // The first guard alone handles staleness and returns before reaching the
-// job-status check, so a live tail's paneLogStreaming/paneLogSeq must be
+// job-status check, so a live tail's paneLog.streaming/paneLog.seq must be
 // untouched.
 func TestPaneLogTickStaleSeqLeavesActiveTailAlone(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	res, cmd := m.handlePaneLogTickMsg(paneLogTickMsg{seq: 4}) // stale
 	got := res.(model)
 	assert.Nil(cmd)
-	assert.True(got.paneLogStreaming)
-	assert.Equal(uint64(5), got.paneLogSeq)
+	assert.True(got.paneLog.streaming)
+	assert.Equal(uint64(5), got.paneLog.seq)
 }
 
 // TestSplitReconcileDetailRestartsTailAfterRerunReusesJobID is the freeze
 // repro for the handlePaneLogTickMsg fix above: a tailed job stops running
-// (the tick fix clears paneLogStreaming), then a rerun reuses the same job
+// (the tick fix clears paneLog.streaming), then a rerun reuses the same job
 // ID and the job returns to running in a later jobs refresh.
 // splitReconcileDetail's running-branch restart guard must see the cleared
-// paneLogStreaming and restart the tail. Pre-fix, handlePaneLogTickMsg left
-// paneLogStreaming true, so the guard (paneLogJobID == job.ID &&
-// paneLogStreaming) stayed satisfied and the tail was never restarted,
+// paneLog.streaming and restart the tail. Pre-fix, handlePaneLogTickMsg left
+// paneLog.streaming true, so the guard (paneLog.jobID == job.ID &&
+// paneLog.streaming) stayed satisfied and the tail was never restarted,
 // freezing the pane on stale output indefinitely.
 func TestSplitReconcileDetailRestartsTailAfterRerunReusesJobID(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 	m.jobs[0].Status = storage.JobStatusFailed // job 3 stopped running
 
 	res, _ := m.handlePaneLogTickMsg(paneLogTickMsg{seq: 5})
 	m = res.(model)
-	require.False(t, m.paneLogStreaming)
-	seqAfterTick := m.paneLogSeq
+	require.False(t, m.paneLog.streaming)
+	seqAfterTick := m.paneLog.seq
 
 	// Rerun reuses job ID 3, back to running.
 	m.jobs[0].Status = storage.JobStatusRunning
 	res2, cmd := m.handleJobsMsg(jobsMsg{jobs: m.jobs, stats: storage.JobStats{}})
 	got := res2.(model)
 	assert.NotNil(cmd)
-	assert.True(got.paneLogStreaming)
-	assert.Greater(got.paneLogSeq, seqAfterTick)
+	assert.True(got.paneLog.streaming)
+	assert.Greater(got.paneLog.seq, seqAfterTick)
 }
 
 // TestSplitReconcileDetailSynthesizesFailedReviewAndStopsTail covers
@@ -1855,7 +1859,7 @@ func TestSplitReconcileDetailSynthesizesFailedReviewAndStopsTail(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	failedJobs := testQueueJobs()
 	failedJobs[0].Status = storage.JobStatusFailed
@@ -1867,8 +1871,8 @@ func TestSplitReconcileDetailSynthesizesFailedReviewAndStopsTail(t *testing.T) {
 	require.NotNil(t, got.currentReview)
 	assert.Equal(int64(3), got.currentReview.JobID)
 	assert.Contains(got.currentReview.Output, "agent crashed")
-	assert.False(got.paneLogStreaming)
-	assert.Greater(got.paneLogSeq, uint64(5))
+	assert.False(got.paneLog.streaming)
+	assert.Greater(got.paneLog.seq, uint64(5))
 }
 
 // TestFailedReviewFromReconcileRendersThroughReviewPaneBody covers the
@@ -1880,7 +1884,7 @@ func TestFailedReviewFromReconcileRendersThroughReviewPaneBody(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
-	m.paneLogJobID, m.paneLogStreaming = 3, true
+	m.paneLog.jobID, m.paneLog.streaming = 3, true
 
 	failedJobs := testQueueJobs()
 	failedAt := splitTestFinishedAt
@@ -1901,13 +1905,13 @@ func TestFailedReviewFromReconcileRendersThroughReviewPaneBody(t *testing.T) {
 // TestSplitReconcileDetailFailedIdempotent covers the idempotency
 // requirement of the same fix: once the failed review has been synthesized
 // and the tail stopped, a second identical jobsMsg must not rebuild the
-// review or churn paneLogSeq again (mirroring the Done branch's existing
+// review or churn paneLog.seq again (mirroring the Done branch's existing
 // currentReview-match guard).
 func TestSplitReconcileDetailFailedIdempotent(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	failedJobs := testQueueJobs()
 	failedAt := splitTestFinishedAt
@@ -1919,14 +1923,14 @@ func TestSplitReconcileDetailFailedIdempotent(t *testing.T) {
 	got, cmd := m.splitReconcileDetail()
 	require.NotNil(t, got.currentReview)
 	assert.NotNil(cmd, "the rebuild dispatches the persisted-comments fetch")
-	assert.False(got.paneLogStreaming)
+	assert.False(got.paneLog.streaming)
 	firstReview := got.currentReview
-	seqAfterFirst := got.paneLogSeq
+	seqAfterFirst := got.paneLog.seq
 
 	got2, cmd2 := got.splitReconcileDetail()
 	assert.Nil(cmd2)
 	assert.Same(firstReview, got2.currentReview)
-	assert.Equal(seqAfterFirst, got2.paneLogSeq)
+	assert.Equal(seqAfterFirst, got2.paneLog.seq)
 }
 
 // TestSplitReconcileDetailReplacesStaleFailedReviewFromRerun covers
@@ -1946,15 +1950,15 @@ func TestSplitReconcileDetailReplacesStaleFailedReviewFromRerun(t *testing.T) {
 	m.currentReview = synthesizeFailedReview(&storage.ReviewJob{
 		ID: 1, Agent: "claude-code", Error: "stale error from a previous attempt",
 	}, nil)
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 1, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 1, 5, true
 
 	got, cmd := m.splitReconcileDetail()
 	assert.NotNil(cmd, "the rebuild dispatches the persisted-comments fetch")
 	require.NotNil(got.currentReview)
 	assert.Contains(got.currentReview.Output, "boom", "must rebuild with the CURRENT job.Error, not keep the stale attempt's text")
 	assert.NotContains(got.currentReview.Output, "stale error from a previous attempt")
-	assert.False(got.paneLogStreaming, "a failed job's tail must be stopped")
-	assert.Greater(got.paneLogSeq, uint64(5))
+	assert.False(got.paneLog.streaming, "a failed job's tail must be stopped")
+	assert.Greater(got.paneLog.seq, uint64(5))
 }
 
 // TestSplitReconcileDetailFailedStopsTailEvenWhenReviewAlreadyCurrent covers
@@ -1970,16 +1974,16 @@ func TestSplitReconcileDetailFailedStopsTailEvenWhenReviewAlreadyCurrent(t *test
 	m := splitModel(withSelection(2, 1)) // job 1: failed, "boom"
 	m.currentReview = synthesizeFailedReview(&m.jobs[2], nil)
 	firstReview := m.currentReview
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 1, 5, true // tail somehow still active
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 1, 5, true // tail somehow still active
 
 	got, cmd := m.splitReconcileDetail()
 	assert.Nil(cmd)
 	assert.Same(firstReview, got.currentReview, "an already-current review must not be rebuilt")
-	assert.False(got.paneLogStreaming, "a failed job's tail must be stopped even when the review needs no rebuild")
-	assert.Greater(got.paneLogSeq, uint64(5))
+	assert.False(got.paneLog.streaming, "a failed job's tail must be stopped even when the review needs no rebuild")
+	assert.Greater(got.paneLog.seq, uint64(5))
 }
 
-// TestSplitReconcileDetailRefetchesDoneReviewWhenCompletionChanged covers
+// TestSplitReconcileDetailDoneCompletion covers
 // the symmetric question raised alongside the Failed-branch fix: does the
 // Done branch have the same stale-same-job-ID hole? Within a single
 // session, a self-initiated rerun is protected by handleRerunResultMsg's
@@ -1996,79 +2000,44 @@ func TestSplitReconcileDetailFailedStopsTailEvenWhenReviewAlreadyCurrent(t *test
 // already tracked in memory, no new persisted state) distinguishes this
 // completion from a previous one when the loaded review's embedded Job
 // disagrees with the freshly-polled job.
-func TestSplitReconcileDetailRefetchesDoneReviewWhenCompletionChanged(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	oldFinish := time.Now().Add(-time.Hour)
-	m := splitModel(withSelection(1, 2)) // job 2: done
-	oldReview := splitTestReview()
-	oldReview.Job.FinishedAt = &oldFinish
-	m.currentReview = oldReview
-
-	newFinish := time.Now()
-	jobs := testQueueJobs()
-	jobs[1].FinishedAt = &newFinish // job 2 completed again (e.g. an external rerun)
-	m.jobs = jobs
-
-	got, cmd := m.splitReconcileDetail()
-	assert.NotNil(cmd, "a job that completed again (different FinishedAt) must trigger a fresh fetch even though currentReview.JobID still matches")
-	assert.Same(oldReview, got.currentReview, "the stale review isn't replaced synchronously -- the fetch does that once it lands")
-}
-
-// TestSplitReconcileDetailDoneIdempotentWhenCompletionUnchanged is the
-// non-regression counterpart: when the loaded review's embedded
-// job.FinishedAt matches the freshly-polled job's FinishedAt (the review
-// already reflects this exact completion), reconcile must not refetch.
-func TestSplitReconcileDetailDoneIdempotentWhenCompletionUnchanged(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	finish := time.Now()
-	m := splitModel(withSelection(1, 2)) // job 2: done
-	review := splitTestReview()
-	review.Job.FinishedAt = &finish
-	m.currentReview = review
-
-	jobs := testQueueJobs()
-	jobs[1].FinishedAt = &finish
-	m.jobs = jobs
-
-	got, cmd := m.splitReconcileDetail()
-	assert.Nil(cmd, "matching FinishedAt means the loaded review already reflects this completion -- no refetch needed")
-	assert.Same(review, got.currentReview)
-}
-
-// TestSplitReconcileDetailDoneNoRefetchWhenPolledSnapshotIsOlder:
-// reviewJobCompletionChanged must not be a plain (symmetric) inequality,
-// which would fire whenever the freshly-polled job's FinishedAt DIFFERED
-// from the loaded review's, in either direction.
+//
+// reviewJobCompletionChanged is forward-only, not a plain inequality.
 // selectedJob falls through to m.panelMembers for a panel member, a cache
-// refreshed only while a member is queued/running and frozen once all
-// members go terminal -- so the polled snapshot can be OLDER than the one
-// already embedded in the loaded review (e.g. currentReview was fetched at
-// a completion the frozen snapshot predates: an external rerun of a
-// member, review opened via stacked Enter, then L into split). With a
-// plain inequality this fires on EVERY jobs refresh forever -- a reconcile
-// loop: one fetchReviewFollow per SSE event and per poll, each landing
-// resetting reviewScroll to 0, i.e. a permanently unscrollable pane. This
-// is the loop repro, and must NOT refetch under the fixed, forward-only
-// comparison.
-func TestSplitReconcileDetailDoneNoRefetchWhenPolledSnapshotIsOlder(t *testing.T) {
+// frozen once all members go terminal, so the polled snapshot can be OLDER
+// than the one embedded in the loaded review. A symmetric comparison would
+// refetch on every jobs refresh forever (one fetchReviewFollow per SSE
+// event and poll, each resetting reviewScroll), leaving the pane
+// permanently unscrollable.
+func TestSplitReconcileDetailDoneCompletion(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
 	newer := time.Now()
 	older := newer.Add(-time.Hour)
-	m := splitModel(withSelection(1, 2)) // job 2: done
-	review := splitTestReview()
-	review.Job.FinishedAt = &newer // the loaded review reflects the NEWER completion
-	m.currentReview = review
+	tests := []struct {
+		name                 string
+		loadedFinish, polled time.Time
+		wantRefetch          bool
+	}{
+		{"completed again refetches", older, newer, true},
+		{"unchanged completion is idempotent", newer, newer, false},
+		{"older polled snapshot never refetches", newer, older, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := splitModel(withSelection(1, 2)) // job 2: done
+			review := splitTestReview()
+			review.Job.FinishedAt = &tt.loadedFinish
+			m.currentReview = review
+			jobs := testQueueJobs()
+			jobs[1].FinishedAt = &tt.polled
+			m.jobs = jobs
 
-	jobs := testQueueJobs()
-	jobs[1].FinishedAt = &older // freshly-polled snapshot is OLDER (e.g. a frozen panelMembers cache)
-	m.jobs = jobs
-
-	got, cmd := m.splitReconcileDetail()
-	assert.Nil(cmd, "a polled snapshot older than the loaded review must never trigger a refetch -- this is the reconcile-loop repro")
-	assert.Same(review, got.currentReview)
+			got, cmd := m.splitReconcileDetail()
+			assert.Equal(t, tt.wantRefetch, cmd != nil)
+			// A refetch replaces the review only once its fetch lands.
+			assert.Same(t, review, got.currentReview)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2305,18 +2274,18 @@ func TestScheduleDetailFollowClearsSplitDetailErr(t *testing.T) {
 // TestPaneLogOutputErrorShowsInPaneAndStopsTick covers sweep item 6 (the
 // paneLogOutputMsg half): a real fetch error (not the benign errNoLog
 // "job just started" case) in the running-job branch stops the tail
-// (paneLogStreaming=false, no further tick scheduled) and records the error
+// (paneLog.streaming=false, no further tick scheduled) and records the error
 // for renderDetailPane's running-branch to show as one line.
 func TestPaneLogOutputErrorShowsInPaneAndStopsTick(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 3, seq: 5, err: errors.New("log fetch failed")})
 	got := res.(model)
 	assert.Nil(cmd, "tick loop must stop on a real fetch error")
-	assert.False(got.paneLogStreaming)
+	assert.False(got.paneLog.streaming)
 	require.Error(t, got.splitDetailErr)
 
 	lines := strings.Join(got.renderDetailPane(88, 25), "\n")
@@ -2473,7 +2442,9 @@ func TestTasksViewParentShortcutSwitchesToReviewView(t *testing.T) {
 // (e.g. the comment editor) before the fetch resolves, the fix panel state
 // must still be consumed when it lands -- the view-switch guard (sweep item
 // 8 / Finding A) must not also block the pending-fix-panel consumption, or
-// it's stranded forever (nothing else ever reopens it).
+// it's stranded forever (nothing else ever reopens it). The pending flag is
+// user intent to open the panel, but not a licence to yank a user out of a view
+// they deliberately opened (the comment editor, mid-typing).
 func TestReviewMsgConsumesPendingFixPanelEvenWithTransientViewOpen(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -2497,11 +2468,13 @@ func TestReviewMsgConsumesPendingFixPanelEvenWithTransientViewOpen(t *testing.T)
 	res, _ = m.handleCommentOpenKey()
 	m = res.(model)
 	require.Equal(viewKindComment, m.currentView)
+	m.commentText = "in progress comment"
 
 	// The fetch resolves.
 	res, _ = m.handleReviewMsg(reviewMsg{review: splitTestReview(), jobID: 2, fetchSeq: m.reviewFetchSeq})
 	got := res.(model)
 	assert.Equal(viewKindComment, got.currentView, "must not be yanked out of the comment editor")
+	assert.Equal("in progress comment", got.commentText)
 	assert.False(got.reviewFixPanelPending, "pending fix panel must be consumed")
 	assert.True(got.reviewFixPanelOpen)
 	assert.True(got.reviewFixPanelFocused)
@@ -2509,24 +2482,24 @@ func TestReviewMsgConsumesPendingFixPanelEvenWithTransientViewOpen(t *testing.T)
 }
 
 // TestScheduleDetailFollowInvalidatesStalePaneLogTail covers Finding C:
-// paneLogOutputMsg/paneLogTickMsg are validated by paneLogSeq alone, with no
+// paneLogOutputMsg/paneLogTickMsg are validated by paneLog.seq alone, with no
 // jobID check, so moving the queue selection off a running job whose log is
-// being tailed must invalidate that tail (bump paneLogSeq) or an in-flight
+// being tailed must invalidate that tail (bump paneLog.seq) or an in-flight
 // response for the OLD job -- including a failure -- can still land after
 // the fact and set splitDetailErr for whatever job is newly selected.
 func TestScheduleDetailFollowInvalidatesStalePaneLogTail(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	// Moving the selection to job 2 (down from job 3) goes through the
 	// real handleKeyMsg -> scheduleDetailFollow path.
 	got, cmd := pressSpecial(m, tea.KeyDown)
 	assert.Equal(int64(2), got.selectedJobID)
 	assert.NotNil(cmd)
-	assert.Greater(got.paneLogSeq, uint64(5))
-	assert.False(got.paneLogStreaming)
+	assert.Greater(got.paneLog.seq, uint64(5))
+	assert.False(got.paneLog.streaming)
 
 	// A stale response for job 3, correctly tagged jobID: 3 (it genuinely
 	// came from that in-flight fetch) but the OLD (now-invalid) seq, must
@@ -2545,11 +2518,11 @@ func TestScheduleDetailFollowLeavesTailAloneWhenSelectionUnchanged(t *testing.T)
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	got, _ := m.scheduleDetailFollow()
-	assert.Equal(uint64(5), got.paneLogSeq)
-	assert.True(got.paneLogStreaming)
+	assert.Equal(uint64(5), got.paneLog.seq)
+	assert.True(got.paneLog.streaming)
 }
 
 // TestSplitReconcileDetailRestartsStalledRunningTail covers Finding D: the
@@ -2563,31 +2536,31 @@ func TestSplitReconcileDetailRestartsStalledRunningTail(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, false
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, false
 
 	res, cmd := m.handleJobsMsg(jobsMsg{jobs: testQueueJobs(), stats: storage.JobStats{}})
 	got := res.(model)
 	assert.NotNil(cmd)
-	assert.True(got.paneLogStreaming)
-	assert.Greater(got.paneLogSeq, uint64(5))
-	assert.Equal(int64(3), got.paneLogJobID)
+	assert.True(got.paneLog.streaming)
+	assert.Greater(got.paneLog.seq, uint64(5))
+	assert.Equal(int64(3), got.paneLog.jobID)
 }
 
 // TestSplitReconcileDetailLeavesActiveTailAlone is the negative case for
 // Finding D: a running job whose tail is already active must not be
-// restarted (that would reset paneLogLines/offset and drop buffered log
+// restarted (that would reset paneLog.lines/offset and drop buffered log
 // content for no reason).
 func TestSplitReconcileDetailLeavesActiveTailAlone(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, selected
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
-	m.paneLogLines = []logLine{{text: "already buffered"}}
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.paneLog.lines = []logLine{{text: "already buffered"}}
 
 	got, cmd := m.splitReconcileDetail()
 	assert.Nil(cmd)
-	assert.Equal(uint64(5), got.paneLogSeq)
-	assert.Equal([]logLine{{text: "already buffered"}}, got.paneLogLines)
+	assert.Equal(uint64(5), got.paneLog.seq)
+	assert.Equal([]logLine{{text: "already buffered"}}, got.paneLog.lines)
 }
 
 // TestSplitReconcileDetailClearsStaleSplitDetailErr and
@@ -2603,19 +2576,6 @@ func TestSplitReconcileDetailClearsStaleSplitDetailErr(t *testing.T) {
 	m.splitDetailErr = errors.New("stale error from a previous attempt")
 
 	got, cmd := m.splitReconcileDetail()
-	assert.NotNil(cmd)
-	assert.NoError(got.splitDetailErr)
-}
-
-func TestPaneLogCompletionClearsStaleSplitDetailErr(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withSelection(0, 3)) // job 3: running
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
-	m.splitDetailErr = errors.New("stale log error")
-
-	res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 3, seq: 5, hasMore: false})
-	got := res.(model)
 	assert.NotNil(cmd)
 	assert.NoError(got.splitDetailErr)
 }
@@ -2895,24 +2855,24 @@ func TestSplitMouseClickIntoDetailStampsQueueOrigin(t *testing.T) {
 
 // TestPaneLogOutputRejectsMismatchedJobID covers Finding 2: pane-log
 // invalidation previously happened only in scheduleDetailFollow (bumping
-// paneLogSeq on a keyboard/mouse selection change); a selection-mutation
+// paneLog.seq on a keyboard/mouse selection change); a selection-mutation
 // path that doesn't call it -- e.g. the control socket's select-job
 // command -- leaves an in-flight pane-log fetch's response for the OLD job
 // still passing the seq-alone gate. paneLogOutputMsg now carries jobID
 // (set in fetchPaneLog from the jobID it was dispatched for), and
-// handlePaneLogOutputMsg requires it to match m.paneLogJobID in addition
+// handlePaneLogOutputMsg requires it to match m.paneLog.jobID in addition
 // to seq -- an independent, message-level invariant that doesn't depend on
 // every selection-mutation call site remembering to invalidate the tail.
 func TestPaneLogOutputRejectsMismatchedJobID(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
-	// paneLogJobID has moved on to job 2, but the seq wasn't bumped in
-	// lockstep (simulating any path that reassigns paneLogJobID without
+	// paneLog.jobID has moved on to job 2, but the seq wasn't bumped in
+	// lockstep (simulating any path that reassigns paneLog.jobID without
 	// going through scheduleDetailFollow's seq-bump invalidation).
-	m.paneLogJobID = 2
+	m.paneLog.jobID = 2
 
 	// An in-flight error response tagged for the OLD job (3), with the
 	// still-current seq, must be dropped: jobID mismatches even though seq
@@ -2921,8 +2881,8 @@ func TestPaneLogOutputRejectsMismatchedJobID(t *testing.T) {
 	got := res.(model)
 	assert.Nil(cmd)
 	require.NoError(t, got.splitDetailErr)
-	assert.Empty(got.paneLogLines)
-	assert.True(got.paneLogStreaming, "a rejected message must not touch any paneLog* state")
+	assert.Empty(got.paneLog.lines)
+	assert.True(got.paneLog.streaming, "a rejected message must not touch any paneLog state")
 }
 
 // TestSplitReconcileDetailClearsSplitDetailErrOnTailRestart and
@@ -2950,7 +2910,7 @@ func TestSplitReconcileDetailClearsSplitDetailErrOnTailRestart(t *testing.T) {
 		},
 	}
 	m := splitModel(withTestJobs(jobs...), withSelection(1, 3))
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	// Job 3's tail fails: splitDetailErr is recorded for job 3.
 	res, _ := m.handlePaneLogOutputMsg(paneLogOutputMsg{
@@ -2966,8 +2926,8 @@ func TestSplitReconcileDetailClearsSplitDetailErrOnTailRestart(t *testing.T) {
 	got, cmd := m.splitReconcileDetail()
 	assert.NotNil(cmd, "a tail restart command must be issued for the newly selected running job")
 	require.NoError(t, got.splitDetailErr, "job 3's error is stale once job 4's tail restarts")
-	assert.Equal(int64(4), got.paneLogJobID)
-	assert.True(got.paneLogStreaming)
+	assert.Equal(int64(4), got.paneLog.jobID)
+	assert.True(got.paneLog.streaming)
 	assert.NotContains(strings.Join(got.renderDetailPane(88, 25), "\n"), "Failed to load log")
 }
 
@@ -2975,7 +2935,7 @@ func TestPaneLogOutputSuccessClearsStaleSplitDetailErr(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 	m.splitDetailErr = errors.New("stale error from a previous job")
 
 	// A successful still-running fetch (hasMore == true) proves the pane is
@@ -2986,8 +2946,8 @@ func TestPaneLogOutputSuccessClearsStaleSplitDetailErr(t *testing.T) {
 	got := res.(model)
 	assert.NotNil(cmd, "a still-running fetch re-arms the poll tick")
 	require.NoError(t, got.splitDetailErr)
-	assert.Equal([]logLine{{text: "live line"}}, got.paneLogLines)
-	assert.True(got.paneLogStreaming)
+	assert.Equal([]logLine{{text: "live line"}}, got.paneLog.lines)
+	assert.True(got.paneLog.streaming)
 }
 
 // ---------------------------------------------------------------------------
@@ -3008,8 +2968,8 @@ func TestCtrlSelectJobRoutesThroughDetailFollowInSplit(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
-	m.paneLogLines = []logLine{{text: "job 3 tail"}}
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.paneLog.lines = []logLine{{text: "job 3 tail"}}
 	m.splitDetailErr = errors.New("job 3 log error")
 
 	params, err := json.Marshal(map[string]int64{"job_id": 2})
@@ -3019,9 +2979,9 @@ func TestCtrlSelectJobRoutesThroughDetailFollowInSplit(t *testing.T) {
 	assert.Equal(int64(2), got.selectedJobID)
 	assert.Equal(1, got.selectedIdx)
 	require.NotNil(cmd, "split layout must arm the debounced detail follow")
-	assert.Equal(uint64(6), got.paneLogSeq,
+	assert.Equal(uint64(6), got.paneLog.seq,
 		"the tail for the job we navigated away from must be invalidated")
-	assert.False(got.paneLogStreaming)
+	assert.False(got.paneLog.streaming)
 	require.NoError(got.splitDetailErr, "job 3's error must not stick to job 2")
 
 	// The returned cmd is scheduleDetailFollow's debounce tick, tagged with
@@ -3035,13 +2995,13 @@ func TestCtrlSelectJobRoutesThroughDetailFollowInSplit(t *testing.T) {
 // in-flight pane-log response for the job select-job navigated AWAY from
 // must fail the seq gate, or a SUCCESSFUL one would clear a
 // splitDetailErr that belongs to the newly selected job. Routing select-job
-// through scheduleDetailFollow bumps paneLogSeq, so it is now rejected.
+// through scheduleDetailFollow bumps paneLog.seq, so it is now rejected.
 func TestCtrlSelectJobRejectsInFlightTailResponseFromOldJob(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	params, err := json.Marshal(map[string]int64{"job_id": 2}) // job 2: done
 	require.NoError(err)
@@ -3065,7 +3025,7 @@ func TestCtrlSelectJobRejectsInFlightTailResponseFromOldJob(t *testing.T) {
 	})
 	final := res.(model)
 	assert.Nil(cmd)
-	assert.Empty(final.paneLogLines, "a rejected response applies no lines")
+	assert.Empty(final.paneLog.lines, "a rejected response applies no lines")
 	assert.Error(final.splitDetailErr, "job 2's error must survive job 3's stale response")
 }
 
@@ -3078,7 +3038,7 @@ func TestCtrlSelectJobStackedLeavesPaneLogAlone(t *testing.T) {
 	require := require.New(t)
 	m := splitModel(withSelection(0, 3))
 	m.layout = splitlayout.Stacked
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	params, err := json.Marshal(map[string]int64{"job_id": 2})
 	require.NoError(err)
@@ -3086,8 +3046,8 @@ func TestCtrlSelectJobStackedLeavesPaneLogAlone(t *testing.T) {
 	require.True(resp.OK, "expected OK, got error: %s", resp.Error)
 	assert.Nil(cmd)
 	assert.Equal(int64(2), got.selectedJobID)
-	assert.Equal(uint64(5), got.paneLogSeq)
-	assert.True(got.paneLogStreaming)
+	assert.Equal(uint64(5), got.paneLog.seq)
+	assert.True(got.paneLog.streaming)
 }
 
 // reviewNavJobs returns two done jobs so stepReviewNav has somewhere to
@@ -3212,7 +3172,7 @@ func TestReviewMsgStampsDispatchOriginFromCurrentView(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestToggleLayoutInvalidatesTailWhenLeavingSplit: leaving
-// split (L) left paneLogStreaming true with paneLogSeq unbumped, while the
+// split (L) left paneLog.streaming true with paneLog.seq unbumped, while the
 // pending paneLogTickMsg was silently dropped by handlePaneLogTickMsg's
 // layout gate -- the poll chain was dead but the model still claimed an
 // active tail. Toggling back with the same running job selected then found
@@ -3225,15 +3185,15 @@ func TestToggleLayoutInvalidatesTailWhenLeavingSplit(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
-	m.paneLogLines = []logLine{{text: "line from the abandoned tail"}}
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.paneLog.lines = []logLine{{text: "line from the abandoned tail"}}
 
 	// L: split -> stacked.
 	res, _ := m.handleToggleLayoutKey()
 	stacked := res.(model)
 	require.Equal(splitlayout.Stacked, stacked.layout)
-	assert.Equal(uint64(6), stacked.paneLogSeq, "the abandoned tail must be invalidated")
-	assert.False(stacked.paneLogStreaming, "state must not claim a tail whose poll chain is dead")
+	assert.Equal(uint64(6), stacked.paneLog.seq, "the abandoned tail must be invalidated")
+	assert.False(stacked.paneLog.streaming, "state must not claim a tail whose poll chain is dead")
 
 	// The tick left over from that tail is now rejected on seq alone.
 	_, deadCmd := stacked.handlePaneLogTickMsg(paneLogTickMsg{seq: 5})
@@ -3250,10 +3210,10 @@ func TestToggleLayoutInvalidatesTailWhenLeavingSplit(t *testing.T) {
 	res3, cmd3 := split.handleDetailFollowTick(tick)
 	restarted := res3.(model)
 	assert.NotNil(cmd3, "the tail must restart rather than no-op on the stale streaming flag")
-	assert.Greater(restarted.paneLogSeq, stacked.paneLogSeq)
-	assert.True(restarted.paneLogStreaming)
-	assert.Equal(int64(3), restarted.paneLogJobID)
-	assert.Empty(restarted.paneLogLines, "a restart drops the frozen stale lines")
+	assert.Greater(restarted.paneLog.seq, stacked.paneLog.seq)
+	assert.True(restarted.paneLog.streaming)
+	assert.Equal(int64(3), restarted.paneLog.jobID)
+	assert.Empty(restarted.paneLog.lines, "a restart drops the frozen stale lines")
 }
 
 // TestPaneLogPaginateNavFailedReviewCarriesJobID covers Finding 2: the
@@ -3306,136 +3266,90 @@ func TestPaneLogPaginateNavFailedReviewCarriesJobID(t *testing.T) {
 // followSelectionChange, which it calls itself.
 // ---------------------------------------------------------------------------
 
-// TestPaginationAutoNavClosesStaleFixPanelViewReviewFailedJob covers the
-// viewReview arm's Failed-job sub-case, the one the reviewer named
-// explicitly: pagination lands on a failed job and installs a synthesized
-// review while a fix panel bound to the PREVIOUS job is still open.
-func TestPaginationAutoNavClosesStaleFixPanelViewReviewFailedJob(t *testing.T) {
+func TestPaginationAutoNavFixPanel(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(
-		withCurrentView(viewReview),
-		withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-		withSelection(0, 2),
-	)
-	m.paginateNav = viewReview
-	m.loadingMore = true
-	// A fix panel is open, bound to job 2 -- the job pagination is about to
-	// navigate AWAY from.
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-	m.fixPromptText = "unsubmitted fix prompt"
-
-	res, _ := m.handleJobsMsg(jobsMsg{
-		append: true,
-		jobs: []storage.ReviewJob{
-			{ID: 5, Status: storage.JobStatusFailed, Error: "boom"},
+	tests := []struct {
+		name   string
+		view   viewKind
+		newJob storage.ReviewJob
+		// panelJobID is the job the open fix panel is bound to; job 2 is
+		// the job pagination navigates away from.
+		panelJobID int64
+		wantOpen   bool
+		extra      func(t *testing.T, got model, cmd tea.Cmd)
+	}{
+		{
+			// The Failed sub-case installs a synthesized review and falls
+			// through to the end of handleJobsMsg.
+			name:       "review view failed job",
+			view:       viewReview,
+			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusFailed, Error: "boom"},
+			panelJobID: 2,
+			extra: func(t *testing.T, got model, _ tea.Cmd) {
+				require.NotNil(t, got.currentReview)
+				assert.Equal(t, int64(5), got.currentReview.JobID)
+			},
 		},
-	})
-	got := res.(model)
+		{
+			// The Done sub-case dispatches a fetch and returns early; the
+			// early return must not skip the panel cleanup.
+			name:       "review view done job",
+			view:       viewReview,
+			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
+			panelJobID: 2,
+			extra: func(t *testing.T, _ model, cmd tea.Cmd) {
+				require.NotNil(t, cmd, "the Done sub-case dispatches a review fetch")
+			},
+		},
+		{
+			name:       "prompt view",
+			view:       viewKindPrompt,
+			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
+			panelJobID: 2,
+		},
+		{
+			// A panel already bound to the job pagination selects is left
+			// alone. The prompt arm is used because splitActive() excludes
+			// viewKindPrompt, so the earlier closeFixPanelIfJobChanged call
+			// at the top of handleJobsMsg does not run and the guard in the
+			// pagination block is what is under test.
+			name:       "prompt view keeps panel bound to new selection",
+			view:       viewKindPrompt,
+			newJob:     storage.ReviewJob{ID: 5, Status: storage.JobStatusDone},
+			panelJobID: 5,
+			wantOpen:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := splitModel(
+				withCurrentView(tt.view),
+				withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
+				withSelection(0, 2),
+			)
+			m.paginateNav = tt.view
+			m.loadingMore = true
+			m.reviewFixPanelOpen = true
+			m.fixPromptJobID = tt.panelJobID
+			m.fixPromptText = "unsubmitted fix prompt"
 
-	require.Equal(int64(5), got.selectedJobID, "pagination must have navigated to the new job")
-	require.NotNil(got.currentReview)
-	assert.Equal(int64(5), got.currentReview.JobID)
-	assert.False(got.reviewFixPanelOpen,
-		"a fix panel bound to the job pagination navigated AWAY from must not survive the jump")
-	assert.Equal(int64(0), got.fixPromptJobID,
-		"must not stay bound to the stale job -- a later submission would target the wrong review")
-}
+			res, cmd := m.handleJobsMsg(jobsMsg{append: true, jobs: []storage.ReviewJob{tt.newJob}})
+			got := res.(model)
 
-// TestPaginationAutoNavClosesStaleFixPanelViewReviewDoneJob covers the
-// viewReview arm's Done-job sub-case, which dispatches a fetch and RETURNS
-// EARLY -- verifying the fix panel is still closed on that early-return path,
-// not only the Failed sub-case that falls through to the function's end.
-func TestPaginationAutoNavClosesStaleFixPanelViewReviewDoneJob(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(
-		withCurrentView(viewReview),
-		withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-		withSelection(0, 2),
-	)
-	m.paginateNav = viewReview
-	m.loadingMore = true
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-
-	res, cmd := m.handleJobsMsg(jobsMsg{
-		append: true,
-		jobs:   []storage.ReviewJob{{ID: 5, Status: storage.JobStatusDone}},
-	})
-	got := res.(model)
-
-	require.NotNil(cmd, "the Done sub-case dispatches a review fetch and returns early")
-	require.Equal(int64(5), got.selectedJobID)
-	assert.False(got.reviewFixPanelOpen, "the early return must not skip the panel cleanup")
-	assert.Equal(int64(0), got.fixPromptJobID)
-}
-
-// TestPaginationAutoNavClosesStaleFixPanelPromptView covers the
-// viewKindPrompt arm -- the second switch case the reviewer asked to audit
-// alongside viewReview.
-func TestPaginationAutoNavClosesStaleFixPanelPromptView(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(
-		withCurrentView(viewKindPrompt),
-		withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-		withSelection(0, 2),
-	)
-	m.paginateNav = viewKindPrompt
-	m.loadingMore = true
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 2
-
-	res, _ := m.handleJobsMsg(jobsMsg{
-		append: true,
-		jobs:   []storage.ReviewJob{{ID: 5, Status: storage.JobStatusDone}},
-	})
-	got := res.(model)
-
-	require.Equal(int64(5), got.selectedJobID)
-	assert.False(got.reviewFixPanelOpen,
-		"the prompt-view arm must not leave a panel bound to the job pagination navigated away from")
-	assert.Equal(int64(0), got.fixPromptJobID)
-}
-
-// TestPaginationAutoNavKeepsFixPanelBoundToNewSelection is the negative
-// case: a panel already bound to the job pagination is ABOUT TO select must
-// be left alone -- closeFixPanelIfJobChanged only acts when the job actually
-// changed. Uses the viewKindPrompt arm deliberately: splitActive() excludes
-// viewKindPrompt, so the EARLIER splitActive()-gated closeFixPanelIfJobChanged
-// call near the top of handleJobsMsg (which compares against the selection
-// BEFORE this pagination jump, still job 2 here) does not run and cannot
-// interfere -- the panel reaches this block still bound to job 5 so the fix's
-// own guard is what's actually under test.
-func TestPaginationAutoNavKeepsFixPanelBoundToNewSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := splitModel(
-		withCurrentView(viewKindPrompt),
-		withTestJobs(storage.ReviewJob{ID: 2, Status: storage.JobStatusDone}),
-		withSelection(0, 2),
-	)
-	m.paginateNav = viewKindPrompt
-	m.loadingMore = true
-	// Panel already bound to job 5 -- the job pagination is about to select.
-	m.reviewFixPanelOpen = true
-	m.fixPromptJobID = 5
-
-	res, _ := m.handleJobsMsg(jobsMsg{
-		append: true,
-		jobs:   []storage.ReviewJob{{ID: 5, Status: storage.JobStatusDone}},
-	})
-	got := res.(model)
-
-	require.Equal(int64(5), got.selectedJobID)
-	assert.True(got.reviewFixPanelOpen, "a panel already bound to the newly selected job must be left alone")
-	assert.Equal(int64(5), got.fixPromptJobID)
+			require.Equal(t, int64(5), got.selectedJobID, "pagination must have navigated to the new job")
+			assert.Equal(t, tt.wantOpen, got.reviewFixPanelOpen)
+			wantFixJob := int64(0)
+			if tt.wantOpen {
+				wantFixJob = 5
+			}
+			assert.Equal(t, wantFixJob, got.fixPromptJobID,
+				"a panel must not stay bound to the job pagination navigated away from")
+			if tt.extra != nil {
+				tt.extra(t, got, cmd)
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -3894,48 +3808,35 @@ func TestFollowAtCurrentGenLandsNormally(t *testing.T) {
 	assert.Equal(int64(2), got.currentReview.JobID)
 }
 
-// TestFetchReviewFollowStampsCurrentGen is a direct unit check on the
-// stamping half of the fix: fetchReviewFollow's dispatched reviewMsg
-// carries whatever m.detailFollowGen was at call time.
-func TestFetchReviewFollowStampsCurrentGen(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	_, m := mockServerModel(t, mockReviewHandler(*splitTestReview(), nil))
-	m.layout = splitlayout.Split
-	m.jobs = testQueueJobs()
-	m.selectedIdx, m.selectedJobID = 1, 2
-	m.detailFollowGen = 7
-
-	cmd := m.fetchReviewFollow(2, 9)
-	msg := cmd()
-	rm, ok := msg.(reviewMsg)
-	require.True(ok, "expected a reviewMsg, got %T", msg)
-	assert.True(rm.follow)
-	assert.Equal(uint64(7), rm.gen)
-	assert.Equal(uint64(9), rm.fetchSeq, "fetchSeq must be stamped through verbatim")
-}
-
-// TestFetchReviewStampsCurrentGen is TestFetchReviewFollowStampsCurrentGen's
-// counterpart for every
-// fetchReview call, not just the follow wrapper: a regular (non-follow)
-// fetch also carries whatever m.detailFollowGen was at call time.
+// Every review fetch, follow or ordinary, stamps the reviewMsg with
+// m.detailFollowGen at call time and passes fetchSeq through verbatim.
 func TestFetchReviewStampsCurrentGen(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	_, m := mockServerModel(t, mockReviewHandler(*splitTestReview(), nil))
-	m.jobs = testQueueJobs()
-	m.selectedIdx, m.selectedJobID = 1, 2
-	m.detailFollowGen = 9
+	tests := []struct {
+		name   string
+		follow bool
+		fetch  func(m model) tea.Cmd
+	}{
+		{name: "follow", follow: true, fetch: func(m model) tea.Cmd { return m.fetchReviewFollow(2, 9) }},
+		{name: "ordinary", fetch: func(m model) tea.Cmd { return m.fetchReview(2, 9) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, m := mockServerModel(t, mockReviewHandler(*splitTestReview(), nil))
+			m.layout = splitlayout.Split
+			m.jobs = testQueueJobs()
+			m.selectedIdx, m.selectedJobID = 1, 2
+			m.detailFollowGen = 7
 
-	cmd := m.fetchReview(2, 1)
-	msg := cmd()
-	rm, ok := msg.(reviewMsg)
-	require.True(ok, "expected a reviewMsg, got %T", msg)
-	assert.False(rm.follow)
-	assert.Equal(uint64(9), rm.gen)
-	assert.Equal(uint64(1), rm.fetchSeq, "an ordinary fetch is stamped with the shared epoch too")
+			msg := tt.fetch(m)()
+			rm, ok := msg.(reviewMsg)
+			require.True(t, ok, "expected a reviewMsg, got %T", msg)
+			assert.Equal(t, tt.follow, rm.follow)
+			assert.Equal(t, uint64(7), rm.gen)
+			assert.Equal(t, uint64(9), rm.fetchSeq)
+		})
+	}
 }
 
 // TestQueueEnterLandsAtUnchangedGenInStackedMode is the non-regression case
@@ -4959,8 +4860,8 @@ func TestReconcilePassLeavesFixPanelAloneWhenJobUnchanged(t *testing.T) {
 // TestPaneLogOutputRejectsLateResponseAfterVanishedSelectionReassignment
 // covers Finding 2's first named path: handleJobsMsg reassigns the
 // selection when the tailed job vanishes from a refresh (e.g. filtered
-// out), bypassing scheduleDetailFollow entirely -- paneLogSeq is never
-// bumped, so a late response for the OLD job, still matching paneLogJobID
+// out), bypassing scheduleDetailFollow entirely -- paneLog.seq is never
+// bumped, so a late response for the OLD job, still matching paneLog.jobID
 // and seq, used to satisfy the old guard even though the selection (and
 // the pane's actual content) had already moved on.
 func TestPaneLogOutputRejectsLateResponseAfterVanishedSelectionReassignment(t *testing.T) {
@@ -4968,7 +4869,7 @@ func TestPaneLogOutputRejectsLateResponseAfterVanishedSelectionReassignment(t *t
 	assert := assert.New(t)
 	require := require.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	// Job 3 vanishes from the refreshed list.
 	newJobs := []storage.ReviewJob{
@@ -4977,14 +4878,14 @@ func TestPaneLogOutputRejectsLateResponseAfterVanishedSelectionReassignment(t *t
 	res, _ := m.handleJobsMsg(jobsMsg{jobs: newJobs, stats: storage.JobStats{}})
 	got := res.(model)
 	require.NotEqual(int64(3), got.selectedJobID, "selection must have moved off job 3")
-	require.Equal(uint64(5), got.paneLogSeq, "seq must NOT have been bumped by this bypass path -- that's the gap")
+	require.Equal(uint64(5), got.paneLog.seq, "seq must NOT have been bumped by this bypass path -- that's the gap")
 
 	res2, cmd := got.handlePaneLogOutputMsg(paneLogOutputMsg{
 		jobID: 3, seq: 5, hasMore: true, lines: []logLine{{text: "job 3 line"}},
 	})
 	final := res2.(model)
 	assert.Nil(cmd)
-	assert.Empty(final.paneLogLines, "a rejected response must apply no lines")
+	assert.Empty(final.paneLog.lines, "a rejected response must apply no lines")
 	assert.NoError(final.splitDetailErr)
 }
 
@@ -5002,7 +4903,7 @@ func TestPaneLogOutputRejectsLateResponseAfterCloseRollbackRestoreSelection(t *t
 		storage.ReviewJob{ID: 3, Status: storage.JobStatusRunning},
 		storage.ReviewJob{ID: 2, Status: storage.JobStatusDone, Closed: new(false)},
 	))
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 	m.pendingClosed[2] = pendingState{newState: true, seq: 1}
 
 	// The close request for job 2 FAILS: the rollback restores selection
@@ -5018,15 +4919,15 @@ func TestPaneLogOutputRejectsLateResponseAfterCloseRollbackRestoreSelection(t *t
 	// the tail for the job the selection moved off -- so the late response
 	// below is rejected by the seq gate rather than only by the jobID
 	// comparison. This is the gap this path used to have.
-	require.Greater(got.paneLogSeq, uint64(5), "the restored selection must invalidate the old job's tail")
-	require.False(got.paneLogStreaming)
+	require.Greater(got.paneLog.seq, uint64(5), "the restored selection must invalidate the old job's tail")
+	require.False(got.paneLog.streaming)
 
 	res2, cmd := got.handlePaneLogOutputMsg(paneLogOutputMsg{
 		jobID: 3, seq: 5, hasMore: true, lines: []logLine{{text: "job 3 line"}},
 	})
 	final := res2.(model)
 	assert.Nil(cmd)
-	assert.Empty(final.paneLogLines, "a rejected response must apply no lines")
+	assert.Empty(final.paneLog.lines, "a rejected response must apply no lines")
 	assert.NoError(final.splitDetailErr)
 }
 
@@ -5135,7 +5036,7 @@ func TestUntrackedAcceptanceBlocksLaterStaleTrackedResponse(t *testing.T) {
 
 	// A DIFFERENT untracked caller (the pane-log completion handoff)
 	// dispatches its own follow fetch afterward.
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 2, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 2, 5, true
 	res, tickCmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 2, seq: 5, hasMore: false})
 	m = res.(model)
 	require.NotNil(tickCmd, "the pane-log completion handoff must still dispatch its own follow fetch")
@@ -5181,7 +5082,7 @@ func TestUntrackedCallersStillDispatchWhileTrackedRequestOutstanding(t *testing.
 
 	// The pane-log completion handoff.
 	mLog := splitModel(withSelection(1, 2))
-	mLog.paneLogJobID, mLog.paneLogSeq, mLog.paneLogStreaming = 2, 5, true
+	mLog.paneLog.jobID, mLog.paneLog.seq, mLog.paneLog.streaming = 2, 5, true
 	mLog.reconcileFetchJobID = 2
 	mLog.reviewFetchSeq = 7
 	resLog, cmdLog := mLog.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 2, seq: 5, hasMore: false})
@@ -5205,7 +5106,7 @@ func TestUntrackedCallersStillDispatchWhileTrackedRequestOutstanding(t *testing.
 
 // TestPaneLogOutputInvalidatesLiveTailWhenSelectionMovedElsewhere:
 // handlePaneLogOutputMsg's msg.jobID != m.selectedJobID rejection must
-// also invalidate the tail, not leave paneLogStreaming true. If the
+// also invalidate the tail, not leave paneLog.streaming true. If the
 // selection later returns to that same running job via a path that
 // bypasses scheduleDetailFollow, splitReconcileDetail's Running-branch
 // restart guard would see the dead tail as still active and never
@@ -5214,22 +5115,22 @@ func TestPaneLogOutputInvalidatesLiveTailWhenSelectionMovedElsewhere(t *testing.
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 	// Selection moved to job 2 via a bypass path (e.g. handleCtrlSelectJob
 	// while stacked, or handleJobsMsg's vanished-selection reassignment) --
-	// paneLogSeq never bumped.
+	// paneLog.seq never bumped.
 	m.selectedIdx, m.selectedJobID = 1, 2
 
 	// A late response for job 3 arrives, still matching the tail's own
-	// bookkeeping (seq and paneLogJobID).
+	// bookkeeping (seq and paneLog.jobID).
 	res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{
 		jobID: 3, seq: 5, hasMore: true, lines: []logLine{{text: "job 3 line"}},
 	})
 	got := res.(model)
 	assert.Nil(cmd)
-	assert.Empty(got.paneLogLines, "a rejected response must apply no lines")
-	assert.False(got.paneLogStreaming, "the tail must be invalidated, not left claiming to be active")
-	assert.Greater(got.paneLogSeq, uint64(5))
+	assert.Empty(got.paneLog.lines, "a rejected response must apply no lines")
+	assert.False(got.paneLog.streaming, "the tail must be invalidated, not left claiming to be active")
+	assert.Greater(got.paneLog.seq, uint64(5))
 
 	// Reselecting job 3 later: reconcile must restart the tail now that
 	// it's correctly marked stopped.
@@ -5247,16 +5148,16 @@ func TestPaneLogOutputStaleSeqLeavesLiveTailAlone(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := splitModel(withSelection(0, 3)) // job 3: running, tailed, selected
-	m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 3, 5, true
+	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
 
 	res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{
 		jobID: 3, seq: 4, hasMore: true, lines: []logLine{{text: "stale"}},
 	})
 	got := res.(model)
 	assert.Nil(cmd)
-	assert.Empty(got.paneLogLines)
-	assert.True(got.paneLogStreaming, "a stale-seq response must not invalidate a live tail")
-	assert.Equal(uint64(5), got.paneLogSeq)
+	assert.Empty(got.paneLog.lines)
+	assert.True(got.paneLog.streaming, "a stale-seq response must not invalidate a live tail")
+	assert.Equal(uint64(5), got.paneLog.seq)
 }
 
 // TestCommentResultSkipsDispatchForJobNoLongerSelected: the comment
@@ -5461,7 +5362,7 @@ func TestCommentResultTasksOriginReviewUsesNonFollowPathEvenInSplit(t *testing.T
 // selectedJobID without ever routing through followSelectionChange.
 // stepLogNav mutates the selection via moveSelectionToJobID -- a THIRD path
 // distinct from stepReviewNav/stepPromptNav -- but unlike those, the log
-// view's content lives entirely in logLines/paneLog* fields, never in
+// view's content lives entirely in the fullLog/paneLog streams, never in
 // currentReview, so the split detail pane was left pointed at the job the
 // user navigated away from until an unrelated jobs refresh reconciled it.
 // ---------------------------------------------------------------------------
@@ -5481,8 +5382,8 @@ func TestLogNavInSplitSchedulesDetailFollow(t *testing.T) {
 	m := splitModel(withSelection(1, 2)) // job 2: done
 	m.currentView = viewLog
 	m.logFromView = viewQueue
-	m.logJobID = 2
-	m.logStreaming = false
+	m.fullLog.jobID = 2
+	m.fullLog.streaming = false
 	prevGen := m.detailFollowGen
 
 	// Right = newer (see TestArrowKeysStepReviewNavInSplitDetailFocus):
@@ -5491,7 +5392,7 @@ func TestLogNavInSplitSchedulesDetailFollow(t *testing.T) {
 	got := res.(model)
 
 	assert.Equal(int64(3), got.selectedJobID, "the queue selection must move to the new job")
-	assert.Equal(int64(3), got.logJobID, "the log view opens the new job's log")
+	assert.Equal(int64(3), got.fullLog.jobID, "the log view opens the new job's log")
 	assert.Equal(viewLog, got.currentView)
 	assert.Greater(got.detailFollowGen, prevGen,
 		"detail follow must be scheduled for the new job (this is what stepLogNav skipped pre-fix)")
@@ -5524,7 +5425,7 @@ func TestLogNavFromTasksDoesNotScheduleDetailFollow(t *testing.T) {
 	m := splitModel(withSelection(1, 2)) // job 2 selected in the queue
 	m.currentView = viewLog
 	m.logFromView = viewTasks
-	m.logJobID = 20
+	m.fullLog.jobID = 20
 	m.fixSelectedIdx = 1
 	m.fixJobs = []storage.ReviewJob{
 		{ID: 10, Status: storage.JobStatusDone},
@@ -5560,14 +5461,14 @@ func TestLogNavInStackedDoesNotScheduleDetailFollow(t *testing.T) {
 	)
 	m.layout = splitlayout.Stacked
 	m.logFromView = viewQueue
-	m.logJobID = 2
+	m.fullLog.jobID = 2
 	prevGen := m.detailFollowGen
 
 	res, cmd := m.handleKeyMsg(tea.KeyPressMsg{Code: tea.KeyRight})
 	got := res.(model)
 
 	assert.Equal(int64(3), got.selectedJobID, "selection still moves to the new job")
-	assert.Equal(int64(3), got.logJobID)
+	assert.Equal(int64(3), got.fullLog.jobID)
 	// A genuine selection change is an abandonment in any layout: the gen
 	// bump invalidates the old job's in-flight dispatch. What stays
 	// split-only is the follow TICK -- none is scheduled here, the only
@@ -5599,7 +5500,7 @@ func TestLogPaginateNavSchedulesDetailFollow(t *testing.T) {
 		withSelection(0, 3),
 	)
 	m.logFromView = viewQueue
-	m.logJobID = 3
+	m.fullLog.jobID = 3
 	m.paginateNav = viewLog
 	m.loadingMore = true
 	prevGen := m.detailFollowGen
@@ -5618,7 +5519,7 @@ func TestLogPaginateNavSchedulesDetailFollow(t *testing.T) {
 
 	require.NotNil(cmd)
 	assert.Equal(int64(1), got.selectedJobID, "auto-navigate must move selection to the newly loaded job")
-	assert.Equal(int64(1), got.logJobID)
+	assert.Equal(int64(1), got.fullLog.jobID)
 	assert.Greater(got.detailFollowGen, prevGen,
 		"detail follow must be scheduled for the newly loaded job (skipped pre-fix by the early return)")
 
@@ -5969,10 +5870,10 @@ func tailingPromptModel() model {
 		withSelection(1, 4),
 	)
 	m.promptFromQueue = true
-	m.paneLogJobID = 4
-	m.paneLogStreaming = true
-	m.paneLogSeq = 3
-	m.paneLogLines = []logLine{{text: "job 4 buffered log line"}}
+	m.paneLog.jobID = 4
+	m.paneLog.streaming = true
+	m.paneLog.seq = 3
+	m.paneLog.lines = []logLine{{text: "job 4 buffered log line"}}
 	m.splitDetailErr = errors.New("job 4 tail failure")
 	return m
 }
@@ -5992,8 +5893,8 @@ func TestPromptNavInSplitFollowsSelection(t *testing.T) {
 	assert.Greater(got.detailFollowGen, prevGen,
 		"the detail follow must be scheduled for the new job (this is what stepPromptNav skipped pre-fix)")
 	require.NotNil(cmd, "the scheduled follow must be returned as a command")
-	assert.False(got.paneLogStreaming, "the previous job's tail must be stopped")
-	assert.Greater(got.paneLogSeq, uint64(3),
+	assert.False(got.paneLog.streaming, "the previous job's tail must be stopped")
+	assert.Greater(got.paneLog.seq, uint64(3),
 		"an in-flight pane-log fetch for the previous job must be invalidated")
 	require.NoError(got.splitDetailErr, "the previous job's error must not survive under the new job")
 	assert.NotContains(got.renderSplit(), "job 4 tail failure",
@@ -6004,9 +5905,9 @@ func TestPromptNavInSplitFollowsSelection(t *testing.T) {
 	res2, tickCmd := got.handleDetailFollowTick(detailFollowTickMsg{gen: got.detailFollowGen})
 	got2 := res2.(model)
 	require.NotNil(tickCmd, "the follow tick must start the newly selected running job's tail")
-	assert.Equal(int64(5), got2.paneLogJobID)
-	assert.True(got2.paneLogStreaming)
-	assert.Empty(got2.paneLogLines, "the previous job's buffered log must be dropped")
+	assert.Equal(int64(5), got2.paneLog.jobID)
+	assert.True(got2.paneLog.streaming)
+	assert.Empty(got2.paneLog.lines, "the previous job's buffered log must be dropped")
 	assert.NotContains(got2.renderSplit(), "job 4 buffered log line")
 }
 
@@ -6031,9 +5932,9 @@ func TestPromptPaginateNavInSplitFollowsSelection(t *testing.T) {
 	m.promptFromQueue = true
 	m.paginateNav = viewKindPrompt
 	m.loadingMore = true
-	m.paneLogJobID = 5
-	m.paneLogStreaming = true
-	m.paneLogSeq = 3
+	m.paneLog.jobID = 5
+	m.paneLog.streaming = true
+	m.paneLog.seq = 3
 	m.splitDetailErr = errors.New("job 5 tail failure")
 	prevGen := m.detailFollowGen
 
@@ -6049,8 +5950,8 @@ func TestPromptPaginateNavInSplitFollowsSelection(t *testing.T) {
 	require.Equal(int64(4), got.selectedJobID, "auto-navigate must move the selection to the newly loaded job")
 	assert.Greater(got.detailFollowGen, prevGen,
 		"the detail follow must be scheduled for the newly loaded job")
-	assert.False(got.paneLogStreaming, "the previous job's tail must be stopped")
-	assert.Greater(got.paneLogSeq, uint64(3),
+	assert.False(got.paneLog.streaming, "the previous job's tail must be stopped")
+	assert.Greater(got.paneLog.seq, uint64(3),
 		"an in-flight pane-log fetch for the previous job must be invalidated")
 	require.NoError(got.splitDetailErr, "the previous job's error must not survive under the new job")
 
@@ -6074,9 +5975,9 @@ func TestPromptNavInStackedUnaffected(t *testing.T) {
 		withSelection(1, 4),
 	)
 	m.promptFromQueue = true
-	m.paneLogJobID = 4
-	m.paneLogStreaming = true
-	m.paneLogSeq = 3
+	m.paneLog.jobID = 4
+	m.paneLog.streaming = true
+	m.paneLog.seq = 3
 	prevGen := m.detailFollowGen
 	require.Equal(splitlayout.Stacked, m.layout)
 
@@ -6089,8 +5990,8 @@ func TestPromptNavInStackedUnaffected(t *testing.T) {
 	// invalidation -- must still not run in stacked.
 	assert.Greater(got.detailFollowGen, prevGen,
 		"the selection change abandons the old job's dispatch even in stacked")
-	assert.True(got.paneLogStreaming, "stacked mode must not touch pane-log state")
-	assert.Equal(uint64(3), got.paneLogSeq)
+	assert.True(got.paneLog.streaming, "stacked mode must not touch pane-log state")
+	assert.Equal(uint64(3), got.paneLog.seq)
 	require.NotNil(got.currentReview)
 	assert.Equal("prompt for 5", got.currentReview.Prompt)
 }
@@ -6287,10 +6188,10 @@ func TestFilterResetDisarmsPendingOpenForDeselectedJob(t *testing.T) {
 func tailingTasksModel() model {
 	m := splitModel(withCurrentView(viewTasks), withSelection(0, 3)) // job 3: running
 	m.tasksEnabled = true
-	m.paneLogJobID = 3
-	m.paneLogStreaming = true
-	m.paneLogSeq = 3
-	m.paneLogLines = []logLine{{text: "job 3 buffered log line"}}
+	m.paneLog.jobID = 3
+	m.paneLog.streaming = true
+	m.paneLog.seq = 3
+	m.paneLog.lines = []logLine{{text: "job 3 buffered log line"}}
 	m.splitDetailErr = errors.New("job 3 tail failure")
 	m.fixSelectedIdx = 0
 	return m
@@ -6313,8 +6214,8 @@ func TestTasksParentKeyFollowsSelection(t *testing.T) {
 	require.NotNil(cmd, "the follow must be batched with the parent's review fetch")
 	assert.Greater(got.detailFollowGen, prevGen,
 		"the detail follow must be scheduled for the newly selected job")
-	assert.False(got.paneLogStreaming, "the previous job's tail must be stopped")
-	assert.Greater(got.paneLogSeq, uint64(3),
+	assert.False(got.paneLog.streaming, "the previous job's tail must be stopped")
+	assert.Greater(got.paneLog.seq, uint64(3),
 		"an in-flight pane-log fetch for the previous job must be invalidated")
 	require.NoError(got.splitDetailErr, "the previous job's error must not survive under the new job")
 	assert.Equal(parentID, got.pendingReviewOpenJobID,
@@ -6336,8 +6237,8 @@ func TestTasksEnterFollowsSelection(t *testing.T) {
 	require.NotNil(cmd)
 	assert.Greater(got.detailFollowGen, prevGen,
 		"the detail follow must be scheduled for the newly selected job")
-	assert.False(got.paneLogStreaming, "the previous job's tail must be stopped")
-	assert.Greater(got.paneLogSeq, uint64(3))
+	assert.False(got.paneLog.streaming, "the previous job's tail must be stopped")
+	assert.Greater(got.paneLog.seq, uint64(3))
 	assert.NoError(got.splitDetailErr)
 }
 
@@ -6358,9 +6259,9 @@ func TestTasksKeysInStackedUnaffected(t *testing.T) {
 	m.fixJobs = []storage.ReviewJob{
 		{ID: 101, Status: storage.JobStatusDone, ParentJobID: &parentID},
 	}
-	m.paneLogJobID = 3
-	m.paneLogStreaming = true
-	m.paneLogSeq = 3
+	m.paneLog.jobID = 3
+	m.paneLog.streaming = true
+	m.paneLog.seq = 3
 	prevGen := m.detailFollowGen
 	require.Equal(splitlayout.Stacked, m.layout)
 
@@ -6377,8 +6278,8 @@ func TestTasksKeysInStackedUnaffected(t *testing.T) {
 		"the selection change abandons the old job's dispatch even in stacked")
 	assert.Equal(parentID, got.pendingReviewOpenJobID,
 		"the tasks 'P' dispatch re-arms the open intent after the abandonment")
-	assert.True(got.paneLogStreaming, "stacked mode must not touch pane-log state")
-	assert.Equal(uint64(3), got.paneLogSeq)
+	assert.True(got.paneLog.streaming, "stacked mode must not touch pane-log state")
+	assert.Equal(uint64(3), got.paneLog.seq)
 }
 
 // TestEligibleReviewRowExcludesLiveJobs pins the constraint documented on
@@ -7785,88 +7686,6 @@ func TestFailedPanelRerunKeepsInterleavedRowState(t *testing.T) {
 	assert.Error(got.err, "the failure itself is still surfaced")
 }
 
-// TestStackedNavigateAwayAndBackAbandonsPendingOpen covers the stacked half
-// of the abandonment rule: followSelectionChange used to early-return
-// outside split layout, so navigating X -> Y -> X in stacked mode left the
-// pending-open intent armed and the original dispatch gen-fresh -- when the
-// abandoned response finally landed, it was accepted and opened X's review
-// with no fresh keypress. The rule is layout-independent: the selection
-// leaving a job abandons its pending requests, whoever moves it.
-func TestStackedNavigateAwayAndBackAbandonsPendingOpen(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
-
-	// Enter on job 2 (done): dispatches the ordinary fetch, arms the
-	// pending-open intent.
-	res, cmd := m.handleEnterKey()
-	got := res.(model)
-	require.NotNil(cmd)
-	require.Equal(int64(2), got.pendingReviewOpenJobID)
-	seqA := got.reviewFetchSeq
-	genA := got.detailFollowGen
-
-	// Away to job 3 and back to job 2, both before the response lands.
-	away, _ := pressSpecial(got, tea.KeyUp)
-	require.Equal(int64(3), away.selectedJobID, "sanity: selection moved away")
-	assert.Equal(int64(0), away.pendingReviewOpenJobID,
-		"navigating away abandons the pending open, in stacked too")
-	back, _ := pressSpecial(away, tea.KeyDown)
-	require.Equal(int64(2), back.selectedJobID, "sanity: selection returned")
-
-	// The abandoned response lands: jobID matches again, but the two
-	// selection changes each bumped the gen, and with the intent disarmed
-	// the response is un-rescuable -- it must not open the review.
-	res2, _ := back.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	final := res2.(model)
-	assert.Equal(viewQueue, final.currentView,
-		"an abandoned request's response must not open the review after navigating back")
-}
-
-// TestStackedNavigateAwayAndBackAbandonsPendingFixPanel is the fix-panel
-// twin: F on X, navigate away and back, X's response arrives -- the panel
-// must not spring open for a request the user walked away from.
-func TestStackedNavigateAwayAndBackAbandonsPendingFixPanel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
-	m.tasksEnabled = true
-
-	res, cmd := m.handleFixKey()
-	got := res.(model)
-	require.NotNil(cmd)
-	require.True(got.reviewFixPanelPending)
-	require.Equal(int64(2), got.fixPromptJobID)
-	seqA := got.reviewFetchSeq
-	genA := got.detailFollowGen
-
-	away, _ := pressSpecial(got, tea.KeyUp)
-	require.Equal(int64(3), away.selectedJobID, "sanity: selection moved away")
-	assert.False(away.reviewFixPanelPending,
-		"navigating away abandons the pending fix panel, in stacked too")
-	assert.Equal(int64(0), away.fixPromptJobID)
-	back, _ := pressSpecial(away, tea.KeyDown)
-	require.Equal(int64(2), back.selectedJobID)
-
-	res2, _ := back.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	final := res2.(model)
-	assert.False(final.reviewFixPanelOpen,
-		"an abandoned F's response must not spring the fix panel open after navigating back")
-	assert.Equal(viewQueue, final.currentView)
-}
-
 // TestSplitBackNormalizesHiddenSelectionAndRefills: the split-specific esc
 // and q shortcuts back to the list used to bypass normalizeSelectionIfHidden,
 // so after closing a review with hideClosed enabled the selection stayed on
@@ -7907,81 +7726,79 @@ func TestSplitBackNormalizesHiddenSelectionAndRefills(t *testing.T) {
 	}
 }
 
-// TestStackedMouseWheelAwayAbandonsPendingOpen is the mouse twin of
-// TestStackedNavigateAwayAndBackAbandonsPendingOpen: mouse events never pass
-// through handleKeyMsg's viewQueue wrapper, so the stacked wheel paths used
-// to move the selection while skipping the abandonment chokepoint -- the
-// pending-open intent stayed armed for a job the cursor already left.
-func TestStackedMouseWheelAwayAbandonsPendingOpen(t *testing.T) {
+// The abandonment rule is layout-independent: the selection leaving a job
+// abandons its pending requests, whoever moves it. followSelectionChange
+// used to early-return outside split layout, and mouse events never pass
+// through handleKeyMsg's viewQueue wrapper, so navigating X -> Y -> X in
+// stacked mode left the pending intent armed and the original dispatch
+// gen-fresh: the abandoned response then opened X's review, or sprang the
+// fix panel open, with no fresh keypress.
+func TestStackedNavigateAwayAndBackAbandonsPendingRequest(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
+	intents := []struct {
+		name  string
+		arm   func(m model) (tea.Model, tea.Cmd)
+		armed func(m model) bool
+	}{
+		{
+			name:  "open",
+			arm:   func(m model) (tea.Model, tea.Cmd) { return m.handleEnterKey() },
+			armed: func(m model) bool { return m.pendingReviewOpenJobID != 0 },
+		},
+		{
+			name: "fix panel",
+			arm: func(m model) (tea.Model, tea.Cmd) {
+				m.tasksEnabled = true
+				return m.handleFixKey()
+			},
+			armed: func(m model) bool { return m.reviewFixPanelPending || m.fixPromptJobID != 0 },
+		},
+	}
+	// Row y math for clicks: 5 chrome rows (title, status, update, header,
+	// separator), then data rows -- job 3 at y=5 (idx 0), job 2 at y=6.
+	moves := []struct {
+		name       string
+		away, back tea.Msg
+	}{
+		{"keys", keySpecialMsg(tea.KeyUp), keySpecialMsg(tea.KeyDown)},
+		{"wheel", mouseWheelAt(0, 0, tea.MouseWheelUp), mouseWheelAt(0, 0, tea.MouseWheelDown)},
+		{"click", mouseLeftClick(4, 5), mouseLeftClick(4, 6)},
+	}
+	for _, intent := range intents {
+		for _, move := range moves {
+			t.Run(intent.name+"/"+move.name, func(t *testing.T) {
+				t.Parallel()
+				m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
+					withTestJobs(testQueueJobs()...), withSelection(1, 2))
+				m.layout = splitlayout.Stacked
 
-	res, cmd := m.handleEnterKey()
-	got := res.(model)
-	require.NotNil(cmd)
-	require.Equal(int64(2), got.pendingReviewOpenJobID)
-	seqA := got.reviewFetchSeq
-	genA := got.detailFollowGen
+				res, cmd := intent.arm(m)
+				got := res.(model)
+				require.NotNil(t, cmd)
+				require.True(t, intent.armed(got))
+				seqA := got.reviewFetchSeq
+				genA := got.detailFollowGen
 
-	away, _ := updateModel(t, got, mouseWheelAt(0, 0, tea.MouseWheelUp))
-	require.Equal(int64(3), away.selectedJobID, "sanity: wheel moved the selection away")
-	assert.Equal(int64(0), away.pendingReviewOpenJobID,
-		"wheel navigation away abandons the pending open, like the arrow keys")
-	back, _ := updateModel(t, away, mouseWheelAt(0, 0, tea.MouseWheelDown))
-	require.Equal(int64(2), back.selectedJobID, "sanity: selection returned")
+				away, _ := updateModel(t, got, move.away)
+				require.Equal(t, int64(3), away.selectedJobID, "sanity: selection moved away")
+				assert.False(t, intent.armed(away), "navigating away abandons the pending request")
+				back, _ := updateModel(t, away, move.back)
+				require.Equal(t, int64(2), back.selectedJobID, "sanity: selection returned")
 
-	res2, _ := back.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	final := res2.(model)
-	assert.Equal(viewQueue, final.currentView,
-		"an abandoned request's response must not open the review after wheeling back")
-}
-
-// TestStackedMouseClickAwayAbandonsPendingFixPanel is the click/fix-panel
-// twin: F on X, click Y's row, click back to X -- clicks bypassed the
-// chokepoint the same way the wheel did, so X's late response sprang the
-// fix panel open for a request the user walked away from.
-func TestStackedMouseClickAwayAbandonsPendingFixPanel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	m := initTestModel(withCurrentView(viewQueue), withDimensions(150, 40),
-		withTestJobs(testQueueJobs()...), withSelection(1, 2))
-	m.layout = splitlayout.Stacked
-	m.tasksEnabled = true
-
-	res, cmd := m.handleFixKey()
-	got := res.(model)
-	require.NotNil(cmd)
-	require.True(got.reviewFixPanelPending)
-	require.Equal(int64(2), got.fixPromptJobID)
-	seqA := got.reviewFetchSeq
-	genA := got.detailFollowGen
-
-	// Row y math: 5 chrome rows (title, status, update, header, separator),
-	// then data rows -- job 3 at y=5 (idx 0), job 2 at y=6 (idx 1).
-	away, _ := updateModel(t, got, mouseLeftClick(4, 5))
-	require.Equal(int64(3), away.selectedJobID, "sanity: click moved the selection away")
-	assert.False(away.reviewFixPanelPending,
-		"click navigation away abandons the pending fix panel, like the arrow keys")
-	assert.Equal(int64(0), away.fixPromptJobID)
-	back, _ := updateModel(t, away, mouseLeftClick(4, 6))
-	require.Equal(int64(2), back.selectedJobID, "sanity: selection returned")
-
-	res2, _ := back.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2,
-		fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
-	})
-	final := res2.(model)
-	assert.False(final.reviewFixPanelOpen,
-		"an abandoned F's response must not spring the fix panel open after clicking back")
-	assert.Equal(viewQueue, final.currentView)
+				// The abandoned response lands with a matching jobID, but the
+				// selection changes bumped the gen and the intent is disarmed.
+				res2, _ := back.handleReviewMsg(reviewMsg{
+					review: splitTestReview(), jobID: 2,
+					fetchSeq: seqA, gen: genA, dispatchedFrom: viewQueue,
+				})
+				final := res2.(model)
+				assert.Equal(t, viewQueue, final.currentView,
+					"an abandoned request's response must not open the review")
+				assert.False(t, final.reviewFixPanelOpen,
+					"an abandoned F's response must not spring the fix panel open")
+			})
+		}
+	}
 }
 
 // TestStackedNormalizationDisarmsPendingFixPanel is the stacked twin of
@@ -8166,19 +7983,19 @@ func TestResizeDuringTransientViewResumesPaneLogOnReturn(t *testing.T) {
 	res, cmd := m.startPaneLog(m.jobs[0])
 	m = res.(model)
 	require.NotNil(cmd)
-	require.True(m.paneLogStreaming)
+	require.True(m.paneLog.streaming)
 
 	// A transient view covers the panes; a resize lands while it is open.
 	m.currentView = viewHelp
 	m2, _ := updateModel(t, m, tea.WindowSizeMsg{Width: 150, Height: 40})
-	require.False(m2.paneLogStreaming, "sanity: the resize invalidates the covered tail")
+	require.False(m2.paneLog.streaming, "sanity: the resize invalidates the covered tail")
 	require.True(m2.paneLogPaused)
 
 	// Esc back to the split view: the tail must resume now, not on the
 	// next jobs refresh.
 	got, cmd2 := pressSpecial(m2, tea.KeyEsc)
 	require.Equal(viewQueue, got.currentView, "sanity: back on the split view")
-	assert.True(got.paneLogStreaming, "the paused tail must resume on return")
+	assert.True(got.paneLog.streaming, "the paused tail must resume on return")
 	assert.False(got.paneLogPaused)
 	assert.NotNil(cmd2, "the resumed tail's first fetch must be dispatched")
 }

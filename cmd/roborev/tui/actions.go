@@ -106,7 +106,7 @@ func (m model) postClosed(jobID int64, newState bool, notFoundMsg string) error 
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err = apiStatusError(resp.StatusCode, resp.Body)
 	}
 	if errors.Is(err, errNotFound) {
 		return fmt.Errorf("%s", notFoundMsg)
@@ -131,17 +131,6 @@ func (m model) closeReviewInBackground(msg closedResultMsg) tea.Cmd {
 	return func() tea.Msg {
 		msg.err = m.postClosed(msg.jobID, msg.newState, "no review for this job")
 		return msg
-	}
-}
-
-func (m model) toggleClosedForJob(jobID int64, currentState *bool) tea.Cmd {
-	return func() tea.Msg {
-		newState := currentState == nil || !*currentState
-
-		if err := m.postClosed(jobID, newState, "no review for this job"); err != nil {
-			return errMsg(err)
-		}
-		return closedMsg(newState)
 	}
 }
 
@@ -171,7 +160,7 @@ func (m model) cancelJob(
 			},
 		)
 		if resp != nil && resp.StatusCode != http.StatusOK {
-			err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
 		return cancelResultMsg{
 			jobID:            jobID,
@@ -195,13 +184,13 @@ func (m model) callPauseAPI(paused bool) error {
 	if paused {
 		resp, err := m.api.PauseQueueWithResponse(m.apiContext())
 		if resp != nil && resp.StatusCode != http.StatusOK {
-			err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
 		return err
 	}
 	resp, err := m.api.UnpauseQueueWithResponse(m.apiContext())
 	if resp != nil && resp.StatusCode != http.StatusOK {
-		err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err = apiStatusError(resp.StatusCode, resp.Body)
 	}
 	return err
 }
@@ -246,7 +235,7 @@ func (m model) rerunJob(snap rerunSnapshot) tea.Cmd {
 			},
 		)
 		if resp != nil && resp.StatusCode != http.StatusOK {
-			err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
 		return rerunResultMsg{
 			jobID:         snap.jobID,
@@ -310,7 +299,7 @@ func (m model) submitComment(jobID int64, text string) tea.Cmd {
 			},
 		)
 		if resp != nil && resp.StatusCode != http.StatusCreated {
-			err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
 		if err != nil {
 			return commentResultMsg{jobID: jobID, err: fmt.Errorf("submit comment: %w", err)}
@@ -347,7 +336,7 @@ func (m model) triggerFix(parentJobID int64, prompt, gitRef string, planFirst bo
 		}
 		if resp.StatusCode != http.StatusCreated {
 			return fixTriggerResultMsg{
-				err: apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
+				err: apiStatusError(resp.StatusCode, resp.Body),
 			}
 		}
 		var job storage.ReviewJob
@@ -521,7 +510,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 		},
 	)
 	if resp != nil && resp.StatusCode != http.StatusOK {
-		err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+		err = apiStatusError(resp.StatusCode, resp.Body)
 	}
 	if err != nil {
 		return applyPatchResultMsg{
@@ -649,7 +638,7 @@ func (m model) triggerRebase(staleJobID int64) tea.Cmd {
 		if resp.StatusCode != http.StatusCreated {
 			return fixTriggerResultMsg{err: fmt.Errorf(
 				"trigger rebase: %w",
-				apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body),
+				apiStatusError(resp.StatusCode, resp.Body),
 			)}
 		}
 		var newJob storage.ReviewJob
@@ -667,7 +656,7 @@ func (m model) triggerRebase(staleJobID int64) tea.Cmd {
 				},
 			)
 			if resp != nil && resp.StatusCode != http.StatusOK {
-				err = apiStatusError(resp.StatusCode, apiStatus(resp.StatusCode), resp.Body)
+				err = apiStatusError(resp.StatusCode, resp.Body)
 			}
 			if err != nil {
 				warning = fmt.Sprintf(

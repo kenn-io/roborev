@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/table"
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
@@ -218,18 +217,7 @@ func (m model) renderTasksView() string {
 
 	// Column widths: fixed columns get their natural size,
 	// flexible columns (Branch, Repo, Ref/Subject) absorb excess space.
-	bordersOn := m.colBordersOn
-	borderColor := adaptiveColor("248", "242")
-
-	spacing := func(tableCol int, logCol int) int {
-		if logCol == tcolSel || tableCol == 0 {
-			return 0
-		}
-		if bordersOn {
-			return 2 // ▕ + PaddingLeft(1)
-		}
-		return 1 // PaddingRight(1)
-	}
+	tbl := columnTable{visCols: visCols, selCol: tcolSel, elapsedCol: tcolElapsed, bordersOn: m.colBordersOn}
 
 	fixedWidth := map[int]int{
 		tcolSel:     2,
@@ -247,7 +235,7 @@ func (m model) renderTasksView() string {
 	totalFlex := 0
 	flexContentTotal := 0
 	for ti, c := range visCols {
-		sp := spacing(ti, c)
+		sp := tbl.spacing(ti, c)
 		if fw, ok := fixedWidth[c]; ok {
 			totalFixed += fw + sp
 		} else {
@@ -303,65 +291,13 @@ func (m model) renderTasksView() string {
 		rows = append(rows, row)
 	}
 
-	selectedWindowIdx := m.fixSelectedIdx - startIdx
-	lastVisCol := len(visCols) - 1
+	tbl.widths = colWidths
+	tbl.selectedRow = m.fixSelectedIdx - startIdx
 
-	t := table.New().
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
-		BorderColumn(false).
-		BorderRow(false).
-		BorderHeader(true).
-		Border(lipgloss.Border{
-			Top:    "─",
-			Bottom: "─",
-			Middle: "─",
-		}).
-		Width(m.width).
-		Wrap(false).
+	t := newColumnTable(m.width, true).
 		StyleFunc(func(row, col int) lipgloss.Style {
-			s := lipgloss.NewStyle()
-
-			logicalCol := tcolSel
-			if col >= 0 && col < len(visCols) {
-				logicalCol = visCols[col]
-			}
-
-			// Inter-column spacing
-			if logicalCol != tcolSel && col > 0 {
-				if bordersOn {
-					s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
-						BorderForeground(borderColor).PaddingLeft(1)
-				} else if col < lastVisCol {
-					s = s.PaddingRight(1)
-				}
-			}
-
-			// Set explicit width
-			w := colWidths[logicalCol]
-			if w > 0 {
-				s = s.Width(w + spacing(col, logicalCol))
-			}
-
-			// Right-align elapsed column
-			if logicalCol == tcolElapsed {
-				s = s.Align(lipgloss.Right)
-			}
-
-			// Header row styling
-			if row == table.HeaderRow {
-				return s.Foreground(adaptiveColor("242", "246"))
-			}
-
-			// Selection highlighting
-			if row == selectedWindowIdx {
-				bg := adaptiveColor("153", "24")
-				s = s.Background(bg)
-				if bordersOn {
-					s = s.BorderBackground(bg)
-				}
+			s, logicalCol, final := tbl.cellStyle(row, col)
+			if final {
 				return s
 			}
 

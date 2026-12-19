@@ -447,10 +447,7 @@ func TestRenderReviewPrefixesPanelHeader(t *testing.T) {
 	job := makeJob(10, withRef("syn"), withStatus(storage.JobStatusDone),
 		withSynthesis("R", storage.PanelSummary{MembersTotal: 2, MembersSucceeded: 2}))
 	review := makeReview(1, &job, withReviewOutput("Synthesized findings"))
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width, m.height = 120, 30
-	m.currentView = viewReview
-	m.currentReview = review
+	m := initTestModel(withDimensions(120, 30), withCurrentView(viewReview), withReview(review))
 	m.panelMembers = map[uuid.UUID][]storage.ReviewJob{testUUID("R"): {
 		makeJob(11, withPanelMember("R", "default", 0), withVerdict("P")),
 		makeJob(12, withPanelMember("R", "security", 1), withVerdict("F")),
@@ -465,9 +462,7 @@ func TestRenderReviewShowsReviewType(t *testing.T) {
 	t.Parallel()
 	job := makeJob(42, withReviewType("project-conventions"))
 	review := makeReview(1, &job, withReviewOutput("Review output"))
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width, m.height = 120, 30
-	m.currentReview = review
+	m := initTestModel(withDimensions(120, 30), withReview(review))
 
 	out := stripANSI(m.renderReviewView())
 
@@ -514,9 +509,7 @@ func TestRenderReviewMetadataFitsTerminalWidth(t *testing.T) {
 	job := makeJob(42, withReviewType(reviewType))
 	job.Verdict = &verdict
 	review := makeReview(1, &job, withReviewOutput("Review output"))
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width, m.height = 80, 30
-	m.currentReview = review
+	m := initTestModel(withDimensions(80, 30), withReview(review))
 
 	out := m.renderReviewView()
 	metadataLine := ""

@@ -272,15 +272,7 @@ func TestFetchCommitMsgJobTypeDetection(t *testing.T) {
 			require.True(t, ok, "Expected commitMsgMsg, got %T", msg)
 
 			if tt.expectError != "" {
-				if result.err == nil {
-					assert.Condition(t, func() bool {
-						return false
-					}, "Expected error %q, got nil", tt.expectError)
-				} else if result.err.Error() != tt.expectError {
-					assert.Condition(t, func() bool {
-						return false
-					}, "Expected error %q, got %q", tt.expectError, result.err.Error())
-				}
+				assert.EqualError(t, result.err, tt.expectError)
 			} else {
 				// For valid commits, we expect a git error (repo doesn't exist in test)
 				// but NOT the "task jobs" or "uncommitted changes" error

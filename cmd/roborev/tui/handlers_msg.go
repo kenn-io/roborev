@@ -3,7 +3,6 @@ package tui
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"slices"
 	"sort"
@@ -14,7 +13,6 @@ import (
 	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/streamfmt"
 	"go.kenn.io/roborev/internal/telemetry"
 	"go.kenn.io/roborev/internal/version"
 )
@@ -1449,7 +1447,7 @@ func (m model) handleLogOutputMsg(
 	msg logOutputMsg,
 ) (tea.Model, tea.Cmd) {
 	// Drop stale responses from previous log sessions.
-	if msg.seq != m.logFetchSeq {
+	if msg.seq != m.fullLog.seq {
 		return m, nil
 	}
 	m.logLoading = false
@@ -1470,8 +1468,8 @@ func (m model) handleLogOutputMsg(
 			// would hide that information behind a flash.
 			job := m.logViewLookupJob()
 			if job != nil && len(classifyReasoningLines(job, m.width)) > 0 {
-				m.logLines = []logLine{}
-				m.logStreaming = false
+				m.fullLog.lines = []logLine{}
+				m.fullLog.streaming = false
 				return m, nil
 			}
 			flash := "No log available for this job"
@@ -1480,50 +1478,28 @@ func (m model) handleLogOutputMsg(
 				job.Error != "" {
 				flash = fmt.Sprintf(
 					"Job #%d failed: %s",
-					m.logJobID, job.Error,
+					m.fullLog.jobID, job.Error,
 				)
 			}
 			m.setFlash(flash, 5*time.Second, m.logFromView)
 			m.currentView = m.logFromView
-			m.logStreaming = false
+			m.fullLog.streaming = false
 			return m, nil
 		}
 		m.err = msg.err
 		return m, nil
 	}
 	if m.currentView == viewLog {
-		// Persist formatter state for incremental polls
-		if msg.fmtr != nil {
-			m.logFmtr = msg.fmtr
+		m.fullLog.apply(logFetchResult(msg))
+		if !msg.append && m.fullLog.lines == nil && !msg.hasMore {
+			m.fullLog.lines = []logLine{}
 		}
-		m.logAgent = msg.agent
-		m.logSource = msg.source
-
-		oldPending := m.logPending
-		replaceCount := 0
-		pendingChanged := msg.append &&
-			(msg.pending != oldPending || (oldPending != "" && len(msg.lines) > 0))
-		if pendingChanged {
-			replaceCount = m.logPendingRows
-		}
-		m.logLines = applyIncrementalLogLines(
-			m.logLines, msg.lines, msg.append, replaceCount,
-		)
-		if !msg.append && m.logLines == nil && !msg.hasMore {
-			m.logLines = []logLine{}
-		}
-		m.logPending = msg.pending
-		if !msg.append || pendingChanged {
-			m.logPendingRows = msg.pendingRows
-		}
-		m.logOffset = msg.newOffset
-		m.logStreaming = msg.hasMore
-		if m.logFollow && len(m.logLines) > 0 {
+		if m.logFollow && len(m.fullLog.lines) > 0 {
 			visibleLines := m.logVisibleLines()
-			maxScroll := max(len(m.logLines)-visibleLines, 0)
+			maxScroll := max(len(m.fullLog.lines)-visibleLines, 0)
 			m.logScroll = maxScroll
 		}
-		if m.logStreaming {
+		if m.fullLog.streaming {
 			return m, tea.Tick(
 				500*time.Millisecond,
 				func(t time.Time) tea.Msg {
@@ -1541,7 +1517,7 @@ const paneLogMaxLines = 500
 
 // handlePaneLogOutputMsg processes live log output for the split detail
 // pane's running-job tail. Mirrors handleLogOutputMsg but drives
-// the pane's own paneLog* fields, independent of the full-screen log view.
+// the pane's own paneLog stream, independent of the full-screen log view.
 func (m model) handlePaneLogOutputMsg(msg paneLogOutputMsg) (tea.Model, tea.Cmd) {
 	// Drop stale responses from a previous tail session (selection moved
 	// to a different job, or startPaneLog re-armed the same job). seq
@@ -1552,29 +1528,29 @@ func (m model) handlePaneLogOutputMsg(msg paneLogOutputMsg) (tea.Model, tea.Cmd)
 	// refresh, closedResultMsg's restoreSelection rollback, and various
 	// transient-view-return paths -- mutate m.selectedJobID directly
 	// without going through scheduleDetailFollow at all, so they never
-	// bump paneLogSeq either. msg.jobID == m.paneLogJobID alone isn't
-	// enough to catch those: paneLogJobID is only ever updated when a NEW
+	// bump paneLog.seq either. msg.jobID == m.paneLog.jobID alone isn't
+	// enough to catch those: paneLog.jobID is only ever updated when a NEW
 	// tail actually starts (startPaneLog), so it's just as stale as
 	// selectedJobID would be if we didn't also check it here -- a late
-	// response satisfies both the seq and paneLogJobID checks (neither
+	// response satisfies both the seq and paneLog.jobID checks (neither
 	// was invalidated) while m.selectedJobID has already moved on.
 	// Requiring msg.jobID == m.selectedJobID too closes every such path at
 	// the message level, regardless of how the selection changed
 	// underneath it: an in-flight fetch for a job that's no longer both
 	// the tail's own bookkeeping AND the current selection can never land.
 	//
-	// The seq/paneLogJobID check and the selectedJobID check are
+	// The seq/paneLog.jobID check and the selectedJobID check are
 	// deliberately split into two separate ifs (not one combined
 	// condition) because they need DIFFERENT consequences on rejection:
-	// a response that's ALSO stale by seq/paneLogJobID is rejected
+	// a response that's ALSO stale by seq/paneLog.jobID is rejected
 	// outright, untouched -- it doesn't correspond to a live tail at
 	// all, so there's nothing to invalidate (contrast
 	// handlePaneLogTickMsg's second guard: a stale-seq tick must not
 	// kill a LIVE tail). But a
 	// response that DOES match the tail's own bookkeeping (seq and
-	// paneLogJobID both current) yet disagrees with m.selectedJobID means
+	// paneLog.jobID both current) yet disagrees with m.selectedJobID means
 	// the selection moved to a DIFFERENT job while this tail was still
-	// genuinely live -- returning here without touching paneLogStreaming
+	// genuinely live -- returning here without touching paneLog.streaming
 	// would leave it claiming an active tail with no poll chain behind
 	// it (nothing re-arms paneLogTickMsg once this response is dropped).
 	// splitReconcileDetail's Running-branch restart guard and
@@ -1583,12 +1559,12 @@ func (m model) handlePaneLogOutputMsg(msg paneLogOutputMsg) (tea.Model, tea.Cmd)
 	// job via a path that also bypasses scheduleDetailFollow, so the
 	// live log would never get restarted -- frozen on stale output
 	// permanently.
-	if msg.seq != m.paneLogSeq || msg.jobID != m.paneLogJobID {
+	if msg.seq != m.paneLog.seq || msg.jobID != m.paneLog.jobID {
 		return m, nil
 	}
 	if msg.jobID != m.selectedJobID {
-		m.paneLogSeq++
-		m.paneLogStreaming = false
+		m.paneLog.seq++
+		m.paneLog.streaming = false
 		return m, nil
 	}
 	if msg.err != nil {
@@ -1600,7 +1576,7 @@ func (m model) handlePaneLogOutputMsg(msg paneLogOutputMsg) (tea.Model, tea.Cmd)
 				return paneLogTickMsg{seq: seq}
 			})
 		}
-		m.paneLogStreaming = false
+		m.paneLog.streaming = false
 		m.splitDetailErr = msg.err
 		return m, nil
 	}
@@ -1610,30 +1586,10 @@ func (m model) handlePaneLogOutputMsg(msg paneLogOutputMsg) (tea.Model, tea.Cmd)
 	// hasMore==false completion path below) keeps renderDetailPane's
 	// unconditional running-branch error from covering a live tail.
 	m.splitDetailErr = nil
-	if msg.fmtr != nil {
-		m.paneLogFmtr = msg.fmtr
+	m.paneLog.apply(logFetchResult(msg))
+	if over := len(m.paneLog.lines) - paneLogMaxLines; over > 0 {
+		m.paneLog.lines = m.paneLog.lines[over:]
 	}
-	m.paneLogAgent = msg.agent
-	m.paneLogSource = msg.source
-	oldPending := m.paneLogPending
-	replaceCount := 0
-	pendingChanged := msg.append &&
-		(msg.pending != oldPending || (oldPending != "" && len(msg.lines) > 0))
-	if pendingChanged {
-		replaceCount = m.paneLogPendingRows
-	}
-	m.paneLogLines = applyIncrementalLogLines(
-		m.paneLogLines, msg.lines, msg.append, replaceCount,
-	)
-	m.paneLogPending = msg.pending
-	if !msg.append || pendingChanged {
-		m.paneLogPendingRows = msg.pendingRows
-	}
-	if over := len(m.paneLogLines) - paneLogMaxLines; over > 0 {
-		m.paneLogLines = m.paneLogLines[over:]
-	}
-	m.paneLogOffset = msg.newOffset
-	m.paneLogStreaming = msg.hasMore
 	if msg.hasMore {
 		seq := msg.seq
 		return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg {
@@ -1650,7 +1606,7 @@ func (m model) handlePaneLogOutputMsg(msg paneLogOutputMsg) (tea.Model, tea.Cmd)
 	// duplicate-dispatch suppression (it never touches
 	// reconcileFetchJobID) -- but it is ordered like every other review
 	// fetch: dispatchReviewFollow bumps the shared epoch and stamps it.
-	cmd := m.dispatchReviewFollow(m.paneLogJobID)
+	cmd := m.dispatchReviewFollow(m.paneLog.jobID)
 	return m, cmd
 }
 
@@ -1661,30 +1617,30 @@ func (m model) handlePaneLogOutputMsg(msg paneLogOutputMsg) (tea.Model, tea.Cmd)
 // Unlike handlePaneLogOutputMsg's seq+jobID+selectedJobID gate, this
 // doesn't need a separate m.selectedJobID check added: `m.selectedJob()`
 // below resolves the CURRENT selection fresh (not a cached field the way
-// paneLogJobID is), so `job.ID != m.paneLogJobID` already means "the
+// paneLog.jobID is), so `job.ID != m.paneLog.jobID` already means "the
 // tailed job and the current selection disagree" -- it can't go stale the
-// way msg.jobID == m.paneLogJobID alone could.
+// way msg.jobID == m.paneLog.jobID alone could.
 func (m model) handlePaneLogTickMsg(msg paneLogTickMsg) (tea.Model, tea.Cmd) {
-	if msg.seq != m.paneLogSeq || m.layout != splitlayout.Split || !m.paneLogStreaming {
+	if msg.seq != m.paneLog.seq || m.layout != splitlayout.Split || !m.paneLog.streaming {
 		return m, nil
 	}
 	job, ok := m.selectedJob()
-	if !ok || job.ID != m.paneLogJobID || job.Status != storage.JobStatusRunning {
+	if !ok || job.ID != m.paneLog.jobID || job.Status != storage.JobStatusRunning {
 		// The selection moved or the job entered a state with no decoder
 		// left to finalize. Stop claiming an active tail here --
-		// leaving paneLogStreaming true with no poll chain behind it would
+		// leaving paneLog.streaming true with no poll chain behind it would
 		// make both splitReconcileDetail's running-branch restart guard and
 		// startPaneLog's already-tailing no-op guard believe the tail is
 		// still alive, so a rerun that reuses this job ID and returns to
-		// running would never get its tail restarted. Bumping paneLogSeq
+		// running would never get its tail restarted. Bumping paneLog.seq
 		// also rejects any fetch response still in flight for the tail we
-		// just abandoned. paneLogLines/paneLogOffset are left alone: the
+		// just abandoned. paneLog.lines/paneLog.offset are left alone: the
 		// last-known output stays visible until a restart replaces it.
-		m.paneLogSeq++
-		m.paneLogStreaming = false
+		m.paneLog.seq++
+		m.paneLog.streaming = false
 		return m, nil
 	}
-	return m, m.fetchPaneLog(m.paneLogJobID)
+	return m, m.fetchPaneLog(m.paneLog.jobID)
 }
 
 // handleCommitMsgMsg processes commit message fetch results.
@@ -1773,16 +1729,6 @@ func (m model) handleClosedResultMsg(msg closedResultMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, tea.Batch(followCmd, actionCmd)
-}
-
-// handleClosedToggleMsg processes closed state toggle messages.
-func (m model) handleClosedToggleMsg(
-	msg closedMsg,
-) (tea.Model, tea.Cmd) {
-	if m.currentReview != nil {
-		m.currentReview.Closed = bool(msg)
-	}
-	return m, nil
 }
 
 // handleCancelResultMsg processes job cancellation results.
@@ -2320,7 +2266,7 @@ func (m model) handleWindowSizeMsg(
 
 	// Width change while tailing a running job's live log in the split
 	// detail pane requires restarting the tail at the new pane width --
-	// otherwise the persistent paneLogFmtr keeps wrapping at the stale
+	// otherwise the persistent paneLog.fmtr keeps wrapping at the stale
 	// width for the rest of the session. Gated on splitActive() (layout
 	// split AND currentView queue/review) rather than bare
 	// layout==splitlayout.Split: a transient view (e.g. viewLog) can be open on
@@ -2331,20 +2277,12 @@ func (m model) handleWindowSizeMsg(
 	// streaming) so it doesn't keep polling at the stale width in the
 	// background; startPaneLog restarts it cleanly on the next follow
 	// tick once the pane is visible again.
-	if m.paneLogStreaming {
+	if m.paneLog.streaming {
 		if m.splitActive() {
 			if job, ok := m.selectedJob(); ok &&
-				job.ID == m.paneLogJobID &&
+				job.ID == m.paneLog.jobID &&
 				job.Status == storage.JobStatusRunning {
-				m.paneLogSeq++
-				m.paneLogOffset = 0
-				m.paneLogLines = nil
-				m.paneLogPending = ""
-				m.paneLogPendingRows = 0
-				m.paneLogFmtr = streamfmt.NewWithWidth(
-					io.Discard, m.paneLogWidth(), m.glamourStyle,
-					decoderForJobLog(m.paneLogAgent, m.paneLogSource),
-				)
+				m.paneLog.restart(m.paneLogWidth(), m.glamourStyle)
 				// The same resize that re-widths the tail can also have
 				// grown the list pane past the loaded rows -- batch the
 				// refill check rather than skipping it, or the list stays
@@ -2358,8 +2296,8 @@ func (m model) handleWindowSizeMsg(
 			// it and mark it paused; the Update tail resumes (via
 			// splitReconcileDetail) as soon as the split panes are visible
 			// again, rather than waiting for the next jobs refresh.
-			m.paneLogSeq++
-			m.paneLogStreaming = false
+			m.paneLog.seq++
+			m.paneLog.streaming = false
 			m.paneLogPaused = true
 		}
 	}
@@ -2369,17 +2307,9 @@ func (m model) handleWindowSizeMsg(
 
 	// Width change in log view requires full re-render
 	if m.currentView == viewLog {
-		m.logOffset = 0
-		m.logLines = nil
-		m.logPending = ""
-		m.logPendingRows = 0
-		m.logFmtr = streamfmt.NewWithWidth(
-			io.Discard, msg.Width, m.glamourStyle,
-			decoderForJobLog(m.logAgent, m.logSource),
-		)
-		m.logFetchSeq++
+		m.fullLog.restart(msg.Width, m.glamourStyle)
 		m.logLoading = true
-		return m, tea.Batch(followCmd, m.fetchJobLog(m.logJobID), refillCmd)
+		return m, tea.Batch(followCmd, m.fetchJobLog(m.fullLog.jobID), refillCmd)
 	}
 
 	if refillCmd != nil {
@@ -2417,10 +2347,10 @@ func (m model) handleTickMsg(
 func (m model) handleLogTickMsg(
 	_ logTickMsg,
 ) (tea.Model, tea.Cmd) {
-	if m.currentView == viewLog && m.logStreaming &&
-		m.logJobID > 0 && !m.logLoading {
+	if m.currentView == viewLog && m.fullLog.streaming &&
+		m.fullLog.jobID > 0 && !m.logLoading {
 		m.logLoading = true
-		return m, m.fetchJobLog(m.logJobID)
+		return m, m.fetchJobLog(m.fullLog.jobID)
 	}
 	return m, nil
 }

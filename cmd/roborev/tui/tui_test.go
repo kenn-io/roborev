@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -339,46 +340,6 @@ func TestTUIGetVisibleJobs(t *testing.T) {
 	assert.Empty(t, visible, "Filter repo-xyz: expected 0 visible, got %d", len(visible))
 }
 
-func TestTUIGetVisibleSelectedIdx(t *testing.T) {
-	t.Parallel()
-	// Shared setup
-	jobs := []storage.ReviewJob{
-		makeJob(1, withRepoName("repo-a"), withRepoPath("/path/to/repo-a")),
-		makeJob(2, withRepoName("repo-b"), withRepoPath("/path/to/repo-b")),
-		makeJob(3, withRepoName("repo-a"), withRepoPath("/path/to/repo-a")),
-	}
-
-	tests := []struct {
-		name        string
-		selectedIdx int
-		filter      []string
-		want        int
-	}{
-		{"No filter, valid selection", 1, nil, 1},
-		{"No filter, no selection", -1, nil, -1},
-		{"Filter active, valid visible selection", 2, []string{"/path/to/repo-a"}, 1}, // index 2 is job ID 3, which is 2nd in filtered list (index 1)
-		{"Filter active, selection hidden", 1, []string{"/path/to/repo-a"}, -1},       // index 1 is job ID 2, not in repo-a
-		{"Filter active, selectedIdx -1", -1, []string{"/path/to/repo-a"}, -1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := newModel(testEndpoint, withExternalIODisabled())
-			m.jobs = jobs
-			m.selectedIdx = tt.selectedIdx
-			if tt.filter != nil {
-				m.activeRepoFilter = tt.filter
-			}
-
-			if got := m.getVisibleSelectedIdx(); got != tt.want {
-				assert.Condition(t, func() bool {
-					return false
-				}, "getVisibleSelectedIdx() = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestTUITickNoRefreshWhileLoadingJobs(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
@@ -549,21 +510,6 @@ func TestTUIStatusResponseClearsLoadingFlag(t *testing.T) {
 	assert.False(m3.loadingStatus, "statusErrMsg should clear loadingStatus")
 }
 
-func TestTUIFixJobsResponseClearsLoadingFlag(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.loadingFixJobs = true
-
-	m2, _ := updateModel(t, m, fixJobsMsg{jobs: []storage.ReviewJob{makeJob(1)}})
-	assert.False(m2.loadingFixJobs, "fixJobsMsg should clear loadingFixJobs")
-
-	// Error path should also clear the flag.
-	m.loadingFixJobs = true
-	m3, _ := updateModel(t, m, fixJobsMsg{err: fmt.Errorf("connection refused")})
-	assert.False(m3.loadingFixJobs, "fixJobsMsg with error should clear loadingFixJobs")
-}
-
 func TestTUIFixJobsStaleFlagTriggersFollowUp(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -591,6 +537,10 @@ func TestTUIFixJobsStaleFlagTriggersFollowUp(t *testing.T) {
 	assert.True(m4.loadingFixJobs, "should re-dispatch on error when stale")
 	assert.False(m4.fixJobsStale, "stale flag should be cleared on error path")
 	assert.NotNil(cmd, "should return follow-up command on error path")
+
+	// Without the stale flag, the error path just clears the loading flag.
+	m5, _ := updateModel(t, m4, fixJobsMsg{err: fmt.Errorf("connection refused")})
+	assert.False(m5.loadingFixJobs, "fixJobsMsg with error should clear loadingFixJobs")
 }
 
 func TestTUIStatusStaleFlagTriggersFollowUp(t *testing.T) {
@@ -628,11 +578,7 @@ func TestTUIHideClosedMalformedConfigNotOverwritten(t *testing.T) { //nolint:par
 	// Write malformed TOML that LoadGlobal will fail to parse
 	malformed := []byte(`this is not valid toml {{{`)
 	configPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(configPath, malformed, 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write malformed config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, malformed, 0o644), "write malformed config")
 
 	m := newModel(testEndpoint)
 	t.Cleanup(func() { close(m.sseStop) })
@@ -1146,27 +1092,27 @@ func TestTUIFixTriggerResultMsg(t *testing.T) {
 	})
 }
 
+// openColumnOption opens the column options view and moves the cursor to
+// the option with the given id.
+func openColumnOption(t *testing.T, m model, id int) model {
+	t.Helper()
+	m, _ = updateModel(t, m, keyPressMsg('o'))
+	require.Equal(t, viewColumnOptions, m.currentView)
+	idx := slices.IndexFunc(m.colOptionsList, func(opt columnOption) bool { return opt.id == id })
+	require.GreaterOrEqual(t, idx, 0)
+	m.colOptionsIdx = idx
+	return m
+}
+
 func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	setupTuiTestEnv(t)
 
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
-	require.Equal(t, viewColumnOptions, updated.currentView)
+	updated := openColumnOption(t, m, colOptionTasksWorkflow)
 
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionTasksWorkflow {
-			idx = i
-			break
-		}
-	}
-	require.GreaterOrEqual(t, idx, 0)
-	updated.colOptionsIdx = idx
-
-	result, _ = updated.Update(keySpecialMsg(tea.KeyEnter))
+	result, _ := updated.Update(keySpecialMsg(tea.KeyEnter))
 	toggled := result.(model)
 	require.True(t, toggled.tasksEnabled, "expected tasks workflow to be enabled after toggle")
 
@@ -1174,13 +1120,8 @@ func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) { //nolint:paralle
 	closed := result.(model)
 	require.Equal(t, viewQueue, closed.currentView)
 	require.NotNil(t, cmd)
-	if msg := cmd(); msg != nil {
-		if errMsg, ok := msg.(configSaveErrMsg); ok {
-			require.Condition(t, func() bool {
-				return false
-			}, "save config failed: %v", errMsg.err)
-		}
-	}
+	errMsg, failed := cmd().(configSaveErrMsg)
+	require.False(t, failed, "save config failed: %v", errMsg.err)
 
 	cfg, err := config.LoadGlobal()
 	require.NoError(t, err, "LoadGlobal failed")
@@ -1193,19 +1134,7 @@ func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest /
 	m := newModel(testEndpoint, withExternalIODisabled())
 	m.currentView = viewQueue
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
-	require.Equal(t, viewColumnOptions, updated.currentView)
-
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionMouse {
-			idx = i
-			break
-		}
-	}
-	require.GreaterOrEqual(t, idx, 0)
-	updated.colOptionsIdx = idx
+	updated := openColumnOption(t, m, colOptionMouse)
 
 	result, cmd := updated.Update(keySpecialMsg(tea.KeyEnter))
 	toggled := result.(model)
@@ -1217,15 +1146,9 @@ func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest /
 	closed := result.(model)
 	require.Equal(t, viewQueue, closed.currentView)
 	require.NotNil(t, cmd)
-	msgs := collectMsgs(cmd)
-	if len(msgs) > 0 {
-		if last := msgs[len(msgs)-1]; last != nil {
-			if errMsg, ok := last.(configSaveErrMsg); ok {
-				require.Condition(t, func() bool {
-					return false
-				}, "save config failed: %v", errMsg.err)
-			}
-		}
+	for _, msg := range collectMsgs(cmd) {
+		errMsg, failed := msg.(configSaveErrMsg)
+		require.False(t, failed, "save config failed: %v", errMsg.err)
 	}
 
 	cfg, err := config.LoadGlobal()
@@ -1248,20 +1171,9 @@ func TestTUIColumnOptionsCanReEnableMouse(t *testing.T) { //nolint:paralleltest 
 	m.selectedIdx = 0
 	m.selectedJobID = 1
 
-	result, _ := m.Update(keyPressMsg('o'))
-	updated := result.(model)
+	updated := openColumnOption(t, m, colOptionMouse)
 
-	idx := -1
-	for i, opt := range updated.colOptionsList {
-		if opt.id == colOptionMouse {
-			idx = i
-			break
-		}
-	}
-	require.GreaterOrEqual(t, idx, 0)
-	updated.colOptionsIdx = idx
-
-	result, _ = updated.Update(keySpecialMsg(tea.KeyEnter))
+	result, _ := updated.Update(keySpecialMsg(tea.KeyEnter))
 	disabled := result.(model)
 	require.False(t, disabled.mouseEnabled, "expected mouse to be disabled after first toggle")
 
@@ -1283,32 +1195,12 @@ func TestNewModelLoadsMouseDisabledFromConfig(t *testing.T) { //nolint:parallelt
 	tmpDir := setupTuiTestEnv(t)
 
 	configPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(configPath, []byte("mouse_enabled = false\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, []byte("mouse_enabled = false\n"), 0o644), "write config")
 
 	m := newModel(testEndpoint)
 	t.Cleanup(func() { close(m.sseStop) })
 	require.False(t, m.mouseEnabled, "expected newModel to load mouse_enabled = false from config")
 	require.Equal(t, tea.MouseModeNone, m.View().MouseMode)
-}
-
-func TestNewModelLoadsSplitListWidthFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
-	tmpDir := setupTuiTestEnv(t)
-
-	configPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(configPath, []byte("[tui]\nsplit_list_width = 72\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write config: %v", err)
-	}
-
-	m := newModel(testEndpoint)
-	t.Cleanup(func() { close(m.sseStop) })
-	assert.Equal(t, 72, m.splitListWidth,
-		"expected newModel to load tui.split_list_width from config")
 }
 
 func TestNewModelLoadsLayoutFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
@@ -1325,11 +1217,12 @@ func TestNewModelLoadsLayoutFromConfig(t *testing.T) { //nolint:paralleltest // 
 	for _, tt := range tests {
 		t.Run(tt.value, func(t *testing.T) {
 			tmpDir := setupTuiTestEnv(t)
-			body := fmt.Sprintf("[tui]\nlayout = %q\n", tt.value)
+			body := fmt.Sprintf("[tui]\nlayout = %q\nsplit_list_width = 72\n", tt.value)
 			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.toml"), []byte(body), 0o644))
 
 			m := newModel(testEndpoint)
 			t.Cleanup(func() { close(m.sseStop) })
+			assert.Equal(t, 72, m.splitListWidth, "newModel loads tui.split_list_width from config")
 			assert.Equal(t, tt.wantLocked, m.layoutLocked)
 			if tt.wantLocked {
 				assert.Equal(t, tt.wantLayout, m.preferredLayout)
@@ -1448,11 +1341,7 @@ func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROB
 		tmpDir := setupTuiTestEnv(t)
 
 		configPath := filepath.Join(tmpDir, "config.toml")
-		if err := os.WriteFile(configPath, []byte("hide_addressed_by_default = true\n"), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "write config: %v", err)
-		}
+		require.NoError(t, os.WriteFile(configPath, []byte("hide_addressed_by_default = true\n"), 0o644), "write config")
 
 		m := newModel(testEndpoint)
 		t.Cleanup(func() { close(m.sseStop) })
@@ -1710,11 +1599,7 @@ func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROB
 		// Write a valid config with the hide-closed default enabled
 		validConfig := []byte("hide_addressed_by_default = true\n")
 		configPath := filepath.Join(tmpDir, "config.toml")
-		if err := os.WriteFile(configPath, validConfig, 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "write config: %v", err)
-		}
+		require.NoError(t, os.WriteFile(configPath, validConfig, 0o644), "write config")
 
 		m := newModel(testEndpoint)
 		t.Cleanup(func() { close(m.sseStop) })

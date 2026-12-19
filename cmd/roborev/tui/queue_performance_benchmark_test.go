@@ -40,9 +40,7 @@ func BenchmarkQueueNavigateAndRenderLargeList(b *testing.B) {
 }
 
 func newBenchQueueModel(jobCount int) model {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 160
-	m.height = 40
+	m := initTestModel(withDimensions(160, 40))
 	m.heightDetected = true
 	m.jobs = make([]storage.ReviewJob, jobCount)
 	now := time.Date(2026, time.June, 8, 12, 0, 0, 0, time.UTC)

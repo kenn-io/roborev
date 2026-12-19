@@ -214,42 +214,34 @@ func TestTasksKeysDisabledShowFlash(t *testing.T) {
 	}
 }
 
-func TestFixPanelClosedOnReviewNavNext(t *testing.T) {
+func TestFixPanelClosedOnReviewNav(t *testing.T) {
 	t.Parallel()
-	job1 := makeJob(1)
-	job2 := makeJob(2)
-	m := initTestModel(
-		withCurrentView(viewReview),
-		withReview(&storage.Review{JobID: 1, Job: &job1}),
-		withTestJobs(job1, job2),
-		withSelection(0, 1),
-		withFixPanel(true, false),
-		withFixPrompt(1, "some instructions"),
-	)
+	tests := []struct {
+		name        string
+		key         rune
+		selectedIdx int
+	}{
+		{"next", 'j', 0},
+		{"prev", 'k', 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			jobs := []storage.ReviewJob{makeJob(1), makeJob(2)}
+			selected := jobs[tt.selectedIdx]
+			m := initTestModel(
+				withCurrentView(viewReview),
+				withReview(&storage.Review{JobID: selected.ID, Job: &selected}),
+				withTestJobs(jobs...),
+				withSelection(tt.selectedIdx, selected.ID),
+				withFixPanel(true, false),
+				withFixPrompt(selected.ID, "some instructions"),
+			)
 
-	// Navigate to next review (j)
-	got, _ := pressKey(m, 'j')
-
-	assertFixPanelClosed(t, got)
-}
-
-func TestFixPanelClosedOnReviewNavPrev(t *testing.T) {
-	t.Parallel()
-	job1 := makeJob(1)
-	job2 := makeJob(2)
-	m := initTestModel(
-		withCurrentView(viewReview),
-		withReview(&storage.Review{JobID: 2, Job: &job2}),
-		withTestJobs(job1, job2),
-		withSelection(1, 2),
-		withFixPanel(true, false),
-		withFixPrompt(2, "fix it"),
-	)
-
-	// Navigate to previous review (k)
-	got, _ := pressKey(m, 'k')
-
-	assertFixPanelClosed(t, got)
+			got, _ := pressKey(m, tt.key)
+			assertFixPanelClosed(t, got)
+		})
+	}
 }
 
 func TestFixPanelClosedOnQuitFromReview(t *testing.T) {

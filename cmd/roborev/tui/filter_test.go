@@ -299,62 +299,50 @@ func TestTUIRightArrowRetriesAfterFailedLoad(t *testing.T) {
 	assert.NotNil(t, cmd)
 }
 
-func TestTUIBKeyFallsBackToFirstRepo(t *testing.T) {
+// When the branch filter opens, the repo list arrives and one repo is
+// expanded to load its branches: the active repo filter's repo first, then
+// the cwd repo (moved to the top), then the first repo.
+func TestTUIBKeyExpandsPreselectedRepo(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewFilter
-	m.filterBranchMode = true
-
-	repos := []repoFilterItem{
-		{name: "repo-a", rootPaths: []string{"/path/to/repo-a"}, count: 3},
-		{name: "repo-b", rootPaths: []string{"/path/to/repo-b"}, count: 2},
+	repoA := repoFilterItem{name: "repo-a", rootPaths: []string{"/path/to/repo-a"}, count: 3}
+	repoB := repoFilterItem{name: "repo-b", rootPaths: []string{"/path/to/repo-b"}, count: 2}
+	repoC := repoFilterItem{name: "repo-c", rootPaths: []string{"/path/to/repo-c"}, count: 1}
+	tests := []struct {
+		name         string
+		activeFilter []string
+		cwd          string
+		repos        []repoFilterItem
+		wantIdx      int
+		wantName     string
+	}{
+		{"falls back to first repo", nil, "", []repoFilterItem{repoA, repoB}, 0, "repo-a"},
+		{"uses active repo filter", []string{"/path/to/repo-b"}, "/path/to/repo-a", []repoFilterItem{repoA, repoB}, 1, "repo-b"},
+		{
+			"uses multi-path active repo filter",
+			[]string{"/path/a", "/path/b"},
+			"/path/to/other",
+			[]repoFilterItem{
+				{name: "other", rootPaths: []string{"/path/to/other"}, count: 1},
+				{name: "multi-root", rootPaths: []string{"/path/a", "/path/b"}, count: 5},
+			},
+			1, "multi-root",
+		},
+		{"auto-expands cwd repo", nil, "/path/to/repo-b", []repoFilterItem{repoA, repoB, repoC}, 0, "repo-b"},
 	}
-	msg := reposMsg{repos: repos}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.currentView = viewFilter
+			m.filterBranchMode = true
+			m.activeRepoFilter = tt.activeFilter
+			m.cwdRepoRoot = tt.cwd
 
-	m2, cmd := updateModel(t, m, msg)
+			m2, cmd := updateModel(t, m, reposMsg{repos: tt.repos})
 
-	assert.True(t, m2.filterTree[0].loading)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIBKeyUsesActiveRepoFilter(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewFilter
-	m.filterBranchMode = true
-	m.activeRepoFilter = []string{"/path/to/repo-b"}
-	m.cwdRepoRoot = "/path/to/repo-a"
-
-	repos := []repoFilterItem{
-		{name: "repo-a", rootPaths: []string{"/path/to/repo-a"}, count: 3},
-		{name: "repo-b", rootPaths: []string{"/path/to/repo-b"}, count: 2},
+			assert.True(t, m2.filterTree[tt.wantIdx].loading)
+			assert.Equal(t, tt.wantName, m2.filterTree[tt.wantIdx].name)
+			assert.NotNil(t, cmd)
+		})
 	}
-	msg := reposMsg{repos: repos}
-
-	m2, cmd := updateModel(t, m, msg)
-
-	assert.True(t, m2.filterTree[1].loading)
-	assert.Equal(t, "repo-b", m2.filterTree[1].name)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIBKeyUsesMultiPathActiveRepoFilter(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewFilter
-	m.filterBranchMode = true
-	m.activeRepoFilter = []string{"/path/a", "/path/b"}
-	m.cwdRepoRoot = "/path/to/other"
-
-	repos := []repoFilterItem{
-		{name: "other", rootPaths: []string{"/path/to/other"}, count: 1},
-		{name: "multi-root", rootPaths: []string{"/path/a", "/path/b"}, count: 5},
-	}
-	msg := reposMsg{repos: repos}
-
-	m2, cmd := updateModel(t, m, msg)
-
-	assert.True(t, m2.filterTree[1].loading)
-	assert.Equal(t, "multi-root", m2.filterTree[1].name)
-	assert.NotNil(t, cmd)
 }

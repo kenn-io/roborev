@@ -105,25 +105,9 @@ func (m model) handleCloseKey() (tea.Model, tea.Cmd) {
 				m.currentReview.Closed = newState
 			}
 			if m.hideClosed && newState {
-				idx := m.findPrevVisibleJob(m.selectedIdx)
-				if idx < 0 {
-					idx = m.findNextVisibleJob(m.selectedIdx)
-				}
-				if idx < 0 {
-					idx = m.findFirstVisibleJob()
-				}
-				if idx >= 0 {
-					m.selectedIdx = idx
-					m.updateSelectedJobID()
-				} else {
-					// Closing the LAST visible job: clear the selection like
-					// the cancel twin below, or the list shows "No jobs"
-					// while the detail pane stays actionable for the hidden
-					// review. The rollback restores by msg.jobID
-					// (selectJobByID), so it works from a cleared selection.
-					m.selectedIdx = -1
-					m.selectedJobID = 0
-				}
+				// The rollback restores by msg.jobID (selectJobByID), so it
+				// works even when no visible job is left to select.
+				m.selectNearestVisibleOrClear(m.selectedIdx)
 				restoreSelection = true
 			}
 			return m, m.closeReviewInBackground(closedResultMsg{jobID: job.ID, newState: newState, oldState: oldState, seq: seq, restoreSelection: restoreSelection, fromKey: true})
@@ -150,20 +134,7 @@ func (m model) handleCancelKey() (tea.Model, tea.Cmd) {
 		// Canceled jobs are hidden when hideClosed is active
 		restoreSelection := false
 		if m.hideClosed {
-			idx := m.findPrevVisibleJob(m.selectedIdx)
-			if idx < 0 {
-				idx = m.findNextVisibleJob(m.selectedIdx)
-			}
-			if idx < 0 {
-				idx = m.findFirstVisibleJob()
-			}
-			if idx >= 0 {
-				m.selectedIdx = idx
-				m.updateSelectedJobID()
-			} else {
-				m.selectedIdx = -1
-				m.selectedJobID = 0
-			}
+			m.selectNearestVisibleOrClear(m.selectedIdx)
 			restoreSelection = true
 		}
 		return m, m.cancelJob(
