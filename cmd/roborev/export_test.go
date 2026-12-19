@@ -239,20 +239,25 @@ func TestExportReviewsCmdExplicitLargeLimitFollowsUntilLimit(t *testing.T) {
 			calls = append(calls, r.URL.RawQuery)
 			switch len(calls) {
 			case 1:
-				assert.Equal("5000", r.URL.Query().Get("limit"))
+				assert.Equal("3", r.URL.Query().Get("limit"))
 				assert.Empty(r.URL.Query().Get("cursor"))
-				writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("first-page"), exportTestReviews(5000, 0))
+				writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("first-page"), exportTestReviews(3, 0))
 			case 2:
-				assert.Equal("1000", r.URL.Query().Get("limit"))
+				assert.Equal("2", r.URL.Query().Get("limit"))
 				assert.Equal("first-page", r.URL.Query().Get("cursor"))
-				writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("second-page"), exportTestReviews(1000, 5000))
+				writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("second-page"), exportTestReviews(2, 3))
 			default:
 				http.Error(w, "too many calls", http.StatusInternalServerError)
 			}
 		}},
 	})
 
-	output := runExportCmd(t, "reviews", "--limit", "6000")
+	var out bytes.Buffer
+	cmd := exportReviewsCmd(withExportPageCap(3))
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--limit", "5"})
+	require.NoError(t, cmd.Execute())
 
 	require.Len(t, calls, 2)
 	var got struct {
@@ -260,13 +265,27 @@ func TestExportReviewsCmdExplicitLargeLimitFollowsUntilLimit(t *testing.T) {
 		NextCursor *string          `json:"next_cursor"`
 		Reviews    []map[string]any `json:"reviews"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(output), &got))
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 	assert.True(got.Truncated)
 	require.NotNil(t, got.NextCursor)
 	assert.Equal("second-page", *got.NextCursor)
-	require.Len(t, got.Reviews, 6000)
+	require.Len(t, got.Reviews, 5)
 	assert.Equal(testUUIDText("review-0000"), got.Reviews[0]["review_id"])
-	assert.Equal(testUUIDText("review-5999"), got.Reviews[5999]["review_id"])
+	assert.Equal(testUUIDText("review-0004"), got.Reviews[4]["review_id"])
+}
+
+func TestExportReviewsCmdCapsPageAtDaemonMaximum(t *testing.T) {
+	var limits []string
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
+			limits = append(limits, r.URL.Query().Get("limit"))
+			writeExportTestPage(t, w, r.URL.Query().Get("profile"), false, new("only-page"), exportTestReviews(1, 0))
+		}},
+	})
+
+	runExportCmd(t, "reviews", "--limit", "6000")
+
+	assert.Equal(t, []string{"5000"}, limits)
 }
 
 func TestExportReviewsCmdRejectsInvalidFlags(t *testing.T) {

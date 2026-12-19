@@ -45,6 +45,16 @@ type exportReviewsOpts struct {
 	repo             string
 	project          string
 	limit            int
+	// pageCap bounds each daemon request; withExportPageCap lowers it in tests.
+	pageCap int
+}
+
+// exportReviewsOption adjusts the reviews export command before it runs.
+type exportReviewsOption func(*exportReviewsOpts)
+
+// withExportPageCap sets the largest page requested from the daemon.
+func withExportPageCap(n int) exportReviewsOption {
+	return func(opts *exportReviewsOpts) { opts.pageCap = n }
 }
 
 type exportReviewsRawPage struct {
@@ -68,8 +78,11 @@ func exportCmd() *cobra.Command {
 	return cmd
 }
 
-func exportReviewsCmd() *cobra.Command {
-	var opts exportReviewsOpts
+func exportReviewsCmd(options ...exportReviewsOption) *cobra.Command {
+	opts := exportReviewsOpts{pageCap: exportReviewsMaxPageSize}
+	for _, option := range options {
+		option(&opts)
+	}
 	cmd := &cobra.Command{
 		Use:   "reviews",
 		Args:  cobra.NoArgs,
@@ -213,7 +226,7 @@ func fetchAllExportReviews(ctx context.Context, ep daemon.DaemonEndpoint, opts e
 	for {
 		pageLimit := 0
 		if limitSet {
-			pageLimit = min(remaining, exportReviewsMaxPageSize)
+			pageLimit = min(remaining, opts.pageCap)
 		}
 		page, err := fetchExportReviewsPage(ctx, ep, opts, cursor, pageLimit)
 		if err != nil {
