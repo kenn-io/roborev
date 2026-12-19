@@ -301,6 +301,10 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 		} else if IsTransientFailure(r) {
 			b.WriteString(
 				"Review skipped — provider temporarily unavailable.\n\n")
+		} else if IsTooLargeFailure(r) {
+			b.WriteString(
+				"**Error:** Review failed: the change was too large " +
+					"for this reviewer to read in full.\n\n")
 		} else if r.Status == ResultFailed {
 			b.WriteString(
 				"**Error:** Review failed. " +
@@ -397,6 +401,10 @@ func FormatAllFailedComment(
 		} else if r.Status == ResultDone && !IsSubstantiveOutput(r) {
 			fmt.Fprintf(&b,
 				"- Review %d: skipped (no output)\n",
+				i+1)
+		} else if IsTooLargeFailure(r) {
+			fmt.Fprintf(&b,
+				"- Review %d: failed (change too large to read)\n",
 				i+1)
 		} else {
 			fmt.Fprintf(&b,

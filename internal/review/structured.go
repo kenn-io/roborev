@@ -49,10 +49,18 @@ func validateLiveDocument(agentName string, doc StructuredReview) error {
 		)
 	}
 	if doc.UnableToReview() {
-		return fmt.Errorf(
-			"agent %s could not review the change: %s",
-			agentName, doc.Summary,
-		)
+		return &UnableToReviewError{Agent: agentName, Summary: doc.Summary}
 	}
 	return nil
+}
+
+// UnableToReviewError reports that an agent returned the unable_to_review
+// verdict: it never assessed the change. Summary is the agent's own reason.
+type UnableToReviewError struct {
+	Agent   string
+	Summary string
+}
+
+func (e *UnableToReviewError) Error() string {
+	return fmt.Sprintf("agent %s could not review the change: %s", e.Agent, e.Summary)
 }

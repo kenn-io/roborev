@@ -5698,6 +5698,14 @@ func TestFormatPanelReviewerStatusLabelsNoVerdict(t *testing.T) {
 		Status: string(storage.JobStatusFailed),
 		Error:  review.QuotaErrorPrefix + "exhausted",
 	}))
+	assert.Equal("too large", formatPanelReviewerStatus(storage.BatchReviewResult{
+		Status: string(storage.JobStatusFailed),
+		Error:  review.TooLargeErrorPrefix + "too big",
+	}))
+	assert.Equal("split", formatPanelReviewerStatus(storage.BatchReviewResult{
+		Status:     string(storage.JobStatusSkipped),
+		SkipReason: splitReviewReason,
+	}))
 }
 
 func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {

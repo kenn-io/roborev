@@ -136,6 +136,21 @@ func TestAllMembersPassedIgnoresAllowedFailure(t *testing.T) {
 	assert.True(t, allMembersPassed(results, succeeded))
 }
 
+// A member split into smaller ranges is represented by its halves, so a panel
+// whose halves all passed still skips the synthesis agent.
+func TestAllMembersPassedIgnoresSplitMember(t *testing.T) {
+	passed := reviewpkg.ReviewResult{Status: reviewpkg.ResultDone, Output: "No issues found.", Verdict: storage.VerdictPass}
+	results := []reviewpkg.ReviewResult{
+		{Status: reviewpkg.ResultSkipped, Skipped: true, SkipReason: splitReviewReason},
+		passed,
+		passed,
+	}
+	assert.True(t, allMembersPassed(results, filterSucceeded(results)))
+
+	results[0].SkipReason = "nothing to review"
+	assert.False(t, allMembersPassed(results, filterSucceeded(results)))
+}
+
 // TestSynthesisExcludesNonVotingMember verifies a non_voting member's findings
 // never reach synthesis or the verdict: with one voting member that passed and
 // one non-voting member that failed the review, the panel passes without ever
@@ -1945,4 +1960,32 @@ func TestSynthesisSignInFailureMarksAgentAndSuccessClearsIt(t *testing.T) {
 	_, _, _, runErr = tc.Pool.runSynthesisAgent(t.Context(), testWorkerID, job, nil, "prompt")
 	require.NoError(t, runErr)
 	assert.False(t, agent.SignInNeeded(synthAgent))
+}
+
+// A clean panel whose member was split names the reviews it used, so member
+// statistics can credit the parts instead of reading the split as a skip.
+func TestSynthesisCleanSplitPanelNamesSources(t *testing.T) {
+	assert := assert.New(t)
+	tc := newWorkerTestContext(t, 1)
+	const memberAgent = "split-clean-member"
+	registerPassingAgent(t, memberAgent)
+	runUUID, members, _ := enqueuePanelRun(t, tc, "split-clean", []memberSpec{
+		{name: "m0", agent: memberAgent},
+		{name: "m1", agent: memberAgent},
+		{name: "m2", agent: memberAgent},
+	})
+	markMemberRunning(t, tc, members[0].ID)
+	_, err := tc.DB.SkipJob(t.Context(), members[0].ID, testWorkerID, splitReviewReason)
+	require.NoError(t, err)
+	completeMember(t, tc, members[1].ID, memberAgent, "No issues found.")
+	completeMember(t, tc, members[2].ID, memberAgent, "No issues found.")
+
+	synth := releaseAndClaimSynthesis(t, tc, runUUID)
+	tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+
+	tc.assertJobStatus(t, synth.ID, storage.JobStatusDone)
+	review, err := tc.DB.GetReviewByJobID(synth.ID)
+	require.NoError(t, err)
+	assert.Equal("pass", review.StructuredOutput["verdict"])
+	assert.Equal([]any{memberAgent, memberAgent}, review.StructuredOutput["source_labels"])
 }

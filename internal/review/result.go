@@ -4,6 +4,7 @@ package review
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -256,6 +257,33 @@ func UnavailableError(msg string) string {
 		return msg
 	}
 	return UnavailableErrorPrefix + msg
+}
+
+// TooLargeErrorPrefix is the stored job error code for a review whose agent
+// could not read its whole prompt. Retrying the same prompt with the same
+// agent fails the same way, so such a review is never retried as-is.
+const TooLargeErrorPrefix = "too-large: "
+
+// PromptTooLargeMessage renders the stored job error for an agent that
+// returned unable_to_review for a prompt delivered as a file because it was
+// larger than the inline threshold. size is the prompt length in bytes.
+func PromptTooLargeMessage(size int, err *UnableToReviewError) string {
+	return fmt.Sprintf("%sthe %s review prompt was too large for agent %s to read in full: %s",
+		TooLargeErrorPrefix, formatPromptSize(size), err.Agent, err.Summary)
+}
+
+func formatPromptSize(n int) string {
+	const mb = 1 << 20
+	if n >= mb {
+		return fmt.Sprintf("%.1f MB", float64(n)/mb)
+	}
+	return fmt.Sprintf("%d KB", (n+1023)/1024)
+}
+
+// IsTooLargeFailure reports whether a review failed because its agent could
+// not read the whole prompt.
+func IsTooLargeFailure(r ReviewResult) bool {
+	return r.Status == ResultFailed && strings.HasPrefix(r.Error, TooLargeErrorPrefix)
 }
 
 // NoVerdictErrorPrefix is the stored job error code for an agent that ran to
