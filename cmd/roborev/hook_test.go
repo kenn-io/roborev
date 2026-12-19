@@ -406,6 +406,9 @@ func TestIsTransportError(t *testing.T) {
 // isolated HOME, fake roborev binary, and chdir to a test repo.
 func initNoDaemonSetup(t *testing.T) *testutil.TestRepo {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the roborev stub is a shell script, and some cases create symlinks")
+	}
 
 	tmpHome := t.TempDir()
 	tmpXDGConfig := t.TempDir()
@@ -419,6 +422,18 @@ func initNoDaemonSetup(t *testing.T) *testutil.TestRepo {
 	t.Cleanup(repo.Chdir())
 
 	return repo
+}
+
+// okHandler is a daemon that accepts every request.
+var okHandler http.HandlerFunc = func(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+}
+
+// runInit runs `roborev init` with args.
+func runInit(args ...string) error {
+	cmd := initCmd()
+	cmd.SetArgs(args)
+	return cmd.Execute()
 }
 
 func setupMockServer(t *testing.T, handler http.HandlerFunc) {
@@ -450,10 +465,6 @@ func TestInitExplainsGitUnavailable(t *testing.T) {
 }
 
 func TestInitNoDaemon(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	tests := []struct {
 		name           string
 		serverHandler  http.HandlerFunc
@@ -512,10 +523,8 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Ready!"},
 		},
 		{
-			name: "Success",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Success",
+			serverHandler: okHandler,
 			expectContains: []string{
 				"Repo registered with running daemon",
 				"Ready!",
@@ -524,10 +533,8 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Setup incomplete"},
 		},
 		{
-			name: "Installs PostRewrite Hook On Upgrade",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Installs PostRewrite Hook On Upgrade",
+			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
 				err := os.MkdirAll(repo.HooksDir, 0o755)
 				require.NoError(t, err)
@@ -543,10 +550,8 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 		},
 		{
-			name: "Warns On Non-Shell Hook",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Warns On Non-Shell Hook",
+			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
 				os.MkdirAll(repo.HooksDir, 0o755)
 				os.WriteFile(
@@ -561,10 +566,8 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 		},
 		{
-			name: "Fails On Hook Write Error",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Fails On Hook Write Error",
+			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
 				os.MkdirAll(repo.HooksDir, 0o755)
 				os.Chmod(repo.HooksDir, 0o555)
@@ -574,10 +577,8 @@ func TestInitNoDaemon(t *testing.T) {
 			errorContains: "install hooks",
 		},
 		{
-			name: "Fails On Mixed Hook Errors",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Fails On Mixed Hook Errors",
+			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
 				os.MkdirAll(repo.HooksDir, 0o755)
 				os.WriteFile(
@@ -611,9 +612,7 @@ func TestInitNoDaemon(t *testing.T) {
 			}
 
 			output := captureStdout(t, func() {
-				cmd := initCmd()
-				cmd.SetArgs([]string{"--no-daemon"})
-				err := cmd.Execute()
+				err := runInit("--no-daemon")
 				assertError(t, err, tt.expectError, tt.errorContains)
 			})
 
@@ -632,19 +631,13 @@ func TestInitNoDaemon(t *testing.T) {
 }
 
 func TestInitNoDaemonWithoutRuntimeReportsDaemonNotRunning(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	initNoDaemonSetup(t)
 	oldAddr, oldParsed := serverAddr, parsedServerEndpoint
 	serverAddr, parsedServerEndpoint = "", nil
 	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldParsed })
 
 	output := captureStdout(t, func() {
-		cmd := initCmd()
-		cmd.SetArgs([]string{"--no-daemon"})
-		require.NoError(t, cmd.Execute())
+		require.NoError(t, runInit("--no-daemon"))
 	})
 
 	assert.Contains(t, output, "Daemon not running (use 'roborev daemon start' or systemctl)")
@@ -652,23 +645,11 @@ func TestInitNoDaemonWithoutRuntimeReportsDaemonNotRunning(t *testing.T) {
 }
 
 func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
 	output := captureStdout(t, func() {
-		cmd := initCmd()
-		cmd.SetArgs([]string{"--no-daemon", "--agent", "codex"})
-		if err := cmd.Execute(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "init failed: %v", err)
-		}
+		require.NoError(t, runInit("--no-daemon", "--agent", "codex"), "init failed")
 	})
 
 	require.False(t, !strings.Contains(output, "Created ") || !strings.Contains(output, ".roborev.toml"), "init output missing repo config creation message:\n%s", output)
@@ -685,18 +666,10 @@ func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
 }
 
 func TestInitNoDaemonEnsuresDefaultSnapshotDirGitignored(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	require.NoError(t, cmd.Execute())
+	require.NoError(t, runInit("--no-daemon"))
 
 	data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
 	require.NoError(t, err)
@@ -707,20 +680,12 @@ func TestInitNoDaemonEnsuresDefaultSnapshotDirGitignored(t *testing.T) {
 }
 
 func TestInitNoDaemonWithBinaryInstallsHooksUsingSpecifiedBinary(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
 	binPath := filepath.Join(t.TempDir(), "roborev")
 	require.NoError(t, os.WriteFile(binPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon", "--binary", binPath})
-	require.NoError(t, cmd.Execute())
+	require.NoError(t, runInit("--no-daemon", "--binary", binPath))
 
 	for _, hookName := range []string{"post-commit", "post-rewrite"} {
 		content, err := os.ReadFile(filepath.Join(repo.HooksDir, hookName))
@@ -730,23 +695,15 @@ func TestInitNoDaemonWithBinaryInstallsHooksUsingSpecifiedBinary(t *testing.T) {
 }
 
 func TestInitNoDaemonEnsuresConfiguredSnapshotDirGitignored(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
 	require.NoError(t, os.WriteFile(
 		filepath.Join(repo.Root, ".roborev.toml"),
 		[]byte("snapshot_dir = \"var/roborev\"\n"),
 		0o644,
 	))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	require.NoError(t, cmd.Execute())
+	require.NoError(t, runInit("--no-daemon"))
 
 	data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
 	require.NoError(t, err)
@@ -757,23 +714,15 @@ func TestInitNoDaemonEnsuresConfiguredSnapshotDirGitignored(t *testing.T) {
 }
 
 func TestInitNoDaemonLeavesExistingSnapshotIgnoreRuleAlone(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
 	require.NoError(t, os.WriteFile(
 		filepath.Join(repo.Root, ".gitignore"),
 		[]byte(".roborev/\n"),
 		0o644,
 	))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	require.NoError(t, cmd.Execute())
+	require.NoError(t, runInit("--no-daemon"))
 
 	data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
 	require.NoError(t, err)
@@ -781,64 +730,40 @@ func TestInitNoDaemonLeavesExistingSnapshotIgnoreRuleAlone(t *testing.T) {
 }
 
 func TestInitNoDaemonRefusesTrackedSnapshotDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
 	repo.Config("user.email", testutil.GitUserEmail)
 	repo.Config("user.name", testutil.GitUserName)
 	repo.WriteFile(".roborev/tracked.txt", "tracked\n")
 	repo.RunGit("add", "-f", ".roborev/tracked.txt")
 	repo.RunGit("commit", "-m", "track roborev dir")
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	err := cmd.Execute()
+	err := runInit("--no-daemon")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tracked files")
 }
 
 func TestInitNoDaemonRefusesSnapshotDirSymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to symlink semantics")
-	}
-
 	repo := initNoDaemonSetup(t)
 	outside := t.TempDir()
 	require.NoError(t, os.Symlink(outside, filepath.Join(repo.Root, ".roborev")))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	err := cmd.Execute()
+	err := runInit("--no-daemon")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "symlinks")
 }
 
 func TestInitNoDaemonRefusesGitignoreSymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to symlink semantics")
-	}
-
 	repo := initNoDaemonSetup(t)
 	target := filepath.Join(repo.Root, "target-ignore")
 	require.NoError(t, os.WriteFile(target, []byte(""), 0o644))
 	require.NoError(t, os.Symlink(target, filepath.Join(repo.Root, ".gitignore")))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	err := cmd.Execute()
+	err := runInit("--no-daemon")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), ".gitignore")

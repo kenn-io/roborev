@@ -613,6 +613,7 @@ func TestSetConfigKey(t *testing.T) {
 		{"Boolean", "sync.enabled", "true", true},
 		{"NestedBoolean", "advanced.tasks_enabled", "true", true},
 		{"CIBoolean", "ci.allow_codeowners", "true", true},
+		{"NestedString", "ci.poll_interval", "10m", "10m"},
 	}
 
 	for _, tt := range tests {
@@ -648,13 +649,6 @@ func TestSetConfigKeyLocalReviewContextCount(t *testing.T) {
 	assert.Equal("0", got)
 
 	assert.Error(setConfigKey(path, "review_context_count", "many", false))
-}
-
-func TestSetConfigKeyNestedCreation(t *testing.T) {
-	path := setupConfigFile(t)
-
-	require.NoError(t, setConfigKey(path, "ci.poll_interval", "10m", true), "setConfigKey nested failed")
-	assertConfigValue(t, path, "ci.poll_interval", "10m")
 }
 
 func TestSetConfigKeyNamedACPAgentCanShareBuiltInName(t *testing.T) {
@@ -786,14 +780,6 @@ func TestSetConfigKeySliceEmpty(t *testing.T) {
 	require.Empty(t, slice)
 }
 
-func TestSetConfigKeyRepoConfig(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, ".roborev.toml")
-
-	require.NoError(t, setConfigKey(path, "agent", "claude-code", false), "setConfigKey repo failed")
-	assertConfigValue(t, path, "agent", "claude-code")
-}
-
 func TestSetConfigKeyRepoConfigPreservesExplicitEmptyFixCommitMetadata(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".roborev.toml")
@@ -814,11 +800,7 @@ func TestSetConfigKeyRepoConfigWritesComments(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".roborev.toml")
 
-	if err := setConfigKey(path, "agent", "claude-code", false); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "setConfigKey repo: %v", err)
-	}
+	require.NoError(t, setConfigKey(path, "agent", "claude-code", false), "setConfigKey repo")
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err, "read config")
@@ -832,17 +814,10 @@ func TestSetConfigKeyRepoConfigWritesComments(t *testing.T) {
 	}
 }
 
-// Note: ACP config is now supported at both global and repo level.
-// This test was removed as repo-level ACP config is now valid.
-
 func TestSetConfigKeyGlobalWritesComments(t *testing.T) {
 	path := setupConfigFile(t)
 
-	if err := setConfigKey(path, "default_agent", "codex", true); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "setConfigKey: %v", err)
-	}
+	require.NoError(t, setConfigKey(path, "default_agent", "codex", true), "setConfigKey")
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err, "read config")
