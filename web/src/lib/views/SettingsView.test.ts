@@ -832,6 +832,19 @@ describe("SettingsView repositories", () => {
     );
   });
 
+  it("identifies the clone missing its hook even when another is healthy", async () => {
+    api.getWebRepositories.mockResolvedValue({
+      repositories: [
+        app,
+        { ...app, root_path: "/other/app", post_commit_hook: false },
+      ],
+    });
+    await openRepositories();
+    expect(screen.getAllByRole("switch")).toHaveLength(1);
+    expect(screen.getByText("/other/app")).toBeInTheDocument();
+    expect(screen.queryByText("/work/app")).toBeNull();
+  });
+
   it("shows a row error alongside the missing hook warning", async () => {
     api.getWebRepositories.mockResolvedValue({
       repositories: [{ ...app, post_commit_hook: false }],

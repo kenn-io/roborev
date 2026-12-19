@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -225,7 +226,10 @@ func (r Repo) ReviewOrigin() string {
 		return "remote:" + config.RedactRemoteCredentials(remote)
 	case key.exact != "":
 		if strings.Contains(key.exact, "://") {
-			return "id:" + config.RedactRemoteCredentials(key.exact)
+			// Redaction alone can give distinct explicit IDs the same key.
+			if label := config.RedactRemoteCredentials(key.exact); label != key.exact {
+				return fmt.Sprintf("id:%s#%x", label, sha256.Sum256([]byte(key.exact)))
+			}
 		}
 		return "id:" + key.exact
 	}

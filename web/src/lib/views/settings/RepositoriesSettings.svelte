@@ -277,13 +277,12 @@
     </p>
     <ul class="list">
       {#each visible as [origin, checkouts] (origin)}
-        {@const repo =
-          checkouts.find((item) => !item.paused && item.post_commit_hook) ??
-          checkouts.find((item) => !item.paused) ??
-          checkouts[0]}
+        {@const repo = checkouts.find((item) => !item.paused) ?? checkouts[0]}
         {@const busy = pending[origin] === true}
         {@const rowError = rowErrors[origin]}
-        {@const missingHook = !repo.paused && !repo.post_commit_hook}
+        {@const missingHooks = checkouts.filter(
+          (item) => !item.paused && !item.post_commit_hook,
+        )}
         <li class="repository">
           <div class="row">
             <div class="details">
@@ -309,7 +308,7 @@
               />
             </div>
           </div>
-          {#if rowError || missingHook}
+          {#if rowError || missingHooks.length}
             <Notice
               tone={rowError ? "error" : "warning"}
               variant="inline"
@@ -318,7 +317,20 @@
               {#if rowError}
                 <p class="notice-line">{rowError}</p>
               {/if}
-              {#if missingHook}
+              {#if missingHooks.length && checkouts.length > 1}
+                <details>
+                  <summary
+                    >Missing post-commit hook in {missingHooks.length} of {checkouts.length}
+                    checkouts</summary
+                  >
+                  <p class="notice-line">
+                    Run roborev init in each listed checkout.
+                  </p>
+                  {#each missingHooks as item (item.root_path)}
+                    <div class="path">{item.root_path}</div>
+                  {/each}
+                </details>
+              {:else if missingHooks.length}
                 <p class="notice-line">
                   Reviews are off: the hook is missing. Run roborev init in a
                   checkout of this repository.
