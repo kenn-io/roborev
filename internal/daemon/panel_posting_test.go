@@ -132,6 +132,16 @@ func (h *ciPollerHarness) seedCIPanelRun(
 	return panel, synthJob, memberJobs
 }
 
+// postCompletedSynthesis delivers the synthesis job's review.completed event
+// and returns the one PR comment the poller posts for it.
+func (h *ciPollerHarness) postCompletedSynthesis(t *testing.T, synthID int64) string {
+	t.Helper()
+	comments := h.CaptureComments()
+	h.Poller.handleReviewCompleted(ciEvent(synthID, "review.completed"))
+	require.Len(t, *comments, 1)
+	return (*comments)[0].Body
+}
+
 // completeSynthesisWithReview drives the synthesis job to done with a stored
 // review output (the verify-dedupe / passthrough success path).
 func (h *ciPollerHarness) completeSynthesisWithReview(t *testing.T, jobID int64, output string) {
@@ -374,17 +384,13 @@ func TestSynthesisCompletedReportsMemberExecutionStatus(t *testing.T) {
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			comments := h.CaptureComments()
 			statuses := h.CaptureCommitStatuses()
 			headSHA := fmt.Sprintf("status-%d", i)
 
 			_, synth, _ := h.seedCIPanelRun(t, "acme/api", 100+i, headSHA, "base.."+headSHA, tc.members)
 			h.completeSynthesisWithReview(t, synth.ID, "## Combined findings\nMember finding")
 
-			h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-			require.Len(t, *comments, 1, "synthesis result posts once")
-			assert.Contains(t, (*comments)[0].Body, "Member finding")
+			assert.Contains(t, h.postCompletedSynthesis(t, synth.ID), "Member finding")
 			require.Len(t, *statuses, 1, "posting sets one commit status")
 			assert.Equal(t, headSHA, (*statuses)[0].SHA)
 			assert.Equal(t, tc.wantState, (*statuses)[0].State)
@@ -750,29 +756,21 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("plain output gets one header", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 9, "headsha555", "base..headsha555",
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "x"}})
 		h.completeSynthesisWithReview(t, synth.ID, "Consolidated review body without a header.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Equal(t, 1, strings.Count(body, "## roborev:"), "exactly one roborev header")
 	})
 
 	t.Run("plain output is not collapsed", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 13, "headsha888", "base..headsha888",
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "x"}})
 		h.completeSynthesisWithReview(t, synth.ID, "Panel review fanout needs fixes before merge.\n\n## Review Findings\n\n- Medium finding")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.NotContains(t, body, "<details>", "panel synthesis findings should be visible by default")
 		assert.NotContains(t, body, "<summary>Review findings</summary>", "panel synthesis findings should not be hidden behind a disclosure")
 		assert.Contains(t, body, "Panel review fanout needs fixes before merge.")
@@ -781,22 +779,17 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("stored verdict controls plain output", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 24, "headsha999", "base..headsha999",
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "x"}})
 		h.completeSynthesisWithReview(t, synth.ID, `{"schema_version":2,"summary":"No issues found in the summary.","verdict":"fail","findings":[{"severity":"high","problem":"- High finding","fix":"Correct the issue.","location":null,"sources":[1]}],"source_labels":["test"]}`)
 		_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = 0 WHERE job_id = ?`, synth.ID)
 		require.NoError(t, err)
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		assert.Contains(t, (*comments)[0].Body, "- High finding")
+		assert.Contains(t, h.postCompletedSynthesis(t, synth.ID), "- High finding")
 	})
 
 	t.Run("plain output footer includes reviewer summary", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		const headSHA = "9999999cccccc"
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 14, headSHA, "base.."+headSHA,
 			[]jobSpec{
@@ -805,10 +798,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 			})
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "## roborev: Combined Review (`"+git.ShortSHA(headSHA)+"`)")
 		assert.Contains(t, body, "Reviewers: codex, codex (security)")
 		assert.Contains(t, body, "Synthesis: test")
@@ -823,7 +813,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("clean synthesis body gets one panel footer", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		const headSHA = "b00cdbf1234567"
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 22, headSHA, "base.."+headSHA,
 			[]jobSpec{
@@ -832,10 +821,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 			})
 		h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "## roborev: Combined Review (`"+git.ShortSHA(headSHA)+"`)")
 		assert.Contains(t, body, "No issues found.")
 		assert.NotContains(t, body, "Synthesized from", "persisted synthesis output is body-only")
@@ -847,7 +833,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("public footer omits reviewer role names", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		const headSHA = "5ec0fed1234567"
 		_, synth, members := h.seedCIPanelRun(t, "acme/api", 23, headSHA, "base.."+headSHA,
 			[]jobSpec{
@@ -862,10 +847,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 		require.NoError(t, err)
 		h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "No issues found.")
 		assert.Contains(t, body, "Reviewers: codex, codex (security)")
 		assert.NotContains(t, body, "ci_default_security")
@@ -877,7 +859,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("footer uses synthesis review agent", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		const headSHA = "facefeed1234567"
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, headSHA, "base.."+headSHA,
 			[]jobSpec{{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"}})
@@ -885,73 +866,51 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 		require.NoError(t, err)
 		h.markJobDoneWithReview(t, synth.ID, "claude-code", "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "Synthesis: claude-code")
 		assert.NotContains(t, body, "Synthesis: codex")
 	})
 
-	t.Run("plain output footer hides cost by default", func(t *testing.T) {
-		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
-		_, synth, members := h.seedCIPanelRun(t, "acme/api", 18, "headsha3333", "base..headsha3333",
-			[]jobSpec{
-				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
-				{Agent: "codex", ReviewType: "security", Status: "done", Output: "y"},
-			})
-		setJobTiming(t, h.DB, members[0].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:04:32Z")
-		setJobTiming(t, h.DB, members[1].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:02:08Z")
-		setJobTiming(t, h.DB, synth.ID, "2026-06-01T18:04:40Z", "2026-06-01T18:04:58Z")
-		seedJobCost(t, h.DB, members[0].ID, `{"cost_usd":0.11,"has_cost":true}`)
-		seedJobCost(t, h.DB, members[1].ID, `{"cost_usd":0.06,"has_cost":true}`)
-		seedJobCost(t, h.DB, synth.ID, `{"cost_usd":0.03,"has_cost":true}`)
-		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
+	for _, tc := range []struct {
+		name             string
+		includeCosts     bool
+		pr               int
+		synthesis, total string
+	}{
+		{"plain output footer hides cost by default", false, 18, "Synthesis: test, 18s", "Total: 6m58s"},
+		{"plain output footer includes runtime and cost when enabled", true, 16, "Synthesis: test, 18s, ~$0.03", "Total: 6m58s, ~$0.20"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.Cfg.CI.IncludeCosts = tc.includeCosts
+			headSHA := fmt.Sprintf("headsha%d", tc.pr)
+			_, synth, members := h.seedCIPanelRun(t, "acme/api", tc.pr, headSHA, "base.."+headSHA,
+				[]jobSpec{
+					{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
+					{Agent: "codex", ReviewType: "security", Status: "done", Output: "y"},
+				})
+			setJobTiming(t, h.DB, members[0].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:04:32Z")
+			setJobTiming(t, h.DB, members[1].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:02:08Z")
+			setJobTiming(t, h.DB, synth.ID, "2026-06-01T18:04:40Z", "2026-06-01T18:04:58Z")
+			seedJobCost(t, h.DB, members[0].ID, `{"cost_usd":0.11,"has_cost":true}`)
+			seedJobCost(t, h.DB, members[1].ID, `{"cost_usd":0.06,"has_cost":true}`)
+			seedJobCost(t, h.DB, synth.ID, `{"cost_usd":0.03,"has_cost":true}`)
+			h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
-		assert.Contains(t, body, "Reviewers: codex, codex (security)")
-		assert.Contains(t, body, "Synthesis: test, 18s")
-		assert.Contains(t, body, "Total: 6m58s")
-		assert.NotContains(t, body, "~$")
-		assert.NotContains(t, body, "cost partial")
-		assert.NotContains(t, body, "codex/default")
-		assert.NotContains(t, body, "codex/security")
-	})
-
-	t.Run("plain output footer includes runtime and cost when enabled", func(t *testing.T) {
-		h.Cfg.CI.IncludeCosts = true
-		comments := h.CaptureComments()
-		_, synth, members := h.seedCIPanelRun(t, "acme/api", 16, "headsha1111", "base..headsha1111",
-			[]jobSpec{
-				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
-				{Agent: "codex", ReviewType: "security", Status: "done", Output: "y"},
-			})
-		setJobTiming(t, h.DB, members[0].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:04:32Z")
-		setJobTiming(t, h.DB, members[1].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:02:08Z")
-		setJobTiming(t, h.DB, synth.ID, "2026-06-01T18:04:40Z", "2026-06-01T18:04:58Z")
-		seedJobCost(t, h.DB, members[0].ID, `{"cost_usd":0.11,"has_cost":true}`)
-		seedJobCost(t, h.DB, members[1].ID, `{"cost_usd":0.06,"has_cost":true}`)
-		seedJobCost(t, h.DB, synth.ID, `{"cost_usd":0.03,"has_cost":true}`)
-		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
-
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
-		assert.Contains(t, body, "Reviewers: codex, codex (security)")
-		assert.Contains(t, body, "Synthesis: test, 18s, ~$0.03")
-		assert.Contains(t, body, "Total: 6m58s, ~$0.20")
-		assert.NotContains(t, body, "codex/default")
-		assert.NotContains(t, body, "codex/security")
-	})
+			body := h.postCompletedSynthesis(t, synth.ID)
+			assert.Contains(t, body, "Reviewers: codex, codex (security)")
+			assert.Contains(t, body, tc.synthesis)
+			assert.Contains(t, body, tc.total)
+			assert.NotContains(t, body, "codex/default")
+			assert.NotContains(t, body, "codex/security")
+			if !tc.includeCosts {
+				assert.NotContains(t, body, "~$")
+				assert.NotContains(t, body, "cost partial")
+			}
+		})
+	}
 
 	t.Run("plain output footer shows partial cost when enabled", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = true
-		comments := h.CaptureComments()
 		_, synth, members := h.seedCIPanelRun(t, "acme/api", 17, "headsha2222", "base..headsha2222",
 			[]jobSpec{
 				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
@@ -962,10 +921,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 		seedJobCost(t, h.DB, members[0].ID, `{"cost_usd":0.11,"has_cost":true}`)
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "Reviewers: codex; 1 canceled")
 		assert.Contains(t, body, "Total: 5m46s, cost partial ~$0.11")
 		assert.NotContains(t, body, "codex/default")
@@ -974,7 +930,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("plain output footer includes failed and canceled members", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 15, "headsha000", "base..headsha000",
 			[]jobSpec{
 				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
@@ -983,10 +938,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 			})
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "Reviewers: codex; 1 failed, 1 canceled")
 		assert.NotContains(t, body, "codex/default")
 		assert.NotContains(t, body, "claude/security")
@@ -995,7 +947,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("plain output footer counts quota timeout and outage members as skipped", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 24, "headsha4444", "base..headsha4444",
 			[]jobSpec{
 				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
@@ -1005,10 +956,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 			})
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "Reviewers: codex; 3 skipped")
 		assert.NotContains(t, body, "1 failed")
 		assert.NotContains(t, body, "1 canceled")
