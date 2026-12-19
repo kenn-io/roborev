@@ -315,9 +315,7 @@ func setupFakeGitHubEvent(t *testing.T, event map[string]any) {
 	t.Helper()
 	eventFile := filepath.Join(t.TempDir(), "event.json")
 	data, _ := json.Marshal(event)
-	if err := os.WriteFile(eventFile, data, 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(eventFile, data, 0o644))
 	t.Setenv("GITHUB_EVENT_PATH", eventFile)
 }
 

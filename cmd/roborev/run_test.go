@@ -28,9 +28,7 @@ func createRepoWithConfig(t *testing.T, configContent string) string {
 	t.Helper()
 	repoPath := t.TempDir()
 	if configContent != "" {
-		if err := os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(configContent), 0o644); err != nil {
-			require.NoError(t, err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(configContent), 0o644))
 	}
 	return repoPath
 }

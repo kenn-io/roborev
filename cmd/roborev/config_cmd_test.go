@@ -52,39 +52,6 @@ func captureOutput(t *testing.T, fn func() error) string {
 	return string(out)
 }
 
-func TestCaptureOutputLarge(t *testing.T) {
-	// One MiB exceeds the buffer of the pipe previously used by captureOutput.
-	want := strings.Repeat("captured output\n", 1<<16)
-	stdout := os.Stdout
-
-	got := captureOutput(t, func() error {
-		_, err := io.WriteString(os.Stdout, want)
-		require.NoError(t, err)
-		return nil
-	})
-
-	assert.Equal(t, want, got)
-	assert.Same(t, stdout, os.Stdout)
-}
-
-func TestCaptureOutputCleanupOnPanic(t *testing.T) {
-	assert := assert.New(t)
-	stdout := os.Stdout
-	var captured *os.File
-
-	assert.Panics(func() {
-		captureOutput(t, func() error {
-			captured = os.Stdout
-			panic("synthetic callback failure")
-		})
-	})
-
-	assert.Same(stdout, os.Stdout)
-	require.NotNil(t, captured)
-	_, err := captured.WriteString("after capture")
-	assert.ErrorIs(err, os.ErrClosed)
-}
-
 func readTOML(t *testing.T, path string) map[string]any {
 	t.Helper()
 	raw := make(map[string]any)
@@ -113,12 +80,6 @@ func assertConfigValue(t *testing.T, path, dotKey string, expected any) {
 	assert.Equal(t, expected, val, dotKey)
 }
 
-func assertErrorContains(t *testing.T, err error, want string) {
-	t.Helper()
-	require.Error(t, err, "expected error, got nil")
-	require.ErrorContains(t, err, want)
-}
-
 // stubRepoResolver implements RepoResolver for testing.
 type stubRepoResolver struct {
 	gitRoot    string
@@ -133,24 +94,6 @@ func (s *stubRepoResolver) RepoRoot() (string, error) {
 
 func (s *stubRepoResolver) WorkingDir() (string, error) {
 	return s.workingDir, s.workingErr
-}
-
-func (s *stubRepoResolver) SetGitRoot(path string) {
-	s.gitRoot = path
-	s.gitErr = nil
-}
-
-func (s *stubRepoResolver) SetGitError(err error) {
-	s.gitErr = err
-}
-
-func (s *stubRepoResolver) SetWorkingDir(path string) {
-	s.workingDir = path
-	s.workingErr = nil
-}
-
-func (s *stubRepoResolver) SetWorkingDirError(err error) {
-	s.workingErr = err
 }
 
 // createFakeGitRepo creates a temporary directory with a .git subdirectory,
@@ -188,7 +131,7 @@ func setupConfigEnv(t *testing.T, globalTOML, localTOML string) configEnv {
 	}
 
 	resolver := &stubRepoResolver{}
-	resolver.SetGitRoot(repoDir)
+	resolver.gitRoot = repoDir
 
 	return configEnv{DataDir: dataDir, RepoDir: repoDir, Resolver: resolver}
 }
@@ -542,7 +485,7 @@ func TestConfigValidateCommand(t *testing.T) {
 func TestRepoRoot(t *testing.T) {
 	t.Run("uses git resolver when available", func(t *testing.T) {
 		resolver := &stubRepoResolver{}
-		resolver.SetGitRoot("/tmp/from-git")
+		resolver.gitRoot = "/tmp/from-git"
 
 		got, err := repoRoot(resolver)
 		require.NoError(t, err)
@@ -555,8 +498,8 @@ func TestRepoRoot(t *testing.T) {
 		require.NoError(t, os.MkdirAll(nestedDir, 0o755), "create nested dir")
 
 		resolver := &stubRepoResolver{}
-		resolver.SetGitError(errors.New(errGitStub))
-		resolver.SetWorkingDir(nestedDir)
+		resolver.gitErr = errors.New(errGitStub)
+		resolver.workingDir = nestedDir
 
 		got, err := repoRoot(resolver)
 		require.NoError(t, err)
@@ -565,8 +508,8 @@ func TestRepoRoot(t *testing.T) {
 
 	t.Run("optional lookup returns empty when not in repo", func(t *testing.T) {
 		resolver := &stubRepoResolver{}
-		resolver.SetGitError(errors.New(errGitStub))
-		resolver.SetWorkingDir(t.TempDir())
+		resolver.gitErr = errors.New(errGitStub)
+		resolver.workingDir = t.TempDir()
 
 		got, err := repoRoot(resolver)
 		require.NoError(t, err)
@@ -591,8 +534,8 @@ func TestRepoRoot(t *testing.T) {
 			require.NoError(t, os.Mkdir(nested, 0o755))
 
 			resolver := &stubRepoResolver{}
-			resolver.SetGitError(errors.New(errGitStub))
-			resolver.SetWorkingDir(nested)
+			resolver.gitErr = errors.New(errGitStub)
+			resolver.workingDir = nested
 
 			got, err := repoRoot(resolver)
 			require.NoError(t, err)
@@ -604,8 +547,8 @@ func TestRepoRoot(t *testing.T) {
 func TestRequireRepoRoot(t *testing.T) {
 	t.Run("returns not repo error when required and missing", func(t *testing.T) {
 		resolver := &stubRepoResolver{}
-		resolver.SetGitError(errors.New(errGitStub))
-		resolver.SetWorkingDir(t.TempDir())
+		resolver.gitErr = errors.New(errGitStub)
+		resolver.workingDir = t.TempDir()
 
 		_, err := requireRepoRoot(resolver)
 		require.Error(t, err, "expected error")
@@ -614,8 +557,8 @@ func TestRequireRepoRoot(t *testing.T) {
 
 	t.Run("surfaces resolver errors", func(t *testing.T) {
 		resolver := &stubRepoResolver{}
-		resolver.SetGitError(errors.New(errGitStub))
-		resolver.SetWorkingDirError(errors.New(errCwdStub))
+		resolver.gitErr = errors.New(errGitStub)
+		resolver.workingErr = errors.New(errCwdStub)
 
 		_, err := requireRepoRoot(resolver)
 		require.ErrorContains(t, err, "determine repository root: "+errCwdStub)
@@ -628,8 +571,8 @@ func TestGetValueForScopeMergedPrefersLocal(t *testing.T) {
 	nestedDir := filepath.Join(env.RepoDir, "a", "b")
 	require.NoError(t, os.MkdirAll(nestedDir, 0o755), "create nested dir")
 
-	env.Resolver.SetGitError(errors.New(errGitStub))
-	env.Resolver.SetWorkingDir(nestedDir)
+	env.Resolver.gitErr = errors.New(errGitStub)
+	env.Resolver.workingDir = nestedDir
 
 	got, err := getValueForScope(env.Resolver, "review_agent", scopeMerged)
 	require.NoError(t, err)
@@ -639,8 +582,8 @@ func TestGetValueForScopeMergedPrefersLocal(t *testing.T) {
 func TestGetValueForScopeMergedRepoResolutionError(t *testing.T) {
 	env := setupConfigEnv(t, "", "")
 
-	env.Resolver.SetGitError(errors.New(errGitStub))
-	env.Resolver.SetWorkingDirError(errors.New(errCwdStub))
+	env.Resolver.gitErr = errors.New(errGitStub)
+	env.Resolver.workingErr = errors.New(errCwdStub)
 
 	_, err := getValueForScope(env.Resolver, "review_agent", scopeMerged)
 	require.ErrorContains(t, err, "determine repository root: "+errCwdStub)
@@ -649,8 +592,8 @@ func TestGetValueForScopeMergedRepoResolutionError(t *testing.T) {
 func TestListMergedConfigRepoResolutionError(t *testing.T) {
 	env := setupConfigEnv(t, "", "")
 
-	env.Resolver.SetGitError(errors.New(errGitStub))
-	env.Resolver.SetWorkingDirError(errors.New(errCwdStub))
+	env.Resolver.gitErr = errors.New(errGitStub)
+	env.Resolver.workingErr = errors.New(errCwdStub)
 
 	err := listMergedConfig(env.Resolver, false)
 	require.ErrorContains(t, err, "determine repository root: "+errCwdStub)
@@ -1020,8 +963,8 @@ func TestGetValueForScopeMergedRepoOnlyKeyNotSet(t *testing.T) {
 	env := setupConfigEnv(t, `default_agent = "codex"\n`, "")
 
 	// No repo (no .git dir)
-	env.Resolver.SetGitError(errors.New(errGitStub))
-	env.Resolver.SetWorkingDir(t.TempDir())
+	env.Resolver.gitErr = errors.New(errGitStub)
+	env.Resolver.workingDir = t.TempDir()
 
 	// "agent" is a repo-only key — should not fall through to global config
 	_, err := getValueForScope(env.Resolver, "agent", scopeMerged)

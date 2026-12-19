@@ -226,9 +226,7 @@ func TestRunRefineBranchReviewUsesEmptyAgent(t *testing.T) {
 func TestRefineLoopStaysOnFailedFixChain(t *testing.T) {
 	repoDir, _ := setupRefineRepo(t)
 
-	if err := os.WriteFile(filepath.Join(repoDir, "second.txt"), []byte("second"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "second.txt"), []byte("second"), 0o644))
 	execGit(t, repoDir, "add", "second.txt")
 	execGit(t, repoDir, "commit", "-m", "second commit")
 

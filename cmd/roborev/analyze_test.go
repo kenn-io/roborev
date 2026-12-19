@@ -315,9 +315,7 @@ func TestMarkJobClosed(t *testing.T) {
 
 func TestRunFixAgent(t *testing.T) {
 	tmpDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755); err != nil {
-		require.NoError(t, err, "MkdirAll: %v")
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755))
 
 	cmd, output := newTestCmd(t)
 

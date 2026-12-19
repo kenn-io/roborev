@@ -222,9 +222,7 @@ func TestFindJobForCommit(t *testing.T) {
 			setupTest: func(t *testing.T) (string, []MockStep) {
 				tmpDir := normalizeTestPath(t, t.TempDir())
 				repoPath := filepath.Join(tmpDir, "repo")
-				if err := os.MkdirAll(repoPath, 0o755); err != nil {
-					require.NoError(t, err)
-				}
+				require.NoError(t, os.MkdirAll(repoPath, 0o755))
 				return repoPath, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{},

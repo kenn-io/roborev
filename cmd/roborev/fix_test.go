@@ -2785,9 +2785,7 @@ func TestFixWorktreeRepoResolution(t *testing.T) {
 		cmd := &cobra.Command{}
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
-		if err := runFixList(cmd, "", true, false, false); err != nil {
-			require.NoError(t, err, "runFixList: %v")
-		}
+		require.NoError(t, runFixList(cmd, "", true, false, false))
 
 		require.NotEmpty(t, *receivedRepo, "expected repo param to be sent")
 		assert.Equal(t, *receivedRepo, repo.Dir)
@@ -2803,9 +2801,7 @@ func TestFixWorktreeRepoResolution(t *testing.T) {
 		cmd.SetOut(&buf)
 		opts := fixOptions{quiet: true}
 		tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
-		if err := runFixOpen(cmd, "", false, false, false, opts, tracker); err != nil {
-			require.NoError(t, err, "runFixOpen: %v")
-		}
+		require.NoError(t, runFixOpen(cmd, "", false, false, false, opts, tracker))
 
 		require.NotEmpty(t, *receivedRepo, "expected repo param to be sent")
 		assert.Equal(t, *receivedRepo, repo.Dir)
@@ -2822,9 +2818,7 @@ func TestFixWorktreeRepoResolution(t *testing.T) {
 		opts := fixOptions{quiet: true}
 		tracker := &fixSessionTracker{base: agent.NewTestAgent(), out: io.Discard}
 		// nil jobIDs triggers discovery via queryOpenJobs
-		if err := runFixBatch(cmd, nil, "", false, false, false, 0, opts, tracker); err != nil {
-			require.NoError(t, err, "runFixBatch: %v")
-		}
+		require.NoError(t, runFixBatch(cmd, nil, "", false, false, false, 0, opts, tracker))
 
 		require.NotEmpty(t, *receivedRepo, "expected repo param to be sent")
 		assert.Equal(t, *receivedRepo, repo.Dir)

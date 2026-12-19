@@ -483,8 +483,8 @@ func TestShowOutsideGitRepo(t *testing.T) {
 		cmd := showCmd()
 		cmd.SetArgs([]string{})
 		err := cmd.Execute()
-		assertErrorContains(t, err, "not in a git repository")
-		assertErrorContains(t, err, "job ID")
+		require.ErrorContains(t, err, "not in a git repository")
+		require.ErrorContains(t, err, "job ID")
 	})
 
 	t.Run("job ID outside git repo still works", func(t *testing.T) {
@@ -671,7 +671,7 @@ func TestShowPromptForJob(t *testing.T) {
 	assert.Equal(t, "Review this diff please", review.Prompt)
 	cmd := showCmd()
 	cmd.SetArgs([]string{"--job", "42"})
-	assertErrorContains(t, cmd.Execute(), "job 42 has no review: it failed")
+	require.ErrorContains(t, cmd.Execute(), "job 42 has no review: it failed")
 
 	t.Run("completed review uses stored review prompt", func(t *testing.T) {
 		mockReviewDaemon(t, storage.Review{JobID: 42, Agent: "codex", Prompt: "Completed review instructions", Job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusDone}})
@@ -698,7 +698,7 @@ func TestShowPromptForJob(t *testing.T) {
 		cmd := showCmd()
 		cmd.SetArgs([]string{"--job", "42", "--prompt"})
 		err := cmd.Execute()
-		assertErrorContains(t, err, "job 42 has no review yet: it is queued")
+		require.ErrorContains(t, err, "job 42 has no review yet: it is queued")
 	})
 }
 

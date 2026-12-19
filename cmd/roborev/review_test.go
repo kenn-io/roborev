@@ -339,8 +339,8 @@ func TestWaitForJobUnknownStatus(t *testing.T) {
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--wait", "--quiet")
 
-		assertErrorContains(t, err, "unknown status")
-		assertErrorContains(t, err, "daemon may be newer than CLI")
+		require.ErrorContains(t, err, "unknown status")
+		require.ErrorContains(t, err, "daemon may be newer than CLI")
 
 		assert.Equal(t, 10, callCount)
 	})
@@ -441,7 +441,7 @@ func TestReviewFlagValidation(t *testing.T) {
 				append([]string{"--repo", repo.Dir}, tt.args...)...,
 			)
 			for _, w := range tt.want {
-				assertErrorContains(t, err, w)
+				require.ErrorContains(t, err, w)
 			}
 		})
 	}
@@ -470,7 +470,7 @@ func TestReviewSinceFlag(t *testing.T) {
 		repo.CommitFile("file.txt", "content", "initial")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--since", "nonexistent123", "--quiet")
-		assertErrorContains(t, err, "invalid --since commit")
+		require.ErrorContains(t, err, "invalid --since commit")
 	})
 
 	t.Run("since with no commits ahead fails", func(t *testing.T) {
@@ -478,7 +478,7 @@ func TestReviewSinceFlag(t *testing.T) {
 		repo.CommitFile("file.txt", "content", "initial")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--since", "HEAD", "--quiet")
-		assertErrorContains(t, err, "no commits since")
+		require.ErrorContains(t, err, "no commits since")
 	})
 }
 
@@ -489,7 +489,7 @@ func TestReviewBranchFlag(t *testing.T) {
 		repo.CommitFile("file.txt", "content", "initial")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--quiet")
-		assertErrorContains(t, err, "already on main")
+		require.ErrorContains(t, err, "already on main")
 	})
 
 	t.Run("branch with no commits fails", func(t *testing.T) {
@@ -499,7 +499,7 @@ func TestReviewBranchFlag(t *testing.T) {
 		repo.CheckoutNewBranch("feature")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--quiet")
-		assertErrorContains(t, err, "no commits on branch")
+		require.ErrorContains(t, err, "no commits on branch")
 	})
 
 	t.Run("branch review succeeds with commits", func(t *testing.T) {
@@ -706,7 +706,7 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	hooksDir := filepath.Join(repo.Dir, ".git", "hooks")
 
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--dirty")
-	assertErrorContains(t, err, "cannot use --branch with --dirty")
+	require.ErrorContains(t, err, "cannot use --branch with --dirty")
 
 	for _, name := range []string{"post-commit", "post-rewrite"} {
 		_, statErr := os.Stat(

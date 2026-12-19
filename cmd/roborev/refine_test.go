@@ -523,9 +523,7 @@ func chdirForTest(t *testing.T, dir string) {
 	t.Helper()
 	orig, err := os.Getwd()
 	require.NoError(t, err)
-	if err := os.Chdir(dir); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.Chdir(dir))
 	t.Cleanup(func() { os.Chdir(orig) })
 }
 
@@ -642,9 +640,7 @@ fi
 exit 0
 `)
 
-	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
 	testAgent := agent.NewTestAgent()
 	sha, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
@@ -659,9 +655,7 @@ exit 0
 func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 	repo := testutil.InitTestRepo(t)
 
-	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
 	testAgent := agent.NewTestAgent()
 	_, err := commitWithHookRetry(
@@ -1211,9 +1205,7 @@ func TestCommitWithHookRetryExhausted(t *testing.T) {
 	repo.WriteNamedHook("pre-commit",
 		"#!/bin/sh\necho 'always fails' >&2\nexit 1\n")
 
-	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
 	testAgent := agent.NewTestAgent()
 	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
@@ -1237,14 +1229,10 @@ func TestCommitWithHookRetrySkipsAddPhaseError(t *testing.T) {
 
 	repo.WriteNamedHook("pre-commit", "#!/bin/sh\nexit 0\n")
 
-	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
 	lockFile := filepath.Join(repo.Root, ".git", "index.lock")
-	if err := os.WriteFile(lockFile, []byte(""), 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(lockFile, []byte(""), 0o644))
 	defer os.Remove(lockFile)
 
 	testAgent := agent.NewTestAgent()
