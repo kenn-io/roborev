@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: Kata
 description: Pull Kata task context into review prompts and file review findings back as Kata issues
-type: Guide
-generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
+generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
 ---
 
 [Kata](https://katatracker.com/) is a local-first issue tracker for humans and

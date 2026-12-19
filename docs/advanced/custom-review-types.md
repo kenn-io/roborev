@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: Custom Review Types
 description: Define reusable schema-constrained reviews with Go templates
-type: Guide
-generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
+generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
 ---
 
 Custom review types let you give a specialized review a name and run it through

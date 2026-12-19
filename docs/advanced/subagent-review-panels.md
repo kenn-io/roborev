@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: Subagent Review Panels
 description: Fan out one review target to multiple reviewers and synthesize one actionable result
-type: Guide
-generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
+generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
 ---
 
 Subagent review panels let one daemon review target run through several named

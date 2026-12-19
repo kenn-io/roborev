@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: GitLab Integration
 description: Review GitLab merge requests from a CI pipeline and post results as MR notes
-type: Guide
-generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
+generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
 ---
 
 roborev can review GitLab merge requests from inside a GitLab CI job and post

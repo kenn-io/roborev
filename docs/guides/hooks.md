@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: Review Hooks
 description: Run shell commands automatically when reviews complete or fail
-type: Guide
-generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
+generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
 ---
 
 roborev runs reviews in the background. Without hooks, you find out about

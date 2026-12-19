@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: Repository Management
 description: Manage repositories tracked by roborev
-type: Guide
-generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
+generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
 ---
 
 Manage repositories tracked by roborev through the daemon API. The daemon owns

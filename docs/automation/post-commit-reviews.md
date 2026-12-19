@@ -2,7 +2,7 @@
 type: Guide
 title: 'Automation: hands-off reviews'
 description: Set up automatic reviews after commits and surface findings to agents.
-generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
+generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
 ---
 
 # Automation: hands-off reviews
