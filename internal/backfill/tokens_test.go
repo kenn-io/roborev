@@ -262,6 +262,8 @@ func TestApplyTokenUsagePlanPhases(t *testing.T) {
 		wantHasCost bool
 		wantCostUSD float64
 		wantIDs     []string
+		// Fetched phases total 300 in / 40 out; the stored usage is 900 / 70.
+		wantInput, wantOutput int64
 	}{
 		{
 			name: "aggregates complete priced phases",
@@ -270,7 +272,8 @@ func TestApplyTokenUsagePlanPhases(t *testing.T) {
 				{SessionID: "implementation-session", Usage: &tokens.Usage{InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true}},
 			},
 			wantUpdated: 2, wantStatus: ResultUpdated, wantHasCost: true, wantCostUSD: 0.42,
-			wantIDs: []string{"planner-session", "implementation-session"},
+			wantIDs:   []string{"planner-session", "implementation-session"},
+			wantInput: 300, wantOutput: 40,
 		},
 		{
 			name: "preserves stored counts when phase lacks counts",
@@ -279,6 +282,7 @@ func TestApplyTokenUsagePlanPhases(t *testing.T) {
 				{SessionID: "implementation-session", Usage: &tokens.Usage{InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true}},
 			},
 			wantUpdated: 2, wantStatus: ResultUpdated, wantHasCost: true, wantCostUSD: 0.42,
+			wantInput: 900, wantOutput: 70,
 		},
 		{
 			name: "skips incomplete phase set",
@@ -286,6 +290,7 @@ func TestApplyTokenUsagePlanPhases(t *testing.T) {
 				{SessionID: "implementation-session", Usage: &tokens.Usage{InputTokens: 200, OutputTokens: 25, CostUSD: 0.29, HasCost: true}},
 			},
 			wantSkipped: 1, wantStatus: ResultSkipped, wantHasCost: false, wantCostUSD: 0,
+			wantInput: 900, wantOutput: 70,
 		},
 		{
 			name: "prices only when every phase is priced",
@@ -294,6 +299,7 @@ func TestApplyTokenUsagePlanPhases(t *testing.T) {
 				{SessionID: "implementation-session", Usage: &tokens.Usage{InputTokens: 200, OutputTokens: 25}},
 			},
 			wantUpdated: 2, wantStatus: ResultUpdated, wantHasCost: false, wantCostUSD: 0.13,
+			wantInput: 300, wantOutput: 40,
 		},
 	}
 
@@ -314,8 +320,8 @@ func TestApplyTokenUsagePlanPhases(t *testing.T) {
 			require.NoError(t, err)
 			usage := tokens.ParseJSON(updated.TokenUsage)
 			require.NotNil(t, usage)
-			assert.Equal(int64(300), usage.InputTokens)
-			assert.Equal(int64(40), usage.OutputTokens)
+			assert.Equal(tt.wantInput, usage.InputTokens)
+			assert.Equal(tt.wantOutput, usage.OutputTokens)
 			assert.Equal(tt.wantHasCost, usage.HasCost)
 			assert.InDelta(tt.wantCostUSD, usage.CostUSD, 1e-9)
 			if tt.wantIDs != nil {
@@ -356,7 +362,7 @@ func newPlanTokenCostCandidate(t *testing.T) (*storage.DB, *storage.ReviewJob) {
 	t.Helper()
 	db, job := newCompletedBackfillJob(t, "plan-usage", "plan-usage-worker", "implementation-session")
 	require.NoError(t, db.SaveJobTokenUsage(job.ID, "implementation-session",
-		`{"input_tokens":300,"total_output_tokens":40,`+
+		`{"input_tokens":900,"total_output_tokens":70,`+
 			`"provider_session_ids":["planner-session","implementation-session"],`+
 			`"expected_provider_sessions":2}`))
 	updated, err := db.GetJobByID(job.ID)
