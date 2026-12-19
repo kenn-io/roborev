@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/autofix"
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -1087,9 +1088,18 @@ func loadReviewBranchIssueArtifact(t *testing.T) reviewBranchIssueArtifact {
 }
 
 func TestReviewSkillsCustomTypes(t *testing.T) {
+	flags := regexp.MustCompile(` --type (\S+) --panel ([a-z]+)`)
 	for _, agent := range Agents() {
 		dir := t.TempDir()
 		_, err := InstallToPath(agent, dir, new(false))
+		require.NoError(t, err)
+		repo := setupReviewExampleRepo(t, os.DirFS(dir), ".", "# .roborev.toml")
+		cfg, err := config.LoadRepoConfig(repo)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		cfg.Review.DefaultPanel = cfg.Review.HookPanel
+		require.NotEmpty(t, cfg.Review.DefaultPanel)
+		setup, err := os.ReadFile(filepath.Join(dir, "roborev-setup-review", "SKILL.md"))
 		require.NoError(t, err)
 		prefix := "/"
 		switch agent {
@@ -1107,7 +1117,7 @@ func TestReviewSkillsCustomTypes(t *testing.T) {
 				assert := assert.New(t)
 				assert.Contains(usage, "[--type <type>]")
 				assert.NotContains(content, "--type security|design")
-				assert.Contains(content, "../roborev-setup-review/SKILL.md#turn-answers-into-configuration")
+				checkSetupLinks(t, usage, string(setup))
 				example := name + " --type facts --panel none`"
 				assert.Contains(usage, "`"+prefix+example)
 				if agent == AgentCodex || agent == AgentClaude {
@@ -1116,10 +1126,11 @@ func TestReviewSkillsCustomTypes(t *testing.T) {
 					assert.NotContains(usage, "roborev:")
 					assert.Equal(1, strings.Count(usage, example))
 				}
-				assert.Contains(usage, `review_type = "facts"`)
-				assert.Contains(usage, "synthesis")
-				assert.Contains(usage, "backups")
-				assert.Contains(usage, "show the user")
+				args := flags.FindStringSubmatch(usage)
+				require.Len(t, args, 3)
+				_, ok := config.ResolveCustomReviewTypeFromConfig(args[1], cfg, nil)
+				assert.True(ok)
+				assert.Empty(config.SelectPanelName(args[2], "", cfg.Review))
 			})
 		}
 	}

@@ -3,13 +3,16 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"testing/quick"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/mcpskills"
 )
 
 func TestMCPGuidesReuseInstalledContentAndPolicy(t *testing.T) {
@@ -115,4 +118,39 @@ func TestMCPGuidesPreserveWorkflowBoundaries(t *testing.T) {
 			assert.Contains(t, byName[name], phrase, name)
 		}
 	}
+}
+
+func TestMCPReviewSetupLinks(t *testing.T) {
+	guides, err := MCPGuides()
+	require.NoError(t, err)
+	catalog, err := mcpskills.New(mcpskills.Config{ToolName: "roborev_skills", Guides: guides})
+	require.NoError(t, err)
+	for _, guide := range guides {
+		if guide.Name != "roborev-review" && guide.Name != "roborev-review-branch" {
+			continue
+		}
+		t.Run(guide.Name, func(t *testing.T) {
+			const args = `{"name":"roborev-setup-review"}`
+			require.Contains(t, guide.Markdown, "roborev_skills "+args)
+			result, err := catalog.Handler(t.Context(), &mcp.CallToolRequest{
+				Params: &mcp.CallToolParamsRaw{Arguments: []byte(args)},
+			})
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+			checkSetupLinks(t, guide.Markdown, result.Content[0].(*mcp.TextContent).Text)
+		})
+	}
+}
+
+func checkSetupLinks(t *testing.T, review, setup string) {
+	t.Helper()
+	sections := map[string]string{}
+	for _, section := range strings.Split(setup, "\n## ")[1:] {
+		heading, body, _ := strings.Cut(section, "\n")
+		sections[strings.ReplaceAll(strings.ToLower(strings.TrimSpace(heading)), " ", "-")] = body
+	}
+	links := regexp.MustCompile(`\]\(\.\./roborev-setup-review/SKILL\.md#([^)]+)\)`).FindAllStringSubmatch(review, -1)
+	require.Len(t, links, 2)
+	assert.Contains(t, sections[links[0][1]], "[review.types.facts]")
+	assert.Contains(t, sections[links[1][1]], "budget.enabled")
 }
