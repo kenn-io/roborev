@@ -59,71 +59,50 @@ func TestResolveOptionsForAgentRejectsMalformedStandardGlobal(t *testing.T) {
 	require.ErrorContains(t, err, config.GlobalConfigPath())
 }
 
-func TestResolveOptionsUsesGlobalAgentHookConfig(t *testing.T) {
-	clearAgentHookEnv(t)
-	path := writeAgentHookConfig(t, `
-[agent_hook]
-turn_threshold = 6
-commit_threshold = 2
-failed_review_threshold = 3
-instruction = "Run roborev fix."
-`)
-
-	opts, err := ResolveOptionsForAgent("", Options{ConfigPath: path}, map[string]bool{"config": true})
-
-	require.NoError(t, err)
-	assert.Equal(t, 6, opts.TurnThreshold)
-	assert.Equal(t, 2, opts.CommitThreshold)
-	assert.Equal(t, 3, opts.FailedReviewThreshold)
-	assert.Equal(t, "Run roborev fix.", opts.Instruction)
-}
-
-func TestResolveOptionsForAgentDroidUsesDroidHookConfig(t *testing.T) {
-	clearAgentHookEnv(t)
-	path := writeAgentHookConfig(t, `
-[agent_hook]
+// Each profile reads its own config section, and its own environment
+// variables override that section.
+func TestResolveOptionsConfigThenEnv(t *testing.T) {
+	for _, tc := range []struct {
+		agent, section, otherSection                             string
+		turnEnv, commitEnv, failedEnv, instructionEnv, serverEnv string
+	}{
+		{"", "agent_hook", "droid_hook", TurnThresholdEnv, CommitThresholdEnv, FailedReviewThresholdEnv, InstructionEnv, RoborevServerEnv},
+		{"droid", "droid_hook", "agent_hook", DroidTurnThresholdEnv, DroidCommitThresholdEnv, DroidFailedReviewThresholdEnv, DroidInstructionEnv, DroidRoborevServerEnv},
+	} {
+		t.Run(tc.section, func(t *testing.T) {
+			clearAgentHookEnv(t)
+			path := writeAgentHookConfig(t, `
+[`+tc.otherSection+`]
 turn_threshold = 99
-instruction = "agent instruction"
+instruction = "other profile instruction"
 
-[droid_hook]
-turn_threshold = 6
-commit_threshold = 2
-failed_review_threshold = 3
-instruction = "droid instruction"
-`)
-
-	opts, err := ResolveOptionsForAgent("droid", Options{ConfigPath: path}, map[string]bool{"config": true})
-
-	require.NoError(t, err)
-	assert.Equal(t, 6, opts.TurnThreshold)
-	assert.Equal(t, 2, opts.CommitThreshold)
-	assert.Equal(t, 3, opts.FailedReviewThreshold)
-	assert.Equal(t, "droid instruction", opts.Instruction)
-}
-
-func TestResolveOptionsForAgentDroidEnvOverridesConfig(t *testing.T) {
-	clearAgentHookEnv(t)
-	path := writeAgentHookConfig(t, `
-[droid_hook]
+[`+tc.section+`]
 turn_threshold = 6
 commit_threshold = 2
 failed_review_threshold = 3
 instruction = "config instruction"
 `)
-	t.Setenv(DroidTurnThresholdEnv, "7")
-	t.Setenv(DroidCommitThresholdEnv, "4")
-	t.Setenv(DroidFailedReviewThresholdEnv, "5")
-	t.Setenv(DroidInstructionEnv, "env instruction")
-	t.Setenv(DroidRoborevServerEnv, "127.0.0.1:9999")
+			opts, err := ResolveOptionsForAgent(tc.agent, Options{ConfigPath: path}, map[string]bool{"config": true})
+			require.NoError(t, err)
+			assert.Equal(t, 6, opts.TurnThreshold)
+			assert.Equal(t, 2, opts.CommitThreshold)
+			assert.Equal(t, 3, opts.FailedReviewThreshold)
+			assert.Equal(t, "config instruction", opts.Instruction)
 
-	opts, err := ResolveOptionsForAgent("droid", Options{ConfigPath: path}, map[string]bool{"config": true})
-
-	require.NoError(t, err)
-	assert.Equal(t, 7, opts.TurnThreshold)
-	assert.Equal(t, 4, opts.CommitThreshold)
-	assert.Equal(t, 5, opts.FailedReviewThreshold)
-	assert.Equal(t, "env instruction", opts.Instruction)
-	assert.Equal(t, "127.0.0.1:9999", opts.RoborevServerAddr)
+			t.Setenv(tc.turnEnv, "7")
+			t.Setenv(tc.commitEnv, "4")
+			t.Setenv(tc.failedEnv, "5")
+			t.Setenv(tc.instructionEnv, "env instruction")
+			t.Setenv(tc.serverEnv, "127.0.0.1:9999")
+			opts, err = ResolveOptionsForAgent(tc.agent, Options{ConfigPath: path}, map[string]bool{"config": true})
+			require.NoError(t, err)
+			assert.Equal(t, 7, opts.TurnThreshold)
+			assert.Equal(t, 4, opts.CommitThreshold)
+			assert.Equal(t, 5, opts.FailedReviewThreshold)
+			assert.Equal(t, "env instruction", opts.Instruction)
+			assert.Equal(t, "127.0.0.1:9999", opts.RoborevServerAddr)
+		})
+	}
 }
 
 func TestResolveOptionsForEveryKitAgent(t *testing.T) {
@@ -148,31 +127,6 @@ turn_threshold = 0
 
 	require.NoError(t, err)
 	assert.Equal(t, 0, opts.TurnThreshold)
-}
-
-func TestResolveOptionsEnvOverridesGlobalConfig(t *testing.T) {
-	clearAgentHookEnv(t)
-	path := writeAgentHookConfig(t, `
-[agent_hook]
-turn_threshold = 6
-commit_threshold = 2
-failed_review_threshold = 3
-instruction = "config instruction"
-`)
-	t.Setenv(TurnThresholdEnv, "7")
-	t.Setenv(CommitThresholdEnv, "4")
-	t.Setenv(FailedReviewThresholdEnv, "5")
-	t.Setenv(InstructionEnv, "env instruction")
-	t.Setenv(RoborevServerEnv, "127.0.0.1:9999")
-
-	opts, err := ResolveOptionsForAgent("", Options{ConfigPath: path}, map[string]bool{"config": true})
-
-	require.NoError(t, err)
-	assert.Equal(t, 7, opts.TurnThreshold)
-	assert.Equal(t, 4, opts.CommitThreshold)
-	assert.Equal(t, 5, opts.FailedReviewThreshold)
-	assert.Equal(t, "env instruction", opts.Instruction)
-	assert.Equal(t, "127.0.0.1:9999", opts.RoborevServerAddr)
 }
 
 func TestResolveOptionsFlagsOverrideEnv(t *testing.T) {
