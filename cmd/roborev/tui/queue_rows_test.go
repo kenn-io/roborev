@@ -34,10 +34,11 @@ func TestFlattenQueueRowsExpandedParent(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	parent := makeJob(10, withSynthesis("R", storage.PanelSummary{MembersTotal: 2, MembersTerminal: 2}))
+	// Members arrive out of order and render by PanelMemberIndex.
 	members := map[uuid.UUID][]storage.ReviewJob{
 		testUUID("R"): {
-			makeJob(11, withPanelMember("R", "default", 0)),
 			makeJob(12, withPanelMember("R", "security", 1)),
+			makeJob(11, withPanelMember("R", "default", 0)),
 		},
 	}
 	rows := flattenQueueRows([]storage.ReviewJob{parent}, map[uuid.UUID]bool{testUUID("R"): true}, members)
@@ -57,18 +58,6 @@ func TestFlattenQueueRowsExpandedButMembersNotYetFetched(t *testing.T) {
 	rows := flattenQueueRows([]storage.ReviewJob{parent}, map[uuid.UUID]bool{testUUID("R"): true}, nil)
 	assert.Len(t, rows, 1)
 	assert.True(t, rows[0].expanded)
-}
-
-func TestFlattenMembersSortedByIndex(t *testing.T) {
-	t.Parallel()
-	parent := makeJob(10, withSynthesis("R", storage.PanelSummary{MembersTotal: 2}))
-	members := map[uuid.UUID][]storage.ReviewJob{testUUID("R"): {
-		makeJob(12, withPanelMember("R", "security", 1)),
-		makeJob(11, withPanelMember("R", "default", 0)),
-	}}
-	rows := flattenQueueRows([]storage.ReviewJob{parent}, map[uuid.UUID]bool{testUUID("R"): true}, members)
-	assert.Equal(t, int64(11), rows[1].job.ID, "members render by PanelMemberIndex")
-	assert.Equal(t, int64(12), rows[2].job.ID)
 }
 
 func TestDisclosureGlyph(t *testing.T) {

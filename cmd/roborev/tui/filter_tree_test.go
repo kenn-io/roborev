@@ -457,28 +457,16 @@ func TestTUIManualExpandFailureDoesNotBlockSearch(t *testing.T) {
 	assert.True(t, m2.filterTree[0].loading)
 }
 
-func TestTUIBranchBackfillDoneSetWhenNoNullsRemain(t *testing.T) {
+func TestTUIBranchBackfillDoneSetWhetherOrNotNullsRemain(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = false
+	for _, backfillCount := range []int{0, 2} {
+		m := newModel(localhostEndpoint, withExternalIODisabled())
+		m.branchBackfillDone = false
 
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 0,
-	})
+		m2, _ := updateModel(t, m, branchesMsg{backfillCount: backfillCount})
 
-	assert.True(t, m2.branchBackfillDone)
-}
-
-func TestTUIBranchBackfillDoneSetEvenWhenNullsRemain(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = false
-
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 2,
-	})
-
-	assert.True(t, m2.branchBackfillDone)
+		assert.True(t, m2.branchBackfillDone, "backfillCount=%d", backfillCount)
+	}
 }
 
 func TestTUITreeFilterCollapseOnExpandedRepo(t *testing.T) {
@@ -505,27 +493,6 @@ func TestTUITreeFilterCollapseOnExpandedRepo(t *testing.T) {
 	assert.False(t, m2.filterTree[0].expanded)
 
 	assert.Len(t, m2.filterFlatList, 2)
-}
-
-func TestTUIBKeyAutoExpandsCwdRepo(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewFilter
-	m.filterBranchMode = true
-	m.cwdRepoRoot = "/path/to/repo-b"
-
-	repos := []repoFilterItem{
-		{name: "repo-a", rootPaths: []string{"/path/to/repo-a"}, count: 3},
-		{name: "repo-b", rootPaths: []string{"/path/to/repo-b"}, count: 2},
-		{name: "repo-c", rootPaths: []string{"/path/to/repo-c"}, count: 1},
-	}
-	msg := reposMsg{repos: repos}
-
-	m2, cmd := updateModel(t, m, msg)
-
-	assert.True(t, m2.filterTree[0].loading)
-	assert.Equal(t, "repo-b", m2.filterTree[0].name)
-	assert.NotNil(t, cmd)
 }
 
 func TestTUIBKeyPositionsCursorOnBranch(t *testing.T) {

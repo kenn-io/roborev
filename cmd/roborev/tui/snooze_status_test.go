@@ -91,9 +91,7 @@ func TestDetectCwdRepoContextPreservesLinkedWorktree(t *testing.T) {
 func TestTUIQueueTitleShowsExactSnooze(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(time.Hour)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
+	m := initTestModel(withDimensions(200, 30))
 	m.activeRepoFilter = []string{"/repos/roborev"}
 	m.activeBranchFilter = "feature/status"
 	m.cwdRepoRoot = "/repos/roborev"

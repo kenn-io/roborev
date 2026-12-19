@@ -237,25 +237,6 @@ func visibleSelectedRowIndex(rows []queueRow, selectedJobID int64) int {
 	return -1
 }
 
-func (m model) getVisibleSelectedIdx() int {
-	if m.selectedIdx < 0 {
-		return -1
-	}
-	if len(m.activeRepoFilter) == 0 && m.activeBranchFilter == "" && !m.hideClosed {
-		return m.selectedIdx
-	}
-	count := 0
-	for i, job := range m.jobs {
-		if m.isJobVisible(job) {
-			if i == m.selectedIdx {
-				return count
-			}
-			count++
-		}
-	}
-	return -1
-}
-
 // Queue table column indices.
 const (
 	colSel               = iota // "> " selection indicator
@@ -760,20 +741,7 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 
 	// Compute column widths: fixed columns get their natural size,
 	// flexible columns (Ref, Branch, Repo) absorb excess space.
-	bordersOn := m.colBordersOn
-	borderColor := adaptiveColor("248", "242")
-
-	// Spacing per column: non-first, non-sel columns get 1 char of spacing
-	// (either PaddingRight or border ▕ + PaddingLeft = 2 chars)
-	spacing := func(tableCol int, logCol int) int {
-		if logCol == colSel || tableCol == 0 {
-			return 0
-		}
-		if bordersOn {
-			return 2 // ▕ + PaddingLeft(1)
-		}
-		return 1 // PaddingRight(1)
-	}
+	tbl := columnTable{visCols: visCols, selCol: colSel, elapsedCol: colElapsed, bordersOn: m.colBordersOn}
 
 	// Fixed-width columns: exact sizes (content + padding, not counting inter-column spacing)
 	fixedWidth := map[int]int{
@@ -800,7 +768,7 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	// Compute total fixed consumption
 	totalFixed := 0
 	for ti, c := range visCols {
-		sp := spacing(ti, c)
+		sp := tbl.spacing(ti, c)
 		if fw, ok := fixedWidth[c]; ok {
 			totalFixed += fw + sp
 		} else {
@@ -810,9 +778,8 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 
 	remaining := width - totalFixed
 	// Distribute remaining space among flex columns.
-	// colWidths stores content-only width; StyleFunc adds spacing via
-	// s.Width(w + spacing(col, logicalCol)) so the total column width
-	// on screen = content width + inter-column spacing.
+	// colWidths stores content-only width; cellStyle adds the
+	// inter-column spacing on top.
 	colWidths := make(map[int]int, len(visCols))
 	maps.Copy(colWidths, fixedWidth)
 
@@ -920,10 +887,8 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	// Compute the selected row index within the visible window
-	selectedWindowIdx := visibleSelectedIdx - start
-
-	// Find the last visible table column index (for padding logic)
-	lastVisCol := len(visCols) - 1
+	tbl.widths = colWidths
+	tbl.selectedRow = visibleSelectedIdx - start
 
 	// Group banding: a panel parent and its members share one zebra band so
 	// the nesting reads as a group. Only computed (and applied) when the page
@@ -933,63 +898,10 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 		bands = groupBanding(rows)
 	}
 
-	t := table.New().
-		BorderTop(false).
-		BorderBottom(false).
-		BorderLeft(false).
-		BorderRight(false).
-		BorderColumn(false).
-		BorderRow(false).
-		BorderHeader(!compact).
-		Border(lipgloss.Border{
-			Top:    "─",
-			Bottom: "─",
-			Middle: "─",
-		}).
-		Width(width).
-		Wrap(false).
+	t := newColumnTable(width, !compact).
 		StyleFunc(func(row, col int) lipgloss.Style {
-			s := lipgloss.NewStyle()
-
-			// Map table col index to logical column
-			logicalCol := colSel
-			if col >= 0 && col < len(visCols) {
-				logicalCol = visCols[col]
-			}
-
-			// Inter-column spacing: non-sel, non-first columns get border or padding
-			if logicalCol != colSel && col > 0 {
-				if bordersOn {
-					s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
-						BorderForeground(borderColor).PaddingLeft(1)
-				} else if col < lastVisCol {
-					s = s.PaddingRight(1)
-				}
-			}
-
-			// Set explicit width for all columns (includes spacing)
-			w := colWidths[logicalCol]
-			if w > 0 {
-				s = s.Width(w + spacing(col, logicalCol))
-			}
-
-			// Right-align elapsed column
-			if logicalCol == colElapsed {
-				s = s.Align(lipgloss.Right)
-			}
-
-			// Header row styling
-			if row == table.HeaderRow {
-				return s.Foreground(adaptiveColor("242", "246"))
-			}
-
-			// Selection highlighting — uniform background, no per-cell coloring
-			if row == selectedWindowIdx {
-				bg := adaptiveColor("153", "24")
-				s = s.Background(bg)
-				if bordersOn {
-					s = s.BorderBackground(bg)
-				}
+			s, logicalCol, final := tbl.cellStyle(row, col)
+			if final {
 				return s
 			}
 
@@ -999,7 +911,7 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 			if absIdx := start + row; bands != nil && absIdx < len(bands) && bands[absIdx] {
 				bg := adaptiveColor("254", "236") // subtle zebra band
 				s = s.Background(bg)
-				if bordersOn {
+				if tbl.bordersOn {
 					s = s.BorderBackground(bg)
 				}
 			}
@@ -1732,4 +1644,81 @@ func (m model) renderColumnOptionsView() string {
 	b.WriteString(lay.help)
 
 	return b.String()
+}
+
+// columnTable is the column layout the queue and tasks tables share.
+type columnTable struct {
+	visCols     []int       // logical column of each table column
+	widths      map[int]int // content width per logical column
+	selCol      int         // logical column of the selection marker
+	elapsedCol  int         // logical column right-aligned as elapsed time
+	bordersOn   bool        // separate columns with a border instead of padding
+	selectedRow int         // window row of the selection
+}
+
+// spacing is the inter-column spacing a column takes beyond its content:
+// none for the first and selection marker columns, otherwise the border and its
+// padding (2) or a padding column (1).
+func (c columnTable) spacing(tableCol, logicalCol int) int {
+	if logicalCol == c.selCol || tableCol == 0 {
+		return 0
+	}
+	if c.bordersOn {
+		return 2 // ▕ + PaddingLeft(1)
+	}
+	return 1 // PaddingRight(1)
+}
+
+// cellStyle returns the style both tables give a cell: spacing, width,
+// elapsed alignment, header color and selection background. final reports
+// that the style is complete (header or selected row) and gets no
+// per-table coloring.
+func (c columnTable) cellStyle(row, col int) (s lipgloss.Style, logicalCol int, final bool) {
+	s = lipgloss.NewStyle()
+	logicalCol = c.selCol
+	if col >= 0 && col < len(c.visCols) {
+		logicalCol = c.visCols[col]
+	}
+	if logicalCol != c.selCol && col > 0 {
+		if c.bordersOn {
+			s = s.Border(lipgloss.Border{Left: "▕"}, false, false, false, true).
+				BorderForeground(adaptiveColor("248", "242")).PaddingLeft(1)
+		} else if col < len(c.visCols)-1 {
+			s = s.PaddingRight(1)
+		}
+	}
+	if w := c.widths[logicalCol]; w > 0 {
+		s = s.Width(w + c.spacing(col, logicalCol))
+	}
+	if logicalCol == c.elapsedCol {
+		s = s.Align(lipgloss.Right)
+	}
+	if row == table.HeaderRow {
+		return s.Foreground(adaptiveColor("242", "246")), logicalCol, true
+	}
+	if row == c.selectedRow {
+		bg := adaptiveColor("153", "24")
+		s = s.Background(bg)
+		if c.bordersOn {
+			s = s.BorderBackground(bg)
+		}
+		return s, logicalCol, true
+	}
+	return s, logicalCol, false
+}
+
+// newColumnTable returns a table with no outer or column borders, a rule
+// under the header when header is set, and no wrapping.
+func newColumnTable(width int, header bool) *table.Table {
+	return table.New().
+		BorderTop(false).
+		BorderBottom(false).
+		BorderLeft(false).
+		BorderRight(false).
+		BorderColumn(false).
+		BorderRow(false).
+		BorderHeader(header).
+		Border(lipgloss.Border{Top: "─", Bottom: "─", Middle: "─"}).
+		Width(width).
+		Wrap(false)
 }

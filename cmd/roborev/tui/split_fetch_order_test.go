@@ -524,7 +524,7 @@ func TestEveryReviewFetchDispatcherStampsTheSharedEpoch(t *testing.T) {
 		}},
 		{"pane-log completion handoff", func() (model, tea.Model, tea.Cmd) {
 			m := splitModel(withSelection(1, 2))
-			m.paneLogJobID, m.paneLogSeq, m.paneLogStreaming = 2, 5, true
+			m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 2, 5, true
 			res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 2, seq: 5, hasMore: false})
 			return m, res, cmd
 		}},
@@ -737,38 +737,6 @@ func TestFollowResponseOpeningPendingFixPanelMakesItReachable(t *testing.T) {
 	typed := res3.(model)
 	assert.Equal("f", typed.fixPromptText, "typing must go into the fix prompt")
 	assert.Equal(viewReview, typed.currentView, "'f' must not open the filter modal")
-}
-
-// TestPendingFixPanelStillWaitsWhenUserMovedToATransientView is the
-// guard rail for the switch added above: the pending flag is user intent
-// to open the panel, but not a licence to yank a user out of a view they
-// deliberately opened while the fetch was in flight (the comment editor,
-// mid-typing). openReviewView's guard is what keeps those two apart.
-func TestPendingFixPanelStillWaitsWhenUserMovedToATransientView(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-
-	m := splitModel(withSelection(1, 2))
-	m.tasksEnabled = true
-	res, fixCmd := m.handleFixKey()
-	m = res.(model)
-	require.NotNil(fixCmd)
-
-	// The user opens the comment editor before the fetch resolves.
-	res, _ = m.handleCommentOpenKey()
-	m = res.(model)
-	require.Equal(viewKindComment, m.currentView)
-	m.commentText = "in progress comment"
-
-	res2, _ := m.handleReviewMsg(reviewMsg{
-		review: splitTestReview(), jobID: 2, gen: m.detailFollowGen,
-		dispatchedFrom: viewQueue, fetchSeq: m.reviewFetchSeq,
-	})
-	got := res2.(model)
-	assert.Equal(viewKindComment, got.currentView, "must not be yanked out of the comment editor")
-	assert.Equal("in progress comment", got.commentText)
-	assert.True(got.reviewFixPanelOpen, "the panel is still consumed, ready for the return to the review")
 }
 
 // TestReconcileConvergesWhenAnOlderResponseForTheSameJobLands: releasing

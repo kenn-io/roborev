@@ -111,121 +111,51 @@ func TestTUIReviewViewNavigateAwayBeforeError(t *testing.T) {
 	assert.False(t, *m.jobs[1].Closed)
 }
 
+// Review-view close errors for a review without a job are matched to the
+// pending toggle by sequence number, not by target state.
 func TestTUIReviewViewErrorWithoutJobID(t *testing.T) {
 	t.Parallel()
-	// Test that review-view errors without jobID are still handled if
-	// pendingReviewClosed matches
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	// Review without an associated job (Job is nil)
-	m.currentView = viewReview
-	m.currentReview = &storage.Review{ID: 42}
-
-	// Simulate optimistic update (what happens when 'a' is pressed)
-	m.currentReview.Closed = true
-	m.pendingReviewClosed[42] = pendingState{newState: true, seq: 1} // Track pending state by review ID
-
-	// Error arrives for this toggle (no jobID since Job was nil)
-	errMsg := closedResultMsg{
-		reviewID:   42,
-		jobID:      0, // No job
-		reviewView: true,
-		oldState:   false,
-		newState:   true, // Matches pendingReviewClosed
-		seq:        1,    // Matches pending seq
-		err:        fmt.Errorf("server error"),
+	tests := []struct {
+		name string
+		// closed and pending are the state after the user's latest toggle.
+		closed  bool
+		pending pendingState
+		// newState and seq identify the toggle the error belongs to.
+		newState bool
+		seq      uint64
+		wantRoll bool
+	}{
+		{name: "current toggle rolls back", closed: true, pending: pendingState{newState: true, seq: 1}, newState: true, seq: 1, wantRoll: true},
+		{name: "stale toggle to other state ignored", closed: false, pending: pendingState{newState: false, seq: 1}, newState: true, seq: 0},
+		// true (seq 1) -> false (seq 2) -> true (seq 3): the first toggle's
+		// late error matches the pending state but not its sequence.
+		{name: "late error with same state ignored", closed: true, pending: pendingState{newState: true, seq: 3}, newState: true, seq: 1},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := initTestModel(withCurrentView(viewReview), withReview(&storage.Review{ID: 42, Closed: tt.closed}))
+			m.pendingReviewClosed[42] = tt.pending
 
-	m2, _ := updateModel(t, m, errMsg)
+			m2, _ := updateModel(t, m, closedResultMsg{
+				reviewID:   42,
+				reviewView: true,
+				oldState:   false,
+				newState:   tt.newState,
+				seq:        tt.seq,
+				err:        fmt.Errorf("server error"),
+			})
 
-	// Should have rolled back to false
-	assert.False(t, m2.currentReview.Closed)
-
-	// Error should be set
-	require.Error(t, m2.err)
-
-	// pendingReviewClosed should be cleared
-	_, ok := m2.pendingReviewClosed[42]
-	assert.False(t, ok)
-}
-
-func TestTUIReviewViewStaleErrorWithoutJobID(t *testing.T) {
-	t.Parallel()
-	// Test that stale review-view errors without jobID are ignored
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	// Review without an associated job
-	m.currentView = viewReview
-	m.currentReview = &storage.Review{ID: 42}
-
-	// User toggled to true, then back to false
-	// pendingReviewClosed is now false (from the second toggle)
-	m.currentReview.Closed = false
-	m.pendingReviewClosed[42] = pendingState{newState: false, seq: 1}
-
-	// A stale error arrives from the earlier toggle to true
-	staleErrorMsg := closedResultMsg{
-		reviewID:   42,
-		jobID:      0, // No job
-		reviewView: true,
-		oldState:   false, // What it was before the stale toggle
-		newState:   true,  // Stale: pendingReviewClosed is false, not true
-		seq:        0,     // Stale: doesn't match pending seq (1)
-		err:        fmt.Errorf("network error"),
+			_, pending := m2.pendingReviewClosed[42]
+			if tt.wantRoll {
+				assert.False(t, m2.currentReview.Closed, "rolled back")
+				require.Error(t, m2.err)
+				assert.False(t, pending, "pending toggle cleared")
+				return
+			}
+			assert.Equal(t, tt.closed, m2.currentReview.Closed, "stale error must not roll back")
+			require.NoError(t, m2.err)
+			assert.True(t, pending, "stale response must not clear the pending toggle")
+		})
 	}
-
-	m2, _ := updateModel(t, m, staleErrorMsg)
-
-	// State should NOT be rolled back (stale error)
-	assert.False(t, m2.currentReview.Closed)
-
-	// Error should NOT be set (stale error)
-	require.NoError(t, m2.err)
-
-	// pendingReviewClosed should still be set (not cleared by stale response)
-	_, ok := m2.pendingReviewClosed[42]
-	assert.True(t, ok)
-}
-
-func TestTUIReviewViewSameStateLateError(t *testing.T) {
-	t.Parallel()
-	// Test: true (seq 1) -> false (seq 2) -> true (seq 3), with late error from first true
-	// The late error has newState=true which matches current pending newState,
-	// but sequence numbers now distinguish same-state toggles.
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	// Review without an associated job
-	m.currentView = viewReview
-	m.currentReview = &storage.Review{ID: 42}
-
-	// Sequence: toggle true (seq 1) -> toggle false (seq 2) -> toggle true (seq 3)
-	// After third toggle, state is true and pendingReviewClosed has seq 3
-	m.currentReview.Closed = true
-	m.pendingReviewClosed[42] = pendingState{newState: true, seq: 3} // Third toggle
-
-	// A late error arrives from the FIRST toggle (seq 1)
-	// This error has newState=true which matches current pending newState,
-	// but seq doesn't match, so it should be treated as stale and ignored.
-	lateErrorMsg := closedResultMsg{
-		reviewID:   42,
-		jobID:      0,
-		reviewView: true,
-		oldState:   false, // First toggle was from false to true
-		newState:   true,  // Same newState as current pending...
-		seq:        1,     // ...but different seq, so this is stale
-		err:        fmt.Errorf("network error from first toggle"),
-	}
-
-	m2, _ := updateModel(t, m, lateErrorMsg)
-
-	// With sequence numbers, the late error should be IGNORED (not rolled back)
-	// because seq: 1 != pending seq: 3
-	assert.True(t, m2.currentReview.Closed)
-
-	// Error should NOT be set (stale error)
-	require.NoError(t, m2.err)
-
-	// pendingReviewClosed should still be set (not cleared by stale response)
-	_, ok := m2.pendingReviewClosed[42]
-	assert.True(t, ok)
 }
