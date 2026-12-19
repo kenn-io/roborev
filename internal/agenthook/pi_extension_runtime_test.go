@@ -105,6 +105,9 @@ assert.equal(await fire("before_agent_start", { messageType: "custom", message: 
 result = await fire("before_agent_start", { messageType: "user", prompt: "ignored" }, { ...ctx, mode: "rpc" });
 assert.equal(result, undefined);
 assert.equal(calls().length, 1);
+result = await fire("before_agent_start", { prompt: "legacy" });
+assert.deepEqual(result, { message: { customType: "roborev-agent-hook", content: "PROMPT_CTX", display: false } });
+assert.equal(calls().length, 2);
 
 await fire("tool_call", { toolName: "bash", toolCallId: "call-1", input: { command: "git commit -m x" } });
 await fire("tool_result", { toolName: "bash", toolCallId: "call-1", input: { command: "echo hi" }, content: [{ type: "text", text: "hi" }], details: { exitCode: 0 }, isError: false });
@@ -142,19 +145,20 @@ assert.equal(result.continue, true);
 
 const logged = calls();
 assert.deepEqual(logged.map((c) => c.hook_event_name), [
-	"UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "Stop", "Stop",
+	"UserPromptSubmit", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "Stop", "Stop",
 ]);
 assert.equal(logged[0].prompt, "hello");
-assert.equal(logged[1].tool_name, "bash");
-assert.equal(logged[1].tool_input.command, "git commit -m x");
+assert.equal(logged[1].prompt, "legacy");
 assert.equal(logged[2].tool_name, "bash");
-assert.equal(logged[2].tool_response.details.exitCode, 0);
+assert.equal(logged[2].tool_input.command, "git commit -m x");
 assert.equal(logged[3].tool_name, "bash");
-assert.equal(logged[3].error, "boom");
-assert.equal(logged[4].stop_hook_active, false);
-assert.equal(logged[4].last_assistant_message, "done");
-assert.equal(logged[5].stop_hook_active, true);
-assert.equal(logged[6].stop_hook_active, false);
+assert.equal(logged[3].tool_response.details.exitCode, 0);
+assert.equal(logged[4].tool_name, "bash");
+assert.equal(logged[4].error, "boom");
+assert.equal(logged[5].stop_hook_active, false);
+assert.equal(logged[5].last_assistant_message, "done");
+assert.equal(logged[6].stop_hook_active, true);
+assert.equal(logged[7].stop_hook_active, false);
 assert.deepEqual(notified, []);
 console.log("PI_EXTENSION_RUNTIME_OK");
 `

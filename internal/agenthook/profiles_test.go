@@ -278,3 +278,29 @@ func TestRunInstallExplicitPiHonoursPiAgentDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
+
+func TestSelectProfilesDetectsInstalledPiExtensionWithoutExecutable(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+		t.Setenv(name, filepath.Join(root, "agent-homes", name))
+	}
+	t.Setenv("PATH", filepath.Join(root, "empty-bin"))
+	agentDir := filepath.Join(root, "pi-agent")
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	extPath := filepath.Join(agentDir, "extensions", "agenthook.js")
+
+	// An unrelated directory under PI_CODING_AGENT_DIR is not Pi evidence.
+	require.NoError(t, os.MkdirAll(filepath.Dir(extPath), 0o755))
+	_, err := SelectProfiles("")
+	require.ErrorContains(t, err, "no installed coding agents")
+
+	planned, err := planPiInstall(InstallOptions{Agent: "pi", ConfigPath: extPath, Executable: "/opt/bin/roborev", Timeout: 10 * time.Second})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(extPath, planned.Data, 0o600))
+	agents, err := SelectProfiles("")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentPi}, agents)
+}

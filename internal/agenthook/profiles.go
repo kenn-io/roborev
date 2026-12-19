@@ -120,12 +120,18 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 		if skills.PiExecutableOnPath() {
 			return true
 		}
-		// PI_CODING_AGENT_DIR is also omp's directory variable. Without a Pi
-		// executable, do not claim omp's directory as Pi evidence.
-		if strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")) != "" {
-			return false
-		}
 		path, err := kitagenthook.ConfigPath(agent)
+		if os.Getenv("PI_CODING_AGENT_DIR") != "" {
+			// PI_CODING_AGENT_DIR is also omp's directory variable. Treat the
+			// directory as Pi evidence only when roborev's Pi extension or Pi
+			// skills are already installed there.
+			if err == nil && path != "" {
+				if owned, ownedErr := piExtensionInstalled(path); ownedErr == nil && owned {
+					return true
+				}
+			}
+			return skills.IsInstalled(skills.AgentPi)
+		}
 		if err != nil || path == "" {
 			return false
 		}

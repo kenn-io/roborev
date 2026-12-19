@@ -197,7 +197,8 @@ export default function (pi) {
 	pi.on(
 		"before_agent_start",
 		guarded(async (event, ctx) => {
-			if (event.messageType !== "user") return undefined;
+			// Older Pi releases omit messageType on BeforeAgentStartEvent.
+			if (event.messageType && event.messageType !== "user") return undefined;
 			stopHookActive = false;
 			if (typeof event.prompt !== "string" || !event.prompt) return undefined;
 			const payload = {
