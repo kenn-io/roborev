@@ -3965,17 +3965,10 @@ func (s *Server) humaRegisterRepo(
 // back on, since registering is an explicit opt-in. A failed create leaves
 // the stored review state as it was.
 func (s *Server) registerRepoPath(ctx context.Context, repoRoot string) (*storage.Repo, error) {
-	state, err := s.db.RepoReviewState(ctx, repoRoot)
+	identity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
+	repo, err := s.db.GetOrCreateRepo(repoRoot, identity, source)
 	if err == nil {
 		err = s.db.SetRepoReviewState(ctx, repoRoot, "")
-	}
-	var repo *storage.Repo
-	if err == nil {
-		identity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
-		repo, err = s.db.GetOrCreateRepo(repoRoot, identity, source)
-		if err != nil && state != "" {
-			err = errors.Join(err, s.db.SetRepoReviewState(context.WithoutCancel(ctx), repoRoot, state))
-		}
 	}
 	if err != nil {
 		err = fmt.Errorf("register repo: %w", err)

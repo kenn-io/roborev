@@ -308,11 +308,18 @@ tools to the agents that run reviews.
 
 ### Repositories
 
-**Settings > Repositories** lists the repositories roborev tracks. Paste a
-checkout path and press **Add repository** to install the Git hooks and review
-each new commit. Adding a checkout that is already listed reinstalls any missing
-hooks. If setup fails, fix the reported problem and press **Add repository**
-again.
+**Settings > Repositories** shows one row per repository. Filter by name,
+origin, or checkout path at the top of the list. Linked worktrees share their
+main checkout's row. Checkouts that no longer exist stay out of the list.
+
+**Pause reviews** and **Remove** apply to all checkouts that share the
+[registered repository identity](/docs/guides/repository-management/), including
+clones discovered later. A fork with its own origin has separate controls.
+
+Paste a checkout path and press **Add repository** to install Git hooks in that
+checkout and enable automatic reviews for the repository. Adding a checkout
+again reinstalls missing hooks. If setup fails, fix the reported problem and
+press **Add repository** again.
 
 - **Pause reviews** skips automatic reviews of new commits. If
     `post_commit_batch_size` or `post_commit_quiet_period` is set, commits
@@ -325,8 +332,9 @@ again.
     **Reviews**, and your files and commits don't change. Adding the repository
     again brings it back.
 
-An unpaused repository without a working post-commit hook shows a warning to run
-`roborev init` in that folder.
+If an unpaused checkout has no working post-commit hook, run `roborev init` in
+that checkout. The warning lists the affected paths when several checkouts share
+an origin.
 
 Pause and Remove are available only in Settings.
 

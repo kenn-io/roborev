@@ -24,6 +24,7 @@ import (
 type WebRepository struct {
 	Name           string `json:"name"`
 	RootPath       string `json:"root_path"`
+	ReviewOrigin   string `json:"review_origin,omitempty" doc:"Git origin or local repository path for automatic review settings. Absent for stale paths and linked checkouts managed through another root."`
 	Paused         bool   `json:"paused"`
 	PostCommitHook bool   `json:"post_commit_hook"`
 	HeadSHA        string `json:"head_sha,omitempty"`
@@ -86,10 +87,15 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 	out := &WebRepositoriesOutput{Body: WebRepositories{Repositories: []WebRepository{}}}
 	for _, repo := range repos {
 		row := WebRepository{
-			Name:           repo.Name,
-			RootPath:       repo.RootPath,
-			Paused:         repo.Paused,
-			PostCommitHook: isCheckoutRoot(ctx, repo.RootPath) && repo.postCommitHookActive(ctx),
+			Name:     repo.Name,
+			RootPath: repo.RootPath,
+			Paused:   repo.Paused,
+		}
+		if isCheckoutRoot(ctx, repo.RootPath) {
+			row.PostCommitHook = repo.postCommitHookActive(ctx)
+			if ownsReviewSettings(ctx, repo.RootPath) {
+				row.ReviewOrigin = repo.ReviewOrigin()
+			}
 		}
 		if head, err := gitpkg.GetCommitInfoCtx(ctx, repo.RootPath, "HEAD"); err == nil {
 			row.HeadSHA = head.SHA
@@ -101,6 +107,16 @@ func (s *Server) webRepositories(ctx context.Context) (*WebRepositoriesOutput, e
 		out.Body.Repositories = append(out.Body.Repositories, row)
 	}
 	return out, nil
+}
+
+// Post-commit enqueue uses the main checkout unless the worktree is
+// backed by a bare repository. Only show roots that own review settings.
+func ownsReviewSettings(ctx context.Context, root string) bool {
+	if info, err := os.Stat(filepath.Join(root, ".git")); err == nil && info.IsDir() {
+		return true
+	}
+	main, err := gitrepo.MainRoot(ctx, root)
+	return err == nil && samePath(main, root)
 }
 
 // Keep Git probes out of this list. Agent discovery can stop as soon as it
@@ -116,8 +132,14 @@ func (s *Server) watchedRepos(ctx context.Context) ([]watchedRepo, error) {
 	}
 	watched := make([]watchedRepo, 0, len(repos))
 	for _, repo := range repos {
-		state := states[repo.RootPath]
-		if !filepath.IsAbs(repo.RootPath) || state == storage.RepoReviewsRemoved {
+		if !filepath.IsAbs(repo.RootPath) {
+			continue
+		}
+		state := states[repo.ReviewOrigin()]
+		if state == "" {
+			state = states[repo.RootPath]
+		}
+		if state == storage.RepoReviewsRemoved {
 			continue
 		}
 		watched = append(watched, watchedRepo{Repo: repo, Paused: state == storage.RepoReviewsPaused})

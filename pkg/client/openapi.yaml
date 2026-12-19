@@ -6552,6 +6552,9 @@ components:
           type: boolean
         post_commit_hook:
           type: boolean
+        review_origin:
+          description: Git origin or local repository path for automatic review settings. Absent for stale paths and linked checkouts managed through another root.
+          type: string
         root_path:
           type: string
       required:

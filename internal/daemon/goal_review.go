@@ -33,19 +33,8 @@ func (s *Server) enqueueGoalReview(ctx context.Context, req EnqueueRequest) (*Ra
 }
 
 func (s *Server) enqueueGoalGateReview(ctx context.Context, root string, snapshot *goalreview.Snapshot) (*RawJSONOutput, error) {
-	mainRoot, err := gitrepo.MainRoot(ctx, root)
-	if err != nil {
-		return nil, err
-	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	state, err := s.db.RepoReviewState(ctx, mainRoot)
-	if err != nil {
-		return nil, err
-	}
-	if state == storage.RepoReviewsRemoved {
-		return nil, fmt.Errorf("repository was removed")
-	}
 	return s.enqueueGoalReviewWithConfig(ctx, EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Source: "goal_gate"}, root, snapshot)
 }
 
@@ -97,6 +86,16 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req EnqueueReq
 	repo, err := s.db.GetOrCreateRepo(mainRoot, identity, source)
 	if err != nil {
 		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+	}
+	// A clone's first gate request may be what registers its identity.
+	if req.Source == "goal_gate" {
+		state, err := s.db.RepoReviewState(ctx, mainRoot)
+		if err != nil {
+			return nil, err
+		}
+		if state == storage.RepoReviewsRemoved {
+			return nil, fmt.Errorf("repository was removed")
+		}
 	}
 	worktree := ""
 	if filepath.Clean(root) != filepath.Clean(mainRoot) {

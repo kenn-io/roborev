@@ -461,7 +461,12 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 		return fmt.Errorf("check path conflict: %w", err)
 	}
 
-	_, err = tx.Exec(`UPDATE daemon_state SET key = ? WHERE key = (SELECT ? || root_path FROM repos WHERE id = ?)`, repoReviewStatePrefix+absPath, repoReviewStatePrefix, repoID)
+	const byID = "SELECT " + repoColumns + " FROM repos WHERE id = ?"
+	before, err := scanRepo(tx.QueryRow(byID, repoID))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE daemon_state SET key = ? WHERE key = ?`, repoReviewStatePrefix+absPath, repoReviewStatePrefix+before.RootPath)
 	if err != nil {
 		return fmt.Errorf("move repo review state: %w", err)
 	}
@@ -478,6 +483,23 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 	}
 	if err != nil {
 		return fmt.Errorf("update repo path: %w", err)
+	}
+	after, err := scanRepo(tx.QueryRow(byID, repoID))
+	if err != nil {
+		return err
+	}
+	// Other clones can still use the old origin. Carry its setting to a
+	// renamed repository without overwriting a choice at the destination.
+	if old, next := before.ReviewOrigin(), after.ReviewOrigin(); old != next {
+		// Path settings already moved to absPath above, including the
+		// setting of a local repository gaining its first remote.
+		_, err = tx.Exec(`INSERT OR IGNORE INTO daemon_state (key, value, updated_at)
+			SELECT ?, value, updated_at FROM daemon_state WHERE key IN (?, ?)
+			ORDER BY key = ? DESC LIMIT 1`,
+			repoReviewStatePrefix+next, repoReviewStatePrefix+old, repoReviewStatePrefix+absPath, repoReviewStatePrefix+old)
+		if err != nil {
+			return fmt.Errorf("copy repository review state: %w", err)
+		}
 	}
 	return tx.Commit()
 }

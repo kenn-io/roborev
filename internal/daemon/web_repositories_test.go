@@ -206,6 +206,7 @@ func TestWebRepositoriesHead(t *testing.T) {
 	row, found = listedWebRepository(out, missing)
 	require.True(t, found)
 	assert.Empty(t, row.HeadSHA)
+	assert.Empty(t, row.ReviewOrigin)
 	assert.False(t, row.NoCommits, "a Git failure is not an empty repository")
 
 	empty := testutil.NewGitRepo(t)
@@ -216,6 +217,94 @@ func TestWebRepositoriesHead(t *testing.T) {
 	row, found = listedWebRepository(out, empty.Path())
 	require.True(t, found)
 	assert.True(t, row.NoCommits)
+	assert.Equal(t, filepath.ToSlash(empty.Path()), row.ReviewOrigin)
+}
+
+func TestWebRepositoriesReviewOrigin(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	main := testutil.NewGitRepo(t)
+	main.CommitFile("file", "content", "first")
+	main.AddRemote("origin", "https://user:secret@example.com/team/app.git?token=secret")
+	linked := filepath.Join(t.TempDir(), "linked")
+	main.Run("worktree", "add", "-b", "feature", linked)
+	clone := testutil.NewGitRepo(t)
+	clone.AddRemote("origin", "git@example.com:team/app.git")
+	for _, path := range []string{main.Path(), linked, clone.Path()} {
+		identity, source := config.ResolveRepoIdentitySource(path, nil)
+		_, err := server.db.GetOrCreateRepo(path, identity, source)
+		require.NoError(t, err)
+	}
+
+	out, err := server.webRepositories(ctx)
+	require.NoError(t, err)
+	for _, path := range []string{main.Path(), clone.Path()} {
+		row, found := listedWebRepository(out, path)
+		require.True(t, found)
+		assert.Equal(t, "example.com/team/app", row.ReviewOrigin)
+	}
+	row, found := listedWebRepository(out, linked)
+	require.True(t, found)
+	assert.Empty(t, row.ReviewOrigin)
+}
+
+func TestWebRepositoryStateFollowsOrigin(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	newCheckout := func(origin string) *testutil.TestRepo {
+		t.Helper()
+		// Match the resolved root Git registers when the temp directory is a symlink.
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("file", "content", "first")
+		repo.AddRemote("origin", origin)
+		return repo
+	}
+	first := newCheckout("https://example.com/team/app.git")
+	clone := newCheckout("git@example.com:team/app.git")
+	fork := newCheckout("https://example.com/other/app.git")
+	for _, path := range []string{first.Path(), clone.Path(), fork.Path()} {
+		_, err := addWebRepository(ctx, server, path)
+		require.NoError(t, err)
+	}
+	out := setWebRepositoryPaused(t, ctx, server, first.Path(), true)
+	for _, path := range []string{first.Path(), clone.Path(), fork.Path()} {
+		row, found := listedWebRepository(out, path)
+		require.True(t, found)
+		assert.Equal(t, path != fork.Path(), row.Paused)
+	}
+	response := postCommitEnqueue(t, server, clone, clone.HeadSHA())
+	require.Contains(t, response.Body.String(), "paused")
+	late := newCheckout("https://example.com/team/app")
+	response = postCommitEnqueue(t, server, late, late.HeadSHA())
+	require.Contains(t, response.Body.String(), "paused")
+	out, err := removeWebRepository(ctx, server, clone.Path())
+	require.NoError(t, err)
+	require.Len(t, out.Body.Repositories, 1)
+	assert.Equal(t, filepath.ToSlash(fork.Path()), out.Body.Repositories[0].RootPath)
+	out, err = addWebRepository(ctx, server, late.Path())
+	require.NoError(t, err)
+	require.Len(t, out.Body.Repositories, 4)
+	for _, row := range out.Body.Repositories {
+		assert.False(t, row.Paused)
+	}
+}
+
+func TestWebRepositoriesLocalBareOrigin(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	repo := testutil.NewTestRepoWithCommit(t)
+	bare := filepath.Join(t.TempDir(), "app.git")
+	repo.Run("clone", "--bare", repo.Path(), bare)
+	repo.Run("-C", bare, "remote", "remove", "origin")
+	for _, branch := range []string{"feature-a", "feature-b"} {
+		path := filepath.Join(t.TempDir(), branch)
+		repo.Run("-C", bare, "worktree", "add", "-b", branch, path)
+		_, err := server.db.GetOrCreateRepo(path)
+		require.NoError(t, err)
+	}
+	out, err := server.webRepositories(ctx)
+	require.NoError(t, err)
+	require.Len(t, out.Body.Repositories, 2)
+	for _, row := range out.Body.Repositories {
+		assert.True(t, samePath(bare, row.ReviewOrigin), row.ReviewOrigin)
+	}
 }
 
 func TestWebRepositoryResumeManualReviewAndRemoveHook(t *testing.T) {

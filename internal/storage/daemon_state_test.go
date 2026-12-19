@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -86,6 +88,112 @@ func TestQueuePauseStateDefaultsAndPersists(t *testing.T) {
 	paused, err = reopened.IsQueuePaused()
 	require.NoError(t, err)
 	assert.False(t, paused)
+}
+
+func TestReviewOriginLocalRemotes(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	remote := filepath.Join(base, "my app.git")
+	fileURL := (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(remote), "/")}).String()
+	origin := func(path, identity string) string {
+		return Repo{RootPath: filepath.Join(base, path), Identity: identity, IdentitySource: "remote"}.ReviewOrigin()
+	}
+	assert.Equal(t, origin("a", remote), origin("b", fileURL))
+	assert.Equal(t, origin("a", remote), origin("c", "../my app.git"))
+	assert.NotEqual(t, origin("a", remote), origin("other/c", "../my app.git"))
+}
+
+func TestReviewOriginSSHUsers(t *testing.T) {
+	t.Parallel()
+	origin := func(identity string) string {
+		return Repo{Identity: identity, IdentitySource: "remote"}.ReviewOrigin()
+	}
+	assert.NotEqual(t, origin("alice@example.com:app.git"), origin("bob@example.com:app.git"))
+	assert.NotEqual(t, origin("git@example.com:app.git"), origin("git@example.com:/app.git"))
+	assert.Equal(t, origin("git@example.com:app.git"), origin("https://example.com/app"))
+}
+
+func TestRepoReviewStateResumeClearsLegacyPaths(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	ctx := t.Context()
+	origin := "https://example.com/team/app.git"
+	first, err := db.GetOrCreateRepo(t.TempDir(), origin, "remote")
+	require.NoError(t, err)
+	clone, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:team/app.git", "remote")
+	require.NoError(t, err)
+	explicit, err := db.GetOrCreateRepo(t.TempDir(), origin, "explicit")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO daemon_state(key, value, updated_at)
+		VALUES (?, 'paused', datetime('now'))`, repoReviewStatePrefix+first.RootPath)
+	require.NoError(t, err)
+	state, err := db.RepoReviewState(ctx, first.RootPath)
+	require.NoError(t, err)
+	assert.Equal(RepoReviewsPaused, state)
+	require.NoError(t, db.SetRepoReviewState(ctx, clone.RootPath, RepoReviewsRemoved))
+	state, err = db.RepoReviewState(ctx, first.RootPath)
+	require.NoError(t, err)
+	assert.Equal(RepoReviewsRemoved, state)
+	state, err = db.RepoReviewState(ctx, explicit.RootPath)
+	require.NoError(t, err)
+	assert.Empty(state)
+	require.NoError(t, db.SetRepoReviewState(ctx, clone.RootPath, ""))
+	state, err = db.RepoReviewState(ctx, first.RootPath)
+	require.NoError(t, err)
+	assert.Empty(state)
+}
+
+func TestReviewOriginDistinctExplicitIDs(t *testing.T) {
+	t.Parallel()
+	first := Repo{Identity: "https://alice@example.com/app", IdentitySource: "explicit"}
+	second := Repo{Identity: "https://bob@example.com/app", IdentitySource: "explicit"}
+	assert.NotEqual(t, first.ReviewOrigin(), second.ReviewOrigin())
+	assert.NotContains(t, first.ReviewOrigin(), "alice")
+}
+
+func TestRepoReviewStateMoveOrigin(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	ctx := t.Context()
+	for _, origin := range []string{"https://example.com/team/app", "../app.git"} {
+		repo, err := db.GetOrCreateRepo(t.TempDir(), origin, "remote")
+		require.NoError(t, err)
+		require.NoError(t, db.SetRepoReviewState(ctx, repo.RootPath, RepoReviewsPaused))
+		path := filepath.Join(t.TempDir(), "clone")
+		if origin != "../app.git" {
+			origin = "https://example.com/team/renamed"
+		}
+		require.NoError(t, db.MoveRepo(repo.ID, path, origin, "remote"))
+		state, err := db.RepoReviewState(ctx, path)
+		require.NoError(t, err)
+		assert.Equal(t, RepoReviewsPaused, state)
+	}
+}
+
+func TestRepoReviewStateFirstRemote(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	ctx := t.Context()
+	for _, state := range []string{RepoReviewsPaused, RepoReviewsRemoved} {
+		path := t.TempDir()
+		repo, err := db.GetOrCreateRepo(path, "local://"+path)
+		require.NoError(t, err)
+		require.NoError(t, db.SetRepoReviewState(ctx, path, state))
+		if state == RepoReviewsRemoved {
+			path = t.TempDir()
+		}
+		remote := "https://example.com/team/" + state
+		require.NoError(t, db.MoveRepo(repo.ID, path, remote, "remote"))
+		clone, err := db.GetOrCreateRepo(t.TempDir(), remote, "remote")
+		require.NoError(t, err)
+		got, err := db.RepoReviewState(ctx, clone.RootPath)
+		require.NoError(t, err)
+		assert.Equal(t, state, got)
+	}
 }
 
 func TestRepoReviewStateRejectsUnknown(t *testing.T) {

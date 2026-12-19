@@ -3,6 +3,7 @@
     Button,
     Modal,
     Notice,
+    SearchInput,
     SettingsSection,
     TextInput,
     Toggle,
@@ -28,6 +29,23 @@
 
   const runtime = getAppRuntime();
   let repositories = $state<WebRepository[] | null>(null);
+  let filter = $state("");
+  let query = $derived(filter.trim().toLowerCase());
+  let tracked = $derived(
+    (repositories ?? []).filter((repo) => repo.review_origin),
+  );
+  let origins = $derived(Map.groupBy(tracked, (repo) => repo.review_origin!));
+  let visible = $derived(
+    Array.from(origins).filter(
+      ([origin, checkouts]) =>
+        origin.toLowerCase().includes(query) ||
+        checkouts.some(
+          (repo) =>
+            repo.name.toLowerCase().includes(query) ||
+            repo.root_path.toLowerCase().includes(query),
+        ),
+    ),
+  );
   let loadError = $state(false);
   let path = $state("");
   let adding = $state(false);
@@ -36,7 +54,7 @@
   // page shows it as a link on "install Git" instead.
   const gitDownload = /install Git from (https:\/\/git-scm\.com\/downloads)/;
   let addParts = $derived(addError === null ? [] : addError.split(gitDownload));
-  // In-flight requests and inline errors, keyed by root_path.
+  // Concurrent responses must only replace the origin they changed.
   let pending = $state<Record<string, boolean>>({});
   let rowPending = $derived(Object.keys(pending).length > 0);
   let rowErrors = $state<Record<string, string>>({});
@@ -119,6 +137,7 @@
       () => {
         revision++;
         path = "";
+        filter = "";
       },
     );
   }
@@ -129,7 +148,7 @@
     action: (signal: AbortSignal) => Promise<WebRepositories>,
     fallback: string,
   ): void {
-    const key = repo.root_path;
+    const key = repo.review_origin!;
     pending[key] = true;
     delete rowErrors[key];
     run(
@@ -144,11 +163,11 @@
       () => {},
       (result) => {
         revision++;
-        const updated = result.repositories.find(
-          (item) => item.root_path === key,
+        const updated = result.repositories.filter(
+          (item) => item.review_origin === key,
         );
-        repositories = (repositories ?? []).flatMap((item) =>
-          item.root_path === key ? (updated ? [updated] : []) : [item],
+        repositories = Array.from(origins).flatMap(([origin, rows]) =>
+          origin === key ? updated : rows,
         );
       },
     );
@@ -187,8 +206,14 @@
 
 <SettingsSection
   title="Repositories"
-  description="Adding a checkout sets up automatic reviews of its commits."
+  description="Adding a checkout installs Git hooks. Pause and Remove apply to all checkouts of the same repository."
 >
+  <SearchInput
+    bind:value={filter}
+    ariaLabel="Filter repositories"
+    placeholder="Filter by name, origin, or checkout path"
+    block
+  />
   <form
     class="add"
     onsubmit={(event) => {
@@ -240,8 +265,10 @@
     {:else}
       <span class="hint" role="status">Loading repositories…</span>
     {/if}
-  {:else if repositories.length === 0}
+  {:else if tracked.length === 0}
     <span class="hint">No repositories yet.</span>
+  {:else if visible.length === 0}
+    <span class="hint" role="status">No matching repositories.</span>
   {:else}
     <p class="hint" id="pause-reviews-hint">
       Pausing skips automatic reviews of new commits. Commits waiting in a batch
@@ -249,15 +276,18 @@
       reviews, and manual reviews continue.
     </p>
     <ul class="list">
-      {#each repositories as repo (repo.root_path)}
-        {@const busy = pending[repo.root_path] === true}
-        {@const rowError = rowErrors[repo.root_path]}
-        {@const missingHook = !repo.paused && !repo.post_commit_hook}
+      {#each visible as [origin, checkouts] (origin)}
+        {@const repo = checkouts.find((item) => !item.paused) ?? checkouts[0]}
+        {@const busy = pending[origin] === true}
+        {@const rowError = rowErrors[origin]}
+        {@const missingHooks = checkouts.filter(
+          (item) => !item.paused && !item.post_commit_hook,
+        )}
         <li class="repository">
           <div class="row">
             <div class="details">
               <span class="name">{repo.name}</span>
-              <span class="path">{repo.root_path}</span>
+              <span class="path">{origin}</span>
             </div>
             <div class="actions">
               {#key resets}
@@ -278,7 +308,7 @@
               />
             </div>
           </div>
-          {#if rowError || missingHook}
+          {#if rowError || missingHooks.length}
             <Notice
               tone={rowError ? "error" : "warning"}
               variant="inline"
@@ -287,12 +317,27 @@
               {#if rowError}
                 <p class="notice-line">{rowError}</p>
               {/if}
-              {#if missingHook}
+              {#if missingHooks.length && checkouts.length > 1}
+                <details>
+                  <summary
+                    >Missing post-commit hook in {missingHooks.length} of {checkouts.length}
+                    checkouts</summary
+                  >
+                  <p class="notice-line">
+                    Run roborev init in each listed checkout.
+                  </p>
+                  {#each missingHooks as item (item.root_path)}
+                    <div class="path">{item.root_path}</div>
+                  {/each}
+                </details>
+              {:else if missingHooks.length}
                 <p class="notice-line">
-                  Reviews are off: the hook is missing. Run roborev init in this
-                  folder. A hook manager such as Husky can remove it during npm
-                  install.
+                  The post-commit hook is missing. Run roborev init in this
+                  checkout to enable automatic reviews.
                 </p>
+                {#if repo.root_path !== origin}
+                  <div class="path">{repo.root_path}</div>
+                {/if}
               {/if}
             </Notice>
           {/if}
@@ -305,11 +350,12 @@
 {#if removing}
   {@const repo = removing}
   <Modal title={`Remove ${repo.name}?`} onclose={() => (removing = null)}>
+    <p class="path">{repo.review_origin}</p>
     <p class="confirm">
       This stops future automatic reviews of new commits, scheduled analysis,
-      and goal reviews. Queued work may still finish. Manual reviews and CI
-      polling remain available. Past reviews stay in Reviews. Your files and
-      commits don't change.
+      and goal reviews across all checkouts of this repository. Queued work may
+      still finish. Manual reviews and CI polling remain available. Past reviews
+      stay in Reviews. Your files and commits don't change.
     </p>
     {#snippet footer()}
       <Button label="Cancel" onclick={() => (removing = null)} />
