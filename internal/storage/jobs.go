@@ -2928,9 +2928,8 @@ func (db *DB) ListJobsWithRetained(ctx context.Context, statusFilter, repoFilter
 		return nil, nil, err
 	}
 	var retained []ReviewJob
-	if len(retainIDs) > 0 && limit > 1 && len(jobs) == limit {
-		// Resume at the same boundary as the next ordinary page. This both
-		// excludes duplicates and keeps the sort clock and tie-breaker.
+	if limit > 1 && len(jobs) == limit && missingRetainedJob(jobs[:limit-1], retainIDs) {
+		// Resume with the same sort clock and tie-breaker as the next page.
 		last := jobs[limit-2]
 		options.sortAfter = &JobSortPosition{Keys: last.SortKey, JobID: last.ID}
 		options.jobIDs = retainIDs
@@ -2949,6 +2948,21 @@ func (db *DB) ListJobsWithRetained(ctx context.Context, statusFilter, repoFilter
 		return nil, nil, err
 	}
 	return all[:len(jobs):len(jobs)], all[len(jobs):], nil
+}
+
+// The lookahead row belongs to the next page, so only check ordinary rows.
+// The caller requests at most three IDs. Avoid indexing the entire page.
+func missingRetainedJob(page []ReviewJob, ids []int64) bool {
+nextID:
+	for _, id := range ids {
+		for i := range page {
+			if page[i].ID == id {
+				continue nextID
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func readListedJobs(ctx context.Context, q querier, query string, args []any, sortKeyCount int, includeFindings bool) ([]ReviewJob, error) {
