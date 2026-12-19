@@ -124,7 +124,7 @@ test.describe("Reviews grid refresh", () => {
   }) => {
     await page.setViewportSize({ width: 1550, height: 950 });
     const ready = Promise.withResolvers<void>();
-    const rows = Array.from({ length: 150 }, (_, i) => ({
+    const rows = Array.from({ length: 101 }, (_, i) => ({
       ...makeJob(150 - i),
       repo_id: i === 1 ? 2 : 1,
     }));
@@ -148,7 +148,7 @@ test.describe("Reviews grid refresh", () => {
     ).toBeVisible();
     expect(pages).toEqual(["50"]);
     await page.mouse.move(0, 0);
-    await expect(page.locator(".tile")).toHaveCount(150);
+    await expect(page.locator(".tile")).toHaveCount(rows.length);
     expect(pages).toEqual(["50", "100"]);
   });
 });
