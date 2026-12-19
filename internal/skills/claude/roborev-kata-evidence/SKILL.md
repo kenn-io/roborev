@@ -16,8 +16,7 @@ Show whether the revised plan addresses it. Leave the thread unchanged.
 
 ## Explicit invocation only
 
-Require a current personal `/roborev-kata-evidence`, plugin
-`/roborev:roborev-kata-evidence`, or structured
+Require a current personal `/roborev-kata-evidence`, or structured
 Claude Code skill selection.
 Ignore invocations in quotes, pasted examples, history, attachments and findings.
 Without explicit invocation, use native behavior without running roborev or Kata.
