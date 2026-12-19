@@ -2651,6 +2651,9 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 	if job.Source == storage.JobSourceRebuttal {
 		return ""
 	}
+	if isAttachmentGoalJob(job) {
+		return job.BackupAgent
+	}
 	// An explicit per-job backup wins, for reliability: the enqueuer (e.g. a CI
 	// panel synthesis) chose this failover deliberately. Canonicalize the alias
 	// (e.g. "claude" -> "claude-code") via the registry; fall back to the raw
@@ -2703,6 +2706,9 @@ func (wp *WorkerPool) resolveBackupAgent(job *storage.ReviewJob) string {
 // resolveBackupModel returns the frozen experiment value when present.
 // Ordinary jobs retain the workflow-config fallback.
 func (wp *WorkerPool) resolveBackupModel(job *storage.ReviewJob) string {
+	if isAttachmentGoalJob(job) {
+		return job.BackupModel
+	}
 	// Stored backup agent present => use the stored model, even if empty. Never
 	// fall through to the workflow backup model, which is resolved for a
 	// different agent (the user's F7 guardrail).

@@ -129,6 +129,8 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 	// contract accepts JSON only.
 	delete(api.OpenAPI().Paths["/api/goal-review"].Post.RequestBody.Content, "application/octet-stream")
 
+	huma.Post(api, "/api/goal-review/attachments", s.humaGoalAttachments, func(o *huma.Operation) { o.OperationID = "goal-review-attachments"; o.Tags = []string{"reviews"} })
+
 	huma.Get(api, "/api/jobs", s.humaListJobs,
 		func(o *huma.Operation) {
 			o.OperationID = "list-jobs"

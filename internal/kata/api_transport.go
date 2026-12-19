@@ -23,6 +23,10 @@ const (
 	// DefaultRequestTimeout matches Kata v0.19.0's non-streaming request budget
 	// (internal/client/client.go:38-40).
 	DefaultRequestTimeout = 5 * time.Second
+	// attachmentTransferTimeout matches Kata's streaming transfer deadline at
+	// kenn-io/kata@89bf5e69 internal/federationsigning/attachment_transfer.go:24
+	// and internal/daemon/federation_signing.go:139.
+	attachmentTransferTimeout = 75 * time.Minute
 )
 
 // Transport and API errors. Callers test them with errors.Is; the status
@@ -93,11 +97,12 @@ type transportOptions struct {
 // and bearer authentication from the key.
 // The key stays private to this value.
 type transport struct {
-	base         *url.URL
-	kind         config.KataEndpointKind
-	apiKey       string
-	http         *http.Client
-	securityNote string
+	base              *url.URL
+	kind              config.KataEndpointKind
+	apiKey            string
+	http              *http.Client
+	securityNote      string
+	attachmentTimeout time.Duration
 }
 
 func newTransport(opts transportOptions) (*transport, error) {
@@ -136,6 +141,10 @@ func newTransport(opts transportOptions) (*transport, error) {
 		t.securityNote = note
 		client.Transport = &http.Transport{DialContext: dial, DisableKeepAlives: true}
 	}
+	t.attachmentTimeout = timeout
+	if opts.Timeout <= 0 {
+		t.attachmentTimeout = attachmentTransferTimeout
+	}
 	t.http = &client
 	return t, nil
 }
@@ -143,6 +152,25 @@ func newTransport(opts transportOptions) (*transport, error) {
 // do sends one request and decodes a success reply into out. path is a decoded
 // URL path; identifier segments must pass validatePathSegment first.
 func (t *transport) do(ctx context.Context, method, path string, query url.Values, body any, header http.Header, out any, success ...int) (http.Header, error) {
+	resp, err := t.send(ctx, method, path, query, body, header, false, success...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: read response", ErrUnreachable)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return nil, fmt.Errorf("%w: decode response", ErrInvalidResponse)
+	}
+	return resp.Header.Clone(), nil
+}
+
+func (t *transport) send(ctx context.Context, method, path string, query url.Values, body any, header http.Header, attachment bool, success ...int) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -158,7 +186,11 @@ func (t *transport) do(ctx context.Context, method, path string, query url.Value
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Accept", "application/json")
+	if attachment {
+		req.Header.Set("Accept", "*/*")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
 	if t.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+t.apiKey)
 	}
@@ -168,7 +200,11 @@ func (t *transport) do(ctx context.Context, method, path string, query url.Value
 		}
 	}
 
-	resp, err := t.http.Do(req)
+	client := *t.http
+	if attachment {
+		client.Timeout = t.attachmentTimeout
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -185,26 +221,27 @@ func (t *transport) do(ctx context.Context, method, path string, query url.Value
 		// cause adds nothing the caller can act on.
 		return nil, fmt.Errorf("%w: request failed", ErrUnreachable)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
 	if !slices.Contains(success, resp.StatusCode) {
-		apiErr := readAPIError(resp)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+		defer func() { _ = resp.Body.Close() }()
+		response := resp
+		if attachment {
+			bounded := *resp
+			bounded.Body = io.NopCloser(io.LimitReader(resp.Body, maxReviewAttachmentBytes+1))
+			response = &bounded
+		}
+		apiErr := readAPIError(response)
+		if attachment && resp.StatusCode == http.StatusGone {
+			if detail, ok := AsAPIError(apiErr); ok {
+				detail.Class = ErrNotFound
+			}
+		}
+
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		return nil, apiErr
 	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, fmt.Errorf("%w: read response", ErrUnreachable)
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return nil, fmt.Errorf("%w: decode response", ErrInvalidResponse)
-	}
-	return resp.Header.Clone(), nil
+	return resp, nil
 }
 
 // readAPIError classifies a failed reply and keeps Kata's error code and

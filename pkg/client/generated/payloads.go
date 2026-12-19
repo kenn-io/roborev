@@ -16,6 +16,8 @@ type EnqueueJobBody = EnqueueRequest
 
 type GoalReviewBody = GoalGateRequest
 
+type GoalReviewAttachmentsBody = GoalAttachmentsRequest
+
 type MarkJobAppliedBody = JobIDRequest
 
 type CancelJobBody = CancelJobRequest

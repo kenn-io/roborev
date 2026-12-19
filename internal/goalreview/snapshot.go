@@ -47,46 +47,8 @@ func Capture(ctx context.Context, root string, selection Selection, client kata.
 			snapshot.Stage = "plan"
 			snapshot.Artifacts = append(snapshot.Artifacts, *artifacts.Plan)
 		}
-		binding, err := client.Binding(ctx)
-		if err != nil && !errors.Is(err, kata.ErrNoBinding) {
+		if err := captureGraph(ctx, &snapshot, client); err != nil {
 			return Snapshot{}, err
-		}
-		if err == nil {
-			if binding.Project == "" {
-				return Snapshot{}, fmt.Errorf("empty Kata project binding")
-			}
-			snapshot.Project = binding.Project
-			snapshot.Issues, err = client.List(ctx, kata.ListOpts{Status: "open", Unlimited: true})
-			if err != nil {
-				return Snapshot{}, err
-			}
-			for _, issue := range snapshot.Issues {
-				if issue.ShortID == "" || issue.Status != "open" {
-					return Snapshot{}, fmt.Errorf("invalid open Kata issue")
-				}
-				source := snapshot.ref(issue.ShortID)
-				peerRef := func(peer kata.LinkPeer) string {
-					if peer.QualifiedID != "" {
-						return peer.QualifiedID
-					}
-					if peer.Project != "" {
-						return peer.Project + "#" + peer.ShortID
-					}
-					return snapshot.ref(peer.ShortID)
-				}
-				if issue.Parent != nil {
-					snapshot.Edges = append(snapshot.Edges, Edge{Type: "parent", From: source, To: peerRef(*issue.Parent)})
-				}
-				for _, peer := range issue.Blocks {
-					snapshot.Edges = append(snapshot.Edges, Edge{Type: "blocks", From: source, To: peerRef(peer)})
-				}
-				for _, peer := range issue.BlockedBy {
-					snapshot.Edges = append(snapshot.Edges, Edge{Type: "blocks", From: peerRef(peer), To: source})
-				}
-				for _, peer := range issue.Related {
-					snapshot.Edges = append(snapshot.Edges, Edge{Type: "related", From: source, To: peerRef(peer)})
-				}
-			}
 		}
 		again, err := ResolveArtifacts(root, selection)
 		if err != nil {
@@ -100,6 +62,51 @@ func Capture(ctx context.Context, root string, selection Selection, client kata.
 		return snapshot.canonical(), nil
 	}
 	return Snapshot{}, fmt.Errorf("capture superpowers artifacts: %w", last)
+}
+
+func captureGraph(ctx context.Context, snapshot *Snapshot, client kata.Client) error {
+	binding, err := client.Binding(ctx)
+	if err != nil && !errors.Is(err, kata.ErrNoBinding) {
+		return err
+	}
+	if err == nil {
+		if binding.Project == "" {
+			return fmt.Errorf("empty Kata project binding")
+		}
+		snapshot.Project = binding.Project
+		snapshot.Issues, err = client.List(ctx, kata.ListOpts{Status: "open", Unlimited: true})
+		if err != nil {
+			return err
+		}
+		for _, issue := range snapshot.Issues {
+			if issue.ShortID == "" || issue.Status != "open" {
+				return fmt.Errorf("invalid open Kata issue")
+			}
+			source := snapshot.ref(issue.ShortID)
+			peerRef := func(peer kata.LinkPeer) string {
+				if peer.QualifiedID != "" {
+					return peer.QualifiedID
+				}
+				if peer.Project != "" {
+					return peer.Project + "#" + peer.ShortID
+				}
+				return snapshot.ref(peer.ShortID)
+			}
+			if issue.Parent != nil {
+				snapshot.Edges = append(snapshot.Edges, Edge{Type: "parent", From: source, To: peerRef(*issue.Parent)})
+			}
+			for _, peer := range issue.Blocks {
+				snapshot.Edges = append(snapshot.Edges, Edge{Type: "blocks", From: source, To: peerRef(peer)})
+			}
+			for _, peer := range issue.BlockedBy {
+				snapshot.Edges = append(snapshot.Edges, Edge{Type: "blocks", From: peerRef(peer), To: source})
+			}
+			for _, peer := range issue.Related {
+				snapshot.Edges = append(snapshot.Edges, Edge{Type: "related", From: source, To: peerRef(peer)})
+			}
+		}
+	}
+	return nil
 }
 
 func (s Snapshot) ref(id string) string {

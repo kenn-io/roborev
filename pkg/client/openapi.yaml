@@ -634,6 +634,38 @@ components:
         - rated
         - failure_rate
       type: object
+    Attachment:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        issue:
+          type: string
+        issue_uid:
+          type: string
+        name:
+          type: string
+        origin:
+          type: string
+        project:
+          type: string
+        sha256:
+          type: string
+        size:
+          format: int64
+          type: integer
+        version:
+          type: string
+      required:
+        - issue_uid
+        - issue
+        - project
+        - id
+        - name
+        - version
+        - sha256
+        - size
+      type: object
     AutoDesignStatus:
       additionalProperties: false
       properties:
@@ -3216,6 +3248,117 @@ components:
           type: integer
       required:
         - parent_job_id
+      type: object
+    GoalAttachmentPreview:
+      additionalProperties: false
+      properties:
+        attachment:
+          $ref: "#/components/schemas/Attachment"
+        kind:
+          type: string
+      required:
+        - kind
+        - attachment
+      type: object
+    GoalAttachmentsPreview:
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+        artifacts:
+          items:
+            $ref: "#/components/schemas/GoalAttachmentPreview"
+          type: array
+        backup_agent:
+          type: string
+        backup_model:
+          type: string
+        issue:
+          type: string
+        model:
+          type: string
+        open_issues:
+          format: int64
+          type: integer
+        project:
+          type: string
+        provider:
+          type: string
+        reasoning:
+          type: string
+        snapshot_dir:
+          type: string
+        snapshot_id:
+          type: string
+        sync:
+          type: boolean
+      required:
+        - snapshot_id
+        - project
+        - issue
+        - artifacts
+        - open_issues
+        - agent
+        - model
+        - provider
+        - reasoning
+        - backup_agent
+        - backup_model
+        - snapshot_dir
+        - sync
+      type: object
+    GoalAttachmentsRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/GoalAttachmentsRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        agent:
+          type: string
+        confirm_digest:
+          type: string
+        issue:
+          type: string
+        model:
+          type: string
+        plan:
+          type: string
+        provider:
+          type: string
+        reasoning:
+          type: string
+        repo_path:
+          type: string
+        spec:
+          type: string
+      required:
+        - repo_path
+        - issue
+        - spec
+      type: object
+    GoalAttachmentsResponse:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/GoalAttachmentsResponse.json
+          format: uri
+          readOnly: true
+          type: string
+        digest:
+          type: string
+        job:
+          $ref: "#/components/schemas/ReviewJob"
+        preview:
+          $ref: "#/components/schemas/GoalAttachmentsPreview"
+      required:
+        - digest
+        - preview
       type: object
     GoalGateRequest:
       additionalProperties: false
@@ -7701,6 +7844,31 @@ paths:
                 $ref: "#/components/schemas/GoalGateResponse"
           description: HTTP 503 response
       summary: Review Superpowers intent and a proposed Kata graph edit
+      tags:
+        - reviews
+  /api/goal-review/attachments:
+    post:
+      operationId: goal-review-attachments
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GoalAttachmentsRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GoalAttachmentsResponse"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Post API goal review attachments
       tags:
         - reviews
   /api/health:

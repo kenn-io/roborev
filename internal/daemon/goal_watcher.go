@@ -284,7 +284,7 @@ func goalJobMatches(job storage.ReviewJob, root string) bool {
 	if job.WorktreePath != "" {
 		checkout = job.WorktreePath
 	}
-	return job.Source != "goal_gate" && filepath.Clean(checkout) == filepath.Clean(root)
+	return job.Source != "goal_gate" && job.Source != storage.JobSourceGoalEvidence && filepath.Clean(checkout) == filepath.Clean(root)
 }
 
 func (s *Server) goalSucceeded(root, ref string) (bool, error) {

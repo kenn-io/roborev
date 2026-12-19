@@ -184,6 +184,10 @@ type GoalReviewErrorResponse = GoalGateResponse
 
 type GoalReviewErrorResponseJSON = GoalGateResponse
 
+type GoalReviewAttachmentsResponse = GoalAttachmentsResponse
+
+type GoalReviewAttachmentsErrorResponse = ErrorModel
+
 type GetHealthResponse = HealthStatus
 
 type GetHealthErrorResponse = ErrorModel
@@ -674,6 +678,14 @@ type GoalReviewResp struct {
 	JSON200      *GoalReviewResponse
 	JSON400      *GoalReviewErrorResponse
 	JSON503      *GoalReviewErrorResponseJSON
+}
+
+type GoalReviewAttachmentsResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GoalReviewAttachmentsResponse
+	ApplicationProblemPlusJSONDefault *GoalReviewAttachmentsErrorResponse
 }
 
 type GetHealthResp struct {
@@ -1514,6 +1526,22 @@ func (c *RawClient) GoalReviewRaw(ctx context.Context, options *GoalReviewReques
 	}
 	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/goal-review",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GoalReviewAttachmentsRaw(ctx context.Context, options *GoalReviewAttachmentsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GoalReviewAttachmentsRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/goal-review/attachments",
 		Method:      "POST",
 		Options:     options,
 		ContentType: "application/json",

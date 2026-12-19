@@ -1279,7 +1279,7 @@ func resolveRerunOpts(
 		storageName := agent.StorageNameFromConfig(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
-		if job.AnalysisType != "" && storageName == job.Agent {
+		if (job.AnalysisType != "" || isAttachmentGoalJob(job)) && storageName == job.Agent {
 			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
 		}
 		// Keep the original request as provenance, but do not carry its
@@ -1300,11 +1300,24 @@ func resolveRerunOpts(
 		}, nil
 	}
 
+	attachmentJob := isAttachmentGoalJob(job)
 	backupAgent := resolution.BackupAgent
-	if strings.TrimSpace(job.BackupAgent) != "" {
+	if attachmentJob || strings.TrimSpace(job.BackupAgent) != "" {
 		backupAgent = job.BackupAgent
 	}
-	if err := validateRerunAgent(resolutionPath, job.Agent, backupAgent, cfg); err != nil {
+	if attachmentJob {
+		selected, err := resolveRerunAgent(resolutionPath, job.Agent, backupAgent, cfg)
+		if err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
+		if !resolution.AgentMatches(selected.Name(), job.Agent) {
+			if err := goalreview.ValidateAgent(selected); err != nil {
+				return storage.ReenqueueOpts{}, err
+			}
+			// The confirmed backup uses its own model and never the primary's provider.
+			return storage.ReenqueueOpts{Agent: selected.Name(), Model: job.BackupModel}, nil
+		}
+	} else if err := validateRerunAgent(resolutionPath, job.Agent, backupAgent, cfg); err != nil {
 		return storage.ReenqueueOpts{}, err
 	}
 
@@ -1318,7 +1331,7 @@ func resolveRerunOpts(
 		provider = strings.TrimSpace(job.Provider)
 		model = strings.TrimSpace(job.Model)
 	}
-	if requested != "" {
+	if requested != "" || (rerunAgent == "" && attachmentJob) {
 		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
 	}
 
@@ -1354,14 +1367,19 @@ func resolveRerunModelProvider(job *storage.ReviewJob, cfg *config.Config) (stri
 }
 
 func validateRerunAgent(repoPath string, agentName string, backupAgent string, cfg *config.Config) error {
-	_, err := agent.GetPreferredOrBackupWithConfig(repoPath, agentName, cfg, backupAgent)
+	_, err := resolveRerunAgent(repoPath, agentName, backupAgent, cfg)
+	return err
+}
+
+func resolveRerunAgent(repoPath string, agentName string, backupAgent string, cfg *config.Config) (agent.Agent, error) {
+	selected, err := agent.GetPreferredOrBackupWithConfig(repoPath, agentName, cfg, backupAgent)
 	if err != nil {
 		if _, ok := errors.AsType[*agent.UnknownAgentError](err); ok {
-			return fmt.Errorf("invalid agent: %w", err)
+			return nil, fmt.Errorf("invalid agent: %w", err)
 		}
-		return fmt.Errorf("no agent available: %w", err)
+		return nil, fmt.Errorf("no agent available: %w", err)
 	}
-	return nil
+	return selected, nil
 }
 
 func (s *Server) findReusableSessionID(

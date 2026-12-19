@@ -20,6 +20,41 @@ The spec is authoritative; the plan explains how to implement it. Reviews give
 agents feedback they can act on throughout the work. A successful review is one
 piece of evidence alongside tests and the feature's observed success criteria.
 
+## Review pinned Kata attachments
+
+With `[integrations.kata]` enabled and the checkout bound to a Kata project,
+select the full attachment IDs on one issue. A spec is required; a plan is
+optional. Kata must save attachment SHA-256 checksums; v0.26.0 does not yet do
+so. Each attachment must be a nonempty UTF-8 Markdown file no larger than 256
+MiB. This review ceiling matches Kata's upload ceiling at
+`kenn-io/kata@89bf5e69` (`internal/daemon/docbank_upload.go:24` and
+`internal/federationsigning/attachment_transfer.go:22`); it is not a Kata GET
+limit. A plan's `Spec:` reference, if present, must equal the spec's filename or
+its exact designated `docs/superpowers/specs/` path for a `-design.md` spec.
+
+```bash
+roborev review --type goal --attachment-issue project#abc4 \
+  --spec-attachment FULL_SPEC_ID --plan-attachment FULL_PLAN_ID
+```
+
+The command prints the selected versions, snapshot ID, issue graph count,
+reviewer, storage and routing details, and a confirmation digest. It exits
+unsuccessfully without queueing. Repeat it with `--confirm-attachments DIGEST`
+to queue the same preview. Edits to any open issue invalidate confirmation and
+change the snapshot ID. If the preview changes, inspect the new digest before
+confirming. The attachment options cannot be combined with `--local`, `--spec`,
+or `--plan`. Each attachment download, including its body, must finish within 75
+minutes, matching Kata’s streaming transfer deadline at `kenn-io/kata@89bf5e69`
+(`internal/federationsigning/attachment_transfer.go:24` and
+`internal/daemon/federation_signing.go:139`).
+
+Budget routing does not substitute a different reviewer for these confirmed
+jobs. The daemon stores the frozen documents and open issues in its review
+database, which may be synchronized to PostgreSQL. It sends them to the
+reviewer; large prompts may also be written temporarily under the configured
+`snapshot_dir`. The stored prompt retains the content even if the attachment is
+later removed. Finding locations identify the filename and version.
+
 ## Let an agent run the engineering loop
 
 Install the bundled skills with `roborev agent skills install`. With Superpowers
@@ -107,10 +142,12 @@ Goal review takes no commit arguments. Commit selectors, dirty/branch reviews,
 panels, and minimum-severity filtering are unsupported. `--spec` and `--plan`
 are available only with `--type goal`. Queued results appear in the existing
 show, list, and wait commands. Retry and rerun retain the original documents and
-graph, even if the files have changed or disappeared. After editing intent,
-enqueue a new review to capture the new evidence. Goal reviews cannot be used as
-parents or candidates in the code-fix workflow; address their findings in the
-spec, plan, or Kata authoring workflow.
+graph, even if the files have changed or disappeared. An attachment rerun with
+no agent change keeps its stored model. Other reruns without an explicit model
+resolve their model from current configuration without a new preview. After
+editing intent, enqueue a new review to capture the new evidence. Goal reviews
+cannot be used as parents or candidates in the code-fix workflow; address their
+findings in the spec, plan, or Kata authoring workflow.
 
 ## Select the artifacts
 
@@ -223,9 +260,9 @@ plan findings cannot be discarded by the semantic reviewer.
 
 Queued goal reviews retain structured findings and severity counts, stream agent
 output, and record reported token usage and cost. Missing cost telemetry remains
-unknown. Goal jobs participate in daily budget routing, restricted to supported
-goal reviewers. The existing soft-budget and retained-attempt accounting rules
-apply.
+unknown. Checkout goal jobs participate in daily budget routing, restricted to
+supported goal reviewers. Confirmed attachment reviews keep their chosen
+reviewer. The existing soft-budget and retained-attempt accounting rules apply.
 
 Goal jobs emit `goal_review.*` events. Custom command hooks can subscribe to
 these events explicitly. Existing `review.*` hooks and built-in Kata/Beads hooks
