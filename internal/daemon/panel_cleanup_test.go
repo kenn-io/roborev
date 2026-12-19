@@ -147,60 +147,98 @@ func TestSupersedePriorPanels(t *testing.T) {
 	assertPanelRetireReason(t, h.DB, panel.ID, "superseded")
 }
 
-// TestExpireTimedOutPanelsDoesNotCancelQueuedMember verifies that panel age does
-// not count as member runtime: a queued member has not started, so the timeout
-// sweep must leave it queued and keep synthesis blocked.
-func TestExpireTimedOutPanelsDoesNotCancelQueuedMember(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.BatchTimeout = "15m"
+// TestExpireTimedOutPanelsLeavesRunAlone covers sweeps that must not expire an
+// old panel: every member keeps its status, no worker is killed, and the
+// synthesis stays blocked and uncanceled.
+func TestExpireTimedOutPanelsLeavesRunAlone(t *testing.T) {
+	done := jobSpec{Agent: "codex", ReviewType: "review", Status: "done", Output: "finding"}
+	running := jobSpec{Agent: "gemini", ReviewType: "review", Status: "running"}
+	for _, tc := range []struct {
+		name    string
+		timeout string
+		specs   []jobSpec
+		// stale lists members whose started_at is backdated past the timeout.
+		stale []int
+	}{
+		{
+			name:    "queued member has no runtime yet",
+			timeout: "15m",
+			specs:   []jobSpec{done, {Agent: "gemini", ReviewType: "review"}},
+		},
+		{
+			// CI restart/backlog: an old panel row may have a member that only
+			// just started. Timeout runs from member started_at, not panel
+			// created_at.
+			name:    "recently started member",
+			timeout: "15m",
+			specs:   []jobSpec{done, running},
+		},
+		{
+			// With no member done or failed, canceling would fabricate an
+			// all-timeout-skip panel that synthesizes into a fake success.
+			name:    "every member stuck",
+			timeout: "1ms",
+			specs:   []jobSpec{{Agent: "codex", ReviewType: "review", Status: "running"}, running},
+			stale:   []int{0, 1},
+		},
+		{
+			// A quota failure is a skip downstream, not a postable result.
+			name:    "only a quota failure is terminal",
+			timeout: "1ms",
+			specs: []jobSpec{
+				{Agent: "codex", ReviewType: "review", Status: "failed", Error: reviewpkg.QuotaErrorPrefix + "exhausted"},
+				running,
+			},
+			stale: []int{1},
+		},
+		{
+			name:    "only an allowed failure is terminal",
+			timeout: "1ms",
+			specs: []jobSpec{
+				{
+					Agent: "pi", ReviewType: "review", Status: "failed", Error: "pi host disappeared",
+					PanelMemberConfigJSON: `{"allow_failure":true}`,
+				},
+				{Agent: "codex", ReviewType: "review", Status: "running"},
+			},
+			stale: []int{1},
+		},
+		{
+			name:    "zero timeout disables the sweep",
+			timeout: "0",
+			specs:   []jobSpec{done, running},
+			stale:   []int{1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h.Cfg.CI.BatchTimeout = tc.timeout
+			var canceled []int64
+			h.Poller.jobCancelFn = func(jobID int64) { canceled = append(canceled, jobID) }
 
-	var canceled []int64
-	h.Poller.jobCancelFn = func(jobID int64) { canceled = append(canceled, jobID) }
+			panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 8, "headsha", "base..headsha", tc.specs)
+			require.Len(t, members, len(tc.specs))
+			h.backdatePanelCreatedAt(t, panel.ID)
+			for _, i := range tc.stale {
+				h.backdateJobStartedAt(t, members[i].ID)
+			}
+			before := make([]storage.JobStatus, len(members))
+			for i, m := range members {
+				before[i] = h.jobStatus(t, m.ID)
+			}
+			require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
 
-	panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 8, "headsha", "base..headsha",
-		[]jobSpec{
-			{Agent: "codex", ReviewType: "review", Status: "done", Output: "finding"},
-			{Agent: "gemini", ReviewType: "review"}, // queued; no runtime yet
+			h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
+
+			for i, m := range members {
+				assert.Equal(before[i], h.jobStatus(t, m.ID), "member %d status", i)
+			}
+			assert.Empty(canceled, "no worker killed")
+			assert.True(h.synthBlocked(t, synth.PanelRunUUID), "synthesis stays blocked")
+			assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "synthesis not canceled")
 		})
-	require.Len(t, members, 2)
-	h.backdatePanelCreatedAt(t, panel.ID)
-	require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
-
-	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
-
-	assert.Equal(storage.JobStatusQueued, h.jobStatus(t, members[1].ID), "queued member left queued")
-	assert.Empty(canceled, "queued member worker not killed")
-	assert.True(h.synthBlocked(t, synth.PanelRunUUID), "synthesis stays blocked while member is queued")
-	assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "synthesis not canceled")
-}
-
-// TestExpireTimedOutPanelsDoesNotCancelRecentlyStartedMember covers the CI
-// restart/backlog case: an old panel row may have a member that only just
-// started. Timeout is measured from member started_at, not panel created_at.
-func TestExpireTimedOutPanelsDoesNotCancelRecentlyStartedMember(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.BatchTimeout = "15m"
-
-	var canceled []int64
-	h.Poller.jobCancelFn = func(jobID int64) { canceled = append(canceled, jobID) }
-
-	panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 23, "headsha", "base..headsha",
-		[]jobSpec{
-			{Agent: "codex", ReviewType: "review", Status: "done", Output: "finding"},
-			{Agent: "gemini", ReviewType: "review", Status: "running"},
-		})
-	require.Len(t, members, 2)
-	h.backdatePanelCreatedAt(t, panel.ID)
-	require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
-
-	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
-
-	assert.Equal(storage.JobStatusRunning, h.jobStatus(t, members[1].ID), "recently started member left running")
-	assert.Empty(canceled, "recently started member worker not killed")
-	assert.True(h.synthBlocked(t, synth.PanelRunUUID), "synthesis stays blocked while member is running")
-	assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "synthesis not canceled")
+	}
 }
 
 // TestExpireTimedOutPanels covers F5: a timed-out running member is canceled
@@ -244,136 +282,6 @@ func TestExpireTimedOutPanels(t *testing.T) {
 	require.NoError(t, err)
 	state, _ := panelCommitStatus(reviews)
 	assert.Equal("success", state, "timeout skip keeps success, never failure")
-}
-
-// TestExpireTimedOutPanelsAllStuckNotExpired covers the meaningful-result guard:
-// an OLD panel whose members are ALL running (none done/failed) must NOT be
-// expired — canceling its members would fabricate an all-timeout-skip panel that
-// synthesizes into a fake "success" with no real review output. The sweep must
-// leave such a run alone (members untouched, synthesis still blocked).
-func TestExpireTimedOutPanelsAllStuckNotExpired(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.BatchTimeout = "1ms" // positive; rows are backdated an hour
-
-	var canceled []int64
-	h.Poller.jobCancelFn = func(jobID int64) { canceled = append(canceled, jobID) }
-
-	panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 20, "headsha", "base..headsha",
-		[]jobSpec{
-			{Agent: "codex", ReviewType: "review", Status: "running"},
-			{Agent: "gemini", ReviewType: "review", Status: "running"},
-		})
-	require.Len(t, members, 2)
-	h.backdatePanelCreatedAt(t, panel.ID)
-	h.backdateJobStartedAt(t, members[0].ID)
-	h.backdateJobStartedAt(t, members[1].ID)
-	require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
-
-	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
-
-	// Nothing is canceled: no meaningful result means the run keeps running.
-	assert.Equal(storage.JobStatusRunning, h.jobStatus(t, members[0].ID), "member 0 left running")
-	assert.Equal(storage.JobStatusRunning, h.jobStatus(t, members[1].ID), "member 1 left running")
-	assert.Empty(canceled, "no worker killed for an all-stuck panel")
-
-	// The synthesis stays gated, so no fake success can be posted.
-	assert.True(h.synthBlocked(t, synth.PanelRunUUID), "synthesis stays blocked (no fake success)")
-	assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "synthesis not canceled")
-}
-
-// TestExpireTimedOutPanelsQuotaFailureNotMeaningful covers the refined
-// meaningful-result guard: a member that "failed" with a QUOTA error is a SKIP
-// downstream (panelCommitStatus subtracts it from real failures), not a result
-// worth posting. So an OLD panel with one quota-failed member + one running
-// member has NO meaningful real result and must NOT be expired — canceling the
-// running member would fabricate an all-skip panel that synthesizes into a fake
-// "success" with no actual review output. The sweep must leave it running and
-// keep synthesis blocked.
-func TestExpireTimedOutPanelsQuotaFailureNotMeaningful(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.BatchTimeout = "1ms" // positive; rows are backdated an hour
-
-	var canceled []int64
-	h.Poller.jobCancelFn = func(jobID int64) { canceled = append(canceled, jobID) }
-
-	panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 22, "headsha", "base..headsha",
-		[]jobSpec{
-			{Agent: "codex", ReviewType: "review", Status: "failed", Error: reviewpkg.QuotaErrorPrefix + "exhausted"},
-			{Agent: "gemini", ReviewType: "review", Status: "running"}, // in-flight, cancelable
-		})
-	require.Len(t, members, 2)
-	h.backdatePanelCreatedAt(t, panel.ID)
-	h.backdateJobStartedAt(t, members[1].ID)
-	require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
-
-	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
-
-	// The quota-failed member is a skip, not a postable result: nothing is canceled.
-	assert.Equal(storage.JobStatusFailed, h.jobStatus(t, members[0].ID), "quota-failed member untouched")
-	assert.Equal(storage.JobStatusRunning, h.jobStatus(t, members[1].ID), "running member left running")
-	assert.Empty(canceled, "no worker killed when only skips are terminal")
-
-	// Synthesis stays gated so no fake success can be posted.
-	assert.True(h.synthBlocked(t, synth.PanelRunUUID), "synthesis stays blocked (no fake success)")
-	assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "synthesis not canceled")
-}
-
-func TestExpireTimedOutPanelsAllowedFailureNotMeaningful(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.BatchTimeout = "1ms"
-
-	var canceled []int64
-	h.Poller.jobCancelFn = func(jobID int64) { canceled = append(canceled, jobID) }
-
-	panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 25, "headsha", "base..headsha",
-		[]jobSpec{
-			{
-				Agent:                 "pi",
-				ReviewType:            "review",
-				Status:                "failed",
-				Error:                 "pi host disappeared",
-				PanelMemberConfigJSON: `{"allow_failure":true}`,
-			},
-			{Agent: "codex", ReviewType: "review", Status: "running"},
-		})
-	require.Len(t, members, 2)
-	h.backdatePanelCreatedAt(t, panel.ID)
-	h.backdateJobStartedAt(t, members[1].ID)
-	require.True(t, h.synthBlocked(t, synth.PanelRunUUID), "synthesis blocked before sweep")
-
-	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
-
-	assert.Equal(storage.JobStatusFailed, h.jobStatus(t, members[0].ID), "allowed-failed member untouched")
-	assert.Equal(storage.JobStatusRunning, h.jobStatus(t, members[1].ID), "required running member left running")
-	assert.Empty(canceled, "no worker killed when only optional failures are terminal")
-	assert.True(h.synthBlocked(t, synth.PanelRunUUID), "synthesis stays blocked (no fake success)")
-	assert.NotEqual(storage.JobStatusCanceled, h.jobStatus(t, synth.ID), "synthesis not canceled")
-}
-
-// TestExpireTimedOutPanelsDisabled verifies a zero ResolvedBatchTimeout disables
-// the sweep entirely (no cancellation).
-func TestExpireTimedOutPanelsDisabled(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	h.Cfg.CI.BatchTimeout = "0" // disabled
-
-	panel, synth, members := h.seedBlockedPanelRun(t, "acme/api", 9, "headsha", "base..headsha",
-		[]jobSpec{
-			{Agent: "codex", ReviewType: "review", Status: "done", Output: "finding"},
-			{Agent: "gemini", ReviewType: "review", Status: "running"},
-		})
-	require.Len(t, members, 2)
-	h.backdatePanelCreatedAt(t, panel.ID)
-	h.backdateJobStartedAt(t, members[1].ID)
-
-	h.Poller.expireTimedOutPanels("acme/api", h.Cfg)
-
-	assert.Equal(t, storage.JobStatusRunning, h.jobStatus(t, members[1].ID),
-		"disabled timeout leaves timed-out running members untouched")
-	assert.True(t, h.synthBlocked(t, synth.PanelRunUUID),
-		"disabled timeout keeps synthesis blocked")
 }
 
 // TestCleanupClosedPRPanels covers F13: a pending run whose PR is closed has its
