@@ -872,48 +872,32 @@ exit 0
 	assert.Contains(output.String(), `"Reviewing..."`)
 }
 
+// An is_error result fails the review whether or not Claude also exits
+// non-zero. With a non-zero exit the error carries the exit status too.
 func TestClaudeReviewErrorResult(t *testing.T) {
-	assert := assert.New(t)
-
-	// When Claude exits with code 0 but emits is_error result,
-	// the error should propagate as a failure.
-	script := `#!/bin/sh
+	for _, tt := range []struct {
+		name, message string
+		exitCode      int
+		want          []string
+	}{
+		{name: "exit zero", message: "Invalid API key", want: []string{"Invalid API key"}},
+		{name: "non-zero exit", message: "quota exceeded", exitCode: 1, want: []string{"quota exceeded", "failed"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "--help" ]; then echo "usage"; exit 0; fi
 echo '{"type":"system","subtype":"init"}'
-echo '{"type":"result","is_error":true,"result":"","error":{"message":"Invalid API key"}}'
-exit 0
-`
-	cmdPath := writeTempCommand(t, script)
+echo '{"type":"result","is_error":true,"result":"","error":{"message":"%s"}}'
+exit %d
+`, tt.message, tt.exitCode))
 
-	a := NewClaudeAgent(cmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "abc123", "review this", nil,
-	)
-	require.Error(t, err)
-	assert.Contains(err.Error(), "Invalid API key")
-}
-
-func TestClaudeReviewErrorResultNonZeroExit(t *testing.T) {
-	assert := assert.New(t)
-
-	// When Claude emits is_error result AND exits non-zero,
-	// the error should include both stream error and exit status.
-	script := `#!/bin/sh
-if [ "$1" = "--help" ]; then echo "usage"; exit 0; fi
-echo '{"type":"system","subtype":"init"}'
-echo '{"type":"result","is_error":true,"result":"","error":{"message":"quota exceeded"}}'
-exit 1
-`
-	cmdPath := writeTempCommand(t, script)
-
-	a := NewClaudeAgent(cmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "abc123", "review this", nil,
-	)
-	require.Error(t, err)
-	errStr := err.Error()
-	assert.Contains(errStr, "quota exceeded")
-	assert.Contains(errStr, "failed")
+			_, err := NewClaudeAgent(cmdPath).Review(t.Context(), t.TempDir(), "abc123", "review this", nil)
+			require.Error(t, err)
+			for _, want := range tt.want {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
+	}
 }
 
 func TestClaudeReviewWithSchemaWeeklyLimitIsQuota(t *testing.T) {

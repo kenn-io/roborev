@@ -410,21 +410,53 @@ func TestCodexReviewMarksPropagatedCapabilityProbeErrorUnavailable(t *testing.T)
 	assert.Contains(t, err.Error(), "native package missing")
 }
 
-func TestCodexReviewIncludesIgnoreUserConfigWhenSupported(t *testing.T) {
-	a, mock := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput:  "usage --sandbox " + codexIgnoreUserConfigFlag,
-		CaptureArgs: true,
-		StdoutLines: []string{
-			`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`,
+func TestCodexReviewArgs(t *testing.T) {
+	ignoreUserConfig := func(a *CodexAgent) *CodexAgent { return WithCodexUserConfigIgnored(a, true).(*CodexAgent) }
+	for _, tt := range []struct {
+		name      string
+		help      string
+		configure func(*CodexAgent) *CodexAgent
+		prefix    []string   // leading arguments
+		contains  [][]string // argument runs that must appear in order
+		absent    []string
+	}{
+		{name: "read-only sandbox without auto-approve", help: "usage --sandbox", contains: [][]string{{"--sandbox", "read-only"}}, absent: []string{codexAutoApproveFlag}},
+		{name: "ignores user config when supported", help: "usage --sandbox " + codexIgnoreUserConfigFlag, configure: ignoreUserConfig, contains: [][]string{{codexIgnoreUserConfigFlag}}},
+		{name: "omits ignore user config when unsupported", help: "usage --sandbox", configure: ignoreUserConfig, absent: []string{codexIgnoreUserConfigFlag}},
+		{name: "passes thread source when supported", help: "usage --sandbox --thread-source", contains: [][]string{{"--thread-source", "roborev"}}},
+		{
+			name: "session resume", help: "usage --sandbox",
+			configure: func(a *CodexAgent) *CodexAgent { return a.WithSessionID("session-123").(*CodexAgent) },
+			prefix:    []string{"exec", "resume"},
+			contains:  [][]string{{codexReadOnlySandboxConfig}, {"session-123"}}, absent: []string{"--sandbox", "-C"},
 		},
-	})
-	a = WithCodexUserConfigIgnored(a, true).(*CodexAgent)
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, mock := setupMockCodex(t, false, MockCLIOpts{
+				HelpOutput:  tt.help,
+				CaptureArgs: true,
+				StdoutLines: []string{`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`},
+			})
+			if tt.configure != nil {
+				a = tt.configure(a)
+			}
 
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
+			_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
+			require.NoError(t, err)
 
-	args := readMockArgs(t, mock.ArgsFile)
-	assertContainsArg(t, args, codexIgnoreUserConfigFlag)
+			args := readMockArgs(t, mock.ArgsFile)
+			if tt.prefix != nil {
+				require.GreaterOrEqual(t, len(args), len(tt.prefix))
+				assert.Equal(t, tt.prefix, args[:len(tt.prefix)])
+			}
+			for _, run := range tt.contains {
+				assertArgsContainContiguous(t, args, run)
+			}
+			for _, arg := range tt.absent {
+				assertNotContainsArg(t, args, arg)
+			}
+		})
+	}
 }
 
 func TestCodexReviewUsesIgnoreUserConfigForPreflightChecks(t *testing.T) {
@@ -444,39 +476,6 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
 
 	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
 	require.NoError(t, err)
-}
-
-func TestCodexReviewPassesThreadSourceWhenSupported(t *testing.T) {
-	a, mock := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput:  "usage --sandbox --thread-source",
-		CaptureArgs: true,
-		StdoutLines: []string{
-			`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`,
-		},
-	})
-
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	args := readMockArgs(t, mock.ArgsFile)
-	assertArgsContainContiguous(t, args, []string{"--thread-source", "roborev"})
-}
-
-func TestCodexReviewOmitsIgnoreUserConfigWhenUnsupported(t *testing.T) {
-	a, mock := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput:  "usage --sandbox",
-		CaptureArgs: true,
-		StdoutLines: []string{
-			`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`,
-		},
-	})
-	a = WithCodexUserConfigIgnored(a, true).(*CodexAgent)
-
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	args := readMockArgs(t, mock.ArgsFile)
-	assertNotContainsArg(t, args, codexIgnoreUserConfigFlag)
 }
 
 // TestCodexUntrustedCheckoutIgnoresUserConfig checks that an untrusted
@@ -652,46 +651,6 @@ func TestCodexReviewMissingAuthIsPermanent(t *testing.T) {
 	assert.Contains(t, err.Error(), "cli_auth_credentials_store")
 	assert.Contains(t, err.Error(), "[agent.codex.config]")
 	assert.Equal(t, LimitKindPermanent, ClassifyLimit("codex", "agent: codex failed: "+err.Error()).Kind)
-}
-
-func TestCodexReviewUsesSandboxNone(t *testing.T) {
-	a, mock := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput:  "usage --sandbox",
-		CaptureArgs: true,
-		StdoutLines: []string{
-			`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`,
-		},
-	})
-
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	args := readMockArgs(t, mock.ArgsFile)
-	assertArgsContainContiguous(t, args, []string{"--sandbox", "read-only"})
-	assert.NotContains(t, args, codexAutoApproveFlag)
-}
-
-func TestCodexReviewWithSessionResumePassesResumeArgs(t *testing.T) {
-	a, mock := setupMockCodex(t, false, MockCLIOpts{
-		HelpOutput:  "usage --sandbox",
-		CaptureArgs: true,
-		StdoutLines: []string{
-			`{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}`,
-		},
-	})
-
-	a = a.WithSessionID("session-123").(*CodexAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	args := readMockArgs(t, mock.ArgsFile)
-	require.GreaterOrEqual(t, len(args), 4)
-	assert.Equal(t, "exec", args[0])
-	assert.Equal(t, "resume", args[1])
-	assertNotContainsArg(t, args, "--sandbox")
-	assertNotContainsArg(t, args, "-C")
-	assertContainsArg(t, args, codexReadOnlySandboxConfig)
-	assertContainsArg(t, args, "session-123")
 }
 
 func TestCodexReviewTimeoutClosesStdoutPipe(t *testing.T) {
