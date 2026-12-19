@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -741,27 +742,103 @@ func TestResolveRerunModelProviderUsesWorktreeConfig(t *testing.T) {
 	assert.Empty(t, opts.Provider)
 }
 
-func TestResolveRerunModelProviderRejectsInvalidWorktreeConfig(t *testing.T) {
-	mainRepo := t.TempDir()
-	stalePath := t.TempDir()
+func TestResolveRerunModelProviderRejectsInvalidSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// mainConfig is the repository's .roborev.toml.
+		mainConfig string
+		// staleWorktree points the job at a directory outside any checkout.
+		staleWorktree bool
+		agent         string
+		requested     bool
+		wantErr       string
+	}{
+		{
+			name:          "stale worktree",
+			mainConfig:    "review_model = \"main-model\"\n",
+			staleWorktree: true,
+			wantErr:       "rerun job worktree path is stale or invalid",
+		},
+		{
+			name:          "stale worktree with requested overrides",
+			mainConfig:    "review_model = \"main-model\"\n",
+			staleWorktree: true,
+			requested:     true,
+			wantErr:       "rerun job worktree path is stale or invalid",
+		},
+		{
+			name:       "invalid setting with requested overrides",
+			mainConfig: "review_reasoning = \"bogus\"\n",
+			requested:  true,
+			wantErr:    "review_reasoning",
+		},
+		{
+			name:       "malformed config with requested overrides",
+			mainConfig: "this is not valid toml [[[",
+			requested:  true,
+			wantErr:    "resolve workflow config",
+		},
+		{
+			name:      "unknown agent with requested overrides",
+			agent:     "missing-agent",
+			requested: true,
+			wantErr:   `invalid agent: unknown agent "missing-agent"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &storage.ReviewJob{
+				Agent:      cmp.Or(tc.agent, "test"),
+				JobType:    storage.JobTypeReview,
+				ReviewType: config.ReviewTypeDefault,
+				Reasoning:  "thorough",
+				RepoPath:   t.TempDir(),
+			}
+			if tc.mainConfig != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(job.RepoPath, ".roborev.toml"), []byte(tc.mainConfig), 0o644))
+			}
+			if tc.staleWorktree {
+				job.WorktreePath = t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(job.WorktreePath, ".roborev.toml"), []byte("review_model = \"stale-model\"\n"), 0o644))
+			}
+			if tc.requested {
+				job.RequestedModel, job.RequestedProvider = "requested-model", "anthropic"
+			}
 
-	require.NoError(t, os.WriteFile(filepath.Join(mainRepo, ".roborev.toml"), []byte("review_model = \"main-model\"\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(stalePath, ".roborev.toml"), []byte("review_model = \"stale-model\"\n"), 0o644))
-
-	job := &storage.ReviewJob{
-		Agent:        "test",
-		JobType:      storage.JobTypeReview,
-		ReviewType:   config.ReviewTypeDefault,
-		Reasoning:    "thorough",
-		RepoPath:     mainRepo,
-		WorktreePath: stalePath,
+			opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Empty(t, opts.Model)
+			assert.Empty(t, opts.Provider)
+		})
 	}
+}
 
-	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
-	require.Error(t, err)
-	require.ErrorContains(t, err, "rerun job worktree path is stale or invalid")
-	assert.Empty(t, opts.Model)
-	assert.Empty(t, opts.Provider)
+func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		jobBackup, configBackup string
+	}{
+		{name: "configured backup", configBackup: "test"},
+		{name: "stored backup", jobBackup: "test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", "")
+			job := &storage.ReviewJob{
+				Agent:       "claude-code",
+				BackupAgent: tc.jobBackup,
+				JobType:     storage.JobTypeReview,
+				ReviewType:  config.ReviewTypeDefault,
+				Reasoning:   "thorough",
+				RepoPath:    t.TempDir(),
+			}
+			cfg := config.DefaultConfig()
+			cfg.ReviewBackupAgent = tc.configBackup
+
+			opts, err := resolveRerunOpts(job, cfg, nil, "")
+			require.NoError(t, err)
+			assert.Empty(t, opts.Model)
+			assert.Empty(t, opts.Provider)
+		})
+	}
 }
 
 func TestGoalReviewRerunFallsBackToMainRepoWhenWorktreeIsMissing(t *testing.T) {
@@ -786,140 +863,6 @@ func TestGoalReviewRerunFallsBackToMainRepoWhenWorktreeIsMissing(t *testing.T) {
 	rerun, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
-}
-
-func TestResolveRerunModelProviderRejectsInvalidWorktreeWithRequestedOverrides(t *testing.T) {
-	mainRepo := t.TempDir()
-	stalePath := t.TempDir()
-
-	require.NoError(t, os.WriteFile(filepath.Join(mainRepo, ".roborev.toml"), []byte("review_model = \"main-model\"\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(stalePath, ".roborev.toml"), []byte("review_model = \"stale-model\"\n"), 0o644))
-
-	job := &storage.ReviewJob{
-		Agent:             "test",
-		JobType:           storage.JobTypeReview,
-		ReviewType:        config.ReviewTypeDefault,
-		Reasoning:         "thorough",
-		RepoPath:          mainRepo,
-		WorktreePath:      stalePath,
-		RequestedModel:    "requested-model",
-		RequestedProvider: "anthropic",
-	}
-
-	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
-	require.Error(t, err)
-	require.ErrorContains(t, err, "rerun job worktree path is stale or invalid")
-	assert.Empty(t, opts.Model)
-	assert.Empty(t, opts.Provider)
-}
-
-func TestResolveRerunModelProviderRejectsParseableInvalidConfigWithRequestedOverrides(t *testing.T) {
-	mainRepo := t.TempDir()
-
-	require.NoError(t, os.WriteFile(filepath.Join(mainRepo, ".roborev.toml"), []byte("review_reasoning = \"bogus\"\n"), 0o644))
-
-	job := &storage.ReviewJob{
-		Agent:             "test",
-		JobType:           storage.JobTypeReview,
-		ReviewType:        config.ReviewTypeDefault,
-		Reasoning:         "thorough",
-		RepoPath:          mainRepo,
-		RequestedModel:    "requested-model",
-		RequestedProvider: "anthropic",
-	}
-
-	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
-	require.Error(t, err)
-	require.ErrorContains(t, err, "review_reasoning")
-	assert.Empty(t, opts.Model)
-	assert.Empty(t, opts.Provider)
-}
-
-func TestResolveRerunModelProviderRejectsMalformedConfigWithRequestedOverrides(t *testing.T) {
-	mainRepo := t.TempDir()
-
-	require.NoError(t, os.WriteFile(
-		filepath.Join(mainRepo, ".roborev.toml"),
-		[]byte("this is not valid toml [[["),
-		0o644,
-	))
-
-	job := &storage.ReviewJob{
-		Agent:             "test",
-		JobType:           storage.JobTypeReview,
-		ReviewType:        config.ReviewTypeDefault,
-		Reasoning:         "thorough",
-		RepoPath:          mainRepo,
-		RequestedModel:    "requested-model",
-		RequestedProvider: "anthropic",
-	}
-
-	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
-	require.Error(t, err)
-	require.ErrorContains(t, err, "resolve workflow config")
-	assert.Empty(t, opts.Model)
-	assert.Empty(t, opts.Provider)
-}
-
-func TestResolveRerunModelProviderRejectsInvalidAgentWithRequestedOverrides(t *testing.T) {
-	mainRepo := t.TempDir()
-
-	job := &storage.ReviewJob{
-		Agent:             "missing-agent",
-		JobType:           storage.JobTypeReview,
-		ReviewType:        config.ReviewTypeDefault,
-		Reasoning:         "thorough",
-		RepoPath:          mainRepo,
-		RequestedModel:    "requested-model",
-		RequestedProvider: "anthropic",
-	}
-
-	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
-	require.Error(t, err)
-	require.ErrorContains(t, err, `invalid agent: unknown agent "missing-agent"`)
-	assert.Empty(t, opts.Model)
-	assert.Empty(t, opts.Provider)
-}
-
-func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.T) {
-	t.Setenv("PATH", "")
-	mainRepo := t.TempDir()
-
-	job := &storage.ReviewJob{
-		Agent:      "claude-code",
-		JobType:    storage.JobTypeReview,
-		ReviewType: config.ReviewTypeDefault,
-		Reasoning:  "thorough",
-		RepoPath:   mainRepo,
-	}
-	cfg := config.DefaultConfig()
-	cfg.ReviewBackupAgent = "test"
-
-	opts, err := resolveRerunOpts(job, cfg, nil, "")
-
-	require.NoError(t, err)
-	assert.Empty(t, opts.Model)
-	assert.Empty(t, opts.Provider)
-}
-
-func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithStoredBackup(t *testing.T) {
-	t.Setenv("PATH", "")
-	mainRepo := t.TempDir()
-
-	job := &storage.ReviewJob{
-		Agent:       "claude-code",
-		BackupAgent: "test",
-		JobType:     storage.JobTypeReview,
-		ReviewType:  config.ReviewTypeDefault,
-		Reasoning:   "thorough",
-		RepoPath:    mainRepo,
-	}
-
-	opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
-
-	require.NoError(t, err)
-	assert.Empty(t, opts.Model)
-	assert.Empty(t, opts.Provider)
 }
 
 // TestHandleAddCommentToJobStates tests that comments can be added to jobs

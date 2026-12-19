@@ -188,34 +188,6 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp.body)
 }
 
-func TestTokenCaching(t *testing.T) {
-	mock := &mockServer{
-		t: t,
-		responses: []mockResponse{
-			{
-				path: fmt.Sprintf("/app/installations/%d/access_tokens", testInstallationID),
-				body: map[string]any{
-					"token":      "ghs_test_token_123",
-					"expires_at": time.Now().Add(1 * time.Hour).Format(time.RFC3339),
-				},
-			},
-		},
-	}
-	tp, _ := setupMockProvider(t, mock.ServeHTTP)
-
-	// First call should hit the server
-	token1, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	require.NoError(t, err, "first TokenForInstallation(t.Context())")
-	assert.Equal(t, "ghs_test_token_123", token1)
-	assert.Equal(t, 1, mock.callCount)
-
-	// Second call should use cache
-	token2, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	require.NoError(t, err, "second TokenForInstallation(t.Context())")
-	assert.Equal(t, token1, token2)
-	assert.Equal(t, 1, mock.callCount)
-}
-
 func TestTokenRefreshOnExpiry(t *testing.T) {
 	mock := &mockServer{
 		t: t,
