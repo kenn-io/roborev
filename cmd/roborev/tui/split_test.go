@@ -1718,15 +1718,19 @@ func TestPaneLogOutputReplacesOnNonIncrementalFetch(t *testing.T) {
 }
 
 // TestPaneLogCompletionTriggersReviewFetch covers the running->done swap:
-// once the job stops streaming, the pane reconciles via a review fetch.
+// once the job stops streaming, the pane reconciles via a review fetch and
+// drops a stale log error.
 func TestPaneLogCompletionTriggersReviewFetch(t *testing.T) {
 	t.Parallel()
-	m := splitModel(withSelection(0, 3))
+	m := splitModel(withSelection(0, 3)) // job 3: running
 	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
+	m.splitDetailErr = errors.New("stale log error")
 	// hasMore=false: job stopped streaming -- reconcile via a review fetch.
 	res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 3, seq: 5, hasMore: false})
-	assert.False(t, res.(model).paneLog.streaming)
+	got := res.(model)
+	assert.False(t, got.paneLog.streaming)
 	assert.NotNil(t, cmd)
+	assert.NoError(t, got.splitDetailErr)
 }
 
 // TestPaneLogTickRefetchesWhileRunning covers handlePaneLogTickMsg: a
@@ -2572,19 +2576,6 @@ func TestSplitReconcileDetailClearsStaleSplitDetailErr(t *testing.T) {
 	m.splitDetailErr = errors.New("stale error from a previous attempt")
 
 	got, cmd := m.splitReconcileDetail()
-	assert.NotNil(cmd)
-	assert.NoError(got.splitDetailErr)
-}
-
-func TestPaneLogCompletionClearsStaleSplitDetailErr(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := splitModel(withSelection(0, 3)) // job 3: running
-	m.paneLog.jobID, m.paneLog.seq, m.paneLog.streaming = 3, 5, true
-	m.splitDetailErr = errors.New("stale log error")
-
-	res, cmd := m.handlePaneLogOutputMsg(paneLogOutputMsg{jobID: 3, seq: 5, hasMore: false})
-	got := res.(model)
 	assert.NotNil(cmd)
 	assert.NoError(got.splitDetailErr)
 }

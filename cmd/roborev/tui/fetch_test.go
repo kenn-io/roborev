@@ -32,13 +32,10 @@ func TestListJobsParamsRepeatedRepo(t *testing.T) {
 		[]string{"/path/to/backend-dev", "/path/to/backend-prod"},
 		query.Repo,
 	)
-}
 
-func TestListJobsParamsNoRepo(t *testing.T) {
-	t.Parallel()
-	query := listJobsQuery(neturl.Values{})
+	query = listJobsQuery(neturl.Values{})
 	require.NotNil(t, query)
-	assert.Nil(t, query.Repo, "absent repo means no filter")
+	assert.Nil(query.Repo, "absent repo means no filter")
 }
 
 // A display name spanning multiple repos must scope the jobs query

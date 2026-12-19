@@ -510,21 +510,6 @@ func TestTUIStatusResponseClearsLoadingFlag(t *testing.T) {
 	assert.False(m3.loadingStatus, "statusErrMsg should clear loadingStatus")
 }
 
-func TestTUIFixJobsResponseClearsLoadingFlag(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.loadingFixJobs = true
-
-	m2, _ := updateModel(t, m, fixJobsMsg{jobs: []storage.ReviewJob{makeJob(1)}})
-	assert.False(m2.loadingFixJobs, "fixJobsMsg should clear loadingFixJobs")
-
-	// Error path should also clear the flag.
-	m.loadingFixJobs = true
-	m3, _ := updateModel(t, m, fixJobsMsg{err: fmt.Errorf("connection refused")})
-	assert.False(m3.loadingFixJobs, "fixJobsMsg with error should clear loadingFixJobs")
-}
-
 func TestTUIFixJobsStaleFlagTriggersFollowUp(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -552,6 +537,10 @@ func TestTUIFixJobsStaleFlagTriggersFollowUp(t *testing.T) {
 	assert.True(m4.loadingFixJobs, "should re-dispatch on error when stale")
 	assert.False(m4.fixJobsStale, "stale flag should be cleared on error path")
 	assert.NotNil(cmd, "should return follow-up command on error path")
+
+	// Without the stale flag, the error path just clears the loading flag.
+	m5, _ := updateModel(t, m4, fixJobsMsg{err: fmt.Errorf("connection refused")})
+	assert.False(m5.loadingFixJobs, "fixJobsMsg with error should clear loadingFixJobs")
 }
 
 func TestTUIStatusStaleFlagTriggersFollowUp(t *testing.T) {
@@ -1214,18 +1203,6 @@ func TestNewModelLoadsMouseDisabledFromConfig(t *testing.T) { //nolint:parallelt
 	require.Equal(t, tea.MouseModeNone, m.View().MouseMode)
 }
 
-func TestNewModelLoadsSplitListWidthFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
-	tmpDir := setupTuiTestEnv(t)
-
-	configPath := filepath.Join(tmpDir, "config.toml")
-	require.NoError(t, os.WriteFile(configPath, []byte("[tui]\nsplit_list_width = 72\n"), 0o644), "write config")
-
-	m := newModel(testEndpoint)
-	t.Cleanup(func() { close(m.sseStop) })
-	assert.Equal(t, 72, m.splitListWidth,
-		"expected newModel to load tui.split_list_width from config")
-}
-
 func TestNewModelLoadsLayoutFromConfig(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
 	tests := []struct {
 		value      string
@@ -1240,11 +1217,12 @@ func TestNewModelLoadsLayoutFromConfig(t *testing.T) { //nolint:paralleltest // 
 	for _, tt := range tests {
 		t.Run(tt.value, func(t *testing.T) {
 			tmpDir := setupTuiTestEnv(t)
-			body := fmt.Sprintf("[tui]\nlayout = %q\n", tt.value)
+			body := fmt.Sprintf("[tui]\nlayout = %q\nsplit_list_width = 72\n", tt.value)
 			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.toml"), []byte(body), 0o644))
 
 			m := newModel(testEndpoint)
 			t.Cleanup(func() { close(m.sseStop) })
+			assert.Equal(t, 72, m.splitListWidth, "newModel loads tui.split_list_width from config")
 			assert.Equal(t, tt.wantLocked, m.layoutLocked)
 			if tt.wantLocked {
 				assert.Equal(t, tt.wantLayout, m.preferredLayout)
