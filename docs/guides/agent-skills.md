@@ -417,18 +417,23 @@ Skills are installed as agent-specific configuration:
 - **Hermes**: `$HERMES_HOME/skills/` or `~/.hermes/skills/`
 - **omp**: `~/.omp/agent/skills/`, or the directory chosen by `OMP_PROFILE`,
     `PI_PROFILE`, `PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR`
+- **Pi**: `~/.pi/agent/skills/`, or `PI_CODING_AGENT_DIR/skills/`
 - **Qwen**: `$QWEN_HOME/skills/` or `~/.qwen/skills/`
+- **ZCode**: `~/.zcode/skills/`
 
 The same resolved directories are used when installing, updating, and checking
-skill status. Agent-hook config discovery is supplied by kit and honors each
-harness's home variable, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-`COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. For omp, kit
-reads `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, and `PI_CODING_AGENT_DIR`;
-an invalid profile name is an error, not a fallback to `~/.omp/agent`. Without
+skill status. Agent-hook config discovery is supplied by kit for kit profiles
+and implemented locally for Pi, Grok Build, and ZCode, honoring each harness's
+home variable, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`,
+`GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. For omp, kit reads
+`PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, and `PI_CODING_AGENT_DIR`; an
+invalid profile name is an error, not a fallback to `~/.omp/agent`. Without
 `--agent omp`, that error is reported only when the `omp` executable is on
 `PATH` or omp's config root (`~/.omp`) exists. When only `PI_CODING_AGENT_DIR`
 selects the omp directory, `skills install` and `mcp install` detect omp only if
-the `omp` executable is on `PATH`. Custom paths supplied with
+the `omp` executable is on `PATH`. Pi shares `PI_CODING_AGENT_DIR` with omp and
+treats it as Pi evidence only when `pi`/`pi-bolt` is on `PATH` or roborev's Pi
+extension or skills are already installed there. Custom paths supplied with
 `roborev agent skills install --path` are direct, user-managed destinations and
 are not included in skill status or update operations.
 

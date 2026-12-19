@@ -199,8 +199,8 @@ export default function (pi) {
 		guarded(async (event, ctx) => {
 			// Older Pi releases omit messageType on BeforeAgentStartEvent.
 			if (event.messageType && event.messageType !== "user") return undefined;
-			stopHookActive = false;
 			if (typeof event.prompt !== "string" || !event.prompt) return undefined;
+			stopHookActive = false;
 			const payload = {
 				hook_event_name: "UserPromptSubmit",
 				...sessionFields(ctx),
@@ -213,7 +213,7 @@ export default function (pi) {
 				ctx.signal,
 			);
 			if (failure) {
-				notify(ctx, failure);
+				if (!ctx.signal?.aborted) notify(ctx, failure);
 				return undefined;
 			}
 			const context = additionalContextOf(response);
@@ -246,7 +246,7 @@ export default function (pi) {
 				false,
 				ctx.signal,
 			);
-			if (failure) notify(ctx, failure);
+			if (failure && !ctx.signal?.aborted) notify(ctx, failure);
 			return undefined;
 		}),
 	);
@@ -278,7 +278,7 @@ export default function (pi) {
 			}
 			const { failure, response } = await runCommand(payload, timeoutFor(name), true, ctx.signal);
 			if (failure) {
-				notify(ctx, failure);
+				if (!ctx.signal?.aborted) notify(ctx, failure);
 				return undefined;
 			}
 			const context = additionalContextOf(response);
@@ -305,7 +305,7 @@ export default function (pi) {
 			};
 			const { failure, response } = await runCommand(payload, timeoutFor("Stop"), true, ctx.signal);
 			if (failure) {
-				notify(ctx, failure);
+				if (!ctx.signal?.aborted) notify(ctx, failure);
 				return undefined;
 			}
 			const reminder = stopReminderOf(response);

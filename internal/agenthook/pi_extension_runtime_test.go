@@ -138,6 +138,8 @@ assert.deepEqual(result.entries[0], {
 	content: "STOP_MSG",
 	display: false,
 });
+// A legacy continuation event without messageType or prompt must not clear stopHookActive.
+assert.equal(await fire("before_agent_start", {}), undefined);
 assert.equal(await fire("agent_before_settle", { outcome: "completed", entries: [], continue: false, context: {} }), undefined);
 await fire("input", { type: "input", source: "interactive", text: "again" });
 result = await fire("agent_before_settle", { outcome: "completed", entries: [], continue: false, context: {} });
@@ -159,6 +161,10 @@ assert.equal(logged[5].stop_hook_active, false);
 assert.equal(logged[5].last_assistant_message, "done");
 assert.equal(logged[6].stop_hook_active, true);
 assert.equal(logged[7].stop_hook_active, false);
+// A deliberately aborted hook call fails open without a red error notification.
+const beforeAbortCalls = calls().length;
+assert.equal(await fire("tool_result", { toolName: "bash", toolCallId: "cancel", input: {}, content: [], isError: false }, { ...ctx, signal: AbortSignal.abort() }), undefined);
+assert.equal(calls().length, beforeAbortCalls);
 assert.deepEqual(notified, []);
 console.log("PI_EXTENSION_RUNTIME_OK");
 `
