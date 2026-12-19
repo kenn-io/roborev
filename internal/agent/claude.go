@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -811,6 +812,12 @@ func (a *ClaudeAgent) schemaEnv(ctx context.Context, baseEnv []string, isolated 
 	return env, nil
 }
 
+// repoEnviron returns the process environment as exec.Cmd.Environ reports it
+// once Dir is repoPath, so PWD names the reviewed repo, not the daemon's cwd.
+func repoEnviron(repoPath string) []string {
+	return (&exec.Cmd{Dir: repoPath}).Environ()
+}
+
 func (a *ClaudeAgent) runSchema(
 	ctx context.Context,
 	repoPath, prompt string,
@@ -839,7 +846,7 @@ func (a *ClaudeAgent) classifyWithSchema(ctx context.Context, repoPath, gitRef, 
 	} else {
 		args = withUntrustedCheckoutArgs(ctx, args)
 	}
-	env, err := a.schemaEnv(ctx, os.Environ(), isolated)
+	env, err := a.schemaEnv(ctx, repoEnviron(repoPath), isolated)
 	if err != nil {
 		return nil, err
 	}
@@ -885,7 +892,7 @@ func (a *ClaudeAgent) ReviewWithSchema(
 	args = withUntrustedCheckoutArgs(ctx, args)
 	args = append(args, "--json-schema", string(schema))
 
-	env, err := buildClaudeEnv(os.Environ(), model, baseURL)
+	env, err := buildClaudeEnv(repoEnviron(repoPath), model, baseURL)
 	if err != nil {
 		return nil, err
 	}

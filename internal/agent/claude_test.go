@@ -1211,3 +1211,38 @@ func TestNpmClaudeExe(t *testing.T) {
 	assert.Equal(t, bare, npmClaudeExe(bare), "shim without layout")
 	assert.Equal(t, exe, npmClaudeExe(exe), "exe")
 }
+
+func TestClaudeSchemaRunsSetPWDToRepo(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(context.Context, *ClaudeAgent, string) error
+	}{
+		{name: "classify", call: func(ctx context.Context, a *ClaudeAgent, repo string) error {
+			_, err := a.ClassifyWithSchema(ctx, repo, "HEAD", "classify", jsontext.Value(`{"type":"object"}`), nil)
+			return err
+		}},
+		{name: "review", call: func(ctx context.Context, a *ClaudeAgent, repo string) error {
+			_, err := a.ReviewWithSchema(ctx, repo, "HEAD", "review", jsontext.Value(`{"type":"object"}`), nil)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pwdFile := filepath.Join(t.TempDir(), "pwd")
+			script := fmt.Sprintf(`#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; --help) echo 'usage: claude --tools'; exit 0;; esac
+printf '%%s' "$PWD" > %q
+echo '{"type":"result","result":"{}"}'
+`, pwdFile)
+			// The shell keeps an inherited PWD only when it names its cwd, and
+			// otherwise falls back to the resolved path. Reaching the repo
+			// through a symlink makes only a PWD of repoPath survive.
+			repo := filepath.Join(t.TempDir(), "repo-link")
+			require.NoError(t, os.Symlink(t.TempDir(), repo))
+			require.NoError(t, tt.call(t.Context(), NewClaudeAgent(writeTempCommand(t, script)), repo))
+			got, err := os.ReadFile(pwdFile)
+			require.NoError(t, err)
+			assert.Equal(t, repo, string(got))
+		})
+	}
+}
