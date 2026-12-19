@@ -140,3 +140,34 @@ it("does not block later review actions after a comment preflight read fails", a
     store.dispose();
   }
 });
+
+it("cancels sibling review reads when a required read fails", async () => {
+  const pendingSignals: AbortSignal[] = [];
+  const pending = (_params: unknown, init?: { signal?: AbortSignal }) => {
+    pendingSignals.push(init!.signal!);
+    return new Promise<never>(() => {});
+  };
+  const api = {
+    getReview: vi.fn(() => Promise.reject(new Response(null, { status: 500 }))),
+    getReviewProjection: vi.fn(pending),
+    listJobs: vi.fn(pending),
+  };
+  const store = createReviewStore({
+    api: api as never,
+    owner: "review-read-failure",
+  });
+  try {
+    store.setSelectedJobId(1);
+    void store.loadReview(1);
+    await vi.waitFor(() =>
+      expect(store.getError()).toBe("Failed to load review"),
+    );
+    expect(pendingSignals).toHaveLength(2);
+    expect(pendingSignals.map((signal) => signal.aborted)).toEqual([
+      true,
+      true,
+    ]);
+  } finally {
+    store.dispose();
+  }
+});

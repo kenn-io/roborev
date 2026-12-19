@@ -96,6 +96,24 @@ export function createReviewStore(opts: ReviewStoreOptions = {}) {
 
   async function fetchReviewAuthority(
     jobId: number,
+    parentSignal: AbortSignal,
+  ): Promise<ReviewAuthority> {
+    // The parallel reads share a child signal, so a failed required read
+    // cancels its siblings instead of leaving them running.
+    const reads = new AbortController();
+    const abortReads = () => reads.abort();
+    if (parentSignal.aborted) reads.abort();
+    else parentSignal.addEventListener("abort", abortReads, { once: true });
+    try {
+      return await fetchReviewAuthorityReads(jobId, reads.signal);
+    } finally {
+      parentSignal.removeEventListener("abort", abortReads);
+      reads.abort();
+    }
+  }
+
+  async function fetchReviewAuthorityReads(
+    jobId: number,
     signal: AbortSignal,
   ): Promise<ReviewAuthority> {
     const readJob = (attemptSignal: AbortSignal) =>
