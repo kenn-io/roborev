@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     EmptyState,
     IconButton,
@@ -231,7 +232,9 @@
   $effect(() => {
     const jobs = stores.roborevJobs;
     if (!jobs || !stores.roborevDaemon?.isAvailable()) return;
-    void jobs.loadJobs();
+    // Loading reads the filters; untracked, a submitted search does not rerun
+    // this effect, which would abort that search and replace it silently.
+    untrack(() => void jobs.loadJobs());
     return () => jobs.stopJobs();
   });
 
