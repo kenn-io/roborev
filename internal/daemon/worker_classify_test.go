@@ -499,4 +499,3 @@ func TestClassifySkipMarkFailureMarksJobFailed(t *testing.T) {
 		})
 	}
 }
-

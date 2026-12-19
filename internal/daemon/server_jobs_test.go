@@ -1938,58 +1938,43 @@ func TestHandleEnqueueCompactReasoning(t *testing.T) {
 }
 
 func TestHandleEnqueueRejectsCustomReviewWithUnsupportedAgent(t *testing.T) {
-	repoDir := t.TempDir()
-	testutil.InitTestGitRepo(t, repoDir)
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repoDir, ".roborev.toml"),
-		[]byte("[review.types.custom]\ntemplate = \"custom.tmpl\"\n"),
-		0o644,
-	))
-
-	db, _ := testutil.OpenTestDBWithDir(t)
-	server := NewServer(db, config.DefaultConfig(), "")
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
-		RepoPath:   repoDir,
-		GitRef:     "HEAD",
-		Agent:      "test",
-		ReviewType: "custom",
-	}))
-
-	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "does not support schema-constrained reviews")
-	queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
-	assert.Zero(t, queued)
-}
-
-func TestHandleEnqueueRejectsCustomReviewWithUnsupportedBackupAgent(t *testing.T) {
-	t.Parallel()
 	const primaryName = "structured-enqueue-primary"
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{name: primaryName})
+	for _, tc := range []struct {
+		name, agent, backup, want string
+	}{
+		{"primary", "test", "", "does not support schema-constrained reviews"},
+		{"backup", primaryName, "test", "invalid backup agent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitTestGitRepo(t, repoDir)
+			require.NoError(t, os.WriteFile(
+				filepath.Join(repoDir, ".roborev.toml"),
+				[]byte("[review.types.custom]\ntemplate = \"custom.tmpl\"\n"),
+				0o644,
+			))
 
-	repoDir := t.TempDir()
-	testutil.InitTestGitRepo(t, repoDir)
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repoDir, ".roborev.toml"),
-		[]byte("[review.types.custom]\ntemplate = \"custom.tmpl\"\n"),
-		0o644,
-	))
+			db, _ := testutil.OpenTestDBWithDir(t)
+			cfg := config.DefaultConfig()
+			if tc.backup != "" {
+				cfg.ReviewAgent = tc.agent
+				cfg.DefaultBackupAgent = tc.backup
+			}
+			server := NewServer(db, cfg, "")
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+				RepoPath:   repoDir,
+				GitRef:     "HEAD",
+				Agent:      tc.agent,
+				ReviewType: "custom",
+			}))
 
-	db, _ := testutil.OpenTestDBWithDir(t)
-	cfg := config.DefaultConfig()
-	cfg.ReviewAgent = primaryName
-	cfg.DefaultBackupAgent = "test"
-	server := NewServer(db, cfg, "")
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
-		RepoPath:   repoDir,
-		GitRef:     "HEAD",
-		Agent:      primaryName,
-		ReviewType: "custom",
-	}))
-
-	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "invalid backup agent")
-	queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
-	assert.Zero(t, queued)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tc.want)
+			queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
+			assert.Zero(t, queued)
+		})
+	}
 }
 
 func TestHandleEnqueueUsesConfiguredReviewReasoning(t *testing.T) {
