@@ -1053,3 +1053,32 @@ func TestSplitPanelMemberJobKeepsSynthesisBlockedUntilHalvesFinish(t *testing.T)
 	require.NoError(t, err)
 	assert.False(released.ClaimBlocked, "synthesis runs once the halves are terminal")
 }
+
+func TestSplitPanelMemberJobRefusesCanceledRun(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+
+	repo := createRepo(t, db, "/tmp/ci-panels-split-canceled")
+	created, _, synth, err := db.CreateCIPanelRun("o/r", 10, "h",
+		[]EnqueueOpts{{RepoID: repo.ID, GitRef: "b..h", Agent: "test", JobType: JobTypeRange}},
+		EnqueueOpts{RepoID: repo.ID, GitRef: "b..h", Agent: "test"})
+	require.NoError(t, err)
+	require.True(t, created)
+	member, err := db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.NotNil(t, member)
+	require.NoError(t, db.CancelJob(synth.ID))
+
+	split, parts, err := db.SplitPanelMemberJob(t.Context(), member, "w1", []string{"one", "two"}, "split reason")
+	require.ErrorIs(t, err, ErrPanelRunCanceled)
+	assert.False(split)
+	assert.Empty(parts)
+	still, err := db.GetJobByID(member.ID)
+	require.NoError(t, err)
+	assert.Equal(JobStatusRunning, still.Status, "the member's attempt is left for the worker to end")
+	next, err := db.ClaimJob("w1")
+	require.NoError(t, err)
+	assert.Nil(next, "a canceled run gets no new members")
+}

@@ -230,7 +230,7 @@ func TestPanelCommitStatus(t *testing.T) {
 				member("codex", "security", "failed", reviewpkg.TooLargeErrorPrefix+"too big"),
 			},
 			wantState: "failure",
-			wantDesc:  "Review incomplete (2/3 jobs could not read the whole change)",
+			wantDesc:  "Review complete (2/3 jobs could not read the whole change)",
 		},
 		{
 			name: "too-large beside another failure stays generic",

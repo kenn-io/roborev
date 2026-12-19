@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log"
 
 	"go.kenn.io/roborev/internal/prompt"
@@ -32,7 +33,7 @@ func (wp *WorkerPool) failPromptTooLarge(
 			split, jobs, err := wp.db.SplitPanelMemberJob(
 				context.WithoutCancel(ctx), job, workerID, parts[:], splitReviewReason,
 			)
-			if err != nil {
+			if err != nil && !errors.Is(err, storage.ErrPanelRunCanceled) {
 				log.Printf("[%s] Job %d: split review: %v", workerID, job.ID, err)
 			}
 			if split {
@@ -49,4 +50,40 @@ func (wp *WorkerPool) failPromptTooLarge(
 		}
 		wp.failoverOrFailNonRetryableAgentLocked(workerID, job, agentName, errorMsg)
 	})
+}
+
+// isSplitMember reports whether a panel member was replaced by reviews of
+// parts of its diff.
+func isSplitMember(status, skipReason string) bool {
+	return status == string(storage.JobStatusSkipped) && skipReason == splitReviewReason
+}
+
+// configuredPanelMembers returns one member per configured panel slot. The
+// parts that replaced a split member share its slot and come after it, so they
+// are dropped and the split member stands for the whole slot again.
+func configuredPanelMembers(members []storage.ReviewJob) []storage.ReviewJob {
+	type slot struct {
+		name  string
+		index int
+	}
+	split := make(map[slot]int64)
+	for _, m := range members {
+		if isSplitMember(string(m.Status), m.SkipReason) {
+			key := slot{m.PanelMemberName, m.PanelMemberIndex}
+			if first, ok := split[key]; !ok || m.ID < first {
+				split[key] = m.ID
+			}
+		}
+	}
+	if len(split) == 0 {
+		return members
+	}
+	kept := make([]storage.ReviewJob, 0, len(members))
+	for _, m := range members {
+		if first, ok := split[slot{m.PanelMemberName, m.PanelMemberIndex}]; ok && m.ID > first {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return kept
 }

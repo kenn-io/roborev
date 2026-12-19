@@ -3139,7 +3139,7 @@ func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string)
 		state = "failure"
 		desc = fmt.Sprintf("Review complete (%d/%d jobs failed)", realFailures, len(members))
 		if tooLarge := countRequiredTooLarge(results); tooLarge == realFailures {
-			desc = fmt.Sprintf("Review incomplete (%d/%d jobs could not read the whole change)", realFailures, len(members))
+			desc = fmt.Sprintf("Review complete (%d/%d jobs could not read the whole change)", realFailures, len(members))
 		}
 	case skippedTotal > 0:
 		desc = fmt.Sprintf("Review complete (%d agent(s) skipped)", skippedTotal)
@@ -4554,7 +4554,7 @@ func formatPanelReviewerCounts(members []storage.BatchReviewResult) []string {
 func formatPanelReviewerStatus(member storage.BatchReviewResult) string {
 	result := toReviewResult(member)
 	switch {
-	case result.Skipped && member.SkipReason == splitReviewReason:
+	case isSplitMember(member.Status, member.SkipReason):
 		return "split"
 	case result.Skipped || result.Status == reviewpkg.ResultSkipped:
 		return "skipped"
