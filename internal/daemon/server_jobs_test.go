@@ -116,20 +116,12 @@ func TestListJobsFindingCountsHTTP(t *testing.T) {
 	require.Len(t, idWithoutCounts.Jobs, 1)
 	assert.Nil(t, idWithoutCounts.Jobs[0].FindingCounts)
 
-	runUUID := testUUID("daemon-finding-panel")
-	members, _, err := db.EnqueuePanelRun(
-		[]storage.EnqueueOpts{{
-			RepoID: repo.ID, GitRef: "panel-head", Agent: "test",
-			JobType: storage.JobTypeReview, PanelRunUUID: &runUUID,
-			PanelRole: storage.PanelRoleMember, PanelName: "review",
-			PanelMemberName: "member", PanelMemberIndex: 0,
-		}},
-		storage.EnqueueOpts{
-			RepoID: repo.ID, GitRef: "panel-head", Agent: "test",
-			JobType: storage.JobTypeSynthesis, PanelRunUUID: &runUUID,
-			PanelRole: storage.PanelRoleSynthesis, PanelName: "review",
-		},
-	)
+	memberOpts, synthOpts := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "panel-head", Agent: "test",
+		JobType: storage.JobTypeReview, PanelName: "review",
+	}, 1)
+	runUUID := *synthOpts.PanelRunUUID
+	members, _, err := db.EnqueuePanelRun(memberOpts, synthOpts)
 	require.NoError(t, err)
 	require.Len(t, members, 1)
 	_, err = db.ClaimJob("daemon-panel-worker")
