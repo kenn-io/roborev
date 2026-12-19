@@ -589,11 +589,7 @@ func TestTUIHideClosedMalformedConfigNotOverwritten(t *testing.T) { //nolint:par
 	// Write malformed TOML that LoadGlobal will fail to parse
 	malformed := []byte(`this is not valid toml {{{`)
 	configPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(configPath, malformed, 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write malformed config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, malformed, 0o644), "write malformed config")
 
 	m := newModel(testEndpoint)
 	t.Cleanup(func() { close(m.sseStop) })
@@ -1210,11 +1206,7 @@ func TestNewModelLoadsMouseDisabledFromConfig(t *testing.T) { //nolint:parallelt
 	tmpDir := setupTuiTestEnv(t)
 
 	configPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(configPath, []byte("mouse_enabled = false\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, []byte("mouse_enabled = false\n"), 0o644), "write config")
 
 	m := newModel(testEndpoint)
 	t.Cleanup(func() { close(m.sseStop) })
@@ -1226,11 +1218,7 @@ func TestNewModelLoadsSplitListWidthFromConfig(t *testing.T) { //nolint:parallel
 	tmpDir := setupTuiTestEnv(t)
 
 	configPath := filepath.Join(tmpDir, "config.toml")
-	if err := os.WriteFile(configPath, []byte("[tui]\nsplit_list_width = 72\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, []byte("[tui]\nsplit_list_width = 72\n"), 0o644), "write config")
 
 	m := newModel(testEndpoint)
 	t.Cleanup(func() { close(m.sseStop) })
@@ -1375,11 +1363,7 @@ func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROB
 		tmpDir := setupTuiTestEnv(t)
 
 		configPath := filepath.Join(tmpDir, "config.toml")
-		if err := os.WriteFile(configPath, []byte("hide_addressed_by_default = true\n"), 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "write config: %v", err)
-		}
+		require.NoError(t, os.WriteFile(configPath, []byte("hide_addressed_by_default = true\n"), 0o644), "write config")
 
 		m := newModel(testEndpoint)
 		t.Cleanup(func() { close(m.sseStop) })
@@ -1637,11 +1621,7 @@ func TestTUIHideClosed(t *testing.T) { //nolint:paralleltest // os.Setenv of ROB
 		// Write a valid config with the hide-closed default enabled
 		validConfig := []byte("hide_addressed_by_default = true\n")
 		configPath := filepath.Join(tmpDir, "config.toml")
-		if err := os.WriteFile(configPath, validConfig, 0o644); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "write config: %v", err)
-		}
+		require.NoError(t, os.WriteFile(configPath, validConfig, 0o644), "write config")
 
 		m := newModel(testEndpoint)
 		t.Cleanup(func() { close(m.sseStop) })
