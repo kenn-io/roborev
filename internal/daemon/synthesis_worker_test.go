@@ -124,11 +124,7 @@ func registerNeverCalledAgent(t *testing.T, name string, called *bool) {
 
 func TestAllMembersPassedIgnoresAllowedFailure(t *testing.T) {
 	results := []reviewpkg.ReviewResult{
-		{
-			Status:  reviewpkg.ResultDone,
-			Output:  "High: no actionable findings.",
-			Verdict: storage.VerdictPass,
-		},
+		{Status: reviewpkg.ResultDone, Output: "High: no actionable findings.", Verdict: storage.VerdictPass},
 		{Status: reviewpkg.ResultFailed, Error: "pi host disappeared", AllowFailure: true},
 	}
 	succeeded := filterSucceeded(results)

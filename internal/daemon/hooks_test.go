@@ -534,10 +534,7 @@ func TestHookRunnerFiresHooks(t *testing.T) {
 
 	cfg := &config.Config{
 		Hooks: []config.HookConfig{
-			{
-				Event:   "review.completed",
-				Command: touchCmd(markerFile),
-			},
+			{Event: "review.completed", Command: touchCmd(markerFile)},
 		},
 	}
 
@@ -600,10 +597,7 @@ func TestHookRunnerWorkingDirectory(t *testing.T) {
 
 	cfg := &config.Config{
 		Hooks: []config.HookConfig{
-			{
-				Event:   "review.failed",
-				Command: pwdCmd(markerFile),
-			},
+			{Event: "review.failed", Command: pwdCmd(markerFile)},
 		},
 	}
 
@@ -650,10 +644,7 @@ func TestHookRunnerNoMatchDoesNotFire(t *testing.T) {
 
 	cfg := &config.Config{
 		Hooks: []config.HookConfig{
-			{
-				Event:   "review.completed",
-				Command: touchCmd(markerFile),
-			},
+			{Event: "review.completed", Command: touchCmd(markerFile)},
 		},
 	}
 
@@ -681,11 +672,7 @@ func TestHookRunnerBranchFilter(t *testing.T) {
 
 	cfg := &config.Config{
 		Hooks: []config.HookConfig{
-			{
-				Event:    "review.completed",
-				Branches: []string{"main"},
-				Command:  touchCmd(markerFile),
-			},
+			{Event: "review.completed", Branches: []string{"main"}, Command: touchCmd(markerFile)},
 		},
 	}
 

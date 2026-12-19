@@ -592,11 +592,7 @@ func TestTokenCostPageHandlesBatchFailures(t *testing.T) {
 			logMessage:          "batch usage lookup",
 			wantDue:             0,
 		},
-		{
-			name:        "batch cancellation leaves candidates due",
-			cancelBatch: true,
-			wantDue:     2,
-		},
+		{name: "batch cancellation leaves candidates due", cancelBatch: true, wantDue: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			worker := newWorkerTestContext(t, 1)

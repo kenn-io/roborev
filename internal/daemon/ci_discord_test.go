@@ -32,16 +32,8 @@ func TestDiscordFailureClass(t *testing.T) {
 			err:  review.OutageErrorPrefix + "429 too many requests",
 			want: "provider/session outage",
 		},
-		{
-			name: "agent timeout",
-			err:  agentTimeoutErrorPrefix + " 30m0s",
-			want: "timeout",
-		},
-		{
-			name: "generic",
-			err:  "agent: model not found",
-			want: "error",
-		},
+		{name: "agent timeout", err: agentTimeoutErrorPrefix + " 30m0s", want: "timeout"},
+		{name: "generic", err: "agent: model not found", want: "error"},
 	}
 
 	for _, tt := range tests {

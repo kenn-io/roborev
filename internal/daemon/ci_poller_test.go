@@ -1893,11 +1893,7 @@ func TestNormalizeIdentityKey(t *testing.T) {
 			identity: "git@ghe.corp.com:acme/widgets.git",
 			want:     "ghe.corp.com/acme/widgets",
 		},
-		{
-			name:     "SCP-style without user@",
-			identity: "ghe.corp.com:acme/widgets.git",
-			want:     "ghe.corp.com/acme/widgets",
-		},
+		{name: "SCP-style without user@", identity: "ghe.corp.com:acme/widgets.git", want: "ghe.corp.com/acme/widgets"},
 		{
 			name:     "HTTPS with .git",
 			identity: "https://ghe.corp.com/acme/widgets.git",
@@ -1908,11 +1904,7 @@ func TestNormalizeIdentityKey(t *testing.T) {
 			identity: "ssh://ghe.corp.com/acme/widgets.git",
 			want:     "ghe.corp.com/acme/widgets",
 		},
-		{
-			name:     "case insensitive",
-			identity: "GIT@GHE.CORP.COM:Acme/Widgets.git",
-			want:     "ghe.corp.com/acme/widgets",
-		},
+		{name: "case insensitive", identity: "GIT@GHE.CORP.COM:Acme/Widgets.git", want: "ghe.corp.com/acme/widgets"},
 		{
 			name:     "HTTPS non-default port preserved",
 			identity: "https://ghe.example.com:8443/acme/widgets.git",
@@ -2296,11 +2288,7 @@ func TestCloneRemoteMatches(t *testing.T) {
 
 func TestFormatPRDiscussionContext_StripsInvalidXMLRunes(t *testing.T) {
 	comments := []ghpkg.PRDiscussionComment{
-		{
-			Author: "alice",
-			Body:   "contains invalid rune \ufffe in body",
-			Source: ghpkg.PRDiscussionSourceIssueComment,
-		},
+		{Author: "alice", Body: "contains invalid rune \ufffe in body", Source: ghpkg.PRDiscussionSourceIssueComment},
 	}
 
 	var formatted string
@@ -2581,42 +2569,13 @@ func TestResolveMinSeverity(t *testing.T) {
 		repo   string
 		want   string
 	}{
-		{
-			name: "empty global, no repo config",
-			want: "",
-		},
-		{
-			name:   "global value used when no repo config",
-			global: "high",
-			want:   "high",
-		},
-		{
-			name:   "repo override takes precedence over global",
-			global: "low",
-			repo:   "critical",
-			want:   "critical",
-		},
-		{
-			name:   "invalid repo value falls back to global",
-			global: "medium",
-			repo:   "bogus",
-			want:   "medium",
-		},
-		{
-			name:   "invalid global value returns empty",
-			global: "bogus",
-			want:   "",
-		},
-		{
-			name:   "empty repo override uses global",
-			global: "high",
-			want:   "high",
-		},
-		{
-			name:   "global value is case-normalized",
-			global: "HIGH",
-			want:   "high",
-		},
+		{name: "empty global, no repo config", want: ""},
+		{name: "global value used when no repo config", global: "high", want: "high"},
+		{name: "repo override takes precedence over global", global: "low", repo: "critical", want: "critical"},
+		{name: "invalid repo value falls back to global", global: "medium", repo: "bogus", want: "medium"},
+		{name: "invalid global value returns empty", global: "bogus", want: ""},
+		{name: "empty repo override uses global", global: "high", want: "high"},
+		{name: "global value is case-normalized", global: "HIGH", want: "high"},
 	}
 
 	for _, tt := range tests {
@@ -2736,14 +2695,7 @@ func TestCIPollerProcessPR_SetsPendingCommitStatus(t *testing.T) {
 
 func TestToReviewResults(t *testing.T) {
 	brs := []storage.BatchReviewResult{
-		{
-			JobID:      1,
-			Agent:      "codex",
-			ReviewType: "security",
-			Output:     "All clear.",
-			Status:     "done",
-			Error:      "",
-		},
+		{JobID: 1, Agent: "codex", ReviewType: "security", Output: "All clear.", Status: "done", Error: ""},
 		{
 			JobID:                 2,
 			Agent:                 "gemini",

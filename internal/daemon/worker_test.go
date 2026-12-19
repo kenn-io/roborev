@@ -1955,60 +1955,15 @@ func TestApplyCodexReviewSettings(t *testing.T) {
 		wantSkills bool
 		wantIgnore bool
 	}{
-		{
-			name:       "single commit review",
-			job:        storage.ReviewJob{JobType: storage.JobTypeReview},
-			wantSkills: true,
-			wantIgnore: true,
-		},
-		{
-			name:       "range review",
-			job:        storage.ReviewJob{JobType: storage.JobTypeRange},
-			wantSkills: true,
-			wantIgnore: true,
-		},
-		{
-			name:       "dirty review",
-			job:        storage.ReviewJob{JobType: storage.JobTypeDirty},
-			wantSkills: true,
-			wantIgnore: true,
-		},
-		{
-			name:       "focused rebuttal",
-			job:        storage.ReviewJob{JobType: storage.JobTypeTask, Source: storage.JobSourceRebuttal},
-			wantSkills: true,
-			wantIgnore: true,
-		},
-		{
-			name:       "non-agentic task job",
-			job:        storage.ReviewJob{JobType: storage.JobTypeTask},
-			wantSkills: true,
-			wantIgnore: true,
-		},
-		{
-			name:       "agentic task job",
-			job:        storage.ReviewJob{JobType: storage.JobTypeTask, Agentic: true},
-			wantSkills: true,
-			wantIgnore: false,
-		},
-		{
-			name:       "compact job",
-			job:        storage.ReviewJob{JobType: storage.JobTypeCompact},
-			wantSkills: true,
-			wantIgnore: true,
-		},
-		{
-			name:       "classify job",
-			job:        storage.ReviewJob{JobType: storage.JobTypeClassify},
-			wantSkills: false,
-			wantIgnore: false,
-		},
-		{
-			name:       "fix job",
-			job:        storage.ReviewJob{JobType: storage.JobTypeFix},
-			wantSkills: true,
-			wantIgnore: false,
-		},
+		{"single commit review", storage.ReviewJob{JobType: storage.JobTypeReview}, true, true},
+		{"range review", storage.ReviewJob{JobType: storage.JobTypeRange}, true, true},
+		{"dirty review", storage.ReviewJob{JobType: storage.JobTypeDirty}, true, true},
+		{"focused rebuttal", storage.ReviewJob{JobType: storage.JobTypeTask, Source: storage.JobSourceRebuttal}, true, true},
+		{"non-agentic task job", storage.ReviewJob{JobType: storage.JobTypeTask}, true, true},
+		{"agentic task job", storage.ReviewJob{JobType: storage.JobTypeTask, Agentic: true}, true, false},
+		{"compact job", storage.ReviewJob{JobType: storage.JobTypeCompact}, true, true},
+		{"classify job", storage.ReviewJob{JobType: storage.JobTypeClassify}, false, false},
+		{"fix job", storage.ReviewJob{JobType: storage.JobTypeFix}, true, false},
 	}
 
 	for _, tt := range tests {
@@ -3439,11 +3394,7 @@ func TestFailOrRetryInner_AgentLimitsSkipRetries(t *testing.T) {
 			errorText:  "quota exhausted, reset after 2h",
 			wantPrefix: review.QuotaErrorPrefix,
 		},
-		{
-			name:      "non-quota error still retries",
-			agentName: "gemini",
-			errorText: "connection reset",
-		},
+		{name: "non-quota error still retries", agentName: "gemini", errorText: "connection reset"},
 		{
 			name:      "codex usage limit",
 			agentName: "codex",
@@ -3684,12 +3635,7 @@ func TestResolveBackupAgent(t *testing.T) {
 		config     config.Config
 		want       string
 	}{
-		{
-			name:     "no backup configured",
-			jobAgent: "test",
-			config:   config.Config{},
-			want:     "",
-		},
+		{name: "no backup configured", jobAgent: "test", config: config.Config{}, want: ""},
 		{
 			name:     "unknown backup agent",
 			jobAgent: "test",

@@ -114,11 +114,7 @@ workflows = [%q]
 		config string
 		want   []want
 	}{
-		{
-			name:   "default config only",
-			config: base,
-			want:   []want{{name: "guard", usedFor: both}},
-		},
+		{name: "default config only", config: base, want: []want{{name: "guard", usedFor: both}}},
 		{
 			name:   "experiment selecting a different panel is listed separately",
 			config: base + fmt.Sprintf(experiment, "review", ".review", `hook_review_panel = "alt"`),

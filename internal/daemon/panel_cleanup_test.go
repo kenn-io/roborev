@@ -203,12 +203,7 @@ func TestExpireTimedOutPanelsLeavesRunAlone(t *testing.T) {
 			},
 			stale: []int{1},
 		},
-		{
-			name:    "zero timeout disables the sweep",
-			timeout: "0",
-			specs:   []jobSpec{done, running},
-			stale:   []int{1},
-		},
+		{name: "zero timeout disables the sweep", timeout: "0", specs: []jobSpec{done, running}, stale: []int{1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
