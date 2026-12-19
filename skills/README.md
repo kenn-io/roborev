@@ -31,8 +31,9 @@ Invoke `$roborev-superpowers <feature-or-spec/plan>` in Codex or
 `/roborev-superpowers <feature-or-spec/plan>` in Claude Code. The skill connects
 Superpowers' spec, linked plan, and TDD execution with Kata task tracking and
 Roborev intent/code reviews. It records verification and review evidence before
-closing work. Superpowers and Kata must be available; goal reviews require Pi or
-a supported Claude reviewer.
+closing work. Implementation requires Superpowers and Kata; goal reviews require
+Pi or a supported Claude reviewer. Design comparison needs neither Kata nor a goal
+reviewer.
 
 See the [engineering workflow](../docs/integrations/goal-review.md) for the full
 example and candidate-gate integration boundaries.

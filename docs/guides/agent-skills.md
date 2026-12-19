@@ -135,10 +135,10 @@ before roborev receives the path. Custom destinations are not tracked by
 Use `/roborev-superpowers` in Claude Code or `$roborev-superpowers` in Codex to
 carry a feature from a specification to a verified implementation. The skill
 connects Superpowers plans, Kata tasks, goal reviews, and code reviews. It can
-resume existing documents and tasks. Superpowers and Kata must be available;
-goal reviews also need a configured Pi reviewer or Claude Code with an Anthropic
-API key or proxy model. See
-[setup and workflow](/docs/integrations/goal-review/).
+resume existing documents and tasks. Implementation requires Superpowers and
+Kata; goal reviews also need a configured Pi reviewer or Claude Code with an
+Anthropic API key or proxy model. Design comparison needs neither Kata nor a
+goal reviewer. See [setup and workflow](/docs/integrations/goal-review/).
 
 ### Set up a custom review
 
