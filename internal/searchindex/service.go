@@ -126,7 +126,8 @@ type canonicalSearchStore interface {
 
 type searchRuntime interface {
 	Health() HealthSnapshot
-	Wake()
+	WakeJob(jobID int64)
+	WakeChanges()
 }
 
 // Service ranks reviews from the disposable sidecar and loads the canonical
@@ -591,7 +592,18 @@ func (service *Service) page(
 	var ranked []rankedHit
 	fused := false
 	repoPaths := map[int64]string{}
-	stale := false
+	var staleJobs map[int64]struct{}
+	staleChanges := false
+	markStaleJob := func(jobID int64) {
+		if jobID <= 0 {
+			staleChanges = true
+			return
+		}
+		if staleJobs == nil {
+			staleJobs = map[int64]struct{}{}
+		}
+		staleJobs[jobID] = struct{}{}
+	}
 	// Load groups in candidate-target batches: stale groups are rare, so the
 	// first batch usually fills the page with one canonical query.
 	batchSize := candidateTarget(limit)
@@ -623,7 +635,7 @@ func (service *Service) page(
 			found := false
 			for _, member := range group.Members {
 				if !live(member) {
-					stale = true
+					markStaleJob(member.JobID)
 					continue
 				}
 				chosen = append(chosen, choice{group: group, member: member, source: sources[member.DocKey]})
@@ -633,8 +645,8 @@ func (service *Service) page(
 				found = true
 				break
 			}
-			if !found {
-				stale = true
+			if !found && len(group.Members) == 0 {
+				staleChanges = true
 			}
 		}
 		contents, err := service.index.mirrorContents(ctx, chunkDocs)
@@ -646,7 +658,8 @@ func (service *Service) page(
 			if !ok {
 				repo, err := service.store.GetRepoByID(item.source.RepoID)
 				if errors.Is(err, sql.ErrNoRows) {
-					stale = true
+					markStaleJob(item.member.JobID)
+					staleChanges = true
 					continue
 				}
 				if err != nil {
@@ -663,9 +676,7 @@ func (service *Service) page(
 			ranked = append(ranked, rankedHit{hit: hit, member: item.member})
 		}
 	}
-	if stale {
-		service.wake()
-	}
+	service.wakeStale(staleJobs, staleChanges)
 	if fused {
 		slices.SortStableFunc(ranked, func(left, right rankedHit) int {
 			if left.hit.Score != right.hit.Score {
@@ -835,9 +846,15 @@ func (service *Service) health() HealthSnapshot {
 	return service.runtime.Health()
 }
 
-func (service *Service) wake() {
-	if service.runtime != nil {
-		service.runtime.Wake()
+func (service *Service) wakeStale(jobIDs map[int64]struct{}, changes bool) {
+	if service.runtime == nil {
+		return
+	}
+	for jobID := range jobIDs {
+		service.runtime.WakeJob(jobID)
+	}
+	if changes {
+		service.runtime.WakeChanges()
 	}
 }
 

@@ -302,6 +302,49 @@ func TestStatusReusesAvailableAgents(t *testing.T) {
 	})
 }
 
+func TestHealthReusesHealthyAgents(t *testing.T) {
+	healthy := storage.ComponentHealth{Name: "agents", Healthy: true}
+	for _, tc := range []struct {
+		name   string
+		health storage.ComponentHealth
+		// wantRuns is the number of checks after startup and three requests.
+		wantRuns int
+	}{
+		{"healthy result is reused", healthy, 1},
+		// Every checkout can review, yet the global config names a missing agent.
+		{"unhealthy result is rechecked by every request", storage.ComponentHealth{Name: "agents", Message: "no agent"}, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newAgentHealthCache()
+				t.Cleanup(c.stop)
+				cfg := config.DefaultConfig()
+				var runs int
+				c.run = func(context.Context, *config.Config) (storage.ComponentHealth, agentAvailability) {
+					runs++
+					return tc.health, agentAvailability{manual: true, automatic: true}
+				}
+				c.start(cfg)
+				c.wait()
+				for range 3 {
+					time.Sleep(30 * time.Second)
+					assert.Equal(t, tc.health, c.observe(cfg))
+					c.wait()
+				}
+				assert.Equal(t, tc.wantRuns, runs)
+
+				time.Sleep(30 * time.Second)
+				c.observe(cfg)
+				c.wait()
+				assert.Equal(t, tc.wantRuns+1, runs, "a result older than availabilityFreshFor is rechecked")
+				c.observe(config.DefaultConfig())
+				c.wait()
+				assert.Equal(t, tc.wantRuns+2, runs, "a reloaded config is rechecked")
+			})
+		})
+	}
+}
+
 func TestStatusRechecksAvailableAgentsAfterSignOut(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = "test"
