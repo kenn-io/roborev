@@ -541,10 +541,7 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 
 		if tc.enterKey != 0 {
 			t.Run(tc.name+" enter disables mouse", func(t *testing.T) {
-				m := newModel(localhostEndpoint, withExternalIODisabled())
-				m.currentView = viewQueue
-				m.height = 30
-				m.width = 80
+				m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 30))
 				if tc.setup != nil {
 					tc.setup(&m)
 				}
@@ -565,10 +562,7 @@ func TestMouseDisabledInContentViews(t *testing.T) {
 		}
 
 		t.Run(tc.name+" exit enables mouse", func(t *testing.T) {
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.currentView = tc.view
-			m.height = 30
-			m.width = 80
+			m := initTestModel(withCurrentView(tc.view), withDimensions(80, 30))
 			if tc.setup != nil {
 				tc.setup(&m)
 			}

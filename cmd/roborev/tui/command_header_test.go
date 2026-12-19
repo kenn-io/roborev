@@ -109,10 +109,7 @@ func TestLogViewTogglesCommandExpand(t *testing.T) {
 
 func TestPromptViewTogglesCommandExpand(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewKindPrompt
-	m.height = 30
-	m.width = 80
+	m := initTestModel(withCurrentView(viewKindPrompt), withDimensions(80, 30))
 	job := makeJob(1, withAgent("test"))
 	m.currentReview = &storage.Review{
 		ID:     1,
@@ -133,10 +130,7 @@ func TestPromptViewTogglesCommandExpand(t *testing.T) {
 
 func TestQueueViewIgnoresCommandExpandKey(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.height = 30
-	m.width = 80
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 30))
 	m.jobs = []storage.ReviewJob{makeJob(1, withAgent("test"))}
 	m.selectedIdx = 0
 
@@ -168,9 +162,7 @@ func TestLogViewRendersFullCommandWhenExpanded(t *testing.T) {
 
 func TestCommandExpansionStateIsIndependentByView(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.height = 30
-	m.width = 12
+	m := initTestModel(withDimensions(12, 30))
 	job := makeJob(1, withAgent("test"))
 	m.jobs = []storage.ReviewJob{job}
 	m.currentReview = &storage.Review{
@@ -198,10 +190,7 @@ func TestCommandExpansionStateIsIndependentByView(t *testing.T) {
 
 func TestPromptViewLabelsCommandToggle(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewKindPrompt
-	m.height = 30
-	m.width = 160
+	m := initTestModel(withCurrentView(viewKindPrompt), withDimensions(160, 30))
 	job := makeJob(1, withAgent("test"))
 	m.currentReview = &storage.Review{
 		ID:     1,

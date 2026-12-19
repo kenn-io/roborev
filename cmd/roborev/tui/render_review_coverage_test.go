@@ -18,9 +18,7 @@ func TestReviewDetailsRenderStoredFileCoverage(t *testing.T) {
 	job := makeJob(42)
 	review := makeReview(1, &job, withReviewOutput("review output"))
 	review.FileCoverage = &storage.ReviewFileCoverage{Reviewed: &zero, Excluded: &excluded}
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width, m.height = 120, 30
-	m.currentReview = review
+	m := initTestModel(withDimensions(120, 30), withReview(review))
 
 	full := stripANSI(m.renderReviewView())
 	assert.Contains(t, full, "0 files reviewed, 3 excluded")
@@ -41,9 +39,7 @@ func TestReviewDetailsRenderLegacyDocument(t *testing.T) {
 	require.NoError(t, err)
 	job := makeJob(42)
 	review := makeReview(1, &job, withReviewOutput(doc.Markdown("")))
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width, m.height = 120, 30
-	m.currentReview = review
+	m := initTestModel(withDimensions(120, 30), withReview(review))
 	full := stripANSI(m.renderReviewView())
 	assert.Contains(t, full, "Unstructured historical review")
 	assert.Contains(t, full, "The write loses data.")

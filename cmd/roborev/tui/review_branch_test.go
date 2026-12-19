@@ -138,10 +138,7 @@ func TestTUIReviewMsgEmptyBranchForRange(t *testing.T) {
 func TestTUIBranchClearedOnFailedJobNavigation(t *testing.T) {
 	t.Parallel()
 	// Test that navigating from a successful review with branch to a failed job clears the branch
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 30
-	m.currentView = viewReview
+	m := initTestModel(withDimensions(100, 30), withCurrentView(viewReview))
 	m.currentBranch = "main" // Cached from previous review
 	m.selectedIdx = 0
 	m.selectedJobID = 1
@@ -167,10 +164,7 @@ func TestTUIBranchClearedOnFailedJobNavigation(t *testing.T) {
 func TestTUIBranchClearedOnFailedJobEnter(t *testing.T) {
 	t.Parallel()
 	// Test that pressing Enter on a failed job clears the branch
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 30
-	m.currentView = viewQueue
+	m := initTestModel(withDimensions(100, 30), withCurrentView(viewQueue))
 	m.currentBranch = "feature/old" // Stale from previous review
 	m.selectedIdx = 0
 	m.selectedJobID = 1
@@ -193,10 +187,7 @@ func TestTUIRenderQueueViewBranchFilterOnlyNoPanic(t *testing.T) {
 	t.Parallel()
 	// Test that renderQueueView doesn't panic when branch filter is active
 	// but repo filter is empty (regression test for index out of range)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 30
-	m.currentView = viewQueue
+	m := initTestModel(withDimensions(100, 30), withCurrentView(viewQueue))
 	m.activeBranchFilter = "feature"
 	m.activeRepoFilter = nil // Empty repo filter
 	m.filterStack = []string{"branch"}

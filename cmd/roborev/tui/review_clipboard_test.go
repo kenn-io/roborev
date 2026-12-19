@@ -34,12 +34,10 @@ func TestTUIYankCopyFromReviewView(t *testing.T) {
 	t.Parallel()
 	mock := &mockClipboard{}
 
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.clipboard = mock
-	m.currentView = viewReview
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("This is the review content to copy"))
+	m := initTestModel(withClipboard(mock), withCurrentView(viewReview),
+		withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("This is the review content to copy"))))
 
-	m, cmd := pressKey(m, 'y')
+	_, cmd := pressKey(m, 'y')
 
 	assert.NotNil(t, cmd, "Expected a command to be returned")
 
@@ -77,12 +75,7 @@ func TestTUIYankCopyShowsFlashMessage(t *testing.T) {
 			t.Parallel()
 			assert := assert.New(t)
 			var buf bytes.Buffer
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.clipboard = tc.clipboard(&buf)
-			m.currentView = viewReview
-			m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
-			m.width = 80
-			m.height = 24
+			m := initTestModel(withClipboard(tc.clipboard(&buf)), withCurrentView(viewReview), withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))), withDimensions(80, 24))
 
 			m, cmd := pressKey(m, 'y')
 			require.NotNil(t, cmd)
@@ -100,10 +93,7 @@ func TestTUIYankCopyShowsFlashMessage(t *testing.T) {
 func TestTUIYankCopyShowsErrorOnFailure(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.width = 80
-	m.height = 24
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 24))
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withRef("abc123"), withAgent("test"), withStatus(storage.JobStatusDone)),
 	}
@@ -149,12 +139,7 @@ func TestTUIYankFromQueueSendsReviewToTerminalClipboard(t *testing.T) {
 
 func TestTUIYankFlashViewNotAffectedByViewChange(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.clipboard = &mockClipboard{}
-	m.currentView = viewQueue
-	m.width = 80
-	m.height = 24
-	m.currentReview = makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))
+	m := initTestModel(withClipboard(&mockClipboard{}), withCurrentView(viewQueue), withDimensions(80, 24), withReview(makeReview(1, &storage.ReviewJob{ID: 1}, withReviewAgent("test"), withReviewOutput("Review content"))))
 
 	m.currentView = viewReview
 

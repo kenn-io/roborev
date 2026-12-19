@@ -753,9 +753,7 @@ func TestTUIJobCellsCost(t *testing.T) {
 
 func TestTUIQueueShowsCostColumnByDefault(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
+	m := initTestModel(withDimensions(200, 30))
 	job := makeJob(1, withRef("abc1234"),
 		withRepoName("repo"), withAgent("test"))
 	job.TokenUsage = `{"total_output_tokens":28800,` +
@@ -773,9 +771,7 @@ func TestTUIQueueShowsCostColumnByDefault(t *testing.T) {
 
 func TestTUIQueueShowsReviewTypeColumnByDefault(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
+	m := initTestModel(withDimensions(200, 30))
 	m.jobs = []storage.ReviewJob{
 		makeJob(2, withRef("def5678"), withReviewType("project-conventions")),
 		makeJob(1, withRef("abc1234")),
@@ -793,9 +789,7 @@ func TestTUIQueueShowsReviewTypeColumnByDefault(t *testing.T) {
 
 func TestTUIQueueKeepsIdentifyingColumnsAt80Characters(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 80
-	m.height = 30
+	m := initTestModel(withDimensions(80, 30))
 	m.jobs = []storage.ReviewJob{
 		makeJob(1,
 			withRef("abc1234"),
@@ -834,9 +828,7 @@ func TestTUIQueuePanelParentRendersPanelElapsedTime(t *testing.T) {
 		withFinishedAt(&synthesisFinished),
 	)
 
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
+	m := initTestModel(withDimensions(200, 30))
 	m.jobs = []storage.ReviewJob{parent}
 	m.selectedIdx = 0
 	m.selectedJobID = parent.ID
@@ -849,9 +841,7 @@ func TestTUIQueuePanelParentRendersPanelElapsedTime(t *testing.T) {
 func TestTUIQueueHeaderShowsPausedQueueState(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
+	m := initTestModel(withDimensions(200, 30))
 	m.status = storage.DaemonStatus{Version: "test", ActiveWorkers: 0, MaxWorkers: 4, QueuePaused: true}
 
 	out := stripANSI(m.renderQueueView())
@@ -861,9 +851,7 @@ func TestTUIQueueHeaderShowsPausedQueueState(t *testing.T) {
 
 func TestTUIQueueHeaderShowsPausedBadgeWhenFiltered(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
+	m := initTestModel(withDimensions(200, 30))
 	m.activeBranchFilter = "main"
 	m.status = storage.DaemonStatus{Version: "test", QueuePaused: true}
 
@@ -913,10 +901,7 @@ func TestTUIQueueCompactShowsFlashInTitleRow(t *testing.T) {
 func TestTUIQueueCompactShowsFailureAloneWhenNarrow(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.width = 40
-	m.height = 10
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(40, 10))
 	m.jobs = []storage.ReviewJob{makeJob(12, withAgent("test"))}
 	m.selectedIdx, m.selectedJobID = 0, 12
 	m.pendingReviewOpenJobID = 12
@@ -934,9 +919,7 @@ func TestTUIQueueCompactShowsFailureAloneWhenNarrow(t *testing.T) {
 
 func TestTUIQueueCompactFlashKeepsVersion(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.width, m.height = 120, 10
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(120, 10))
 	m.setFlash("flash text", time.Minute, viewQueue)
 
 	first, _, _ := strings.Cut(stripANSI(m.renderQueueView()), "\n")
@@ -946,9 +929,7 @@ func TestTUIQueueCompactFlashKeepsVersion(t *testing.T) {
 
 func TestTUIQueueCompactFlashKeepsRecoveryHintWhenNarrow(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.width, m.height = 40, 40
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(40, 40))
 	m.distractionFree = true
 
 	m, _ = pressKey(m, 'L')
@@ -982,9 +963,7 @@ func TestTUIQueueCompactFlashKeepsStatusMarkers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.currentView = viewQueue
-			m.width, m.height = 120, 10
+			m := initTestModel(withCurrentView(viewQueue), withDimensions(120, 10))
 			tc.set(&m)
 			require.True(t, m.queueCompact())
 
@@ -999,9 +978,7 @@ func TestTUIQueueCompactFlashKeepsStatusMarkers(t *testing.T) {
 
 func TestTUIQueueCompactMultilineFlashKeepsFrameHeight(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.width, m.height = 80, 10
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(80, 10))
 	for i := range 20 {
 		m.jobs = append(m.jobs, makeJob(int64(500+i)))
 	}
@@ -1049,9 +1026,7 @@ func TestTUIPauseResultRollsBackOnError(t *testing.T) {
 func TestTUIQueueHelpShowsPauseToggleLabel(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 200
-	m.height = 30
+	m := initTestModel(withDimensions(200, 30))
 
 	assert.Contains(stripANSI(m.renderQueueView()), "pause",
 		"running queue should offer a pause action in the help footer")
@@ -1135,9 +1110,7 @@ func TestTUIQueueTableRendersWithinWidth(t *testing.T) {
 	widths := []int{80, 100, 120, 200}
 	for _, w := range widths {
 		t.Run(fmt.Sprintf("width=%d", w), func(t *testing.T) {
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.width = w
-			m.height = 30
+			m := initTestModel(withDimensions(w, 30))
 			m.jobs = []storage.ReviewJob{
 				makeJob(1, withRef("abc1234"), withRepoName("myrepo"), withAgent("test")),
 				makeJob(2, withRef("def5678"), withRepoName("other-repo"), withAgent("claude-code")),
@@ -1178,9 +1151,7 @@ func TestStatusColumnAutoWidth(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.width = 200
-			m.height = 30
+			m := initTestModel(withDimensions(200, 30))
 
 			jobs := make([]storage.ReviewJob, len(tt.statuses))
 			for i, s := range tt.statuses {
@@ -1629,9 +1600,7 @@ func TestTUIFirstReviewFitsTerminal(t *testing.T) {
 
 func TestTUILoadingJobsShowsLoadingMessage(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 20
+	m := initTestModel(withDimensions(100, 20))
 	m.jobs = []storage.ReviewJob{}
 	m.loadingJobs = true
 
@@ -1644,9 +1613,7 @@ func TestTUILoadingJobsShowsLoadingMessage(t *testing.T) {
 
 func TestTUILoadingShowsForLoadingMore(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 20
+	m := initTestModel(withDimensions(100, 20))
 	m.jobs = []storage.ReviewJob{}
 	m.loadingJobs = false
 	m.loadingMore = true
@@ -1658,9 +1625,7 @@ func TestTUILoadingShowsForLoadingMore(t *testing.T) {
 
 func TestTUIQueueNoScrollIndicatorPads(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 100
-	m.height = 30
+	m := initTestModel(withDimensions(100, 30))
 
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withRef("abc123"), withAgent("test")),
@@ -1967,9 +1932,7 @@ func TestTUIQueueNarrowWidthFlexAllocation(t *testing.T) {
 	t.Parallel()
 	for _, w := range []int{20, 30, 40} {
 		t.Run(fmt.Sprintf("width=%d", w), func(t *testing.T) {
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.width = w
-			m.height = 20
+			m := initTestModel(withDimensions(w, 20))
 			m.jobs = []storage.ReviewJob{
 				makeJob(1, withRef("abc"), withRepoName("r"), withAgent("test")),
 			}
@@ -2020,9 +1983,7 @@ func TestTUIQueueRowWidthConstraints(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.width = tc.width
-			m.height = 20
+			m := initTestModel(withDimensions(tc.width, 20))
 			m.jobs = []storage.ReviewJob{tc.job}
 			m.selectedIdx = 0
 			m.selectedJobID = 1
@@ -2042,9 +2003,7 @@ func TestTUIQueueRowWidthConstraints(t *testing.T) {
 
 func TestTUIQueueAgentColumnCapped(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 120
-	m.height = 20
+	m := initTestModel(withDimensions(120, 20))
 	longAgent := strings.Repeat("x", 30)
 	m.jobs = []storage.ReviewJob{
 		makeJob(1, withRef("abc1234"), withRepoName("repo"), withAgent(longAgent)),
@@ -2117,9 +2076,7 @@ func TestTUIQueueFlexOvershootHandled(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.width = tt.width
-			m.height = 20
+			m := initTestModel(withDimensions(tt.width, 20))
 			m.jobs = []storage.ReviewJob{
 				makeJob(1,
 					withRef(tt.ref),
@@ -2844,9 +2801,7 @@ func TestQueueRenderWithStaleHiddenConfig(t *testing.T) {
 
 	// Render with migrated config — flex columns must not be
 	// starved by phantom visible columns
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 120
-	m.height = 20
+	m := initTestModel(withDimensions(120, 20))
 	m.hiddenColumns = migratedHidden
 	m.jobs = []storage.ReviewJob{
 		makeJob(1,

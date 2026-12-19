@@ -134,9 +134,7 @@ func TestTUIReviewViewErrorWithoutJobID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			m := newModel(localhostEndpoint, withExternalIODisabled())
-			m.currentView = viewReview
-			m.currentReview = &storage.Review{ID: 42, Closed: tt.closed}
+			m := initTestModel(withCurrentView(viewReview), withReview(&storage.Review{ID: 42, Closed: tt.closed}))
 			m.pendingReviewClosed[42] = tt.pending
 
 			m2, _ := updateModel(t, m, closedResultMsg{
