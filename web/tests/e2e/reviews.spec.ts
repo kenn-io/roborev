@@ -197,7 +197,11 @@ test.describe("Reviews grid", () => {
       "toggle",
       "drawer",
       "layout",
+      "table opener",
       "hover",
+      "same repo hover",
+      "same repo focus",
+      "same repo exit",
       "outage",
       "drawer outage",
       "move",
@@ -207,6 +211,11 @@ test.describe("Reviews grid", () => {
     ]) {
       test(`keeps position and focus on ${scenario}`, async ({ page }) => {
         const size = 50;
+        const sameRepo = scenario.startsWith("same repo");
+        const hover =
+          scenario.endsWith("hover") || scenario === "same repo exit";
+        const tableOpener = scenario === "table opener";
+        const changing = sameRepo ? size - 1 : size;
         const drawer =
           scenario.startsWith("drawer") ||
           scenario === "layout" ||
@@ -259,7 +268,7 @@ test.describe("Reviews grid", () => {
             }
           }
           const job = (id: number): ReviewJob => {
-            const repo = id > size ? 3 : id > 25 ? 1 : 2;
+            const repo = id > size && !sameRepo ? 3 : id > 25 ? 1 : 2;
             return {
               ...(scenario === "toggle" && id === 1
                 ? makePanelParent(id)
@@ -271,7 +280,7 @@ test.describe("Reviews grid", () => {
                 scenario === "drawer" && id === 1 && total > size
                   ? "main"
                   : undefined,
-              status: id === size && total === size ? "queued" : "done",
+              status: id === changing && total === size ? "queued" : "done",
             };
           };
           const rows = Array.from({ length: total }, (_, i) => job(total - i));
@@ -289,23 +298,30 @@ test.describe("Reviews grid", () => {
         await search.fill("abcd");
         await search.press("Enter");
         await expect(jobRow(page, size)).toContainText("project-1");
+        if (tableOpener) {
+          await jobRow(page, 1).click();
+          await expect(page).toHaveURL(/\/reviews\/1$/);
+        }
         await page.getByRole("radio", { name: "Grid" }).click();
         const region = page.getByRole("region", { name: "Review jobs" });
         await region.evaluate((el) => (el.style.overflowAnchor = "none"));
         const tile = page.locator('[data-job-id="1"]');
         const first = page.locator(`[data-job-id="${size}"]`);
+        const leading = region.locator("[data-job-id]").first();
         const review = page
           .locator(".review-drawer")
           .getByRole("button", { name: "Review", exact: true });
         const control =
-          scenario === "stale" || scenario === "hover"
+          scenario === "stale" || hover || sameRepo || tableOpener
             ? first
             : scenario === "toggle"
               ? page.getByRole("button", { name: "Expand panel" })
               : tile;
-        if (drawer || outage || scenario === "hover")
+        if (drawer || outage || hover)
           await page.setViewportSize({ width: 390, height: 844 });
-        if (scenario === "hover") {
+        if (tableOpener) {
+          await region.evaluate((el) => (el.scrollTop = 0));
+        } else if (hover) {
           await first.hover();
           await expect(page.getByRole("tooltip")).toContainText("abcd50");
         } else if (drawer) {
@@ -319,6 +335,8 @@ test.describe("Reviews grid", () => {
           await page.locator('[data-job-id="2"]').focus();
         } else {
           await control.focus();
+          if (sameRepo)
+            await expect(page.getByRole("tooltip")).toContainText("abcd50");
         }
         await expect(control).toBeInViewport();
         const top = () =>
@@ -327,13 +345,52 @@ test.describe("Reviews grid", () => {
         const scroll = await region.evaluate((el) => el.scrollTop);
         opened = true;
         stream.resolve();
-        if (scenario === "hover") {
+        if (tableOpener) {
+          await expect(first).toContainText("done");
+          await page.keyboard.press("Escape");
+          await expect(tile).toBeFocused();
+          expect(refreshes).toEqual([["1"]]);
+          return;
+        }
+        if (sameRepo) {
+          await expect(
+            page.locator(`[data-job-id="${changing}"]`),
+          ).toContainText("done");
+          if (scenario === "same repo focus") {
+            await expect(first).toBeFocused();
+            await expect(leading).toHaveAttribute("data-job-id", "51");
+            const arrowOffset = () =>
+              page.getByRole("tooltip").evaluate((tip) => {
+                const { left, width } =
+                  document.activeElement!.getBoundingClientRect();
+                const arrow = getComputedStyle(tip).getPropertyValue(
+                  "--kit-tooltip-arrow-x",
+                );
+                return (
+                  tip.getBoundingClientRect().left +
+                  parseFloat(arrow) -
+                  (left + width / 2)
+                );
+              });
+            await expect.poll(arrowOffset).toBeCloseTo(0, 0);
+            return;
+          }
+          if (scenario === "same repo exit") {
+            await expect(leading).toHaveAttribute("data-job-id", "50");
+            await page.mouse.move(0, 0);
+            await expect(leading).toHaveAttribute("data-job-id", "51");
+            return;
+          }
+        }
+        if (hover) {
           expect(scroll).toBe(0);
           await expect(first).toContainText("done");
           // A locator click would move the pointer to follow the tile.
           await page.mouse.down();
           await page.mouse.up();
           await expect(page).toHaveURL(/\/reviews\/50$/);
+          if (sameRepo)
+            await expect(leading).toHaveAttribute("data-job-id", "51");
           return;
         }
         if (scenario === "move") {

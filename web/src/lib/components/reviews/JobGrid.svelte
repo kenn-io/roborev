@@ -2,6 +2,7 @@
   import { Tooltip, formatRelativeTime } from "@kenn-io/kit-ui";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import type { Snippet } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import {
     duplicateRepoNames,
     repoDisplayName,
@@ -24,10 +25,41 @@
   } = $props();
 
   const jobs = getReviewStores().roborevJobs;
-  const groups = $derived(jobs.getGridGroups());
+  let hover = $state.raw<{
+    repo: number;
+    first: number;
+    id: number;
+    scope: string | undefined;
+  }>();
+
+  // Defer only prepends in the hovered row. Use fresh job records so
+  // status changes and removals still take effect immediately.
+  const groups = $derived.by(() => {
+    const latest = jobs.getGridGroups();
+    if (!hover || hover.scope !== jobs.getPageScope()) return latest;
+    const { repo, first, id } = hover;
+    const row = latest.get(repo);
+    if (!row || row[0].id === first) return latest;
+    const start = row.findIndex((job) => job.id === first);
+    if (start <= 0 || !row.some((job) => job.id === id)) return latest;
+    return new SvelteMap(latest).set(repo, row.slice(start));
+  });
+
+  // A keyed trigger can move without resizing or scrolling. Notify Kit's
+  // scroll listener after the new positions have been laid out.
+  $effect(() => {
+    void groups;
+    if (scroller?.querySelector(".job-preview"))
+      scroller.dispatchEvent(new Event("scroll"));
+  });
   const names = $derived(
     duplicateRepoNames(Array.from(groups.values(), ([job]) => job.repo_name)),
   );
+
+  function openTile(id: number) {
+    hover = undefined;
+    onopen(id);
+  }
 
   function gridPosition(warning = false) {
     if (!scroller) return {};
@@ -174,7 +206,17 @@
                   : undefined}
                 class:highlighted={jobs.getHighlightedJobId() === job.id}
                 onfocus={() => jobs.highlightJob(job.id)}
-                onclick={() => onopen(job.id)}
+                onpointerenter={(event) => {
+                  if (event.pointerType === "mouse")
+                    hover = {
+                      repo: repoId,
+                      first: row[0].id,
+                      id: job.id,
+                      scope: jobs.getPageScope(),
+                    };
+                }}
+                onpointerleave={() => (hover = undefined)}
+                onclick={() => openTile(job.id)}
               >
                 <span>{job.id}</span>
                 <StatusBadge status={job.status} />

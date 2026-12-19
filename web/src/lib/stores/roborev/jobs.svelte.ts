@@ -1090,9 +1090,8 @@ export function createJobsStore(opts: JobsStoreOptions) {
   }
 
   function selectJob(id: number): void {
-    if (readGridAnchor)
-      gridOpener = { id, parent: getPanelParentForMemberId(id)?.id };
     setSelectedJobId(id);
+    gridOpener = { id, parent: getPanelParentForMemberId(id)?.id };
     highlightedJobId = id;
     opts.navigate(id);
   }
