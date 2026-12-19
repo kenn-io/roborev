@@ -32,6 +32,7 @@ import { type DaemonLoadFailure, describeFailure } from "./daemon.svelte";
 
 type CancelJobResponse = CancelJobOutputBody;
 type ListJobsQuery = ListJobsParams;
+type JobOrder = readonly Pick<ReviewJob, "id">[];
 
 export interface JobsStoreOptions {
   api?: {
@@ -39,6 +40,8 @@ export interface JobsStoreOptions {
     readonly listJobs: typeof listJobs;
     readonly rerunJob: typeof rerunJobRequest;
   };
+  pageSize?: number;
+  maxLoadedJobs?: number;
   runtime: AppRuntime;
   owner: string;
   navigate: (jobId?: number) => void;
@@ -60,6 +63,7 @@ interface JobsAuthority {
   readonly filteredStatusCounts: Option.Option<JobStatusCounts>;
   readonly countScope: string;
   readonly queryScope: string;
+  readonly retained: ReadonlyArray<ReviewJob>;
 }
 
 export type SortColumn =
@@ -81,7 +85,6 @@ type FilterKey = StringFilterKey | BooleanFilterKey;
 
 const HIDE_CLOSED_STORAGE_KEY = "roborev:web:hideClosed";
 const SHOW_AUTO_DESIGN_STORAGE_KEY = "roborev:web:showAutoDesign";
-const DEFAULT_PAGE_LIMIT = 50;
 // Numeric and time columns open largest or newest first.
 const DESCENDING_FIRST = new Set<SortColumn>([
   "id",
@@ -90,7 +93,6 @@ const DESCENDING_FIRST = new Set<SortColumn>([
   "findings",
   "enqueued_at",
 ]);
-const MAX_LOADED_JOBS = 10_000;
 const booleanFilterPreferences = $state<Record<BooleanFilterKey, boolean>>({
   hideClosed: false,
   showAutoDesign: false,
@@ -152,6 +154,7 @@ export type RepositoryReviewFailure = {
 };
 
 export function createJobsStore(opts: JobsStoreOptions) {
+  const { pageSize = 50, maxLoadedJobs = 10_000 } = opts;
   const api = opts.api ?? {
     cancelJob: cancelJobRequest,
     listJobs,
@@ -171,7 +174,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   let hasMore = $state(false);
   let allResultsLoaded = $state(true);
   let nextCursor: string | undefined;
-  let stats = $state<JobStats>({
+  const emptyStats: JobStats = {
     queued: 0,
     running: 0,
     done: 0,
@@ -180,7 +183,8 @@ export function createJobsStore(opts: JobsStoreOptions) {
     skipped: 0,
     closed: 0,
     open: 0,
-  });
+  };
+  let stats = $state<JobStats>(emptyStats);
   let filteredStatusCounts = $state<JobStatusCounts | undefined>(undefined);
   let filteredStatusCountsScope: string | undefined;
   let storeError = $state.raw<DaemonLoadFailure | null>(null);
@@ -200,7 +204,46 @@ export function createJobsStore(opts: JobsStoreOptions) {
     string,
     RepositoryReviewFailure
   >();
-  let loadedLimit = DEFAULT_PAGE_LIMIT;
+  let loadedLimit = pageSize;
+  // Retained jobs never advance the page cursor or increase loadedLimit.
+  let retained = $state<ReviewJob[]>([]);
+  const gridJobs = $derived(retained.length ? [...jobs, ...retained] : jobs);
+  let readGridAnchor: (() => (number | undefined)[]) | undefined;
+  const listedJobs = () => (readGridAnchor ? gridJobs : jobs);
+  let gridOpener: { id: number; parent?: number } | undefined;
+
+  // The drawer survives a layout switch. Keep just its row in reserve
+  // while Table navigates the ordinary page.
+  function openerRow() {
+    return gridOpener?.parent ?? gridOpener?.id;
+  }
+
+  function retainedRows(rows: readonly ReviewJob[]) {
+    return readGridAnchor
+      ? [...rows]
+      : rows.filter((job) => job.id === openerRow());
+  }
+
+  function trackGridAnchor(read: NonNullable<typeof readGridAnchor>) {
+    readGridAnchor = read;
+    return () => {
+      readGridAnchor = undefined;
+      if (retained.length) {
+        retained = retainedRows(retained);
+        adjustHiddenHighlight();
+      }
+    };
+  }
+
+  function gridRetention() {
+    if ((!readGridAnchor && !gridOpener) || pageScope !== filterScope()) return;
+    const ids = new Set<number>();
+    for (const id of new Set(readGridAnchor?.() ?? [openerRow()])) {
+      if (id !== undefined) ids.add(getPanelParentForMemberId(id)?.id ?? id);
+    }
+    if (ids.size) return [...ids];
+  }
+
   let jobsAuthorityGeneration = 0;
   let publishedJobsRevision = 0;
   let publishedJobsAuthority = $state.raw<JobsAuthority | undefined>(undefined);
@@ -287,12 +330,11 @@ export function createJobsStore(opts: JobsStoreOptions) {
   }
 
   function getPanelParentForMemberId(memberId: number): ReviewJob | undefined {
-    for (const job of jobs) {
-      const runUuid = job.panel_run_uuid;
-      if (!runUuid || !isPanelParent(job)) continue;
-      if (panelMembers[runUuid]?.some((member) => member.id === memberId)) {
-        return job;
-      }
+    for (const [run, members] of Object.entries(panelMembers)) {
+      if (members.some((member) => member.id === memberId))
+        return listedJobs().find(
+          (job) => job.panel_run_uuid === run && isPanelParent(job),
+        );
     }
     return undefined;
   }
@@ -303,11 +345,13 @@ export function createJobsStore(opts: JobsStoreOptions) {
 
   const fetchJobsAuthority = Effect.fn("RoborevJobs.fetchAuthority")(function* (
     query: ListJobsQuery,
+    retain: number[] | undefined,
   ) {
     const filtered = queryHasActiveFilters(query);
     const countScope = JSON.stringify(query);
+    const request = retain ? { ...query, retain_id: retain } : query;
     const result = yield* executeRoborevRequest("list Roborev jobs", (signal) =>
-      api.listJobs(filtered ? query : { ...query, omit_stats: "true" }, {
+      api.listJobs(filtered ? request : { ...request, omit_stats: "true" }, {
         signal,
       }),
     ).pipe(
@@ -322,19 +366,11 @@ export function createJobsStore(opts: JobsStoreOptions) {
         ),
       ),
     );
-    const stats = result.stats ?? {
-      queued: 0,
-      running: 0,
-      done: 0,
-      failed: 0,
-      canceled: 0,
-      skipped: 0,
-      closed: 0,
-      open: 0,
-    };
+    const stats = result.stats ?? emptyStats;
     const exactStats = result.filtered_stats ?? stats;
     return {
       jobs: result.jobs ?? [],
+      retained: result.retained_jobs ?? [],
       hasMore: result.has_more ?? false,
       nextCursor: result.next_cursor ?? undefined,
       stats,
@@ -355,8 +391,10 @@ export function createJobsStore(opts: JobsStoreOptions) {
       pageScope = filterScope();
       sortPending = false;
       sortError = null;
+      storeError = null;
       jobs = [...authority.jobs];
-      hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
+      retained = retainedRows(authority.retained);
+      hasMore = authority.hasMore && jobs.length < maxLoadedJobs;
       allResultsLoaded = !authority.hasMore;
       nextCursor = authority.nextCursor;
       stats = authority.stats;
@@ -365,7 +403,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         filteredStatusCountsScope = authority.countScope;
       }
       const runs = new Set<string>();
-      for (const job of jobs) {
+      for (const job of gridJobs) {
         const runUuid = job.panel_run_uuid;
         if (runUuid && wantsPanelMembers(runUuid)) runs.add(runUuid);
       }
@@ -387,30 +425,72 @@ export function createJobsStore(opts: JobsStoreOptions) {
         jobsAuthorityGeneration += 1;
         return jobsAuthorityGeneration;
       });
-      const authority = yield* fetchJobsAuthority(query).pipe(
+      let requested = gridRetention();
+      const read = Effect.suspend(() =>
+        fetchJobsAuthority(query, requested),
+      ).pipe(
         Effect.tapError((failure) =>
           Effect.sync(() => {
             if (generation !== jobsAuthorityGeneration) return;
-            if (sortPending) {
+            const error = describeFailure(
+              failure._tag === "RoborevResponseError"
+                ? (failure.cause as RoborevHTTPError)
+                : failure,
+            );
+            if (error.code === 401 || error.code === 403) {
+              jobs = [];
+              retained = [];
+              panelMembers = {};
+              gridOpener = undefined;
+              highlightedJobId = undefined;
+              publishedJobsAuthority = undefined;
+              filteredStatusCounts = undefined;
+              stats = emptyStats;
+              hasMore = false;
+              allResultsLoaded = true;
+              nextCursor = undefined;
+              storeError = error;
+              sortPending = false;
+            } else if (sortPending) {
               sortPending = false;
               sortError =
                 failure instanceof Error ? failure.message : String(failure);
             } else if (
               reportFailure ||
+              readGridAnchor ||
               (jobs.length === 0 && pageScope !== filterScope())
             ) {
-              // A silent live reload over an empty table still reports when
-              // the current filters and sort never loaded, so it cannot pass
-              // a failed load off as no jobs.
-              storeError = describeFailure(
-                failure._tag === "RoborevResponseError"
-                  ? (failure.cause as RoborevHTTPError)
-                  : failure,
-              );
+              storeError = error;
             }
           }),
         ),
       );
+      // A user can move while the request is in flight. Only recheck an
+      // off-page control whose membership the daemon hasn't already decided.
+      let authority = yield* read;
+      let retried = false;
+      while (authority.hasMore && generation === jobsAuthorityGeneration) {
+        const current = gridRetention();
+        if (
+          !current?.some(
+            (id) =>
+              !requested?.includes(id) &&
+              !authority.jobs.some((job) => job.id === id),
+          )
+        )
+          break;
+        if (retried) {
+          // Don't chase a moving target or replace a still-focused tile.
+          storeError = {
+            unreachable: false,
+            message: "Grid position changed during refresh",
+          };
+          return authority;
+        }
+        retried = true;
+        requested = current;
+        authority = yield* read;
+      }
       const expandedRuns = yield* publishJobsAuthority(authority, generation);
       yield* Effect.forEach(expandedRuns, fetchPanelMembersEffect, {
         discard: true,
@@ -440,7 +520,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         requestOwner,
         Effect.sync(() => {
           request = startLoading();
-          storeError = null;
+          if (!readGridAnchor || !jobs.length) storeError = null;
           loadMoreError = null;
           const countScope = JSON.stringify(query);
           if (hasActiveFilters() && filteredStatusCountsScope !== countScope)
@@ -469,15 +549,11 @@ export function createJobsStore(opts: JobsStoreOptions) {
     Effect.gen(function* () {
       if (!hasMore || loading || jobs.length === 0) return;
       const scope = filterScope();
-      if (pageScope !== scope) return;
-      if (jobs.length >= MAX_LOADED_JOBS) {
-        hasMore = false;
-        return;
-      }
+      if (pageScope !== scope || nextCursor === undefined) return;
+      const remaining = maxLoadedJobs - jobs.length;
       const workflow = yield* RoborevWorkflow;
       const query = buildQuery();
-      query.limit = DEFAULT_PAGE_LIMIT;
-      if (nextCursor === undefined) return;
+      query.limit = Math.min(pageSize, remaining);
       query.cursor = nextCursor;
       query.omit_stats = "true";
       // Live updates reload the list under their own owner, so they never
@@ -517,16 +593,28 @@ export function createJobsStore(opts: JobsStoreOptions) {
             if (pageScope !== scope) return;
             if (!pageStillApplies()) return;
             const existingIds = new Set(jobs.map((job) => job.id));
-            const remaining = MAX_LOADED_JOBS - jobs.length;
             const fresh = (result.jobs ?? [])
               .filter((job) => !existingIds.has(job.id))
               .slice(0, remaining);
             jobs = [...jobs, ...fresh];
-            hasMore =
-              (result.has_more ?? false) && jobs.length < MAX_LOADED_JOBS;
+            // A refresh can evict the reviewers while the panel stays expanded.
+            for (const job of fresh) {
+              const run = job.panel_run_uuid;
+              if (run && isPanelParent(job) && isPanelExpanded(run))
+                ensurePanelMembers(run);
+            }
+            if (retained.length) {
+              retained = result.has_more
+                ? retained.filter(
+                    (old) => !fresh.some((job) => job.id === old.id),
+                  )
+                : [];
+              adjustHiddenHighlight();
+            }
+            hasMore = (result.has_more ?? false) && jobs.length < maxLoadedJobs;
             allResultsLoaded = !(result.has_more ?? false);
             nextCursor = result.next_cursor ?? undefined;
-            loadedLimit = Math.max(DEFAULT_PAGE_LIMIT, jobs.length);
+            loadedLimit = Math.max(pageSize, jobs.length);
           });
         }).pipe(
           Effect.catch((failure) =>
@@ -620,7 +708,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         setBooleanFilterPreference(key, value, filterOwner);
         break;
     }
-    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    if (filterScope() !== previousScope) loadedLimit = pageSize;
   }
 
   function clearFilters(): void {
@@ -630,7 +718,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     filterStatus = undefined;
     filterSearch = {};
     filterJobType = undefined;
-    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    if (filterScope() !== previousScope) loadedLimit = pageSize;
     loadJobs();
   }
 
@@ -641,7 +729,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     const previousScope = filterScope();
     filterRepo = repo;
     filterBranch = branch;
-    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    if (filterScope() !== previousScope) loadedLimit = pageSize;
     loadJobs();
   }
 
@@ -652,7 +740,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       sortColumn = col;
       sortDirection = DESCENDING_FIRST.has(col) ? "desc" : "asc";
     }
-    loadedLimit = DEFAULT_PAGE_LIMIT;
+    loadedLimit = pageSize;
     reloadSortedJobs();
   }
 
@@ -904,12 +992,12 @@ export function createJobsStore(opts: JobsStoreOptions) {
             panelMemberErrors = memberErrors;
             adjustHiddenHighlight(runUuid);
           }),
-        onFailure: (failure) =>
+        onFailure: (err) =>
           Effect.sync(() => {
-            const message =
-              failure instanceof Error ? failure.message : String(failure);
+            const message = err instanceof Error ? err.message : String(err);
             panelMemberErrors = { ...panelMemberErrors, [runUuid]: message };
-            opts.onError?.(message);
+            if (!readGridAnchor || !isPanelExpanded(runUuid))
+              opts.onError?.(message);
           }),
         onSettled: Effect.sync(() => {
           loadingMembers = { ...loadingMembers, [runUuid]: false };
@@ -938,13 +1026,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       if (highlightedMember) highlightedJobId = job.id;
     }
     expandedPanels = { ...expandedPanels, [runUuid]: !open };
-    if (
-      !open &&
-      panelMembers[runUuid] === undefined &&
-      loadingMembers[runUuid] !== true
-    ) {
-      fetchPanelMembers(runUuid);
-    }
+    if (!open) ensurePanelMembers(runUuid);
   }
 
   function ensurePanelMembers(runUuid: string): void {
@@ -970,16 +1052,14 @@ export function createJobsStore(opts: JobsStoreOptions) {
     if (getVisibleJobs().some((job) => job.id === highlightedJobId)) return;
     const parent =
       runUuid !== undefined
-        ? jobs.find(
+        ? listedJobs().find(
             (job) => isPanelParent(job) && job.panel_run_uuid === runUuid,
           )
         : getPanelParentForMemberId(highlightedJobId);
     highlightedJobId = parent?.id;
   }
 
-  function isPanelExpanded(runUuid: string): boolean {
-    return expandedPanels[runUuid] === true;
-  }
+  const isPanelExpanded = (runUuid: string) => expandedPanels[runUuid] === true;
 
   function getPanelMembers(runUuid: string): ReviewJob[] | undefined {
     return panelMembers[runUuid];
@@ -998,16 +1078,20 @@ export function createJobsStore(opts: JobsStoreOptions) {
   // an infinite effect_update_depth_exceeded cycle.
   function setSelectedJobId(id: number | undefined): void {
     selectedJobId = id;
+    if (gridOpener?.id === id) return;
+    if (!readGridAnchor) retained = [];
+    if (id === undefined) gridOpener = undefined;
+    else gridOpener = { id, parent: getPanelParentForMemberId(id)?.id };
   }
 
   function selectJob(id: number): void {
-    selectedJobId = id;
+    setSelectedJobId(id);
     highlightedJobId = id;
     opts.navigate(id);
   }
 
   function deselectJob(): void {
-    selectedJobId = undefined;
+    setSelectedJobId(undefined);
     opts.navigate();
   }
 
@@ -1135,8 +1219,12 @@ export function createJobsStore(opts: JobsStoreOptions) {
   }
 
   function getVisibleJobs(): ReviewJob[] {
+    return withPanelMembers(listedJobs());
+  }
+
+  function withPanelMembers(rows: ReviewJob[]): ReviewJob[] {
     const visible: ReviewJob[] = [];
-    for (const job of jobs) {
+    for (const job of rows) {
       visible.push(job);
       const runUuid = job.panel_run_uuid;
       if (
@@ -1150,13 +1238,16 @@ export function createJobsStore(opts: JobsStoreOptions) {
     return visible;
   }
 
+  const gridGroups = $derived(
+    Map.groupBy(withPanelMembers(gridJobs), (job) => job.repo_id),
+  );
+
   // Highlight navigation (j/k without opening drawer)
   function highlightJob(id: number): void {
     highlightedJobId = id;
   }
 
-  function highlightNextJob(): void {
-    const visibleJobs = getVisibleJobs();
+  function highlightNextJob(visibleJobs: JobOrder = getVisibleJobs()): void {
     if (visibleJobs.length === 0) return;
     if (highlightedJobId === undefined) {
       highlightedJobId = visibleJobs[0]!.id;
@@ -1168,8 +1259,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     }
   }
 
-  function highlightPrevJob(): void {
-    const visibleJobs = getVisibleJobs();
+  function highlightPrevJob(visibleJobs: JobOrder = getVisibleJobs()): void {
     if (visibleJobs.length === 0) return;
     if (highlightedJobId === undefined) {
       highlightedJobId = visibleJobs[visibleJobs.length - 1]!.id;
@@ -1285,7 +1375,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
 
   booleanFilterSubscribers.set(filterOwner, () => {
     if (!disposed) {
-      loadedLimit = DEFAULT_PAGE_LIMIT;
+      loadedLimit = pageSize;
       loadJobs();
     }
   });
@@ -1293,6 +1383,11 @@ export function createJobsStore(opts: JobsStoreOptions) {
   return {
     getJobs,
     getVisibleJobs,
+    getGridGroups: () => gridGroups,
+    getExpandedPanels: (): Readonly<typeof expandedPanels> => expandedPanels,
+    getPageScope: () => pageScope,
+    trackGridAnchor,
+    getGridOpener: () => gridOpener,
     isLoading,
     hasLoadedJobs,
     isFirstReviewEligible,

@@ -3561,8 +3561,11 @@ type ListJobsOutputBody struct {
 	Jobs          []ReviewJob `json:"jobs" validate:"required"`
 
 	// NextCursor Opaque resume cursor when more jobs are available
-	NextCursor *string   `json:"next_cursor" validate:"required"`
-	Stats      *JobStats `json:"stats,omitempty"`
+	NextCursor *string `json:"next_cursor" validate:"required"`
+
+	// RetainedJobs Requested matches after the ordinary page, in list order. These do not advance next_cursor.
+	RetainedJobs []ReviewJob `json:"retained_jobs,omitempty"`
+	Stats        *JobStats   `json:"stats,omitempty"`
 }
 
 func (l ListJobsOutputBody) Validate() error {
@@ -3587,6 +3590,13 @@ func (l ListJobsOutputBody) Validate() error {
 	if l.NextCursor != nil {
 		if err := typesValidator.Var(l.NextCursor, "required"); err != nil {
 			errors = errors.Append("NextCursor", err)
+		}
+	}
+	for i, item := range l.RetainedJobs {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("RetainedJobs[%d]", i), err)
+			}
 		}
 	}
 	if l.Stats != nil {

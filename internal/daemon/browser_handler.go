@@ -263,6 +263,7 @@ type browserTokenUsage struct {
 }
 
 type browserJobsResponse struct {
+	RetainedJobs  []browserReviewJob `json:"retained_jobs,omitempty"`
 	Jobs          []browserReviewJob `json:"jobs"`
 	HasMore       bool               `json:"has_more"`
 	NextCursor    *string            `json:"next_cursor"`
@@ -343,22 +344,21 @@ func projectBrowserTokenUsage(raw string) string {
 func serveBrowserJobs(w http.ResponseWriter, request *http.Request, core http.Handler) {
 	principal, _ := BrowserPrincipalFromContext(request.Context())
 	serveProjectedBrowserJSON(w, request, core, func(data []byte) (any, error) {
-		var source struct {
-			Jobs          []storage.ReviewJob `json:"jobs"`
-			HasMore       bool                `json:"has_more"`
-			NextCursor    *string             `json:"next_cursor"`
-			Stats         *storage.JobStats   `json:"stats,omitempty"`
-			FilteredStats *storage.JobStats   `json:"filtered_stats,omitempty"`
-		}
-		if err := json.Unmarshal(data, &source); err != nil {
+		var output ListJobsOutput
+		source := &output.Body
+		if err := json.Unmarshal(data, source); err != nil {
 			return nil, err
 		}
-		jobs := make([]browserReviewJob, len(source.Jobs))
-		for i := range source.Jobs {
-			jobs[i] = projectBrowserReviewJob(source.Jobs[i], principal)
+		project := func(rows []storage.ReviewJob) []browserReviewJob {
+			jobs := make([]browserReviewJob, len(rows))
+			for i := range rows {
+				jobs[i] = projectBrowserReviewJob(rows[i], principal)
+			}
+			return jobs
 		}
 		return browserJobsResponse{
-			Jobs: jobs, HasMore: source.HasMore, NextCursor: source.NextCursor,
+			Jobs: project(source.Jobs), RetainedJobs: project(source.RetainedJobs),
+			HasMore: source.HasMore, NextCursor: source.NextCursor,
 			Stats: source.Stats, FilteredStats: source.FilteredStats,
 		}, nil
 	})

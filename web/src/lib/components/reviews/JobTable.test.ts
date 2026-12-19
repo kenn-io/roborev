@@ -14,6 +14,12 @@ import {
   createJobsStore,
   type JobsStore,
 } from "../../stores/roborev/jobs.svelte";
+import {
+  jobsPage,
+  makeJob as reviewJob,
+  makePanelParent,
+  makeMember,
+} from "../../testing/review-jobs";
 import { makeTestAppRuntime } from "../../testing/runtime";
 import JobTable from "./JobTable.svelte";
 
@@ -45,12 +51,13 @@ let rowsAtScrollEnd = -1;
 const observers = new Set<FakeIntersectionObserver>();
 
 function renderedRows(): number {
-  return document.querySelectorAll(".job-row").length;
+  return document.querySelectorAll("[data-job-id]").length;
 }
 
-function renderedIds(): number[] {
-  return Array.from(document.querySelectorAll(".job-row .job-id"), (cell) =>
-    Number(cell.textContent),
+function renderedIds(root: ParentNode = document): number[] {
+  return Array.from(
+    root.querySelectorAll<HTMLElement>("[data-job-id]"),
+    (job) => Number(job.dataset.jobId),
   );
 }
 
@@ -97,23 +104,15 @@ function scrollToEnd(): void {
 
 function makeJob(id: number): ReviewJob {
   return {
-    id,
-    agent: "codex",
-    agentic: false,
+    ...reviewJob(id),
     enqueued_at: new Date(Date.UTC(2026, 3, 11, 0, id)).toISOString(),
-    git_ref: `deadbeef${id}`,
-    job_type: "review",
-    prompt_prebuilt: false,
-    repo_id: 1,
-    retry_count: 0,
-    status: "done",
   };
 }
 
 interface JobsPage {
   jobs: ReviewJob[];
   has_more: boolean;
-  next_cursor: string | null;
+  next_cursor?: string | null;
   stats: {
     done: number;
     closed: number;
@@ -123,22 +122,14 @@ interface JobsPage {
   };
 }
 
-// Serves `pageCount` pages of `pageSize` jobs, newest first, linked by cursor.
-function pagedJobs(pageSize: number, pageCount: number) {
-  const total = pageSize * pageCount;
-  return (query: ListJobsParams): JobsPage => {
-    const page = query.cursor === undefined ? 0 : Number(query.cursor);
-    const newest = total - page * pageSize;
-    const hasMore = page + 1 < pageCount;
-    return {
-      jobs: Array.from({ length: pageSize }, (_, index) =>
-        makeJob(newest - index),
-      ),
-      has_more: hasMore,
-      next_cursor: hasMore ? String(page + 1) : null,
-      stats: { done: total, closed: 0, open: total },
-    };
-  };
+function pagedJobs(total: number) {
+  const rows = Array.from({ length: total }, (_, index) =>
+    makeJob(total - index),
+  );
+  return (query: ListJobsParams): JobsPage => ({
+    ...jobsPage(rows, query),
+    stats: { done: total, closed: 0, open: total },
+  });
 }
 
 function isPageRequest(query: ListJobsParams): boolean {
@@ -149,6 +140,7 @@ let runtime: OwnedAppRuntime;
 
 function mountTable(
   listJobs: (query: ListJobsParams) => Promise<JobsPage>,
+  grid = false,
 ): ReturnType<typeof vi.fn> {
   const api = vi.fn(async (query: ListJobsParams) => {
     const page = await listJobs(query);
@@ -165,13 +157,14 @@ function mountTable(
     };
   });
   const store = createJobsStore({
+    pageSize: 10,
     api: { listJobs: api, cancelJob: vi.fn(), rerunJob: vi.fn() } as never,
     runtime,
     owner: "job-table-test",
     navigate: vi.fn(),
   });
   context.jobs = store;
-  render(JobTable);
+  render(JobTable, { onGridOpen: grid ? store.selectJob : undefined });
   store.loadJobs();
   return api;
 }
@@ -216,9 +209,65 @@ describe("JobTable infinite scroll", () => {
     await Effect.runPromise(runtime.disposeEffect);
   });
 
+  it("groups pages by repository identity and retries expanded reviewers in place", async () => {
+    const parent = makePanelParent(5);
+    const members: ReviewJob[] = [
+      makeMember(6, "run-5", 0),
+      { ...makeMember(7, "run-5", 1), non_voting: true, verdict: "F" },
+    ];
+    let fail = true;
+    mountTable(async (query) => {
+      if (query.panel_run && fail) throw new Response(null, { status: 503 });
+      const jobs = query.panel_run
+        ? [parent, ...members]
+        : query.cursor
+          ? [makeJob(2), { ...makeJob(1), repo_id: 3 }]
+          : [parent, { ...makeJob(4), repo_id: 2 }, makeJob(3)];
+      const more = !query.panel_run && !query.cursor;
+      return {
+        jobs: jobs.map((job) =>
+          job.repo_id === 3
+            ? job
+            : { ...job, repo_name: "app", repo_path: "/work/" + job.repo_id },
+        ),
+        has_more: more,
+        next_cursor: more ? "more" : null,
+        stats: { done: 5, open: 5, closed: 0 },
+      };
+    }, true);
+
+    const first = await screen.findByRole("region", { name: "app (/work/1)" });
+    expect(renderedIds(first)).toEqual([5, 3]);
+    expect(
+      renderedIds(screen.getByRole("region", { name: "app (/work/2)" })),
+    ).toEqual([4]);
+    scrollToEnd();
+    await screen.findByRole("region", { name: "Repo 3" });
+    expect(renderedIds(first)).toEqual([5, 3, 2]);
+    await fireEvent.click(
+      within(first).getByRole("button", { name: "Expand panel" }),
+    );
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("Job 5 · Could not refresh reviewers");
+    fail = false;
+    await fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
+    await vi.waitFor(() => expect(renderedIds(first)).toEqual([5, 6, 7, 3, 2]));
+    within(first).getByRole("button", { name: "7 done" }).focus();
+    const preview = await screen.findByRole("tooltip");
+    expect(preview).toHaveTextContent("security (non-voting)");
+    expect(preview).toHaveTextContent("Fail");
+    within(first).getByRole("button", { name: "6 done" }).focus();
+    const voting = await screen.findByRole("tooltip", { name: /default/ });
+    expect(voting).not.toHaveTextContent("(non-voting)");
+    await fireEvent.click(
+      within(first).getByRole("button", { name: "Collapse panel" }),
+    );
+    expect(renderedIds(first)).toEqual([5, 3, 2]);
+  });
+
   it("loads the next page when the table scrolls to its end", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 3);
+    const serve = pagedJobs(30);
     const api = mountTable(async (query) => serve(query));
 
     await vi.waitFor(() => expect(renderedRows()).toBe(10));
@@ -230,7 +279,7 @@ describe("JobTable infinite scroll", () => {
     await vi.waitFor(() => expect(renderedRows()).toBe(20));
     await settle();
     expect(pageRequests(api)).toHaveLength(1);
-    expect(pageRequests(api)[0]?.cursor).toBe("1");
+    expect(pageRequests(api)[0]?.cursor).toBe("10");
   });
 
   it("removes first review actions after a job appears", async () => {
@@ -408,7 +457,7 @@ describe("JobTable infinite scroll", () => {
 
   it("sends one request while a page is loading", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 2);
+    const serve = pagedJobs(20);
     const pending = Promise.withResolvers<void>();
     const api = mountTable(async (query) => {
       if (isPageRequest(query)) await pending.promise;
@@ -434,7 +483,7 @@ describe("JobTable infinite scroll", () => {
 
   it("stops requesting pages after the last one", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 2);
+    const serve = pagedJobs(20);
     const api = mountTable(async (query) => serve(query));
     await vi.waitFor(() => expect(renderedRows()).toBe(10));
 
@@ -449,19 +498,22 @@ describe("JobTable infinite scroll", () => {
 
   it("keeps loading until the rows fill the scroll area", async () => {
     rowsThatFit = 25;
-    const serve = pagedJobs(10, 5);
+    const serve = pagedJobs(50);
     const api = mountTable(async (query) => serve(query));
 
     await vi.waitFor(() => expect(renderedRows()).toBe(30));
     await settle();
 
     expect(renderedRows()).toBe(30);
-    expect(pageRequests(api).map((query) => query.cursor)).toEqual(["1", "2"]);
+    expect(pageRequests(api).map((query) => query.cursor)).toEqual([
+      "10",
+      "20",
+    ]);
   });
 
   it("shows a failed page with a retry instead of retrying on scroll", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 2);
+    const serve = pagedJobs(20);
     let failPages = true;
     const api = mountTable(async (query) => {
       if (isPageRequest(query) && failPages) {
@@ -488,7 +540,7 @@ describe("JobTable infinite scroll", () => {
 
   it("shows the error code and a retry when the first load fails", async () => {
     let fail = true;
-    const serve = pagedJobs(10, 1);
+    const serve = pagedJobs(10);
     mountTable(async (query) => {
       if (fail) throw new Response(null, { status: 500 });
       return serve(query);
@@ -507,7 +559,7 @@ describe("JobTable infinite scroll", () => {
 
   it("offers a retry when a list reload fails, then resumes paging", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 2);
+    const serve = pagedJobs(20);
     let failList = false;
     const api = mountTable(async (query) => {
       if (!isPageRequest(query) && failList) throw new Error("");
@@ -536,7 +588,7 @@ describe("JobTable infinite scroll", () => {
 
   it("resumes paging after a filter change replaces an in-flight page", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 3);
+    const serve = pagedJobs(30);
     const stalled = Promise.withResolvers<void>();
     let stallPages = true;
     const api = mountTable(async (query) => {
@@ -563,13 +615,13 @@ describe("JobTable infinite scroll", () => {
     await vi.waitFor(() => expect(renderedRows()).toBe(20));
     expect(pageRequests(api).at(-1)).toMatchObject({
       status: "done",
-      cursor: "1",
+      cursor: "10",
     });
   });
 
   it("lists scroll-loaded pages in the order of the chosen sort", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 3);
+    const serve = pagedJobs(30);
     const api = mountTable(async (query) => {
       if (query.sort !== "id" || query.direction !== "asc") return serve(query);
       // Oldest-first by ID: 1..10, then 11..20 after cursor "asc-1".

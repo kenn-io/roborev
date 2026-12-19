@@ -20,6 +20,7 @@
     selected: boolean;
     highlighted: boolean;
     onclick: () => void;
+    onfocus?: () => void;
     members?: ReviewJob[] | undefined;
     member?: boolean;
     expandable?: boolean;
@@ -31,6 +32,7 @@
     selected,
     highlighted,
     onclick,
+    onfocus,
     members,
     member = false,
     expandable = false,
@@ -91,6 +93,7 @@
 
 <tr
   class="job-row"
+  data-job-id={job.id}
   class:selected
   class:highlighted
   class:member
@@ -98,6 +101,7 @@
   role="button"
   tabindex="0"
   {onclick}
+  {onfocus}
   onkeydown={(e) => {
     if (e.key === "Enter" || e.key === " ") onclick();
   }}
