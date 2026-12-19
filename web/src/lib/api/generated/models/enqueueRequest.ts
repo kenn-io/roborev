@@ -19,8 +19,6 @@ export interface EnqueueRequest {
   git_ref?: string;
   hold_synthesis?: boolean;
   job_type?: string;
-  kata_finding?: string;
-  kata_finding_snapshot_id?: string;
   min_severity?: string;
   model?: string;
   output_prefix?: string;

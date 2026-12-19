@@ -16,6 +16,7 @@ import type {
   GetJobLogParams,
   GetJobOutputParams,
   GetJobPatchParams,
+  GoalFindingRequest,
   JobIDRequest,
   JobInvocationsOutputBody,
   JobStatusOutputBody,
@@ -120,7 +121,7 @@ export const getPreviewGoalFindingUrl = () => {
  * @summary Preview a goal review finding thread
  */
 export const previewGoalFinding = async (
-  enqueueRequest: NonReadonly<EnqueueRequest>,
+  goalFindingRequest: NonReadonly<GoalFindingRequest>,
   options?: RequestInit,
 ): Promise<KataFindingPreviewResponse> => {
   const getHeaders = (
@@ -151,7 +152,7 @@ export const previewGoalFinding = async (
       "Content-Type": "application/json",
       ...getHeaders(options?.headers),
     },
-    body: JSON.stringify(enqueueRequest),
+    body: JSON.stringify(goalFindingRequest),
   });
 };
 
@@ -163,7 +164,7 @@ export const getSubmitGoalFindingUrl = () => {
  * @summary Enqueue a goal review with a previewed finding thread
  */
 export const submitGoalFinding = async (
-  enqueueRequest: NonReadonly<EnqueueRequest>,
+  goalFindingRequest: NonReadonly<GoalFindingRequest>,
   options?: RequestInit,
 ): Promise<EnqueueCreatedResponse> => {
   const getHeaders = (
@@ -194,7 +195,7 @@ export const submitGoalFinding = async (
       "Content-Type": "application/json",
       ...getHeaders(options?.headers),
     },
-    body: JSON.stringify(enqueueRequest),
+    body: JSON.stringify(goalFindingRequest),
   });
 };
 

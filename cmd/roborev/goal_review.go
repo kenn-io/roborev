@@ -34,29 +34,32 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 		ep := getDaemonEndpoint()
 		req := daemon.EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Agent: options.Agent, Model: options.Model, Provider: options.Provider, Reasoning: options.Reasoning, SpecFile: spec, PlanFile: plan}
 		finding := cmd.Flags().Lookup("kata-finding")
+		var resp *http.Response
+		var err error
 		if finding != nil && finding.Changed {
 			selector := finding.Value.String()
 			if _, _, err := goalreview.ParseFindingRef(selector); err != nil {
 				return err
 			}
-			req.KataFinding = &selector
-			snapshotID, err := previewGoalFinding(cmd, ep, req, quiet)
+			findingReq := daemon.GoalFindingRequest{EnqueueRequest: req, KataFinding: &selector}
+			snapshotID, err := previewGoalFinding(cmd, ep, findingReq, quiet)
 			if err != nil {
 				return err
 			}
 			if flag := cmd.Flags().Lookup("kata-finding-preview"); flag != nil && flag.Value.String() == "true" {
 				return nil
 			}
-			req.KataFindingSnapshotID = snapshotID
-		}
-		data, err := json.Marshal(req)
-		if err != nil {
-			return err
-		}
-		var resp *http.Response
-		if req.KataFinding != nil {
+			findingReq.KataFindingSnapshotID = snapshotID
+			data, err := json.Marshal(findingReq)
+			if err != nil {
+				return err
+			}
 			resp, err = ep.APIClient(0).SubmitGoalFindingRaw(cmd.Context(), nil, roborevclient.WithBody(data))
 		} else {
+			data, err := json.Marshal(req)
+			if err != nil {
+				return err
+			}
 			resp, err = ep.APIClient(0).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(data))
 		}
 		if err != nil {
@@ -65,7 +68,7 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated {
 			body, _ := io.ReadAll(resp.Body)
-			return fmt.Errorf("goal review failed: %s", body)
+			return fmt.Errorf("goal review failed: %s", formatDaemonErrorBody(body, resp.Status))
 		}
 		var job storage.ReviewJob
 		if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {

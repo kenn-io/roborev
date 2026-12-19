@@ -1390,36 +1390,34 @@ func (e EnqueueCreatedResponse) Validate() error {
 
 type EnqueueRequest struct {
 	// Schema A URL to the JSON Schema for this object.
-	Schema                *string                 `json:"$schema,omitempty"`
-	Agent                 *string                 `json:"agent,omitempty"`
-	Agentic               *bool                   `json:"agentic,omitempty"`
-	AnalysisCommitSha     *string                 `json:"analysis_commit_sha,omitempty"`
-	AnalysisFiles         []string                `json:"analysis_files,omitempty"`
-	AnalysisType          *string                 `json:"analysis_type,omitempty"`
-	Branch                *string                 `json:"branch,omitempty"`
-	CommitSha             *string                 `json:"commit_sha,omitempty"`
-	CustomPrompt          *string                 `json:"custom_prompt,omitempty"`
-	DiffContent           *string                 `json:"diff_content,omitempty"`
-	DirtyFiles            []string                `json:"dirty_files,omitempty"`
-	GitRef                *string                 `json:"git_ref,omitempty"`
-	HoldSynthesis         *bool                   `json:"hold_synthesis,omitempty"`
-	JobType               *string                 `json:"job_type,omitempty"`
-	KataFinding           *string                 `json:"kata_finding,omitempty"`
-	KataFindingSnapshotID *string                 `json:"kata_finding_snapshot_id,omitempty"`
-	MinSeverity           *string                 `json:"min_severity,omitempty"`
-	Model                 *string                 `json:"model,omitempty"`
-	OutputPrefix          *string                 `json:"output_prefix,omitempty"`
-	Panel                 *string                 `json:"panel,omitempty"`
-	PlanFile              *string                 `json:"plan_file,omitempty"`
-	Provider              *string                 `json:"provider,omitempty"`
-	Reasoning             *string                 `json:"reasoning,omitempty"`
-	RepoPath              string                  `json:"repo_path" validate:"required"`
-	ReviewPrompt          *string                 `json:"review_prompt,omitempty"`
-	ReviewSettings        *SuppliedReviewSettings `json:"review_settings,omitempty"`
-	ReviewType            *string                 `json:"review_type,omitempty"`
-	Since                 *string                 `json:"since,omitempty"`
-	Source                *string                 `json:"source,omitempty"`
-	SpecFile              *string                 `json:"spec_file,omitempty"`
+	Schema            *string                 `json:"$schema,omitempty"`
+	Agent             *string                 `json:"agent,omitempty"`
+	Agentic           *bool                   `json:"agentic,omitempty"`
+	AnalysisCommitSha *string                 `json:"analysis_commit_sha,omitempty"`
+	AnalysisFiles     []string                `json:"analysis_files,omitempty"`
+	AnalysisType      *string                 `json:"analysis_type,omitempty"`
+	Branch            *string                 `json:"branch,omitempty"`
+	CommitSha         *string                 `json:"commit_sha,omitempty"`
+	CustomPrompt      *string                 `json:"custom_prompt,omitempty"`
+	DiffContent       *string                 `json:"diff_content,omitempty"`
+	DirtyFiles        []string                `json:"dirty_files,omitempty"`
+	GitRef            *string                 `json:"git_ref,omitempty"`
+	HoldSynthesis     *bool                   `json:"hold_synthesis,omitempty"`
+	JobType           *string                 `json:"job_type,omitempty"`
+	MinSeverity       *string                 `json:"min_severity,omitempty"`
+	Model             *string                 `json:"model,omitempty"`
+	OutputPrefix      *string                 `json:"output_prefix,omitempty"`
+	Panel             *string                 `json:"panel,omitempty"`
+	PlanFile          *string                 `json:"plan_file,omitempty"`
+	Provider          *string                 `json:"provider,omitempty"`
+	Reasoning         *string                 `json:"reasoning,omitempty"`
+	RepoPath          string                  `json:"repo_path" validate:"required"`
+	ReviewPrompt      *string                 `json:"review_prompt,omitempty"`
+	ReviewSettings    *SuppliedReviewSettings `json:"review_settings,omitempty"`
+	ReviewType        *string                 `json:"review_type,omitempty"`
+	Since             *string                 `json:"since,omitempty"`
+	Source            *string                 `json:"source,omitempty"`
+	SpecFile          *string                 `json:"spec_file,omitempty"`
 }
 
 func (e EnqueueRequest) Validate() error {
@@ -3026,6 +3024,58 @@ type FixJobRequest struct {
 	PlanFirst   *bool   `json:"plan_first,omitempty"`
 	Prompt      *string `json:"prompt,omitempty"`
 	StaleJobID  *int64  `json:"stale_job_id,omitempty"`
+}
+
+type GoalFindingRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                *string                 `json:"$schema,omitempty"`
+	Agent                 *string                 `json:"agent,omitempty"`
+	Agentic               *bool                   `json:"agentic,omitempty"`
+	AnalysisCommitSha     *string                 `json:"analysis_commit_sha,omitempty"`
+	AnalysisFiles         []string                `json:"analysis_files,omitempty"`
+	AnalysisType          *string                 `json:"analysis_type,omitempty"`
+	Branch                *string                 `json:"branch,omitempty"`
+	CommitSha             *string                 `json:"commit_sha,omitempty"`
+	CustomPrompt          *string                 `json:"custom_prompt,omitempty"`
+	DiffContent           *string                 `json:"diff_content,omitempty"`
+	DirtyFiles            []string                `json:"dirty_files,omitempty"`
+	GitRef                *string                 `json:"git_ref,omitempty"`
+	HoldSynthesis         *bool                   `json:"hold_synthesis,omitempty"`
+	JobType               *string                 `json:"job_type,omitempty"`
+	KataFinding           *string                 `json:"kata_finding,omitempty"`
+	KataFindingSnapshotID *string                 `json:"kata_finding_snapshot_id,omitempty"`
+	MinSeverity           *string                 `json:"min_severity,omitempty"`
+	Model                 *string                 `json:"model,omitempty"`
+	OutputPrefix          *string                 `json:"output_prefix,omitempty"`
+	Panel                 *string                 `json:"panel,omitempty"`
+	PlanFile              *string                 `json:"plan_file,omitempty"`
+	Provider              *string                 `json:"provider,omitempty"`
+	Reasoning             *string                 `json:"reasoning,omitempty"`
+	RepoPath              string                  `json:"repo_path" validate:"required"`
+	ReviewPrompt          *string                 `json:"review_prompt,omitempty"`
+	ReviewSettings        *SuppliedReviewSettings `json:"review_settings,omitempty"`
+	ReviewType            *string                 `json:"review_type,omitempty"`
+	Since                 *string                 `json:"since,omitempty"`
+	Source                *string                 `json:"source,omitempty"`
+	SpecFile              *string                 `json:"spec_file,omitempty"`
+}
+
+func (g GoalFindingRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(g.RepoPath, "required"); err != nil {
+		errors = errors.Append("RepoPath", err)
+	}
+	if g.ReviewSettings != nil {
+		if v, ok := any(g.ReviewSettings).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("ReviewSettings", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type GoalGateRequest struct {

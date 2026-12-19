@@ -20,14 +20,14 @@ type KataFindingPreviewResponse struct {
 	Finding    goalreview.FindingThread `json:"finding"`
 }
 
-func (s *Server) humaGoalFindingSubmit(ctx context.Context, input *EnqueueInput) (*RawJSONOutput, error) {
+func (s *Server) humaGoalFindingSubmit(ctx context.Context, input *GoalFindingInput) (*RawJSONOutput, error) {
 	if err := requireLocalKataCaller(ctx); err != nil {
 		return nil, err
 	}
 	if input.Body.ReviewType != config.ReviewTypeGoal || input.Body.KataFinding == nil || input.Body.KataFindingSnapshotID == "" {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "submission requires a goal review, kata_finding and snapshot ID"})
 	}
-	if err := validateFindingRequest(&input.Body); err != nil {
+	if err := validateFindingRequest(&input.Body.EnqueueRequest); err != nil {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
 	root, err := gitrepo.MainRoot(ctx, input.Body.RepoPath)
@@ -51,17 +51,17 @@ func (s *Server) humaGoalFindingSubmit(ctx context.Context, input *EnqueueInput)
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "repository was removed"})
 	}
 	input.Body.Source = storage.JobSourceGoalEvidence
-	return s.enqueueGoalReviewWithConfig(ctx, input.Body, "", &snapshot)
+	return s.enqueueGoalReviewWithConfig(ctx, input.Body.EnqueueRequest, "", &snapshot)
 }
 
-func (s *Server) humaGoalFindingPreview(ctx context.Context, input *EnqueueInput) (*RawJSONOutput, error) {
+func (s *Server) humaGoalFindingPreview(ctx context.Context, input *GoalFindingInput) (*RawJSONOutput, error) {
 	if err := requireLocalKataCaller(ctx); err != nil {
 		return nil, err
 	}
 	if input.Body.ReviewType != config.ReviewTypeGoal || input.Body.KataFinding == nil || input.Body.KataFindingSnapshotID != "" {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "preview requires a goal review and kata_finding"})
 	}
-	if err := validateFindingRequest(&input.Body); err != nil {
+	if err := validateFindingRequest(&input.Body.EnqueueRequest); err != nil {
 		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
 	snapshot, err := s.captureGoalFinding(ctx, input.Body)
@@ -112,7 +112,7 @@ func validateFindingRequest(req *EnqueueRequest) error {
 }
 
 // captureGoalFinding freezes the artifacts and graph before adding the selected thread.
-func (s *Server) captureGoalFinding(ctx context.Context, req EnqueueRequest) (goalreview.Snapshot, error) {
+func (s *Server) captureGoalFinding(ctx context.Context, req GoalFindingRequest) (goalreview.Snapshot, error) {
 	root, err := gitrepo.Root(ctx, req.RepoPath)
 	if err != nil {
 		return goalreview.Snapshot{}, err

@@ -44,11 +44,15 @@ type EnqueueRequest struct {
 	HoldSynthesis     bool                    `json:"hold_synthesis,omitempty"`      // Wait for an explicit synthesis request; requires a named foreground panel
 	Source            string                  `json:"source,omitempty"`              // Provenance, e.g. "post_commit" (empty = foreground)
 
-	KataFinding           *string `json:"kata_finding,omitempty"`
-	KataFindingSnapshotID string  `json:"kata_finding_snapshot_id,omitempty"`
-
 	// Receipt is saved with the queued jobs so a retried request queues once.
 	Receipt *storage.PanelEnqueueRequest `json:"-"`
+}
+
+// GoalFindingRequest is the request body for POST /api/goal-finding/preview and /api/goal-finding/submit.
+type GoalFindingRequest struct {
+	EnqueueRequest
+	KataFinding           *string `json:"kata_finding,omitempty"`
+	KataFindingSnapshotID string  `json:"kata_finding_snapshot_id,omitempty"`
 }
 
 // EnqueueCreatedResponse is returned when an enqueue creates a single job.
@@ -711,6 +715,11 @@ type RawJSONOutput struct {
 // EnqueueInput is the request body for POST /api/enqueue.
 type EnqueueInput struct {
 	Body EnqueueRequest
+}
+
+// GoalFindingInput is the request body for POST /api/goal-finding/preview and /api/goal-finding/submit.
+type GoalFindingInput struct {
+	Body GoalFindingRequest
 }
 
 // BatchJobsRequest is the request body for POST /api/jobs/batch.

@@ -3258,9 +3258,6 @@ func (s *Server) humaEnqueue(
 		}
 		req.Source = storage.JobSourceReviewPrompt
 	}
-	if req.KataFinding != nil || req.KataFindingSnapshotID != "" {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "Kata finding reviews require the goal finding endpoints"})
-	}
 	if req.ReviewType == config.ReviewTypeGoal {
 		return s.enqueueGoalReview(ctx, req)
 	}
