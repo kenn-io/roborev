@@ -15,11 +15,7 @@ import (
 func setupOldSchemaDB(t *testing.T, dbPath string, schema string, seedData string) {
 	t.Helper()
 	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to open raw DB: %v", err)
-	}
+	require.NoError(t, err, "Failed to open raw DB")
 	defer rawDB.Close()
 
 	if _, err := rawDB.ExecContext(t.Context(), schema); err != nil {
@@ -397,76 +393,36 @@ func TestMigrationFromOldSchema(t *testing.T) {
 	commit, _ := db.GetOrCreateCommit(repo.ID, "def456", "A", "S", time.Now())
 	result, err := db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, commit_id, git_ref, agent, status) VALUES (?, ?, 'def456', 'codex', 'queued')`,
 		repo.ID, commit.ID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to insert job: %v", err)
-	}
+	require.NoError(t, err, "Failed to insert job")
 	jobID, _ := result.LastInsertId()
 
 	// Claim the job so we can cancel it
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', worker_id = 'worker-1' WHERE id = ?`, jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to claim job: %v", err)
-	}
+	require.NoError(t, err, "Failed to claim job")
 
 	// This should succeed with new schema (would fail with old constraint)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'canceled' WHERE id = ?`, jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Setting canceled status failed after migration: %v", err)
-	}
+	require.NoError(t, err, "Setting canceled status failed after migration")
 
 	// Verify the status was set correctly
 	var status string
 	err = db.QueryRowContext(t.Context(), `SELECT status FROM review_jobs WHERE id = ?`, jobID).Scan(&status)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to query job status: %v", err)
-	}
-	if status != "canceled" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected status 'canceled', got '%s'", status)
-	}
+	require.NoError(t, err, "Failed to query job status")
+	assert.Equal(t, "canceled", status)
 
 	// Verify 'applied' and 'rebased' statuses work after migration
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to set done status: %v", err)
-	}
+	require.NoError(t, err, "Failed to set done status")
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'applied' WHERE id = ?`, jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Setting applied status failed after migration: %v", err)
-	}
+	require.NoError(t, err, "Setting applied status failed after migration")
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to reset to done: %v", err)
-	}
+	require.NoError(t, err, "Failed to reset to done")
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'rebased' WHERE id = ?`, jobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Setting rebased status failed after migration: %v", err)
-	}
+	require.NoError(t, err, "Setting rebased status failed after migration")
 
 	// Verify constraint still rejects invalid status
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'invalid' WHERE id = ?`, jobID)
-	if err == nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected constraint violation for invalid status")
-	}
+	require.Error(t, err)
 
 	// Verify FK enforcement works after migration
 	// Note: SQLite FKs are OFF by default per-connection, so we can't test that the migration
@@ -475,11 +431,7 @@ func TestMigrationFromOldSchema(t *testing.T) {
 	// 2. FK enforcement works when enabled on a connection
 	ctx := t.Context()
 	conn, err := db.Conn(ctx)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to get connection: %v", err)
-	}
+	require.NoError(t, err, "Failed to get connection")
 	defer conn.Close()
 
 	// Check FK pragma value on this connection before we modify it
@@ -499,11 +451,7 @@ func TestMigrationFromOldSchema(t *testing.T) {
 		}, "Failed to enable foreign keys: %v", err)
 	}
 	_, err = conn.ExecContext(ctx, `INSERT INTO reviews (job_id, agent, output) VALUES (99999, 'test', 'o')`)
-	if err == nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected foreign key violation for invalid job_id - FKs may not be working")
-	}
+	assert.Error(t, err)
 }
 
 func TestMigrationNormalizesWindowsRepoRootPathConflicts(t *testing.T) {
@@ -687,73 +635,33 @@ func TestCompleteJobPopulatesVerdictBool(t *testing.T) {
 
 	t.Run("pass review stores verdict_bool=1", func(t *testing.T) {
 		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "verdict123", Agent: "codex"})
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "EnqueueJob: %v", err)
-		}
+		require.NoError(t, err, "EnqueueJob")
 		claimed := claimJob(t, db, "w1")
-		if claimed == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "no job to claim")
-		}
+		require.NotNil(t, claimed, "no job to claim")
 
 		err = completeReviewFixture(db, job.ID, "codex", "prompt", "No issues found.")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "CompleteJob: %v", err)
-		}
+		require.NoError(t, err, "CompleteJob")
 
 		var verdictBool sql.NullInt64
 		err = db.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&verdictBool)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "query verdict_bool: %v", err)
-		}
-		if !verdictBool.Valid || verdictBool.Int64 != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected verdict_bool=1 (pass), got %v", verdictBool)
-		}
+		require.NoError(t, err, "query verdict_bool")
+		assert.False(t, !verdictBool.Valid || verdictBool.Int64 != 1, "expected verdict_bool=1 (pass), got %v", verdictBool)
 	})
 
 	t.Run("fail review stores verdict_bool=0", func(t *testing.T) {
 		commit2 := createCommit(t, db, repo.ID, "verdict456")
 		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, CommitID: commit2.ID, GitRef: "verdict456", Agent: "codex"})
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "EnqueueJob: %v", err)
-		}
+		require.NoError(t, err, "EnqueueJob")
 		claimed := claimJob(t, db, "w2")
-		if claimed == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "no job to claim")
-		}
+		require.NotNil(t, claimed, "no job to claim")
 
 		err = completeReviewFixture(db, job.ID, "codex", "prompt", "- High — SQL injection in login handler")
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "CompleteJob: %v", err)
-		}
+		require.NoError(t, err, "CompleteJob")
 
 		var verdictBool sql.NullInt64
 		err = db.QueryRowContext(t.Context(), `SELECT verdict_bool FROM reviews WHERE job_id = ?`, job.ID).Scan(&verdictBool)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "query verdict_bool: %v", err)
-		}
-		if !verdictBool.Valid || verdictBool.Int64 != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected verdict_bool=0 (fail), got %v", verdictBool)
-		}
+		require.NoError(t, err, "query verdict_bool")
+		assert.False(t, !verdictBool.Valid || verdictBool.Int64 != 0, "expected verdict_bool=0 (fail), got %v", verdictBool)
 	})
 }
 
@@ -768,11 +676,7 @@ func TestMigrationQuotedTableWithOrphanedFK(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "quoted.db")
 
 	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to open raw DB: %v", err)
-	}
+	require.NoError(t, err, "Failed to open raw DB")
 
 	// Create base schema
 	_, err = rawDB.ExecContext(t.Context(), `
@@ -913,11 +817,7 @@ func TestMigrationQuotedTableWithOrphanedFK(t *testing.T) {
 
 	// Open with our migration code — must not fail
 	db, err := Open(dbPath)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Open() failed on quoted-table DB: %v", err)
-	}
+	require.NoError(t, err, "Open() failed on quoted-table DB")
 	defer db.Close()
 
 	records, err := db.UnresolvedLegacyReviews()
@@ -933,28 +833,16 @@ func TestMigrationQuotedTableWithOrphanedFK(t *testing.T) {
 	_, err = db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET status = 'applied' WHERE id = 1`,
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Setting applied status failed: %v", err)
-	}
+	require.NoError(t, err, "Setting applied status failed")
 	_, err = db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET status = 'rebased' WHERE id = 1`,
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Setting rebased status failed: %v", err)
-	}
+	require.NoError(t, err, "Setting rebased status failed")
 
 	// Verify orphaned row still exists (migration didn't drop data)
 	var count int
 	db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE id = 2`).Scan(&count)
-	if count != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Orphaned row was lost during migration")
-	}
+	assert.Equal(t, 1, count, "Orphaned row was lost during migration")
 }
 
 func TestMigrationCleansUpStaleTemp(t *testing.T) {
@@ -965,11 +853,7 @@ func TestMigrationCleansUpStaleTemp(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "stale.db")
 
 	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to open raw DB: %v", err)
-	}
+	require.NoError(t, err, "Failed to open raw DB")
 
 	_, err = rawDB.ExecContext(t.Context(), `
 		CREATE TABLE repos (
@@ -1051,11 +935,7 @@ func TestMigrationCleansUpStaleTemp(t *testing.T) {
 	rawDB.Close()
 
 	db, err := Open(dbPath)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Open() failed with stale temp table: %v", err)
-	}
+	require.NoError(t, err, "Open() failed with stale temp table")
 	defer db.Close()
 
 	// Verify stale temp table was cleaned up
@@ -1063,53 +943,25 @@ func TestMigrationCleansUpStaleTemp(t *testing.T) {
 	err = db.QueryRowContext(t.Context(),
 		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='review_jobs_new'`,
 	).Scan(&tempCount)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to check for stale temp table: %v", err)
-	}
-	if tempCount != 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "review_jobs_new should not exist after migration")
-	}
+	require.NoError(t, err, "Failed to check for stale temp table")
+	assert.Equal(t, 0, tempCount, "review_jobs_new should not exist after migration")
 
 	// Verify applied works and row was preserved
 	res, err := db.ExecContext(t.Context(),
 		`UPDATE review_jobs SET status = 'applied' WHERE id = 1`,
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Setting applied status failed: %v", err)
-	}
+	require.NoError(t, err, "Setting applied status failed")
 	affected, err := res.RowsAffected()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "RowsAffected: %v", err)
-	}
-	if affected != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected 1 row affected, got %d", affected)
-	}
+	require.NoError(t, err, "RowsAffected")
+	assert.Equal(t, int64(1), affected)
 
 	// Confirm status was actually set
 	var status string
 	err = db.QueryRowContext(t.Context(),
 		`SELECT status FROM review_jobs WHERE id = 1`,
 	).Scan(&status)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to read back status: %v", err)
-	}
-	if status != "applied" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected status 'applied', got %q", status)
-	}
+	require.NoError(t, err, "Failed to read back status")
+	assert.Equal(t, "applied", status)
 }
 
 func TestMigrationWithAlterTableColumnOrder(t *testing.T) {
@@ -1179,58 +1031,26 @@ INSERT INTO reviews (id, job_id, agent, prompt, output)
 	// This tests that the explicit column naming in INSERT works correctly
 	// even when column order differs from schema definition
 	db, err := Open(dbPath)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Open() failed after migration: %v", err)
-	}
+	require.NoError(t, err, "Open() failed after migration")
 	defer db.Close()
 
 	// Verify job data is preserved with correct values
 	job, err := db.GetJobByID(1)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetJobByID failed: %v", err)
-	}
-	if job.GitRef != "alter123" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected git_ref 'alter123', got '%s'", job.GitRef)
-	}
-	if job.Agent != "codex" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected agent 'codex', got '%s'", job.Agent)
-	}
+	require.NoError(t, err, "GetJobByID failed")
+	assert.Equal(t, "alter123", job.GitRef)
+	assert.Equal(t, "codex", job.Agent)
 
 	// Verify retry_count was preserved (query directly since GetJobByID doesn't load it)
 	var retryCount int
 	err = db.QueryRowContext(t.Context(), `SELECT retry_count FROM review_jobs WHERE id = 1`).Scan(&retryCount)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to query retry_count: %v", err)
-	}
-	if retryCount != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected retry_count 2, got %d", retryCount)
-	}
+	require.NoError(t, err, "Failed to query retry_count")
+	assert.Equal(t, 2, retryCount)
 
 	// Verify prompt was preserved
 	var prompt string
 	err = db.QueryRowContext(t.Context(), `SELECT zstd_decompress(prompt) FROM job_content WHERE job_id = 1`).Scan(&prompt)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to query prompt: %v", err)
-	}
-	if prompt != "my prompt" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected prompt 'my prompt', got '%s'", prompt)
-	}
+	require.NoError(t, err, "Failed to query prompt")
+	assert.Equal(t, "my prompt", prompt)
 
 	records, err := db.UnresolvedLegacyReviews()
 	require.NoError(t, err)
@@ -1241,55 +1061,27 @@ INSERT INTO reviews (id, job_id, agent, prompt, output)
 	// Use raw SQL to insert/update the job, since the migration test's schema may
 	// not have all columns that the high-level EnqueueJob function requires.
 	repo2, err := db.GetOrCreateRepo("/tmp/test2")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 	commit2, err := db.GetOrCreateCommit(repo2.ID, "newsha", "A", "S", time.Now())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateCommit failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateCommit failed")
 	result2, err := db.ExecContext(t.Context(), `INSERT INTO review_jobs (repo_id, commit_id, git_ref, agent, status) VALUES (?, ?, 'newsha', 'codex', 'queued')`,
 		repo2.ID, commit2.ID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to insert job: %v", err)
-	}
+	require.NoError(t, err, "Failed to insert job")
 	newJobID, _ := result2.LastInsertId()
 
 	// Claim the job
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', worker_id = 'worker-1' WHERE id = ?`, newJobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to claim job: %v", err)
-	}
+	require.NoError(t, err, "Failed to claim job")
 
 	// Verify the claimed status
 	var claimedStatus string
 	err = db.QueryRowContext(t.Context(), `SELECT status FROM review_jobs WHERE id = ?`, newJobID).Scan(&claimedStatus)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to query job status: %v", err)
-	}
-	if claimedStatus != "running" {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected job status 'running', got '%s'", claimedStatus)
-	}
+	require.NoError(t, err, "Failed to query job status")
+	require.Equal(t, "running", claimedStatus)
 
 	// Cancel - this should succeed with new schema (would fail with old constraint)
 	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'canceled' WHERE id = ?`, newJobID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Setting canceled status failed after migration: %v", err)
-	}
+	require.NoError(t, err, "Setting canceled status failed after migration")
 }
 
 func TestMigrationReasoningColumn(t *testing.T) {

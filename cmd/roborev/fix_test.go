@@ -2002,7 +2002,7 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), "git", "init")
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "git init failed: %v", err)
+		require.NoError(t, err, "git init failed")
 		assert.NotEmpty(t, out, "git init should produce stdout output")
 		for _, args := range [][]string{
 			{"config", "user.email", "test@test.com"},
@@ -2298,22 +2298,12 @@ func TestSplitIntoBatches(t *testing.T) {
 		// into more batches than without severity.
 		batchesNoSev := splitIntoBatches(entries, batchSplitOptions{MaxSize: 1200})
 		batchesWithSev := splitIntoBatches(entries, batchSplitOptions{MaxSize: 1200, MinSeverity: "high"})
-		if len(batchesWithSev) < len(batchesNoSev) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "severity filter should not reduce batch count: "+
-				"without=%d, with=%d",
-				len(batchesNoSev), len(batchesWithSev))
-		}
+		assert.GreaterOrEqual(t, len(batchesWithSev), len(batchesNoSev), "severity filter should not reduce batch count: "+
+			"without=%d, with=%d", len(batchesNoSev), len(batchesWithSev))
 		// Verify the prompt respects the size estimate
 		for i, batch := range batchesWithSev {
 			p := buildBatchFixPrompt(batch, "high")
-			if len(batch) > 1 && len(p) > 1200 {
-				assert.Condition(t, func() bool {
-					return false
-				}, "batch %d prompt size %d exceeds limit 1200",
-					i, len(p))
-			}
+			assert.False(t, len(batch) > 1 && len(p) > 1200, "batch %d prompt size %d exceeds limit 1200", i, len(p))
 		}
 	})
 
@@ -3695,44 +3685,20 @@ func TestBuildGenericFixPromptMinSeverity(t *testing.T) {
 
 	t.Run("no filter", func(t *testing.T) {
 		p := buildGenericFixPrompt(output, "", nil)
-		if strings.Contains(p, "Severity filter") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "empty minSeverity should not inject filter")
-		}
-		if !strings.Contains(p, output) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "prompt should contain the analysis output")
-		}
+		assert.NotContains(t, p, "Severity filter", "empty minSeverity should not inject filter")
+		assert.Contains(t, p, output, "prompt should contain the analysis output")
 	})
 
 	t.Run("high filter", func(t *testing.T) {
 		p := buildGenericFixPrompt(output, "high", nil)
-		if !strings.Contains(p, "Severity filter") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "high minSeverity should inject filter")
-		}
-		if !strings.Contains(p, "High and Critical") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "instruction should mention High and Critical")
-		}
-		if !strings.Contains(p, output) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "prompt should still contain the analysis output")
-		}
+		assert.Contains(t, p, "Severity filter", "high minSeverity should inject filter")
+		assert.Contains(t, p, "High and Critical", "instruction should mention High and Critical")
+		assert.Contains(t, p, output, "prompt should still contain the analysis output")
 	})
 
 	t.Run("low filter is no-op", func(t *testing.T) {
 		p := buildGenericFixPrompt(output, "low", nil)
-		if strings.Contains(p, "Severity filter") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "low minSeverity should not inject filter")
-		}
+		assert.NotContains(t, p, "Severity filter", "low minSeverity should not inject filter")
 	})
 }
 
@@ -3749,25 +3715,13 @@ func TestBuildBatchFixPromptMinSeverity(t *testing.T) {
 
 	t.Run("no filter", func(t *testing.T) {
 		p := buildBatchFixPrompt(entries, "")
-		if strings.Contains(p, "Severity filter") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "empty minSeverity should not inject filter")
-		}
+		assert.NotContains(t, p, "Severity filter", "empty minSeverity should not inject filter")
 	})
 
 	t.Run("critical filter", func(t *testing.T) {
 		p := buildBatchFixPrompt(entries, "critical")
-		if !strings.Contains(p, "Severity filter") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "critical minSeverity should inject filter")
-		}
-		if !strings.Contains(p, "Only include Critical") {
-			assert.Condition(t, func() bool {
-				return false
-			}, "instruction should mention Critical only")
-		}
+		assert.Contains(t, p, "Severity filter", "critical minSeverity should inject filter")
+		assert.Contains(t, p, "Only include Critical", "instruction should mention Critical only")
 	})
 }
 

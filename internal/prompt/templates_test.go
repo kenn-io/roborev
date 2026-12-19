@@ -406,9 +406,7 @@ func TestGetSystemPrompt_Exported(t *testing.T) {
 	beforeStr := fmt.Sprintf("Current date: %s (UTC)", before.Format("2006-01-02"))
 	afterStr := fmt.Sprintf("Current date: %s (UTC)", after.Format("2006-01-02"))
 
-	assert.Condition(func() bool {
-		return strings.Contains(got, beforeStr) || strings.Contains(got, afterStr)
-	}, "prompt missing expected date string. Looked for %q or %q", beforeStr, afterStr)
+	assert.True(strings.Contains(got, beforeStr) || strings.Contains(got, afterStr), "prompt missing expected date string. Looked for %q or %q", beforeStr, afterStr)
 }
 
 func TestGetSystemPrompt_DefaultFallbacksRenderFromTemplates(t *testing.T) {

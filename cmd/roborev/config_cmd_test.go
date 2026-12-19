@@ -160,7 +160,7 @@ func createFakeGitRepo(t *testing.T) string {
 	dir := t.TempDir()
 	gitDir := filepath.Join(dir, ".git")
 	err := os.Mkdir(gitDir, 0o755)
-	require.NoError(t, err, "create .git dir: %v", err)
+	require.NoError(t, err, "create .git dir")
 	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644))
 	return dir
 }
@@ -234,7 +234,7 @@ func TestDetermineScope(t *testing.T) {
 				require.Error(t, err, "expected error")
 				return
 			}
-			require.NoError(t, err, "determineScope returned error: %v", err)
+			require.NoError(t, err, "determineScope returned error")
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -878,22 +878,14 @@ func TestSetConfigKeyRepoConfigWritesComments(t *testing.T) {
 	}
 
 	data, err := os.ReadFile(path)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "read config: %v", err)
-	}
+	require.NoError(t, err, "read config")
 	got := string(data)
 
 	for _, want := range []string{
 		"# Default agent for this repo when no workflow-specific agent is set.\n",
 		"agent = 'claude-code'",
 	} {
-		if !strings.Contains(got, want) {
-			require.Condition(t, func() bool {
-				return false
-			}, "repo config missing %q:\n%s", want, got)
-		}
+		require.Contains(t, got, want, "repo config missing %q:\n%s", want, got)
 	}
 }
 
@@ -910,11 +902,7 @@ func TestSetConfigKeyGlobalWritesComments(t *testing.T) {
 	}
 
 	data, err := os.ReadFile(path)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "read config: %v", err)
-	}
+	require.NoError(t, err, "read config")
 	got := string(data)
 
 	for _, want := range []string{
@@ -922,11 +910,7 @@ func TestSetConfigKeyGlobalWritesComments(t *testing.T) {
 		"default_agent = 'codex'",
 		"# Hide closed reviews by default in the TUI queue.\n",
 	} {
-		if !strings.Contains(got, want) {
-			require.Condition(t, func() bool {
-				return false
-			}, "global config missing %q:\n%s", want, got)
-		}
+		require.Contains(t, got, want, "global config missing %q:\n%s", want, got)
 	}
 }
 

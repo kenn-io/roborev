@@ -407,7 +407,7 @@ func TestCommandLineForPlanningClearsSession(t *testing.T) {
 func assertArgsNotContain(t *testing.T, cmdLine, flag string) {
 	t.Helper()
 	for token := range strings.FieldsSeq(cmdLine) {
-		assert.Condition(t, func() bool { return token != flag && !strings.HasPrefix(token, flag+"=") }, "command line %q unexpectedly contained flag %q", cmdLine, flag)
+		assert.True(t, token != flag && !strings.HasPrefix(token, flag+"="), "command line %q unexpectedly contained flag %q", cmdLine, flag)
 	}
 }
 
@@ -635,7 +635,7 @@ func assertArgsContain(t *testing.T, cmdLine, flag, value string) {
 			break
 		}
 	}
-	assert.Condition(t, func() bool { return found }, "command line %q expected to contain flag %q followed by value %q", cmdLine, flag, value)
+	assert.True(t, found, "command line %q expected to contain flag %q followed by value %q", cmdLine, flag, value)
 }
 
 func TestSmartAgentReviewPassesModelFlag(t *testing.T) {
