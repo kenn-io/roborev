@@ -91,6 +91,7 @@
 
 <tr
   class="job-row"
+  data-job-id={job.id}
   class:selected
   class:highlighted
   class:member

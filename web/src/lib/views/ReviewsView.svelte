@@ -35,8 +35,8 @@
   const grid = $derived(layout === "grid");
   let reviews: HTMLDivElement;
 
-  function tile(id: number | undefined) {
-    return reviews.querySelector<HTMLButtonElement>(`[data-job-id="${id}"]`);
+  function jobControl(id: number | undefined) {
+    return reviews.querySelector<HTMLElement>(`[data-job-id="${id}"]`);
   }
 
   async function openJob(id: number) {
@@ -100,13 +100,17 @@
       case "j":
       case "k": {
         e.preventDefault();
+        if (drawerOpen && !e.target.closest(".reviews-table")) break;
         const jobs = stores.roborevJobs;
         const order = grid
           ? Array.from(jobs.getGridGroups().values()).flat()
           : undefined;
         if (e.key === "j") jobs.highlightNextJob(order);
         else jobs.highlightPrevJob(order);
-        if (grid) tile(jobs.getHighlightedJobId())?.focus();
+        const id = jobs.getHighlightedJobId();
+        if (id === undefined) break;
+        jobControl(id)?.focus();
+        if (drawerOpen && jobs.getSelectedJobId() !== id) jobs.selectJob(id);
         break;
       }
       case "ArrowRight":
@@ -114,19 +118,18 @@
         const jobsStore = stores.roborevJobs;
         if (!jobsStore) break;
         const highlightedId = jobsStore.getHighlightedJobId();
-        const highlighted = jobsStore
-          .getVisibleJobs()
-          .find((candidate) => candidate.id === highlightedId);
+        const visible = jobsStore.getVisibleJobs();
+        const highlighted = visible.find(
+          (candidate) => candidate.id === highlightedId,
+        );
         const panelParent =
           highlighted && isPanelParent(highlighted)
             ? highlighted
-            : jobsStore
-                .getJobs()
-                .find(
-                  (candidate) =>
-                    isPanelParent(candidate) &&
-                    candidate.panel_run_uuid === highlighted?.panel_run_uuid,
-                );
+            : visible.find(
+                (candidate) =>
+                  isPanelParent(candidate) &&
+                  candidate.panel_run_uuid === highlighted?.panel_run_uuid,
+              );
         if (panelParent && panelParent.panel_run_uuid) {
           const open = jobsStore.isPanelExpanded(panelParent.panel_run_uuid);
           if (
@@ -134,6 +137,13 @@
             (e.key === "ArrowLeft" && open)
           ) {
             e.preventDefault();
+            if (
+              open &&
+              highlighted?.panel_role === "member" &&
+              e.target === jobControl(highlightedId)
+            ) {
+              jobControl(panelParent.id)?.focus();
+            }
             jobsStore.togglePanel(panelParent);
           }
         }
@@ -153,7 +163,9 @@
           const id = stores.roborevJobs.getSelectedJobId();
           stores.roborevJobs.deselectJob();
           if (grid)
-            void tick().then(() => tile(id)?.focus({ preventScroll: true }));
+            void tick().then(() =>
+              jobControl(id)?.focus({ preventScroll: true }),
+            );
         }
         break;
       case "x": {

@@ -14,6 +14,11 @@ import {
   createJobsStore,
   type JobsStore,
 } from "../../stores/roborev/jobs.svelte";
+import {
+  makeJob as reviewJob,
+  makePanelParent,
+  makeMember,
+} from "../../testing/review-jobs";
 import { makeTestAppRuntime } from "../../testing/runtime";
 import JobTable from "./JobTable.svelte";
 
@@ -45,7 +50,7 @@ let rowsAtScrollEnd = -1;
 const observers = new Set<FakeIntersectionObserver>();
 
 function renderedRows(): number {
-  return document.querySelectorAll(".job-row, [data-job-id]").length;
+  return document.querySelectorAll("[data-job-id]").length;
 }
 
 function renderedIds(): number[] {
@@ -97,16 +102,8 @@ function scrollToEnd(): void {
 
 function makeJob(id: number): ReviewJob {
   return {
-    id,
-    agent: "codex",
-    agentic: false,
+    ...reviewJob(id),
     enqueued_at: new Date(Date.UTC(2026, 3, 11, 0, id)).toISOString(),
-    git_ref: `deadbeef${id}`,
-    job_type: "review",
-    prompt_prebuilt: false,
-    repo_id: 1,
-    retry_count: 0,
-    status: "done",
   };
 }
 
@@ -218,30 +215,13 @@ describe("JobTable infinite scroll", () => {
   });
 
   it("groups pages by repository identity and retries expanded reviewers in place", async () => {
-    const parent = {
-      ...makeJob(5),
-      panel_role: "synthesis",
-      panel_run_uuid: "panel",
-      panel_summary: {
-        panel_run_uuid: "panel",
-        members_total: 1,
-        members_canceled: 0,
-        members_failed: 0,
-        members_skipped: 0,
-        members_succeeded: 1,
-        members_terminal: 1,
-      },
-    };
-    const member = {
-      ...makeJob(6),
-      panel_role: "member",
-      panel_run_uuid: "panel",
-    };
+    const parent = makePanelParent(5);
+    const members = [makeMember(6, "run-5", 0), makeMember(7, "run-5", 1)];
     let fail = true;
     mountTable(async (query) => {
       if (query.panel_run && fail) throw new Response(null, { status: 503 });
       const jobs = query.panel_run
-        ? [member]
+        ? members
         : query.cursor
           ? [makeJob(2), { ...makeJob(1), repo_id: 3 }]
           : [parent, { ...makeJob(4), repo_id: 2 }, makeJob(3)];
@@ -276,7 +256,7 @@ describe("JobTable infinite scroll", () => {
     const error = await within(first).findByRole("alert");
     fail = false;
     await fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
-    await vi.waitFor(() => expect(ids(first)).toEqual([5, 6, 3, 2]));
+    await vi.waitFor(() => expect(ids(first)).toEqual([5, 6, 7, 3, 2]));
     await fireEvent.click(
       within(first).getByRole("button", { name: "Collapse panel" }),
     );

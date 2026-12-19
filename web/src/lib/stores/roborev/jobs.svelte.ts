@@ -60,6 +60,8 @@ interface JobsAuthority {
   readonly filteredStatusCounts: Option.Option<JobStatusCounts>;
   readonly countScope: string;
   readonly queryScope: string;
+  readonly anchor?: ReviewJob;
+  readonly anchorFailure?: { job: ReviewJob; error: DaemonLoadFailure };
 }
 
 export type SortColumn =
@@ -201,14 +203,24 @@ export function createJobsStore(opts: JobsStoreOptions) {
     RepositoryReviewFailure
   >();
   let loadedLimit = DEFAULT_PAGE_LIMIT;
+  // Keep at most one displaced tile outside the cursor-backed prefix.
+  // A normal page takes its place when it reaches the same job.
+  let gridAnchor = $state<ReviewJob>();
+  const listedJobs = $derived(gridAnchor ? [...jobs, gridAnchor] : jobs);
   let readGridAnchor: (() => number | undefined) | undefined;
 
   function trackGridAnchor(read: () => number | undefined) {
     readGridAnchor = read;
     return () => {
-      if (readGridAnchor === read) readGridAnchor = undefined;
+      if (readGridAnchor !== read) return;
+      readGridAnchor = undefined;
+      if (gridAnchor) {
+        gridAnchor = undefined;
+        adjustHiddenHighlight();
+      }
     };
   }
+
   let jobsAuthorityGeneration = 0;
   let publishedJobsRevision = 0;
   let publishedJobsAuthority = $state.raw<JobsAuthority | undefined>(undefined);
@@ -295,7 +307,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   }
 
   function getPanelParentForMemberId(memberId: number): ReviewJob | undefined {
-    for (const job of jobs) {
+    for (const job of listedJobs) {
       const runUuid = job.panel_run_uuid;
       if (!runUuid || !isPanelParent(job)) continue;
       if (panelMembers[runUuid]?.some((member) => member.id === memberId)) {
@@ -364,7 +376,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
       sortPending = false;
       sortError = null;
       jobs = [...authority.jobs];
-      loadedLimit = Math.max(loadedLimit, jobs.length);
+      gridAnchor = readGridAnchor ? authority.anchor : undefined;
+      if (readGridAnchor && authority.anchorFailure)
+        storeError = authority.anchorFailure.error;
       hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
       allResultsLoaded = !authority.hasMore;
       nextCursor = authority.nextCursor;
@@ -374,7 +388,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         filteredStatusCountsScope = authority.countScope;
       }
       const runs = new Set<string>();
-      for (const job of jobs) {
+      for (const job of listedJobs) {
         const runUuid = job.panel_run_uuid;
         if (runUuid && wantsPanelMembers(runUuid)) runs.add(runUuid);
       }
@@ -386,10 +400,36 @@ export function createJobsStore(opts: JobsStoreOptions) {
       return Array.from(runs);
     });
 
-  // An insertion can push the visible tile just beyond the refreshed
-  // prefix. Continue from its cursor before replacing the DOM, keeping
-  // the original counts and request ownership. Stop once we have covered
-  // the displaced prefix even if the job itself stopped matching.
+  // The by-ID endpoint ignores list filters. The old job already matched
+  // this scope, so check mutable state and preserve its search identity.
+  function stillMatches(query: ListJobsQuery, old: ReviewJob, job: ReviewJob) {
+    if (job.id !== old.id || job.repo_id !== old.repo_id) return false;
+    if (query.status && job.status !== query.status) return false;
+    if (
+      query.closed === "false" &&
+      (job.closed ||
+        (!query.status &&
+          ["failed", "canceled", "skipped"].includes(job.status)))
+    )
+      return false;
+    if (
+      query.hide_classify_jobs &&
+      job.source === "auto_design" &&
+      (job.job_type === "classify" || job.status === "skipped")
+    )
+      return false;
+    if (query.job_type && job.job_type !== query.job_type) return false;
+    if (query.repo && old.repo_path !== job.repo_path) return false;
+    if (
+      (query.search || query.branch || query.branch_empty) &&
+      old.branch !== job.branch
+    )
+      return false;
+    return !query.search || old.git_ref === job.git_ref;
+  }
+
+  // A refresh can displace the visible tile by many pages. Revalidate
+  // only that job, without advancing the cursor or growing loadedLimit.
   const fetchAnchoredJobs = (query: ListJobsQuery, generation: number) =>
     Effect.gen(function* () {
       const first = yield* fetchJobsAuthority(query);
@@ -400,45 +440,39 @@ export function createJobsStore(opts: JobsStoreOptions) {
         first.jobs.length >= MAX_LOADED_JOBS
       )
         return first;
-      const id = readGridAnchor?.();
-      if (id === undefined) return first;
-      if (first.jobs.some((job) => job.id === id)) return first;
-      const anchor = getPanelParentForMemberId(id)?.id ?? id;
-      if (anchor !== id && first.jobs.some((job) => job.id === anchor))
-        return first;
-
-      const oldIds = new Set(jobs.map((job) => job.id));
-      const rows = [...first.jobs];
-      const seen = new Set(rows.map((job) => job.id));
-      let page = first;
-      while (page.hasMore && page.nextCursor && rows.length < MAX_LOADED_JOBS) {
-        const overlap = page.jobs.filter((job) => oldIds.has(job.id)).length;
-        const remaining = MAX_LOADED_JOBS - rows.length;
-        const limit = Math.min(
-          remaining,
-          Math.max(DEFAULT_PAGE_LIMIT, jobs.length - overlap),
-        );
-        page = yield* fetchJobsAuthority({
-          ...query,
-          cursor: page.nextCursor,
-          limit,
-          omit_stats: "true",
-        });
-        if (generation !== jobsAuthorityGeneration) return first;
-        const fresh = page.jobs.filter((job) => !seen.has(job.id));
-        if (!fresh.length) break;
-        for (const job of fresh) {
-          rows.push(job);
-          seen.add(job.id);
-        }
-        if (seen.has(anchor) || overlap) break;
-      }
-      return {
-        ...first,
-        jobs: rows,
-        hasMore: page.hasMore,
-        nextCursor: page.nextCursor,
-      };
+      if (!readGridAnchor) return first;
+      const id = readGridAnchor();
+      const visible =
+        id === undefined
+          ? undefined
+          : (listedJobs.find((job) => job.id === id) ??
+            getPanelParentForMemberId(id));
+      // Retry a failed lookup unless another visible tile needs the slot.
+      // The failed tile itself is no longer in the DOM.
+      const old =
+        visible && !first.jobs.some((job) => job.id === visible.id)
+          ? visible
+          : publishedJobsAuthority?.anchorFailure?.job;
+      if (!old || first.jobs.some((job) => job.id === old.id)) return first;
+      return yield* fetchJobAuthority(old.id).pipe(
+        Effect.match({
+          onSuccess: (job) =>
+            job && stillMatches(query, old, job)
+              ? { ...first, anchor: job }
+              : first,
+          onFailure: (failure) => ({
+            ...first,
+            anchorFailure: {
+              job: old,
+              error: describeFailure(
+                failure._tag === "RoborevResponseError"
+                  ? (failure.cause as RoborevHTTPError)
+                  : failure,
+              ),
+            },
+          }),
+        }),
+      );
     });
 
   // A failed request reports its error only while no newer request has
@@ -586,6 +620,15 @@ export function createJobsStore(opts: JobsStoreOptions) {
               .filter((job) => !existingIds.has(job.id))
               .slice(0, remaining);
             jobs = [...jobs, ...fresh];
+            if (
+              gridAnchor &&
+              (!result.has_more ||
+                jobs.length >= MAX_LOADED_JOBS ||
+                fresh.some((job) => job.id === gridAnchor?.id))
+            ) {
+              gridAnchor = undefined;
+              adjustHiddenHighlight();
+            }
             hasMore =
               (result.has_more ?? false) && jobs.length < MAX_LOADED_JOBS;
             allResultsLoaded = !(result.has_more ?? false);
@@ -1034,7 +1077,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     if (getVisibleJobs().some((job) => job.id === highlightedJobId)) return;
     const parent =
       runUuid !== undefined
-        ? jobs.find(
+        ? listedJobs.find(
             (job) => isPanelParent(job) && job.panel_run_uuid === runUuid,
           )
         : getPanelParentForMemberId(highlightedJobId);
@@ -1200,7 +1243,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
 
   function getVisibleJobs(): ReviewJob[] {
     const visible: ReviewJob[] = [];
-    for (const job of jobs) {
+    for (const job of listedJobs) {
       visible.push(job);
       const runUuid = job.panel_run_uuid;
       if (

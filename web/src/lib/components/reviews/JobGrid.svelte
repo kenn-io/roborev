@@ -1,6 +1,11 @@
 <script lang="ts">
   import { Tooltip, formatRelativeTime } from "@kenn-io/kit-ui";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+  import type { Snippet } from "svelte";
+  import {
+    duplicateRepoNames,
+    repoDisplayName,
+  } from "../../utils/repo-display";
   import { getReviewStores } from "../../stores/context";
   import { isPanelParent } from "../../utils/roborev-panel";
   import StatusBadge from "./StatusBadge.svelte";
@@ -8,16 +13,18 @@
 
   let {
     scroller,
+    panelFeedback,
     onopen,
   }: {
     scroller: HTMLDivElement | undefined;
+    panelFeedback: Snippet<[string]>;
     onopen: (id: number) => void;
   } = $props();
 
   const jobs = getReviewStores().roborevJobs;
   const groups = $derived(jobs.getGridGroups());
   const names = $derived(
-    Map.groupBy(Array.from(groups.values()), ([job]) => job.repo_name),
+    duplicateRepoNames(Array.from(groups.values(), ([job]) => job.repo_name)),
   );
 
   function visibleTile() {
@@ -76,11 +83,7 @@
 <div class="job-grid" aria-busy={jobs.isSortPending()}>
   {#each groups as [repoId, row] (repoId)}
     {@const { repo_name: name, repo_path: path } = row[0]}
-    {@const fallback = path || `Repo ${repoId}`}
-    {@const label =
-      name && (names.get(name)?.length ?? 0) > 1
-        ? `${name} (${fallback})`
-        : name || fallback}
+    {@const label = repoDisplayName(name, path || `Repo ${repoId}`, names)}
     <section aria-label={label}>
       <h3>{label}</h3>
       <div class="tiles">
@@ -94,6 +97,7 @@
                 class="toggle"
                 aria-expanded={expanded}
                 aria-label={expanded ? "Collapse panel" : "Expand panel"}
+                onfocus={() => jobs.highlightJob(job.id)}
                 onclick={() => jobs.togglePanel(job)}
               >
                 <ChevronRightIcon size={14} aria-hidden="true" />
@@ -132,19 +136,7 @@
             </Tooltip>
           </div>
           {#if run && expanded}
-            {#if jobs.isLoadingMembers(run)}
-              <span role="status"
-                >{jobs.getPanelMembers(run) ? "Refreshing" : "Loading"} reviewers…</span
-              >
-            {:else if jobs.getPanelMemberError(run)}
-              <span role="alert"
-                >Could not refresh reviewers.
-                <button
-                  type="button"
-                  onclick={() => jobs.refreshPanelMembers(run)}>Retry</button
-                >
-              </span>
-            {/if}
+            {@render panelFeedback(run)}
           {/if}
         {/each}
       </div>
@@ -234,11 +226,9 @@
     align-items: center;
     gap: 6px;
   }
-  [role="alert"] {
-    color: var(--accent-red);
-  }
-  [role="alert"] button {
-    display: inline-flex;
+  .tile :global(.kit-chip--tone-muted),
+  .tile :global(.kit-chip--tone-canceled) {
+    color: var(--text-secondary);
   }
   @media (max-width: 640px) {
     section {

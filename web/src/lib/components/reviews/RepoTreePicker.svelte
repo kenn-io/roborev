@@ -2,7 +2,10 @@
   import { Button, SearchInput, overlayScrollbars } from "@kenn-io/kit-ui";
   import { Effect } from "effect";
   import { onDestroy, onMount } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
+  import {
+    duplicateRepoNames,
+    repoDisplayName,
+  } from "../../utils/repo-display";
   import { getAppRuntime } from "../../runtime/context";
   import { executeRoborevRequest } from "../../api/client";
   import { retryIdempotentRead } from "../../api/retry-policy";
@@ -37,15 +40,9 @@
   const selectedRepo = $derived(stores.roborevJobs?.getFilterRepo());
   const selectedBranch = $derived(stores.roborevJobs?.getFilterBranch());
 
-  const duplicateNames = $derived.by(() => {
-    const seen = new SvelteSet<string>();
-    const duplicates = new SvelteSet<string>();
-    for (const repo of repos) {
-      if (seen.has(repo.name)) duplicates.add(repo.name);
-      seen.add(repo.name);
-    }
-    return duplicates;
-  });
+  const duplicateNames = $derived(
+    duplicateRepoNames(repos.map((repo) => repo.name)),
+  );
   const selectedRecord = $derived(
     repos.find((repo) => repo.root_path === selectedRepo),
   );
@@ -60,7 +57,7 @@
         ? `${selectedBranch} (${selectedRepo})`
         : selectedBranch
       : selectedRepo
-        ? repoDisplayName(selectedRepo)
+        ? repoDisplayName(selectedRecord?.name, selectedRepo, duplicateNames)
         : "All Repos",
   );
 
@@ -73,14 +70,6 @@
         )
       : repos,
   );
-
-  function repoDisplayName(rootPath: string): string {
-    const repo = repos.find((r) => r.root_path === rootPath);
-    if (!repo) return rootPath;
-    return duplicateNames.has(repo.name)
-      ? `${repo.name} (${rootPath})`
-      : repo.name;
-  }
 
   const loadReposEffect = Effect.gen(function* () {
     const workflow = yield* RoborevWorkflow;

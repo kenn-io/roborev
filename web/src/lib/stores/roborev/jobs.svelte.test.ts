@@ -1,3 +1,8 @@
+import {
+  makeJob,
+  makePanelParent,
+  makeMember,
+} from "../../testing/review-jobs";
 import { offlineRead } from "../../testing/network";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -80,27 +85,6 @@ afterEach(async () => {
   runtimes.clear();
   localStorage.clear();
 });
-
-function makeJob(
-  id: number,
-  startedAt?: string,
-  finishedAt?: string,
-): ReviewJob {
-  return {
-    id,
-    agent: "codex",
-    agentic: false,
-    enqueued_at: "2026-04-11T11:00:00Z",
-    git_ref: `deadbeef${id}`,
-    job_type: "review",
-    prompt_prebuilt: false,
-    repo_id: 1,
-    retry_count: 0,
-    status: "done",
-    ...(startedAt ? { started_at: startedAt } : {}),
-    ...(finishedAt ? { finished_at: finishedAt } : {}),
-  };
-}
 
 function stubEventStream() {
   let events: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -1936,37 +1920,103 @@ describe("createJobsStore pagination", () => {
     );
   });
 
-  it("extends the refreshed prefix only up to the job limit for a displaced grid anchor", async () => {
-    const jobs = Array.from({ length: 9999 }, (_, i) => makeJob(9999 - i));
-    const listJobs = vi
-      .fn()
-      .mockResolvedValueOnce({ jobs, has_more: true, next_cursor: "original" })
-      .mockResolvedValueOnce({
-        jobs: [makeJob(10000), ...jobs.slice(0, -1)],
-        has_more: true,
-        next_cursor: "displaced",
-      })
-      .mockResolvedValueOnce({
-        jobs: [makeJob(1)],
-        has_more: true,
-        next_cursor: "older",
+  it.each(["displaced", "filtered", "deleted", "failed"] as const)(
+    "rechecks just a %s grid anchor without losing the fresh page",
+    async (scenario) => {
+      const queued = (id: number) => ({ ...makeJob(id), status: "queued" });
+      const original = Array.from({ length: 50 }, (_, i) => queued(50 - i));
+      const fresh = Array.from({ length: 50 }, (_, i) => queued(200 - i));
+      // One overlap does not mean that the anchor is on the next page.
+      if (scenario === "displaced") fresh[0] = queued(50);
+      const listJobs = vi
+        .fn()
+        .mockResolvedValueOnce({
+          jobs: original,
+          has_more: true,
+          next_cursor: "old",
+        })
+        .mockResolvedValueOnce({
+          jobs: fresh,
+          has_more: true,
+          next_cursor: "more",
+        });
+      if (scenario === "failed") {
+        listJobs.mockRejectedValueOnce(new Response(null, { status: 503 }));
+      } else {
+        const job = scenario === "filtered" ? makeJob(1) : queued(1);
+        listJobs.mockResolvedValueOnce({
+          jobs: scenario === "deleted" ? [] : [job],
+        });
+      }
+      const store = createJobsStore({
+        api: { listJobs } as never,
+        navigate: vi.fn(),
       });
-    const store = createJobsStore({
-      api: { listJobs } as never,
-      navigate: vi.fn(),
-    });
-    await loadJobs(store);
-    store.trackGridAnchor(() => 1);
-    await loadJobs(store);
-    expect(listJobs.mock.calls.at(-1)?.[0]).toMatchObject({
-      cursor: "displaced",
-      limit: 1,
-    });
-    expect(store.getJobs()).toHaveLength(10000);
-    expect(store.getJobs().at(-1)?.id).toBe(1);
-    expect(store.getHasMore()).toBe(false);
-    expect(store.areAllJobsLoaded()).toBe(false);
-  });
+      store.setFilter("status", "queued");
+      await vi.waitFor(() => expect(store.getJobs()).toHaveLength(50));
+      const stop = store.trackGridAnchor(() => 1);
+      await loadJobs(store);
+      expect(store.getJobs()).toEqual(fresh);
+      expect(listJobs.mock.calls.slice(1).map(([q]) => q.id)).toEqual([
+        undefined,
+        1,
+      ]);
+      expect(store.getVisibleJobs().some((job) => job.id === 1)).toBe(
+        scenario === "displaced",
+      );
+      if (scenario === "failed") {
+        expect(store.getError()).not.toBeNull();
+        listJobs
+          .mockResolvedValueOnce({
+            jobs: fresh,
+            has_more: true,
+            next_cursor: "more",
+          })
+          .mockResolvedValueOnce({ jobs: [queued(1)] });
+        await loadJobs(store);
+        expect(store.getError()).toBeNull();
+        expect(store.getVisibleJobs().at(-1)?.id).toBe(1);
+      }
+      if (scenario === "displaced") {
+        store.highlightJob(1);
+        stop();
+        expect(store.getHighlightedJobId()).toBeUndefined();
+        expect(store.getVisibleJobs()).toEqual(fresh);
+      }
+    },
+  );
+
+  it.each([9_999, 10_000])(
+    "keeps the displaced job only if %i jobs leave room under the cap",
+    async (size) => {
+      const jobs = Array.from({ length: size }, (_, i) => makeJob(size - i));
+      const listJobs = vi
+        .fn()
+        .mockResolvedValueOnce({
+          jobs,
+          has_more: true,
+          next_cursor: "original",
+        })
+        .mockResolvedValueOnce({
+          jobs: [makeJob(size + 1), ...jobs.slice(0, -1)],
+          has_more: true,
+          next_cursor: "displaced",
+        })
+        .mockResolvedValueOnce({ jobs: [makeJob(1)] });
+      const store = createJobsStore({
+        api: { listJobs } as never,
+        navigate: vi.fn(),
+      });
+      await loadJobs(store);
+      store.trackGridAnchor(() => 1);
+      await loadJobs(store);
+      const room = size < 10_000;
+      expect(listJobs).toHaveBeenCalledTimes(room ? 3 : 2);
+      expect(store.getVisibleJobs()).toHaveLength(10_000);
+      expect(store.getVisibleJobs().at(-1)?.id).toBe(room ? 1 : 2);
+      expect(store.getHasMore()).toBe(room);
+    },
+  );
 
   it("does not load beyond the daemon result limit", async () => {
     const api = {
@@ -2028,34 +2078,6 @@ describe("createJobsStore panel expansion", () => {
       resolve = res;
     });
     return { promise, resolve };
-  }
-
-  function makePanelParent(id: number): ReviewJob {
-    return {
-      ...makeJob(id),
-      job_type: "synthesis",
-      panel_role: "synthesis",
-      panel_run_uuid: `run-${id}`,
-      panel_summary: {
-        panel_run_uuid: `run-${id}`,
-        members_total: 2,
-        members_terminal: 2,
-        members_succeeded: 2,
-        members_failed: 0,
-        members_canceled: 0,
-        members_skipped: 0,
-      },
-    };
-  }
-
-  function makeMember(id: number, runUuid: string, index: number): ReviewJob {
-    return {
-      ...makeJob(id),
-      panel_role: "member",
-      panel_run_uuid: runUuid,
-      panel_member_index: index,
-      panel_member_name: index === 0 ? "default" : "security",
-    };
   }
 
   it("uses the priced summary when a collapsed panel's old request finishes", async () => {

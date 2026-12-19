@@ -13,6 +13,63 @@ import {
 } from "./support";
 
 test.describe("Reviews grid", () => {
+  test("arrows act on the focused panel control", async ({ page }) => {
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    await page.getByRole("button", { name: "52 done", exact: true }).focus();
+    const expand = page.getByRole("button", { name: "Expand panel" });
+    await expand.press("ArrowRight");
+    await expect(
+      page.getByRole("button", { name: "Collapse panel" }),
+    ).toBeFocused();
+  });
+
+  test("collapsing a focused reviewer returns to its synthesis", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    const parent = page.getByRole("button", { name: "56 done", exact: true });
+    await parent.press("ArrowRight");
+    await page
+      .getByRole("button", { name: "54 done", exact: true })
+      .press("ArrowLeft");
+    await expect(parent).toBeFocused();
+  });
+
+  test("j and Enter open the highlighted table row after switching back", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    await page.getByRole("radio", { name: "Table" }).click();
+    await page.keyboard.press("j");
+    await expect(jobRow(page, 56)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/reviews\/56$/);
+  });
+
+  test("j and k leave drawer shortcuts on the selected review", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    await page.getByRole("button", { name: "52 done", exact: true }).click();
+    const review = page.getByRole("button", { name: "Review", exact: true });
+    for (const key of ["j", "k"]) {
+      await page.keyboard.press(key);
+      await expect(review).toBeFocused();
+      await expect(page).toHaveURL(/\/reviews\/52$/);
+    }
+    // Returning to the list restores navigation and keeps the open drawer
+    // on the same job as the focused tile.
+    await page.getByRole("button", { name: "52 done", exact: true }).press("j");
+    await expect(
+      page.getByRole("button", { name: "51 done", exact: true }),
+    ).toBeFocused();
+    await expect(page).toHaveURL(/\/reviews\/51$/);
+  });
+
   test("previews job status and verdict, navigates in row order and returns focus", async ({
     page,
   }) => {
@@ -92,15 +149,18 @@ test.describe("Reviews grid", () => {
     let refreshed = false;
     let opened = false;
     const cursorRequests: string[] = [];
+    const lookups: string[] = [];
     await page.route("**/api/jobs?**", async (route) => {
       const params = new URL(route.request().url()).searchParams;
-      if (params.get("search") !== "grid") return route.continue();
+      const target = params.get("id");
+      if (target) lookups.push(target);
+      if (!target && params.get("search") !== "grid") return route.continue();
       // The stream's initial open reconciles once before the event does.
       const total = refreshed ? 51 : 50;
       if (opened) refreshed = true;
       const cursor = params.get("cursor");
       if (cursor) cursorRequests.push(cursor);
-      const start = cursor ? Number(cursor) : 0;
+      const start = target ? total - Number(target) : Number(cursor);
       const end = Math.min(total, start + Number(params.get("limit")));
       const jobs = Array.from({ length: end - start }, (_, index) => {
         const id = total - start - index;
@@ -145,8 +205,13 @@ test.describe("Reviews grid", () => {
     await expect(tile).toBeFocused();
     expect(await top()).toBeCloseTo(before, 0);
     expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(scroll);
-    expect(cursorRequests).toEqual(["50"]);
+    expect(cursorRequests).toEqual([]);
+    expect(lookups).toEqual(["1"]);
     await expect(search).toHaveValue("grid");
+    await page.getByRole("button", { name: "Load more jobs" }).click();
+    await expect(olderJobsMarker(page)).toHaveCount(0);
+    expect(cursorRequests).toEqual(["50"]);
+    await expect(tile).toHaveCount(1);
   });
 
   test("keeps the first visible tile in place when older jobs wrap above it", async ({
@@ -154,10 +219,22 @@ test.describe("Reviews grid", () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 410 });
     const pageReady = Promise.withResolvers<void>();
+    let pages = 0;
     await page.route("**/api/jobs?**", async (route) => {
-      if (new URL(route.request().url()).searchParams.has("cursor"))
-        await pageReady.promise;
-      await route.continue();
+      const cursor = new URL(route.request().url()).searchParams.get("cursor");
+      if (!cursor) return route.continue();
+      pages++;
+      if (cursor === "next")
+        return route.fulfill({ json: { jobs: [], has_more: false } });
+      await pageReady.promise;
+      const response = await route.fetch();
+      await route.fulfill({
+        json: {
+          ...(await response.json()),
+          has_more: true,
+          next_cursor: "next",
+        },
+      });
     });
     await openReviews(page);
     await page.getByRole("radio", { name: "Grid" }).click();
@@ -189,6 +266,16 @@ test.describe("Reviews grid", () => {
     await expect(
       page.getByRole("button", { name: "1 done", exact: true }),
     ).toBeVisible();
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    await expect(
+      page.getByRole("button", { name: "Load more jobs" }),
+    ).toBeVisible();
+    expect(pages).toBe(1);
     expect(await firstVisible()).toEqual(before);
     expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(scroll);
   });
@@ -204,6 +291,9 @@ test.describe("Reviews grid", () => {
         page.getByRole("region", { name: "Review details" }),
       ).toBeVisible();
       await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expect(page.locator(".review-content")).toContainText(
+        "Problem: The stream reader discards errors.",
+      );
     });
   });
 });
