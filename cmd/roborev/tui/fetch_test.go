@@ -115,7 +115,8 @@ func TestFetchJobsNoneBranchFilterPaginates(t *testing.T) {
 // list fetch must request metadata-only rows: full prompts are ~91% of the
 // payload and repeated polls were the daemon's main allocation driver.
 // Detail views (single job, /api/review) still fetch the full record.
-func TestListFetchesRequestMetadataOnlyRows(t *testing.T) {
+// Findings ride along on rendered lists, and stats only on the first page.
+func TestListFetchRequestOptions(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 
@@ -150,9 +151,12 @@ func TestListFetchesRequestMetadataOnlyRows(t *testing.T) {
 	_, ok := fetchJobsMessage(t, m).(jobsMsg)
 	require.True(t, ok)
 	m.jobs = []storage.ReviewJob{{ID: 1}}
-	m.fetchMoreJobs()()
-	m.fetchFixJobs()()
-	m.fetchPanelMembers(testUUID("panel-run-uuid"))()
+	_, ok = m.fetchMoreJobs()().(jobsMsg)
+	require.True(t, ok)
+	_, ok = m.fetchFixJobs()().(fixJobsMsg)
+	require.True(t, ok)
+	_, ok = m.fetchPanelMembers(testUUID("panel-run-uuid"))().(panelMembersMsg)
+	require.True(t, ok)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -161,6 +165,13 @@ func TestListFetchesRequestMetadataOnlyRows(t *testing.T) {
 		assert.Equal("true", queries[key].Get("omit_prompt"),
 			"%s fetch must request metadata-only rows", key)
 	}
+	assert.Equal("true", queries["list"].Get("include_findings"))
+	assert.Equal("true", queries["more"].Get("include_findings"))
+	assert.Equal("true", queries["panel"].Get("include_findings"))
+	assert.Empty(queries["fix"].Get("include_findings"))
+	assert.Equal("true", queries["more"].Get("omit_stats"))
+	assert.Equal("true", queries["fix"].Get("omit_stats"))
+	assert.Empty(queries["list"].Get("omit_stats"))
 }
 
 //nolint:paralleltest // sets the package-level version.Distribution

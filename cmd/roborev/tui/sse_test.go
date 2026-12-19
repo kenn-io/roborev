@@ -52,34 +52,6 @@ func TestSSEPermanentErrorsDoNotRetry(t *testing.T) {
 	}
 }
 
-func TestSSESubscription_ReceivesEvents(t *testing.T) {
-	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/stream/events", r.URL.Path)
-
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		json.NewEncoder(w).Encode(daemon.Event{Type: "review.closed", JobID: 42})
-		w.(http.Flusher).Flush()
-
-		<-r.Context().Done()
-	}))
-	defer ts.Close()
-
-	ep := testEndpointFromURL(ts.URL)
-	sseCh := make(chan struct{}, 1)
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-
-	go startSSESubscription(ep, sseCh, stopCh)
-
-	select {
-	case <-sseCh:
-		// Got the signal
-	case <-time.After(2 * time.Second):
-		require.FailNow(t, "timed out waiting for SSE event signal")
-	}
-}
-
 func TestSSESubscription_StopsOnStopChannel(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +85,7 @@ func TestSSESubscription_ReconnectsOnError(t *testing.T) {
 	t.Parallel()
 	var attempt atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/stream/events", r.URL.Path)
 		n := attempt.Add(1)
 		if n == 1 {
 			return

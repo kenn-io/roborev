@@ -1489,64 +1489,45 @@ func TestTUIResizeBehavior(t *testing.T) {
 	}
 }
 
-func TestTUIJobsMsgHideClosedUnderfilledViewportAutoPaginates(t *testing.T) {
+// With hideClosed, a first page whose visible rows underfill the viewport
+// fetches the next page right away; a page that fills it does not.
+func TestTUIJobsMsgHideClosedAutoPaginatesOnlyUnderfilledViewport(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.hideClosed = true
-	m.height = 29
-	m.loadingJobs = true
-
-	jobs := make([]storage.ReviewJob, 0, 25)
-	var id int64 = 200
-	for range 13 {
-		jobs = append(jobs, makeJob(id, withStatus(storage.JobStatusDone), withClosed(new(false))))
-		id--
+	tests := []struct {
+		name         string
+		open, failed int
+		wantMore     bool
+	}{
+		{name: "underfilled", open: 13, failed: 12, wantMore: true},
+		{name: "filled", open: 21, failed: 5},
 	}
-	for range 12 {
-		jobs = append(jobs, makeJob(id, withStatus(storage.JobStatusFailed)))
-		id--
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.currentView = viewQueue
+			m.hideClosed = true
+			m.height = 29
+			m.loadingJobs = true
+
+			var jobs []storage.ReviewJob
+			id := int64(300)
+			for range tt.open {
+				jobs = append(jobs, makeJob(id, withStatus(storage.JobStatusDone), withClosed(new(false))))
+				id--
+			}
+			for range tt.failed {
+				jobs = append(jobs, makeJob(id, withStatus(storage.JobStatusFailed)))
+				id--
+			}
+
+			m2, cmd := updateModel(t, m, jobsMsg{jobs: jobs, hasMore: true})
+
+			assert.Len(t, m2.getVisibleJobs(), tt.open)
+			assert.Equal(t, tt.wantMore, m2.loadingMore)
+			assert.Equal(t, tt.wantMore, cmd != nil)
+		})
 	}
-
-	m2, cmd := updateModel(t, m, jobsMsg{
-		jobs:    jobs,
-		hasMore: true,
-		append:  false,
-	})
-
-	assert.Len(t, m2.getVisibleJobs(), 13)
-	assert.True(t, m2.loadingMore)
-	assert.NotNil(t, cmd)
-}
-
-func TestTUIJobsMsgHideClosedFilledViewportDoesNotAutoPaginate(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.hideClosed = true
-	m.height = 29
-	m.loadingJobs = true
-
-	jobs := make([]storage.ReviewJob, 0, 26)
-	var id int64 = 300
-	for range 21 {
-		jobs = append(jobs, makeJob(id, withStatus(storage.JobStatusDone), withClosed(new(false))))
-		id--
-	}
-	for range 5 {
-		jobs = append(jobs, makeJob(id, withStatus(storage.JobStatusFailed)))
-		id--
-	}
-
-	m2, cmd := updateModel(t, m, jobsMsg{
-		jobs:    jobs,
-		hasMore: true,
-		append:  false,
-	})
-
-	assert.GreaterOrEqual(t, len(m2.getVisibleJobs()), 21)
-	assert.False(t, m2.loadingMore)
-	assert.Nil(t, cmd)
 }
 
 func TestTUIEmptyQueueRendersPaddedHeight(t *testing.T) {

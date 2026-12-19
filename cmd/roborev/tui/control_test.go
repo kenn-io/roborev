@@ -175,68 +175,43 @@ func TestHandleCtrlSetFilter(t *testing.T) {
 	assert.Equal(t, -1, updated.selectedIdx)
 }
 
+// A repo filter given as a display name resolves through repoNames (from
+// /api/repos) to every root path with that name, even when no job on the
+// current page belongs to it.
 func TestHandleCtrlSetFilter_DisplayName(t *testing.T) {
 	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.repoNames = map[string][]string{
-		"msgvault": {"/home/user/projects/msgvault"},
-		"roborev":  {"/home/user/projects/roborev"},
-	}
-
-	params, _ := json.Marshal(map[string]string{
-		"repo": "msgvault",
-	})
-	updated, resp, _ := m.handleCtrlSetFilter(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Equal(t, []string{"/home/user/projects/msgvault"},
-		updated.activeRepoFilter,
-		"display name should resolve to root path")
-}
-
-func TestHandleCtrlSetFilter_DisplayNameMultiplePaths(t *testing.T) {
-	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.repoNames = map[string][]string{
-		"backend": {
-			"/home/user/work/backend",
-			"/home/user/oss/backend",
+	tests := []struct {
+		name string
+		jobs []storage.ReviewJob
+		repo string
+		want []string
+	}{
+		{name: "single path", repo: "msgvault", want: []string{"/home/user/projects/msgvault"}},
+		{name: "multiple paths", repo: "backend", want: []string{"/home/user/work/backend", "/home/user/oss/backend"}},
+		{
+			name: "not in current jobs",
+			jobs: []storage.ReviewJob{makeJob(1, withRepoPath("/home/user/projects/roborev"))},
+			repo: "msgvault",
+			want: []string{"/home/user/projects/msgvault"},
 		},
-		"roborev": {"/home/user/projects/roborev"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := newModel(testEndpoint, withExternalIODisabled())
+			m.jobs = tt.jobs
+			m.repoNames = map[string][]string{
+				"msgvault": {"/home/user/projects/msgvault"},
+				"roborev":  {"/home/user/projects/roborev"},
+				"backend":  {"/home/user/work/backend", "/home/user/oss/backend"},
+			}
 
-	params, _ := json.Marshal(map[string]string{
-		"repo": "backend",
-	})
-	updated, resp, _ := m.handleCtrlSetFilter(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Len(t, updated.activeRepoFilter, 2,
-		"display name matching multiple repos should return all paths")
-	assert.ElementsMatch(t,
-		[]string{"/home/user/work/backend", "/home/user/oss/backend"},
-		updated.activeRepoFilter)
-}
-
-func TestHandleCtrlSetFilter_DisplayNameNotInJobs(t *testing.T) {
-	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	// Simulate: jobs are loaded for "roborev" but "msgvault" has no
-	// visible jobs. repoNames (from /api/repos) knows about both.
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRepoPath("/home/user/projects/roborev")),
+			params, _ := json.Marshal(map[string]string{"repo": tt.repo})
+			updated, resp, _ := m.handleCtrlSetFilter(params)
+			require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
+			assert.ElementsMatch(t, tt.want, updated.activeRepoFilter)
+		})
 	}
-	m.repoNames = map[string][]string{
-		"msgvault": {"/home/user/projects/msgvault"},
-		"roborev":  {"/home/user/projects/roborev"},
-	}
-
-	params, _ := json.Marshal(map[string]string{
-		"repo": "msgvault",
-	})
-	updated, resp, _ := m.handleCtrlSetFilter(params)
-	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Equal(t, []string{"/home/user/projects/msgvault"},
-		updated.activeRepoFilter,
-		"should resolve repos not in current job page")
 }
 
 func TestRepoNamesNotClobberedByBranchFilteredModal(t *testing.T) {

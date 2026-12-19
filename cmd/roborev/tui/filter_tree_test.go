@@ -457,28 +457,16 @@ func TestTUIManualExpandFailureDoesNotBlockSearch(t *testing.T) {
 	assert.True(t, m2.filterTree[0].loading)
 }
 
-func TestTUIBranchBackfillDoneSetWhenNoNullsRemain(t *testing.T) {
+func TestTUIBranchBackfillDoneSetWhetherOrNotNullsRemain(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = false
+	for _, backfillCount := range []int{0, 2} {
+		m := newModel(localhostEndpoint, withExternalIODisabled())
+		m.branchBackfillDone = false
 
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 0,
-	})
+		m2, _ := updateModel(t, m, branchesMsg{backfillCount: backfillCount})
 
-	assert.True(t, m2.branchBackfillDone)
-}
-
-func TestTUIBranchBackfillDoneSetEvenWhenNullsRemain(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.branchBackfillDone = false
-
-	m2, _ := updateModel(t, m, branchesMsg{
-		backfillCount: 2,
-	})
-
-	assert.True(t, m2.branchBackfillDone)
+		assert.True(t, m2.branchBackfillDone, "backfillCount=%d", backfillCount)
+	}
 }
 
 func TestTUITreeFilterCollapseOnExpandedRepo(t *testing.T) {

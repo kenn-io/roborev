@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTUIFilterSearch(t *testing.T) {
@@ -124,22 +125,6 @@ func TestTUIFilterTypingJKQ(t *testing.T) {
 	}
 }
 
-func TestTUIFilterSearchByRepoPath(t *testing.T) {
-	t.Parallel()
-	m := initFilterModel([]treeFilterNode{
-		{name: "backend", rootPaths: []string{"/path/to/backend-dev", "/path/to/backend-prod"}, count: 2},
-		{name: "frontend", rootPaths: []string{"/path/to/frontend"}, count: 1},
-	})
-
-	m.filterSearch = "backend-dev"
-	m.rebuildFilterFlatList()
-
-	assert.Len(t, m.filterFlatList, 1)
-	if len(m.filterFlatList) > 0 && m.filterFlatList[0].repoIdx != 0 {
-		assert.Equal(t, 0, m.filterFlatList[0].repoIdx, "Expected to find 'backend' group at repoIdx 0")
-	}
-}
-
 func TestTUIFilterSearchByDisplayName(t *testing.T) {
 	t.Parallel()
 	m := initFilterModel([]treeFilterNode{
@@ -164,7 +149,8 @@ func TestTUIFilterSearchByDisplayName(t *testing.T) {
 
 	m.filterSearch = "api-server"
 	m.rebuildFilterFlatList()
-	assert.Len(t, m.filterFlatList, 1)
+	require.Len(t, m.filterFlatList, 1)
+	assert.Equal(t, 2, m.filterFlatList[0].repoIdx, "a path match selects its group")
 }
 
 func TestTUIFilterBackspaceMultiByte(t *testing.T) {

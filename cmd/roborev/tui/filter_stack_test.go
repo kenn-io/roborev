@@ -152,10 +152,10 @@ func TestTUIFilterStackPush(t *testing.T) {
 	m := initFilterModel(nil)
 
 	m.pushFilter("repo")
-	assert.False(t, len(m.filterStack) != 1 || m.filterStack[0] != "repo")
+	assert.Equal(t, []string{"repo"}, m.filterStack)
 
 	m.pushFilter("branch")
-	assert.False(t, len(m.filterStack) != 2 || m.filterStack[0] != "repo" || m.filterStack[1] != "branch")
+	assert.Equal(t, []string{"repo", "branch"}, m.filterStack)
 }
 
 func TestTUIFilterStackPushMovesDuplicate(t *testing.T) {
@@ -166,7 +166,7 @@ func TestTUIFilterStackPushMovesDuplicate(t *testing.T) {
 	m.pushFilter("branch")
 
 	m.pushFilter("repo")
-	assert.False(t, len(m.filterStack) != 2 || m.filterStack[0] != "branch" || m.filterStack[1] != "repo")
+	assert.Equal(t, []string{"branch", "repo"}, m.filterStack)
 }
 
 func TestTUIFilterStackPopClearsValue(t *testing.T) {

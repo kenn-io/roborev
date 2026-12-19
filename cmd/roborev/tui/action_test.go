@@ -68,9 +68,7 @@ func TestTUICloseReviewNotFound(t *testing.T) {
 	msg := cmd()
 
 	result := assertMsgType[closedResultMsg](t, msg)
-	if result.err == nil || result.err.Error() != "review not found" {
-		assert.True(t, result.err != nil && result.err.Error() == "review not found", "Expected 'review not found' error, got: %v", result.err)
-	}
+	assert.EqualError(t, result.err, "review not found")
 }
 
 func TestTUICloseFromReviewView_Navigation(t *testing.T) {
@@ -184,90 +182,32 @@ func TestTUICloseReviewInBackgroundSuccess(t *testing.T) {
 	require.False(t, result.reviewView, "Expected reviewView to be false")
 }
 
-func TestTUICloseReviewInBackgroundNotFound(t *testing.T) {
+func TestTUICloseReviewInBackgroundFailure(t *testing.T) {
 	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/review/close" || r.Method != http.MethodPost {
-			assert.Equal(t, "/api/review/close", r.URL.Path, "Unexpected request path, got: %s", r.URL.Path)
-			assert.Equal(t, http.MethodPost, r.Method, "Unexpected request method: %s", r.Method)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	})
-	cmd := m.closeReviewInBackground(closedResultMsg{jobID: 42, newState: true, seq: 1})
-	msg := cmd()
-
-	result := assertMsgType[closedResultMsg](t, msg)
-	if result.err == nil || !strings.Contains(result.err.Error(), "no review") {
-		assert.False(t, result.err == nil || !strings.Contains(result.err.Error(), "no review"), "Expected error containing 'no review', got: %v", result.err)
+	tests := []struct {
+		name    string
+		status  int
+		wantErr string
+	}{
+		{name: "not found", status: http.StatusNotFound, wantErr: "no review"},
+		{name: "server error", status: http.StatusInternalServerError},
 	}
-	assert.EqualValues(t, 42, result.jobID, "Expected jobID=42 for rollback, got %d", result.jobID)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/review/close", r.URL.Path)
+				assert.Equal(t, http.MethodPost, r.Method)
+				w.WriteHeader(tt.status)
+			})
+			result := assertMsgType[closedResultMsg](t, m.closeReviewInBackground(closedResultMsg{jobID: 42, newState: true, seq: 1})())
 
-	if result.oldState != false {
-		assert.False(t, result.oldState, "Expected oldState=false for rollback, got %v", result.oldState)
+			require.Error(t, result.err)
+			assert.Contains(t, result.err.Error(), tt.wantErr)
+			assert.EqualValues(t, 42, result.jobID, "jobID kept for rollback")
+			assert.False(t, result.oldState, "oldState kept for rollback")
+		})
 	}
-}
-
-func TestTUICloseReviewInBackgroundServerError(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/review/close" || r.Method != http.MethodPost {
-			assert.Equal(t, "/api/review/close", r.URL.Path, "Unexpected request: %s %s", r.Method, r.URL.Path)
-			assert.Equal(t, http.MethodPost, r.Method, "Unexpected request: %s %s", r.Method, r.URL.Path)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	cmd := m.closeReviewInBackground(closedResultMsg{jobID: 42, newState: true, seq: 1})
-	msg := cmd()
-
-	result := assertMsgType[closedResultMsg](t, msg)
-	require.Error(t, result.err,
-		"expected error from server failure")
-	assert.EqualValues(t, 42, result.jobID, "Expected jobID=42 for rollback, got %d", result.jobID)
-
-	if result.oldState != false {
-		assert.False(t, result.oldState, "Expected oldState=false for rollback, got %v", result.oldState)
-	}
-}
-
-func TestTUIClosedRollbackOnError(t *testing.T) {
-	t.Parallel()
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(42, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.selectedIdx = 0
-		m.selectedJobID = 42
-		m.jobStats = storage.JobStats{Done: 1, Closed: 1, Open: 0}
-	})
-
-	*m.jobs[0].Closed = true
-	m.pendingClosed[42] = pendingState{newState: true, seq: 1}
-
-	errMsg := closedResultMsg{
-		jobID:            42,
-		restoreSelection: false,
-		oldState:         false,
-		newState:         true,
-		seq:              1,
-		err:              fmt.Errorf("server error"),
-	}
-
-	m, _ = updateModel(t, m, errMsg)
-
-	if m.jobs[0].Closed == nil || *m.jobs[0].Closed != false {
-		if m.jobs[0].Closed == nil {
-			assert.NotNil(t, m.jobs[0].Closed, "Expected closed=false after rollback, got nil")
-		} else {
-			assert.False(t, *m.jobs[0].Closed, "Expected closed=false after rollback, got %v", m.jobs[0].Closed)
-		}
-	}
-	require.Error(t, m.err,
-		"expected server error for rollback")
-
-	assertJobStats(t, m, 0, 1)
 }
 
 func TestTUIClosedRollbackAfterPollRefresh(t *testing.T) {
@@ -307,6 +247,9 @@ func TestTUIClosedRollbackAfterPollRefresh(t *testing.T) {
 	}
 	m, _ = updateModel(t, m, errMsg)
 	assertJobStats(t, m, 0, 1)
+	require.NotNil(t, m.jobs[0].Closed)
+	assert.False(t, *m.jobs[0].Closed, "closed flag rolled back")
+	require.Error(t, m.err, "expected server error for rollback")
 }
 
 func TestTUIClosedPollConfirmsNoDoubleCount(t *testing.T) {
@@ -355,14 +298,9 @@ func TestTUIClosedSuccessNoRollback(t *testing.T) {
 
 	m, _ = updateModel(t, m, successMsg)
 
-	if m.jobs[0].Closed == nil || *m.jobs[0].Closed != true {
-		if m.jobs[0].Closed == nil {
-			assert.NotNil(t, m.jobs[0].Closed, "Expected closed=true after success, got nil")
-		} else {
-			assert.True(t, *m.jobs[0].Closed, "Expected closed=true after success, got %v", m.jobs[0].Closed)
-		}
-	}
-	require.NoError(t, m.err, "Expected no error, got %v", m.err)
+	require.NotNil(t, m.jobs[0].Closed)
+	assert.True(t, *m.jobs[0].Closed, "closed stays true after success")
+	require.NoError(t, m.err)
 }
 
 func TestTUIClosedToggleMovesSelectionWithHideActive(t *testing.T) {
@@ -708,20 +646,14 @@ func TestTUISetJobClosedHelper(t *testing.T) {
 
 	m.setJobClosed(100, true)
 
-	assert.NotNil(t, m.jobs[0].Closed, "Expected Closed to be allocated")
-	if *m.jobs[0].Closed != true {
-		assert.True(t, *m.jobs[0].Closed, "Expected Closed=true, got %v", *m.jobs[0].Closed)
-	}
+	require.NotNil(t, m.jobs[0].Closed, "Expected Closed to be allocated")
+	assert.True(t, *m.jobs[0].Closed)
 
 	m.setJobClosed(100, false)
-	if *m.jobs[0].Closed != false {
-		assert.False(t, *m.jobs[0].Closed, "Expected Closed=false, got %v", *m.jobs[0].Closed)
-	}
+	assert.False(t, *m.jobs[0].Closed)
 
 	m.setJobClosed(999, true)
-	if *m.jobs[0].Closed != false {
-		assert.False(t, *m.jobs[0].Closed, "Non-existent job should not affect existing job")
-	}
+	assert.False(t, *m.jobs[0].Closed, "Non-existent job should not affect existing job")
 }
 
 func TestTUICancelJobSuccess(t *testing.T) {
@@ -739,9 +671,7 @@ func TestTUICancelJobSuccess(t *testing.T) {
 	assert.EqualValues(t, 42, result.jobID, "Expected jobID=42, got %d", result.jobID)
 	assert.Equal(t, storage.JobStatusRunning, result.oldState, "Expected oldState=running, got %s", result.oldState)
 
-	if result.oldFinishedAt == nil || !result.oldFinishedAt.Equal(oldFinishedAt) {
-		assert.True(t, result.oldFinishedAt != nil && result.oldFinishedAt.Equal(oldFinishedAt), "Expected oldFinishedAt to be preserved")
-	}
+	assert.True(t, result.oldFinishedAt != nil && result.oldFinishedAt.Equal(oldFinishedAt), "Expected oldFinishedAt to be preserved")
 }
 
 func TestTUICancelJobNotFound(t *testing.T) {
@@ -839,9 +769,7 @@ func TestTUICancelOnlyRunningOrQueued(t *testing.T) {
 			m2, cmd := pressKey(m, 'x')
 			assert.Equal(t, status, m2.jobs[0].Status, "Expected status to remain '%s', got '%s'", status, m2.jobs[0].Status)
 
-			if m2.jobs[0].FinishedAt == nil || !m2.jobs[0].FinishedAt.Equal(finishedAt) {
-				assert.True(t, m2.jobs[0].FinishedAt != nil && m2.jobs[0].FinishedAt.Equal(finishedAt), "Expected FinishedAt to remain unchanged")
-			}
+			assert.True(t, m2.jobs[0].FinishedAt != nil && m2.jobs[0].FinishedAt.Equal(finishedAt), "Expected FinishedAt to remain unchanged")
 			assert.Nil(t, cmd, "Expected no command for non-cancellable job, got %v", cmd)
 		})
 	}
@@ -882,9 +810,7 @@ func TestTUIRespondTextPreservation(t *testing.T) {
 	m.selectedJobID = 2
 	m, _ = pressKey(m, 'c')
 
-	if m.commentText != "" {
-		assert.Empty(t, m.commentText, "Expected text cleared for different job, got %q", m.commentText)
-	}
+	assert.Empty(t, m.commentText, "Expected text cleared for different job")
 	assert.Equal(t, int64(2), m.commentJobID, "Expected commentJobID=2, got %d", m.commentJobID)
 }
 
@@ -906,9 +832,7 @@ func TestTUIRespondSuccessClearsOnlyMatchingJob(t *testing.T) {
 	successMsg = commentResultMsg{jobID: 2, err: nil}
 	m, _ = updateModel(t, m, successMsg)
 
-	if m.commentText != "" {
-		assert.Empty(t, m.commentText, "Expected text cleared for matching job, got %q", m.commentText)
-	}
+	assert.Empty(t, m.commentText, "Expected text cleared for matching job")
 	assert.Equal(t, int64(0), m.commentJobID, "Expected commentJobID=0 after success, got %d", m.commentJobID)
 }
 

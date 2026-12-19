@@ -3813,48 +3813,35 @@ func TestFollowAtCurrentGenLandsNormally(t *testing.T) {
 	assert.Equal(int64(2), got.currentReview.JobID)
 }
 
-// TestFetchReviewFollowStampsCurrentGen is a direct unit check on the
-// stamping half of the fix: fetchReviewFollow's dispatched reviewMsg
-// carries whatever m.detailFollowGen was at call time.
-func TestFetchReviewFollowStampsCurrentGen(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	_, m := mockServerModel(t, mockReviewHandler(*splitTestReview(), nil))
-	m.layout = splitlayout.Split
-	m.jobs = testQueueJobs()
-	m.selectedIdx, m.selectedJobID = 1, 2
-	m.detailFollowGen = 7
-
-	cmd := m.fetchReviewFollow(2, 9)
-	msg := cmd()
-	rm, ok := msg.(reviewMsg)
-	require.True(ok, "expected a reviewMsg, got %T", msg)
-	assert.True(rm.follow)
-	assert.Equal(uint64(7), rm.gen)
-	assert.Equal(uint64(9), rm.fetchSeq, "fetchSeq must be stamped through verbatim")
-}
-
-// TestFetchReviewStampsCurrentGen is TestFetchReviewFollowStampsCurrentGen's
-// counterpart for every
-// fetchReview call, not just the follow wrapper: a regular (non-follow)
-// fetch also carries whatever m.detailFollowGen was at call time.
+// Every review fetch, follow or ordinary, stamps the reviewMsg with
+// m.detailFollowGen at call time and passes fetchSeq through verbatim.
 func TestFetchReviewStampsCurrentGen(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	_, m := mockServerModel(t, mockReviewHandler(*splitTestReview(), nil))
-	m.jobs = testQueueJobs()
-	m.selectedIdx, m.selectedJobID = 1, 2
-	m.detailFollowGen = 9
+	tests := []struct {
+		name   string
+		follow bool
+		fetch  func(m model) tea.Cmd
+	}{
+		{name: "follow", follow: true, fetch: func(m model) tea.Cmd { return m.fetchReviewFollow(2, 9) }},
+		{name: "ordinary", fetch: func(m model) tea.Cmd { return m.fetchReview(2, 9) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, m := mockServerModel(t, mockReviewHandler(*splitTestReview(), nil))
+			m.layout = splitlayout.Split
+			m.jobs = testQueueJobs()
+			m.selectedIdx, m.selectedJobID = 1, 2
+			m.detailFollowGen = 7
 
-	cmd := m.fetchReview(2, 1)
-	msg := cmd()
-	rm, ok := msg.(reviewMsg)
-	require.True(ok, "expected a reviewMsg, got %T", msg)
-	assert.False(rm.follow)
-	assert.Equal(uint64(9), rm.gen)
-	assert.Equal(uint64(1), rm.fetchSeq, "an ordinary fetch is stamped with the shared epoch too")
+			msg := tt.fetch(m)()
+			rm, ok := msg.(reviewMsg)
+			require.True(t, ok, "expected a reviewMsg, got %T", msg)
+			assert.Equal(t, tt.follow, rm.follow)
+			assert.Equal(t, uint64(7), rm.gen)
+			assert.Equal(t, uint64(9), rm.fetchSeq)
+		})
+	}
 }
 
 // TestQueueEnterLandsAtUnchangedGenInStackedMode is the non-regression case
