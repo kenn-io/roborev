@@ -221,7 +221,7 @@ describe("JobTable infinite scroll", () => {
     mountTable(async (query) => {
       if (query.panel_run && fail) throw new Response(null, { status: 503 });
       const jobs = query.panel_run
-        ? members
+        ? [parent, ...members]
         : query.cursor
           ? [makeJob(2), { ...makeJob(1), repo_id: 3 }]
           : [parent, { ...makeJob(4), repo_id: 2 }, makeJob(3)];

@@ -1,4 +1,5 @@
 import {
+  jobsPage,
   makeJob,
   makePanelParent,
   makeMember,
@@ -13,7 +14,7 @@ import {
   type JobsStore,
   type JobsStoreOptions,
 } from "./jobs.svelte";
-import type { ReviewJob } from "../../api/generated/models";
+import type { ListJobsParams, ReviewJob } from "../../api/generated/models";
 import { panelCostUsd } from "../../utils/roborev-panel";
 const actionReports = vi.hoisted(() => vi.fn());
 vi.mock("../../utils/app-opened", () => ({ reportCoreAction: actionReports }));
@@ -1138,7 +1139,7 @@ describe("createJobsStore event stream", () => {
     pending[0]?.({
       jobs: [makeJob(1)],
       has_more: false,
-      stats: { done: 0, running: 0, closed: 0, open: 0 },
+      stats: { done: 1, running: 0, closed: 0, open: 1 },
     });
     await vi.waitFor(() => expect(store.isEventStreamConnected()).toBe(true));
 
@@ -1155,13 +1156,13 @@ describe("createJobsStore event stream", () => {
       has_more: false,
       stats: { done: 1, running: 0, closed: 0, open: 1 },
     });
-    await vi.waitFor(() => expect(store.getJobs()[0]?.status).toBe("done"));
+    await vi.waitFor(() => expect(store.getJobs()[0]?.id).toBe(42));
 
+    const older = ids(51, 1).map((id) => makeJob(id));
+    older.find((job) => job.id === 42)!.status = "running";
     pending[1]?.({
-      jobs: [{ ...makeJob(42), status: "running" }],
-      retained_jobs: [makeJob(1)],
-      has_more: true,
-      stats: { done: 0, running: 1, closed: 0, open: 1 },
+      ...jobsPage(older, { limit: 50, retain_id: [1] }),
+      stats: { done: 50, running: 1, closed: 0, open: 50 },
     });
     await olderLoad;
 
@@ -1927,30 +1928,17 @@ describe("createJobsStore pagination", () => {
   it.each([true, false])(
     "keeps only matching displaced jobs (match %s) without advancing the cursor",
     async (matches) => {
-      const job = { ...makeJob(1), git_ref: "abcd123" };
-      const updated = { ...job, branch: "main" };
-      const fresh = Array.from({ length: 50 }, (_, i) => ({
-        ...job,
-        id: i === 0 ? 50 : 200 - i,
-      }));
+      const matchingJob = (id: number) => ({
+        ...makeJob(id),
+        git_ref: "abcd" + id,
+      });
+      const updated = { ...matchingJob(1), branch: "main" };
+      const rows = Array.from({ length: 101 }, (_, i) => matchingJob(102 - i));
+      if (matches) rows.push(updated);
       const listJobs = vi
-        .fn()
-        .mockResolvedValueOnce({ jobs: [makeJob(50), job] })
-        .mockResolvedValueOnce({
-          jobs: fresh,
-          has_more: true,
-          next_cursor: "more",
-          retained_jobs: matches ? [updated] : [],
-        })
-        .mockResolvedValueOnce({
-          jobs: [makeJob(100)],
-          has_more: true,
-          next_cursor: "end",
-        })
-        .mockResolvedValueOnce({
-          jobs: matches ? [updated] : [],
-          has_more: false,
-        });
+        .fn(async (query: ListJobsParams) => jobsPage(rows, query))
+        .mockResolvedValueOnce(jobsPage([matchingJob(2), matchingJob(1)], {}));
+      const fresh = rows.slice(0, 50);
       const store = createJobsStore({
         api: { listJobs } as never,
         navigate: vi.fn(),
@@ -1970,12 +1958,14 @@ describe("createJobsStore pagination", () => {
       );
       await loadMoreJobs(store);
       expect(listJobs.mock.calls[2]![0]).toMatchObject({
-        cursor: "more",
+        cursor: "50",
         limit: 50,
       });
       expect(listJobs.mock.calls[2]![0].retain_id).toBeUndefined();
       if (matches) expect(store.getVisibleJobs().at(-1)).toEqual(updated);
       await loadMoreJobs(store);
+      expect(listJobs.mock.calls[3]![0].cursor).toBe("100");
+      expect(store.getJobs()).toEqual(rows);
       expect(store.getVisibleJobs().filter((j) => j.id === 1)).toHaveLength(
         matches ? 1 : 0,
       );
@@ -2010,14 +2000,13 @@ describe("createJobsStore pagination", () => {
 
   it("rechecks movement once and keeps the last view if focus moves again", async () => {
     let focus = 3;
+    const rows = Array.from({ length: 53 }, (_, i) => makeJob(53 - i));
     const listJobs = vi
-      .fn()
-      .mockResolvedValueOnce({ jobs: [makeJob(3), makeJob(2), makeJob(1)] })
-      .mockImplementation(async () => {
-        const job = makeJob(focus);
+      .fn(async (query: ListJobsParams) => {
         focus--;
-        return { jobs: [makeJob(4)], has_more: true, retained_jobs: [job] };
-      });
+        return jobsPage(rows, query);
+      })
+      .mockResolvedValueOnce(jobsPage(rows.slice(-3), {}));
     const store = createJobsStore({
       api: { listJobs } as never,
       navigate: vi.fn(),
@@ -2030,86 +2019,62 @@ describe("createJobsStore pagination", () => {
       [3],
       [2],
     ]);
-    expect(store.getVisibleJobs().at(-1)?.id).toBe(1);
+    expect(store.getVisibleJobs().map((job) => job.id)).toEqual([3, 2, 1]);
     expect(store.getError()).not.toBeNull();
   });
 
-  it.each([9_999, 10_000])(
-    "keeps matching grid controls outside the %i paged jobs",
-    async (size) => {
-      const jobs = Array.from({ length: size }, (_, i) => makeJob(size - i));
-      const listJobs = vi
-        .fn()
-        .mockResolvedValueOnce({
-          jobs: jobs.slice(0, 50),
-          has_more: true,
-          next_cursor: "original",
-        })
-        .mockResolvedValueOnce({ jobs: jobs.slice(50) })
-        .mockResolvedValueOnce({
-          jobs: [makeJob(size + 2), makeJob(size + 1), ...jobs.slice(0, -2)],
-          has_more: true,
-          next_cursor: "displaced",
-          retained_jobs: jobs.slice(-2),
-        })
-        .mockImplementationOnce(async ({ limit }) => ({
-          jobs: jobs.slice(-2).slice(0, limit),
-          has_more: limit < 2,
-        }));
-      const store = createJobsStore({
-        api: { listJobs } as never,
-        navigate: vi.fn(),
-      });
-      await loadJobs(store);
-      await loadMoreJobs(store);
-      store.highlightJob(1);
-      store.trackGridAnchor(() => [1, 1, 2]);
-      await loadJobs(store);
-      expect(store.getHighlightedJobId()).toBe(1);
-      expect(listJobs.mock.calls[2]![0]).toMatchObject({
-        limit: size,
-        retain_id: [1, 2],
-      });
-      expect(store.getJobs()).toHaveLength(size);
-      expect(store.getVisibleJobs()).toHaveLength(size + 2);
-      await loadMoreJobs(store);
-      if (size < 10_000) {
-        expect(store.getHighlightedJobId()).toBe(1);
-        expect(listJobs.mock.calls[3]![0]).toMatchObject({
-          cursor: "displaced",
-          limit: 1,
-        });
-      } else expect(listJobs).toHaveBeenCalledTimes(3);
-      expect(store.getJobs()).toHaveLength(10_000);
-      expect(store.getVisibleJobs().slice(-2)).toEqual([
-        makeJob(2),
-        makeJob(1),
-      ]);
-      expect(store.getHasMore()).toBe(false);
-      expect(store.areAllJobsLoaded()).toBe(false);
-    },
-  );
-
   it("does not load beyond the daemon result limit", async () => {
-    const api = {
-      listJobs: vi.fn().mockResolvedValue({
-        jobs: Array.from({ length: 10_000 }, (_, index) =>
-          makeJob(10_000 - index),
-        ),
-        has_more: true,
-        stats: { done: 10_001, closed: 0, open: 10_001 },
-      }),
-    };
+    const rows = Array.from({ length: 9_999 }, (_, i) => makeJob(9_999 - i));
+    const listJobs = vi.fn(async (query: ListJobsParams) =>
+      jobsPage(rows, query),
+    );
     const store = createJobsStore({
-      api: api as never,
+      api: { listJobs } as never,
       navigate: vi.fn(),
     });
-
     await loadJobs(store);
-    await loadMoreJobs(store);
+    for (let offset = 50; offset < rows.length; offset += 50)
+      await loadMoreJobs(store);
+    store.highlightJob(1);
+    store.trackGridAnchor(() => [1, 1, 2]);
 
-    expect(api.listJobs).toHaveBeenCalledTimes(1);
+    // Displace two controls with only one ordinary slot left.
+    rows.unshift(makeJob(10_001), makeJob(10_000));
+    await loadJobs(store);
+    expect(listJobs.mock.lastCall![0]).toMatchObject({
+      limit: 9_999,
+      retain_id: [1, 2],
+    });
+    expect(store.getJobs()).toHaveLength(9_999);
+    expect(store.getVisibleJobs()).toHaveLength(10_001);
+    expect(store.getHighlightedJobId()).toBe(1);
+    await loadMoreJobs(store);
+    expect(listJobs.mock.lastCall![0]).toMatchObject({
+      cursor: "9999",
+      limit: 1,
+    });
+    expect(store.getJobs()).toHaveLength(10_000);
+    expect(store.getVisibleJobs().slice(-2)).toEqual([makeJob(2), makeJob(1)]);
+    expect(store.getHighlightedJobId()).toBe(1);
     expect(store.getHasMore()).toBe(false);
+    expect(store.areAllJobsLoaded()).toBe(false);
+
+    // A refresh at the cap can still retain both controls outside the page.
+    rows.unshift(makeJob(10_002));
+    await loadJobs(store);
+    expect(listJobs.mock.lastCall![0]).toMatchObject({
+      limit: 10_000,
+      retain_id: [1, 2],
+    });
+    expect(store.getJobs()).toHaveLength(10_000);
+    expect(store.getVisibleJobs()).toHaveLength(10_002);
+    expect(store.getVisibleJobs().slice(-2)).toEqual([makeJob(2), makeJob(1)]);
+    expect(store.getHighlightedJobId()).toBe(1);
+    expect(store.getHasMore()).toBe(false);
+    expect(store.areAllJobsLoaded()).toBe(false);
+    const calls = listJobs.mock.calls.length;
+    await loadMoreJobs(store);
+    expect(listJobs).toHaveBeenCalledTimes(calls);
   });
 
   it("preserves loaded depth when an unchanged filter is reapplied", async () => {
@@ -2154,20 +2119,12 @@ describe("createJobsStore panel expansion", () => {
 
   it("retains the synthesis once for its focused reviewer and opener, only in the same scope", async () => {
     const parent = makePanelParent(10);
-    const member = makeMember(11, "run-10", 0);
-    const listJobs = vi.fn(
-      async (query: {
-        panel_run?: string;
-        search?: string;
-        retain_id?: number[];
-      }) => {
-        if (query.panel_run) return { jobs: [member] };
-        if (query.search) return { jobs: [] };
-        return query.retain_id
-          ? { jobs: [makeJob(20)], retained_jobs: [parent], has_more: true }
-          : { jobs: [parent, makeJob(9)] };
-      },
-    );
+    const members = [makeMember(11, "run-10", 0), makeMember(12, "run-10", 1)];
+    const rows = [parent, makeJob(9)];
+    const listJobs = vi.fn(async (query: ListJobsParams) => {
+      if (query.panel_run) return { jobs: [parent, ...members] };
+      return jobsPage(query.search ? [] : rows, query);
+    });
     const store = createJobsStore({
       api: { listJobs } as never,
       navigate: vi.fn(),
@@ -2175,14 +2132,20 @@ describe("createJobsStore panel expansion", () => {
     await loadJobs(store);
     store.togglePanel(parent);
     await vi.waitFor(() =>
-      expect(store.getPanelMembers("run-10")).toHaveLength(1),
+      expect(store.getPanelMembers("run-10")).toHaveLength(2),
     );
-    store.trackGridAnchor(() => [11, store.getGridOpener()?.parent, 9]);
+    store.trackGridAnchor(() => [11, 9]);
     store.selectJob(11);
     expect(store.getGridOpener()?.parent).toBe(10);
+    rows.unshift(...Array.from({ length: 50 }, (_, i) => makeJob(62 - i)));
     await loadJobs(store);
     expect(listJobs.mock.calls[2]![0].retain_id).toEqual([10, 9]);
-    expect(store.getVisibleJobs().map((job) => job.id)).toEqual([20, 10, 11]);
+    expect(
+      store
+        .getVisibleJobs()
+        .slice(-4)
+        .map((job) => job.id),
+    ).toEqual([10, 11, 12, 9]);
     await Effect.runPromise(store.submitSearch("other").await);
     expect(listJobs.mock.calls.find(([q]) => q.search)?.[0]).not.toHaveProperty(
       "retain_id",

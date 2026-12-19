@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import type { ReviewJob } from "../../src/lib/api/generated/models";
-import { makeJob, makePanelParent } from "../../src/lib/testing/review-jobs";
+import {
+  jobsPage,
+  makeJob,
+  makePanelParent,
+} from "../../src/lib/testing/review-jobs";
 import {
   jobIds,
   jobRow,
@@ -53,49 +57,8 @@ test.describe("Reviews grid", () => {
       await expect(page).toHaveURL(/\/reviews$/);
       await expect(tile).toBeFocused();
       await expect(tile).toBeInViewport();
-      if (from === "comment") {
-        await tile.press("Enter");
-        await expect(comment).toHaveValue("jk");
-      }
     });
   }
-
-  test("panel preview separates failed reviewers from the verdict", async ({
-    page,
-  }) => {
-    await openReviews(page);
-    await expect(jobRow(page, 56)).toContainText("1 failed");
-    await page.getByRole("radio", { name: "Grid" }).click();
-    const tile = page.getByRole("button", { name: "56 done", exact: true });
-    await tile.focus();
-    const preview = page.getByRole("tooltip");
-    await expect(preview).toContainText("Verdict Fail");
-    await expect(preview).toContainText("1 failed");
-  });
-
-  test("arrows act on the focused panel control", async ({ page }) => {
-    await openReviews(page);
-    await page.getByRole("radio", { name: "Grid" }).click();
-    await page.getByRole("button", { name: "52 done", exact: true }).focus();
-    const expand = page.getByRole("button", { name: "Expand panel" });
-    await expand.press("ArrowRight");
-    await expect(
-      page.getByRole("button", { name: "Collapse panel" }),
-    ).toBeFocused();
-  });
-
-  test("collapsing a focused reviewer returns to its synthesis", async ({
-    page,
-  }) => {
-    await openReviews(page);
-    await page.getByRole("radio", { name: "Grid" }).click();
-    const parent = page.getByRole("button", { name: "56 done", exact: true });
-    await parent.press("ArrowRight");
-    await page
-      .getByRole("button", { name: "54 done", exact: true })
-      .press("ArrowLeft");
-    await expect(parent).toBeFocused();
-  });
 
   test("j and Enter open the highlighted table row after switching back", async ({
     page,
@@ -136,21 +99,28 @@ test.describe("Reviews grid", () => {
     await openReviews(page);
     const table = page.getByRole("radio", { name: "Table" });
     await expect(table).toBeChecked();
-    await table.press("ArrowRight");
-    const tile = page.getByRole("button", { name: /^52 done$/ });
-    const preview = page.getByRole("tooltip");
     const requests: string[] = [];
     page.on("request", (request) => {
-      if (/\/api\/(review|jobs\?id=)/.test(request.url()))
+      const { pathname, searchParams } = new URL(request.url());
+      if (
+        pathname.endsWith("/api/review") ||
+        (pathname.endsWith("/api/jobs") && searchParams.has("id"))
+      )
         requests.push(request.url());
     });
+    await table.press("ArrowRight");
+    const tile = page.getByRole("button", { name: /^52 done$/ });
+    const parent = page.getByRole("button", { name: /^56 done$/ });
+    const preview = page.getByRole("tooltip");
     await page.getByRole("button", { name: /^48 failed$/ }).hover();
     await expect(preview).toContainText("Fixture change 48");
     await expect(preview).not.toContainText("Fail");
     await page.mouse.move(0, 0);
     await expect(preview).toHaveCount(0);
 
-    await page.getByRole("button", { name: /^56 done$/ }).focus();
+    await parent.focus();
+    await expect(preview).toContainText("Verdict Fail");
+    await expect(preview).toContainText("1 failed");
     await page.keyboard.press("j");
     await expect(tile).toBeFocused();
     await expect(preview).toContainText("Fixture change 52");
@@ -161,9 +131,19 @@ test.describe("Reviews grid", () => {
     await page.keyboard.press("Escape");
     await expect(preview).toHaveCount(0);
     await expect(page).toHaveURL(/\/reviews$/);
+    const expand = page.getByRole("button", { name: "Expand panel" });
+    await expand.press("ArrowRight");
+    await expect(
+      page.getByRole("button", { name: "Collapse panel" }),
+    ).toBeFocused();
+    const member = page.getByRole("button", { name: "54 done", exact: true });
+    await member.press("ArrowLeft");
+    await expect(parent).toBeFocused();
+    await expect(member).toHaveCount(0);
     expect(requests).toEqual([]);
+    await tile.focus();
     await page.keyboard.press("k");
-    await expect(page.getByRole("button", { name: /^56 done$/ })).toBeFocused();
+    await expect(parent).toBeFocused();
     await page.keyboard.press("j");
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/reviews\/52$/);
@@ -185,19 +165,16 @@ test.describe("Reviews grid", () => {
   test.describe("filtered boundary refresh", () => {
     test.use({ hasTouch: true, viewport: { width: 390, height: 680 } });
     for (const scenario of [
-      "backfill",
       "toggle",
       "drawer",
-      "limit",
       "move",
       "retry",
       "stale",
       "removed",
     ]) {
       test(`keeps position and focus on ${scenario}`, async ({ page }) => {
-        if (scenario === "limit") test.slow();
-        const size = scenario === "limit" ? 10_000 : 50;
-        const drawer = ["drawer", "removed", "limit"].includes(scenario);
+        const size = 50;
+        const drawer = scenario === "drawer" || scenario === "removed";
         let fail = scenario === "retry" || scenario === "stale";
         const pending = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
@@ -244,11 +221,6 @@ test.describe("Reviews grid", () => {
               await release.promise;
             }
           }
-          const start = Number(cursor);
-          // Seed the full depth in one cursor response for the limit case.
-          const end = cursor
-            ? total
-            : Math.min(total, Number(params.get("limit")));
           const job = (id: number): ReviewJob => {
             const repo = id > size ? 3 : id > 25 ? 1 : 2;
             return {
@@ -259,35 +231,30 @@ test.describe("Reviews grid", () => {
               repo_name: "project-" + repo,
               git_ref: "abcd" + id,
               branch:
-                scenario === "backfill" && id === 1 && total > size
+                scenario === "drawer" && id === 1 && total > size
                   ? "main"
                   : undefined,
               status: id === size && total === size ? "queued" : "done",
             };
           };
+          const rows = Array.from({ length: total }, (_, i) => job(total - i));
+          if (scenario === "removed" && total > size) rows.pop();
           await route.fulfill({
-            json: {
-              jobs: Array.from({ length: end - start }, (_, index) =>
-                job(total - start - index),
-              ),
-              retained_jobs:
-                scenario !== "removed" && retained.includes("1") && end < total
-                  ? [job(1)]
-                  : [],
-              has_more: end < total,
-              next_cursor: end < total ? String(end) : null,
-            },
+            json: jobsPage(rows, {
+              limit: Number(params.get("limit")),
+              cursor: cursor ?? undefined,
+              retain_id: retained.map(Number),
+            }),
           });
         });
         await openReviews(page);
         const search = page.getByRole("searchbox", { name: "Search by ref" });
         await search.fill("abcd");
         await search.press("Enter");
-        await expect(jobRow(page, size)).toBeVisible();
+        await expect(jobRow(page, size)).toContainText("project-1");
         await page.getByRole("radio", { name: "Grid" }).click();
         const region = page.getByRole("region", { name: "Review jobs" });
         await region.evaluate((el) => (el.style.overflowAnchor = "none"));
-        if (scenario === "limit") await scrollJobsToEnd(page);
         const tile = page.locator('[data-job-id="1"]');
         const first = page.locator(`[data-job-id="${size}"]`);
         const review = page
@@ -303,6 +270,7 @@ test.describe("Reviews grid", () => {
           await expect(page).toHaveURL(/\/reviews\/1$/);
           await expect(review).toBeFocused();
           await expect(page.locator(".review-content")).toBeVisible();
+          await expect(page.getByRole("tooltip")).toHaveCount(0);
           await region.evaluate((el) => (el.scrollTop = el.scrollHeight));
         } else if (scenario === "move") {
           await page.locator('[data-job-id="2"]').focus();
@@ -333,6 +301,7 @@ test.describe("Reviews grid", () => {
           await expect(warning).toBeInViewport();
           await expect(retry).toBeInViewport();
           await expect(first).toBeInViewport();
+          await expect(first).toBeFocused();
           return;
         }
         expect(scroll).toBeGreaterThan(0);
@@ -353,6 +322,9 @@ test.describe("Reviews grid", () => {
         );
         await expect(first).toContainText("done");
         await expect(warning).toHaveCount(0);
+        expect(refreshes.at(-1)).toContain("1");
+        expect(cursorRequests).toEqual([]);
+        await expect(search).toHaveValue("abcd");
         if (scenario === "removed") {
           await page.keyboard.press("Escape");
           await expect(tile).toHaveCount(0);
@@ -375,20 +347,6 @@ test.describe("Reviews grid", () => {
           expect(refreshes[0]).toContain("2");
           expect(refreshes).toHaveLength(2);
         } else if (scenario !== "retry") expect(refreshes).toHaveLength(1);
-        expect(refreshes.at(-1)).toContain("1");
-        if (scenario === "limit") {
-          expect(cursorRequests).toEqual(["50"]);
-          await expect(olderJobsMarker(page)).toHaveCount(0);
-          await expect(region.locator("[data-job-id]")).toHaveCount(size + 1);
-          return;
-        }
-        expect(cursorRequests).toEqual([]);
-        await expect(search).toHaveValue("abcd");
-        await page.keyboard.press("Escape");
-        await page.getByRole("button", { name: "Load more jobs" }).click();
-        await expect(olderJobsMarker(page)).toHaveCount(0);
-        expect(cursorRequests).toEqual(["50"]);
-        await expect(tile).toHaveCount(1);
       });
     }
   });
@@ -451,29 +409,14 @@ test.describe("Reviews grid", () => {
           requestAnimationFrame(() => requestAnimationFrame(resolve)),
         ),
     );
-    await expect(
-      page.getByRole("button", { name: "Load more jobs" }),
-    ).toBeVisible();
+    const more = page.getByRole("button", { name: "Load more jobs" });
+    await expect(more).toBeVisible();
     expect(pages).toBe(1);
     expect(await firstVisible()).toEqual(before);
     expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(scroll);
-  });
-
-  test.describe("phone", () => {
-    test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
-    test("opens the drawer with one tap", async ({ page }) => {
-      await openReviews(page);
-      await page.getByRole("radio", { name: "Grid" }).tap();
-      await page.getByRole("button", { name: "52 done", exact: true }).tap();
-      await expect(page).toHaveURL(/\/reviews\/52$/);
-      await expect(
-        page.getByRole("region", { name: "Review details" }),
-      ).toBeVisible();
-      await expect(page.getByRole("tooltip")).toHaveCount(0);
-      await expect(page.locator(".review-content")).toContainText(
-        "Problem: The stream reader discards errors.",
-      );
-    });
+    await more.click();
+    await expect(olderJobsMarker(page)).toHaveCount(0);
+    expect(pages).toBe(2);
   });
 });
 

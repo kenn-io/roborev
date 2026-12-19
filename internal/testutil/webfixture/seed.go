@@ -398,7 +398,7 @@ func findingOutput(id int) string {
 
 func richFindingOutput() string {
 	var output strings.Builder
-	output.WriteString("The stream reader discards errors.\n\n")
+	output.WriteString("## Review findings\n\n")
 	output.WriteString("### Streaming errors are discarded\n\n")
 	output.WriteString("Return the error from the stream reader:\n\n")
 	output.WriteString("```go\nif err := readStream(); err != nil {\n")

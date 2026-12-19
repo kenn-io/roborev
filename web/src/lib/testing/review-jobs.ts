@@ -1,4 +1,4 @@
-import type { ReviewJob } from "../api/generated/models";
+import type { ListJobsParams, ReviewJob } from "../api/generated/models";
 
 export function makeJob(
   id: number,
@@ -18,6 +18,23 @@ export function makeJob(
     status: "done",
     ...(startedAt ? { started_at: startedAt } : {}),
     ...(finishedAt ? { finished_at: finishedAt } : {}),
+  };
+}
+
+// Page an already filtered, sorted listing. Retained rows do not advance the cursor.
+export function jobsPage(
+  rows: ReviewJob[],
+  { cursor, limit = 50, retain_id = [] }: ListJobsParams,
+) {
+  const start = Number(cursor ?? 0);
+  const end = start + limit;
+  return {
+    jobs: rows.slice(start, end),
+    retained_jobs: retain_id.length
+      ? rows.slice(end).filter((job) => retain_id.includes(job.id))
+      : [],
+    has_more: end < rows.length,
+    next_cursor: end < rows.length ? String(end) : undefined,
   };
 }
 
