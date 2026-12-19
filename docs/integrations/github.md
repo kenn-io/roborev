@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: GitHub Integration
-description: Automatically review GitHub PRs and post results as bot comments
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: Automatically review GitHub PRs and post results as bot comments.
+generated: {by: antigravity/gemini-4-neon-high, at: '2026-12-14T18:29:38Z'}
 ---
 
 roborev can poll GitHub for open pull requests, run code reviews on each one,

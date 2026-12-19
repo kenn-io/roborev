@@ -2,7 +2,7 @@
 type: Explanation
 title: Review configuration experiments
 description: Design review configuration experiments and compare their results.
-generated: {by: codex/gpt-6.1-terra, at: "2026-12-19T08:36:58Z"}
+generated: {by: codex/gpt-6-astra, at: '2026-12-06T00:59:40Z', x-model-estimated: true}
 ---
 # Review configuration experiments
 

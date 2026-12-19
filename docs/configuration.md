@@ -1,8 +1,8 @@
 ---
 type: Reference
 title: Configuration
-description: Configure roborev behavior globally and per-repository
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: Configure roborev behavior globally and per-repository.
+generated: {by: codex/gpt-6.3-astra, at: '2026-12-18T15:16:26Z', x-model-estimated: true}
 ---
 
 roborev uses a layered configuration system. Settings are resolved in this order

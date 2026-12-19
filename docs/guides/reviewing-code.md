@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Reviewing Code
-description: Review branches, uncommitted changes, and commit ranges
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: Review branches, uncommitted changes, and commit ranges.
+generated: {by: unknown/claude-opus-5-5, at: '2026-12-10T17:43:07Z'}
 ---
 
 When Go files or `go.mod` files change, the review prompt lists the declared Go

@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Troubleshooting
-description: Diagnose and fix common roborev issues
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: Diagnose and fix common roborev issues.
+generated: {by: antigravity/gemini-4-neon-high, at: '2026-12-14T18:29:38Z'}
 ---
 
 ## Start with roborev doctor

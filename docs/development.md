@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Development
-description: Contributing to roborev
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: Build, test, and contribute to roborev.
+generated: {by: unknown/unknown, at: '2026-12-16T13:06:07Z'}
 ---
 
 ## Getting Started

@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Terminal UI (TUI)
-description: Interactive terminal interface for viewing and managing reviews
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: View and manage reviews in the interactive terminal interface.
+generated: {by: unknown/unknown, at: '2026-12-14T16:20:41Z'}
 ---
 
 The interactive terminal UI (`roborev tui`) is the primary interface for working

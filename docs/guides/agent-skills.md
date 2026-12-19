@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Agent Skills
-description: Install slash commands that let AI agents request reviews and fix findings
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: Install slash commands that let AI agents request reviews and fix findings.
+generated: {by: unknown/unknown, at: '2026-12-16T20:10:29Z'}
 ---
 
 Install slash commands that let AI agents request reviews and fix findings

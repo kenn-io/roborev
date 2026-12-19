@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Quick Start
-description: Get up and running with roborev in minutes
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: Install roborev, initialize a repository, and view and address reviews.
+generated: {by: antigravity/gemini-4-neon, at: '2026-12-01T18:20:09Z'}
 ---
 
 ## Install

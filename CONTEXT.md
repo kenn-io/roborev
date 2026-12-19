@@ -1,8 +1,8 @@
 ---
 type: Explanation
 title: Roborev
-description: Domain terminology and architecture for roborev reviews.
-generated: {by: codex/gpt-6.1-terra, at: "2026-12-19T08:36:58Z"}
+description: Learn the terminology and architecture of roborev reviews.
+generated: {by: codex/gpt-5.6-sol, at: '2026-08-26T13:43:11Z'}
 ---
 # Roborev
 

@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: PostgreSQL Sync
-description: Sync reviews across multiple machines using PostgreSQL
-generated: {by: codex/gpt-6.1-terra, at: '2026-12-19T08:36:58Z'}
+description: Sync reviews across multiple machines using PostgreSQL.
+generated: {by: unknown/unknown, at: '2026-12-13T15:36:47Z'}
 ---
 
 Sync reviews across multiple machines using PostgreSQL as a central store while

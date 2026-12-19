@@ -2,7 +2,7 @@
 type: Explanation
 title: Proposed HTTP completed-history synchronization
 description: Propose HTTP synchronization for completed review history.
-generated: {by: codex/gpt-6.1-terra, at: "2026-12-19T08:36:58Z"}
+generated: {by: unknown/unknown, at: '2026-10-04T22:35:35Z'}
 ---
 # Proposed HTTP completed-history synchronization
 
