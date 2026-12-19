@@ -129,7 +129,7 @@ func (s *Server) humaSearchReviews(
 		return nil, huma.Error503ServiceUnavailable("search is unavailable")
 	}
 
-	params, err := s.searchParams(input)
+	params, err := s.searchParams(ctx, input)
 	if err != nil {
 		if ambiguity, ok := errors.AsType[*storage.AmbiguousRepoNameError](err); ok {
 			return nil, huma.Error409Conflict(ambiguity.Error())
@@ -166,7 +166,7 @@ func (s *Server) humaSearchReviews(
 	return &SearchOutput{Body: response}, nil
 }
 
-func (s *Server) searchParams(input *SearchInput) (searchindex.SearchParams, error) {
+func (s *Server) searchParams(ctx context.Context, input *SearchInput) (searchindex.SearchParams, error) {
 	query := strings.TrimSpace(input.Query)
 	if query == "" {
 		return searchindex.SearchParams{}, fmt.Errorf("q is required")
@@ -214,12 +214,12 @@ func (s *Server) searchParams(input *SearchInput) (searchindex.SearchParams, err
 	if err != nil {
 		return searchindex.SearchParams{}, err
 	}
-	repoID, err := s.resolveSearchRepo(input.Repo)
+	repoIDs, err := s.resolveSearchRepo(ctx, input.Repo)
 	if err != nil {
 		return searchindex.SearchParams{}, err
 	}
 	return searchindex.SearchParams{
-		Query: query, Mode: mode, RepoID: repoID, Branch: input.Branch,
+		Query: query, Mode: mode, RepoIDs: repoIDs, Branch: input.Branch,
 		Since: since, Verdict: input.Verdict, State: state, Limit: limit,
 	}, nil
 }
@@ -240,27 +240,24 @@ func parseSearchSince(raw string, now time.Time) (*time.Time, error) {
 	return &timestamp, nil
 }
 
-func (s *Server) resolveSearchRepo(identifier string) (int64, error) {
+func (s *Server) resolveSearchRepo(ctx context.Context, identifier string) ([]int64, error) {
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" {
-		return 0, nil
+		return nil, nil
 	}
-	repo, err := s.db.FindRepo(identifier)
+	ids, err := s.db.SearchRepoIDs(ctx, identifier)
 	if errors.Is(err, sql.ErrNoRows) {
-		repo, err = s.db.GetRepoByIdentity(identifier)
+		return nil, errSearchRepoNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("%w: %w", errSearchRepoLookup, err)
+		return nil, fmt.Errorf("%w: %w", errSearchRepoLookup, err)
 	}
-	if repo == nil {
-		return 0, errSearchRepoNotFound
-	}
-	return repo.ID, nil
+	return ids, nil
 }
 
 func searchResponse(result searchindex.SearchResult, params searchindex.SearchParams) SearchResponse {
 	response := searchResponseFromResult(result)
-	if params.RepoID != 0 || params.Branch != "" || params.Since != nil || params.Verdict != "" ||
+	if params.RepoIDs != nil || params.Branch != "" || params.Since != nil || params.Verdict != "" ||
 		(params.State != "" && params.State != searchindex.StateAll) {
 		return response
 	}

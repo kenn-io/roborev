@@ -289,7 +289,7 @@ func TestServicePageDropsReviewsThatNoLongerMatchCanonically(t *testing.T) {
 			runtime := &serviceRuntime{health: HealthSnapshot{MirrorComplete: true, VectorState: "unconfigured"}}
 			service := NewService(store, index, nil, runtime)
 			result, err := service.Search(ctx, SearchParams{
-				Query: "needle", Mode: ModeLexical, Limit: 10, RepoID: 7, Branch: "main",
+				Query: "needle", Mode: ModeLexical, Limit: 10, RepoIDs: []int64{7}, Branch: "main",
 				Since: &cutoff, Verdict: "pass", State: StateOpen,
 			})
 			require.NoError(t, err)

@@ -2265,6 +2265,7 @@ func (c *Client) ListJobs(ctx context.Context, options *ListJobsRequestOptions, 
 		"panel_run":             {Style: "form", Explode: &[]bool{false}[0]},
 		"repo_prefix":           {Style: "form", Explode: &[]bool{false}[0]},
 		"search":                {Style: "form", Explode: &[]bool{false}[0]},
+		"shared_history":        {Style: "form", Explode: &[]bool{false}[0]},
 		"sort":                  {Style: "form", Explode: &[]bool{false}[0]},
 		"status":                {Style: "form", Explode: &[]bool{false}[0]},
 	}
@@ -4015,6 +4016,7 @@ func (c *Client) GetReview(ctx context.Context, options *GetReviewRequestOptions
 
 	queryEncoding := map[string]runtime.QueryEncoding{
 		"job_id": {Style: "form", Explode: &[]bool{false}[0]},
+		"repo":   {Style: "form", Explode: &[]bool{false}[0]},
 		"sha":    {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{

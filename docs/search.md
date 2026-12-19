@@ -28,7 +28,10 @@ roborev job search "deadlock" --json
 
 Search is global by default. Roborev does not infer a repository from the
 current directory. Use `--repo` with a registered repository path, name, or
-identity when you want a narrower scope.
+identity when you want a narrower scope. An identity searches all checkouts of
+that repository. A name works the same way unless it refers to different
+repositories, in which case search lists the matching paths. Pass a checkout
+path to search just that checkout.
 
 The available filters are:
 
@@ -265,15 +268,20 @@ rune-based chunks do not count model tokens. `model_context_tokens` and
 they do not tokenize or enforce per-input admission.
 
 `batch_size = 4` is a CPU starting point, not a tested performance guarantee.
-Two fixed deadlines apply, and raising `timeout_seconds` extends neither:
+Two deadlines apply:
 
-- Indexing: each background pass stops after **30 seconds**. A batch that takes
-    longer fails on every pass, so the replacement generation never activates
-    and `auto` stays on lexical search. Lower `batch_size` until one batch
-    finishes well within 30 seconds.
-- Search queries: each query embedding must return within **three seconds**. A
-    slow query makes explicit semantic and hybrid search unavailable, and `auto`
-    falls back to lexical results.
+- Indexing: a normal background pass stops after **30 seconds** and keeps the
+    reviews it finished. If the pass reaches that deadline without finishing a
+    review, the next pass retries the interrupted review alone without the
+    30-second limit. Each embedding request must still finish within
+    `timeout_seconds`. A request that takes longer fails as a provider error on
+    every attempt, so the replacement generation never activates and `auto`
+    stays on lexical search. Lower `batch_size` until one batch finishes well
+    within `timeout_seconds`.
+- Search queries: each query embedding must return within **three seconds**, and
+    raising `timeout_seconds` does not extend it. A slow query makes explicit
+    semantic and hybrid search unavailable, and `auto` falls back to lexical
+    results.
 
 Choose a deployment that meets both budgets.
 

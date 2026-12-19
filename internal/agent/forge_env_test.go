@@ -433,6 +433,8 @@ func TestPreloadEnvKeysAreStripped(t *testing.T) {
 		"LD_PRELOAD=/tmp/evil.so",
 		"LD_AUDIT=/tmp/evil.so",
 		"DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
+		"ROBOREV_AUTH_KEY=synthetic-key",
+		"ROBOREV_AUTH_KEY_FILE=/synthetic/key",
 	}
 	env := append([]string{"PATH=/usr/bin"}, preload...)
 
@@ -440,7 +442,7 @@ func TestPreloadEnvKeysAreStripped(t *testing.T) {
 	assert.Contains(stripped, "PATH=/usr/bin", "unrelated variables must survive")
 	for _, entry := range preload {
 		assert.NotContains(stripped, entry,
-			"preload variable %s must be stripped", entry)
+			"untrusted variable %s must be stripped", entry)
 	}
 }
 

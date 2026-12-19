@@ -71,6 +71,7 @@ type SyncWorker struct {
 	afterPullWrite  func()
 	afterPull       func()
 	pullWrote       bool // protected by syncMu
+	sourcesChecked  bool // protected by syncMu
 	afterReviewPush func([]string)
 }
 
@@ -1011,7 +1012,7 @@ func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPoo
 		rows, err := w.db.QueryContext(ctx, `SELECT j.id, j.uuid, r.identity, r.identity_source
 			FROM review_jobs j JOIN repos r ON r.id = j.repo_id
 			WHERE j.id > ? AND j.source_machine_id = ? AND j.synced_at IS NOT NULL
-			AND j.uuid IS NOT NULL AND r.identity_source != '' AND r.root_path != r.identity
+			AND j.uuid IS NOT NULL AND r.identity_source != '' AND NOT `+placeholderSQL+`
 			ORDER BY j.id LIMIT ?`, after, machineID, syncBatchSize)
 		if err != nil {
 			return err
@@ -1041,7 +1042,7 @@ func (w *SyncWorker) backfillJobIdentitySources(ctx context.Context, pool *PgPoo
 		}
 		batch := &pgx.Batch{}
 		for _, j := range jobs {
-			batch.Queue(`UPDATE review_jobs j SET repo_identity_source = $1
+			batch.Queue(`UPDATE review_jobs j SET repo_identity_source = $1, updated_at = clock_timestamp()
 				FROM repos r WHERE j.repo_id = r.id AND r.identity = $2 AND j.uuid = $3
 				AND j.source_machine_id = $4 AND j.repo_identity_source IS NULL`, j.source, j.identity, j.uuid, machineID)
 		}
@@ -1444,6 +1445,13 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	defer session.close()
 	session.notify = w.notifyAfterPullWrite
 
+	if !w.sourcesChecked {
+		if err := w.recoverPlaceholderSources(ctx, pool, session); err != nil {
+			return stats, fmt.Errorf("recover synced repository identities: %w", err)
+		}
+		w.sourcesChecked = true
+	}
+
 	// Pull jobs
 	jobCursor, err := w.db.GetSyncState(SyncStateLastJobCursor)
 	if err != nil {
@@ -1701,22 +1709,69 @@ func formatTimestampIDCursor(cursorTime time.Time, cursorID int64) string {
 	return fmt.Sprintf("%s %d", cursorTime.Format(time.RFC3339Nano), cursorID)
 }
 
+// Older clients discarded the source on placeholder creation. These jobs may
+// already be behind the pull cursor. Read only the missing metadata once per
+// worker, before incremental sync takes over.
+func (w *SyncWorker) recoverPlaceholderSources(ctx context.Context, pool *PgPool, s *pullSession) error {
+	rows, err := w.db.QueryContext(ctx, `SELECT identity FROM repos
+		WHERE `+placeholderSQL+` AND identity_source = ''`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var missing []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return err
+		}
+		missing = append(missing, value)
+	}
+	if err := rows.Err(); err != nil || len(missing) == 0 {
+		return err
+	}
+
+	remote, err := pool.pool.Query(ctx, `SELECT r.identity, MIN(j.repo_identity_source)
+		FROM repos r JOIN review_jobs j ON j.repo_id = r.id
+		WHERE r.identity = ANY($1) AND j.repo_identity_source IN ('remote', 'explicit')
+		GROUP BY r.identity HAVING COUNT(DISTINCT j.repo_identity_source) = 1`, missing)
+	if err != nil {
+		return &syncSourceError{err}
+	}
+	identities, err := pgx.CollectRows(remote, func(row pgx.CollectableRow) (repoIdentity, error) {
+		var id repoIdentity
+		err := row.Scan(&id.value, &id.source)
+		return id, err
+	})
+	if err != nil {
+		return &syncSourceError{err}
+	}
+	for _, id := range identities {
+		if err := s.begin(ctx, false); err != nil {
+			return err
+		}
+		_, err := s.observePlaceholder(ctx, id)
+		if err := s.finishRow(ctx, false, err); err != nil {
+			return err
+		}
+	}
+	return s.commit(ctx)
+}
+
 // pullJob inserts a pulled job into SQLite, creating repo/commit as needed
 func (w *SyncWorker) pullJob(ctx context.Context, s *pullSession, j PulledJob) error {
 	if err := s.begin(ctx, true); err != nil {
 		return err
 	}
-	// Existing jobs keep their repository when checkout matches change.
-	var repoID int64
-	var repoChanged bool
-	err := s.queryRow(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, j.UUID).Scan(&repoID)
-	if errors.Is(err, sql.ErrNoRows) {
-		repoID, repoChanged, err = s.getOrCreateRepoByIdentity(ctx, j.RepoIdentity, j.RepoIdentitySource)
+	var owner int64
+	err := s.queryRow(ctx, `SELECT repo_id FROM review_jobs WHERE uuid = ?`, j.UUID).Scan(&owner)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return s.finishRow(ctx, false, fmt.Errorf("find job owner: %w", err))
 	}
+	repoID, err := s.resolvePulledRepo(ctx, newRepoIdentity(j.RepoIdentity, j.RepoIdentitySource), owner)
 	if err != nil {
 		return s.finishRow(ctx, false, fmt.Errorf("get or create repo: %w", err))
 	}
-	s.changed = s.changed || repoChanged
 
 	// Get or create commit if we have one
 	var commitID *int64

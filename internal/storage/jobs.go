@@ -235,14 +235,21 @@ func (db *DB) EnqueuePostCommitJob(ctx context.Context, opts EnqueueOpts) (*Revi
 func hasNonCanceledJob(
 	ctx context.Context, conn *sql.Conn, opts EnqueueOpts,
 ) (bool, error) {
+	ids := []int64{opts.RepoID}
+	if opts.GitRef != "" && opts.GitRef != "dirty" && JobTypeForEnqueue(opts) != JobTypeDirty {
+		var err error
+		ids, err = repoHistoryIDs(ctx, conn, Repo{ID: opts.RepoID})
+		if err != nil {
+			return false, err
+		}
+	}
+	filter, args := repoIDFilter(ids)
 	var exists bool
 	err := conn.QueryRowContext(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM review_jobs
-			WHERE repo_id = ? AND git_ref = ? AND job_type = ? AND status != ?
-		)`,
-		opts.RepoID, opts.GitRef, JobTypeForEnqueue(opts), JobStatusCanceled,
-	).Scan(&exists)
+			SELECT 1 FROM review_jobs j
+			WHERE `+filter+` AND git_ref = ? AND job_type = ? AND status != ?
+		)`, append(args, opts.GitRef, JobTypeForEnqueue(opts), JobStatusCanceled)...).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("query post-commit duplicate: %w", err)
 	}
@@ -2212,6 +2219,7 @@ type listJobsOptions struct {
 	repoPaths          []string
 	repoIDs            []int64
 	repoIDsSet         bool
+	historyCheckout    int64
 	beforeCursor       *int64
 	sort               JobSort
 	sortAfter          *JobSortPosition
@@ -2425,6 +2433,12 @@ func WithRepoIDs(ids []int64) ListJobsOption {
 	}
 }
 
+// WithHistoryCheckout keeps checkout-specific jobs such as dirty reviews
+// and fixes local while including committed reviews from sibling checkouts.
+func WithHistoryCheckout(id int64) ListJobsOption {
+	return func(o *listJobsOptions) { o.historyCheckout = id }
+}
+
 // WithRepoPaths filters jobs to the given set of repo root paths via an
 // IN clause. Used for display names that map to multiple repos, so the
 // daemon scopes the query server-side instead of returning every job for
@@ -2532,16 +2546,19 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		args = append(args, o.repoPrefix)
 	}
 	if o.repoIDsSet {
-		if len(o.repoIDs) == 0 {
-			conditions = append(conditions, "0=1")
-		} else {
-			placeholders := make([]string, len(o.repoIDs))
-			for i, id := range o.repoIDs {
-				placeholders[i] = "?"
-				args = append(args, id)
-			}
-			conditions = append(conditions, "j.repo_id IN ("+strings.Join(placeholders, ",")+")")
+		clause, values := repoIDFilter(o.repoIDs)
+		conditions = append(conditions, clause)
+		args = append(args, values...)
+	}
+	if o.historyCheckout != 0 {
+		// A ref lookup must select the same job as ReviewByRef, even when
+		// a newer fix or classifier has inherited the same ref.
+		if o.gitRef != "" {
+			conditions = append(conditions, refReviewSQL)
 		}
+		conditions = append(conditions, `(j.repo_id = ? OR
+			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','compact','synthesis')))`)
+		args = append(args, o.historyCheckout)
 	}
 
 	if o.gitRef != "" {
@@ -2559,14 +2576,16 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 			}
 			refs += " OR j.git_ref IN (" + strings.Join(placeholders, ",") + ")"
 		}
+		// A later sync can insert an older attempt with a higher local ID.
 		// The ref index avoids scanning the whole repository for every range.
 		clause += " OR ((" + refs + `)
-				AND j.id = (SELECT MAX(l.id) FROM review_jobs l INDEXED BY idx_review_jobs_git_ref
+				AND j.id = (SELECT l.id FROM review_jobs l INDEXED BY idx_review_jobs_git_ref
 					WHERE l.repo_id = j.repo_id AND l.git_ref = j.git_ref
 						AND COALESCE(l.branch, '') = COALESCE(j.branch, '')
 						AND COALESCE(l.panel_role, '') != 'member'
 						AND COALESCE(l.review_type, '') != 'design'
-						AND COALESCE(l.job_type, '') IN ('', 'review', 'range', 'dirty', 'compact', 'synthesis')))`
+						AND COALESCE(l.job_type, '') IN ('', 'review', 'range', 'dirty', 'compact', 'synthesis')
+					ORDER BY ` + sqlitePreciseJulianExpr("l.enqueued_at") + ` DESC, l.id DESC LIMIT 1))`
 		if len(o.activeOrJobIDs) > 0 {
 			placeholders := make([]string, len(o.activeOrJobIDs))
 			for i, id := range o.activeOrJobIDs {
@@ -2987,6 +3006,41 @@ func jobStatsQuery(statusFilter, repoFilter string, opts ...ListJobsOption) (str
 	}
 	queryFilters, args := buildJobFilterClause(statusFilter, repoFilter, o, false)
 	return query + queryFilters, args
+}
+
+// CompletedJobModel records the agent and model fields for a successful job.
+// For synthesis, Agent is the executed agent and the other agent fields retain
+// the configured primary and backup needed to resolve its model.
+type CompletedJobModel struct {
+	Agent, Model                              string
+	ConfiguredAgent, BackupAgent, BackupModel string
+}
+
+// ListCompletedJobModels excludes synthesis results produced without an agent.
+func (db *DB) ListCompletedJobModels(ctx context.Context) ([]CompletedJobModel, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT agent, model, '', '', '' FROM review_jobs
+		WHERE status IN ('done', 'applied', 'rebased') AND model <> ''
+		  AND job_type <> ?
+		UNION
+		SELECT r.agent, COALESCE(j.model, ''), j.agent, j.backup_agent, j.backup_model
+		FROM review_jobs j JOIN reviews r ON r.job_id = j.id
+		WHERE j.status = 'done' AND j.job_type = ? AND j.agent_invoked = 1
+		  AND (j.model <> '' OR j.backup_model <> '')
+	`, JobTypeSynthesis, JobTypeSynthesis)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var models []CompletedJobModel
+	for rows.Next() {
+		var model CompletedJobModel
+		if err := rows.Scan(&model.Agent, &model.Model, &model.ConfiguredAgent, &model.BackupAgent, &model.BackupModel); err != nil {
+			return nil, err
+		}
+		models = append(models, model)
+	}
+	return models, rows.Err()
 }
 
 func (db *DB) GetJobByID(id int64) (*ReviewJob, error) {

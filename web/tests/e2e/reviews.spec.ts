@@ -295,6 +295,10 @@ test.describe.serial("native review workspace", () => {
     await openReviews(page);
 
     await page.locator(".picker-button").click();
+    await page.keyboard.type("beta");
+    await expect(
+      page.getByRole("searchbox", { name: "Filter repos" }),
+    ).toHaveValue("beta");
     await page.locator(".repo-item", { hasText: "project-beta" }).click();
     await expect(page.locator(".job-row").first()).toBeVisible();
     await expect(

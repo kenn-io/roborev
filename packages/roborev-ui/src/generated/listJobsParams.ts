@@ -13,6 +13,10 @@ import type { ListJobsOmitStats } from "./listJobsOmitStats";
 
 export type ListJobsParams = {
   /**
+   * Include committed reviews from checkouts sharing the given local repository’s identity
+   */
+  shared_history?: boolean;
+  /**
    * Return a single job by ID
    */
   id?: number;

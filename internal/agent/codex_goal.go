@@ -17,7 +17,7 @@ import (
 // RunFixGoal runs a foreground fix through the Codex App Server Goal API.
 func (a *CodexAgent) RunFixGoal(ctx context.Context, repoPath, objective, prompt string, output io.Writer) (string, error) {
 	if !effectiveAgentic(ctx, a.Agentic) || a.sandbox != nil || a.IgnoreUserConfig || untrustedCheckout(ctx) || isCIReview(ctx) {
-		return "", fmt.Errorf("Codex Goal mode requires a foreground agentic fix using the local Codex configuration")
+		return "", fmt.Errorf("goal mode requires a foreground agentic fix using the local Codex configuration")
 	}
 	if output == nil {
 		output = io.Discard
@@ -71,7 +71,7 @@ func (a *CodexAgent) RunFixGoal(ctx context.Context, repoPath, objective, prompt
 		if diagnostics := strings.TrimSpace(stderr.String()); diagnostics != "" {
 			err = fmt.Errorf("%w\n%s", err, diagnostics)
 		}
-		return result, fmt.Errorf("Codex Goal mode: %w", err)
+		return result, fmt.Errorf("run Codex goal: %w", err)
 	}
 	return result, nil
 }
@@ -186,7 +186,7 @@ func (c *codexGoalClient) run(repoPath, model, sessionID, objective, prompt stri
 			return "", err
 		}
 		if active.Goal == nil || active.Goal.Status == "" {
-			return "", fmt.Errorf("Codex returned no goal status")
+			return "", fmt.Errorf("missing goal status in Codex response")
 		}
 		if c.status == "" {
 			c.status = active.Goal.Status
@@ -266,7 +266,7 @@ func (c *codexGoalClient) receive() (codexGoalRPC, error) {
 		return msg, nil
 	}
 	if len(msg.ID) != 0 {
-		return msg, fmt.Errorf("Codex requested unsupported client method %s", msg.Method)
+		return msg, fmt.Errorf("unsupported client method requested by Codex: %s", msg.Method)
 	}
 	return msg, c.observe(msg)
 }

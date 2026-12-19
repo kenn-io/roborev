@@ -15,11 +15,15 @@ type BrowserEndpoint struct {
 	Address        string
 	DialAddress    string
 	Origin         string
+	AllowedOrigins []string
 	Enabled        bool
+	nonLoopback    bool
 	authentication string
 }
 
-func ResolveBrowserEndpoint(ctx context.Context, web config.WebConfig) (BrowserEndpoint, error) {
+// ResolveBrowserEndpoint checks the bind against the credentials resolved at
+// startup before opening the browser listener.
+func ResolveBrowserEndpoint(ctx context.Context, web config.WebConfig, hasCredential bool) (BrowserEndpoint, error) {
 	if !web.Enabled {
 		return BrowserEndpoint{}, nil
 	}
@@ -27,8 +31,12 @@ func ResolveBrowserEndpoint(ctx context.Context, web config.WebConfig) (BrowserE
 	if err != nil {
 		return BrowserEndpoint{}, fmt.Errorf("browser listener address: %w", err)
 	}
-	if !isLoopbackListenerHost(host) {
-		return BrowserEndpoint{}, fmt.Errorf("browser listener must use a loopback address")
+	nonLoopback := !isLoopbackListenerHost(host)
+	if nonLoopback && len(web.AllowedOrigins) == 0 {
+		return BrowserEndpoint{}, fmt.Errorf("non-loopback browser listener requires allowed_origins")
+	}
+	if len(web.AllowedOrigins) != 0 && (!hasCredential || web.AuthMode != "") {
+		return BrowserEndpoint{}, fmt.Errorf("allowed_origins requires token or shared key authentication")
 	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", web.Listen)
 	if err != nil {
@@ -37,13 +45,15 @@ func ResolveBrowserEndpoint(ctx context.Context, web config.WebConfig) (BrowserE
 	address := listener.Addr().String()
 	dial := dialAddress(listener.Addr())
 	origin := web.PublicOrigin
-	if origin == "" {
+	if origin == "" && nonLoopback {
+		origin = web.AllowedOrigins[0]
+	} else if origin == "" {
 		origin = "http://" + address
 	}
 	authentication := "local"
 	if web.AuthMode == config.WebAuthModeProxy {
 		authentication = "proxy"
-	} else if web.AuthToken != "" || web.AuthTokenFile != "" {
+	} else if hasCredential {
 		authentication = "token"
 	}
 	return BrowserEndpoint{
@@ -51,7 +61,9 @@ func ResolveBrowserEndpoint(ctx context.Context, web config.WebConfig) (BrowserE
 		Address:        address,
 		DialAddress:    dial.Host,
 		Origin:         origin,
+		AllowedOrigins: web.AllowedOrigins,
 		Enabled:        true,
+		nonLoopback:    nonLoopback,
 		authentication: authentication,
 	}, nil
 }

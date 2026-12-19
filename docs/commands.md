@@ -392,9 +392,15 @@ reporting no review. This works for a job ID, a commit, or no argument (HEAD).
 `--json` returns the job with `status` `skipped`, its `skip_reason`, and no
 verdict.
 
-`roborev job list` filters to the current branch by default. Use
-`--all-branches` to omit the branch filter. `--all-branches` and `--branch`
-cannot be combined.
+Local `job show HEAD` and `job wait HEAD` select the newest review job for that
+commit across checkouts of the
+[same repository](guides/repository-management.md#multiple-clones). Use `--job`
+to select a specific run.
+
+`roborev job list` includes committed reviews from those checkouts. Pass
+`--repo <path>` to list only jobs from one checkout. The list filters to the
+current branch by default. Use `--all-branches` to omit the branch filter.
+`--all-branches` and `--branch` cannot be combined.
 
 `--status` takes one of `queued`, `running`, `done`, `failed`, `canceled`,
 `applied`, `rebased` or `skipped`. An unknown status exits with code `4`. A
@@ -951,6 +957,11 @@ roborev refine --min-severity high  # Only fix high and critical findings
 of a fix that changes only documentation and tests. See
 [skipping trivial re-reviews](/docs/guides/auto-fixing/#skipping-trivial-re-reviews).
 
+`refine`, `--list`, `--plan-only`, and `--all-branches` share committed reviews
+across clones of the same repository. Branch discovery checks that the local
+branch contains the reviewed commit or range endpoint. Uncommitted reviews stay
+with their checkout.
+
 `--plan-only` snapshots completed failed reviews in the selected branch or
 `--since` range, including range reviews. Single-branch selection uses commit
 ancestry, so reviews remain eligible after a branch rename or when a side branch
@@ -1061,9 +1072,9 @@ jobs and exits; plans still print with `--quiet`. Plan-only processing stops at
 the first job or planning error; remaining reviews stay open. Planning errors
 stop implementation. Both phases use the complete prompt file transport when
 their context exceeds the configured inline threshold. `--list` is incompatible
-with either planning flag. Use `--resume` with an implementation run.
-`--resume-session` is incompatible with `--list` and `--plan-only`. With
-`--plan`, session resume applies to implementation.
+with either planning flag and with `--resume-session`. `--resume` and
+`--resume-session` are incompatible with `--plan-only`. With `--plan`, only
+implementation resumes a session.
 
 `--goal` requires the Codex CLI with App Server Goal support. Codex can continue
 the fix across turns. RoboRev waits for goal completion before closing the
@@ -2062,6 +2073,9 @@ roborev agent hook install              # Install profiles for detected agents
 roborev agent hook install --agent all  # Install all eleven integrations
 roborev agent hook install --agent hermes --config ~/.hermes/config.yaml
 roborev agent hook install --binary ~/.local/bin/roborev
+roborev agent hook check --agent codex  # Inspect hook registration and trust
+roborev agent hook uninstall --agent qwen --dry-run
+roborev agent hook uninstall --agent qwen
 roborev agent hook dump --agent qwen    # Native JSON config on stdout
 roborev agent hook dump --agent hermes  # Native YAML config on stdout
 roborev agent hook run --agent codex --source roborev-agent-hook              # Internal harness runtime installed by agent-hook install
@@ -2091,26 +2105,36 @@ modified new hook.
 | `--codex-executable <path>` | Use this Codex executable for setup and checks |
 | `--approve-new-codex-hooks` | Approve newly installed Codex hooks after obtaining the user's consent; cannot be combined with `--check` or `--print` |
 | `--mcp[=false]` | Select MCP or CLI mode; omission keeps the installed mode |
+| `--replace` | Take over foreign roborev hooks and selected same-named MCP servers |
 | `--check` | Check readiness without installing |
 | `--json` | Print the readiness report as JSON |
 | `--print` | Print manual MCP registration commands |
 | `--server <address>` | Select the daemon for setup or printed commands; cannot be combined with `--check` |
 
-### Hook install flags
+### Hook registration flags
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install |
-| `--dry-run` | Report whether each target needs changes without writing (`install`) |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
+| `--dry-run` | Report whether each target needs changes without writing (`install` and `uninstall`) |
 | `--config <path>` | Override the native config path for one explicit profile |
+| `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |
 | `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Mutually exclusive with `--command` |
 
-The default install detects agents by executable or existing config directory;
-`--agent all` skips detection. Factory Droid remains user-scoped and rejects
-project `.factory/hooks.json` paths. Hermes queues post-tool reminders for a
-later `Stop`. Cursor records the same events as other profiles but emits no
-control response.
+If another manager owns a hook with roborev's marker, Kit leaves it alone and
+reports the conflict. Use `roborev agent setup --check` to inspect Claude Code
+and Codex. To take over a hook, stop managing it in the other tool, then preview
+with `roborev agent hook install --agent claude --replace --dry-run` and omit
+`--dry-run` to apply. Keep the same config and command overrides.
+
+Install and check detect agents by executable or existing config directory.
+Uninstall requires a profile or `--agent all`, which skips detection. See
+[checking and removing registrations](/docs/agent-hook/#check-and-remove-registrations)
+for readiness states and what uninstall preserves. Factory Droid remains
+user-scoped and rejects project `.factory/hooks.json` paths. Hermes queues
+post-tool reminders for a later `Stop`. Cursor records the same events as other
+profiles but emits no control response.
 
 See [Agent Hook](/docs/agent-hook/) for profile detection, threshold
 configuration, the exact-ID fix workflow, and declarative config details.
@@ -2139,6 +2163,10 @@ and daemon. Doctor reports the daemon's state before and after those checks.
 
 Each check reports `ok`, `info`, `warn`, or `fail`. The command exits `1` when
 any check fails and `0` otherwise, including when there are only warnings.
+
+In a terminal, `doctor` colors the status labels and summary. Set `NO_COLOR=1`
+or `ROBOREV_COLOR_MODE=none` to disable color. Redirected output and `--json`
+always use plain text.
 
 When CI polling is enabled, doctor checks the last 7 days of CI panel runs
 across all repositories, including when `--repo` selects a repository. The

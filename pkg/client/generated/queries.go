@@ -193,6 +193,9 @@ type GetJobPatchQuery struct {
 }
 
 type ListJobsQuery struct {
+	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
+	SharedHistory *bool `json:"shared_history,omitempty"`
+
 	// ID Return a single job by ID
 	ID *int64 `json:"id,omitempty"`
 
@@ -396,6 +399,9 @@ type ResolveRepoQuery struct {
 }
 
 type GetReviewQuery struct {
+	// Repo Scope SHA lookup to the review history of this local repository path
+	Repo *string `json:"repo,omitempty"`
+
 	// JobID Look up review by job ID
 	JobID *int64 `json:"job_id,omitempty"`
 

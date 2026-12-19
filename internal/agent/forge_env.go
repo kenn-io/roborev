@@ -111,14 +111,18 @@ var preloadEnvKeys = []string{
 	"DYLD_INSERT_LIBRARIES",
 }
 
+// Daemon credentials are used by roborev and must not reach agents.
+var daemonAuthEnvKeys = []string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}
+
 // StripUntrustedEnv returns a copy of env without the values roborev refuses
-// to hand a child process: forge credentials and runtime preload hooks.
+// to hand a child process: forge and daemon credentials and runtime preload hooks.
 func StripUntrustedEnv(env []string) []string {
 	return stripUntrustedEnv(env, false)
 }
 
 func stripUntrustedEnv(env []string, keepGitHub bool) []string {
-	return filterEnv(stripForgeCredentials(env, keepGitHub), preloadEnvKeys...)
+	env = filterEnv(stripForgeCredentials(env, keepGitHub), preloadEnvKeys...)
+	return filterEnv(env, daemonAuthEnvKeys...)
 }
 
 // ForgeCredentialEnvKeys returns the forge credential environment variable

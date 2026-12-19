@@ -818,17 +818,15 @@ func (wp *WorkerPool) configureSynthesisAgentContext(
 }
 
 func synthesisSelectedModel(job *storage.ReviewJob, selectedAgent string) string {
-	if synthesisSelectedBackupAgent(job, selectedAgent) {
+	if synthesisAgentIsBackup(selectedAgent, job.Agent, job.BackupAgent) {
 		return job.BackupModel
 	}
 	return job.Model
 }
 
-func synthesisSelectedBackupAgent(job *storage.ReviewJob, selectedAgent string) bool {
-	if !synthesisAgentNameMatches(selectedAgent, job.BackupAgent) {
-		return false
-	}
-	return !synthesisAgentNameMatches(selectedAgent, job.Agent)
+func synthesisAgentIsBackup(selectedAgent, primaryAgent, backupAgent string) bool {
+	return synthesisAgentNameMatches(selectedAgent, backupAgent) &&
+		!synthesisAgentNameMatches(selectedAgent, primaryAgent)
 }
 
 func synthesisAgentNameMatches(selectedAgent, configuredAgent string) bool {

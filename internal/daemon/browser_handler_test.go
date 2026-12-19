@@ -1374,3 +1374,105 @@ func TestBrowserRecheckFailureIsDocumented(t *testing.T) {
 		require.Contains(t, post["responses"].(map[string]any), fmt.Sprint(status))
 	}
 }
+
+func TestBrowserHandlerListedHTTPBootstrapWithoutFetchMetadata(t *testing.T) {
+	const origin = "http://server.example:7374"
+	policy, err := NewBrowserPolicy(BrowserEndpoint{
+		Address: "0.0.0.0:7374", Origin: origin, AllowedOrigins: []string{origin},
+		nonLoopback: true, authentication: "token",
+	}, "")
+	require.NoError(t, err)
+	sessions, err := NewBrowserSessionManager(BrowserSessionConfig{Origin: origin, AuthToken: testBrowserAuthToken, Entropy: rand.Reader, Clock: time.Now})
+	require.NoError(t, err)
+	handler, err := (&Server{}).newBrowserHandler(http.NotFoundHandler(), http.NotFoundHandler(), policy, sessions, "")
+	require.NoError(t, err)
+	request := func(path string, body any) *http.Request {
+		r := browserRequest(t.Context(), http.MethodPost, path, body)
+		r.Host = "server.example:7374"
+		r.Header.Set("Origin", origin)
+		return r
+	}
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, request("/api/ui/session/bootstrap", map[string]any{}))
+	assert.Equal(t, http.StatusUnauthorized, first.Code)
+	assert.Empty(t, first.Header().Values("Set-Cookie"))
+	login := httptest.NewRecorder()
+	handler.ServeHTTP(login, request("/api/ui/session/login", WebLoginRequest{Token: testBrowserAuthToken}))
+	require.Equal(t, http.StatusOK, login.Code)
+	cookies := login.Result().Cookies()
+	require.Len(t, cookies, 1)
+	assert.False(t, cookies[0].Secure)
+	restored := request("/api/ui/session/bootstrap", map[string]any{})
+	restored.AddCookie(cookies[0])
+	result := httptest.NewRecorder()
+	handler.ServeHTTP(result, restored)
+	require.Equal(t, http.StatusOK, result.Code)
+	var credentials WebSessionCredentials
+	require.NoError(t, json.Unmarshal(result.Body.Bytes(), &credentials))
+	assert.False(t, credentials.Capabilities.EditSettings)
+	assert.NotEmpty(t, credentials.Session)
+}
+
+func TestBrowserBootstrapMissingFetchMetadataBoundaries(t *testing.T) {
+	const origin = "http://server.example:7374"
+	policy, err := NewBrowserPolicy(BrowserEndpoint{
+		Address: "127.0.0.1:7374", Origin: "http://127.0.0.1:7374",
+		AllowedOrigins: []string{origin, "https://secure.example", "http://other.example"}, authentication: "token",
+	}, "")
+	require.NoError(t, err)
+	tests := []struct {
+		name   string
+		mutate func(*http.Request)
+		want   bool
+	}{
+		{name: "listed HTTP", want: true},
+		{name: "valid metadata", want: true, mutate: func(r *http.Request) {
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+			r.Header.Set("Sec-Fetch-Mode", "cors")
+			r.Header.Set("Sec-Fetch-Dest", "empty")
+		}},
+		{name: "cross site", mutate: func(r *http.Request) {
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+			r.Header.Set("Sec-Fetch-Mode", "cors")
+			r.Header.Set("Sec-Fetch-Dest", "empty")
+		}},
+		{name: "partial", mutate: func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "same-origin") }},
+		{name: "empty header", mutate: func(r *http.Request) { r.Header.Set("Sec-Fetch-Mode", "") }},
+		{name: "empty header values", mutate: func(r *http.Request) { r.Header["Sec-Fetch-Dest"] = nil }},
+		{name: "wrong mode", mutate: func(r *http.Request) {
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+			r.Header.Set("Sec-Fetch-Mode", "navigate")
+			r.Header.Set("Sec-Fetch-Dest", "empty")
+		}},
+		{name: "HTTPS", mutate: func(r *http.Request) { r.Host = "secure.example"; r.Header.Set("Origin", "https://secure.example") }},
+		{name: "loopback", mutate: func(r *http.Request) { r.Host = "127.0.0.1:7374"; r.Header.Set("Origin", "http://127.0.0.1:7374") }},
+		{name: "unlisted", mutate: func(r *http.Request) { r.Host = "unknown.example"; r.Header.Set("Origin", "http://unknown.example") }},
+		{name: "mismatched host", mutate: func(r *http.Request) { r.Host = "other.example" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
+			r.Host = "server.example:7374"
+			r.Header.Set("Origin", origin)
+			if tt.mutate != nil {
+				tt.mutate(r)
+			}
+			assert.Equal(t, tt.want, browserBootstrapOriginAllowed(r, policy))
+		})
+	}
+}
+
+func TestBrowserBootstrapMissingFetchMetadataDoesNotEnableLocalOrProxy(t *testing.T) {
+	const origin = "http://server.example:7374"
+	for _, auth := range []string{"local", "proxy"} {
+		t.Run(auth, func(t *testing.T) {
+			policy, err := NewBrowserPolicy(BrowserEndpoint{Address: "127.0.0.1:7374", Origin: origin, AllowedOrigins: []string{origin}, authentication: auth}, "")
+			require.NoError(t, err)
+			request := browserRequest(t.Context(), http.MethodPost, "/api/ui/session/bootstrap", map[string]any{})
+			request.Host = "server.example:7374"
+			request.Header.Set("Origin", origin)
+			request.Header.Set("X-Forwarded-For", "192.0.2.1")
+			assert.False(t, browserBootstrapOriginAllowed(request, policy))
+		})
+	}
+}

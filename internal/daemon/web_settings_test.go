@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +84,126 @@ func TestWebSettingsRejectStaleDraft(t *testing.T) {
 			assert.Equal(t, "initial", cfg.ReviewGuidelines)
 		})
 	}
+}
+
+func TestWebSettingsLocalModelSuggestions(t *testing.T) {
+	server, path := settingsTestServer(t)
+	cfg, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	cfg.CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
+	cfg.DefaultAgent = "claude"
+	cfg.DefaultModel = "model-configured"
+	cfg.FixAgent = "claude"
+	cfg.FixModel = "model-shared"
+	cfg.ReviewAgentHigh = "claude-code"
+	cfg.ReviewModelHigh = "model-for-high"
+	cfg.FixBackupAgent = "gemini"
+	cfg.FixBackupModel = "model-for-backup"
+	require.NoError(t, config.SaveGlobalTo(path, cfg))
+
+	_, jobs := seedRepoWithJobs(t, server.db, filepath.Join(t.TempDir(), "project"), 8, "project")
+	for i, row := range []struct{ agent, model, status string }{
+		{"claude-code", "model-history", "done"},
+		{"claude", "model-shared", "done"},
+		{"claude", "model-history", "applied"},
+		{"codex", "other-agent-model", "done"},
+		{"claude", "model-failed", "failed"},
+	} {
+		_, err := server.db.ExecContext(t.Context(), "UPDATE review_jobs SET agent = ?, model = ?, status = ? WHERE id = ?",
+			row.agent, row.model, row.status, jobs[i].ID)
+		require.NoError(t, err)
+	}
+	for i, row := range []struct {
+		primary, model, backup, backupModel string
+		agentInvoked                        bool
+	}{
+		{"codex", "model-unused-primary", "claude", "model-used-by-backup", true},
+		{"claude", "model-used-by-primary", "claude-code", "model-unused-backup", true},
+		{"claude", "model-from-passthrough", "", "", false},
+	} {
+		jobID := jobs[5+i].ID
+		_, err := server.db.ExecContext(t.Context(), `
+			UPDATE review_jobs SET status = 'running', job_type = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?, agent_invoked = ?
+			WHERE id = ?
+		`, storage.JobTypeSynthesis, row.primary, row.model, row.backup, row.backupModel, row.agentInvoked, jobID)
+		require.NoError(t, err)
+		require.NoError(t, testutil.CompleteReviewFixture(server.db, jobID, "claude-code", "", "No issues found."))
+	}
+
+	read := func(local bool) WebSettings {
+		t.Helper()
+		ctx := context.WithValue(t.Context(), browserPrincipalContextKey{}, BrowserPrincipal{Local: local})
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/ui/settings", nil)
+		response := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var settings WebSettings
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &settings))
+		return settings
+	}
+	local := read(true)
+	expected := []string{"model-configured", "model-for-high", "model-history", "model-shared", "model-used-by-backup", "model-used-by-primary"}
+	assert.Equal(t, expected, local.ModelSuggestions["claude-code"])
+	assert.Equal(t, []string{"other-agent-model"}, local.ModelSuggestions["codex"])
+	assert.Equal(t, []string{"model-for-backup"}, local.ModelSuggestions["gemini"])
+	assert.Empty(t, read(false).ModelSuggestions)
+}
+
+func TestWebModelSuggestionsFromNamedConfig(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "codex"
+	cfg.ReviewAgent, cfg.SecurityAgent = "claude-code", "claude"
+	cfg.ReviewAgentHigh, cfg.SecurityAgentHigh = "gemini", "gemini"
+	cfg.ReviewModel = "review-base"
+	cfg.AnalyzeAgent, cfg.AnalyzeReasoning, cfg.AnalyzeModel = "gemini", "high", "shared-analysis"
+	cfg.Analyze = map[string]config.AnalyzeConfig{
+		"refactor":                 {Model: "refactor-analysis"},
+		config.ReviewTypeLookahead: {Agent: "claude", Model: "lookahead-review"},
+	}
+	cfg.RefineAgentHigh, cfg.RefineModelHigh = "codex", "refine-high"
+	cfg.DesignAgent, cfg.DesignModel = "codex", "design-default"
+	cfg.ClassifyModel = "classification"
+	cfg.ClassifyBackupAgent, cfg.ClassifyBackupModel = "codex", "classify-backup"
+	cfg.CI.Agents, cfg.CI.Model = []string{"codex"}, "ci-review"
+	cfg.CI.SynthesisAgent, cfg.CI.SynthesisModel = "codex", "ci-synthesis"
+	cfg.Review.Types = map[string]config.ReviewTypeSpec{
+		"style": {Agent: "codex", Model: "style-review"},
+	}
+	cfg.Review.Subagents = map[string]config.SubagentSpec{
+		"member": {Agent: "gemini", Model: "panel-member"},
+	}
+	cfg.Review.Panels = map[string]config.PanelSpec{
+		"example": {
+			Members: []string{"member"}, SynthesisAgent: "codex", SynthesisModel: "panel-synthesis",
+			SynthesisBackupAgent: "claude", SynthesisBackupModel: "panel-backup",
+		},
+	}
+
+	models := webModelSuggestions(cfg, nil)
+	assert.Equal(t, []string{"ci-review", "ci-synthesis", "classify-backup", "design-default", "panel-synthesis", "refine-high", "style-review"}, models["codex"])
+	assert.Equal(t, []string{"classification", "lookahead-review", "panel-backup", "review-base"}, models["claude-code"])
+	assert.Equal(t, []string{"panel-member", "refactor-analysis", "review-base", "shared-analysis"}, models["gemini"])
+	assert.Equal(t, "gemini", commonWebAnalysisAgent(cfg))
+
+	cfg.Analyze["refactor"] = config.AnalyzeConfig{Agent: "codex", Model: "named-override"}
+	assert.Equal(t, "gemini", commonWebAnalysisAgent(cfg))
+	assert.Contains(t, webModelSuggestions(cfg, nil)["codex"], "named-override")
+	cfg.Analyze["duplication"] = config.AnalyzeConfig{Agent: "codex"}
+	assert.Empty(t, commonWebAnalysisAgent(cfg))
+	assert.Equal(t, []string{"codex"}, webAnalysisModelOverrideAgents(cfg))
+	assert.NotContains(t, webModelSuggestions(cfg, nil)["gemini"], "shared-analysis")
+}
+
+func TestWebAnalysisSharedModelUsesOneAgentAtEveryReasoningLevel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = "codex"
+	assert.Equal(t, "codex", commonWebAnalysisAgent(cfg))
+
+	cfg.ReviewAgentLow = "claude-code"
+	assert.Empty(t, commonWebAnalysisAgent(cfg))
+
+	cfg.AnalyzeAgent = "codex"
+	assert.Equal(t, "codex", commonWebAnalysisAgent(cfg))
 }
 
 func TestWebSettingsRevisionIgnoresSecretChanges(t *testing.T) {

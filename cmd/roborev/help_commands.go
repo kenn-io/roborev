@@ -115,6 +115,13 @@ the git post-commit hook separately creates background reviews.`, example: `  ro
 Installation also updates bundled skills. Add review_guidelines or REVIEW.md
 before relying on reminders. --dry-run shows configuration changes first.`, example: `  roborev agent-hook install --dry-run
   roborev agent-hook install --agent codex`},
+	"agent-hook check": {long: `Inspect roborev hook registrations for detected or selected agents.
+Active Claude Code and Codex configs support additional readiness checks.
+Codex may start its app-server. This command never approves hooks.`, example: `  roborev agent-hook check --agent codex`},
+	"agent-hook uninstall": {long: `Remove only roborev hook registrations for one agent or all profiles.
+Skills, MCP settings, hook trust and Git hooks stay in place. Preview the
+selected changes with --dry-run.`, example: `  roborev agent-hook uninstall --agent claude --dry-run
+  roborev agent-hook uninstall --agent claude`},
 	"agent-hook dump": {long: `Print an agent's native hook configuration for inspection or manual
 installation. Select one profile with --agent; this prints configuration
 without registering it in the agent's files.`, example: `  roborev agent-hook dump --agent codex`},

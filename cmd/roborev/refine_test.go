@@ -61,7 +61,7 @@ func newMockDaemonClient() *mockDaemonClient {
 	}
 }
 
-func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, sha string) (*storage.Review, error) {
+func (m *mockDaemonClient) GetReviewBySHA(_ context.Context, _ string, sha string) (*storage.Review, error) {
 	if m.getReviewBySHAErr != nil {
 		return nil, m.getReviewBySHAErr
 	}
@@ -415,7 +415,7 @@ func TestFindFailedReviewForBranch(t *testing.T) {
 			client := newMockDaemonClient()
 			tt.setup(client)
 
-			found, err := findFailedReviewForBranch(t.Context(), client, tt.commits, tt.skip)
+			found, err := findFailedReviewForBranch(t.Context(), client, t.TempDir(), tt.commits, tt.skip)
 
 			if len(tt.wantErrs) > 0 {
 				require.Error(t, err)

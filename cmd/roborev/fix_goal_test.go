@@ -45,10 +45,6 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			wantClosed: []int64{1, 3}, wantCalls: []string{"thread/start", "thread/resume"},
 		},
 		{
-			name: "goal starts in the explicitly selected session", mode: "resume", args: []string{"--resume-session", "fixture-thread", "1"},
-			wantClosed: []int64{1}, wantCalls: []string{"thread/resume"},
-		},
-		{
 			name: "failed turn", mode: "failed", args: []string{"1"},
 			wantCalls: []string{"thread/start"}, wantErr: "turn failed",
 		},
@@ -216,8 +212,10 @@ func fakeCodexFixGoal(mode string) error {
 		case "thread/goal/set":
 			if req.Params.Status == "paused" {
 				if mode == "unsupported" {
-					if err := encoder.Encode(map[string]any{"id": req.ID,
-						"error": map[string]any{"code": -32601, "message": "unknown method"}}); err != nil {
+					if err := encoder.Encode(map[string]any{
+						"id":    req.ID,
+						"error": map[string]any{"code": -32601, "message": "unknown method"},
+					}); err != nil {
 						return err
 					}
 					continue

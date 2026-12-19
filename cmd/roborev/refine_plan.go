@@ -74,22 +74,11 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 		return err
 	}
 	agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
-	apiRoot := repoPath
-	if root, e := gitrepo.MainRoot(ctx, repoPath); e == nil {
-		apiRoot = root
-	}
 	// Select by commit ancestry below; recorded branch names can outlive a rename.
-	jobs, err := queryOpenJobs(ctx, apiRoot, "")
+	jobs, err := queryRefineFailures(ctx, repoPath, "")
 	if err != nil {
 		return err
 	}
-	eligible := jobs[:0]
-	for _, job := range jobs {
-		if job.Status == storage.JobStatusDone && job.Verdict != nil && *job.Verdict == "F" {
-			eligible = append(eligible, job)
-		}
-	}
-	jobs = eligible
 	if len(jobs) == 0 {
 		cmd.Println("No failed reviews to plan.")
 		return nil
@@ -103,28 +92,11 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 	for _, job := range jobs {
 		target := "HEAD"
 		if opts.allBranches {
-			if job.Branch == "" {
-				continue
+			target, err = refineBranchTarget(ctx, repoPath, job)
+			if err != nil {
+				return err
 			}
-			target = "refs/heads/" + job.Branch
-			resolved, resolveErr := gitrepo.Resolve(ctx, repoPath, target)
-			if resolveErr != nil {
-				continue
-			}
-			target = resolved
-			reviewedRef, ok := refinePlanReviewEndpoint(job.GitRef)
-			if !ok {
-				continue
-			}
-			reviewedSHA, resolveErr := gitrepo.Resolve(ctx, repoPath, reviewedRef)
-			if resolveErr != nil {
-				continue
-			}
-			onTargetBranch, ancestryErr := gitrepo.IsAncestor(ctx, repoPath, reviewedSHA, target)
-			if ancestryErr != nil {
-				return ancestryErr
-			}
-			if !onTargetBranch {
+			if target == "" {
 				continue
 			}
 		}
@@ -133,7 +105,7 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 			if !ok {
 				continue
 			}
-			sha, e := gitrepo.Resolve(ctx, repoPath, endpoint)
+			sha, e := git.ResolveCommitCtx(ctx, repoPath, endpoint)
 			if e != nil {
 				continue
 			}
@@ -240,6 +212,28 @@ func planRefineReviewAtTarget(
 		fixOptions{planOnly: true, quiet: opts.quiet}, cfg,
 	)
 	return err
+}
+
+// refineBranchTarget returns the local tip only if it contains the reviewed
+// commit or range endpoint. Another clone may have different local branches.
+func refineBranchTarget(ctx context.Context, repoPath string, job storage.ReviewJob) (string, error) {
+	endpoint, ok := refinePlanReviewEndpoint(job.GitRef)
+	if job.Branch == "" || !ok {
+		return "", nil
+	}
+	target, err := gitrepo.Resolve(ctx, repoPath, "refs/heads/"+job.Branch)
+	if err != nil {
+		return "", nil
+	}
+	sha, err := git.ResolveCommitCtx(ctx, repoPath, endpoint)
+	if err != nil {
+		return "", nil
+	}
+	contains, err := gitrepo.IsAncestor(ctx, repoPath, sha, target)
+	if err != nil || !contains {
+		return "", err
+	}
+	return target, nil
 }
 
 func refinePlanReviewEndpoint(gitRef string) (string, bool) {

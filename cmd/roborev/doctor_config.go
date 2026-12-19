@@ -19,9 +19,6 @@ func checkDoctorGlobalConfig(env *doctorEnv) []doctorCheck {
 		c.Details = []string{env.globalPath, env.globalErr.Error()}
 		c.Fix = "fix the error, then run 'roborev config validate --global'"
 		return []doctorCheck{c}
-	case errors.Is(statErr, os.ErrNotExist):
-		c.Status = doctorOK
-		c.Summary = "no global config file; using defaults"
 	default:
 		err := env.global.Validate()
 		if err == nil {
@@ -32,6 +29,9 @@ func checkDoctorGlobalConfig(env *doctorEnv) []doctorCheck {
 			c.Summary = "global config has invalid values"
 			c.Details = []string{env.globalPath, err.Error()}
 			c.Fix = "fix the value, then run 'roborev config validate --global'"
+		} else if errors.Is(statErr, os.ErrNotExist) {
+			c.Status = doctorOK
+			c.Summary = "no global config file; using defaults"
 		} else {
 			c.Status = doctorOK
 			c.Summary = "global config is valid (" + env.globalPath + ")"

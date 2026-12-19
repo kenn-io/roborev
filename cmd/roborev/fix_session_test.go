@@ -106,7 +106,7 @@ func TestFixSessionTracker_RejectsUnusableExplicitSession(t *testing.T) {
 			tr := &fixSessionTracker{enabled: true, base: tt.base, last: "existing-session", initial: true}
 			a, resuming, err := tr.NextAgent(t.TempDir())
 			require.ErrorIs(t, err, errStartFixSession)
-			assert.ErrorContains(t, err, tt.want)
+			require.ErrorContains(t, err, tt.want)
 			assert.Nil(t, a)
 			assert.False(t, resuming)
 		})
@@ -190,7 +190,9 @@ func TestFixSessionTracker_ResetClearsLast(t *testing.T) {
 	tr := &fixSessionTracker{enabled: true, base: base, out: io.Discard}
 
 	tr.Capture("test-session-1")
-	assert.ErrorContains(t, tr.ResetAfterError(errors.New("agent failed")), "agent failed")
+	err := tr.ResetAfterError(errors.New("agent failed"))
+	require.ErrorContains(t, err, "agent failed")
+	require.NotErrorIs(t, err, errStartFixSession, "a failure after the session is established does not abort the run")
 
 	a, resuming, err := tr.NextAgent(t.TempDir())
 	require.NoError(t, err)

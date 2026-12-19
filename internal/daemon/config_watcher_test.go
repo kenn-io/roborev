@@ -278,9 +278,10 @@ public_origin = "https://review-ui.example.com"
 auth_token = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU"
 `)
 
-	assert.Equal(t, "127.0.0.1:7400", h.Watcher.Config().Web.Listen)
-	assert.Equal(t, "https://reviews.example.com", h.Watcher.Config().Web.PublicOrigin)
-	assert.Equal(t, testBrowserAuthToken, h.Watcher.Config().Web.AuthToken)
+	web := h.Watcher.Config().Web
+	assert.Equal(t, "127.0.0.1:7400", web.Listen)
+	assert.Equal(t, "https://reviews.example.com", web.PublicOrigin)
+	assert.Equal(t, testBrowserAuthToken, web.AuthToken)
 }
 
 func TestConfigWatcherPreservesRestartRequiredMCPConfig(t *testing.T) {

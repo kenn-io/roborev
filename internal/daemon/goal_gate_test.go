@@ -83,6 +83,21 @@ func TestGoalGateDoesNotEnqueueRemovedRepository(t *testing.T) {
 	assert.Empty(t, jobs)
 }
 
+func TestGoalGateRejectsFirstRequestFromRemovedClone(t *testing.T) {
+	server, ctx := repositoriesTestServer(t)
+	registerGoalReviewPi(t, server.configWatcher.Config())
+	first := testutil.NewGitRepo(t)
+	clone := testutil.NewGitRepo(t)
+	clone.WriteFile(".roborev.toml", "review_agent = 'pi'\n")
+	clone.AddRemote("origin", "git@example.com:team/app.git")
+	_, err := server.db.GetOrCreateRepo(first.Path(), "https://example.com/team/app.git", "remote")
+	require.NoError(t, err)
+	_, err = removeWebRepository(ctx, server, first.Path())
+	require.NoError(t, err)
+	_, err = server.enqueueGoalGateReview(ctx, clone.Path(), &goalreview.Snapshot{})
+	require.ErrorContains(t, err, "repository was removed")
+}
+
 func TestGoalGatePreservesConfiguredModeForInvalidRepoConfig(t *testing.T) {
 	for _, mode := range []string{"warn", "off"} {
 		t.Run(mode, func(t *testing.T) {

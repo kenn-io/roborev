@@ -385,7 +385,7 @@ func (db *DB) BackfillRepoIdentities() (int, error) {
 
 // SetRepoIdentity sets the identity for a repo.
 func (db *DB) SetRepoIdentity(repoID int64, identity string) error {
-	_, err := db.Exec(`UPDATE repos SET identity = ? WHERE id = ?`, identity, repoID)
+	_, err := db.Exec(`UPDATE repos SET identity_source = CASE WHEN identity = ? THEN identity_source ELSE '' END, identity = ? WHERE id = ?`, identity, identity, repoID)
 	if err != nil {
 		return fmt.Errorf("set repo identity: %w", err)
 	}
@@ -396,7 +396,7 @@ func (db *DB) SetRepoIdentity(repoID int64, identity string) error {
 // Returns nil if not found, error if duplicates exist.
 func (db *DB) GetRepoByIdentity(identity string) (*Repo, error) {
 	rows, err := db.Query(`
-		SELECT id, root_path, name, created_at, identity
+		SELECT `+repoColumns+`
 		FROM repos WHERE identity = ?
 	`, identity)
 	if err != nil {
@@ -404,42 +404,40 @@ func (db *DB) GetRepoByIdentity(identity string) (*Repo, error) {
 	}
 	defer rows.Close()
 
-	var r Repo
-	var count int
+	var found *Repo
 	for rows.Next() {
-		count++
-		if count > 1 {
+		if found != nil {
 			return nil, fmt.Errorf("multiple repos found with identity %q", identity)
 		}
-		var createdAt string
-		var identityVal sql.NullString
-		if err := rows.Scan(&r.ID, &r.RootPath, &r.Name, &createdAt, &identityVal); err != nil {
+		found, err = scanRepo(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan repo: %w", err)
 		}
-		r.CreatedAt = parseSQLiteTime(createdAt)
-		if identityVal.Valid {
-			r.Identity = identityVal.String
-		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("get repo by identity: %w", err)
-	}
-	if count == 0 {
-		return nil, nil
-	}
-	return &r, nil
+	return found, rows.Err()
+}
+
+// Sync-only owners historically used the identity as their unique root.
+// If that root is taken, use a synthetic root outside the absolute paths
+// used by checkouts. Ownership is determined by identity and source.
+const (
+	syncRootPrefix = "sync://"
+	placeholderSQL = "(root_path = identity OR root_path GLOB '" + syncRootPrefix + "*')"
+)
+
+// IsSyncPlaceholder reports whether the repository has no local checkout.
+func (r Repo) IsSyncPlaceholder() bool {
+	return r.RootPath == r.Identity || strings.HasPrefix(r.RootPath, syncRootPrefix)
 }
 
 // GetRepoByIdentityCaseInsensitive is like GetRepoByIdentity but uses
 // case-insensitive comparison. Used by the CI poller since GitHub
 // owner/repo names are case-insensitive.
-// Excludes sync placeholders (root_path == identity) which don't have
-// a real local checkout.
+// Excludes sync placeholders without a real local checkout.
 func (db *DB) GetRepoByIdentityCaseInsensitive(identity string) (*Repo, error) {
 	rows, err := db.Query(`
-		SELECT id, root_path, name, created_at, identity
-		FROM repos WHERE LOWER(identity) = LOWER(?) AND root_path != identity
-	`, identity)
+		SELECT `+repoColumns+`
+		FROM repos WHERE LOWER(identity) = LOWER(?) AND NOT `+placeholderSQL, identity)
 	if err != nil {
 		return nil, fmt.Errorf("query repo by identity (ci): %w", err)
 	}
@@ -447,17 +445,11 @@ func (db *DB) GetRepoByIdentityCaseInsensitive(identity string) (*Repo, error) {
 
 	var matches []Repo
 	for rows.Next() {
-		var r Repo
-		var createdAt string
-		var identityVal sql.NullString
-		if err := rows.Scan(&r.ID, &r.RootPath, &r.Name, &createdAt, &identityVal); err != nil {
+		r, err := scanRepo(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan repo: %w", err)
 		}
-		r.CreatedAt = parseSQLiteTime(createdAt)
-		if identityVal.Valid {
-			r.Identity = identityVal.String
-		}
-		matches = append(matches, r)
+		matches = append(matches, *r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("get repo by identity (ci): %w", err)
@@ -475,12 +467,12 @@ func (db *DB) GetRepoByIdentityCaseInsensitive(identity string) (*Repo, error) {
 // It prefers auto-clones (root_path under {DataDir}/clones/) since CI
 // manages those and they won't have dirty working tree state.
 // If no auto-clone is found, it returns the most recently created repo.
-// Sync placeholders (root_path == identity) are skipped defensively.
+// Sync placeholders are skipped defensively.
 func PreferAutoClone(repos []Repo) *Repo {
 	// Filter out sync placeholders that don't have a real checkout.
 	filtered := repos[:0:0]
 	for _, r := range repos {
-		if r.RootPath != r.Identity {
+		if !r.IsSyncPlaceholder() {
 			filtered = append(filtered, r)
 		}
 	}
@@ -1456,107 +1448,103 @@ func (db *DB) GetKnownJobUUIDs() (map[uuid.UUID]struct{}, error) {
 	return uuids, rows.Err()
 }
 
-// GetOrCreateRepoByIdentity finds or creates a repo for syncing by identity.
-// The logic is:
-//  1. If exactly one local repo has this identity, or else exactly one has an
-//     equivalent remote with a recorded remote source, use it
-//  2. If a placeholder repo exists (root_path == identity), use it
-//  3. If 0 or 2+ local repos have this identity, create a placeholder
-//
-// This ensures synced jobs attach to the right repo:
-//   - Single clone: jobs attach directly to the local repo
-//   - Multiple clones: jobs attach to a neutral placeholder
-//   - No local clone: placeholder serves as a sync-only repo
-//
-// Note: Single local repos are always preferred, even if a placeholder exists
-// from a previous sync (e.g., when there were 0 or 2+ clones before).
+// GetOrCreateRepoByIdentity chooses the owner of a new synced job.
 func (db *DB) GetOrCreateRepoByIdentity(identity, source string) (int64, error) {
 	return pullOne(db, false, func(ctx context.Context, s *pullSession) (int64, error) {
-		id, _, err := s.getOrCreateRepoByIdentity(ctx, identity, source)
-		return id, err
+		return s.resolvePulledRepo(ctx, newRepoIdentity(identity, source), 0)
 	})
 }
 
-func (s *pullSession) getOrCreateRepoByIdentity(ctx context.Context, identity, source string) (int64, bool, error) {
-	// First, check for local repos with this identity
-	// (excluding placeholders where root_path == identity)
-	rows, err := s.query(ctx, `SELECT id FROM repos WHERE identity = ? AND root_path != ?`, identity, identity)
+// A job keeps its original owner. Independently, every observation can supply
+// missing identity evidence for a sync-only row, even on an unchanged replay.
+func (s *pullSession) resolvePulledRepo(ctx context.Context, id repoIdentity, owner int64) (int64, error) {
+	placeholder, err := s.observePlaceholder(ctx, id)
 	if err != nil {
-		return 0, false, fmt.Errorf("find repos by identity: %w", err)
+		return 0, err
 	}
-	defer rows.Close()
-
-	var repoIDs []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return 0, false, fmt.Errorf("scan repo id: %w", err)
-		}
-		repoIDs = append(repoIDs, id)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, false, fmt.Errorf("iterate repos: %w", err)
+	if owner != 0 {
+		return owner, nil
 	}
 
-	if len(repoIDs) == 0 && source == "remote" {
-		repoIDs, err = s.equivalentRepoIDs(ctx, identity)
-		if err != nil {
-			return 0, false, err
-		}
+	// Prefer one exact checkout, then one equivalent verified remote. Ties
+	// keep the job on a neutral owner without splitting its review history.
+	checkout, err := s.matchCheckout(ctx, id)
+	if err != nil || checkout != 0 {
+		return checkout, err
 	}
-	// If exactly one local repo exists, always use it (even if placeholder exists)
-	if len(repoIDs) == 1 {
-		return repoIDs[0], false, nil
-	}
-
-	// 0 or 2+ local repos - look for existing placeholder
-	var placeholderID int64
-	err = s.queryRow(ctx, `SELECT id FROM repos WHERE root_path = ? AND identity = ?`, identity, identity).Scan(&placeholderID)
-	if err == nil {
-		return placeholderID, false, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, false, fmt.Errorf("find placeholder repo: %w", err)
+	if placeholder != 0 {
+		return placeholder, nil
 	}
 
-	// No placeholder exists - create one
-	// Use extracted repo name for display, but root_path stays as identity to mark it as a placeholder
-	displayName := ExtractRepoNameFromIdentity(identity)
-	result, err := s.exec(ctx, `
-		INSERT INTO repos (root_path, name, identity)
-		VALUES (?, ?, ?)
-	`, identity, displayName, identity)
+	var created int64
+	err = s.queryRow(ctx, `INSERT INTO repos (root_path, name, identity, identity_source)
+		VALUES (CASE WHEN EXISTS (SELECT 1 FROM repos WHERE root_path = ?) THEN ? ELSE ? END,
+			?, ?, ?) RETURNING id`, id.value, syncRootPrefix+uuid.New().String(), id.value,
+		ExtractRepoNameFromIdentity(id.value), id.value, id.source).Scan(&created)
 	if err != nil {
-		return 0, false, fmt.Errorf("create placeholder repo: %w", err)
+		return 0, fmt.Errorf("create placeholder repo: %w", err)
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, false, fmt.Errorf("read placeholder repo ID: %w", err)
-	}
-	return id, true, nil
+	s.changed = true
+	return created, nil
 }
 
-func (s *pullSession) equivalentRepoIDs(ctx context.Context, identity string) ([]int64, error) {
-	rows, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity_source = 'remote' AND root_path != identity`)
+func (s *pullSession) observePlaceholder(ctx context.Context, id repoIdentity) (int64, error) {
+	var placeholder int64
+	var source string
+	err := s.queryRow(ctx, `SELECT id, identity_source FROM repos
+		WHERE identity = ? AND `+placeholderSQL+`
+		AND (identity_source = ? OR identity_source = '' OR ? = '')
+		ORDER BY identity_source = ? DESC, id LIMIT 1`,
+		id.value, id.source, id.source, id.source).Scan(&placeholder, &source)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("find placeholder repo: %w", err)
+	}
+	if placeholder != 0 && source == "" && id.source != "" {
+		if _, err := s.exec(ctx, `UPDATE repos SET identity_source = ? WHERE id = ?`, id.source, placeholder); err != nil {
+			return 0, fmt.Errorf("update placeholder identity: %w", err)
+		}
+		s.changed = true
+	}
+	return placeholder, nil
+}
+
+func (s *pullSession) matchCheckout(ctx context.Context, id repoIdentity) (int64, error) {
+	// A verified job needs an owner that preserves its source. An unknown
+	// checkout can still find the placeholder through its exact identity.
+	var count int
+	var checkout int64
+	err := s.queryRow(ctx, `SELECT count(*), COALESCE(MIN(id), 0) FROM repos
+		WHERE identity = ? AND NOT `+placeholderSQL+`
+		AND (identity_source = ? OR ? = '')`, id.value, id.source, id.source).Scan(&count, &checkout)
 	if err != nil {
-		return nil, fmt.Errorf("find repos by remote: %w", err)
+		return 0, fmt.Errorf("find repos by identity: %w", err)
+	}
+	if count == 1 {
+		return checkout, nil
+	}
+	if count > 1 || id.source != "remote" {
+		return 0, nil
+	}
+
+	rows, err := s.query(ctx, `SELECT id, identity FROM repos WHERE identity_source = 'remote' AND NOT `+placeholderSQL)
+	if err != nil {
+		return 0, fmt.Errorf("find repos by remote: %w", err)
 	}
 	defer rows.Close()
-	var ids []int64
 	for rows.Next() {
-		var id int64
-		var candidate string
-		if err := rows.Scan(&id, &candidate); err != nil {
-			return nil, fmt.Errorf("scan repo remote: %w", err)
+		var candidate int64
+		var remote string
+		if err := rows.Scan(&candidate, &remote); err != nil {
+			return 0, err
 		}
-		if config.SameRemoteIdentity(candidate, identity) {
-			ids = append(ids, id)
+		if config.SameRemoteIdentity(remote, id.value) {
+			if checkout != 0 {
+				return 0, nil
+			}
+			checkout = candidate
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate repo remotes: %w", err)
-	}
-	return ids, nil
+	return checkout, rows.Err()
 }
 
 // ExtractRepoNameFromIdentity extracts a human-readable name from a git identity.

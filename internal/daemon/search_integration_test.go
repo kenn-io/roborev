@@ -443,3 +443,37 @@ func TestSearchIntegrationEveryWordHint(t *testing.T) {
 		Code: "every_word_required", Message: "no review contains every word; search again with fewer words",
 	}}, response.Hints)
 }
+
+func TestSearchSharedRepositoryHistory(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	const origin = "https://example.com/team/widgets.git"
+	a, err := db.GetOrCreateRepo(t.TempDir(), origin, "remote")
+	require.NoError(t, err)
+	b, err := db.GetOrCreateRepo(t.TempDir(), origin, "remote")
+	require.NoError(t, err)
+	other, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/other.git", "remote")
+	require.NoError(t, err)
+	first, _ := completeSearchIntegrationReviewForRepo(t, db, a.ID, "aaaaaaaaaaaaaaaa")
+	second, _ := completeSearchIntegrationReviewForRepo(t, db, b.ID, "aaaaaaaaaaaaaaaa")
+	completeSearchIntegrationReviewForRepo(t, db, other.ID, "aaaaaaaaaaaaaaaa")
+	index, err := searchindex.Open(t.Context(), searchindex.PathFor(t.TempDir()+"/reviews.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, index.Close()) })
+	reconciler := searchindex.NewReconciler(db, index, nil, searchindex.ReconcilerConfig{})
+	cancel, done := runSearchReconciler(t, reconciler)
+	t.Cleanup(func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) })
+	// The mirror runs against an external SQLite database.
+	waitForSearch(t, "lexical mirror", func() bool { return reconciler.Health().MirrorComplete })
+	server.search = searchindex.NewService(db, index, nil, reconciler)
+	for selector, want := range map[string][]int64{origin: {first.ID, second.ID}, a.Name: {first.ID, second.ID}, a.RootPath: {first.ID}} {
+		recorder := executeSearch(t.Context(), server, url.Values{"q": {"racewindow"}, "repo": {selector}})
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		var response storage.SearchResponse
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+		var got []int64
+		for _, hit := range response.Hits {
+			got = append(got, hit.JobID)
+		}
+		assert.ElementsMatch(t, want, got, selector)
+	}
+}

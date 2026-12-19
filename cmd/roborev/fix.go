@@ -118,6 +118,9 @@ Examples:
 			if planOnly && resume {
 				return usageErr(cmd, fmt.Errorf("--resume cannot be used with --plan-only"))
 			}
+			if goal && (list || planOnly) {
+				return usageErr(cmd, fmt.Errorf("--goal cannot be used with --list or --plan-only"))
+			}
 			if cmd.Flags().Changed("resume-session") {
 				if strings.TrimSpace(resumeSession) == "" {
 					return validationErr(cmd, fmt.Errorf("--resume-session requires a non-empty session ID"))
@@ -128,9 +131,6 @@ Examples:
 				if list || planOnly {
 					return usageErr(cmd, fmt.Errorf("--resume-session cannot be used with --list or --plan-only"))
 				}
-			}
-			if goal && (list || planOnly) {
-				return usageErr(cmd, fmt.Errorf("--goal cannot be used with --list or --plan-only"))
 			}
 			if allBranches && branch != "" {
 				return usageErr(cmd, fmt.Errorf("--all-branches and --branch are mutually exclusive"))
@@ -902,7 +902,7 @@ func queryOpenJobs(
 	ctx context.Context,
 	repoRoot, branch string,
 ) ([]storage.ReviewJob, error) {
-	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch, nil)
+	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch, generated.ListJobsQuery{})
 	if err != nil {
 		return nil, err
 	}
@@ -910,25 +910,24 @@ func queryOpenJobs(
 }
 
 // queryOpenJobMetadata lists the open completed jobs without choosing among
-// them, so each command applies its own eligibility rule. A non-nil findings
-// value requests the existing per-job finding counts.
+// them. Callers can request shared history or per-job finding counts.
 func queryOpenJobMetadata(
 	ctx context.Context,
-	repoRoot, branch string, findings *generated.ListJobsQueryIncludeFindings,
+	repoRoot, branch string, query generated.ListJobsQuery,
 ) ([]storage.ReviewJob, error) {
+	// Discovery only needs metadata. Prompts can add megabytes to the response.
+	query.OmitStats = new(generated.ListJobsQueryOmitStatsTrue)
+	query.Status = new("done")
+	query.Repo = []string{repoRoot}
+	query.Closed = new(generated.ListJobsQueryClosedFalse)
+	query.Limit = new(int64(0))
+	query.OmitPrompt = new(generated.ListJobsQueryOmitPromptTrue)
+	if branch != "" {
+		query.Branch = &branch
+		query.BranchIncludeEmpty = new(generated.ListJobsQueryBranchIncludeEmptyTrue)
+	}
 	jobs, err := withFixDaemonRetryContext(ctx, getDaemonEndpoint().BaseURL(), func(addr string) ([]storage.ReviewJob, error) {
-		// omit_prompt: discovery only needs job metadata; prompts would add
-		// megabytes of JSON on repos with a long review history.
-		query := &generated.ListJobsQuery{
-			OmitStats: new(generated.ListJobsQueryOmitStatsTrue),
-			Status:    new("done"), Repo: []string{repoRoot}, Closed: new(generated.ListJobsQueryClosedFalse),
-			Limit: new(int64(0)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue), IncludeFindings: findings,
-		}
-		if branch != "" {
-			query.Branch = &branch
-			query.BranchIncludeEmpty = new(generated.ListJobsQueryBranchIncludeEmptyTrue)
-		}
-		resp, err := newDaemonAPI(addr, getDaemonHTTPClientForURL(addr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: query})
+		resp, err := newDaemonAPI(addr, getDaemonHTTPClientForURL(addr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &query})
 		if err != nil {
 			return nil, err
 		}
@@ -2235,7 +2234,7 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 		if err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("%w: check auth_key in the global config", daemon.ErrDaemonAccessDenied)
+				return fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", daemon.ErrDaemonAccessDenied)
 			}
 			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 				body, _ := io.ReadAll(resp.Body)
@@ -2324,7 +2323,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		if err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("%w: check auth_key in the global config", daemon.ErrDaemonAccessDenied)
+				return fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", daemon.ErrDaemonAccessDenied)
 			}
 
 			// 200 (skipped) and 201 (enqueued) are both fine

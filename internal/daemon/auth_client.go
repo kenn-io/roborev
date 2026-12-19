@@ -46,7 +46,7 @@ func (t probeAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(r)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%w: check auth_key in the global config", ErrDaemonAccessDenied)
+		return nil, fmt.Errorf("%w: check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)", ErrDaemonAccessDenied)
 	}
 	return resp, err
 }

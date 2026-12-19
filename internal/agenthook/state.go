@@ -632,26 +632,36 @@ func (s *StateStore) waitForOwnedReviews(ctx context.Context, scope hookScope, o
 		if !ok {
 			return
 		}
-		current := map[int64]storage.JobStatus{}
-		for _, job := range ownedLiveJobs(ctx, scope.TrackedRepoRoot, jobs, live) {
-			if countsAsFailedReview(job) {
-				current[job.ID] = job.Status
+		// Sync assigns local IDs in arrival order. Compare queue times
+		// across checkouts and use the ID only to break ties.
+		jobs = ownedLiveJobs(ctx, scope.TrackedRepoRoot, jobs, live)
+		latest := make(map[string]*storage.ReviewJob)
+		for i := range jobs {
+			job := &jobs[i]
+			if !countsAsFailedReview(*job) {
+				continue
+			}
+			prev := latest[job.GitRef]
+			if prev == nil || job.EnqueuedAt.After(prev.EnqueuedAt) ||
+				job.EnqueuedAt.Equal(prev.EnqueuedAt) && job.ID > prev.ID {
+				latest[job.GitRef] = job
 			}
 		}
-		for id, status := range current {
-			switch status {
+		pending := make(map[int64]bool)
+		for _, job := range jobs {
+			if !countsAsFailedReview(job) {
+				continue
+			}
+			switch job.Status {
 			case storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
-				return
+				if baseline[job.ID] || latest[job.GitRef].ID == job.ID {
+					return
+				}
 			case storage.JobStatusQueued, storage.JobStatusRunning:
-				baseline[id] = true
+				pending[job.ID] = true
 			}
 		}
-		for id := range baseline {
-			// A job the listing no longer returns has no status and leaves.
-			if status := current[id]; status != storage.JobStatusQueued && status != storage.JobStatusRunning {
-				delete(baseline, id)
-			}
-		}
+		baseline = pending
 		if len(baseline) == 0 {
 			return
 		}

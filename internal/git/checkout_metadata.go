@@ -67,7 +67,7 @@ func readCheckoutMetadata(repoPath string) (metadata CheckoutMetadata, unborn bo
 		return CheckoutMetadata{}, false, fmt.Errorf("open worktree: %w", err)
 	}
 	root := filepath.Clean(worktree.Filesystem.Root())
-	gitDir, commonDir, err := checkoutGitDirs(root)
+	gitDir, commonDir, err := CheckoutGitDirs(root)
 	if err != nil {
 		return CheckoutMetadata{}, false, err
 	}
@@ -120,7 +120,8 @@ func closeCheckoutRepository(repo *gogit.Repository, readErr *error) {
 	}
 }
 
-func checkoutGitDirs(worktreeRoot string) (string, string, error) {
+// CheckoutGitDirs returns the checkout and shared Git directories without resolving HEAD.
+func CheckoutGitDirs(worktreeRoot string) (string, string, error) {
 	dotGit := filepath.Join(worktreeRoot, ".git")
 	info, err := os.Stat(dotGit)
 	if err != nil {
