@@ -1813,22 +1813,8 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 
 func TestFixJobDirectUnbornHead(t *testing.T) {
 	t.Run("agent creates first commit", func(t *testing.T) {
-		// Create a fresh git repo with no commits (unborn HEAD)
-		dir := t.TempDir()
-		cmd := exec.CommandContext(t.Context(), "git", "init")
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "git init failed")
-		assert.NotEmpty(t, out, "git init should produce stdout output")
-		for _, args := range [][]string{
-			{"config", "user.email", "test@test.com"},
-			{"config", "user.name", "Test"},
-		} {
-			c := exec.CommandContext(t.Context(), "git", args...)
-			c.Dir = dir
-			err := c.Run()
-			require.NoError(t, err, "git %v: %v", args, err)
-		}
+		// A fresh repository has no commits (unborn HEAD).
+		dir := newTestGitRepo(t).Dir
 
 		ag := &agent.FakeAgent{
 			NameStr: "test",
@@ -1863,11 +1849,7 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 	})
 
 	t.Run("agent makes no changes on unborn head", func(t *testing.T) {
-		dir := t.TempDir()
-		cmd := exec.CommandContext(t.Context(), "git", "init")
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "git init failed: %v\n%s", err, out)
+		dir := newTestGitRepo(t).Dir
 
 		ag := &agent.FakeAgent{
 			NameStr: "test",
@@ -1888,17 +1870,9 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 }
 
 func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
-	dir := t.TempDir()
-	for _, args := range [][]string{
-		{"init"},
-		{"config", "user.email", "test@test.com"},
-		{"config", "user.name", "Test"},
-		{"commit", "--allow-empty", "-m", "base"},
-	} {
-		c := exec.CommandContext(t.Context(), "git", args...)
-		c.Dir = dir
-		require.NoError(t, c.Run(), "git %v", args)
-	}
+	repo := newTestGitRepo(t)
+	repo.Run("commit", "--allow-empty", "-m", "base")
+	dir := repo.Dir
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("uncommitted"), 0o644))
 
 	tester := agent.NewTestAgent()
@@ -3535,28 +3509,8 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 		"main-only.txt", "content", "main-only commit",
 	)
 
-	// Create a commit on the worktree branch
-	cmd := exec.CommandContext(t.Context(), "git", "checkout", "wt-branch")
-	cmd.Dir = worktreeDir
-	require.NoError(t, cmd.Run(), "checkout wt-branch in worktree")
-
-	cmd = exec.CommandContext(t.Context(), "git", "add", ".")
-	cmd.Dir = worktreeDir
-	_ = cmd.Run()
-	wtFile := filepath.Join(worktreeDir, "wt-file.txt")
-	require.NoError(t, os.WriteFile(wtFile, []byte("wt"), 0o644))
-	cmd = exec.CommandContext(t.Context(), "git", "add", "wt-file.txt")
-	cmd.Dir = worktreeDir
-	require.NoError(t, cmd.Run())
-	cmd = exec.CommandContext(t.Context(), "git", "commit", "-m", "worktree commit")
-	cmd.Dir = worktreeDir
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "commit in worktree: %s", out)
-	cmd = exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD")
-	cmd.Dir = worktreeDir
-	shaOut, err := cmd.Output()
-	require.NoError(t, err)
-	wtSHA := strings.TrimSpace(string(shaOut))
+	// The worktree is on wt-branch; commit there.
+	wtSHA := (&TestGitRepo{Dir: worktreeDir, t: t}).CommitFile("wt-file.txt", "wt", "worktree commit")
 
 	var reviewCalls, closeCalls atomic.Int32
 	var processedJobIDs []int64
@@ -4037,17 +3991,9 @@ func TestFixJobDirect_RetryClassifiesAgentLimit(t *testing.T) {
 	// uncommitted changes: once for the fix, once with commit
 	// instructions. A quota or session-limit error on that second
 	// call must produce *agentLimitError, not a swallowed warning.
-	dir := t.TempDir()
-	for _, args := range [][]string{
-		{"init"},
-		{"config", "user.email", "test@test.com"},
-		{"config", "user.name", "Test"},
-		{"commit", "--allow-empty", "-m", "base"},
-	} {
-		c := exec.CommandContext(t.Context(), "git", args...)
-		c.Dir = dir
-		require.NoError(t, c.Run(), "git %v", args)
-	}
+	repo := newTestGitRepo(t)
+	repo.Run("commit", "--allow-empty", "-m", "base")
+	dir := repo.Dir
 
 	calls := 0
 	ag := &agent.FakeAgent{
