@@ -1452,174 +1452,65 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 		w.sourcesChecked = true
 	}
 
-	// Pull jobs
-	jobCursor, err := w.db.GetSyncState(SyncStateLastJobCursor)
-	if err != nil {
-		return stats, fmt.Errorf("get job cursor: %w", err)
-	}
-	jobQueryCursor := rewindTimestampIDCursor(jobCursor, syncCursorLookback())
-	maxJobCursor := jobCursor
-
-	for {
-		jobs, newCursor, err := pool.PullJobs(ctx, machineID, jobQueryCursor, 100)
-		if err != nil {
-			return stats, fmt.Errorf("pull jobs: %w", &syncSourceError{err})
-		}
-		if len(jobs) == 0 {
-			break
-		}
-
-		for _, j := range jobs {
+	if err := pullCursorPages(ctx, w, session, SyncStateLastJobCursor, "jobs", timestampIDCursors,
+		func(cursor string) ([]PulledJob, string, error) {
+			return pool.PullJobs(ctx, machineID, cursor, pullPageSize)
+		},
+		func(j PulledJob) error {
 			if err := w.pullJob(ctx, session, j); err != nil {
-				// Don't advance cursor if any upsert fails - we'll retry next sync
-				return stats, fmt.Errorf("pull job %s: %w", j.UUID, err)
+				return fmt.Errorf("pull job %s: %w", j.UUID, err)
 			}
 			stats.Jobs++
-		}
-
-		if err := session.commit(ctx); err != nil {
-			return stats, fmt.Errorf("save jobs: %w", err)
-		}
-
-		jobQueryCursor = newCursor
-		maxJobCursor = maxTimestampIDCursor(maxJobCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastJobCursor, maxJobCursor); err != nil {
-			return stats, fmt.Errorf("save job cursor: %w", err)
-		}
-
-		if len(jobs) < 100 {
-			break
-		}
+			return nil
+		}); err != nil {
+		return stats, err
 	}
 
-	assignmentCursor, err := w.db.GetSyncState(SyncStateLastExperimentAssignmentCursor)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment assignment cursor: %w", err)
-	}
-	assignmentQueryCursor := rewindTimestampIDCursor(assignmentCursor, syncCursorLookback())
-	maxAssignmentCursor := assignmentCursor
-	for {
-		assignments, newCursor, err := pool.PullExperimentAssignments(
-			ctx, machineID, assignmentQueryCursor, 100,
-		)
-		if err != nil {
-			return stats, fmt.Errorf("pull experiment assignments: %w", &syncSourceError{err})
-		}
-		if len(assignments) == 0 {
-			break
-		}
-		for _, assignment := range assignments {
+	if err := pullCursorPages(ctx, w, session, SyncStateLastExperimentAssignmentCursor, "experiment assignments", timestampIDCursors,
+		func(cursor string) ([]SyncableExperimentAssignment, string, error) {
+			return pool.PullExperimentAssignments(ctx, machineID, cursor, pullPageSize)
+		},
+		func(assignment SyncableExperimentAssignment) error {
 			if err := w.db.UpsertPulledExperimentAssignment(assignment); err != nil {
-				return stats, fmt.Errorf("store experiment assignment %s/%s: %w",
+				return fmt.Errorf("store experiment assignment %s/%s: %w",
 					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
 			}
-		}
-		assignmentQueryCursor = newCursor
-		maxAssignmentCursor = maxTimestampIDCursor(maxAssignmentCursor, newCursor)
-		if err := w.db.SetSyncState(
-			SyncStateLastExperimentAssignmentCursor, maxAssignmentCursor,
-		); err != nil {
-			return stats, fmt.Errorf("save experiment assignment cursor: %w", err)
-		}
-		if len(assignments) < 100 {
-			break
-		}
+			return nil
+		}); err != nil {
+		return stats, err
 	}
 
-	// Pull reviews - only for jobs we have locally.
-	// Note: knownJobUUIDs is fetched AFTER pulling all jobs above, so it includes
-	// any jobs we just pulled in this sync cycle.
-	reviewCursor, err := w.db.GetSyncState(SyncStateLastReviewCursor)
-	if err != nil {
-		return stats, fmt.Errorf("get review cursor: %w", err)
-	}
-	reviewQueryCursor := rewindTimestampIDCursor(reviewCursor, syncCursorLookback())
-	maxReviewCursor := reviewCursor
-
+	// Pull reviews only for jobs we have locally, including those just pulled.
 	knownJobUUIDs, err := w.db.GetKnownJobUUIDs()
 	if err != nil {
 		return stats, fmt.Errorf("get known job UUIDs: %w", err)
 	}
-
-	for {
-		reviews, newCursor, err := pool.PullReviews(ctx, machineID, knownJobUUIDs, reviewQueryCursor, 100)
-		if err != nil {
-			return stats, fmt.Errorf("pull reviews: %w", &syncSourceError{err})
-		}
-		if len(reviews) == 0 {
-			break
-		}
-
-		for _, r := range reviews {
+	if err := pullCursorPages(ctx, w, session, SyncStateLastReviewCursor, "reviews", timestampIDCursors,
+		func(cursor string) ([]PulledReview, string, error) {
+			return pool.PullReviews(ctx, machineID, knownJobUUIDs, cursor, pullPageSize)
+		},
+		func(r PulledReview) error {
 			if err := w.pullReview(ctx, session, r); err != nil {
-				// Don't advance cursor if any upsert fails - we'll retry next sync
-				return stats, fmt.Errorf("pull review %s: %w", r.UUID, err)
+				return fmt.Errorf("pull review %s: %w", r.UUID, err)
 			}
 			stats.Reviews++
-		}
-
-		if err := session.commit(ctx); err != nil {
-			return stats, fmt.Errorf("save reviews: %w", err)
-		}
-
-		reviewQueryCursor = newCursor
-		maxReviewCursor = maxTimestampIDCursor(maxReviewCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastReviewCursor, maxReviewCursor); err != nil {
-			return stats, fmt.Errorf("save review cursor: %w", err)
-		}
-
-		if len(reviews) < 100 {
-			break
-		}
+			return nil
+		}); err != nil {
+		return stats, err
 	}
 
-	// Pull responses
-	responseIDStr, err := w.db.GetSyncState(SyncStateLastResponseID)
-	if err != nil {
-		return stats, fmt.Errorf("get response cursor: %w", err)
-	}
-	responseQueryCursor := rewindResponseCursor(responseIDStr, syncCursorLookback())
-	maxResponseCursor := responseCursorForMax(responseIDStr)
-
-	for {
-		responses, newCursor, err := pool.PullResponses(ctx, machineID, responseQueryCursor, 100)
-		if err != nil {
-			return stats, fmt.Errorf("pull responses: %w", &syncSourceError{err})
-		}
-		if len(responses) == 0 {
-			break
-		}
-
-		for _, r := range responses {
-			pr := PulledResponse{
-				UUID:            r.UUID,
-				JobUUID:         r.JobUUID,
-				Responder:       r.Responder,
-				Response:        r.Response,
-				Source:          r.Source,
-				SourceMachineID: r.SourceMachineID,
-				CreatedAt:       r.CreatedAt,
-			}
-			if err := w.pullResponse(ctx, session, pr); err != nil {
-				// Don't advance cursor if any upsert fails - we'll retry next sync
-				return stats, fmt.Errorf("pull response %s: %w", r.UUID, err)
+	if err := pullCursorPages(ctx, w, session, SyncStateLastResponseID, "responses", responseCursors,
+		func(cursor string) ([]PulledResponse, string, error) {
+			return pool.PullResponses(ctx, machineID, cursor, pullPageSize)
+		},
+		func(r PulledResponse) error {
+			if err := w.pullResponse(ctx, session, r); err != nil {
+				return fmt.Errorf("pull response %s: %w", r.UUID, err)
 			}
 			stats.Responses++
-		}
-
-		if err := session.commit(ctx); err != nil {
-			return stats, fmt.Errorf("save comments: %w", err)
-		}
-
-		responseQueryCursor = newCursor
-		maxResponseCursor = maxTimestampIDCursor(maxResponseCursor, newCursor)
-		if err := w.db.SetSyncState(SyncStateLastResponseID, maxResponseCursor); err != nil {
-			return stats, fmt.Errorf("save response cursor: %w", err)
-		}
-
-		if len(responses) < 100 {
-			break
-		}
+			return nil
+		}); err != nil {
+		return stats, err
 	}
 
 	if stats.Jobs > 0 || stats.Reviews > 0 || stats.Responses > 0 {
@@ -1627,6 +1518,61 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	}
 
 	return stats, nil
+}
+
+// pullPageSize is the number of rows each PostgreSQL pull page requests.
+const pullPageSize = 100
+
+// pullCursorPages applies every page pulled after the cursor stored under key.
+// Each page commits before its cursor is saved, so a row that fails to apply
+// leaves the cursor in place and the next sync retries it. cursors maps the
+// stored cursor to the query cursor and the lowest cursor it may save.
+func pullCursorPages[T any](
+	ctx context.Context, w *SyncWorker, session *pullSession, key, name string,
+	cursors func(stored string) (query, floor string),
+	fetch func(cursor string) ([]T, string, error),
+	apply func(T) error,
+) error {
+	stored, err := w.db.GetSyncState(key)
+	if err != nil {
+		return fmt.Errorf("get %s cursor: %w", name, err)
+	}
+	cursor, maxCursor := cursors(stored)
+	for {
+		rows, next, err := fetch(cursor)
+		if err != nil {
+			return fmt.Errorf("pull %s: %w", name, &syncSourceError{err})
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		for _, row := range rows {
+			if err := apply(row); err != nil {
+				return err
+			}
+		}
+		if err := session.commit(ctx); err != nil {
+			return fmt.Errorf("save %s: %w", name, err)
+		}
+		cursor = next
+		maxCursor = maxTimestampIDCursor(maxCursor, next)
+		if err := w.db.SetSyncState(key, maxCursor); err != nil {
+			return fmt.Errorf("save %s cursor: %w", name, err)
+		}
+		if len(rows) < pullPageSize {
+			return nil
+		}
+	}
+}
+
+func timestampIDCursors(stored string) (query, floor string) {
+	return rewindTimestampIDCursor(stored, syncCursorLookback()), stored
+}
+
+// responseCursors re-reads from the beginning once when the stored cursor
+// predates timestamp cursors, so lower-ID late commits are not stranded.
+func responseCursors(stored string) (query, floor string) {
+	return rewindResponseCursor(stored, syncCursorLookback()), responseCursorForMax(stored)
 }
 
 func rewindTimestampIDCursor(cursor string, lookback time.Duration) string {

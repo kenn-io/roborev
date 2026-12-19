@@ -236,7 +236,7 @@ func TestIntegrationPendingReviewEditSurvivesAttemptRepair(t *testing.T) { //nol
 			var pgRepoID int64
 			var pgCommitID *int64
 			require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = $1`, job.UUID).Scan(&pgRepoID, &pgCommitID))
-			require.NoError(t, env.Pool.UpsertJob(t.Context(), pendingJobs[0], pgRepoID, pgCommitID))
+			require.NoError(t, upsertJob(t.Context(), env.Pool, pendingJobs[0], pgRepoID, pgCommitID))
 			// Pause the producer between its job and review uploads. The editor
 			// must wait for the review association before pulling this parent.
 			_, err = b.Worker.SyncNow()
@@ -306,10 +306,10 @@ func TestIntegrationRejectedReviewUploadIsNotAcknowledged(t *testing.T) { //noli
 	var pgRepoID int64
 	var pgCommitID *int64
 	require.NoError(t, env.Pool.pool.QueryRow(t.Context(), `SELECT repo_id, commit_id FROM review_jobs WHERE uuid = $1`, jobs[0].UUID).Scan(&pgRepoID, &pgCommitID))
-	require.NoError(t, env.Pool.UpsertJob(t.Context(), jobs[0], pgRepoID, pgCommitID))
+	require.NoError(t, upsertJob(t.Context(), env.Pool, jobs[0], pgRepoID, pgCommitID))
 	// Until the new review arrives, this is indistinguishable from a repair.
 	// Once it arrives, the old UUID must be ignored instead of blocking sync.
-	require.ErrorIs(t, env.Pool.UpsertReview(t.Context(), pending[0]), errReviewAttemptPending)
+	require.ErrorIs(t, upsertReview(t.Context(), env.Pool, pending[0]), errReviewAttemptPending)
 	_, err = b.Worker.SyncNow()
 	require.NoError(t, err)
 	success, err := env.Pool.BatchUpsertReviews(t.Context(), pending)

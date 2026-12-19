@@ -159,7 +159,6 @@ func TestStartJobAttemptStopsWaitingForTransitionWhenContextEnds(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 		repo := createRepo(t, db, t.TempDir())
 		for _, sha := range []string{"slow-sha", "next-sha"} {
 			enqueueJob(t, db, repo.ID, createCommit(t, db, repo.ID, sha).ID, sha)

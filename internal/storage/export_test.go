@@ -25,7 +25,6 @@ import (
 func TestExportReviewsReportsSourceMachine(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	legacy := seedCompletedExportReview(t, db, repo.ID, "2222222222222222222222222222222222222222", "2026-06-29 00:00:01", false)
 	// Older enqueue code could store an empty ID when machine ID lookup failed.
@@ -68,7 +67,6 @@ func TestExportReviewsReportsSourceMachine(t *testing.T) {
 func TestExportReviewsOmitsUnknownOrigin(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	review := seedCompletedExportReview(t, db, repo.ID, "4444444444444444444444444444444444444444", "2026-06-29 00:00:01", false)
 	for _, source := range []any{nil, "", uuid.Nil()} {
@@ -88,7 +86,6 @@ func TestExportReviewsOmitsUnknownOrigin(t *testing.T) {
 func TestExportReviewsPagesUseCompletedIndex(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	cursor := &exportCursor{CompletedAt: "2026-06-29 00:00:00", ReviewID: uuid.MustParse("00000000-0000-4000-8000-000000000001")}
 	for _, tc := range []struct {
 		name       string
@@ -114,7 +111,6 @@ func TestExportReviewsPagesUseCompletedIndex(t *testing.T) {
 func TestExportReviewsContentProfile(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -179,7 +175,6 @@ func TestExportReviewsContentProfile(t *testing.T) {
 func TestExportReviewsMetadataProfileOmitsContent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	commit := createCommit(t, db, repo.ID, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
@@ -221,7 +216,6 @@ const exportTestCanonicalDocument = `{"schema_version":3,"summary":"Two problems
 func TestExportReviewsContentProfileExportsCanonicalDocument(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -257,7 +251,6 @@ func TestExportReviewsContentProfileExportsCanonicalDocument(t *testing.T) {
 func TestExportReviewsDocumentIsNullWithoutStoredDocumentOrInMetadataProfile(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	withDocument := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
@@ -294,7 +287,6 @@ func TestExportReviewsDocumentIsNullWithoutStoredDocumentOrInMetadataProfile(t *
 func TestExportReviewsExportsSubagentDocuments(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -335,7 +327,6 @@ func TestExportReviewsExportsSubagentDocuments(t *testing.T) {
 func TestExportReviewsRepoFilterUsesExportedRepoIdentifier(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
@@ -363,7 +354,6 @@ func TestExportReviewsRepoFilterUsesExportedRepoIdentifier(t *testing.T) {
 func TestExportReviewsFiltersAndOrdering(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -419,7 +409,6 @@ func TestExportReviewsReportsClosedStateAndUpdatedAt(t *testing.T) {
 	for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
 		t.Run(string(profile), func(t *testing.T) {
 			db := openTestDB(t)
-			defer db.Close()
 			assert := assert.New(t)
 
 			repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -458,7 +447,6 @@ func TestExportReviewsUpdatedAtFallsBackToCompletedAt(t *testing.T) {
 	for name, updatedAt := range map[string]any{"null": nil, "empty": "", "blank": "  "} {
 		t.Run(name, func(t *testing.T) {
 			db := openTestDB(t)
-			defer db.Close()
 
 			repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 			review := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-01-05 00:00:00", false)
@@ -488,7 +476,6 @@ func TestExportReviewsUpdatedAtFallsBackToCompletedAt(t *testing.T) {
 func TestExportReviewsUpdatedSinceReturnsReviewClosedAfterBound(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	untouched := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-01-05 00:00:00", false)
@@ -512,7 +499,6 @@ func TestExportReviewsUpdatedSinceReturnsReviewClosedAfterBound(t *testing.T) {
 func TestExportReviewsUpdatedSinceIsInclusiveAndCombinesWithOtherFilters(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -555,7 +541,6 @@ func TestExportReviewsUpdatedSinceIsInclusiveAndCombinesWithOtherFilters(t *test
 func TestExportReviewsCursorPaginationWithUpdatedSinceReturnsEachMatchOnce(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	bound := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -606,7 +591,6 @@ func TestExportReviewsCursorPaginationWithUpdatedSinceReturnsEachMatchOnce(t *te
 func TestExportReviewsPagination(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -638,7 +622,6 @@ func TestExportReviewsPagination(t *testing.T) {
 func TestExportReviewsCursorPaginatesSameCompletedTimestampPileup(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	wantIDs := make([]uuid.UUID, 0, 5)
@@ -676,7 +659,6 @@ func TestExportReviewsCursorPaginatesSameCompletedTimestampPileup(t *testing.T) 
 func TestExportReviewsDefaultLimitIsBounded(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	const timestamp = "2026-06-29 00:00:00"
@@ -713,7 +695,6 @@ func TestExportReviewsDefaultLimitIsBounded(t *testing.T) {
 func TestExportReviewsEmptyPageUsesEmptyReviewsArray(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
 	require.NoError(t, err)
@@ -728,7 +709,6 @@ func TestExportReviewsEmptyPageUsesEmptyReviewsArray(t *testing.T) {
 func TestExportReviewsRejectsInvalidCursorTimestamp(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	databaseID, err := db.GetDatabaseID()
 	require.NoError(t, err)
@@ -742,7 +722,6 @@ func TestExportReviewsRejectsInvalidCursorTimestamp(t *testing.T) {
 func TestExportReviewsRejectsCorruptCursor(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, err := db.ExportReviews(ExportReviewsOptions{
 		Profile: ExportProfileContent,
@@ -756,7 +735,6 @@ func TestExportReviewsRejectsCorruptCursor(t *testing.T) {
 func TestExportReviewsRejectsCursorFromDifferentDatabaseID(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	first := seedCompletedExportReview(t, db, repo.ID, "1111111111111111111111111111111111111111", "2026-06-29 00:00:00", false)
@@ -771,7 +749,6 @@ func TestExportReviewsRejectsCursorFromDifferentDatabaseID(t *testing.T) {
 func TestExportReviewsRejectsNoLongerResolvableCursor(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	databaseID, err := db.GetDatabaseID()
 	require.NoError(t, err)
@@ -786,7 +763,6 @@ func TestExportReviewsRejectsNoLongerResolvableCursor(t *testing.T) {
 func TestExportReviewsPanelSubagents(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	check := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
@@ -878,7 +854,6 @@ func FuzzExportSubagentNonVoting(f *testing.F) {
 			t.Skip()
 		}
 		db := openTestDB(t)
-		defer db.Close()
 		repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 		panelRun := testUUID("fuzz-panel")
 		member := seedPanelExportJob(t, db, repo.ID, panelRun, "member", name, 0, "codex", "", "2026-06-29 00:00:01", "No issues found.")
@@ -906,7 +881,6 @@ func FuzzExportSubagentNonVoting(f *testing.F) {
 func TestExportReviewsSynthesisWithoutMembersUsesEmptySubagentsArray(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	synthesis := seedPanelExportJob(t, db, repo.ID, testUUID("panel-run-empty"), "synthesis", "", 0, "codex", "", "2026-06-29 00:00:03", "No issues found.")
@@ -926,7 +900,6 @@ func TestExportReviewsSynthesisWithoutMembersUsesEmptySubagentsArray(t *testing.
 func TestExportReviewsCISynthesisFields(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	panelRun := testUUID("ci-panel-run")
@@ -956,7 +929,6 @@ func TestExportReviewsCISynthesisFields(t *testing.T) {
 func TestExportReviewsPreservesLargeContent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	commit := createCommit(t, db, repo.ID, "cccccccccccccccccccccccccccccccccccccccc")
@@ -1212,7 +1184,6 @@ const exportTestCheckedDocument = `{"schema_version":4,"summary":"1 finding.","v
 func TestExportReviewsCheckedDocumentMatchesSchema(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	assert := assert.New(t)
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))

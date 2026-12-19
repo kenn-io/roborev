@@ -80,12 +80,12 @@ func TestIsolatedSessionsExcludedFromReuse(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, candidates, 1, "exclude the disposable source after reopening the database")
 				assert.Equal(normal.ID, candidates[0].ID)
-				if !panel {
-					legacy, err := db.FindReusableSessionCandidates(repo.ID, opts.Branch, "test", "", "", 1)
-					require.NoError(t, err)
-					require.Len(t, legacy, 1)
-					assert.Equal(normal.ID, legacy[0].ID)
-				}
+				limited := query
+				limited.Limit = 1
+				candidates, err = db.FindCompatibleReusableSessionCandidates(limited)
+				require.NoError(t, err)
+				require.Len(t, candidates, 1, "a lookback limit still skips the isolated attempt")
+				assert.Equal(normal.ID, candidates[0].ID)
 
 				require.NoError(t, db.ReenqueueJob(isolated.ID, ReenqueueOpts{}))
 				retried, err := db.ClaimJob("worker")
@@ -142,7 +142,6 @@ func TestClaimJobStartsFreshSessionWhileAnotherJobResumesIt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
 	source := uuid.New()
@@ -198,7 +197,6 @@ func TestClaimJobTreatsCanceledJobAsWriterUntilWorkerReleasesIt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
 	enqueue := func(gitRef string) *ReviewJob {

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -899,94 +900,6 @@ func postgresJobStatus(status string) string {
 	return status
 }
 
-// UpsertJob inserts or updates a job in PostgreSQL
-func (p *PgPool) UpsertJob(ctx context.Context, j SyncableJob, pgRepoID int64, pgCommitID *int64) error {
-	dirtyFilesJSON, err := encodeDirtyFiles(j.DirtyFiles)
-	if err != nil {
-		return err
-	}
-	_, err = p.pool.Exec(ctx, `
-		INSERT INTO review_jobs (
-			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic,
-			enqueued_at, started_at, finished_at, prompt, diff_content, dirty_files, error, token_usage,
-			worktree_path, source, min_severity,
-			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json,
-			source_machine_id, backup_agent, backup_model, agent_invoked, non_voting, repo_identity_source, rubric_sha256, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, clock_timestamp())
-		ON CONFLICT (uuid) DO UPDATE SET
-			status = EXCLUDED.status,
-			agent = EXCLUDED.agent,
-			started_at = EXCLUDED.started_at,
-			reasoning = EXCLUDED.reasoning,
-			review_type = EXCLUDED.review_type,
-			enqueued_at = EXCLUDED.enqueued_at,
-			source_machine_id = EXCLUDED.source_machine_id,
-			finished_at = EXCLUDED.finished_at,
-			error = EXCLUDED.error,
-			model = EXCLUDED.model,
-			provider = EXCLUDED.provider,
-			requested_model = EXCLUDED.requested_model,
-			requested_provider = EXCLUDED.requested_provider,
-			git_ref = EXCLUDED.git_ref,
-			branch = EXCLUDED.branch,
-			session_id = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.session_id ELSE COALESCE(EXCLUDED.session_id, review_jobs.session_id) END,
-			session_cli = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.session_cli ELSE COALESCE(EXCLUDED.session_cli, review_jobs.session_cli) END,
-			resume_source_job_uuid = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.resume_source_job_uuid ELSE COALESCE(EXCLUDED.resume_source_job_uuid, review_jobs.resume_source_job_uuid) END,
-			commit_id = EXCLUDED.commit_id,
-			patch_id = EXCLUDED.patch_id,
-			prompt = CASE WHEN (review_jobs.enqueued_at, review_jobs.source_machine_id) < (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id) THEN EXCLUDED.prompt ELSE COALESCE(NULLIF(EXCLUDED.prompt, ''), review_jobs.prompt) END,
-			dirty_files = COALESCE(EXCLUDED.dirty_files, review_jobs.dirty_files),
-			token_usage = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.token_usage ELSE COALESCE(EXCLUDED.token_usage, review_jobs.token_usage) END,
-			agent_invoked = CASE WHEN EXCLUDED.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN EXCLUDED.agent_invoked ELSE (review_jobs.agent_invoked OR EXCLUDED.agent_invoked) END,
-			worktree_path = COALESCE(EXCLUDED.worktree_path, review_jobs.worktree_path),
-			source = COALESCE(EXCLUDED.source, review_jobs.source),
-			repo_identity_source = CASE WHEN review_jobs.repo_id = EXCLUDED.repo_id THEN COALESCE(EXCLUDED.repo_identity_source, review_jobs.repo_identity_source) ELSE review_jobs.repo_identity_source END,
-			min_severity = EXCLUDED.min_severity,
-			backup_agent = EXCLUDED.backup_agent,
-			backup_model = EXCLUDED.backup_model,
-			panel_run_uuid = EXCLUDED.panel_run_uuid,
-			panel_role = EXCLUDED.panel_role,
-			panel_name = EXCLUDED.panel_name,
-			panel_member_name = EXCLUDED.panel_member_name,
-			panel_member_index = EXCLUDED.panel_member_index,
-			panel_member_config_json = EXCLUDED.panel_member_config_json,
-			non_voting = EXCLUDED.non_voting,
-			rubric_sha256 = EXCLUDED.rubric_sha256,
-			updated_at = clock_timestamp()
-		WHERE (review_jobs.enqueued_at, review_jobs.source_machine_id) <= (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
-	`, j.UUID, pgRepoID, pgCommitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), nullString(j.Reasoning),
-		defaultStr(j.JobType, "review"), j.ReviewType, nullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
-		nullString(j.Prompt), j.DiffContent, nullString(dirtyFilesJSON), nullString(j.Error), nullString(j.TokenUsage), nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity),
-		j.PanelRunUUID, nullString(j.PanelRole), nullString(j.PanelName), nullString(j.PanelMemberName), j.PanelMemberIndex, nullString(j.PanelMemberConfigJSON),
-		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, nullString(j.RepoIdentitySource), j.RubricSHA256)
-	return err
-}
-
-// UpsertReview inserts or updates a review in PostgreSQL
-func (p *PgPool) UpsertReview(ctx context.Context, r SyncableReview) error {
-	structuredOutput, err := sanitizePostgresStructuredOutput(r.StructuredOutput)
-	if err != nil {
-		return fmt.Errorf("sanitize structured review output for PostgreSQL: %w", err)
-	}
-	if err := validateStructuredOutputForWrite(structuredOutput); err != nil {
-		return err
-	}
-	verdictBool, noReview := syncedReviewVerdict(r)
-	var persisted, awaitingAssociation bool
-	err = p.pool.QueryRow(ctx, pgUpsertReviewSQL,
-		r.UUID, r.JobUUID, sanitizePostgresText(r.Agent), sanitizePostgresText(r.Output), r.Closed,
-		verdictBool, nullJSON(structuredOutput), r.ReviewedFileCount, r.ExcludedFileCount,
-		reviewSyncMachineID(r), r.CreatedAt, noReview, r.JobEnqueuedAt, r.MetadataOnly, r.JobSourceMachineID, uuid.New()).Scan(&persisted, &awaitingAssociation)
-	if err == nil && awaitingAssociation {
-		return errReviewAttemptPending
-	}
-	if err != nil {
-		return err
-	}
-	_, err = p.pool.Exec(ctx, pgResolveSyncedLegacySQL, r.UUID, nullJSON(structuredOutput), r.MetadataOnly)
-	return err
-}
-
 const pgResolveSyncedLegacySQL = `UPDATE legacy_reviews SET resolved_at = COALESCE(resolved_at, clock_timestamp())
  WHERE uuid = $1 AND $2::jsonb IS NOT NULL AND $2::jsonb->'legacy' IS NULL AND NOT $3::boolean
  AND EXISTS (SELECT 1 FROM reviews WHERE reviews.uuid = $1 AND reviews.structured_output = $2::jsonb)`
@@ -1269,14 +1182,15 @@ func (p *PgPool) PullExperimentAssignments(
 
 // InsertResponse inserts a response in PostgreSQL (append-only, no updates)
 func (p *PgPool) InsertResponse(ctx context.Context, r SyncableResponse) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO responses (
-			uuid, job_uuid, responder, response, source, source_machine_id, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (uuid) DO NOTHING
-	`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
+	_, err := p.pool.Exec(ctx, pgInsertResponseSQL, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	return err
 }
+
+const pgInsertResponseSQL = `
+	INSERT INTO responses (
+		uuid, job_uuid, responder, response, source, source_machine_id, created_at
+	) VALUES ($1, $2, $3, $4, $5, $6, $7)
+	ON CONFLICT (uuid) DO NOTHING`
 
 // PulledJob represents a job pulled from PostgreSQL
 type PulledJob struct {
@@ -1712,15 +1626,6 @@ func sanitizePostgresTextPointer(s *string) *string {
 	return &sanitized
 }
 
-// defaultStr returns s if non-empty, otherwise returns the default.
-// Used for NOT NULL columns that should never be nil.
-func defaultStr(s, def string) string {
-	if s == "" {
-		return def
-	}
-	return s
-}
-
 // BatchUpsertReviews inserts or updates multiple reviews in a single batch operation.
 // Returns a boolean slice indicating success/failure for each item at the corresponding index.
 func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableReview) ([]bool, error) {
@@ -1788,12 +1693,7 @@ func (p *PgPool) BatchInsertResponses(ctx context.Context, responses []SyncableR
 
 	batch := &pgx.Batch{}
 	for _, r := range responses {
-		batch.Queue(`
-			INSERT INTO responses (
-				uuid, job_uuid, responder, response, source, source_machine_id, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7)
-			ON CONFLICT (uuid) DO NOTHING
-		`, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
+		batch.Queue(pgInsertResponseSQL, r.UUID, r.JobUUID, r.Responder, r.Response, normalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt)
 	}
 
 	success := make([]bool, len(responses))
@@ -1962,7 +1862,7 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				updated_at = clock_timestamp()
 			WHERE (review_jobs.enqueued_at, review_jobs.source_machine_id) <= (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
 		`, j.UUID, jw.PgRepoID, jw.PgCommitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), nullString(j.Reasoning),
-		defaultStr(j.JobType, "review"), j.ReviewType, nullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
+		cmp.Or(j.JobType, "review"), j.ReviewType, nullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
 		nullString(sanitizePostgresText(j.Prompt)), sanitizePostgresTextPointer(j.DiffContent), nullString(dirtyFilesJSON), nullString(sanitizePostgresText(j.Error)), nullString(j.TokenUsage), nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity),
 		j.PanelRunUUID, nullString(j.PanelRole), nullString(j.PanelName), nullString(j.PanelMemberName), j.PanelMemberIndex, nullString(j.PanelMemberConfigJSON),
 		j.SourceMachineID, j.BackupAgent, j.BackupModel, j.AgentInvoked, j.NonVoting, nullString(j.RepoIdentitySource), j.RubricSHA256)

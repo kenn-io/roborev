@@ -182,7 +182,6 @@ func TestPullSessionClosesStatementsBeforeDiscard(t *testing.T) {
 	for _, failure := range []string{"begin", "close"} {
 		t.Run(failure, func(t *testing.T) {
 			db := openTestDB(t)
-			defer db.Close()
 			s, err := db.newPullSession(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, s.begin(t.Context(), true))
@@ -207,7 +206,6 @@ func TestPullSessionClosesStatementsBeforeDiscard(t *testing.T) {
 func TestPullSessionKeepsCommitEffectsAfterCancellation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	var path string
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -325,7 +323,6 @@ func TestPullReviewSharedAcrossCheckouts(t *testing.T) {
 func TestPlaceholderIdentitySource(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	const ssh = "git@example.com:team/project.git"
 	placeholder, err := db.GetOrCreateRepoByIdentity(ssh, "")
 	require.NoError(t, err)

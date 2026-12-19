@@ -574,25 +574,6 @@ func readRepoByName(rows *sql.Rows, name string) (*Repo, error) {
 	return found, nil
 }
 
-// FindRepo finds a repo by path or name (tries path first, then name)
-func (db *DB) FindRepo(identifier string) (*Repo, error) {
-	// Try by path first
-	repo, err := db.GetRepoByPath(identifier)
-	if err == nil {
-		return repo, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-
-	// Try by name
-	repo, err = db.GetRepoByName(identifier)
-	if err != nil {
-		return nil, err
-	}
-	return repo, nil
-}
-
 // RepoStats contains statistics for a single repo
 type RepoStats struct {
 	ReviewCounts  *bool `json:"review_counts,omitempty"`

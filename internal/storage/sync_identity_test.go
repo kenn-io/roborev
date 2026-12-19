@@ -12,7 +12,6 @@ import (
 func TestGetOrCreateRepoByIdentity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("creates placeholder repo for local identity", func(t *testing.T) {
 		localIdentity := "local:my-local-project"
@@ -195,7 +194,6 @@ func TestExtractRepoNameFromIdentity(t *testing.T) {
 func TestSetRepoIdentity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Create test repo
 	repo, err := db.GetOrCreateRepo(t.TempDir())
@@ -217,7 +215,6 @@ func TestSetRepoIdentity(t *testing.T) {
 func TestGetRepoByIdentity_NotFound(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	found, err := db.GetRepoByIdentity("nonexistent")
 	require.NoError(t, err, "GetRepoByIdentity failed: %v")
@@ -231,7 +228,6 @@ func TestGetRepoByIdentity_DuplicateError(t *testing.T) {
 	// Multiple repos can share the same identity (e.g., multiple clones of the same remote),
 	// but GetRepoByIdentity should return an error when asked to find a unique repo.
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Create two repos with same identity (simulates two clones of the same remote)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO repos (root_path, name, identity) VALUES ('/path1', 'repo1', 'same-id')`)
@@ -411,7 +407,6 @@ func TestSyncRemoteIdentityMatching(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)
-			defer db.Close()
 			if tc.placeholderBefore {
 				_, err := db.GetOrCreateRepoByIdentity(incoming, tc.incomingSource)
 				require.NoError(t, err)

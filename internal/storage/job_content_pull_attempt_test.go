@@ -27,7 +27,6 @@ func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
 				status := tc.status
 				assert := assert.New(t)
 				db := openTestDB(t)
-				defer db.Close()
 				repo := createRepo(t, db, t.TempDir())
 				machineID, err := db.GetMachineID()
 				require.NoError(t, err)
@@ -152,7 +151,6 @@ func TestPulledContentAcceptsNewerRemoteAttempt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	_, err := db.GetMachineID()
 	require.NoError(t, err)
@@ -325,7 +323,7 @@ func TestPulledReviewKeepsSubsecondEditOrder(t *testing.T) {
 	job := h.createCompletedJob("subsecond-edit-order")
 	review, err := h.db.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
-	require.NoError(t, h.db.MarkReviewSynced(review.ID))
+	markReviewSynced(t, h.db, review.ID)
 	first := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
 	incoming := PulledReview{
 		UUID: *review.UUID, JobUUID: *job.UUID, Agent: "test",
@@ -360,7 +358,7 @@ func TestPulledOwnReviewWithFutureTimestampIsNotDirty(t *testing.T) {
 	require.NoError(t, h.db.MarkJobSynced(job.ID))
 	// Imported jobs can echo this machine's own edit back with PostgreSQL's
 	// timestamp, which may be later than the local acknowledgment time.
-	require.NoError(t, h.db.MarkReviewSynced(review.ID))
+	markReviewSynced(t, h.db, review.ID)
 	incoming := PulledReview{
 		UUID: *review.UUID, JobUUID: *job.UUID, Agent: "test",
 		JobEnqueuedAt: storedJobEnqueuedAt(t, h.db, job.ID), JobSourceMachineID: producer,

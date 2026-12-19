@@ -3575,15 +3575,11 @@ func (db *DB) MaybeReleasePanelSynthesisContext(ctx context.Context, panelRunUUI
 	return nil
 }
 
-// ListStuckPanelRuns returns the panel_run_uuid of every run whose synthesis
-// job is still claim_blocked even though all its voting members are terminal,
-// excluding panels held for an explicit synthesis request.
+// ListStuckPanelRunsContext returns the panel_run_uuid of every run whose
+// synthesis job is still claim_blocked even though all its voting members are
+// terminal, excluding panels held for an explicit synthesis request.
 // These are the runs the safety sweep must release. Reuses the same
 // member-terminal predicate as MaybeReleasePanelSynthesis.
-func (db *DB) ListStuckPanelRuns() ([]uuid.UUID, error) {
-	return db.ListStuckPanelRunsContext(context.Background())
-}
-
 func (db *DB) ListStuckPanelRunsContext(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT panel_run_uuid FROM review_jobs

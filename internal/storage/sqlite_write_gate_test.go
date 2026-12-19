@@ -19,7 +19,6 @@ func TestWriteGateCanceledWaiterDoesNotBlockNextWrite(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 		tx, err := db.BeginTx(t.Context(), nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
@@ -54,7 +53,6 @@ func TestWriteGateReleasesAfterFailedBeginOrRollback(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 		conn, err := db.Conn(t.Context())
 		require.NoError(t, err)
 		defer conn.Close()

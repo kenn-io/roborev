@@ -3,7 +3,6 @@ package storage
 import (
 	"database/sql"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -18,17 +17,11 @@ func setupOldSchemaDB(t *testing.T, dbPath string, schema string, seedData strin
 	require.NoError(t, err, "Failed to open raw DB")
 	defer rawDB.Close()
 
-	if _, err := rawDB.ExecContext(t.Context(), schema); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to create old schema: %v", err)
-	}
+	_, err = rawDB.ExecContext(t.Context(), schema)
+	require.NoError(t, err, "Failed to create old schema")
 	if seedData != "" {
-		if _, err := rawDB.ExecContext(t.Context(), seedData); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Failed to insert seed data: %v", err)
-		}
+		_, err = rawDB.ExecContext(t.Context(), seedData)
+		require.NoError(t, err, "Failed to insert seed data")
 	}
 }
 
@@ -437,19 +430,12 @@ func TestMigrationFromOldSchema(t *testing.T) {
 	// Check FK pragma value on this connection before we modify it
 	// This is informational - FKs are OFF by default in SQLite
 	var fkEnabled int
-	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fkEnabled); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to check foreign_keys pragma: %v", err)
-	}
+	require.NoError(t, conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fkEnabled), "Failed to check foreign_keys pragma")
 	t.Logf("foreign_keys pragma on pooled connection: %d", fkEnabled)
 
 	// Enable FK enforcement and verify it works (proves schema is correct for FKs)
-	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to enable foreign keys: %v", err)
-	}
+	_, err = conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
+	require.NoError(t, err, "Failed to enable foreign keys")
 	_, err = conn.ExecContext(ctx, `INSERT INTO reviews (job_id, agent, output) VALUES (99999, 'test', 'o')`)
 	assert.Error(t, err)
 }
@@ -539,7 +525,6 @@ func TestMigrationNormalizesWindowsRepoRootPathConflicts(t *testing.T) {
 func TestMigrationAddsCanonicalReviewColumns(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	var count int
 	require.NoError(t, db.QueryRowContext(t.Context(), `
@@ -564,7 +549,6 @@ func TestCommentsForCommitUseCommitIDIndex(t *testing.T) {
 			name: "fresh schema",
 			open: func(t *testing.T) *DB {
 				db := openTestDB(t)
-				t.Cleanup(func() { require.NoError(t, db.Close()) })
 				return db
 			},
 		},
@@ -628,7 +612,6 @@ func TestBudgetMigrationResumesColumnAdditions(t *testing.T) {
 func TestCompleteJobPopulatesVerdictBool(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/verdict-test")
 	commit := createCommit(t, db, repo.ID, "verdict123")
@@ -677,6 +660,7 @@ func TestMigrationQuotedTableWithOrphanedFK(t *testing.T) {
 
 	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
 	require.NoError(t, err, "Failed to open raw DB")
+	t.Cleanup(func() { rawDB.Close() })
 
 	// Create base schema
 	_, err = rawDB.ExecContext(t.Context(), `
@@ -712,12 +696,7 @@ func TestMigrationQuotedTableWithOrphanedFK(t *testing.T) {
 			created_at TEXT NOT NULL DEFAULT (datetime('now'))
 		);
 	`)
-	if err != nil {
-		rawDB.Close()
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to create base schema: %v", err)
-	}
+	require.NoError(t, err, "Failed to create base schema")
 
 	// Simulate a prior migration that rebuilt the table via RENAME,
 	// which causes SQLite to quote the table name in sqlite_master.
@@ -757,31 +736,14 @@ func TestMigrationQuotedTableWithOrphanedFK(t *testing.T) {
 		CREATE INDEX idx_review_jobs_git_ref ON review_jobs(git_ref);
 		CREATE INDEX idx_review_jobs_branch ON review_jobs(branch);
 	`)
-	if err != nil {
-		rawDB.Close()
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to create renamed table: %v", err)
-	}
+	require.NoError(t, err, "Failed to create renamed table")
 
 	// Verify the table name is quoted in sqlite_master
 	var tableSql string
-	if err := rawDB.QueryRowContext(t.Context(),
+	require.NoError(t, rawDB.QueryRowContext(t.Context(),
 		`SELECT sql FROM sqlite_master WHERE type='table' AND name='review_jobs'`,
-	).Scan(&tableSql); err != nil {
-		rawDB.Close()
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to read table schema: %v", err)
-	}
-	if !strings.Contains(tableSql, `"review_jobs"`) {
-		rawDB.Close()
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected quoted table name, got: %s",
-			tableSql[:min(len(tableSql), 80)])
-
-	}
+	).Scan(&tableSql), "Failed to read table schema")
+	require.Contains(t, tableSql, `"review_jobs"`, "Expected quoted table name")
 
 	// Insert valid data
 	_, err = rawDB.ExecContext(t.Context(), `
@@ -794,12 +756,7 @@ func TestMigrationQuotedTableWithOrphanedFK(t *testing.T) {
 		INSERT INTO reviews (id, job_id, agent, prompt, output)
 			VALUES (1, 1, 'codex', 'test', 'looks good');
 	`)
-	if err != nil {
-		rawDB.Close()
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to insert valid data: %v", err)
-	}
+	require.NoError(t, err, "Failed to insert valid data")
 
 	// Insert an orphaned row (repo_id=999 doesn't exist) to simulate
 	// pre-existing FK violations
@@ -807,12 +764,7 @@ func TestMigrationQuotedTableWithOrphanedFK(t *testing.T) {
 		INSERT INTO review_jobs (id, repo_id, commit_id, git_ref, agent, status)
 			VALUES (2, 999, NULL, 'orphan', 'codex', 'done');
 	`)
-	if err != nil {
-		rawDB.Close()
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to insert orphaned row: %v", err)
-	}
+	require.NoError(t, err, "Failed to insert orphaned row")
 	rawDB.Close()
 
 	// Open with our migration code — must not fail
@@ -854,6 +806,7 @@ func TestMigrationCleansUpStaleTemp(t *testing.T) {
 
 	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
 	require.NoError(t, err, "Failed to open raw DB")
+	t.Cleanup(func() { rawDB.Close() })
 
 	_, err = rawDB.ExecContext(t.Context(), `
 		CREATE TABLE repos (
@@ -926,12 +879,7 @@ func TestMigrationCleansUpStaleTemp(t *testing.T) {
 		INSERT INTO review_jobs (id, repo_id, git_ref, agent, status)
 			VALUES (1, 1, 'abc', 'codex', 'done');
 	`)
-	if err != nil {
-		rawDB.Close()
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to create schema: %v", err)
-	}
+	require.NoError(t, err, "Failed to create schema")
 	rawDB.Close()
 
 	db, err := Open(dbPath)
@@ -1177,7 +1125,6 @@ func TestDrainAndDropOldCIBatchTables(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	seedLegacyBatchWithJobs(t, db)
 
@@ -1197,7 +1144,6 @@ func TestDrainAndDropOldCIBatchTables(t *testing.T) {
 func TestDrainAndDropOldCIBatchTablesHandlesMissingJoinTable(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	_, err := db.ExecContext(t.Context(), `
 		CREATE TABLE ci_pr_batches (

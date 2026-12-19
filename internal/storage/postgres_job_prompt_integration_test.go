@@ -33,7 +33,7 @@ func TestIntegrationJobPromptFollowsLaterAttempts(t *testing.T) { //nolint:paral
 		return prompt
 	}
 
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	older := job
 	job.SourceMachineID = uuid.New()
 	require.NoError(t, pool.RegisterMachine(ctx, job.SourceMachineID, "rerun"))
@@ -46,19 +46,16 @@ func TestIntegrationJobPromptFollowsLaterAttempts(t *testing.T) { //nolint:paral
 	job.Prompt = "third attempt"
 	job.SourceMachineID = machineID
 	job.EnqueuedAt = job.EnqueuedAt.Add(time.Millisecond)
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	assert.Equal(t, "third attempt", promptInPostgres())
 
 	// A delayed push from the previous owner cannot reclaim the job.
-	require.NoError(t, pool.UpsertJob(ctx, older, repoID, nil))
-	assert.Equal(t, "third attempt", promptInPostgres())
-	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: older, PgRepoID: repoID}})
-	require.NoError(t, err)
+	require.NoError(t, upsertJob(ctx, pool, older, repoID, nil))
 	assert.Equal(t, "third attempt", promptInPostgres())
 
 	// A machine whose retention removed the prompt does not erase it here.
 	job.Prompt = ""
-	require.NoError(t, pool.UpsertJob(ctx, job, repoID, nil))
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	assert.Equal(t, "third attempt", promptInPostgres())
 }
 
@@ -278,7 +275,7 @@ func TestIntegrationMigrationRepushesLegacyRerunPrompt(t *testing.T) { //nolint:
 			// This is the state left by an older client's successful oversized rerun:
 			// the job's first prompt remains in PostgreSQL and its review only names
 			// the temporary file. SQLite has the complete prompt, marked as pushed.
-			require.NoError(t, pool.UpsertJob(ctx, SyncableJob{
+			require.NoError(t, upsertJob(ctx, pool, SyncableJob{
 				UUID: jobUUID, GitRef: "a..b", Agent: "test", Status: "done", JobType: JobTypeRange,
 				SourceMachineID: machineID, EnqueuedAt: finished.Add(-time.Hour), FinishedAt: &finished,
 				Prompt: "prompt of the first attempt",

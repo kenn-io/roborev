@@ -13,7 +13,6 @@ import (
 func TestClaimJobReturnsNilWhenQueuePaused(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, t.TempDir())
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -29,7 +28,6 @@ func TestClaimJobReturnsNilWhenQueuePaused(t *testing.T) {
 func TestClaimJobReturnsNilWhileShutdownDrainIsActive(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, t.TempDir())
 	commit := createCommit(t, db, repo.ID, "abc123")
@@ -45,7 +43,6 @@ func TestClaimJobReturnsNilWhileShutdownDrainIsActive(t *testing.T) {
 func TestClearShutdownDrainingPreservesQueuePause(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	require.NoError(t, db.SetQueuePaused(true))
 	require.NoError(t, db.SetShutdownDraining(true))
@@ -199,7 +196,6 @@ func TestRepoReviewStateFirstRemote(t *testing.T) {
 func TestRepoReviewStateRejectsUnknown(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	path := t.TempDir()
 	_, err := db.ExecContext(t.Context(), `INSERT INTO daemon_state (key, value, updated_at) VALUES (?, ?, datetime('now'))`, repoReviewStatePrefix+normalizeRepoPathBestEffort(path), "unknown")
 	require.NoError(t, err)
@@ -212,7 +208,6 @@ func TestRepoReviewStateRejectsUnknown(t *testing.T) {
 func TestAnalysisScheduleRetryRoundTrip(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	entries := []AnalysisScheduleEntry{{Type: "complexity", Files: []string{"invalid\xff.go"}, Job: 7}}
 	require.NoError(t, db.SetAnalysisScheduleRetry(t.Context(), repo.ID, entries))
