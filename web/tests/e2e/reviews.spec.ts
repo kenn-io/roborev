@@ -162,6 +162,35 @@ test.describe("Reviews grid", () => {
     await expect(jobRow(page, 52)).toHaveClass(/selected/);
   });
 
+  test("distinguishes failed, canceled and skipped jobs without a verdict", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    const details = page.getByRole("region", { name: "Review details" });
+    for (const [id, status] of [
+      [48, "failed"],
+      [49, "canceled"],
+      [8, "skipped"],
+    ] as const) {
+      const tile = page.getByRole("button", {
+        name: `${id} ${status}`,
+        exact: true,
+      });
+      await expect(tile).toBeVisible();
+      await tile.focus();
+      await expect(
+        page.getByRole("tooltip").getByTitle("No verdict"),
+      ).toBeVisible();
+      await tile.press("Enter");
+      await expect(details.getByText(`#${id}`, { exact: true })).toBeVisible();
+      await expect(details.getByText(status, { exact: true })).toBeVisible();
+      await expect(details.getByTitle("No verdict")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(tile).toBeFocused();
+    }
+  });
+
   test.describe("filtered boundary refresh", () => {
     test.use({ hasTouch: true, viewport: { width: 390, height: 680 } });
     for (const scenario of [

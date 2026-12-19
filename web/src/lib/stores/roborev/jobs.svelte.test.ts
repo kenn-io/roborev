@@ -2030,6 +2030,27 @@ describe("createJobsStore pagination", () => {
     expect(store.getError()).not.toBeNull();
   });
 
+  it("stops at the daemon's 10,000 jobs by default", async () => {
+    const rows = Array.from({ length: 10_001 }, (_, i) => makeJob(10_001 - i));
+    const listJobs = vi.fn(async (query: ListJobsParams) =>
+      jobsPage(rows, query),
+    );
+    const store = createJobsStore({
+      pageSize: 9_999,
+      api: { listJobs } as never,
+      navigate: vi.fn(),
+    });
+    await loadJobs(store);
+    await loadMoreJobs(store);
+    expect(listJobs.mock.lastCall![0]).toMatchObject({
+      cursor: "9999",
+      limit: 1,
+    });
+    expect(store.getJobs()).toHaveLength(10_000);
+    expect(store.getHasMore()).toBe(false);
+    expect(store.areAllJobsLoaded()).toBe(false);
+  });
+
   it("does not load beyond the daemon result limit", async () => {
     const rows = [5, 4, 3, 2, 1].map((id) => makeJob(id));
     const listJobs = vi.fn(async (query: ListJobsParams) =>
