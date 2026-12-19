@@ -508,16 +508,10 @@ func TestOSC52ClipboardWritesEscapeSequence(t *testing.T) {
 	assert.Contains(t, output, "\x1b]52;")
 	// The base64-encoded content of "hello clipboard" is aGVsbG8gY2xpcGJvYXJk
 	assert.Contains(t, output, "aGVsbG8gY2xpcGJvYXJk")
-}
 
-func TestOSC52ClipboardEmptyText(t *testing.T) {
-	t.Parallel()
-	var buf bytes.Buffer
-	cb := &osc52Clipboard{output: &buf}
-
-	err := cb.WriteText("")
-	require.NoError(t, err)
-	// An empty string still produces a valid OSC52 sequence (clears clipboard)
+	// An empty string still produces a valid OSC52 sequence (clears clipboard).
+	buf.Reset()
+	require.NoError(t, cb.WriteText(""))
 	assert.Contains(t, buf.String(), "\x1b]52;")
 }
 

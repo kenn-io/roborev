@@ -21,55 +21,35 @@ func cmdHeaderLine(view string) string {
 	return ""
 }
 
-func TestCommandHeaderLinesCollapsedTruncates(t *testing.T) {
+func TestCommandHeaderLines(t *testing.T) {
 	t.Parallel()
+	assert := assert.New(t)
 	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 12 // narrower than "Command: test" (13)
-
 	job := makeJob(1, withAgent("test"))
+
+	m.width = 80
 	lines := m.commandHeaderLines(&job, false)
-
-	assert.Len(t, lines, 1)
-	assert.Contains(t, lines[0], "…")
-}
-
-func TestCommandHeaderLinesExpandedWraps(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 12
-
-	job := makeJob(1, withAgent("test"))
-	lines := m.commandHeaderLines(&job, true)
-
-	assert.Greater(t, len(lines), 1, "expanded command should wrap to multiple lines")
-	joined := strings.Join(lines, " ")
-	assert.Contains(t, joined, "Command:")
-	assert.Contains(t, joined, "test")
-	for _, ln := range lines {
-		assert.NotContains(t, ln, "…", "wrapped lines must not be truncated")
+	if assert.Len(lines, 1) {
+		assert.NotContains(lines[0], "…")
+		assert.Contains(lines[0], "Command: test")
 	}
-}
+	noCommand := makeJob(1, withAgent("")) // no agent -> no command line
+	assert.Empty(m.commandHeaderLines(&noCommand, false))
 
-func TestCommandHeaderLinesEmptyForNoCommand(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 80
+	m.width = 12 // narrower than "Command: test" (13)
+	lines = m.commandHeaderLines(&job, false)
+	if assert.Len(lines, 1) {
+		assert.Contains(lines[0], "…", "a collapsed command is truncated")
+	}
 
-	job := makeJob(1, withAgent("")) // no agent -> no command line
-	assert.Empty(t, m.commandHeaderLines(&job, false))
-}
-
-func TestCommandHeaderLinesFitsWithoutTruncation(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.width = 80
-
-	job := makeJob(1, withAgent("test"))
-	lines := m.commandHeaderLines(&job, false)
-
-	assert.Len(t, lines, 1)
-	assert.NotContains(t, lines[0], "…")
-	assert.Contains(t, lines[0], "Command: test")
+	lines = m.commandHeaderLines(&job, true)
+	assert.Greater(len(lines), 1, "expanded command should wrap to multiple lines")
+	joined := strings.Join(lines, " ")
+	assert.Contains(joined, "Command:")
+	assert.Contains(joined, "test")
+	for _, ln := range lines {
+		assert.NotContains(ln, "…", "wrapped lines must not be truncated")
+	}
 }
 
 func TestLogVisibleLinesShrinksWhenCommandExpanded(t *testing.T) {

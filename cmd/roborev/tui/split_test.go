@@ -2438,7 +2438,9 @@ func TestTasksViewParentShortcutSwitchesToReviewView(t *testing.T) {
 // (e.g. the comment editor) before the fetch resolves, the fix panel state
 // must still be consumed when it lands -- the view-switch guard (sweep item
 // 8 / Finding A) must not also block the pending-fix-panel consumption, or
-// it's stranded forever (nothing else ever reopens it).
+// it's stranded forever (nothing else ever reopens it). The pending flag is
+// user intent to open the panel, but not a licence to yank a user out of a view
+// they deliberately opened (the comment editor, mid-typing).
 func TestReviewMsgConsumesPendingFixPanelEvenWithTransientViewOpen(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -2462,11 +2464,13 @@ func TestReviewMsgConsumesPendingFixPanelEvenWithTransientViewOpen(t *testing.T)
 	res, _ = m.handleCommentOpenKey()
 	m = res.(model)
 	require.Equal(viewKindComment, m.currentView)
+	m.commentText = "in progress comment"
 
 	// The fetch resolves.
 	res, _ = m.handleReviewMsg(reviewMsg{review: splitTestReview(), jobID: 2, fetchSeq: m.reviewFetchSeq})
 	got := res.(model)
 	assert.Equal(viewKindComment, got.currentView, "must not be yanked out of the comment editor")
+	assert.Equal("in progress comment", got.commentText)
 	assert.False(got.reviewFixPanelPending, "pending fix panel must be consumed")
 	assert.True(got.reviewFixPanelOpen)
 	assert.True(got.reviewFixPanelFocused)

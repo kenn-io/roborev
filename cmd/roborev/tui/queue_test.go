@@ -842,11 +842,14 @@ func TestTUIQueueHeaderShowsPausedQueueState(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := initTestModel(withDimensions(200, 30))
-	m.status = storage.DaemonStatus{Version: "test", ActiveWorkers: 0, MaxWorkers: 4, QueuePaused: true}
+	assert.Contains(stripANSI(m.renderQueueView()), "pause",
+		"running queue should offer a pause action in the help footer")
 
+	m.status = storage.DaemonStatus{Version: "test", ActiveWorkers: 0, MaxWorkers: 4, QueuePaused: true}
 	out := stripANSI(m.renderQueueView())
 	assert.Contains(out, "[PAUSED]", "paused queue should show a badge on the daemon status line")
 	assert.Contains(out, "Workers: 0/4", "worker counts should still render alongside the badge")
+	assert.Contains(out, "resume", "paused queue should offer a resume action in the help footer")
 }
 
 func TestTUIQueueHeaderShowsPausedBadgeWhenFiltered(t *testing.T) {
@@ -1021,19 +1024,6 @@ func TestTUIPauseResultRollsBackOnError(t *testing.T) {
 	m = updated.(model)
 	assert.False(t, m.status.QueuePaused,
 		"a failed pause request should roll the badge back to running")
-}
-
-func TestTUIQueueHelpShowsPauseToggleLabel(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := initTestModel(withDimensions(200, 30))
-
-	assert.Contains(stripANSI(m.renderQueueView()), "pause",
-		"running queue should offer a pause action in the help footer")
-
-	m.status.QueuePaused = true
-	assert.Contains(stripANSI(m.renderQueueView()), "resume",
-		"paused queue should offer a resume action in the help footer")
 }
 
 func TestTUIQueueCollapsedPanelCost(t *testing.T) {
@@ -1600,27 +1590,18 @@ func TestTUIFirstReviewFitsTerminal(t *testing.T) {
 
 func TestTUILoadingJobsShowsLoadingMessage(t *testing.T) {
 	t.Parallel()
-	m := initTestModel(withDimensions(100, 20))
-	m.jobs = []storage.ReviewJob{}
-	m.loadingJobs = true
+	for _, more := range []bool{false, true} {
+		m := initTestModel(withDimensions(100, 20))
+		m.jobs = []storage.ReviewJob{}
+		m.loadingJobs = !more
+		m.loadingMore = more
 
-	output := m.View().Content
+		output := m.View().Content
 
-	assert.Contains(t, output, "Loading...")
-	assert.NotContains(t, output, "No jobs in queue")
-	assert.NotContains(t, output, "No jobs matching filters")
-}
-
-func TestTUILoadingShowsForLoadingMore(t *testing.T) {
-	t.Parallel()
-	m := initTestModel(withDimensions(100, 20))
-	m.jobs = []storage.ReviewJob{}
-	m.loadingJobs = false
-	m.loadingMore = true
-
-	output := m.View().Content
-
-	assert.Contains(t, output, "Loading...", "Expected 'Loading...' message when loadingMore is true")
+		assert.Contains(t, output, "Loading...", "loadingMore=%v", more)
+		assert.NotContains(t, output, "No jobs in queue")
+		assert.NotContains(t, output, "No jobs matching filters")
+	}
 }
 
 func TestTUIQueueNoScrollIndicatorPads(t *testing.T) {
@@ -2354,23 +2335,6 @@ func TestColumnBordersRendered(t *testing.T) {
 	assert.Greater(t, bordersOnCount, bordersOffCount)
 }
 
-func TestQueueColWidthCacheColdStart(t *testing.T) {
-	t.Parallel()
-	m := newTuiModel("http://localhost")
-	m.width = 120
-	m.height = 24
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRef("abc1234"), withRepoName("myrepo"), withAgent("test")),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-
-	output := stripANSI(m.renderQueueView())
-	assert.Contains(t, output, "abc1234")
-
-	assert.NotNil(t, m.queueColCache.contentWidths, "cache contentWidths should be populated after first render")
-}
-
 func TestQueueColWidthCacheInvalidation(t *testing.T) {
 	t.Parallel()
 	m := newTuiModel("http://localhost")
@@ -2424,28 +2388,6 @@ func TestQueueColWidthCacheReuse(t *testing.T) {
 	assert.Equal(t, cachedWidthsPtr, fmt.Sprintf("%p", m.queueColCache.contentWidths))
 }
 
-func TestTaskColWidthCacheColdStart(t *testing.T) {
-	t.Parallel()
-	parentID := int64(42)
-	m := newTuiModel("http://localhost")
-	m.width = 120
-	m.height = 24
-	m.fixJobs = []storage.ReviewJob{
-		{
-			ID:          101,
-			Status:      storage.JobStatusDone,
-			ParentJobID: &parentID,
-			RepoName:    "myrepo",
-			Branch:      "main",
-			GitRef:      "def5678",
-		},
-	}
-
-	output := stripANSI(m.renderTasksView())
-	assert.Contains(t, output, "def5678")
-	assert.NotNil(t, m.taskColCache.contentWidths, "task cache contentWidths should be populated after first render")
-}
-
 func TestTaskColWidthCacheInvalidation(t *testing.T) {
 	t.Parallel()
 	parentID := int64(42)
@@ -2479,6 +2421,7 @@ func TestTaskColWidthCacheReuse(t *testing.T) {
 	}
 
 	m.renderTasksView()
+	require.NotNil(t, m.taskColCache.contentWidths, "the first render populates the cache")
 	cachedWidthsPtr := fmt.Sprintf("%p", m.taskColCache.contentWidths)
 	cachedGen := m.taskColCache.gen
 
@@ -3389,28 +3332,33 @@ func TestEnterOnMemberFetchesMemberReview(t *testing.T) {
 	assert.NotNil(t, cmd, "enter on a done member opens that member's review")
 }
 
-func TestStaleExpandedPanelRunsTriggersOnNonTerminal(t *testing.T) {
+func TestStaleExpandedPanelRuns(t *testing.T) {
 	t.Parallel()
-	m := seededPanelModel(t)
-	m.expandedPanels[testUUID("R")] = true
-	m.panelMembers[testUUID("R")][0].Status = storage.JobStatusRunning // one member still running
-	runs := m.staleExpandedPanelRuns()
-	assert.Equal(t, []uuid.UUID{testUUID("R")}, runs, "expanded panel with a running member is stale")
-}
-
-func TestStaleExpandedPanelRunsSkipsAllTerminal(t *testing.T) {
-	t.Parallel()
-	m := seededPanelModel(t) // members 11,12 both Done
-	m.expandedPanels[testUUID("R")] = true
-	assert.Empty(t, m.staleExpandedPanelRuns(), "all-terminal panel does not refetch")
-}
-
-func TestStaleExpandedPanelRunsSkipsCollapsed(t *testing.T) {
-	t.Parallel()
-	m := seededPanelModel(t)
-	m.panelMembers[testUUID("R")][0].Status = storage.JobStatusRunning
-	// R is NOT expanded
-	assert.Empty(t, m.staleExpandedPanelRuns(), "collapsed panel does not refetch")
+	for _, tc := range []struct {
+		name             string
+		expanded, active bool
+		want             []uuid.UUID
+	}{
+		{name: "expanded panel with a running member is stale", expanded: true, active: true, want: []uuid.UUID{testUUID("R")}},
+		{name: "all-terminal panel does not refetch", expanded: true},
+		{name: "collapsed panel does not refetch", active: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := seededPanelModel(t) // members 11,12 both Done
+			if tc.expanded {
+				m.expandedPanels[testUUID("R")] = true
+			}
+			if tc.active {
+				m.panelMembers[testUUID("R")][0].Status = storage.JobStatusRunning
+			}
+			if tc.want == nil {
+				assert.Empty(t, m.staleExpandedPanelRuns())
+				return
+			}
+			assert.Equal(t, tc.want, m.staleExpandedPanelRuns())
+		})
+	}
 }
 
 func TestJobsRefreshRefetchesStalePanel(t *testing.T) {

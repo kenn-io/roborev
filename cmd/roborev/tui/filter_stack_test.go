@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -156,15 +157,8 @@ func TestTUIFilterStackPush(t *testing.T) {
 
 	m.pushFilter("branch")
 	assert.Equal(t, []string{"repo", "branch"}, m.filterStack)
-}
 
-func TestTUIFilterStackPushMovesDuplicate(t *testing.T) {
-	t.Parallel()
-	m := initFilterModel(nil)
-
-	m.pushFilter("repo")
-	m.pushFilter("branch")
-
+	// Pushing a filter already on the stack moves it to the top.
 	m.pushFilter("repo")
 	assert.Equal(t, []string{"branch", "repo"}, m.filterStack)
 }
@@ -230,26 +224,28 @@ func TestTUIFilterStackEscapeOrder(t *testing.T) {
 
 func TestTUIFilterStackTitleBarOrder(t *testing.T) {
 	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
+	// The title bar lists filters in the order they were pushed.
+	for _, stack := range [][]string{{"branch", "repo"}, {"repo", "branch"}} {
+		t.Run(strings.Join(stack, "-then-"), func(t *testing.T) {
+			t.Parallel()
+			m := newModel(localhostEndpoint, withExternalIODisabled())
+			m.jobs = []storage.ReviewJob{
+				makeJob(1, withRepoName("myrepo"), withRepoPath("/path/to/myrepo"), withBranch("feature")),
+			}
+			m.currentView = viewQueue
+			m.activeBranchFilter = "feature"
+			m.activeRepoFilter = []string{"/path/to/myrepo"}
+			m.filterStack = stack
 
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRepoName("myrepo"), withRepoPath("/path/to/myrepo"), withBranch("feature")),
+			output := m.View().Content
+
+			label := map[string]string{"branch": "[b: feature]", "repo": "[f: myrepo]"}
+			first := strings.Index(output, label[stack[0]])
+			second := strings.Index(output, label[stack[1]])
+			require.GreaterOrEqual(t, first, 0, "missing %s", label[stack[0]])
+			assert.Greater(t, second, first)
+		})
 	}
-	m.currentView = viewQueue
-
-	m.activeBranchFilter = "feature"
-	m.filterStack = []string{"branch"}
-	m.activeRepoFilter = []string{"/path/to/myrepo"}
-	m.filterStack = append(m.filterStack, "repo")
-
-	output := m.View().Content
-
-	assert.Contains(t, output, "[b: feature]")
-	assert.Contains(t, output, "[f: myrepo]")
-
-	bIdx := strings.Index(output, "[b: feature]")
-	fIdx := strings.Index(output, "[f: myrepo]")
-	assert.LessOrEqual(t, bIdx, fIdx)
 }
 
 func TestTUIFilterStackTitleUsesRepoDisplayName(t *testing.T) {
@@ -266,27 +262,6 @@ func TestTUIFilterStackTitleUsesRepoDisplayName(t *testing.T) {
 
 	assert.Contains(t, output, "[f: new-service]")
 	assert.NotContains(t, output, "[f: old-service]")
-}
-
-func TestTUIFilterStackReverseOrder(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRepoName("myrepo"), withRepoPath("/path/to/myrepo"), withBranch("develop")),
-	}
-	m.currentView = viewQueue
-
-	m.activeRepoFilter = []string{"/path/to/myrepo"}
-	m.filterStack = []string{"repo"}
-	m.activeBranchFilter = "develop"
-	m.filterStack = append(m.filterStack, "branch")
-
-	output := m.View().Content
-
-	fIdx := strings.Index(output, "[f: myrepo]")
-	bIdx := strings.Index(output, "[b: develop]")
-	assert.LessOrEqual(t, fIdx, bIdx)
 }
 
 func TestTUIRemoveFilterFromStack(t *testing.T) {

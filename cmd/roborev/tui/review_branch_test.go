@@ -10,28 +10,6 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func TestTUIReviewMsgSetsBranchName(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.jobs = []storage.ReviewJob{
-		makeJob(1),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.currentView = viewQueue
-
-	// Receive review message with branch name
-	msg := reviewMsg{
-		review:     makeReview(10, &storage.ReviewJob{ID: 1}, withReviewOutput("Review text")),
-		jobID:      1,
-		branchName: "main",
-	}
-
-	m2, _ := updateModel(t, m, msg)
-
-	assert.Equal(t, "main", m2.currentBranch)
-}
-
 func TestReviewBranchName(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -110,29 +88,6 @@ func TestReviewBranchName(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
-}
-
-func TestTUIReviewMsgEmptyBranchForRange(t *testing.T) {
-	t.Parallel()
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.jobs = []storage.ReviewJob{
-		makeJob(1, withRef("abc123..def456")),
-	}
-	m.selectedIdx = 0
-	m.selectedJobID = 1
-	m.currentView = viewQueue
-	m.currentBranch = "feature"
-
-	// Receive review message with empty branch (range commits don't have branches)
-	msg := reviewMsg{
-		review:     makeReview(10, &storage.ReviewJob{ID: 1, GitRef: "abc123..def456"}, withReviewOutput("Review text")),
-		jobID:      1,
-		branchName: "", // Empty for ranges
-	}
-
-	m2, _ := updateModel(t, m, msg)
-
-	assert.Empty(t, m2.currentBranch)
 }
 
 func TestTUIBranchClearedOnFailedJobNavigation(t *testing.T) {

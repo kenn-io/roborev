@@ -328,16 +328,6 @@ func TestHandleCtrlSetFilter_LockedRepo(t *testing.T) {
 	assert.NotEmpty(t, resp.Error)
 }
 
-func TestHandleCtrlSetFilter_LockedBranch(t *testing.T) {
-	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.lockedBranchFilter = true
-
-	params, _ := json.Marshal(map[string]string{"branch": "main"})
-	_, resp, _ := m.handleCtrlSetFilter(params)
-	require.False(t, resp.OK, "expected error for locked branch filter")
-}
-
 func TestHandleCtrlSetFilter_LockedBranchNoRepoMutation(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
