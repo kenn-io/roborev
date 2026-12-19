@@ -64,6 +64,8 @@ func openTestDB(t testing.TB) *DB {
 
 	db, err := Open(dbPath)
 	require.NoError(t, err, "Failed to open test DB: %v")
+	// Registered after t.TempDir, so the DB closes before its directory is removed.
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
 
 	return db
 }

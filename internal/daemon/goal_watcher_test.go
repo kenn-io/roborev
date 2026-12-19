@@ -267,15 +267,15 @@ func TestGoalWatchWaitsForAutoDiscoveredSpec(t *testing.T) {
 }
 
 func TestGoalWatchRespectsRepositoryState(t *testing.T) {
-	for _, state := range []string{storage.RepoReviewsRemoved, storage.RepoReviewsPaused} {
-		t.Run(state, func(t *testing.T) {
+	for _, tc := range repositoryStateCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			state := tc.state
 			server, db, _ := newTestServer(t)
 			registerGoalReviewPi(t, server.configWatcher.Config())
 			repo := testutil.NewGitRepo(t)
 			repo.CommitFile(".roborev.toml", "review_agent = \"pi\"\n[goal_review]\nenabled = true\nwatch = [\"goal\"]\n", "configure")
 			goalArtifacts(t, repo.Path())
-			_, err := db.GetOrCreateRepo(repo.Path())
-			require.NoError(t, err)
+			registerStateTestRepo(t, db, repo, tc.remote)
 			watcher := server.newGoalWatcher()
 			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), state))
 			watcher.poll(t.Context())
@@ -286,6 +286,10 @@ func TestGoalWatchRespectsRepositoryState(t *testing.T) {
 				return
 			}
 			require.Empty(t, jobs)
+			// A removed repository is not inspected at all.
+			checkouts, err := server.goalCheckouts(t.Context())
+			require.NoError(t, err)
+			require.Empty(t, checkouts)
 			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), ""))
 			watcher.poll(t.Context())
 			jobs, err = db.ListJobs("", "", 0, 0, storage.WithJobType(storage.JobTypeGoalReview))

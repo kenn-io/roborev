@@ -2,7 +2,6 @@ package searchindex
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +47,7 @@ func TestCandidateTargetHasFloorMultiplierAndCeiling(t *testing.T) {
 
 func TestSearchLexicalTreatsPathsHyphensQuotesAndKeywordsLiterally(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	docs := []searchdoc.Document{
 		queryTestDocument(1, "panel-path", "Finding: high foo/bar.go:42\nProblem: retry-safe parser failed", queryDocOptions{}),
 		queryTestDocument(2, "panel-quote", `Problem: say "hello" before returning`, queryDocOptions{}),
@@ -80,7 +79,7 @@ func TestSearchLexicalTreatsPathsHyphensQuotesAndKeywordsLiterally(t *testing.T)
 
 func TestSearchLexicalRanksIdentifiersAndSHAPrefixesBeforeBM25(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	shaA := "abcdef0123456789abcdef0123456789abcdef01"
 	shaB := "abcdef0999999999999999999999999999999999"
 	docs := []searchdoc.Document{
@@ -136,7 +135,7 @@ func TestSearchLexicalRanksIdentifiersAndSHAPrefixesBeforeBM25(t *testing.T) {
 
 func TestSearchLexicalAppliesEveryMirrorFilterBeforeLimit(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	cutoff := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 	docs := make([]searchdoc.Document, 0, 61)
 	for i := range 60 {
@@ -168,7 +167,7 @@ func TestSearchLexicalAppliesEveryMirrorFilterBeforeLimit(t *testing.T) {
 
 func TestSemanticProbeReportsTheRawNeighborBeyondTheDeepCeiling(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "probe-group", "semantic chunks", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -201,7 +200,7 @@ func TestSemanticProbeReportsTheRawNeighborBeyondTheDeepCeiling(t *testing.T) {
 
 func TestSemanticProbeObservesRawCeilingBeforeFreshnessJoin(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	stale := queryTestDocument(1, "stale", "stale raw chunks", queryDocOptions{})
 	fresh := queryTestDocument(2, "fresh", "fresh result beyond ceiling", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{stale, fresh}, nil)
@@ -244,14 +243,6 @@ func TestSemanticProbeObservesRawCeilingBeforeFreshnessJoin(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, hasProbe, "freshness joins must not erase the raw hit at the ceiling probe")
 	assert.GreaterOrEqual(t, float64(probeScore), semanticCosineFloor)
-}
-
-func openQueryTestIndex(t *testing.T) *Index {
-	t.Helper()
-	index, err := Open(t.Context(), filepath.Join(t.TempDir(), "reviews.search.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-	return index
 }
 
 type queryDocOptions struct {
@@ -302,7 +293,7 @@ func queryTestDocument(id int64, group, output string, options queryDocOptions) 
 
 func TestSemanticCandidatesApplyFiltersAfterTheCandidateWindow(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	nearest := queryTestDocument(1, "closed-group", "closed nearest", queryDocOptions{closed: true})
 	open := queryTestDocument(2, "open-group", "open next", queryDocOptions{})
 	otherRepo := queryTestDocument(3, "other-group", "other repo", queryDocOptions{repoID: 9})
@@ -341,7 +332,7 @@ func flatten(groups []legGroup, err error) ([]legMember, error) {
 }
 
 func TestSearchLexicalReadsNoMirrorRowOutsideItsMatches(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	statement := index.lexicalLeg("zzqxv", SearchFilters{}, 3, 12)
 	rows, err := index.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+statement.SQL, statement.Args...)
 	require.NoError(t, err)
@@ -356,7 +347,7 @@ func TestSearchLexicalReadsNoMirrorRowOutsideItsMatches(t *testing.T) {
 }
 
 func TestSearchLexicalReturnsEveryGroupMemberPastTheWindow(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	docs := []searchdoc.Document{
 		queryTestDocument(1, "panel", strings.Repeat("needle ", 8), queryDocOptions{}),
 		queryTestDocument(2, "panel", "weak needle "+strings.Repeat("filler words ", 80), queryDocOptions{}),
@@ -383,7 +374,7 @@ func TestSearchLexicalWidensWhenOnePanelFillsTheWindow(t *testing.T) {
 		{"large panel", 1, 12, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			index := openQueryTestIndex(t)
+			index := openGenerationTestIndex(t)
 			var docs []searchdoc.Document
 			for panel := range tc.panels {
 				for range tc.members {
@@ -404,7 +395,7 @@ func TestSearchLexicalWidensWhenOnePanelFillsTheWindow(t *testing.T) {
 }
 
 func TestSearchLexicalBreaksEqualScoresByRecencyPastTheWindow(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	docs := make([]searchdoc.Document, 20)
 	base := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 	for i := range docs {
@@ -420,7 +411,7 @@ func TestSearchLexicalBreaksEqualScoresByRecencyPastTheWindow(t *testing.T) {
 }
 
 func TestSearchLexicalBoundsIdentifiersAndKeepsMembersPastTheWindow(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	older := queryTestDocument(1, "older", "brief review", queryDocOptions{})
 	docs := []searchdoc.Document{older}
 	for i := range 12 {
@@ -449,7 +440,7 @@ func TestSearchLexicalBoundsIdentifiersAndKeepsMembersPastTheWindow(t *testing.T
 }
 
 func TestSearchLexicalReturnsProseAfterIdentifierGroupsWhenLimitAllows(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	docs := []searchdoc.Document{
 		queryTestDocument(1, "older", "older review", queryDocOptions{}),
 		queryTestDocument(2, "panel", "identifier review", queryDocOptions{}),

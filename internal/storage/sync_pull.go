@@ -10,12 +10,11 @@ import (
 // and its commit before the pull yields the write gate.
 const pullTxBudget = 500 * time.Microsecond
 
-// pullSession reuses one connection and its compiled statements across pages.
+// pullSession reuses one connection across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
 	db      *DB
 	conn    *sql.Conn
-	stmts   statementCache
 	started time.Time
 	budget  time.Duration
 	jobs    bool
@@ -54,7 +53,6 @@ func pullOne[T any](db *DB, jobs bool, row func(context.Context, *pullSession) (
 
 func (s *pullSession) close() {
 	s.rollback()
-	_ = s.stmts.close()
 	_ = s.conn.Close()
 }
 
@@ -69,8 +67,6 @@ func (s *pullSession) begin(ctx context.Context, jobs bool) error {
 		}
 	}
 	if _, err := s.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		// Finalize statements while their driver connection is still alive.
-		_ = s.stmts.close()
 		discardConn(s.conn)
 		if jobs {
 			s.db.attempts.mu.Unlock()
@@ -95,7 +91,6 @@ func (s *pullSession) reset() {
 func (s *pullSession) rollback() {
 	if !s.started.IsZero() {
 		// rollbackConn discards the connection if SQLite cannot roll back.
-		_ = s.stmts.close()
 		_ = rollbackConn(s.conn)
 		s.reset()
 	}
@@ -138,25 +133,13 @@ func (s *pullSession) finishRow(ctx context.Context, changed bool, err error) er
 }
 
 func (s *pullSession) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	stmt, err := s.stmts.stmt(ctx, s.conn.PrepareContext, query)
-	if err != nil {
-		return nil, err
-	}
-	return stmt.ExecContext(ctx, args...)
+	return s.conn.ExecContext(ctx, query, args...)
 }
 
 func (s *pullSession) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	stmt, err := s.stmts.stmt(ctx, s.conn.PrepareContext, query)
-	if err != nil {
-		return nil, err
-	}
-	return stmt.QueryContext(ctx, args...)
+	return s.conn.QueryContext(ctx, query, args...)
 }
 
 func (s *pullSession) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	if stmt, err := s.stmts.stmt(ctx, s.conn.PrepareContext, query); err == nil {
-		return stmt.QueryRowContext(ctx, args...)
-	}
-	// Unprepared, the same query reports its failure from Scan.
 	return s.conn.QueryRowContext(ctx, query, args...)
 }

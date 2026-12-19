@@ -135,16 +135,22 @@ func (s *Server) watchedRepos(ctx context.Context) ([]watchedRepo, error) {
 		if !filepath.IsAbs(repo.RootPath) {
 			continue
 		}
-		state := states[repo.ReviewOrigin()]
-		if state == "" {
-			state = states[repo.RootPath]
-		}
+		state := repoReviewState(states, repo)
 		if state == storage.RepoReviewsRemoved {
 			continue
 		}
 		watched = append(watched, watchedRepo{Repo: repo, Paused: state == storage.RepoReviewsPaused})
 	}
 	return watched, nil
+}
+
+// repoReviewState looks up a repository in a RepoReviewStates map. States are
+// keyed by review origin, with legacy states keyed by checkout path.
+func repoReviewState(states map[string]string, repo storage.Repo) string {
+	if state := states[repo.ReviewOrigin()]; state != "" {
+		return state
+	}
+	return states[repo.RootPath]
 }
 
 // humaAddWebRepository installs hooks in a checkout and registers it.

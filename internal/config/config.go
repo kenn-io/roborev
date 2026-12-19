@@ -1683,6 +1683,12 @@ func RepoConfigPathCtx(ctx context.Context, repoPath string) string {
 	if info, err := os.Stat(filepath.Join(repoPath, ".git")); err == nil && info.IsDir() {
 		return local
 	}
+	// Git cannot run in a missing directory, so the lookup below would fail
+	// and fall back to local anyway. Skip the subprocesses. An empty path is
+	// excluded because git runs in the current directory for it.
+	if _, err := os.Stat(repoPath); err != nil && repoPath != "" {
+		return local
+	}
 
 	// Not present (or unreadable) at repoPath. If repoPath is a worktree, the
 	// config may live only in the main checkout. Any resolution failure (not a
@@ -1728,7 +1734,12 @@ func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig
 	if err != nil {
 		return nil, nil, err
 	}
+	return parseRepoConfig(data)
+}
 
+// parseRepoConfig decodes and validates repository config file contents. It
+// depends on nothing but data, so equal bytes always give an equal result.
+func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 	raw := make(map[string]any)
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return nil, nil, err

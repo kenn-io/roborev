@@ -1,8 +1,8 @@
 package agenthook
 
 import (
+	"bufio"
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -32,6 +32,12 @@ var agentHookGit = gitcmd.New()
 // sessions and 1.12 s for 100k. The 30-day window matches Claude Code's default
 // transcript cleanupPeriodDays: https://code.claude.com/docs/en/settings-reference#cleanupperioddays.
 const idleSessionLifetime = 30 * 24 * time.Hour
+
+// lastSeenPersistInterval bounds how often an otherwise unchanged session
+// refreshes LastSeenAt on disk. Idle pruning runs at 30 days (720x this
+// interval), so skipping disk writes for no-op hook events keeps LastSeenAt
+// accurate within an hour without rewriting state.json on every shell command.
+const lastSeenPersistInterval = time.Hour
 
 type hookScope struct {
 	WorktreeRoot        string
@@ -111,6 +117,7 @@ func LoadState(reviews ReviewSource) (*StateStore, error) {
 		s.fixSessions = snap.FixSessions
 	}
 	s.sessions = s.pruneIdleSessionsLocked()
+	s.persisted = true
 	return s, nil
 }
 
@@ -135,10 +142,14 @@ func (s *StateStore) saveLocked() error {
 	}()
 
 	sessions := s.pruneIdleSessionsLocked()
-	enc := jsontext.NewEncoder(tmp, jsontext.WithIndent("  "))
-	if err := json.MarshalEncode(enc, Snapshot{Sessions: sessions, FixSessions: s.fixSessions}); err != nil {
+	bw := bufio.NewWriterSize(tmp, 64*1024)
+	if err := json.MarshalWrite(bw, Snapshot{Sessions: sessions, FixSessions: s.fixSessions}); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("encode agent hook state: %w", err)
+	}
+	if err := bw.Flush(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("flush agent hook state: %w", err)
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
@@ -152,12 +163,23 @@ func (s *StateStore) saveLocked() error {
 	}
 	ok = true
 	s.sessions = sessions
+	s.persisted = true
 	return nil
 }
 
 func (s *StateStore) pruneIdleSessionsLocked() map[string]SessionState {
 	cutoff := s.currentTime().Add(-idleSessionLifetime)
-	sessions := map[string]SessionState{}
+	hasIdle := false
+	for _, state := range s.sessions {
+		if state.LastSeenAt.Before(cutoff) {
+			hasIdle = true
+			break
+		}
+	}
+	if !hasIdle {
+		return s.sessions
+	}
+	sessions := make(map[string]SessionState, len(s.sessions))
 	for id, state := range s.sessions {
 		if !state.LastSeenAt.Before(cutoff) {
 			sessions[id] = state
@@ -169,30 +191,29 @@ func (s *StateStore) pruneIdleSessionsLocked() map[string]SessionState {
 // saveSessionLocked publishes a cloned session only when its atomic state-file
 // replacement succeeds. Callers must hold s.mu.
 func (s *StateStore) saveSessionLocked(sessionID string, state SessionState) error {
-	previous, existed := s.sessions[sessionID]
-	state.LastSeenAt = s.currentTime()
-	s.sessions[sessionID] = state
-	if err := s.saveLocked(); err != nil {
-		if existed {
-			s.sessions[sessionID] = previous
-		} else {
-			delete(s.sessions, sessionID)
-		}
-		return err
-	}
-	return nil
+	return s.saveSessionAndFixSessionsLocked(sessionID, state, s.fixSessions)
 }
 
 // saveSessionAndFixSessionsLocked publishes session and worktree ownership
-// together only when the state-file replacement succeeds. Callers must hold s.mu.
+// together only when the state-file replacement succeeds. Unchanged sessions
+// whose persisted LastSeenAt is recent skip the disk rewrite. Callers must hold s.mu.
 func (s *StateStore) saveSessionAndFixSessionsLocked(
 	sessionID string,
 	state SessionState,
 	fixSessions map[string]FixSession,
 ) error {
 	previous, existed := s.sessions[sessionID]
+	now := s.currentTime()
+	if s.persisted &&
+		existed &&
+		!previous.LastSeenAt.IsZero() &&
+		now.Sub(previous.LastSeenAt) < lastSeenPersistInterval &&
+		sessionStateEqualIgnoringLastSeen(previous, state) &&
+		fixSessionsEqual(s.fixSessions, fixSessions) {
+		return nil
+	}
 	previousFixSessions := s.fixSessions
-	state.LastSeenAt = s.currentTime()
+	state.LastSeenAt = now
 	s.sessions[sessionID] = state
 	s.fixSessions = fixSessions
 	if err := s.saveLocked(); err != nil {
@@ -205,6 +226,56 @@ func (s *StateStore) saveSessionAndFixSessionsLocked(
 		return err
 	}
 	return nil
+}
+
+func sessionStateEqualIgnoringLastSeen(a, b SessionState) bool {
+	return a.Count == b.Count &&
+		a.CommitCount == b.CommitCount &&
+		a.FailedReviewCount == b.FailedReviewCount &&
+		a.ReminderPromptCount == b.ReminderPromptCount &&
+		a.LastTurnID == b.LastTurnID &&
+		a.LastCWD == b.LastCWD &&
+		a.LastCommitRepo == b.LastCommitRepo &&
+		a.LastCommitHead == b.LastCommitHead &&
+		a.LastFailedReviewRepo == b.LastFailedReviewRepo &&
+		a.LastFailedReviewBranch == b.LastFailedReviewBranch &&
+		a.TriggeredAt.Equal(b.TriggeredAt) &&
+		a.CommitTriggeredAt.Equal(b.CommitTriggeredAt) &&
+		a.FailedReviewTriggeredAt.Equal(b.FailedReviewTriggeredAt) &&
+		maps.Equal(a.OwnedCommits, b.OwnedCommits) &&
+		maps.Equal(a.StopCountsSincePrompt, b.StopCountsSincePrompt) &&
+		maps.Equal(a.CommitCountsSincePrompt, b.CommitCountsSincePrompt) &&
+		maps.Equal(a.FailedReviewTriggeredCounts, b.FailedReviewTriggeredCounts) &&
+		maps.Equal(a.RepoHeads, b.RepoHeads) &&
+		maps.Equal(a.WorktreeLineageKeys, b.WorktreeLineageKeys) &&
+		maps.EqualFunc(a.CommitSHAsSincePrompt, b.CommitSHAsSincePrompt, slices.Equal) &&
+		maps.EqualFunc(a.AcknowledgedReviewIDs, b.AcknowledgedReviewIDs, maps.Equal) &&
+		maps.EqualFunc(a.PendingReminders, b.PendingReminders, pendingReminderEqual)
+}
+
+func pendingReminderEqual(a, b PendingReminder) bool {
+	return a.TriggeredBy == b.TriggeredBy &&
+		a.Reason == b.Reason &&
+		a.Instruction == b.Instruction &&
+		a.TrackedRepoRoot == b.TrackedRepoRoot &&
+		a.TrackedRepoIdentity == b.TrackedRepoIdentity &&
+		a.WorktreeRoot == b.WorktreeRoot &&
+		a.Branch == b.Branch &&
+		a.Head == b.Head &&
+		a.LineageKey == b.LineageKey &&
+		a.CommitCount == b.CommitCount &&
+		a.FailedReviewCount == b.FailedReviewCount &&
+		a.CreatedAt.Equal(b.CreatedAt)
+}
+
+func fixSessionsEqual(a, b map[string]FixSession) bool {
+	return maps.EqualFunc(a, b, func(x, y FixSession) bool {
+		return x.ID == y.ID &&
+			x.Agent == y.Agent &&
+			x.SessionID == y.SessionID &&
+			x.ExpiresAt.Equal(y.ExpiresAt) &&
+			maps.Equal(x.ReviewIDs, y.ReviewIDs)
+	})
 }
 
 func (s *StateStore) Record(req Request) (Response, error) {
@@ -1896,10 +1967,6 @@ func repoDisplayName(repoPath string) string {
 	return base
 }
 
-func currentGitScope(cwd string) (gitScope, bool) {
-	return currentGitScopeContext(context.Background(), cwd)
-}
-
 func currentGitScopeContext(parent context.Context, cwd string) (gitScope, bool) {
 	if cwd == "" {
 		return gitScope{}, false
@@ -2353,16 +2420,6 @@ func countsAsFailedReview(job storage.ReviewJob) bool {
 	default:
 		return false
 	}
-}
-
-func countOpenFailedReviews(
-	ctx context.Context,
-	reviews ReviewSource,
-	repoRoot, branch, head string,
-	owned map[string]bool,
-) (int, bool) {
-	ids, ok := findOpenFailedReviewIDs(ctx, reviews, repoRoot, branch, head, owned)
-	return len(ids), ok
 }
 
 func findOpenFailedReviewIDs(

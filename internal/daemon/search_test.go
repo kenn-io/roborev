@@ -51,7 +51,6 @@ func (s *recordingReviewSearcher) lastParams(t *testing.T) searchindex.SearchPar
 type recordingSearchReconciler struct {
 	started chan struct{}
 	stopped chan struct{}
-	wakes   chan struct{}
 	changes chan struct{}
 	jobs    chan int64
 	health  searchindex.HealthSnapshot
@@ -81,8 +80,6 @@ func (r *countingSearchReconciler) Run(ctx context.Context) error {
 	r.mu.Unlock()
 	return ctx.Err()
 }
-
-func (r *countingSearchReconciler) Wake() {}
 
 func (r *countingSearchReconciler) WakeChanges() {}
 
@@ -115,7 +112,6 @@ func newRecordingSearchReconciler() *recordingSearchReconciler {
 	return &recordingSearchReconciler{
 		started: make(chan struct{}),
 		stopped: make(chan struct{}),
-		wakes:   make(chan struct{}, 8),
 		changes: make(chan struct{}, 8),
 		jobs:    make(chan int64, 8),
 	}
@@ -126,13 +122,6 @@ func (r *recordingSearchReconciler) Run(ctx context.Context) error {
 	<-ctx.Done()
 	close(r.stopped)
 	return ctx.Err()
-}
-
-func (r *recordingSearchReconciler) Wake() {
-	select {
-	case r.wakes <- struct{}{}:
-	default:
-	}
 }
 
 func (r *recordingSearchReconciler) WakeChanges() {
@@ -458,7 +447,7 @@ func TestSearchReconcilerLifecycleAndEventWakes(t *testing.T) {
 		for range 8 {
 			assert.Equal(t, int64(7), <-reconciler.jobs)
 		}
-		assert.Len(t, reconciler.wakes, 2)
+		assert.Len(t, reconciler.changes, 2)
 
 		server.stopSearch()
 		assert.Equal(t, initialSubscribers, server.broadcaster.SubscriberCount())
@@ -582,7 +571,7 @@ func TestRerunWakesSearchReconcilerToDropTheDeletedReview(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Len(t, reconciler.jobs, 1)
 	assert.Equal(t, job.ID, <-reconciler.jobs)
-	assert.Empty(t, reconciler.wakes)
+	assert.Empty(t, reconciler.changes)
 }
 
 func TestSearchRejectsAmbiguousRepoName(t *testing.T) {
