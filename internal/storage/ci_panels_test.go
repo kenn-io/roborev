@@ -1055,7 +1055,28 @@ func TestSplitPanelMemberJobKeepsSynthesisBlockedUntilHalvesFinish(t *testing.T)
 }
 
 func TestSplitPanelMemberJobRefusesCanceledRun(t *testing.T) {
-	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		end  func(t *testing.T, db *DB, synthID int64)
+	}{
+		{name: "canceled synthesis", end: func(t *testing.T, db *DB, synthID int64) {
+			require.NoError(t, db.CancelJob(synthID))
+		}},
+		{name: "retired run with finished synthesis", end: func(t *testing.T, db *DB, synthID int64) {
+			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, synthID)
+			require.NoError(t, err)
+			panel, err := db.GetCIPanelByPRSHA("o/r", 10, "h")
+			require.NoError(t, err)
+			require.NoError(t, db.MarkPanelRetired(panel.ID, PanelRetireReasonSuperseded))
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testSplitPanelMemberJobRefusesEndedRun(t, tt.end)
+		})
+	}
+}
+
+func testSplitPanelMemberJobRefusesEndedRun(t *testing.T, end func(t *testing.T, db *DB, synthID int64)) {
 	assert := assert.New(t)
 	db := openTestDB(t)
 	t.Cleanup(func() { db.Close() })
@@ -1069,7 +1090,7 @@ func TestSplitPanelMemberJobRefusesCanceledRun(t *testing.T) {
 	member, err := db.ClaimJob("w1")
 	require.NoError(t, err)
 	require.NotNil(t, member)
-	require.NoError(t, db.CancelJob(synth.ID))
+	end(t, db, synth.ID)
 
 	split, parts, err := db.SplitPanelMemberJob(t.Context(), member, "w1", []string{"one", "two"}, "split reason")
 	require.ErrorIs(t, err, ErrPanelRunCanceled)
