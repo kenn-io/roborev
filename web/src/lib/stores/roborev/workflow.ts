@@ -275,11 +275,14 @@ export function createRoborevWorkflow() {
       try {
         value = await raceWithAbort(submitted.mutation(signal), signal);
       } catch (cause) {
+        // A response error comes from a read that got an HTTP answer, so no
+        // write outcome is in doubt and no fence is needed.
         if (
           signal.aborted ||
           isAbortError(cause) ||
           cause instanceof RoborevHTTPError ||
-          cause instanceof RoborevMutationError
+          cause instanceof RoborevMutationError ||
+          cause instanceof RoborevResponseError
         ) {
           throw cause;
         }
