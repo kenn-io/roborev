@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 func beginSeedTx(t *testing.T, db *DB) *sql.Tx {
@@ -35,6 +37,7 @@ func getTemplatePath() (string, error) {
 			templateErr = err
 			return
 		}
+		testenv.RemoveAfterMain(dir)
 		p := filepath.Join(dir, "template.db")
 		db, err := Open(p)
 		if err != nil {

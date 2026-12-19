@@ -19,6 +19,14 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// TestACPAgentReviewPrompt re-runs this binary as a fake ACP server, and
+	// the ACP client kills it when the review ends. Serve before creating any
+	// temp dirs, since a killed process never reaches their cleanup.
+	if os.Getenv("ROBOREV_TEST_ACP_PROMPT") != "" {
+		acpPromptTestServer()
+		os.Exit(0)
+	}
+
 	// Identity tests check classification and arguments, not process startup
 	// speed on loaded CI runners. Timeout tests set their own short deadline.
 	identityProbeTimeout = 30 * time.Second

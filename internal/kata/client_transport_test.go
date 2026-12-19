@@ -1,7 +1,6 @@
 package kata
 
 import (
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -9,17 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// TestKataTransportChild is invoked as a synthetic Kata executable by the
-// transport test. It exits before accessing any configuration or network.
-func TestKataTransportChild(t *testing.T) {
-	if os.Getenv("ROBOREV_KATA_TRANSPORT_CHILD") != "1" {
-		return
-	}
-	fmt.Fprint(os.Stdout, os.Getenv("ROBOREV_KATA_TRANSPORT_STDOUT"))
-	fmt.Fprint(os.Stderr, os.Getenv("ROBOREV_KATA_TRANSPORT_STDERR"))
-	os.Exit(1)
-}
 
 func TestRealRunErrorTransport(t *testing.T) {
 	binary, err := os.Executable()
@@ -54,7 +42,7 @@ func TestRealRunErrorTransport(t *testing.T) {
 				"CLAUDE_CONFIG_DIR=",
 				"PI_CODING_AGENT_DIR=",
 			)
-			out, err := c.run(t.Context(), c, []string{"-test.run=^TestKataTransportChild$"}, nil)
+			out, err := c.run(t.Context(), c, []string{"-test.run=^$"}, nil)
 			require.Error(t, err)
 			assert.Nil(t, out)
 			if tc.want != nil {

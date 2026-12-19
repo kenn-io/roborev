@@ -1230,10 +1230,6 @@ func TestACPAgentErrorIncludesAgentStderr(t *testing.T) {
 }
 
 func TestACPAgentReviewPrompt(t *testing.T) {
-	if os.Getenv("ROBOREV_TEST_ACP_PROMPT") != "" {
-		acpPromptTestServer()
-		return
-	}
 	for _, tc := range []struct {
 		name, server, mode        string
 		agentic, planning, notice bool

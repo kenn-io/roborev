@@ -101,6 +101,7 @@ func testRepoTemplate(t *testing.T, key string, build func(string)) string {
 	}
 	dir, err := os.MkdirTemp("", "roborev-git-test-"+key+"-*")
 	require.NoError(t, err, "create git template")
+	testenv.RemoveAfterMain(dir)
 	build(dir)
 	testRepoTemplateDirs[key] = dir
 	return dir
