@@ -1077,16 +1077,15 @@ export function createJobsStore(opts: JobsStoreOptions) {
   // navigation), used by the route-sync effect to avoid
   // an infinite effect_update_depth_exceeded cycle.
   function setSelectedJobId(id: number | undefined): void {
-    if (gridOpener && gridOpener.id !== id) {
-      gridOpener = undefined;
-      if (!readGridAnchor) retained = [];
-    }
     selectedJobId = id;
+    if (gridOpener?.id === id) return;
+    if (!readGridAnchor) retained = [];
+    if (id === undefined) gridOpener = undefined;
+    else gridOpener = { id, parent: getPanelParentForMemberId(id)?.id };
   }
 
   function selectJob(id: number): void {
     setSelectedJobId(id);
-    gridOpener = { id, parent: getPanelParentForMemberId(id)?.id };
     highlightedJobId = id;
     opts.navigate(id);
   }

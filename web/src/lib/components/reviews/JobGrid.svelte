@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Tooltip, formatRelativeTime } from "@kenn-io/kit-ui";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { ReviewJob } from "../../api/generated/models";
   import {
@@ -73,23 +73,16 @@
     layout = undefined;
   }
 
-  // An explicit toggle must reveal the panel even above the pointer.
-  $effect.pre(() => {
-    void jobs.getExpandedPanels();
-    releaseHover();
-  });
-
   $effect.pre(() => {
     const current = latest;
-    const next = jobs.getPageScope();
     if (!hover) return;
     const { repo, id } = hover;
-    if (scope !== next || !current.get(repo)?.some((job) => job.id === id)) {
-      releaseHover();
-      return;
-    }
+    const row = current.get(repo);
+    if (scope !== jobs.getPageScope() || !row?.some((job) => job.id === id))
+      return releaseHover();
     const grid = scroller?.querySelector<HTMLElement>(".job-grid");
-    if (grid) layout ??= measureLayout(grid, id);
+    const held = untrack(() => layout) ?? (grid && measureLayout(grid, id));
+    layout = held && !panelChanged(row, id, held) ? held : undefined;
   });
 
   const groups = $derived.by(() => {
@@ -98,8 +91,8 @@
     const result = new SvelteMap<number, (ReviewJob | { id: number })[]>();
     for (const [repo, { ids }] of layout.rows) {
       const row = latest.get(repo);
-      if (!row) {
-        result.set(repo, []);
+      if (!row || (repo !== target && panelChanged(row, hoveredId, layout))) {
+        result.set(repo, row ?? []);
         continue;
       }
       const fresh = new Map(row.map((job) => [job.id, job]));
@@ -113,6 +106,28 @@
       if (!result.has(repo)) result.set(repo, row);
     return result;
   });
+
+  // Let a toggled panel reflow its own row without dropping the hover
+  // or releasing deferred arrivals in other repositories. For a parent
+  // before the pointer, the first member also has a slot when expanded.
+  function panelChanged(
+    row: ReviewJob[],
+    target: number,
+    held: NonNullable<typeof layout>,
+  ) {
+    return row.some((job) => {
+      const run = job.panel_run_uuid;
+      if (
+        !run ||
+        job.id === target ||
+        !isPanelParent(job) ||
+        !held.sizes.has(job.id)
+      )
+        return false;
+      const first = jobs.getPanelMembers(run)?.[0];
+      return first && held.sizes.has(first.id) !== jobs.isPanelExpanded(run);
+    });
+  }
 
   function appendVisible(
     slots: (ReviewJob | { id: number })[],

@@ -6,6 +6,7 @@ import type { ReviewJob } from "../../src/lib/api/generated/models";
 import {
   jobsPage,
   makeJob,
+  makeMember,
   makePanelParent,
 } from "../../src/lib/testing/review-jobs";
 import {
@@ -196,6 +197,52 @@ test.describe("Reviews grid refresh", () => {
     await expect(page.locator('[data-job-id="54"]')).toBeVisible();
   });
 
+  for (const panel of ["earlier", "later"]) {
+    test(`keeps the hovered job after toggling a panel ${panel} in the grid`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1780, height: 1200 });
+      const stream = await holdUpdate(page, 53);
+      let updated = false;
+      await page.route("**/api/jobs?**", async (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        if (params.has("id")) return route.continue();
+        const parent = makePanelParent(56);
+        const row = (updated ? [53, 52] : [52]).map((id) => ({
+          ...makeJob(id),
+          repo_id: panel === "earlier" ? 2 : 1,
+          commit_subject: updated ? "Updated" : "Original",
+        }));
+        const jobs = params.has("panel_run")
+          ? [makeMember(54, "run-56", 0), makeMember(55, "run-56", 1)]
+          : panel === "earlier"
+            ? [parent, ...row]
+            : [...row, parent];
+        await route.fulfill({ json: jobsPage(jobs, {}) });
+      });
+      await openReviews(page);
+      await page.getByRole("radio", { name: "Grid" }).click();
+      await page.getByRole("button", { name: "Expand panel" }).focus();
+      await page.locator('[data-job-id="52"]').hover();
+      const preview = page.getByRole("tooltip");
+      await expect(preview).toContainText("Original");
+      const member = page.locator('[data-job-id="54"]');
+      await page.keyboard.press("ArrowRight");
+      await expect(member).toBeVisible();
+      updated = true;
+      stream.resolve();
+      await expect(preview).toContainText("Updated");
+      await page.keyboard.press("ArrowLeft");
+      await expect(member).toBeHidden();
+      await page.keyboard.press("ArrowRight");
+      await expect(member).toBeVisible();
+      await expect(preview).toContainText("deadbeef52");
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect(page).toHaveURL(/\/reviews\/52$/);
+    });
+  }
+
   test("waits for visible progress before paging again under hover", async ({
     page,
   }) => {
@@ -263,8 +310,11 @@ test.describe("Reviews grid", () => {
     await expect(jobRow(page, 50)).toBeFocused();
     await expect(page).toHaveURL(/\/reviews\/52$/);
     await page.keyboard.press("j");
-    await expect(page).toHaveURL(/\/reviews\/49$/);
     await expect(jobRow(page, 49)).toBeFocused();
+    await expect(jobRow(page, 52)).toHaveClass(/selected/);
+    await expect(page).toHaveURL(/\/reviews\/52$/);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/reviews\/49$/);
   });
 
   for (const from of ["comment", "scrolled list"]) {
@@ -432,6 +482,7 @@ test.describe("Reviews grid", () => {
       "drawer",
       "layout",
       "table opener",
+      "history opener",
       "hover",
       "same repo hover",
       "burst hover",
@@ -462,7 +513,7 @@ test.describe("Reviews grid", () => {
           scenario.endsWith("hover") ||
           scenario === "same repo exit" ||
           keyboard;
-        const tableOpener = scenario === "table opener";
+        const opener = scenario.endsWith("opener");
         const changing = sameRepo || burst ? size - 1 : size;
         const drawer =
           scenario.startsWith("drawer") ||
@@ -534,7 +585,7 @@ test.describe("Reviews grid", () => {
         await search.fill("abcd");
         await search.press("Enter");
         await expect(jobRow(page, size)).toContainText("project-1");
-        if (tableOpener) {
+        if (scenario === "table opener") {
           await jobRow(page, 1).click();
           await expect(page).toHaveURL(/\/reviews\/1$/);
         }
@@ -551,7 +602,7 @@ test.describe("Reviews grid", () => {
           .locator(".review-drawer")
           .getByRole("button", { name: "Review", exact: true });
         const control =
-          scenario === "stale" || hover || sameRepo || tableOpener
+          scenario === "stale" || hover || sameRepo || opener
             ? first
             : scenario === "toggle"
               ? page.getByRole("button", { name: "Expand panel" })
@@ -559,7 +610,16 @@ test.describe("Reviews grid", () => {
         if (short) await page.setViewportSize({ width: 320, height: 780 });
         else if (drawer || outage || hover)
           await page.setViewportSize({ width: 390, height: 844 });
-        if (tableOpener) {
+        if (scenario === "history opener") {
+          await tile.tap();
+          await expect(review).toBeFocused();
+          await page.keyboard.press("Escape");
+          await expect(page).toHaveURL(/\/reviews$/);
+          await page.goBack();
+          await expect(tile).toHaveAttribute("aria-current", "true");
+          await review.focus();
+        }
+        if (opener) {
           await region.evaluate((el) => (el.scrollTop = 0));
         } else if (hover) {
           if (keyboard) await first.focus();
@@ -593,7 +653,7 @@ test.describe("Reviews grid", () => {
         const scroll = await region.evaluate((el) => el.scrollTop);
         opened = true;
         stream.resolve();
-        if (tableOpener) {
+        if (opener) {
           await expect(first).toContainText("done");
           await page.keyboard.press("Escape");
           await expect(tile).toBeFocused();

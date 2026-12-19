@@ -118,7 +118,7 @@
         const id = jobs.getHighlightedJobId();
         if (outsideList || id === undefined) break;
         jobControl(id)?.focus();
-        if (drawerOpen && selectedId !== id) jobs.selectJob(id);
+        if (grid && drawerOpen && selectedId !== id) jobs.selectJob(id);
         break;
       }
       case "ArrowRight":
