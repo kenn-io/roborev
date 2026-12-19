@@ -249,12 +249,17 @@ func TestWebRepositoriesReviewOrigin(t *testing.T) {
 
 func TestWebRepositoryStateFollowsOrigin(t *testing.T) {
 	server, ctx := repositoriesTestServer(t)
-	first := testutil.NewTestRepoWithCommit(t)
-	first.AddRemote("origin", "https://example.com/team/app.git")
-	clone := testutil.NewTestRepoWithCommit(t)
-	clone.AddRemote("origin", "git@example.com:team/app.git")
-	fork := testutil.NewTestRepoWithCommit(t)
-	fork.AddRemote("origin", "https://example.com/other/app.git")
+	newCheckout := func(origin string) *testutil.TestRepo {
+		t.Helper()
+		// Match the resolved root Git registers when the temp directory is a symlink.
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("file", "content", "first")
+		repo.AddRemote("origin", origin)
+		return repo
+	}
+	first := newCheckout("https://example.com/team/app.git")
+	clone := newCheckout("git@example.com:team/app.git")
+	fork := newCheckout("https://example.com/other/app.git")
 	for _, path := range []string{first.Path(), clone.Path(), fork.Path()} {
 		_, err := addWebRepository(ctx, server, path)
 		require.NoError(t, err)
@@ -267,8 +272,7 @@ func TestWebRepositoryStateFollowsOrigin(t *testing.T) {
 	}
 	response := postCommitEnqueue(t, server, clone, clone.HeadSHA())
 	require.Contains(t, response.Body.String(), "paused")
-	late := testutil.NewTestRepoWithCommit(t)
-	late.AddRemote("origin", "https://example.com/team/app")
+	late := newCheckout("https://example.com/team/app")
 	response = postCommitEnqueue(t, server, late, late.HeadSHA())
 	require.Contains(t, response.Body.String(), "paused")
 	out, err := removeWebRepository(ctx, server, clone.Path())
