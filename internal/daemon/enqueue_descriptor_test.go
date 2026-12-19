@@ -35,9 +35,7 @@ func enqueueRaw(
 	t *testing.T, server *Server, body EnqueueRequest,
 ) *httptest.ResponseRecorder {
 	t.Helper()
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", body))
 	return w
 }
 
@@ -115,14 +113,12 @@ func TestEnqueueDirtyRejectsEmptyNonMetadataDiff(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:   repo.Path(),
 		GitRef:     "dirty",
 		Agent:      "test",
 		DirtyFiles: []string{".cache/generated.bin"},
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "diff_content required")
@@ -239,13 +235,11 @@ func TestEnqueueResponseUnchanged(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("a.txt", "a", "add a")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.True(t, strings.HasPrefix(strings.TrimSpace(w.Body.String()), "{"),
@@ -277,13 +271,11 @@ func TestEnqueueExcludedCommitSkips(t *testing.T) {
 	repo.WriteFile(".roborev.toml", "excluded_commit_patterns = [\"skipme\"]\n")
 	repo.CommitFile("a.txt", "a", "skipme: trivial change")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
@@ -299,47 +291,59 @@ func TestEnqueueExcludedCommitSkips(t *testing.T) {
 }
 
 func TestEnqueuePostCommitDuplicateSkips(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	repo := testutil.NewGitRepo(t)
-	repo.CommitFile("a.txt", "a", "add a")
-	body := EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-		Source:   storage.JobSourcePostCommit,
-	}
-	subID, eventCh := server.broadcaster.Subscribe("")
-	defer server.broadcaster.Unsubscribe(subID)
-
-	first := enqueueRaw(t, server, body)
-	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
-	require.Len(t, eventCh, 1, "created enqueue should broadcast job.enqueued")
-	<-eventCh
-	beforeActivity := 0
-	for _, entry := range server.activityLog.Recent() {
-		if entry.Event == "job.enqueued" {
-			beforeActivity++
+	countEnqueued := func(server *Server) int {
+		n := 0
+		for _, entry := range server.activityLog.Recent() {
+			if entry.Event == "job.enqueued" {
+				n++
+			}
 		}
+		return n
 	}
+	for _, tc := range []struct {
+		name     string
+		config   string
+		wantJobs int
+	}{
+		{name: "single agent", wantJobs: 1},
+		{name: "panel", config: panelTOML, wantJobs: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			repo := testutil.NewGitRepo(t)
+			if tc.config != "" {
+				repo.WriteFile(".roborev.toml", tc.config)
+			}
+			repo.CommitFile("a.txt", "a", "add a")
+			body := EnqueueRequest{
+				RepoPath: repo.Path(),
+				GitRef:   "HEAD",
+				Agent:    "test",
+				Source:   storage.JobSourcePostCommit,
+			}
+			subID, eventCh := server.broadcaster.Subscribe("")
+			defer server.broadcaster.Unsubscribe(subID)
 
-	second := enqueueRaw(t, server, body)
-	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
-	var skipped EnqueueSkippedResponse
-	testutil.DecodeJSON(t, second, &skipped)
-	assert.True(t, skipped.Skipped)
-	assert.Contains(t, skipped.Reason, "matching post-commit job")
+			first := enqueueRaw(t, server, body)
+			require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
+			require.Len(t, eventCh, 1, "created enqueue should broadcast job.enqueued")
+			<-eventCh
+			beforeActivity := countEnqueued(server)
 
-	jobs, err := db.ListJobs("", "", 100, 0)
-	require.NoError(t, err)
-	assert.Len(t, jobs, 1)
-	assert.Empty(t, eventCh, "duplicate enqueue must not broadcast an event")
-	afterActivity := 0
-	for _, entry := range server.activityLog.Recent() {
-		if entry.Event == "job.enqueued" {
-			afterActivity++
-		}
+			second := enqueueRaw(t, server, body)
+			require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+			var skipped EnqueueSkippedResponse
+			testutil.DecodeJSON(t, second, &skipped)
+			assert.True(t, skipped.Skipped)
+			assert.Contains(t, skipped.Reason, "matching post-commit job")
+
+			jobs, err := db.ListJobs("", "", 100, 0)
+			require.NoError(t, err)
+			assert.Len(t, jobs, tc.wantJobs)
+			assert.Empty(t, eventCh, "duplicate enqueue must not broadcast an event")
+			assert.Equal(t, beforeActivity, countEnqueued(server))
+		})
 	}
-	assert.Equal(t, beforeActivity, afterActivity)
 }
 
 func TestEnqueuePostCommitDoesNotSuppressExplicitReview(t *testing.T) {

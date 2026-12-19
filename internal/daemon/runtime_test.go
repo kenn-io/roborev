@@ -72,11 +72,7 @@ func createRuntimeFile(t *testing.T, dir string, pid int, data *runtimeData) str
 	bytes, err := json.Marshal(data)
 	require.NoError(t, err, "Failed to marshal runtime data")
 	path := filepath.Join(dir, fmt.Sprintf("daemon.%d.json", pid))
-	if err := os.WriteFile(path, bytes, 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to write runtime file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(path, bytes, 0o644))
 	return path
 }
 
@@ -632,11 +628,7 @@ func TestListAllRuntimesWithGlobMetacharacters(t *testing.T) {
 	tmpDir := t.TempDir()
 	// Create a subdirectory with brackets (glob metacharacter)
 	dataDir := filepath.Join(tmpDir, "data[test]")
-	if err := os.Mkdir(dataDir, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to create test directory: %v", err)
-	}
+	require.NoError(t, os.Mkdir(dataDir, 0o755))
 
 	// Set ROBOREV_DATA_DIR to the directory with metacharacters
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)

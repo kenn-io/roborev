@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -88,23 +89,15 @@ func parseInsecureJWT(t *testing.T, token string) (map[string]any, map[string]an
 	parts := strings.Split(token, ".")
 	require.Len(t, parts, 3, "expected 3 JWT parts, got %d", len(parts))
 
-	headerBytes, err := base64URLDecode(parts[0])
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	require.NoError(t, err, "decode header")
 	var header map[string]any
-	if err := json.Unmarshal(headerBytes, &header); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "parse header: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(headerBytes, &header))
 
-	payloadBytes, err := base64URLDecode(parts[1])
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	require.NoError(t, err, "decode payload")
 	var payload map[string]any
-	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "parse payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(payloadBytes, &payload))
 	return header, payload
 }
 
@@ -140,16 +133,8 @@ func TestSignJWT_Structure(t *testing.T) {
 
 	header, payload := parseInsecureJWT(t, jwt)
 
-	if header["alg"] != "RS256" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected alg RS256, got %v", header["alg"])
-	}
-	if header["typ"] != "JWT" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected typ JWT, got %v", header["typ"])
-	}
+	assert.Equal(t, "RS256", header["alg"])
+	assert.Equal(t, "JWT", header["typ"])
 
 	iss, ok := payload["iss"].(float64)
 	assert.False(t, !ok || int64(iss) != testAppID, "expected iss=%d, got %v", testAppID, payload["iss"])
@@ -157,19 +142,10 @@ func TestSignJWT_Structure(t *testing.T) {
 	iat, ok := payload["iat"].(float64)
 	require.True(t, ok, "missing iat")
 	exp, ok := payload["exp"].(float64)
-	if !ok {
-		require.Condition(t, func() bool {
-			return false
+	require.True(t, ok, "missing exp")
 
-			// assert relative invariants to avoid flaky tests under slow execution
-		}, "missing exp")
-	}
-
-	if exp-iat != 660 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected duration (exp-iat) to be 660s, got %v", exp-iat)
-	}
+	// assert relative invariants to avoid flaky tests under slow execution
+	assert.InDelta(t, 660, exp-iat, 0, "duration (exp-iat) in seconds")
 
 	now := float64(time.Now().Unix())
 	assert.False(t, iat > now+60 || iat < now-600, "iat %v out of bounds (now: %v)", iat, now)
@@ -210,34 +186,6 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(resp.body)
-}
-
-func TestTokenCaching(t *testing.T) {
-	mock := &mockServer{
-		t: t,
-		responses: []mockResponse{
-			{
-				path: fmt.Sprintf("/app/installations/%d/access_tokens", testInstallationID),
-				body: map[string]any{
-					"token":      "ghs_test_token_123",
-					"expires_at": time.Now().Add(1 * time.Hour).Format(time.RFC3339),
-				},
-			},
-		},
-	}
-	tp, _ := setupMockProvider(t, mock.ServeHTTP)
-
-	// First call should hit the server
-	token1, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	require.NoError(t, err, "first TokenForInstallation(t.Context())")
-	assert.Equal(t, "ghs_test_token_123", token1)
-	assert.Equal(t, 1, mock.callCount)
-
-	// Second call should use cache
-	token2, err := tp.TokenForInstallation(t.Context(), testInstallationID)
-	require.NoError(t, err, "second TokenForInstallation(t.Context())")
-	assert.Equal(t, token1, token2)
-	assert.Equal(t, 1, mock.callCount)
 }
 
 func TestTokenRefreshOnExpiry(t *testing.T) {

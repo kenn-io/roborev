@@ -60,35 +60,23 @@ type MergeReposOutput struct {
 }
 
 func (s *Server) registerRepoManagementAPI(api huma.API) {
-	huma.Get(api, "/api/repos/detail", s.humaGetRepo, func(o *huma.Operation) {
-		o.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
-		o.OperationID = "get-repo"
-		o.Summary = "Get repository details and statistics"
-		o.Tags = []string{"repos"}
-	})
-	huma.Post(api, "/api/repos/rename", s.humaRenameRepo, func(o *huma.Operation) {
-		o.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
-		o.OperationID = "rename-repo"
-		o.Summary = "Rename a repository's display name"
-		o.Tags = []string{"repos"}
-	})
-	huma.Post(api, "/api/repos/move", s.humaMoveRepo, func(o *huma.Operation) {
-		o.OperationID = "move-repo"
-		o.Summary = "Update a repository's path and identity"
-		o.Tags = []string{"repos"}
-		o.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
-	})
-	huma.Post(api, "/api/repos/delete", s.humaDeleteRepo, func(o *huma.Operation) {
-		o.OperationID = "delete-repo"
-		o.Summary = "Delete a repository and optionally its reviews"
-		o.Tags = []string{"repos"}
-		o.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
-	})
-	huma.Post(api, "/api/repos/merge", s.humaMergeRepos, func(o *huma.Operation) {
-		o.OperationID = "merge-repos"
-		o.Summary = "Move reviews to another repository and delete the source"
-		o.Tags = []string{"repos"}
-	})
+	huma.Get(api, "/api/repos/detail", s.humaGetRepo, op("get-repo", "Get repository details and statistics", "repos"),
+		func(o *huma.Operation) {
+			o.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
+		})
+	huma.Post(api, "/api/repos/rename", s.humaRenameRepo, op("rename-repo", "Rename a repository's display name", "repos"),
+		func(o *huma.Operation) {
+			o.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
+		})
+	huma.Post(api, "/api/repos/move", s.humaMoveRepo, op("move-repo", "Update a repository's path and identity", "repos"),
+		func(o *huma.Operation) {
+			o.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
+		})
+	huma.Post(api, "/api/repos/delete", s.humaDeleteRepo, op("delete-repo", "Delete a repository and optionally its reviews", "repos"),
+		func(o *huma.Operation) {
+			o.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError}
+		})
+	huma.Post(api, "/api/repos/merge", s.humaMergeRepos, op("merge-repos", "Move reviews to another repository and delete the source", "repos"))
 }
 
 func (s *Server) humaGetRepo(_ context.Context, input *GetRepoInput) (*GetRepoOutput, error) {

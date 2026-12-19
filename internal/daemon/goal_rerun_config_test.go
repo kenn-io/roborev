@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,9 +62,7 @@ func TestGoalReviewRerunConfigPolicy(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, db.CancelJob(job.ID))
 
-			request := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-			response := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(response, request)
+			response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
 			rerun, err := db.GetJobByID(job.ID)

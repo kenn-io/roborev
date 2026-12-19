@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -172,17 +171,14 @@ func TestHandleEnqueueInsightsBuildsPromptServerSide(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Branch:   "main",
 		Agent:    "test",
 		JobType:  storage.JobTypeInsights,
 		Since:    since.Format(time.RFC3339),
-	})
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -224,16 +220,13 @@ func TestHandleEnqueueInsightsIncludesGlobalAndRepoGuidelines(t *testing.T) {
 	)
 
 	since := time.Now().Add(-24 * time.Hour)
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Agent:    "test",
 		JobType:  storage.JobTypeInsights,
 		Since:    since.Format(time.RFC3339),
-	})
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -254,16 +247,13 @@ func TestHandleEnqueueInsightsSkipsWhenNoFailingReviewsMatch(t *testing.T) {
 	repoDir := filepath.Join(tmpDir, "repo")
 	testutil.InitTestGitRepo(t, repoDir)
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   "insights",
 		Agent:    "test",
 		JobType:  storage.JobTypeInsights,
 		Since:    time.Now().Add(-24 * time.Hour).Format(time.RFC3339),
-	})
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
@@ -300,7 +290,7 @@ func TestHandleEnqueueInsightsNoBranchIncludesAllBranches(t *testing.T) {
 	)
 
 	since := time.Now().Add(-24 * time.Hour)
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
 		EnqueueRequest{
 			RepoPath: repoDir,
 			GitRef:   "insights",
@@ -308,10 +298,7 @@ func TestHandleEnqueueInsightsNoBranchIncludesAllBranches(t *testing.T) {
 			JobType:  storage.JobTypeInsights,
 			Since:    since.Format(time.RFC3339),
 			// Branch intentionally omitted.
-		})
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+		}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -586,7 +573,7 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 
 	// Should skip both the newer feature run and the newer empty-suggestion main run,
 	// recovering olderWithSuggestion plus a disjoint post-prior window.
-	prior, err := server.fetchPriorInsights(t.Context(), mainRoot, "main", now.Add(-30*24*time.Hour), now)
+	prior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "main", now.Add(-30*24*time.Hour), now)
 	require.NoError(t, err)
 	require.NotNil(t, prior)
 	assert.Equal(olderWithSuggestion, prior.JobID)
@@ -598,7 +585,7 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 	// Legacy headerless run matches by Branch column and leaves Baseline nil.
 	legacyID := addPrior("release", nil, now.Add(-3*time.Hour),
 		"## 5. Suggested Guideline Additions\n\n```guideline\nLegacy release rule.\n```\n")
-	legacyPrior, err := server.fetchPriorInsights(t.Context(), mainRoot, "release", now.Add(-30*24*time.Hour), now)
+	legacyPrior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "release", now.Add(-30*24*time.Hour), now)
 	require.NoError(t, err)
 	require.NotNil(t, legacyPrior)
 	assert.Equal(legacyID, legacyPrior.JobID)

@@ -163,15 +163,11 @@ func (s *Server) resolveInsightsPrompt(
 		return "", nil
 	}
 	if in.req.Since == "" {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "since is required for insights jobs"})
-		return "", out
+		return "", errorJSON(http.StatusBadRequest, "since is required for insights jobs")
 	}
 	since, err := time.Parse(time.RFC3339, in.req.Since)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "since must be RFC3339"})
-		return "", out
+		return "", errorJSON(http.StatusBadRequest, "since must be RFC3339")
 	}
 
 	insightsPrompt, reviewCount, err := s.buildInsightsPrompt(
@@ -183,9 +179,7 @@ func (s *Server) resolveInsightsPrompt(
 				"server", fmt.Sprintf("build insights prompt: %v", err), 0,
 			)
 		}
-		out, _ := rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("build insights prompt: %v", err)})
-		return "", out
+		return "", errorJSON(http.StatusInternalServerError, fmt.Sprintf("build insights prompt: %v", err))
 	}
 	if reviewCount == 0 {
 		out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -228,9 +222,7 @@ func (s *Server) descriptorForDirty(
 	ctx context.Context, in freezeInputs,
 ) (targetDescriptor, *RawJSONOutput) {
 	if in.req.DiffContent == "" && !prompt.HasDependencyMetadataFiles(in.req.DirtyFiles) {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: "diff_content required for dirty review"})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, "diff_content required for dirty review")
 	}
 
 	targetSHA, _ := in.metadata.Resolve("HEAD")
@@ -287,16 +279,12 @@ func (s *Server) descriptorForRange(
 			}
 		}
 		if err != nil {
-			out, _ := rawJSONOutput(http.StatusBadRequest,
-				ErrorResponse{Error: fmt.Sprintf("invalid start commit: %v", err)})
-			return targetDescriptor{}, out
+			return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid start commit: %v", err))
 		}
 	}
 	endSHA, err := in.metadata.Resolve(parts[1])
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("invalid end commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid end commit: %v", err))
 	}
 
 	fullRef := startSHA + ".." + endSHA
@@ -354,16 +342,12 @@ func (s *Server) descriptorForSingleCommit(
 ) (targetDescriptor, *RawJSONOutput) {
 	sha, err := in.metadata.Resolve(in.gitRef)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("invalid commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
 	}
 
 	info, err := in.metadata.CommitInfo(sha)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusBadRequest,
-			ErrorResponse{Error: fmt.Sprintf("get commit info: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("get commit info: %v", err))
 	}
 
 	sha = info.SHA
@@ -381,9 +365,7 @@ func (s *Server) descriptorForSingleCommit(
 		ctx, in.repo.ID, sha, info.Author, info.Subject, info.Timestamp,
 	)
 	if err != nil {
-		out, _ := rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("get commit: %v", err)})
-		return targetDescriptor{}, out
+		return targetDescriptor{}, errorJSON(http.StatusInternalServerError, fmt.Sprintf("get commit: %v", err))
 	}
 
 	return targetDescriptor{
@@ -624,7 +606,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	runUUID := uuid.New()
 	plan, err := planPanelRun(in.descriptor, in.panelName, runUUID, in.repoCfg, in.cfg)
 	if err != nil {
-		return rawJSONOutput(panelPlanErrorStatus(err), ErrorResponse{Error: err.Error()})
+		return errorJSON(panelPlanErrorStatus(err), err.Error()), nil
 	}
 	members, memberOpts, synthOpts := plan.members, plan.memberOpts, plan.synthOpts
 	if in.req.HoldSynthesis {
@@ -641,14 +623,13 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 	if in.experiment != nil {
 		plan, planErr := experimentPlanForPanel(memberOpts, synthOpts)
 		if planErr != nil {
-			return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: planErr.Error()})
+			return errorJSON(http.StatusInternalServerError, planErr.Error()), nil
 		}
 		assignment, assignErr := storageAssignmentForExperiment(
 			in.experiment, plan,
 		)
 		if assignErr != nil {
-			return rawJSONOutput(http.StatusInternalServerError,
-				ErrorResponse{Error: fmt.Sprintf("fingerprint experiment plan: %v", assignErr)})
+			return errorJSON(http.StatusInternalServerError, fmt.Sprintf("fingerprint experiment plan: %v", assignErr)), nil
 		}
 		synthOpts.Experiment = assignment
 	} else {
@@ -682,8 +663,7 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*RawJS
 		memberJobs, synthJob, err = s.db.EnqueuePanelRun(memberOpts, synthOpts)
 	}
 	if err != nil {
-		return rawJSONOutput(http.StatusInternalServerError,
-			ErrorResponse{Error: fmt.Sprintf("enqueue panel run: %v", err)})
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue panel run: %v", err)), nil
 	}
 	if duplicate {
 		return postCommitDuplicateResponse()

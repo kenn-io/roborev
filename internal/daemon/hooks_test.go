@@ -516,12 +516,8 @@ func TestResolveCommand(t *testing.T) {
 		Command: "echo {job_id}",
 	}
 	cmd := resolveCommand(hook, event)
-	if cmd != "echo 5" {
-		assert. // job_id is numeric, not shell-escaped
-			Condition(t, func() bool {
-				return false
-			}, "expected 'echo 5', got %q", cmd)
-	}
+	// job_id is numeric, not shell-escaped
+	assert.Equal(t, "echo 5", cmd)
 
 	// Beads type
 	hook = config.HookConfig{
@@ -532,34 +528,37 @@ func TestResolveCommand(t *testing.T) {
 	assert.NotEmpty(t, cmd)
 }
 
-func TestHookRunnerFiresHooks(t *testing.T) {
-	tmpDir := t.TempDir()
-	markerFile := filepath.Join(tmpDir, "hook-fired")
+func TestHookRunnerFiresOnlyMatchingHooks(t *testing.T) {
+	for _, tc := range []struct {
+		eventType string
+		wantFired bool
+	}{
+		{"review.completed", true},
+		{"review.failed", false},
+	} {
+		t.Run(tc.eventType, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			markerFile := filepath.Join(tmpDir, "hook-fired")
+			cfg := &config.Config{
+				Hooks: []config.HookConfig{
+					{Event: "review.completed", Command: touchCmd(markerFile)},
+				},
+			}
+			hr, broadcaster := setupRunner(t, cfg)
 
-	cfg := &config.Config{
-		Hooks: []config.HookConfig{
-			{
-				Event:   "review.completed",
-				Command: touchCmd(markerFile),
-			},
-		},
+			broadcaster.Broadcast(Event{
+				Type: tc.eventType, TS: time.Now(), JobID: 1, Repo: tmpDir,
+				RepoName: "test", SHA: "abc123", Agent: "test", Verdict: "P",
+			})
+
+			hr.WaitUntilIdle()
+			if tc.wantFired {
+				assert.FileExists(t, markerFile)
+			} else {
+				assert.NoFileExists(t, markerFile, "hook should not fire for a non-matching event")
+			}
+		})
 	}
-
-	hr, broadcaster := setupRunner(t, cfg)
-
-	broadcaster.Broadcast(Event{
-		Type:     "review.completed",
-		TS:       time.Now(),
-		JobID:    1,
-		Repo:     tmpDir,
-		RepoName: "test",
-		SHA:      "abc123",
-		Agent:    "test",
-		Verdict:  "P",
-	})
-
-	hr.WaitUntilIdle()
-	assert.FileExists(t, markerFile)
 }
 
 func TestHookRunnerGoalReviewEvents(t *testing.T) {
@@ -604,10 +603,7 @@ func TestHookRunnerWorkingDirectory(t *testing.T) {
 
 	cfg := &config.Config{
 		Hooks: []config.HookConfig{
-			{
-				Event:   "review.failed",
-				Command: pwdCmd(markerFile),
-			},
+			{Event: "review.failed", Command: pwdCmd(markerFile)},
 		},
 	}
 
@@ -648,52 +644,13 @@ func TestHookRunnerWorkingDirectory(t *testing.T) {
 	assert.True(t, equal, "hook ran in %q, want %q", got, want)
 }
 
-func TestHookRunnerNoMatchDoesNotFire(t *testing.T) {
-	tmpDir := t.TempDir()
-	markerFile := filepath.Join(tmpDir, "should-not-exist")
-
-	cfg := &config.Config{
-		Hooks: []config.HookConfig{
-			{
-				Event:   "review.completed",
-				Command: touchCmd(markerFile),
-			},
-		},
-	}
-
-	hr, broadcaster := setupRunner(t, cfg)
-
-	// Send a failed event - hook is only for completed
-	broadcaster.Broadcast(Event{
-		Type:     "review.failed",
-		TS:       time.Now(),
-		JobID:    1,
-		Repo:     tmpDir,
-		RepoName: "test",
-		SHA:      "abc",
-		Agent:    "test",
-		Error:    "fail",
-	})
-
-	hr.WaitUntilIdle()
-	if _, err := os.Stat(markerFile); err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "hook should not have fired for non-matching event")
-	}
-}
-
 func TestHookRunnerBranchFilter(t *testing.T) {
 	tmpDir := t.TempDir()
 	markerFile := filepath.Join(tmpDir, "branch-hook-fired")
 
 	cfg := &config.Config{
 		Hooks: []config.HookConfig{
-			{
-				Event:    "review.completed",
-				Branches: []string{"main"},
-				Command:  touchCmd(markerFile),
-			},
+			{Event: "review.completed", Branches: []string{"main"}, Command: touchCmd(markerFile)},
 		},
 	}
 
@@ -741,10 +698,7 @@ func TestHookRunnerWebhookPostsEventJSON(t *testing.T) {
 		defer r.Body.Close()
 
 		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "decode webhook payload: %v", err)
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload), "decode webhook payload") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -777,31 +731,11 @@ func TestHookRunnerWebhookPostsEventJSON(t *testing.T) {
 
 	select {
 	case req := <-reqCh:
-		if got := req.header.Get("Content-Type"); got != "application/json" {
-			require.Condition(t, func() bool {
-				return false
-			}, "content-type = %q, want application/json", got)
-		}
-		if got := req.event["type"]; got != "review.completed" {
-			require.Condition(t, func() bool {
-				return false
-			}, "type = %v, want review.completed", got)
-		}
-		if got := req.event["ts"]; got != "2026-02-25T14:30:00Z" {
-			require.Condition(t, func() bool {
-				return false
-			}, "ts = %v, want 2026-02-25T14:30:00Z", got)
-		}
-		if got := req.event["job_id"]; got != float64(42) {
-			require.Condition(t, func() bool {
-				return false
-			}, "job_id = %v, want 42", got)
-		}
-		if got := req.event["findings"]; got != "Missing validation in handler" {
-			require.Condition(t, func() bool {
-				return false
-			}, "findings = %v, want webhook payload to include findings", got)
-		}
+		require.Equal(t, "application/json", req.header.Get("Content-Type"))
+		require.Equal(t, "review.completed", req.event["type"])
+		require.Equal(t, "2026-02-25T14:30:00Z", req.event["ts"])
+		require.InDelta(t, 42, req.event["job_id"], 0)
+		require.Equal(t, "Missing validation in handler", req.event["findings"])
 	case <-time.After(2 * time.Second):
 		require.Condition(t, func() bool {
 			return false
@@ -880,11 +814,7 @@ func TestRedactWebhookURL(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := redactWebhookURL(tt.in); got != tt.want {
-				require.Condition(t, func() bool {
-					return false
-				}, "redactWebhookURL(%q) = %q, want %q", tt.in, got, tt.want)
-			}
+			require.Equal(t, tt.want, redactWebhookURL(tt.in))
 		})
 	}
 }
@@ -1041,11 +971,7 @@ command = "`+touchCmd(markerFile)+`"
 	})
 
 	hr.WaitUntilIdle()
-	if _, err := os.Stat(markerFile); err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "repo hook fired for a different repo's event")
-	}
+	require.NoFileExists(t, markerFile, "repo hook fired for a different repo's event")
 }
 
 func TestHookRunnerStopUnsubscribes(t *testing.T) {
@@ -1071,11 +997,7 @@ func TestHookRunnerStopUnsubscribes(t *testing.T) {
 // writeRepoConfig writes a .roborev.toml file into repoDir, failing the test on error.
 func writeRepoConfig(t *testing.T, repoDir, content string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(content), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(content), 0o644))
 }
 
 func TestHandleEventLogsWhenHooksFired(t *testing.T) {
@@ -1184,11 +1106,8 @@ func TestWaitUntilIdle_ConcurrentEvents(t *testing.T) {
 		// Verify all hook marker files were created
 		for j := range numEvents {
 			markerFile := filepath.Join(tmpDir, fmt.Sprintf("job-%d", i*100+j))
-			if _, err := os.Stat(markerFile); err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "iteration %d: marker file for job %d was not created before WaitUntilIdle returned", i, i*100+j)
-			}
+			_, err := os.Stat(markerFile)
+			require.NoError(t, err)
 		}
 	}
 }

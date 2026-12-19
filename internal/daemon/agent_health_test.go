@@ -25,6 +25,9 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+// wait blocks until a running background check finishes.
+func (c *agentHealthCache) wait() { c.wg.Wait() }
+
 func TestDiscoverPATHLogsDirectoriesAddedByProbe(t *testing.T) {
 	initial, added, concurrent := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("PATH", initial)
@@ -932,10 +935,7 @@ synthesis_agent = "codex"
 			signedOut:  []string{"test"},
 			manualDown: true, automaticDown: true, manualSignIn: instruction, automaticSignIn: instruction,
 		},
-		{
-			name: "panel member backup runs the review", config: withBackup(memberPanel),
-			signedOut: []string{"test"},
-		},
+		{name: "panel member backup runs the review", config: withBackup(memberPanel), signedOut: []string{"test"}},
 		{
 			name: "panel member backup is signed out too", config: withBackup(memberPanel),
 			signedOut:  []string{"test", "codex"},
@@ -1045,10 +1045,7 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 			repos: []watchedRepo{signedOut, {RootPath: unhookedRepo.Path()}},
 			want:  agentAvailability{manualSignIn: instruction, automaticSignIn: instruction},
 		},
-		{
-			name: "no valid checkout", repos: []watchedRepo{{RootPath: t.TempDir()}},
-			want: global,
-		},
+		{name: "no valid checkout", repos: []watchedRepo{{RootPath: t.TempDir()}}, want: global},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

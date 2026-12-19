@@ -95,21 +95,9 @@ type KataCommentOutput struct {
 }
 
 func (s *Server) registerKataAPI(api huma.API) {
-	huma.Get(api, "/api/kata/discussion", s.humaKataDiscussion, func(o *huma.Operation) {
-		o.OperationID = "kata-discussion"
-		o.Summary = "Inspect Kata finding comments and replies for a review or issue (read-only)"
-		o.Tags = []string{"kata"}
-	})
-	huma.Post(api, "/api/kata/publish", s.humaKataPublish, func(o *huma.Operation) {
-		o.OperationID = "kata-publish"
-		o.Summary = "Publish or resume Kata finding comments for an eligible failing review"
-		o.Tags = []string{"kata"}
-	})
-	huma.Post(api, "/api/kata/comment", s.humaKataComment, func(o *huma.Operation) {
-		o.OperationID = "kata-comment"
-		o.Summary = "Send a typed reply to a Kata finding or comment"
-		o.Tags = []string{"kata"}
-	})
+	huma.Get(api, "/api/kata/discussion", s.humaKataDiscussion, op("kata-discussion", "Inspect Kata finding comments and replies for a review or issue (read-only)", "kata"))
+	huma.Post(api, "/api/kata/publish", s.humaKataPublish, op("kata-publish", "Publish or resume Kata finding comments for an eligible failing review", "kata"))
+	huma.Post(api, "/api/kata/comment", s.humaKataComment, op("kata-comment", "Send a typed reply to a Kata finding or comment", "kata"))
 }
 
 func requireLocalKataCaller(ctx context.Context) error {

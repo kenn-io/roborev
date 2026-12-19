@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,12 +40,10 @@ func TestSuppliedReviewSettingsIgnoreCheckoutPolicy(t *testing.T) {
 		assert.Contains(string(data), "+VISIBLE_CHANGE")
 		return `{"schema_version":4,"summary":"Minor defect","verdict":"fail","findings":[{"severity":"low","kind":"defect","confidence":0.8,"problem":"Missing check.","fix":"Add check.","file":null,"start_line":null,"end_line":null}]}`, nil
 	}})
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", map[string]any{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", map[string]any{
 		"repo_path": repo.Path(), "git_ref": base + ".." + head, "agent": "supplied-settings", "model": "supplied-model",
 		"review_prompt": "Review the diff at " + prompt.DiffFilePathPlaceholder, "review_settings": map[string]any{},
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	var job storage.ReviewJob
 	testutil.DecodeJSON(t, w, &job)

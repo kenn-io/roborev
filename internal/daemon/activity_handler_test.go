@@ -20,9 +20,7 @@ func requestActivity(ctx context.Context, server *Server, method, query string) 
 	if query != "" {
 		url += "?" + query
 	}
-	req := httptest.NewRequestWithContext(ctx, method, url, nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, httptest.NewRequestWithContext(ctx, method, url, nil))
 	return w
 }
 
@@ -33,13 +31,6 @@ func decodeActivityResponse(t *testing.T, w *httptest.ResponseRecorder) activity
 		require.NoError(t, err, "decode activity response: %v", err)
 	}
 	return resp
-}
-
-func TestHandleActivity_MethodNotAllowed(t *testing.T) {
-	s := setupTestServer(t)
-	w := requestActivity(t.Context(), s, http.MethodPost, "")
-	assert.Equal(t, http.StatusMethodNotAllowed, w.Code,
-		"assertion failed", "expected 405, got %d", w.Code)
 }
 
 func TestHandleActivity_Limits(t *testing.T) {

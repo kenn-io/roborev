@@ -14,6 +14,13 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
+// StaticConfig is a ConfigGetter that always returns the same config.
+type StaticConfig struct{ cfg *config.Config }
+
+func NewStaticConfig(cfg *config.Config) *StaticConfig { return &StaticConfig{cfg: cfg} }
+
+func (sc *StaticConfig) Config() *config.Config { return sc.cfg }
+
 // configWatcherHarness encapsulates the watcher, broadcaster, temp paths, and event channel.
 type configWatcherHarness struct {
 	Watcher     *ConfigWatcher
@@ -45,11 +52,7 @@ func newConfigWatcherHarness(t *testing.T, initialConfig string) *configWatcherH
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
-	if err := cw.Start(ctx); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to start watcher: %v", err)
-	}
+	require.NoError(t, cw.Start(ctx))
 	t.Cleanup(cw.Stop)
 
 	return &configWatcherHarness{
@@ -99,11 +102,7 @@ func (h *configWatcherHarness) waitForReload(t *testing.T) {
 
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to write %s: %v", filepath.Base(path), err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }
 
 func requireNever(t *testing.T, condition func() bool, duration, interval time.Duration) {
@@ -128,7 +127,7 @@ func TestConfigWatcher_NoConfigPath(t *testing.T) {
 	ctx := t.Context()
 
 	err := cw.Start(ctx)
-	require.NoError(t, err, "Start with empty configPath should not error, got")
+	require.NoError(t, err, "Start with empty configPath should not error")
 
 	// Stop should not panic
 	cw.Stop()
@@ -300,11 +299,7 @@ func TestConfigWatcher_StartAfterStopErrors(t *testing.T) {
 	ctx := t.Context()
 
 	// Start and stop
-	if err := cw.Start(ctx); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "First Start failed: %v", err)
-	}
+	require.NoError(t, cw.Start(ctx))
 	cw.Stop()
 
 	// Start after Stop should error (not restart-safe)
@@ -335,11 +330,7 @@ func TestConfigWatcher_AtomicSaveViaRename(t *testing.T) {
 	// Simulate atomic save: write to temp file then rename
 	tmpFile := filepath.Join(h.dir, "config.toml.tmp")
 	writeTestFile(t, tmpFile, `default_agent = "gemini"`)
-	if err := os.Rename(tmpFile, h.ConfigPath); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to rename: %v", err)
-	}
+	require.NoError(t, os.Rename(tmpFile, h.ConfigPath))
 
 	h.waitForReload(t)
 

@@ -49,19 +49,7 @@ func TestBackfillTokensUsesCodexJobLogWhenAgentsviewMissing(t *testing.T) {
 	require.Equal(t, job.ID, claimed.ID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 
-	logPath := JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"thread-123"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":79150,`+
-			`"cached_input_tokens":2560,"output_tokens":3389}}`+"\n",
-	), 0o600))
-
-	// Filesystem write timestamps can lag the nanosecond-precision job start.
-	// Give this current-attempt fixture an explicit, whole-second timestamp.
-	require.NotNil(t, claimed.StartedAt)
-	logTime := claimed.StartedAt.Add(time.Second).Truncate(time.Second)
-	require.NoError(t, os.Chtimes(logPath, logTime, logTime))
+	writeCodexUsageLog(t, claimed, "thread-123", 79150, 2560, 3389)
 
 	dryResponse := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": true})
 	require.Equal(t, http.StatusOK, dryResponse.Code, dryResponse.Body.String())
@@ -167,156 +155,97 @@ func TestBackfillTokensRejectsLogFromPriorCanceledAttempt(t *testing.T) {
 	assert.Empty(t, updated.SessionID)
 }
 
-func TestBackfillTokensAggregatesPlanPhaseSessions(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	server, db, dir := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
-	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "plan-usage", "test", "plan usage", time.Now())
-	require.NoError(t, err)
-	job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
+func TestBackfillTokensPlanPhaseSessions(t *testing.T) {
+	const (
+		plannerWithCounts = `{"session_id":"planner-session","agent":"codex",` +
+			`"has_token_data":true,"input_tokens":100,"total_output_tokens":15,"has_cost":true,"cost_usd":0.13}`
+		plannerCostOnly = `{"session_id":"planner-session","agent":"codex",` +
+			`"has_token_data":false,"has_cost":true,"cost_usd":0.13}`
+		implementation = `{"session_id":"implementation-session","agent":"codex",` +
+			`"has_token_data":true,"input_tokens":200,"total_output_tokens":25,"has_cost":true,"cost_usd":0.29}`
+	)
+	storedUsage := func(sessionIDs string) func(*testing.T, *storage.DB, *storage.ReviewJob) {
+		return func(t *testing.T, db *storage.DB, job *storage.ReviewJob) {
+			require.NoError(t, db.SaveJobTokenUsage(job.ID, "implementation-session",
+				`{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":[`+sessionIDs+`],"expected_provider_sessions":2}`))
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		seed func(*testing.T, *storage.DB, *storage.ReviewJob)
+		// planner is the agentsview record for the planner session; empty
+		// means agentsview does not know it.
+		planner          string
+		updated, skipped int
+		wantSessionIDs   []string
+		wantCost         float64
+	}{
+		{
+			name: "aggregates plan phase sessions", planner: plannerWithCounts, updated: 1,
+			wantSessionIDs: []string{"planner-session", "implementation-session"}, wantCost: 0.42,
+		},
+		{
+			name: "preserves stored counts when plan phase has no counts", planner: plannerCostOnly, updated: 1,
+			seed: storedUsage(`"planner-session","implementation-session"`), wantCost: 0.42,
+		},
+		{
+			name: "ignores partial plan log counts when fetching cost", planner: plannerCostOnly, updated: 1,
+			seed: func(t *testing.T, _ *storage.DB, job *storage.ReviewJob) {
+				writeCodexUsageLog(t, job, "implementation-session", 200, 0, 25)
+			},
+			wantCost: 0.42,
+		},
+		{
+			name: "does not price incomplete plan phase sessions", skipped: 1,
+			seed: storedUsage(`"implementation-session","planner-session"`),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			server, db, dir := newTestServer(t)
+			repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
+			require.NoError(t, err)
+			commit, err := db.GetOrCreateCommit(repo.ID, "plan-usage", "test", "plan usage", time.Now())
+			require.NoError(t, err)
+			job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
+			if tc.seed != nil {
+				tc.seed(t, db, job)
+			}
+			sessions := map[string]string{"implementation-session": implementation}
+			if tc.planner != "" {
+				sessions["planner-session"] = tc.planner
+			}
+			requested, usageServer := configurePlanUsageEndpoint(t, server, sessions)
+			t.Cleanup(usageServer.Close)
 
-	requested, usageServer := configurePlanUsageEndpoint(t, server, map[string]string{
-		"planner-session": `{"session_id":"planner-session","agent":"codex",` +
-			`"has_token_data":true,"input_tokens":100,"total_output_tokens":15,` +
-			`"has_cost":true,"cost_usd":0.13}`,
-		"implementation-session": `{"session_id":"implementation-session","agent":"codex",` +
-			`"has_token_data":true,"input_tokens":200,"total_output_tokens":25,` +
-			`"has_cost":true,"cost_usd":0.29}`,
-	})
-	t.Cleanup(usageServer.Close)
+			response := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": false})
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var report ScanTokenUsageReport
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &report))
+			assert.Equal(tc.updated, report.Updated)
+			assert.Equal(tc.skipped, report.Skipped)
+			assert.ElementsMatch([]string{"planner-session", "implementation-session"}, *requested)
 
-	response := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": false})
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var report ScanTokenUsageReport
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &report))
-	assert.Equal(t, 1, report.Updated)
-	assert.ElementsMatch(t, []string{"planner-session", "implementation-session"}, *requested)
-
-	updated, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	usage := tokens.ParseJSON(updated.TokenUsage)
-	require.NotNil(t, usage)
-	assert.Equal(t, int64(300), usage.InputTokens)
-	assert.Equal(t, int64(40), usage.OutputTokens)
-	assert.Equal(t, []string{"planner-session", "implementation-session"}, usage.ProviderSessionIDs)
-	assert.Equal(t, 2, usage.ExpectedProviderSessions)
-	assert.True(t, usage.HasCost)
-	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
-}
-
-func TestBackfillTokensPreservesStoredCountsWhenPlanPhaseHasNoCounts(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	server, db, dir := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
-	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "plan-usage", "test", "plan usage", time.Now())
-	require.NoError(t, err)
-	job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
-	require.NoError(t, db.SaveJobTokenUsage(job.ID, "implementation-session",
-		`{"input_tokens":300,"total_output_tokens":40,`+
-			`"provider_session_ids":["planner-session","implementation-session"],`+
-			`"expected_provider_sessions":2}`))
-
-	requested, usageServer := configurePlanUsageEndpoint(t, server, map[string]string{
-		"planner-session": `{"session_id":"planner-session","agent":"codex",` +
-			`"has_token_data":false,"has_cost":true,"cost_usd":0.13}`,
-		"implementation-session": `{"session_id":"implementation-session","agent":"codex",` +
-			`"has_token_data":true,"input_tokens":200,"total_output_tokens":25,` +
-			`"has_cost":true,"cost_usd":0.29}`,
-	})
-	t.Cleanup(usageServer.Close)
-
-	response := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": false})
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var report ScanTokenUsageReport
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &report))
-	assert.Equal(t, 1, report.Updated)
-	assert.ElementsMatch(t, []string{"planner-session", "implementation-session"}, *requested)
-
-	updated, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	usage := tokens.ParseJSON(updated.TokenUsage)
-	require.NotNil(t, usage)
-	assert.Equal(t, int64(300), usage.InputTokens)
-	assert.Equal(t, int64(40), usage.OutputTokens)
-	assert.True(t, usage.HasCost)
-	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
-}
-
-func TestBackfillTokensIgnoresPartialPlanLogCountsWhenFetchingCost(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	server, db, dir := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
-	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "plan-log-usage", "test", "plan log usage", time.Now())
-	require.NoError(t, err)
-	job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
-	writeCodexUsageLog(t, job, "implementation-session", 200, 0, 25)
-
-	requested, usageServer := configurePlanUsageEndpoint(t, server, map[string]string{
-		"planner-session": `{"session_id":"planner-session","agent":"codex",` +
-			`"has_token_data":false,"has_cost":true,"cost_usd":0.13}`,
-		"implementation-session": `{"session_id":"implementation-session","agent":"codex",` +
-			`"has_token_data":true,"input_tokens":200,"total_output_tokens":25,` +
-			`"has_cost":true,"cost_usd":0.29}`,
-	})
-	t.Cleanup(usageServer.Close)
-
-	response := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": false})
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var report ScanTokenUsageReport
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &report))
-	assert.Equal(t, 1, report.Updated)
-	assert.ElementsMatch(t, []string{"planner-session", "implementation-session"}, *requested)
-
-	updated, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	usage := tokens.ParseJSON(updated.TokenUsage)
-	require.NotNil(t, usage)
-	assert.Equal(t, int64(300), usage.InputTokens)
-	assert.Equal(t, int64(40), usage.OutputTokens)
-	assert.Equal(t, 2, usage.ExpectedProviderSessions)
-	assert.True(t, usage.HasCost)
-	assert.InDelta(t, 0.42, usage.CostUSD, 1e-9)
-}
-
-func TestBackfillTokensDoesNotPriceIncompletePlanPhaseSessions(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	server, db, dir := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
-	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "plan-usage", "test", "plan usage", time.Now())
-	require.NoError(t, err)
-	job := enqueuePlanUsageCandidate(t, db, repo.ID, commit.ID)
-	require.NoError(t, db.SaveJobTokenUsage(job.ID, "implementation-session",
-		`{"input_tokens":300,"total_output_tokens":40,`+
-			`"provider_session_ids":["implementation-session","planner-session"],`+
-			`"expected_provider_sessions":2}`))
-
-	requested, usageServer := configurePlanUsageEndpoint(t, server, map[string]string{
-		"implementation-session": `{"session_id":"implementation-session","agent":"codex",` +
-			`"has_token_data":true,"input_tokens":200,"total_output_tokens":25,` +
-			`"has_cost":true,"cost_usd":0.29}`,
-	})
-	t.Cleanup(usageServer.Close)
-
-	response := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": false})
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var report ScanTokenUsageReport
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &report))
-	assert.Equal(t, 0, report.Updated)
-	assert.Equal(t, 1, report.Skipped)
-	assert.ElementsMatch(t, []string{"planner-session", "implementation-session"}, *requested)
-
-	unchanged, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	usage := tokens.ParseJSON(unchanged.TokenUsage)
-	require.NotNil(t, usage)
-	assert.Equal(t, int64(300), usage.InputTokens)
-	assert.Equal(t, int64(40), usage.OutputTokens)
-	assert.False(t, usage.HasCost)
-	assert.Zero(t, usage.CostUSD)
+			after, err := db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			usage := tokens.ParseJSON(after.TokenUsage)
+			require.NotNil(t, usage)
+			assert.Equal(int64(300), usage.InputTokens)
+			assert.Equal(int64(40), usage.OutputTokens)
+			assert.Equal(2, usage.ExpectedProviderSessions)
+			if tc.wantSessionIDs != nil {
+				assert.Equal(tc.wantSessionIDs, usage.ProviderSessionIDs)
+			}
+			if tc.wantCost == 0 {
+				assert.False(usage.HasCost)
+				assert.Zero(usage.CostUSD)
+			} else {
+				assert.True(usage.HasCost)
+				assert.InDelta(tc.wantCost, usage.CostUSD, 1e-9)
+			}
+		})
+	}
 }
 
 func enqueuePlanUsageCandidate(t *testing.T, db *storage.DB, repoID, commitID int64) *storage.ReviewJob {
@@ -400,6 +329,8 @@ func writeCodexUsageLog(
 			fmt.Sprintf("%d", cached)+`,"output_tokens":`+
 			fmt.Sprintf("%d", output)+`}}`+"\n",
 	), 0o600))
+	// Filesystem write timestamps can lag the nanosecond-precision job start,
+	// so give the current-attempt log an explicit, whole-second timestamp.
 	require.NotNil(t, job.StartedAt)
 	logTime := job.StartedAt.Add(time.Second).Truncate(time.Second)
 	require.NoError(t, os.Chtimes(logPath, logTime, logTime))
@@ -574,9 +505,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/sync/status", nil)
-	response := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(response, req)
+	response := serveHuma(t, server, http.MethodGet, "/api/sync/status", nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result SyncStatusOutput
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result.Body))

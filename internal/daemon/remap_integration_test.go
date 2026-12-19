@@ -5,7 +5,6 @@ package daemon
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -60,14 +59,9 @@ func (ctx *remapContext) seedCompletedReview(t *testing.T) {
 		Agent:    "test",
 		PatchID:  ctx.patchID,
 	})
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
+	require.NoError(t, err, "EnqueueJob")
 
-			// Claim and complete job
-		}, "EnqueueJob: %v", err)
-	}
-
+	// Claim and complete job
 	_, err = ctx.db.ClaimJob("worker-int")
 	require.NoError(t, err, "ClaimJob")
 	err = testutil.CompleteReviewFixture(ctx.db, job.ID, "test", "prompt", "LGTM - no issues found")
@@ -100,18 +94,12 @@ func executeRemapRequest(t *testing.T, ctx *remapContext, newSHA string) remapRe
 			},
 		},
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData)
-	w := httptest.NewRecorder()
-	ctx.server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(ctx.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/remap", reqData))
 
 	require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
 
 	var result remapResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, err)
-	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 	return result
 }
 
