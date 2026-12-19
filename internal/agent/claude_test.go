@@ -424,6 +424,19 @@ func TestClaudeReviewWiresBuildClaudeEnv(t *testing.T) {
 	assert.Contains(t, env, "CLAUDE_CODE_ENTRYPOINT=roborev")
 }
 
+func TestClaudeReviewRejectsProxyTokenControlChars(t *testing.T) {
+	// Review must fail before launching claude when the proxy token would
+	// produce a malformed auth header.
+	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "sk-proxy\nbad")
+	SetAnthropicAPIKey("")
+	t.Cleanup(func() { SetAnthropicAPIKey("") })
+
+	missing := filepath.Join(t.TempDir(), "claude")
+	a := NewClaudeAgent(missing).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
+	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
+	require.ErrorContains(t, err, "control characters")
+}
+
 func TestClaudeReviewRejectsInvalidSpecs(t *testing.T) {
 	// Review must surface parser errors so malformed specs fail fast instead
 	// of silently falling back to native routing or leaking credentials.
