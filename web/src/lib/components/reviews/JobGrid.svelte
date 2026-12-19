@@ -30,24 +30,41 @@
   let hover: { repo: number; id: number } | undefined;
   let layout = $state.raw<ReturnType<typeof measureLayout>>();
 
+  export function isHeld() {
+    return !!layout;
+  }
+
+  const tileId = (tile: Element) => Number(tile.getAttribute("data-grid-id"));
+
+  function measureRow(
+    section: Element,
+    sizes: Map<number, DOMRect>,
+    target: number,
+  ) {
+    const ids: number[] = [];
+    for (const tile of section.getElementsByClassName("job")) {
+      const id = tileId(tile);
+      ids.push(id);
+      sizes.set(id, tile.getBoundingClientRect());
+      if (id === target) break;
+    }
+    return {
+      ids,
+      height: section.getBoundingClientRect().height,
+      heading: section.querySelector("h3")!.getBoundingClientRect().height,
+    };
+  }
+
   // Measure only on the first refresh under a stationary mouse. Keep the
   // slots through the pointer, never the old job data.
   function measureLayout(grid: HTMLElement, target: number) {
-    const rows = new SvelteMap<number, { ids: number[]; height: number }>();
+    const rows = new SvelteMap<number, ReturnType<typeof measureRow>>();
     const sizes = new SvelteMap<number, DOMRect>();
+    const height = grid.getBoundingClientRect().height;
     for (const section of grid.children) {
-      const ids: number[] = [];
-      rows.set(Number(section.getAttribute("data-repo-id")), {
-        ids,
-        height: section.getBoundingClientRect().height,
-      });
-      for (const tile of section.getElementsByClassName("job")) {
-        const id = Number(tile.getAttribute("data-grid-id"));
-        ids.push(id);
-        sizes.set(id, tile.getBoundingClientRect());
-        if (id === target)
-          return { rows, sizes, height: grid.getBoundingClientRect().height };
-      }
+      const row = measureRow(section, sizes, target);
+      rows.set(Number(section.getAttribute("data-repo-id")), row);
+      if (sizes.has(target)) return { rows, sizes, height, section };
     }
   }
 
@@ -55,6 +72,12 @@
     hover = undefined;
     layout = undefined;
   }
+
+  // An explicit toggle must reveal the panel even above the pointer.
+  $effect.pre(() => {
+    void jobs.getExpandedPanels();
+    releaseHover();
+  });
 
   $effect.pre(() => {
     const current = latest;
@@ -81,17 +104,31 @@
       }
       const fresh = new Map(row.map((job) => [job.id, job]));
       const slots = ids.map((id) => fresh.get(id) ?? { id });
-      if (repo === target) {
-        const end = row.findIndex((job) => job.id === hoveredId);
-        for (const job of row.slice(end + 1))
-          if (!layout.sizes.has(job.id)) slots.push(job);
-      }
+      // Defer new prepends, but keep previously visible tiles that sorted
+      // across the pointer, including a focused button.
+      if (repo === target) appendVisible(slots, row, hoveredId, layout);
       result.set(repo, slots);
     }
     for (const [repo, row] of latest)
       if (!result.has(repo)) result.set(repo, row);
     return result;
   });
+
+  function appendVisible(
+    slots: (ReviewJob | { id: number })[],
+    row: ReviewJob[],
+    target: number,
+    held: NonNullable<typeof layout>,
+  ) {
+    const end = row.findIndex((job) => job.id === target);
+    for (const job of row.slice(end + 1))
+      if (!held.sizes.has(job.id)) slots.push(job);
+    const crossing = row.slice(0, end).filter((job) => !held.sizes.has(job.id));
+    if (!crossing.length) return;
+    const tiles = held.section.getElementsByClassName("job");
+    const shown = new Set(Array.from(tiles, tileId));
+    for (const job of crossing) if (shown.has(job.id)) slots.push(job);
+  }
 
   // A keyed trigger can move without resizing or scrolling. Notify Kit's
   // scroll listener after the new positions have been laid out.
@@ -224,6 +261,7 @@
 >
   {#each groups as [repoId, row] (repoId)}
     {@const head = latest.get(repoId)?.[0]}
+    {@const held = layout?.rows.get(repoId)}
     {@const label =
       head &&
       repoDisplayName(
@@ -235,9 +273,15 @@
       data-repo-id={repoId}
       aria-label={label}
       aria-hidden={!head}
-      style:height={head ? undefined : layout?.rows.get(repoId)?.height + "px"}
+      style:height={head ? undefined : held?.height + "px"}
     >
-      <h3>{label}</h3>
+      <h3
+        title={label}
+        style:height={held && held.heading + "px"}
+        class:held={!!held}
+      >
+        {label}
+      </h3>
       <div class="tiles">
         {#each row as job (job.id)}
           {@const size = layout?.sizes.get(job.id)}
@@ -338,6 +382,11 @@
     font-weight: 600;
     line-height: 28px;
     overflow-wrap: anywhere;
+  }
+  h3.held {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   .tiles,
   .job,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import type { ReviewJob } from "../../src/lib/api/generated/models";
 import {
@@ -17,6 +17,141 @@ import {
   scrollJobsToEnd,
   selectStatus,
 } from "./support";
+
+async function holdUpdate(page: Page, id: number) {
+  const stream = Promise.withResolvers<void>();
+  // Hold reconnects until teardown so only this event triggers a refresh.
+  await page.route("**/api/stream/events", () => {});
+  await page.route(
+    "**/api/stream/events",
+    async (route) => {
+      await stream.promise;
+      await route.fulfill({
+        contentType: "application/x-ndjson",
+        body:
+          JSON.stringify({
+            type: "review.updated",
+            job_id: id,
+            ts: "2026-08-04T13:00:00Z",
+            repo: "new",
+            repo_name: "new",
+            sha: "abc",
+          }) + "\n",
+      });
+    },
+    { times: 1 },
+  );
+  return stream;
+}
+
+test.describe("Reviews grid refresh", () => {
+  for (const action of ["click", "Enter"]) {
+    test(
+      action + " preserves its target across status and heading changes",
+      async ({ page }) => {
+        await page.setViewportSize({ width: 900, height: 820 });
+        const stream = await holdUpdate(page, 48);
+        let updated = false;
+        await page.route("**/api/jobs?**", async (route) => {
+          const params = new URL(route.request().url()).searchParams;
+          if (params.get("sort") !== "status") return route.continue();
+          const ids = updated ? [47, 48, 49, 50] : [47, 49, 48];
+          const rows = ids.map((id): ReviewJob => {
+            const repo = id === 47 ? 1 : id === 50 ? 3 : 2;
+            return {
+              ...makeJob(id),
+              repo_id: repo,
+              repo_name: repo === 2 ? "worker" : "api",
+              repo_path: "/example/projects/libraries/project-" + repo + "/api",
+              status: id === 48 && !updated ? "running" : "done",
+              commit_subject: updated ? "Updated" : "Original",
+            };
+          });
+          await route.fulfill({ json: jobsPage(rows, {}) });
+        });
+        await openReviews(page);
+        await page
+          .getByRole("columnheader", { name: "Status" })
+          .getByRole("button")
+          .click();
+        await expect(jobRow(page, 48)).toContainText("running");
+        await page.getByRole("radio", { name: "Grid" }).click();
+        const focused = page.locator('[data-job-id="48"]');
+        const hovered = page.locator('[data-job-id="49"]');
+        await focused.focus();
+        await hovered.hover();
+        await expect(page.getByRole("tooltip")).toContainText("Original");
+        updated = true;
+        stream.resolve();
+        await expect(page.locator('[data-repo-id="1"] h3')).toContainText(
+          "libraries",
+        );
+        if (action === "click") {
+          await expect(page.getByRole("tooltip")).toContainText("Updated");
+          await page.mouse.down();
+          await page.mouse.up();
+          await expect(page).toHaveURL(/\/reviews\/49$/);
+        } else {
+          await expect(focused).toBeFocused();
+          await expect(focused).toContainText("done");
+          await page.keyboard.press("Enter");
+          await expect(page).toHaveURL(/\/reviews\/48$/);
+          await page.keyboard.press("Escape");
+          await expect(focused).toBeFocused();
+        }
+      },
+    );
+  }
+
+  test("keyboard expansion reveals members while another repository is hovered", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1780, height: 1200 });
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    await page.locator('[data-job-id="56"]').focus();
+    await page.locator('[data-job-id="44"]').hover();
+    await expect(page.getByRole("tooltip")).toContainText("Fixture change 44");
+    await page.keyboard.press("ArrowRight");
+    await expect(
+      page.getByRole("button", { name: "Collapse panel" }),
+    ).toBeVisible();
+    await expect(page.locator('[data-job-id="54"]')).toBeVisible();
+  });
+
+  test("waits for visible progress before paging again under hover", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1550, height: 950 });
+    const ready = Promise.withResolvers<void>();
+    const rows = Array.from({ length: 150 }, (_, i) => ({
+      ...makeJob(150 - i),
+      repo_id: i === 1 ? 2 : 1,
+    }));
+    const pages: string[] = [];
+    await page.route("**/api/jobs?**", async (route) => {
+      const cursor =
+        new URL(route.request().url()).searchParams.get("cursor") ?? undefined;
+      if (cursor) {
+        pages.push(cursor);
+        await ready.promise;
+      }
+      await route.fulfill({ json: jobsPage(rows, { cursor }) });
+    });
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    await page.locator('[data-job-id="149"]').hover();
+    await expect(page.getByRole("tooltip")).toContainText("deadbeef149");
+    ready.resolve();
+    await expect(
+      page.getByRole("button", { name: "Load more jobs" }),
+    ).toBeVisible();
+    expect(pages).toEqual(["50"]);
+    await page.mouse.move(0, 0);
+    await expect(page.locator(".tile")).toHaveCount(150);
+    expect(pages).toEqual(["50", "100"]);
+  });
+});
 
 test.describe("Reviews grid", () => {
   test("table navigation starts at the row reached by Tab", async ({
@@ -238,28 +373,7 @@ test.describe("Reviews grid", () => {
         let fail = outage || scenario === "retry" || scenario === "stale";
         const pending = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
-        const stream = Promise.withResolvers<void>();
-        // Hold reconnects until teardown so only this event triggers a refresh.
-        await page.route("**/api/stream/events", () => {});
-        await page.route(
-          "**/api/stream/events",
-          async (route) => {
-            await stream.promise;
-            await route.fulfill({
-              contentType: "application/x-ndjson",
-              body:
-                JSON.stringify({
-                  type: "review.updated",
-                  job_id: size + 1,
-                  ts: "2026-08-04T13:00:00Z",
-                  repo: "new",
-                  repo_name: "new",
-                  sha: "abc",
-                }) + "\n",
-            });
-          },
-          { times: 1 },
-        );
+        const stream = await holdUpdate(page, size + 1);
         let refreshed = false;
         let opened = false;
         const cursorRequests: string[] = [];

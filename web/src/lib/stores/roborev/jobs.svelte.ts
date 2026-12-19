@@ -1063,9 +1063,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     highlightedJobId = parent?.id;
   }
 
-  function isPanelExpanded(runUuid: string): boolean {
-    return expandedPanels[runUuid] === true;
-  }
+  const isPanelExpanded = (runUuid: string) => expandedPanels[runUuid] === true;
 
   function getPanelMembers(runUuid: string): ReviewJob[] | undefined {
     return panelMembers[runUuid];
@@ -1391,6 +1389,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     getJobs,
     getVisibleJobs,
     getGridGroups: () => gridGroups,
+    getExpandedPanels: (): Readonly<typeof expandedPanels> => expandedPanels,
     getPageScope: () => pageScope,
     trackGridAnchor,
     getGridOpener: () => gridOpener,

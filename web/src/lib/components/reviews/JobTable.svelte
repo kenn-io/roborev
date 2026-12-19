@@ -45,6 +45,8 @@
   let tableHead = $state<HTMLTableSectionElement>();
   let sentinel = $state<HTMLDivElement>();
   let manualPage = $state(false);
+  let grid = $state<ReturnType<typeof JobGrid>>();
+  const held = $derived(grid?.isHeld());
 
   const failure = $derived(jobsStore?.getError());
   const canLoadMore = $derived(
@@ -99,9 +101,8 @@
   // request.
   $effect(() => {
     if (!canLoadMore || !scroller || !sentinel) return;
-    // A page can grow above a scrolled grid and leave the sentinel in
-    // exactly the same place. Wait for re-entry or an explicit request.
-    let waitForExit = !!onGridOpen && scroller.scrollTop > 0;
+    // Held rows can leave the sentinel in view even at scroll top.
+    let waitForExit = held || (!!onGridOpen && scroller.scrollTop > 0);
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) {
@@ -245,6 +246,7 @@
         {@render sortError()}
       {/if}
       <JobGrid
+        bind:this={grid}
         {scroller}
         stale={!!staleGrid}
         onopen={onGridOpen}
