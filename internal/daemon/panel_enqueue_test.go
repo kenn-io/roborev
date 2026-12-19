@@ -484,121 +484,82 @@ func TestEnqueuePanelWhenDefaultAgentUnavailable(t *testing.T) {
 	assert.Equal(storage.JobTypeSynthesis, synth.JobType)
 }
 
-func TestEnqueuePanelMemberUsesBackupModelWhenPreferredUnavailable(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
-
-	const panelWithBackup = `
-review_backup_agent = "test"
-review_backup_model = "backup-model"
-
-[acp.unavailable-primary]
-command = "roborev-missing-panel-primary"
-
+// TestEnqueuePanelResolvesMemberExecution checks the agent and model stored on
+// a single panel member for each way a member's execution is resolved.
+func TestEnqueuePanelResolvesMemberExecution(t *testing.T) {
+	const backup = "review_backup_agent = \"test\"\nreview_backup_model = \"backup-model\"\n"
+	const goose = "review_model = \"foreign-workflow-model\"\n\n" +
+		"[acp.goose]\ncommand = \"goose-panel-acp\"\nmodel = \"goose-model\"\n"
+	for _, tc := range []struct {
+		name string
+		// global holds top-level settings; member holds the subagent's.
+		global, member       string
+		wantAgent, wantModel string
+	}{
+		{
+			name: "unavailable member fails over to the backup model",
+			global: backup + "\n[acp.unavailable-primary]\n" +
+				"command = \"roborev-missing-panel-primary\"\n",
+			member:    "agent = \"acp.unavailable-primary\"\nreview_type = \"default\"",
+			wantAgent: "test", wantModel: "backup-model",
+		},
+		{
+			name: "member model does not survive failover",
+			global: backup + "\n[acp.explicit-model-unavailable]\n" +
+				"command = \"roborev-missing-panel-explicit-model\"\n",
+			member: "agent = \"acp.explicit-model-unavailable\"\n" +
+				"model = \"primary-only-model\"\nreview_type = \"default\"",
+			wantAgent: "test", wantModel: "backup-model",
+		},
+		{
+			name:      "named ACP member replaces the inherited workflow model",
+			global:    goose,
+			member:    "agent = \"acp.goose\"\nreview_type = \"default\"",
+			wantAgent: "acp.goose", wantModel: "goose-model",
+		},
+		{
+			name:      "named ACP member keeps its own model",
+			global:    goose,
+			member:    "agent = \"acp.goose\"\nmodel = \"member-model\"\nreview_type = \"default\"",
+			wantAgent: "acp.goose", wantModel: "member-model",
+		},
+		{
+			name:      "lookahead member resolves from analyze config",
+			global:    "[analyze.lookahead]\nagent = \"test\"\nmodel = \"lookahead-model\"\n",
+			member:    "review_type = \"lookahead\"",
+			wantAgent: "test", wantModel: "lookahead-model",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			t.Cleanup(testutil.MockExecutable(t, "goose-panel-acp", 0))
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", tc.global+`
 [review]
 default_panel = "solo"
 
 [review.subagents.only]
-agent = "acp.unavailable-primary"
-review_type = "default"
+`+tc.member+`
 
 [review.panels.solo]
 members = ["only"]
 synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelWithBackup)
-	repo.CommitFile("a.txt", "a", "add a")
+`)
+			repo.CommitFile("a.txt", "a", "add a")
 
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
+			resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
+				RepoPath: repo.Path(),
+				GitRef:   "HEAD",
+				Agent:    "test",
+			})
 
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal("test", members[0].Agent)
-	assert.Equal("backup-model", members[0].Model)
-}
-
-func TestEnqueuePanelExplicitModelUsesBackupModelAfterFailover(t *testing.T) {
-	server, db, _ := newTestServer(t)
-
-	const panelWithBackup = `
-review_backup_agent = "test"
-review_backup_model = "backup-model"
-
-[acp.explicit-model-unavailable]
-command = "roborev-missing-panel-explicit-model"
-
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-agent = "acp.explicit-model-unavailable"
-model = "primary-only-model"
-review_type = "default"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelWithBackup)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "test", members[0].Agent)
-	assert.Equal(t, "backup-model", members[0].Model)
-}
-
-func TestEnqueuePanelNamedACPMemberReplacesInheritedWorkflowModel(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	t.Cleanup(testutil.MockExecutable(t, "goose-panel-acp", 0))
-
-	const panelConfig = `
-review_model = "foreign-workflow-model"
-
-[acp.goose]
-command = "goose-panel-acp"
-model = "goose-model"
-
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-agent = "acp.goose"
-review_type = "default"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelConfig)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "acp.goose", members[0].Agent)
-	assert.Equal(t, "goose-model", members[0].Model)
+			members, err := db.GetPanelMembers(resp.PanelRunUUID)
+			require.NoError(t, err)
+			require.Len(t, members, 1)
+			assert.Equal(t, tc.wantAgent, members[0].Agent)
+			assert.Equal(t, tc.wantModel, members[0].Model)
+		})
+	}
 }
 
 func TestEnqueueStoresNamedACPAgentIdentities(t *testing.T) {
@@ -731,89 +692,6 @@ synthesis_agent = "test"
 			assert.Empty(t, jobs)
 		})
 	}
-}
-
-func TestEnqueuePanelNamedACPMemberPreservesExplicitModel(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	t.Cleanup(testutil.MockExecutable(t, "goose-panel-explicit", 0))
-
-	const panelConfig = `
-review_model = "foreign-workflow-model"
-
-[acp.goose]
-command = "goose-panel-explicit"
-model = "goose-model"
-
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-agent = "acp.goose"
-model = "member-model"
-review_type = "default"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelConfig)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "member-model", members[0].Model)
-}
-
-// TestEnqueuePanelLookaheadMemberUsesAnalyzeConfig verifies that a lookahead
-// panel member with no explicit agent resolves its agent/model from the generic
-// per-type [analyze.lookahead] config. The lookahead review type carries no
-// bespoke workflow fields, so this exercises the generic override path: if the
-// member's review type did not key into [analyze.lookahead], the agent/model
-// would fall back to the generic defaults instead.
-func TestEnqueuePanelLookaheadMemberUsesAnalyzeConfig(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
-
-	const panelWithAnalyzeLookahead = `
-[analyze.lookahead]
-agent = "test"
-model = "lookahead-model"
-
-[review]
-default_panel = "solo"
-
-[review.subagents.only]
-review_type = "lookahead"
-
-[review.panels.solo]
-members = ["only"]
-synthesis_agent = "test"
-`
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelWithAnalyzeLookahead)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	resp := enqueuePanelViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-	})
-
-	members, err := db.GetPanelMembers(resp.PanelRunUUID)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal("test", members[0].Agent,
-		"lookahead member should resolve its agent from [analyze.lookahead]")
-	assert.Equal("lookahead-model", members[0].Model,
-		"lookahead member should resolve its model from [analyze.lookahead]")
 }
 
 func TestEnqueuePanelOmittedMemberAgentAutoDetectDoesNotInheritRequestedModel(t *testing.T) {
