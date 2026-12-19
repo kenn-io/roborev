@@ -1,7 +1,50 @@
-import { describe, expect, it } from "vitest";
-import { renderMarkdown, renderMarkdownSync } from "@kenn-io/roborev-ui";
+import { render } from "@testing-library/svelte";
+import { describe, expect, it, vi } from "vitest";
+import {
+  ReviewContent,
+  renderMarkdown,
+  renderMarkdownSync,
+  reviewMarkdownRenderer,
+} from "@kenn-io/roborev-ui";
 
 describe("Roborev markdown rendering", () => {
+  it("shows the current review while highlighting loads", async () => {
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
+    const highlight = vi
+      .spyOn(reviewMarkdownRenderer, "render")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    try {
+      const view = render(ReviewContent, { output: "**first**" });
+      expect(view.getByText("first")).toBeVisible();
+      first.resolve("<p>highlighted first</p>");
+      await view.findByText("highlighted first");
+
+      await view.rerender({ output: "**second**" });
+      expect(view.queryByText("highlighted first")).toBeNull();
+      expect(view.getByText("second")).toBeVisible();
+      second.resolve("<p>highlighted second</p>");
+      await view.findByText("highlighted second");
+      expect(view.queryByText("second")).toBeNull();
+    } finally {
+      highlight.mockRestore();
+    }
+  });
+
+  it("keeps the aspect ratio of wide images with explicit dimensions", async () => {
+    const view = render(ReviewContent, {
+      output: '<img src="/screen.png" width="1200" height="600" alt="Screen">',
+    });
+    const image = await view.findByAltText("Screen");
+    expect(image).toHaveAttribute("height", "600");
+    // jsdom omits the presentational hint a browser derives from height.
+    const hint = document.createElement("style");
+    hint.textContent = ':where(img[height="600"]) { height: 600px; }';
+    view.container.append(hint);
+    expect(getComputedStyle(image).height).toBe("auto");
+  });
+
   it("renders mermaid fences as mermaid diagram targets", async () => {
     const html = await renderMarkdown("```mermaid\ngraph TD\n  A --> B\n```");
 
