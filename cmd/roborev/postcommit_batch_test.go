@@ -154,9 +154,7 @@ func TestPostCommitBatchStateKeepsBranchesSeparate(t *testing.T) {
 	two := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
 	assert.Equal(t, base, two.Checkpoint)
 
-	state, exists, err := loadPostCommitBatchState(two.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.Equal(t, base, state.Branches["feature-one"].Checkpoint)
 	assert.Equal(t, base, state.Branches["feature-two"].Checkpoint)
 }
@@ -181,9 +179,7 @@ func TestPlanPostCommitBatchMigratesCheckpointAfterBranchRename(t *testing.T) {
 	assert.Equal(t, 3, renamed.Pending)
 	assert.Equal(t, base, renamed.Checkpoint)
 	assert.Equal(t, base+".."+head, renamed.AccumulatedRef())
-	state, exists, err := loadPostCommitBatchState(renamed.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.NotContains(t, state.Branches, "old-name")
 	assert.Equal(t, base, state.Branches["new-name"].Checkpoint)
 }
@@ -196,10 +192,7 @@ func TestPlanPostCommitBatchMigratesRenamedBranchWithoutReflog(t *testing.T) {
 	first := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
 	require.Equal(t, base, first.Checkpoint)
 	repo.Run("branch", "-m", "new-name")
-	gitDir := repo.Run("rev-parse", "--git-dir")
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repo.Dir, gitDir)
-	}
+	gitDir := repo.Run("rev-parse", "--absolute-git-dir")
 	// Expired or pruned reflogs must not cost the renamed branch its pending
 	// range: migration relies only on the orphaned entry's recorded range
 	// lying on this branch's first-parent chain.
@@ -211,9 +204,7 @@ func TestPlanPostCommitBatchMigratesRenamedBranchWithoutReflog(t *testing.T) {
 	assert.Equal(t, base, renamed.Checkpoint)
 	assert.Equal(t, 2, renamed.Pending)
 	assert.Equal(t, base+".."+head, renamed.AccumulatedRef())
-	state, exists, err := loadPostCommitBatchState(renamed.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.NotContains(t, state.Branches, "old-name")
 	assert.Equal(t, base, state.Branches["new-name"].Checkpoint)
 }
@@ -234,9 +225,7 @@ func TestPlanPostCommitBatchMigratesAcrossConsecutiveRenames(t *testing.T) {
 	assert.Equal(t, base, renamed.Checkpoint)
 	assert.Equal(t, 2, renamed.Pending)
 	assert.Equal(t, base+".."+head, renamed.AccumulatedRef())
-	state, exists, err := loadPostCommitBatchState(renamed.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.NotContains(t, state.Branches, "old")
 	assert.NotContains(t, state.Branches, "middle")
 	assert.Equal(t, base, state.Branches["new"].Checkpoint)
@@ -269,9 +258,7 @@ func TestPlanPostCommitBatchRecreatedSourceKeepsPendingRange(t *testing.T) {
 		"the renamed branch must inherit the handed-off pre-rename range")
 	assert.Equal(2, renamed.Pending)
 	assert.Equal(base+".."+head, renamed.AccumulatedRef())
-	state, exists, err := loadPostCommitBatchState(renamed.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.Equal(base, state.Branches["old"].Checkpoint,
 		"the recreated branch keeps tracking its own commits")
 	assert.Equal(base, state.Branches["new"].Checkpoint)
@@ -297,9 +284,7 @@ func TestPlanPostCommitBatchParentDoesNotStealRenamedBranchRange(t *testing.T) {
 	repo.CommitFile("m1.txt", "m1", "m1")
 	parent := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
 	require.Equal(t, mainPlan.Checkpoint, parent.Checkpoint)
-	state, exists, err := loadPostCommitBatchState(parent.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	require.Equal(t, baseTwo, state.Branches["work"].Checkpoint,
 		"the parent must leave the renamed branch's pending range alone")
 
@@ -341,9 +326,7 @@ func TestPlanPostCommitBatchForkAtEarlierTipDoesNotEatLaterCommits(
 	assert := assert.New(t)
 	assert.Equal(wOne, fork.Checkpoint)
 	assert.Equal(1, fork.Pending)
-	state, exists, err := loadPostCommitBatchState(fork.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.Equal(base, state.Branches["work"].Checkpoint)
 	assert.Equal(wThree, state.Branches["work"].Tip,
 		"the recorded tip must track every pending commit")
@@ -479,10 +462,7 @@ func TestPlanPostCommitBatchPreservesCheckpointAfterReflogPruning(t *testing.T) 
 	initial := planPostCommitBatch(t.Context(), repo.Dir, 5, false)
 	require.Equal(t, base, initial.Checkpoint)
 
-	gitDir := repo.Run("rev-parse", "--git-dir")
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repo.Dir, gitDir)
-	}
+	gitDir := repo.Run("rev-parse", "--absolute-git-dir")
 	require.NoError(t, os.Remove(filepath.Join(
 		gitDir, "logs", "refs", "heads", "feature",
 	)))
@@ -695,9 +675,7 @@ func TestPlanPostCommitBatchDisabledClearsExistingStateAfterDrain(t *testing.T) 
 	assert.Equal(t, first.Checkpoint+".."+head, disabled.AccumulatedRef())
 	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, disabled))
 
-	state, exists, err := loadPostCommitBatchState(disabled.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.NotContains(t, state.Branches, "feature")
 }
 
@@ -711,9 +689,7 @@ func TestPlanPostCommitBatchDisabledDrainsOffChainCheckpoint(t *testing.T) {
 	repo.Run("checkout", "-b", "side", base)
 	side := repo.CommitFile("side.txt", "side", "side")
 	repo.Run("checkout", "feature")
-	state, exists, err := loadPostCommitBatchState(first.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	state.Branches["feature"] = postCommitBatchEntry{Checkpoint: side}
 	require.NoError(t, savePostCommitBatchState(first.statePath, state))
 
@@ -723,9 +699,7 @@ func TestPlanPostCommitBatchDisabledDrainsOffChainCheckpoint(t *testing.T) {
 	assert.True(t, disabled.Enabled)
 	assert.Equal(t, base+".."+head, disabled.AccumulatedRef())
 	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, disabled))
-	state, exists, err = loadPostCommitBatchState(disabled.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state = loadBatchState(t, repo.Dir)
 	assert.NotContains(t, state.Branches, "feature")
 }
 
@@ -766,9 +740,7 @@ func TestPlanPostCommitBatchRootCommitFailsOpen(t *testing.T) {
 	assert.True(t, decision.Ready)
 	assert.NotEmpty(t, decision.Reason)
 	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
-	state, exists, err := loadPostCommitBatchState(decision.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	branch := repo.Run("branch", "--show-current")
 	assert.Equal(t, head, state.Branches[branch].Checkpoint)
 }
@@ -802,9 +774,7 @@ func TestPlanPostCommitBatchRecoversOffChainCheckpoint(t *testing.T) {
 	repo.Run("checkout", "-b", "side", base)
 	side := repo.CommitFile("side.txt", "side", "side")
 	repo.Run("checkout", "feature")
-	state, exists, err := loadPostCommitBatchState(decision.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	state.Branches["feature"] = postCommitBatchEntry{Checkpoint: side}
 	require.NoError(t, savePostCommitBatchState(decision.statePath, state))
 
@@ -839,9 +809,7 @@ func TestPlanPostCommitBatchRecoversUnrelatedHistoryFromEmptyTree(t *testing.T) 
 	assert.Equal(root+"^", decision.Checkpoint)
 	assert.Equal(root+"^.."+head, decision.AccumulatedRef())
 	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, decision))
-	state, exists, err := loadPostCommitBatchState(decision.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.Equal(head, state.Branches["feature"].Checkpoint)
 }
 
@@ -949,9 +917,7 @@ func TestAdvancePostCommitBatchRepairPreservesOtherBranches(t *testing.T) {
 	repo.Run("checkout", "-b", "side", base)
 	side := repo.CommitFile("side.txt", "side", "side")
 	repo.Run("checkout", "feature-one")
-	state, exists, err := loadPostCommitBatchState(one.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	state.Branches["feature-one"] = postCommitBatchEntry{Checkpoint: side}
 	require.NoError(t, savePostCommitBatchState(one.statePath, state))
 
@@ -959,9 +925,7 @@ func TestAdvancePostCommitBatchRepairPreservesOtherBranches(t *testing.T) {
 	require.NotEmpty(t, repair.Reason)
 	require.NoError(t, advancePostCommitBatch(t.Context(), repo.Dir, repair))
 
-	state, exists, err = loadPostCommitBatchState(repair.statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state = loadBatchState(t, repo.Dir)
 	assert.Equal(t, repair.Head, state.Branches["feature-one"].Checkpoint)
 	assert.Equal(t, two.Checkpoint, state.Branches["feature-two"].Checkpoint)
 }

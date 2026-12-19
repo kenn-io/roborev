@@ -533,15 +533,8 @@ func fetchPanelRun(ctx context.Context, client *http.Client, addr string, runUUI
 	if err != nil {
 		return nil, nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("list panel run: server returned %s", resp.Status)
-	}
-
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
+	result, err := decodeDaemonResponse[jobsResponse](resp, "list panel run")
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -569,16 +562,8 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 	// Fetch by job ID
 	if resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &review.JobID}}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not fetch comments for job %d: %v\n", review.JobID, err)
-	} else if resp != nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			var result struct {
-				Responses []storage.Response `json:"responses"`
-			}
-			if json.UnmarshalRead(resp.Body, &result) == nil {
-				responses = result.Responses
-			}
-		}
+	} else if result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments"); err == nil {
+		responses = result.Responses
 	}
 
 	// Also fetch legacy commit-based comments and merge.
@@ -595,16 +580,8 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 	if legacyQuery != nil {
 		if resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: legacyQuery}); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not fetch legacy comments: %v\n", err)
-		} else if resp != nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var result struct {
-					Responses []storage.Response `json:"responses"`
-				}
-				if json.UnmarshalRead(resp.Body, &result) == nil {
-					responses = storage.MergeResponses(responses, result.Responses)
-				}
-			}
+		} else if result, err := decodeDaemonResponse[commentsResponse](resp, "fetch legacy comments"); err == nil {
+			responses = storage.MergeResponses(responses, result.Responses)
 		}
 	}
 

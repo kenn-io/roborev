@@ -1360,3 +1360,23 @@ func TestGlamourStyleRespectsColorMode(t *testing.T) {
 		assert.Equal(t, darkDocColor, *style.Document.Color)
 	})
 }
+
+func TestLooksLikeJSON(t *testing.T) {
+	for _, tt := range []struct {
+		input string
+		want  bool
+	}{
+		{`{"type":"assistant"}`, true},
+		{`  {"type":"tool"}`, true},
+		{`not json`, false},
+		{``, false},
+		{`[1,2,3]`, false},
+		{`{invalid}`, false},
+		// Valid JSON but no "type" field — should NOT match
+		{`{"foo":"bar"}`, false},
+		// Empty type — should NOT match
+		{`{"type":""}`, false},
+	} {
+		assert.Equal(t, tt.want, LooksLikeJSON(tt.input), "LooksLikeJSON(%q)", tt.input)
+	}
+}

@@ -206,7 +206,7 @@ func TestBuildFixPrompt(t *testing.T) {
 ## REFACTORING SUGGESTIONS
 - Extract method for repeated code`
 
-	prompt := buildFixPrompt(analysisType, analysisOutput)
+	prompt := buildFixPromptWithMetadata(analysisType, analysisOutput, config.FixCommitMetadata{})
 
 	assertContains(t, prompt, "refactor", "prompt should include analysis type name")
 	assertContains(t, prompt, "CODE SMELLS", "prompt should include analysis output")
@@ -315,9 +315,7 @@ func TestMarkJobClosed(t *testing.T) {
 
 func TestRunFixAgent(t *testing.T) {
 	tmpDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755); err != nil {
-		require.NoError(t, err, "MkdirAll: %v")
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".git"), 0o755))
 
 	cmd, output := newTestCmd(t)
 
@@ -335,7 +333,7 @@ func TestBuildCommitPrompt(t *testing.T) {
 		Description: "Find code duplication",
 	}
 
-	prompt := buildCommitPrompt(analysisType)
+	prompt := buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{})
 
 	// Should mention the analysis type
 	assert.Contains(t, prompt, "duplication", "prompt should reference the analysis type")

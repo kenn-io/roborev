@@ -137,50 +137,25 @@ func TestUninstallHookCmd(t *testing.T) {
 	}
 }
 
-func TestInstallHookCmdCreatesHooksDirectory(t *testing.T) {
+func TestInstallHookCmdCreatesHooks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test checks Unix exec bits, skipping on Windows")
 	}
 
 	repo := testutil.NewTestRepo(t)
 	repo.RemoveHooksDir()
-
 	_, err := os.Stat(repo.HooksDir)
 	require.ErrorIs(t, err, os.ErrNotExist, "hooks directory should not exist before test")
-
 	t.Cleanup(repo.Chdir())
 
 	installCmd := installHookCmd()
 	installCmd.SetArgs([]string{})
-	err = installCmd.Execute()
-
-	require.NoError(t, err, "install-hook command failed: %v")
-
-	_, err = os.Stat(repo.HooksDir)
-	require.NoError(t, err)
+	require.NoError(t, installCmd.Execute())
 
 	_, err = os.Stat(repo.HookPath)
 	require.NoError(t, err)
-}
-
-func TestInstallHookCmdCreatesPostRewriteHook(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test checks Unix exec bits, skipping on Windows")
-	}
-
-	repo := testutil.NewTestRepo(t)
-	repo.RemoveHooksDir()
-	t.Cleanup(repo.Chdir())
-
-	installCmd := installHookCmd()
-	installCmd.SetArgs([]string{})
-	err := installCmd.Execute()
-	require.NoError(t, err, "install-hook failed: %v")
-
-	prHookPath := filepath.Join(repo.HooksDir, "post-rewrite")
-	content, err := os.ReadFile(prHookPath)
-	require.NoError(t, err, "post-rewrite hook not created: %v")
-
+	content, err := os.ReadFile(filepath.Join(repo.HooksDir, "post-rewrite"))
+	require.NoError(t, err, "post-rewrite hook not created")
 	assert.Contains(t, string(content), "remap --quiet")
 	assert.Contains(t, string(content), githook.PostRewriteVersionMarker)
 }
@@ -218,57 +193,37 @@ func TestInstallHookRepairCmdRewritesCurrentManagedHooksOnly(t *testing.T) {
 	assert.Equal(t, customPostRewrite, string(postRewrite))
 }
 
-func TestInstallHookRepairCmdSkipsCurrentRepoWithoutManagedHook(t *testing.T) {
+// A post-commit hook that roborev does not manage is left alone, even when it
+// mentions roborev, and repair installs nothing next to it.
+func TestInstallHookRepairCmdSkipsUnmanagedHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test checks Unix exec bits, skipping on Windows")
 	}
 
-	newBinary := filepath.Join(t.TempDir(), "roborev-new")
-	require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	for name, customPostCommit := range map[string]string{
+		"custom hook":           "#!/bin/sh\necho custom\n",
+		"hook mentions roborev": "#!/bin/sh\n# roborev is handled elsewhere\necho custom\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			newBinary := filepath.Join(t.TempDir(), "roborev-new")
+			require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 
-	repo := testutil.NewTestRepo(t)
-	t.Cleanup(repo.Chdir())
-	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+			repo := testutil.NewTestRepo(t)
+			t.Cleanup(repo.Chdir())
+			require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+			require.NoError(t, os.WriteFile(repo.HookPath, []byte(customPostCommit), 0o755))
 
-	customPostCommit := "#!/bin/sh\necho custom\n"
-	require.NoError(t, os.WriteFile(repo.HookPath, []byte(customPostCommit), 0o755))
+			cmd := installHookCmd()
+			cmd.SetArgs([]string{"repair", "--binary", newBinary})
+			require.NoError(t, cmd.Execute())
 
-	cmd := installHookCmd()
-	cmd.SetArgs([]string{"repair", "--binary", newBinary})
-	err := cmd.Execute()
-	require.NoError(t, err)
-
-	postCommit, err := os.ReadFile(repo.HookPath)
-	require.NoError(t, err)
-	assert.Equal(t, customPostCommit, string(postCommit))
-
-	_, err = os.Stat(filepath.Join(repo.HooksDir, "post-rewrite"))
-	require.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestInstallHookRepairCmdDoesNotTreatRoborevMentionAsManagedHook(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test checks Unix exec bits, skipping on Windows")
+			postCommit, err := os.ReadFile(repo.HookPath)
+			require.NoError(t, err)
+			assert.Equal(t, customPostCommit, string(postCommit))
+			_, err = os.Stat(filepath.Join(repo.HooksDir, "post-rewrite"))
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
 	}
-
-	newBinary := filepath.Join(t.TempDir(), "roborev-new")
-	require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-
-	repo := testutil.NewTestRepo(t)
-	t.Cleanup(repo.Chdir())
-	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
-
-	customPostCommit := "#!/bin/sh\n# roborev is handled elsewhere\necho custom\n"
-	require.NoError(t, os.WriteFile(repo.HookPath, []byte(customPostCommit), 0o755))
-
-	cmd := installHookCmd()
-	cmd.SetArgs([]string{"repair", "--binary", newBinary})
-	err := cmd.Execute()
-	require.NoError(t, err)
-
-	postCommit, err := os.ReadFile(repo.HookPath)
-	require.NoError(t, err)
-	assert.Equal(t, customPostCommit, string(postCommit))
 }
 
 func TestInstallHookRepairCmdDoesNotNormalizeUnmanagedHooksPath(t *testing.T) {
@@ -302,106 +257,72 @@ func TestInstallHookRepairCmdDoesNotNormalizeUnmanagedHooksPath(t *testing.T) {
 	assert.Equal(t, customPostCommit, string(postCommit))
 }
 
-func TestInstallHookRepairCmdWithRegisteredWhileDatabaseWriterActive(t *testing.T) {
+func TestInstallHookRepairCmdWithRegistered(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test checks Unix exec bits, skipping on Windows")
 	}
 
-	dataDir := testenv.SetDataDir(t)
-	db, err := storage.Open(filepath.Join(dataDir, "reviews.db"))
-	require.NoError(t, err)
-	defer db.Close()
+	for _, tc := range []struct {
+		name string
+		// Daemon startup can hold a write lock while migrating. Reading the
+		// registered repositories must not compete for that lock.
+		databaseWriterActive bool
+		outsideGitRepo       bool
+	}{
+		{name: "while database writer active", databaseWriterActive: true},
+		{name: "outside git repo", outsideGitRepo: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := testenv.SetDataDir(t)
+			db, err := storage.Open(filepath.Join(dataDir, "reviews.db"))
+			require.NoError(t, err)
+			defer db.Close()
 
-	oldBinary := filepath.Join(t.TempDir(), "roborev-old")
-	newBinary := filepath.Join(t.TempDir(), "roborev-new")
-	require.NoError(t, os.WriteFile(oldBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			oldBinary := filepath.Join(t.TempDir(), "roborev-old")
+			newBinary := filepath.Join(t.TempDir(), "roborev-new")
+			require.NoError(t, os.WriteFile(oldBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 
-	repo := testutil.NewTestRepo(t)
-	_, err = db.GetOrCreateRepo(repo.Root)
-	require.NoError(t, err)
+			repo := testutil.NewTestRepo(t)
+			_, err = db.GetOrCreateRepo(repo.Root)
+			require.NoError(t, err)
 
-	md := NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/repos" {
-			return false
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"repos":[{"name":"project-a","root_path":%q,"count":0}],"total_count":0}`, filepath.ToSlash(repo.Root))
-		return true
-	}})
-	t.Cleanup(md.Close)
+			md := NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos": func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"repos":[{"name":"project-a","root_path":%q,"count":0}],"total_count":0}`, filepath.ToSlash(repo.Root))
+			}}})
+			t.Cleanup(md.Close)
 
-	// Daemon startup can hold a write lock while migrating. Reading the
-	// registered repositories must not compete for that lock.
-	tx, err := db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer tx.Rollback()
-	_, err = tx.ExecContext(t.Context(), `UPDATE repos SET name = 'pending'`)
-	require.NoError(t, err)
+			if tc.databaseWriterActive {
+				tx, err := db.BeginTx(t.Context(), nil)
+				require.NoError(t, err)
+				defer tx.Rollback()
+				_, err = tx.ExecContext(t.Context(), `UPDATE repos SET name = 'pending'`)
+				require.NoError(t, err)
+			}
 
-	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
-	require.NoError(t, os.WriteFile(repo.HookPath, []byte(githook.GeneratePostCommitWithBinary(oldBinary)), 0o755))
+			require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+			require.NoError(t, os.WriteFile(repo.HookPath, []byte(githook.GeneratePostCommitWithBinary(oldBinary)), 0o755))
 
-	cmd := installHookCmd()
-	cmd.SetArgs([]string{"repair", "--registered", "--binary", newBinary})
-	err = cmd.Execute()
-	require.NoError(t, err)
+			if tc.outsideGitRepo {
+				previousDir, err := os.Getwd()
+				require.NoError(t, err)
+				require.NoError(t, os.Chdir(t.TempDir()))
+				t.Cleanup(func() {
+					require.NoError(t, os.Chdir(previousDir))
+				})
+			}
 
-	postCommit, err := os.ReadFile(repo.HookPath)
-	require.NoError(t, err)
-	assert.Contains(t, string(postCommit), fmt.Sprintf("ROBOREV=%q", newBinary))
-	assert.NotContains(t, string(postCommit), oldBinary)
-}
+			cmd := installHookCmd()
+			cmd.SetArgs([]string{"repair", "--registered", "--binary", newBinary})
+			require.NoError(t, cmd.Execute())
 
-func TestInstallHookRepairCmdWithRegisteredWorksOutsideGitRepo(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test checks Unix exec bits, skipping on Windows")
+			postCommit, err := os.ReadFile(repo.HookPath)
+			require.NoError(t, err)
+			assert.Contains(t, string(postCommit), fmt.Sprintf("ROBOREV=%q", newBinary))
+			assert.NotContains(t, string(postCommit), oldBinary)
+		})
 	}
-
-	dataDir := testenv.SetDataDir(t)
-	db, err := storage.Open(filepath.Join(dataDir, "reviews.db"))
-	require.NoError(t, err)
-	defer db.Close()
-
-	oldBinary := filepath.Join(t.TempDir(), "roborev-old")
-	newBinary := filepath.Join(t.TempDir(), "roborev-new")
-	require.NoError(t, os.WriteFile(oldBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	require.NoError(t, os.WriteFile(newBinary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-
-	repo := testutil.NewTestRepo(t)
-	_, err = db.GetOrCreateRepo(repo.Root)
-	require.NoError(t, err)
-
-	md := NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/repos" {
-			return false
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"repos":[{"name":"project-a","root_path":%q,"count":0}],"total_count":0}`, filepath.ToSlash(repo.Root))
-		return true
-	}})
-	t.Cleanup(md.Close)
-
-	require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
-	require.NoError(t, os.WriteFile(repo.HookPath, []byte(githook.GeneratePostCommitWithBinary(oldBinary)), 0o755))
-
-	outsideRepo := t.TempDir()
-	previousDir, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(outsideRepo))
-	t.Cleanup(func() {
-		require.NoError(t, os.Chdir(previousDir))
-	})
-
-	cmd := installHookCmd()
-	cmd.SetArgs([]string{"repair", "--registered", "--binary", newBinary})
-	err = cmd.Execute()
-	require.NoError(t, err)
-
-	postCommit, err := os.ReadFile(repo.HookPath)
-	require.NoError(t, err)
-	assert.Contains(t, string(postCommit), fmt.Sprintf("ROBOREV=%q", newBinary))
-	assert.NotContains(t, string(postCommit), oldBinary)
 }
 
 func TestIsTransportError(t *testing.T) {
@@ -440,6 +361,9 @@ func TestIsTransportError(t *testing.T) {
 // isolated HOME, fake roborev binary, and chdir to a test repo.
 func initNoDaemonSetup(t *testing.T) *testutil.TestRepo {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the roborev stub is a shell script, and some cases create symlinks")
+	}
 
 	tmpHome := t.TempDir()
 	tmpXDGConfig := t.TempDir()
@@ -453,6 +377,18 @@ func initNoDaemonSetup(t *testing.T) *testutil.TestRepo {
 	t.Cleanup(repo.Chdir())
 
 	return repo
+}
+
+// okHandler is a daemon that accepts every request.
+var okHandler http.HandlerFunc = func(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+}
+
+// runInit runs `roborev init` with args.
+func runInit(args ...string) error {
+	cmd := initCmd()
+	cmd.SetArgs(args)
+	return cmd.Execute()
 }
 
 func setupMockServer(t *testing.T, handler http.HandlerFunc) {
@@ -484,10 +420,6 @@ func TestInitExplainsGitUnavailable(t *testing.T) {
 }
 
 func TestInitNoDaemon(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	tests := []struct {
 		name           string
 		serverHandler  http.HandlerFunc
@@ -546,10 +478,8 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Ready!"},
 		},
 		{
-			name: "Success",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Success",
+			serverHandler: okHandler,
 			expectContains: []string{
 				"Repo registered with running daemon",
 				"Ready!",
@@ -558,10 +488,8 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Setup incomplete"},
 		},
 		{
-			name: "Installs PostRewrite Hook On Upgrade",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Installs PostRewrite Hook On Upgrade",
+			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
 				err := os.MkdirAll(repo.HooksDir, 0o755)
 				require.NoError(t, err)
@@ -577,10 +505,8 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 		},
 		{
-			name: "Warns On Non-Shell Hook",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Warns On Non-Shell Hook",
+			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
 				os.MkdirAll(repo.HooksDir, 0o755)
 				os.WriteFile(
@@ -595,10 +521,8 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 		},
 		{
-			name: "Fails On Hook Write Error",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Fails On Hook Write Error",
+			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
 				os.MkdirAll(repo.HooksDir, 0o755)
 				os.Chmod(repo.HooksDir, 0o555)
@@ -608,10 +532,8 @@ func TestInitNoDaemon(t *testing.T) {
 			errorContains: "install hooks",
 		},
 		{
-			name: "Fails On Mixed Hook Errors",
-			serverHandler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(200)
-			},
+			name:          "Fails On Mixed Hook Errors",
+			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
 				os.MkdirAll(repo.HooksDir, 0o755)
 				os.WriteFile(
@@ -645,9 +567,7 @@ func TestInitNoDaemon(t *testing.T) {
 			}
 
 			output := captureStdout(t, func() {
-				cmd := initCmd()
-				cmd.SetArgs([]string{"--no-daemon"})
-				err := cmd.Execute()
+				err := runInit("--no-daemon")
 				assertError(t, err, tt.expectError, tt.errorContains)
 			})
 
@@ -666,19 +586,13 @@ func TestInitNoDaemon(t *testing.T) {
 }
 
 func TestInitNoDaemonWithoutRuntimeReportsDaemonNotRunning(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	initNoDaemonSetup(t)
 	oldAddr, oldParsed := serverAddr, parsedServerEndpoint
 	serverAddr, parsedServerEndpoint = "", nil
 	t.Cleanup(func() { serverAddr, parsedServerEndpoint = oldAddr, oldParsed })
 
 	output := captureStdout(t, func() {
-		cmd := initCmd()
-		cmd.SetArgs([]string{"--no-daemon"})
-		require.NoError(t, cmd.Execute())
+		require.NoError(t, runInit("--no-daemon"))
 	})
 
 	assert.Contains(t, output, "Daemon not running (use 'roborev daemon start' or systemctl)")
@@ -686,23 +600,11 @@ func TestInitNoDaemonWithoutRuntimeReportsDaemonNotRunning(t *testing.T) {
 }
 
 func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
 	output := captureStdout(t, func() {
-		cmd := initCmd()
-		cmd.SetArgs([]string{"--no-daemon", "--agent", "codex"})
-		if err := cmd.Execute(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "init failed: %v", err)
-		}
+		require.NoError(t, runInit("--no-daemon", "--agent", "codex"), "init failed")
 	})
 
 	require.False(t, !strings.Contains(output, "Created ") || !strings.Contains(output, ".roborev.toml"), "init output missing repo config creation message:\n%s", output)
@@ -718,43 +620,39 @@ func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
 	}
 }
 
-func TestInitNoDaemonEnsuresDefaultSnapshotDirGitignored(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
+func TestInitNoDaemonEnsuresSnapshotDirGitignored(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, dir string
+	}{
+		{"default", "", ".roborev"},
+		{"configured", "snapshot_dir = \"var/roborev\"\n", "var/roborev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := initNoDaemonSetup(t)
+			if tc.config != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"), []byte(tc.config), 0o644))
+			}
+			setupMockServer(t, okHandler)
+
+			require.NoError(t, runInit("--no-daemon"))
+
+			data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "# roborev snapshots\n/"+tc.dir+"/\n")
+
+			check := exec.CommandContext(t.Context(), "git", "-C", repo.Root, "check-ignore", "--quiet", "--no-index", tc.dir+"/roborev-snapshot-x/file.diff")
+			require.NoError(t, check.Run())
+		})
 	}
-
-	repo := initNoDaemonSetup(t)
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
-
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	require.NoError(t, cmd.Execute())
-
-	data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "# roborev snapshots\n/.roborev/\n")
-
-	check := exec.CommandContext(t.Context(), "git", "-C", repo.Root, "check-ignore", "--quiet", "--no-index", ".roborev/roborev-snapshot-x/file.diff")
-	require.NoError(t, check.Run())
 }
 
 func TestInitNoDaemonWithBinaryInstallsHooksUsingSpecifiedBinary(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
 	binPath := filepath.Join(t.TempDir(), "roborev")
 	require.NoError(t, os.WriteFile(binPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon", "--binary", binPath})
-	require.NoError(t, cmd.Execute())
+	require.NoError(t, runInit("--no-daemon", "--binary", binPath))
 
 	for _, hookName := range []string{"post-commit", "post-rewrite"} {
 		content, err := os.ReadFile(filepath.Join(repo.HooksDir, hookName))
@@ -763,51 +661,16 @@ func TestInitNoDaemonWithBinaryInstallsHooksUsingSpecifiedBinary(t *testing.T) {
 	}
 }
 
-func TestInitNoDaemonEnsuresConfiguredSnapshotDirGitignored(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
-	repo := initNoDaemonSetup(t)
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repo.Root, ".roborev.toml"),
-		[]byte("snapshot_dir = \"var/roborev\"\n"),
-		0o644,
-	))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
-
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	require.NoError(t, cmd.Execute())
-
-	data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "# roborev snapshots\n/var/roborev/\n")
-
-	check := exec.CommandContext(t.Context(), "git", "-C", repo.Root, "check-ignore", "--quiet", "--no-index", "var/roborev/roborev-snapshot-x/file.diff")
-	require.NoError(t, check.Run())
-}
-
 func TestInitNoDaemonLeavesExistingSnapshotIgnoreRuleAlone(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
 	require.NoError(t, os.WriteFile(
 		filepath.Join(repo.Root, ".gitignore"),
 		[]byte(".roborev/\n"),
 		0o644,
 	))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	require.NoError(t, cmd.Execute())
+	require.NoError(t, runInit("--no-daemon"))
 
 	data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
 	require.NoError(t, err)
@@ -815,68 +678,55 @@ func TestInitNoDaemonLeavesExistingSnapshotIgnoreRuleAlone(t *testing.T) {
 }
 
 func TestInitNoDaemonRefusesTrackedSnapshotDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to shell script stubs")
-	}
-
 	repo := initNoDaemonSetup(t)
 	repo.Config("user.email", testutil.GitUserEmail)
 	repo.Config("user.name", testutil.GitUserName)
 	repo.WriteFile(".roborev/tracked.txt", "tracked\n")
 	repo.RunGit("add", "-f", ".roborev/tracked.txt")
 	repo.RunGit("commit", "-m", "track roborev dir")
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	err := cmd.Execute()
+	err := runInit("--no-daemon")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tracked files")
 }
 
 func TestInitNoDaemonRefusesSnapshotDirSymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to symlink semantics")
-	}
-
 	repo := initNoDaemonSetup(t)
 	outside := t.TempDir()
 	require.NoError(t, os.Symlink(outside, filepath.Join(repo.Root, ".roborev")))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	err := cmd.Execute()
+	err := runInit("--no-daemon")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "symlinks")
 }
 
 func TestInitNoDaemonRefusesGitignoreSymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("skipping on Windows due to symlink semantics")
-	}
-
 	repo := initNoDaemonSetup(t)
 	target := filepath.Join(repo.Root, "target-ignore")
 	require.NoError(t, os.WriteFile(target, []byte(""), 0o644))
 	require.NoError(t, os.Symlink(target, filepath.Join(repo.Root, ".gitignore")))
-	setupMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-	})
+	setupMockServer(t, okHandler)
 
-	cmd := initCmd()
-	cmd.SetArgs([]string{"--no-daemon"})
-	err := cmd.Execute()
+	err := runInit("--no-daemon")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), ".gitignore")
 	assert.Contains(t, err.Error(), "symlink")
+}
+
+// chdirToLinkedWorktree adds a linked worktree of repo, changes into it, and
+// returns its path.
+func chdirToLinkedWorktree(t *testing.T, repo *testutil.TestRepo) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo.Run("worktree", "add", resolved, "-b", "wt")
+	chdir(t, resolved)
+	return resolved
 }
 
 func TestInstallHookFromLinkedWorktree(t *testing.T) {
@@ -890,34 +740,9 @@ func TestInstallHookFromLinkedWorktree(t *testing.T) {
 	customHooks := filepath.Join(repo.Root, ".githooks")
 	require.NoError(t, os.MkdirAll(customHooks, 0o755))
 
-	runGit := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(
-			os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@test.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@test.com",
-		)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "git %v: %s", args, out)
-		return strings.TrimSpace(string(out))
-	}
+	repo.Run("config", "core.hooksPath", ".githooks")
 
-	runGit(repo.Root, "config", "core.hooksPath", ".githooks")
-
-	// Create a linked worktree.
-	wtDir := t.TempDir()
-	resolved, err := filepath.EvalSymlinks(wtDir)
-	require.NoError(t, err)
-	runGit(repo.Root, "worktree", "add", resolved, "-b", "wt")
-
-	// Run install-hook from the worktree.
-	origDir, _ := os.Getwd()
-	require.NoError(t, os.Chdir(resolved))
-	t.Cleanup(func() { os.Chdir(origDir) })
+	chdirToLinkedWorktree(t, repo)
 
 	installCmd := installHookCmd()
 	installCmd.SetArgs([]string{})
@@ -945,40 +770,17 @@ func TestInstallHookFromLinkedWorktreeWithTrackedHooks(t *testing.T) {
 		filepath.Join(customHooks, "pre-commit"), []byte("#!/bin/sh\n"), 0o755,
 	))
 
-	runGit := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(
-			os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@test.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@test.com",
-		)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "git %v: %s", args, out)
-		return strings.TrimSpace(string(out))
-	}
+	repo.Run("add", ".githooks")
+	repo.Run("commit", "-m", "add tracked hooks")
+	repo.Run("config", "core.hooksPath", ".githooks")
 
-	runGit(repo.Root, "add", ".githooks")
-	runGit(repo.Root, "commit", "-m", "add tracked hooks")
-	runGit(repo.Root, "config", "core.hooksPath", ".githooks")
-
-	wtDir := t.TempDir()
-	resolved, err := filepath.EvalSymlinks(wtDir)
-	require.NoError(t, err)
-	runGit(repo.Root, "worktree", "add", resolved, "-b", "wt")
-
-	origDir, _ := os.Getwd()
-	require.NoError(t, os.Chdir(resolved))
-	t.Cleanup(func() { os.Chdir(origDir) })
+	resolved := chdirToLinkedWorktree(t, repo)
 
 	installCmd := installHookCmd()
 	installCmd.SetArgs([]string{})
 	require.NoError(t, installCmd.Execute())
 
-	assert.Equal(t, ".githooks", runGit(resolved, "config", "core.hooksPath"),
+	assert.Equal(t, ".githooks", repo.Run("-C", resolved, "config", "core.hooksPath"),
 		"tracked hooks path must stay relative")
 	for _, name := range []string{"post-commit", "post-rewrite"} {
 		_, err := os.Stat(filepath.Join(resolved, ".githooks", name))
@@ -1000,24 +802,8 @@ func TestUninstallHookFromLinkedWorktree(t *testing.T) {
 	customHooks := filepath.Join(repo.Root, ".githooks")
 	require.NoError(t, os.MkdirAll(customHooks, 0o755))
 
-	runGit := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(
-			os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@test.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@test.com",
-		)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "git %v: %s", args, out)
-		return strings.TrimSpace(string(out))
-	}
-
 	// Set relative core.hooksPath, install hooks.
-	runGit(repo.Root, "config", "core.hooksPath", ".githooks")
+	repo.Run("config", "core.hooksPath", ".githooks")
 	for _, name := range []string{"post-commit", "post-rewrite"} {
 		var content string
 		if name == "post-commit" {
@@ -1031,16 +817,7 @@ func TestUninstallHookFromLinkedWorktree(t *testing.T) {
 		))
 	}
 
-	// Create a linked worktree.
-	wtDir := t.TempDir()
-	resolved, err := filepath.EvalSymlinks(wtDir)
-	require.NoError(t, err)
-	runGit(repo.Root, "worktree", "add", resolved, "-b", "wt")
-
-	// Run uninstall-hook from the worktree.
-	origDir, _ := os.Getwd()
-	require.NoError(t, os.Chdir(resolved))
-	t.Cleanup(func() { os.Chdir(origDir) })
+	chdirToLinkedWorktree(t, repo)
 
 	cmd := uninstallHookCmd()
 	require.NoError(t, cmd.Execute())

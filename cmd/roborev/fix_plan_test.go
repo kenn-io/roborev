@@ -38,8 +38,8 @@ func TestFixPromptsSeparatePreviousPlans(t *testing.T) {
 	responses := []storage.Response{{Responder: "roborev-plan", Response: "Proposed cancellation check"}}
 	entry := batchEntry{jobID: 7, job: &storage.ReviewJob{ID: 7}, review: &storage.Review{Output: "Missing cancellation"}, comments: responses}
 	for _, body := range []string{
-		buildGenericFixPrompt("Missing cancellation", "", responses),
-		buildBatchFixPrompt([]batchEntry{entry}, ""),
+		buildGenericFixPromptWithMetadataForRef("Missing cancellation", "", responses, "", config.FixCommitMetadata{}, "", ""),
+		buildBatchFixPromptWithMetadata([]batchEntry{entry}, "", config.FixCommitMetadata{}, ""),
 	} {
 		assert.Contains(body, "## Previous Plans")
 		assert.Contains(body, "Proposed cancellation check")
@@ -63,7 +63,7 @@ func TestFixPlanSingleJob(t *testing.T) {
 			ts, state := newMockServer(t, MockServerOpts{
 				ReviewOutput: "High: cancellation not checked",
 				OnJobs: func(w http.ResponseWriter, r *http.Request) {
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}}})
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 				},
 			})
 			patchServerAddr(t, ts.URL)
@@ -107,7 +107,7 @@ func TestFixPlanDiscoveryAbortsOnPlanningStateError(t *testing.T) {
 			if r.URL.Query().Get("id") == "8" {
 				jobID = 8
 			}
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: jobID, Status: storage.JobStatusDone, Agent: "test"}}})
+			writeJobs(w, []storage.ReviewJob{{ID: jobID, Status: storage.JobStatusDone, Agent: "test"}})
 		}).
 		WithReview(7, "High: cancellation not checked").
 		WithReview(8, "High: cancellation not checked").
@@ -156,7 +156,7 @@ func TestFixPlanDiscoveryPropagatesPlanningAgentLimits(t *testing.T) {
 					if id == "8" {
 						jobID = 8
 					}
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: jobID, Status: storage.JobStatusDone, Agent: "test"}}})
+					writeJobs(w, []storage.ReviewJob{{ID: jobID, Status: storage.JobStatusDone, Agent: "test"}})
 				}).
 				WithReview(7, "High: cancellation not checked").
 				WithReview(8, "High: cancellation not checked").
@@ -207,7 +207,7 @@ func TestFixPlanOnlyDoesNotClosePassingReview(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	verdict := "P"
 	ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "No issues found.", OnJobs: func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Verdict: &verdict}}})
+		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Verdict: &verdict}})
 	}})
 	patchServerAddr(t, ts.URL)
 	cmd, _ := newTestCmd(t)
@@ -226,7 +226,7 @@ func TestFixPlanOnlyDiscoveryIsFinite(t *testing.T) {
 			if r.URL.Query().Get("id") == "" {
 				queries++
 			}
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test", Branch: strings.TrimSpace(repo.Run("branch", "--show-current")), Verdict: &verdict}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test", Branch: strings.TrimSpace(repo.Run("branch", "--show-current")), Verdict: &verdict}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{JobID: 7, Output: "High: cancellation not checked"})
@@ -241,7 +241,7 @@ func TestFixPlanOnlyDiscoveryIsFinite(t *testing.T) {
 func TestFixPlanRejectsCallerChanges(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "High: missing check", OnJobs: func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}}})
+		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 	}})
 	patchServerAddr(t, ts.URL)
 	calls := 0
@@ -276,7 +276,7 @@ func TestFixPlanOnlyBatch(t *testing.T) {
 			if r.URL.Query().Get("id") == "8" {
 				id = 8
 			}
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: id, GitRef: refs[id], Status: storage.JobStatusDone, Agent: "test"}}})
+			writeJobs(w, []storage.ReviewJob{{ID: id, GitRef: refs[id], Status: storage.JobStatusDone, Agent: "test"}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{Output: "High: cancellation missing " + r.URL.Query().Get("job_id")})
@@ -312,9 +312,7 @@ func TestFixPlanOnlyBatchPropagatesPlanningAgentLimits(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			_ = newMockDaemonBuilder(t).
-				WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}}})
-				}).
+				WithJobs([]storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}}).
 				WithReview(7, "High: cancellation not checked").
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
 					writeJSON(w, map[string]any{"responses": []storage.Response{}})
@@ -369,7 +367,7 @@ func TestFixPlanOnlyBatchPropagatesFetchErrors(t *testing.T) {
 						http.Error(w, "temporary fetch failure", http.StatusBadGateway)
 						return
 					}
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}}})
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 					http.Error(w, "temporary fetch failure", http.StatusBadGateway)
@@ -424,7 +422,7 @@ func TestFixPlanCompletePromptTransport(t *testing.T) {
 	findings := "High: cancellation not checked " + strings.Repeat("context ", 500)
 	plan := strings.TrimSpace("Check cancellation before claiming work " + strings.Repeat("step ", 500))
 	ts, _ := newMockServer(t, MockServerOpts{ReviewOutput: findings, OnJobs: func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}}})
+		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}})
 	}})
 	patchServerAddr(t, ts.URL)
 	var paths []string

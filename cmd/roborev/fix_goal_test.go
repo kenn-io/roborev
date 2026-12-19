@@ -86,7 +86,7 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			logPath := filepath.Join(data, "threads.log")
 			t.Setenv("ROBOREV_TEST_CODEX_FIX_GOAL_LOG", logPath)
 			require.NoError(t, os.WriteFile(logPath, nil, 0o600))
-			repo := NewGitTestRepo(t)
+			repo := newTestGitRepo(t)
 			ref := repo.CommitFile("calculator.txt", "incorrect\n", "Add calculator fixture")
 			if tc.startDirty {
 				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "calculator.txt"), []byte("existing edit\n"), 0o600))

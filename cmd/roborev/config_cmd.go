@@ -646,34 +646,3 @@ func validateKeyForScope(key, value string, isGlobal bool) (any, error) {
 	}
 	return repoCfg, nil
 }
-
-// setRawMapKey sets a value in a nested map using dot-separated keys.
-func setRawMapKey(m map[string]any, key string, value any) {
-	parts := strings.Split(key, ".")
-
-	if len(parts) == 1 {
-		m[parts[0]] = value
-		return
-	}
-
-	// Navigate/create nested maps
-	current := m
-	for _, part := range parts[:len(parts)-1] {
-		if sub, ok := current[part]; ok {
-			if subMap, ok := sub.(map[string]any); ok {
-				current = subMap
-			} else {
-				// Overwrite non-map value with new map
-				newMap := make(map[string]any)
-				current[part] = newMap
-				current = newMap
-			}
-		} else {
-			newMap := make(map[string]any)
-			current[part] = newMap
-			current = newMap
-		}
-	}
-
-	current[parts[len(parts)-1]] = value
-}

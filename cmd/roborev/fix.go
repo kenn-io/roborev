@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -697,52 +698,16 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 	seen := make(map[int64]bool)
 
 	for {
-		// When the branch was auto-resolved (not passed via --branch),
-		// skip the API-level branch filter so jobs from merged branches
-		// are included. filterReachableJobs handles the actual
-		// filtering via commit-graph reachability.
-		apiBranch := branch
-		if !explicitBranch {
-			apiBranch = ""
-		}
-		jobs, err := queryOpenJobs(ctx, roots.mainRepoRoot, apiBranch)
+		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
 		if err != nil {
 			return err
 		}
-		// --all-branches: skip filtering, user wants everything.
-		// --branch X: pass branch so filterReachableJobs uses
-		// branch-field matching (cross-branch from worktree).
-		// Default: pass "" so filterReachableJobs uses commit-graph
-		// reachability for SHA/range refs.
-		if !allBranches {
-			filterBranch := ""
-			if explicitBranch {
-				filterBranch = branch
-			}
-			jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
-		}
-
-		// Filter out jobs we've already processed
-		var newIDs []int64
-		for _, j := range jobs {
-			if !seen[j.ID] {
-				newIDs = append(newIDs, j.ID)
-			}
-		}
-
 		if len(newIDs) == 0 {
 			if len(seen) == 0 && !opts.quiet {
 				cmd.Println("No open jobs found.")
 				printOutsideRepoHint(ctx, cmd, roots)
 			}
 			return nil
-		}
-
-		// API returns newest first; reverse to process oldest first by default
-		if !newestFirst {
-			for i, j := 0, len(newIDs)-1; i < j; i, j = i+1, j-1 {
-				newIDs[i], newIDs[j] = newIDs[j], newIDs[i]
-			}
 		}
 
 		if !opts.quiet {
@@ -760,6 +725,41 @@ func runFixOpen(cmd *cobra.Command, branch string, allBranches, explicitBranch, 
 			return nil
 		}
 	}
+}
+
+// discoverOpenJobIDs returns the IDs of open fix candidates for the current
+// repository that are not in seen, oldest first unless newestFirst.
+func discoverOpenJobIDs(
+	ctx context.Context, roots currentRepoRoots, branch string,
+	allBranches, explicitBranch, newestFirst bool, seen map[int64]bool,
+) ([]int64, error) {
+	// When the branch was auto-resolved (not passed via --branch), skip the
+	// API-level branch filter so jobs from merged branches are included.
+	// filterReachableJobs then uses commit-graph reachability for SHA/range
+	// refs; with --branch X it uses branch-field matching (cross-branch from
+	// a worktree). --all-branches skips filtering: the user wants everything.
+	filterBranch := ""
+	if explicitBranch {
+		filterBranch = branch
+	}
+	jobs, err := queryOpenJobs(ctx, roots.mainRepoRoot, filterBranch)
+	if err != nil {
+		return nil, err
+	}
+	if !allBranches {
+		jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
+	}
+	var ids []int64
+	for _, j := range jobs {
+		if !seen[j.ID] {
+			ids = append(ids, j.ID)
+		}
+	}
+	// The API returns newest first.
+	if !newestFirst {
+		slices.Reverse(ids)
+	}
+	return ids, nil
 }
 
 // filterReachableJobs returns only those jobs relevant to the current worktree
@@ -931,23 +931,8 @@ func queryOpenJobMetadata(
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf(
-				"server error (%d): %s", resp.StatusCode, body,
-			)
-		}
-
-		var jobsResp struct {
-			Jobs []storage.ReviewJob `json:"jobs"`
-		}
-		if err := json.UnmarshalRead(resp.Body, &jobsResp); err != nil {
-			return nil, fmt.Errorf("decode response: %w", err)
-		}
-
-		return jobsResp.Jobs, nil
+		jobsResp, err := decodeDaemonResponse[jobsResponse](resp, "server error")
+		return jobsResp.Jobs, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("query jobs: %w", err)
@@ -997,21 +982,6 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
-func queryOpenJobIDs(
-	ctx context.Context,
-	repoRoot, branch string,
-) ([]int64, error) {
-	jobs, err := queryOpenJobs(ctx, repoRoot, branch)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, len(jobs))
-	for i, j := range jobs {
-		ids[i] = j.ID
-	}
-	return ids, nil
-}
-
 // runFixList prints open jobs with detailed information without running any agent.
 func runFixList(
 	cmd *cobra.Command,
@@ -1031,37 +1001,10 @@ func runFixList(
 		return err
 	}
 
-	// When the branch was auto-resolved, skip the API-level branch
-	// filter so jobs from merged branches are included.
-	apiBranch := branch
-	if !explicitBranch {
-		apiBranch = ""
-	}
-	jobs, err := queryOpenJobs(ctx, roots.mainRepoRoot, apiBranch)
+	jobIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, nil)
 	if err != nil {
 		return err
 	}
-	if !allBranches {
-		filterBranch := ""
-		if explicitBranch {
-			filterBranch = branch
-		}
-		jobs = filterReachableJobs(ctx,
-			roots.worktreeRoot, filterBranch, jobs,
-		)
-	}
-
-	jobIDs := make([]int64, len(jobs))
-	for i, j := range jobs {
-		jobIDs[i] = j.ID
-	}
-
-	if !newestFirst {
-		for i, j := 0, len(jobIDs)-1; i < j; i, j = i+1, j-1 {
-			jobIDs[i], jobIDs[j] = jobIDs[j], jobIDs[i]
-		}
-	}
-
 	if len(jobIDs) == 0 {
 		cmd.Println("No open jobs found.")
 		printOutsideRepoHint(ctx, cmd, roots)
@@ -1269,13 +1212,6 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		}
 		implementationPrompt, planErr = planFix(ctx, cmd, repoRoot, tracker.base, planningPrompt, implementationPrompt, []int64{jobID}, opts, fixCfg)
 		if planErr != nil {
-			if opts.classify != nil {
-				classification := opts.classify(agent.CanonicalName(tracker.base.Name()), planErr.Error())
-				switch classification.Kind {
-				case agent.LimitKindQuota, agent.LimitKindSession:
-					return &agentLimitError{Classification: classification}
-				}
-			}
 			return planErr
 		}
 		if opts.planOnly {
@@ -1294,35 +1230,58 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 	if err != nil {
 		return err
 	}
+	result, err := runFixStep(ctx, cmd, tracker, opts, addr, resuming, fixJobParams{
+		RepoRoot:      repoRoot,
+		Agent:         currentAgent,
+		Metadata:      metadata,
+		FixGuidelines: fixCfg.FixGuidelines,
+	}, implementationPrompt)
+	if err != nil {
+		return err
+	}
+
+	responseText := buildFixOutcomeResponse(
+		result, "`roborev fix` command", fixCfg.FixGuidelines,
+	)
+	recordAndCloseFixJob(
+		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, opts.quiet,
+	)
+
+	return nil
+}
+
+// runFixStep runs the fix agent in p.Agent on fixPrompt, streams its output,
+// reports whether it committed, and enqueues a review of the fix commit at
+// addr. Quota and session limits come back as *agentLimitError; other agent
+// errors are returned after a warning.
+func runFixStep(
+	ctx context.Context, cmd *cobra.Command, tracker *fixSessionTracker,
+	opts fixOptions, addr string, resuming bool, p fixJobParams, fixPrompt string,
+) (*fixJobResult, error) {
+	agentName := p.Agent.Name()
 	if !opts.quiet {
 		if resuming {
 			cmd.Printf("Resuming session %s\n", shortSessionID(tracker.last))
 		}
-		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", currentAgent.Name())
+		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", agentName)
 	}
 
-	// Set up output
 	underlying := io.Discard
 	var fmtr *streamfmt.Formatter
 	if !opts.quiet {
 		fmtr = streamfmt.New(
 			cmd.OutOrStdout(),
 			streamfmt.WriterIsTerminal(cmd.OutOrStdout()),
-			streamfmt.DecoderForAgent(currentAgent.Name()),
+			streamfmt.DecoderForAgent(agentName),
 		)
 		underlying = fmtr
 	}
 	capture := tracker.CaptureWriter(underlying)
+	p.Output = capture
+	p.Classify = opts.classify
+	p.Goal = opts.goal
 
-	result, err := fixJobDirect(ctx, fixJobParams{
-		RepoRoot:      repoRoot,
-		Agent:         currentAgent,
-		Output:        capture,
-		Metadata:      metadata,
-		Goal:          opts.goal,
-		FixGuidelines: fixCfg.FixGuidelines,
-		Classify:      opts.classify,
-	}, implementationPrompt)
+	result, err := fixJobDirect(ctx, p, fixPrompt)
 	// Flush capture FIRST so session extraction completes before reading SessionID.
 	capture.Flush()
 	if fmtr != nil {
@@ -1334,62 +1293,46 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		// quota/session aborts; preserve it instead of re-classifying
 		// its user-facing message string.
 		if _, ok := errors.AsType[*agentLimitError](err); ok {
-			return err
+			return nil, err
 		}
-		cls := classifyFixAgentError(currentAgent, err, opts.classify)
+		cls := classifyFixAgentError(p.Agent, err, opts.classify)
 		switch cls.Kind {
 		case agent.LimitKindQuota, agent.LimitKindSession:
-			return &agentLimitError{Classification: cls}
+			return nil, &agentLimitError{Classification: cls}
 		case agent.LimitKindNone:
 			if err.Error() != "" && !opts.quiet {
 				flat := strings.ReplaceAll(err.Error(), "\n", " ")
 				cmd.PrintErrf(
 					"warning: unclassified agent error from %s: %s\n",
-					currentAgent.Name(),
+					agentName,
 					truncateString(flat, 200),
 				)
 			}
 		}
-		return err
+		return nil, err
 	}
 	tracker.Capture(capture.SessionID())
 
 	if !opts.quiet {
 		fmt.Fprintln(cmd.OutOrStdout())
-	}
-
-	// Report commit status
-	if !opts.quiet {
 		if result.CommitCreated {
 			cmd.Println("\nChanges committed successfully.")
 		} else if result.NoChanges {
 			cmd.Println("\nNo changes were made by the fix agent.")
-		} else {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
-				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
-			}
+		} else if hasChanges, err := gitrepo.HasUncommittedChanges(ctx, p.RepoRoot); err == nil && hasChanges {
+			cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
 		}
 	}
 
-	// Enqueue review for fix commit
 	if result.CommitCreated {
 		if !opts.quiet {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if err := enqueueIfNeeded(ctx, addr, repoRoot, result.NewCommitSHA); err != nil && !opts.quiet {
+		if err := enqueueIfNeeded(ctx, addr, p.RepoRoot, result.NewCommitSHA); err != nil && !opts.quiet {
 			cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", err)
 		}
 	}
-
-	responseText := buildFixOutcomeResponse(
-		result, "`roborev fix` command", fixCfg.FixGuidelines,
-	)
-	recordAndCloseFixJob(
-		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, opts.quiet,
-	)
-
-	return nil
+	return result, nil
 }
 
 // batchEntry holds a fetched job and its review for batch processing.
@@ -1431,34 +1374,10 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 
 	seen := make(map[int64]bool)
 	for {
-		apiBranch := branch
-		if !explicitBranch {
-			apiBranch = ""
+		newIDs, err := discoverOpenJobIDs(ctx, roots, branch, allBranches, explicitBranch, newestFirst, seen)
+		if err != nil {
+			return err
 		}
-		jobs, queryErr := queryOpenJobs(ctx, roots.mainRepoRoot, apiBranch)
-		if queryErr != nil {
-			return queryErr
-		}
-		if !allBranches {
-			filterBranch := ""
-			if explicitBranch {
-				filterBranch = branch
-			}
-			jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
-		}
-
-		var newIDs []int64
-		for _, j := range jobs {
-			if !seen[j.ID] {
-				newIDs = append(newIDs, j.ID)
-			}
-		}
-		if !newestFirst {
-			for i, j := 0, len(newIDs)-1; i < j; i, j = i+1, j-1 {
-				newIDs[i], newIDs[j] = newIDs[j], newIDs[i]
-			}
-		}
-
 		if len(newIDs) == 0 {
 			if len(seen) == 0 && !opts.quiet {
 				cmd.Println("No open jobs found.")
@@ -1657,13 +1576,6 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 			fixPrompt, planErr = planFix(ctx, cmd, roots.worktreeRoot, tracker.base, planningPrompt, fixPrompt, batchJobIDs, opts, cfg)
 			if planErr != nil {
-				if opts.classify != nil {
-					classification := opts.classify(agent.CanonicalName(tracker.base.Name()), planErr.Error())
-					switch classification.Kind {
-					case agent.LimitKindQuota, agent.LimitKindSession:
-						return &agentLimitError{Classification: classification}
-					}
-				}
 				return planErr
 			}
 			if opts.planOnly {
@@ -1676,64 +1588,17 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			fixPrompt, cleanupPrompt = prepared.Prompt, prepared.Cleanup
 		}
 
-		if !opts.quiet {
-			if resuming {
-				cmd.Printf("Resuming session %s\n", shortSessionID(tracker.last))
-			}
-			cmd.Printf("Running fix agent (%s) to apply changes...\n\n", currentAgent.Name())
-		}
-
-		underlying := io.Discard
-		var fmtr *streamfmt.Formatter
-		if !opts.quiet {
-			fmtr = streamfmt.New(
-				cmd.OutOrStdout(),
-				streamfmt.WriterIsTerminal(cmd.OutOrStdout()),
-				streamfmt.DecoderForAgent(currentAgent.Name()),
-			)
-			underlying = fmtr
-		}
-		capture := tracker.CaptureWriter(underlying)
-
-		result, err := fixJobDirect(ctx, fixJobParams{
+		result, err := runFixStep(ctx, cmd, tracker, opts, batchAddr, resuming, fixJobParams{
 			RepoRoot:      roots.worktreeRoot,
 			Agent:         currentAgent,
-			Output:        capture,
 			Metadata:      metadata,
-			Goal:          opts.goal,
 			FixGuidelines: cfg.FixGuidelines,
-			Classify:      opts.classify,
 		}, fixPrompt)
 		if cleanupPrompt != nil {
 			cleanupPrompt()
 		}
-		// Flush capture FIRST so session extraction completes before reading SessionID.
-		capture.Flush()
-		if fmtr != nil {
-			fmtr.Flush()
-		}
 		if err != nil {
-			err = tracker.ResetAfterError(err)
-			// Preserve a retry-path agentLimitError without
-			// re-classifying its user-facing message string.
-			if _, ok := errors.AsType[*agentLimitError](err); ok {
-				return err
-			}
-			cls := classifyFixAgentError(currentAgent, err, opts.classify)
-			switch cls.Kind {
-			case agent.LimitKindQuota, agent.LimitKindSession:
-				return &agentLimitError{Classification: cls}
-			case agent.LimitKindNone:
-				if err.Error() != "" && !opts.quiet {
-					flat := strings.ReplaceAll(err.Error(), "\n", " ")
-					cmd.PrintErrf(
-						"warning: unclassified agent error from %s: %s\n",
-						currentAgent.Name(),
-						truncateString(flat, 200),
-					)
-				}
-			}
-			if errors.Is(err, errStartFixSession) {
+			if _, ok := errors.AsType[*agentLimitError](err); ok || errors.Is(err, errStartFixSession) {
 				return err
 			}
 			if opts.goal {
@@ -1741,30 +1606,6 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 			cmd.Printf("Warning: error in batch %d: %v\n", i+1, err)
 			continue
-		}
-		tracker.Capture(capture.SessionID())
-
-		if !opts.quiet {
-			fmt.Fprintln(cmd.OutOrStdout())
-			if result.CommitCreated {
-				cmd.Println("Changes committed successfully.")
-			} else if result.NoChanges {
-				cmd.Println("No changes were made by the fix agent.")
-			} else {
-				if hasChanges, hcErr := gitrepo.HasUncommittedChanges(ctx, roots.worktreeRoot); hcErr == nil && hasChanges {
-					cmd.Println("Warning: Changes were made but not committed. Please review and commit manually.")
-				}
-			}
-		}
-
-		// Enqueue review for fix commit
-		if result.CommitCreated {
-			if !opts.quiet {
-				reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
-			}
-			if enqErr := enqueueIfNeeded(ctx, batchAddr, roots.worktreeRoot, result.NewCommitSHA); enqErr != nil && !opts.quiet {
-				cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", enqErr)
-			}
 		}
 
 		// Mark all jobs in this batch as closed
@@ -1875,13 +1716,6 @@ func splitIntoBatches(
 	return batches
 }
 
-// buildBatchFixPrompt creates a concatenated prompt from multiple reviews.
-// When minSeverity is non-empty, a severity filtering instruction is injected.
-// User comments attached to each entry are included inline.
-func buildBatchFixPrompt(entries []batchEntry, minSeverity string) string {
-	return buildBatchFixPromptWithMetadata(entries, minSeverity, config.FixCommitMetadata{}, "")
-}
-
 func buildBatchFixPromptWithMetadata(
 	entries []batchEntry,
 	minSeverity string,
@@ -1929,24 +1763,10 @@ func fetchJob(ctx context.Context, serverAddr string, jobID int64) (*storage.Rev
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf("server error (%d): %s", resp.StatusCode, body)
-		}
-
-		var jobsResp struct {
-			Jobs []storage.ReviewJob `json:"jobs"`
-		}
-		if err := json.UnmarshalRead(resp.Body, &jobsResp); err != nil {
+		jobsResp, err := decodeDaemonResponse[jobsResponse](resp, "server error")
+		if err != nil {
 			return nil, err
 		}
-
 		if len(jobsResp.Jobs) == 0 {
 			return nil, fmt.Errorf("job %d not found", jobID)
 		}
@@ -1964,22 +1784,10 @@ func fetchReview(ctx context.Context, serverAddr string, jobID int64) (*storage.
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf("server error (%d): %s", resp.StatusCode, body)
-		}
-
-		var review storage.Review
-		if err := json.UnmarshalRead(resp.Body, &review); err != nil {
+		review, err := decodeDaemonResponse[storage.Review](resp, "server error")
+		if err != nil {
 			return nil, err
 		}
-
 		return &review, nil
 	})
 }
@@ -1996,21 +1804,8 @@ func fetchComments(ctx context.Context, serverAddr string, jobID, commitID int64
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf("server error (%d): %s", resp.StatusCode, body)
-		}
-
-		var result struct {
-			Responses []storage.Response `json:"responses"`
-		}
-		if err := json.UnmarshalRead(resp.Body, &result); err != nil {
+		result, err := decodeDaemonResponse[commentsResponse](resp, "server error")
+		if err != nil {
 			return nil, err
 		}
 		responses := result.Responses
@@ -2031,17 +1826,12 @@ func fetchComments(ctx context.Context, serverAddr string, jobID, commitID int64
 				return nil, err
 			}
 			if err == nil {
-				defer legacyResp.Body.Close()
-				if legacyResp.StatusCode == http.StatusUnauthorized {
-					return nil, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, legacyResp.StatusCode)
+				legacyResult, err := decodeDaemonResponse[commentsResponse](legacyResp, "server error")
+				if daemon.IsDaemonAccessError(err) {
+					return nil, err
 				}
-				if legacyResp.StatusCode == http.StatusOK {
-					var legacyResult struct {
-						Responses []storage.Response `json:"responses"`
-					}
-					if json.UnmarshalRead(legacyResp.Body, &legacyResult) == nil {
-						responses = storage.MergeResponses(responses, legacyResult.Responses)
-					}
+				if err == nil {
+					responses = storage.MergeResponses(responses, legacyResult.Responses)
 				}
 			}
 		}
@@ -2059,25 +1849,6 @@ func legacyCommentLookupTarget(commitID int64, gitRef string) (int64, string) {
 		CommitID: commitIDPtr,
 		GitRef:   gitRef,
 	}.LegacyCommentLookupTarget()
-}
-
-// buildGenericFixPrompt creates a fix prompt without knowing the analysis type.
-// When minSeverity is non-empty, a severity filtering instruction is prepended.
-// Responses are split into tool attempts and user comments so each type
-// receives appropriate framing in the prompt.
-func buildGenericFixPrompt(analysisOutput, minSeverity string, responses []storage.Response) string {
-	return buildGenericFixPromptWithMetadata(analysisOutput, minSeverity, responses, config.FixCommitMetadata{}, "")
-}
-
-func buildGenericFixPromptWithMetadata(
-	analysisOutput, minSeverity string,
-	responses []storage.Response,
-	metadata config.FixCommitMetadata,
-	fixGuidelines string,
-) string {
-	return buildGenericFixPromptWithMetadataForRef(
-		analysisOutput, minSeverity, responses, "", metadata, fixGuidelines, "",
-	)
 }
 
 func buildGenericFixPromptWithMetadataForRef(
@@ -2347,7 +2118,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		if shouldStopFixDaemonRetry(ctx) {
 			return ctx.Err()
 		}
-		exists, verifyErr := verifyJobForSHAContext(ctx, currentAddr, sha)
+		exists, verifyErr := hasJobForSHAContext(ctx, currentAddr, sha)
 		if verifyErr != nil {
 			return fmt.Errorf("verify enqueue after retryable failure: %w", verifyErr)
 		}
@@ -2370,56 +2141,14 @@ func refreshFixDaemonAddr(ctx context.Context) (string, error) {
 	return getDaemonEndpoint().BaseURL(), nil
 }
 
-// hasJobForSHA checks if a review job already exists for the given commit SHA.
-func hasJobForSHA(serverAddr, sha string) (bool, error) {
-	return hasJobForSHAContext(context.Background(), serverAddr, sha)
-}
-
+// hasJobForSHAContext reports whether a job already exists for sha.
 func hasJobForSHAContext(ctx context.Context, serverAddr, sha string) (bool, error) {
 	resp, err := newDaemonAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(1))}})
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return false, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return false, nil
-	}
-	var result struct {
-		Jobs []struct {
-			ID int64 `json:"id"`
-		} `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return false, nil
-	}
-	return len(result.Jobs) > 0, nil
-}
-
-func verifyJobForSHAContext(ctx context.Context, serverAddr, sha string) (bool, error) {
-	resp, err := newDaemonAPI(serverAddr, getDaemonHTTPClientForURL(serverAddr, 30*time.Second)).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(1))}})
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return false, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return false, fmt.Errorf("fetch jobs failed (%d): %s", resp.StatusCode, body)
-	}
-	var result struct {
-		Jobs []struct {
-			ID int64 `json:"id"`
-		} `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
-		return false, err
-	}
-	return len(result.Jobs) > 0, nil
+	result, err := decodeDaemonResponse[jobsResponse](resp, "fetch jobs failed")
+	return len(result.Jobs) > 0, err
 }
 
 func hasJobResponseContext(ctx context.Context, serverAddr string, jobID int64, commenter, response string) (bool, error) {
@@ -2427,18 +2156,8 @@ func hasJobResponseContext(ctx context.Context, serverAddr string, jobID int64, 
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return false, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return false, fmt.Errorf("fetch comments failed (%d): %s", resp.StatusCode, body)
-	}
-	var result struct {
-		Responses []storage.Response `json:"responses"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
+	result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments failed")
+	if err != nil {
 		return false, err
 	}
 	for _, existing := range result.Responses {

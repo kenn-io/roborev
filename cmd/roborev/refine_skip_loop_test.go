@@ -86,7 +86,7 @@ func TestRefineSkipTrivialRereview(t *testing.T) {
 					case id == 7:
 						jobs = []storage.ReviewJob{*original.Job}
 					}
-					writeJSON(w, map[string]any{"jobs": jobs})
+					writeJobs(w, jobs)
 				}).
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
 					writeJSON(w, map[string]any{"responses": []storage.Response{}})

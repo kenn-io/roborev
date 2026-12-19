@@ -1719,11 +1719,6 @@ type refineSubmoduleSnapshot struct {
 	gitmodulesIndex   string
 }
 
-// createRefineWorktree creates the detached worktree refine runs the agent in.
-func createRefineWorktree(ctx context.Context, repoPath string) (*gitworktree.Worktree, error) {
-	return createRefineWorktreeAtRef(ctx, repoPath, "HEAD")
-}
-
 func createRefineWorktreeAtRef(ctx context.Context, repoPath, ref string) (*gitworktree.Worktree, error) {
 	return gitworktree.Create(ctx, repoPath, ref, gitworktree.Options{
 		Prefix:         "roborev-worktree-",

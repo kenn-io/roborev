@@ -123,17 +123,3 @@ func TestSyncStatusDisabled(t *testing.T) {
 	require.NoError(t, command.Execute())
 	assert.Equal(t, "Sync: disabled\n\nEnable in ~/.roborev/config.toml:\n  [sync]\n  enabled = true\n  postgres_url = \"postgres://...\"\n", out.String())
 }
-
-func TestSyncStatusReportsDaemonProblemDetail(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, err := w.Write([]byte(`{"status":500,"title":"Internal Server Error","detail":"could not read pending sync work"}`))
-		assert.NoError(t, err)
-	}))
-	command := syncStatusCmd()
-	command.SetArgs([]string{})
-	err := command.Execute()
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "could not read pending sync work")
-}

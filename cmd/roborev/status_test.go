@@ -32,7 +32,7 @@ func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 				{ID: 1, GitRef: "local", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
 				{ID: 2, GitRef: "remote", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs, "has_more": false})
+			writeJobs(w, jobs)
 			return true
 		},
 	})
@@ -272,26 +272,14 @@ func TestStatusCmdJSONReportsHTTPErrorAsUnavailable(t *testing.T) {
 }
 
 func TestStatusCmdJSONIncludesDaemonEndpoint(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version: version.Version,
-				Network: "tcp",
-				Address: "127.0.0.1:7373",
-				Port:    7373,
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version: version.Version,
+		Network: "tcp",
+		Address: "127.0.0.1:7373",
+		Port:    7373,
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -335,27 +323,15 @@ func TestStatusCmdShowsSearchHealthWithoutDegradingDaemon(t *testing.T) {
 	backlog := int64(3)
 	rate := 1.5
 	eta := int64(8)
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true, Version: version.Version,
-				Search: &storage.SearchHealth{
-					Indexed: 12, MirrorComplete: true, MirrorBacklog: &backlog,
-					EmbeddingsConfigured: true, Embedded: 5, Skipped: 2,
-					EmbeddingBacklog: 7, VectorState: "unavailable",
-					RatePerSecond: &rate, ETASeconds: &eta,
-					LastError: "embedding authentication rejected", LastErrorStatus: 401,
-					Credential: "rejected", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "embedding authentication rejected (401)",
-				},
-			})
-			return true
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{
+		Healthy: true, Version: version.Version,
+		Search: &storage.SearchHealth{
+			Indexed: 12, MirrorComplete: true, MirrorBacklog: &backlog,
+			EmbeddingsConfigured: true, Embedded: 5, Skipped: 2,
+			EmbeddingBacklog: 7, VectorState: "unavailable",
+			RatePerSecond: &rate, ETASeconds: &eta,
+			LastError: "embedding authentication rejected", LastErrorStatus: 401,
+			Credential: "rejected", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "embedding authentication rejected (401)",
 		},
 	})
 	defer md.Close()
@@ -382,24 +358,12 @@ func TestStatusCmdJSONIncludesActiveSnoozes(t *testing.T) {
 		Branch:       "feature/snooze-status",
 		SnoozedUntil: until,
 	}
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"version":        version.Version,
-				"active_snoozes": []storage.AgentHookSnooze{snooze},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, map[string]any{
+		"version":        version.Version,
+		"active_snoozes": []storage.AgentHookSnooze{snooze},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -429,24 +393,12 @@ func TestStatusCmdShowsActiveSnoozes(t *testing.T) {
 		Branch:       "feature/snooze-status",
 		SnoozedUntil: until,
 	}
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version:       version.Version,
-				ActiveSnoozes: []storage.AgentHookSnooze{snooze},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version:       version.Version,
+		ActiveSnoozes: []storage.AgentHookSnooze{snooze},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -464,24 +416,12 @@ func TestStatusCmdShowsActiveSnoozes(t *testing.T) {
 }
 
 func TestStatusCmdOmitsActiveSnoozesWhenEmpty(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{
-				Version:       version.Version,
-				ActiveSnoozes: []storage.AgentHookSnooze{},
-			})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{
-				Healthy: true,
-				Version: version.Version,
-			})
-			return true
-		},
+	md := statusDaemon(t, storage.DaemonStatus{
+		Version:       version.Version,
+		ActiveSnoozes: []storage.AgentHookSnooze{},
+	}, storage.HealthStatus{
+		Healthy: true,
+		Version: version.Version,
 	})
 	defer md.Close()
 
@@ -495,21 +435,9 @@ func TestStatusCmdOmitsActiveSnoozesWhenEmpty(t *testing.T) {
 }
 
 func TestStatusCmdShowsMissingSearchCredential(t *testing.T) {
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			_ = json.NewEncoder(w).Encode(storage.DaemonStatus{Version: version.Version})
-			return true
-		},
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/health" {
-				return false
-			}
-			_ = json.NewEncoder(w).Encode(storage.HealthStatus{Healthy: true, Version: version.Version, Search: &storage.SearchHealth{
-				EmbeddingsConfigured: true, VectorState: "unavailable", Credential: "missing", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "no embedding API key (env EMBEDDING_KEY is unset)",
-			}})
-			return true
-		},
-	})
+	md := statusDaemon(t, storage.DaemonStatus{Version: version.Version}, storage.HealthStatus{Healthy: true, Version: version.Version, Search: &storage.SearchHealth{
+		EmbeddingsConfigured: true, VectorState: "unavailable", Credential: "missing", CredentialSource: "env:EMBEDDING_KEY", CredentialReason: "no embedding API key (env EMBEDDING_KEY is unset)",
+	}})
 	defer md.Close()
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, "Health: OK")
@@ -613,4 +541,18 @@ func TestStatusManagedRecoveryFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// statusDaemon serves status at /api/status and health at /api/health.
+func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *MockDaemon {
+	t.Helper()
+	return NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			_ = json.NewEncoder(w).Encode(status)
+			return true
+		},
+		Routes: map[string]http.HandlerFunc{"/api/health": func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(health)
+		}},
+	})
 }
