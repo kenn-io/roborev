@@ -292,15 +292,11 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 
 func TestRepoCommandShowsDaemonError(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/repos/detail" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusNotFound)
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": 404, "detail": "repository not found: missing"}))
-			return true
-		},
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": 404, "detail": "repository not found: missing"}))
+		}},
 	})
 	command := repoShowCmd()
 	command.SetArgs([]string{"missing"})
@@ -449,14 +445,10 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 
 func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	stalePath := filepath.Join(t.TempDir(), "removed-checkout")
-	NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/repos/rename" {
-			return false
-		}
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/rename": func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 1, "name": "widgets", "root_path": stalePath, "created_at": "2026-01-01T00:00:00Z"}}))
-		return true
-	}})
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 1, "name": "widgets", "root_path": stalePath, "created_at": "2026-01-01T00:00:00Z"}}))
+	}}})
 	command := repoCmd()
 	command.SetArgs([]string{"rename", "unique", "widgets"})
 	_, output := captureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })

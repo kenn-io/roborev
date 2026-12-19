@@ -285,8 +285,7 @@ func TestAuthHookKeepsCapturedEndpoint(t *testing.T) {
 		return original(endpoint, timeout)
 	}
 	t.Cleanup(func() { hookHTTPClient = original })
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.True(t, received.Load())
 }
 

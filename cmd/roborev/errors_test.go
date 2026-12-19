@@ -51,7 +51,7 @@ func TestUsageErrorEmptyMessage(t *testing.T) {
 func TestCLIUsageRecovery(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
-	repo := NewGitTestRepo(t)
+	repo := newTestGitRepo(t)
 	repo.CommitFile("example.txt", "fixture", "fixture")
 	t.Chdir(repo.Dir)
 	for _, tc := range []struct {

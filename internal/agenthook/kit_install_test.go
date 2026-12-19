@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +49,13 @@ func TestClaudeKitInstallOptionsKeepExecutableAndArguments(t *testing.T) {
 
 	assert.Equal(t, executable, opts.Executable)
 	assert.Equal(t, []string{"agent-hook", "run", "--agent", "claude", agentHookMarker}, opts.Arguments)
+}
+
+func TestRunInstallReplaceRequiresExplicitKitProfile(t *testing.T) {
+	for _, profile := range []string{"", "all", "grok", "zcode"} {
+		err := RunInstall(InstallOptions{Agent: profile, ReplaceForeign: true}, io.Discard)
+		require.ErrorContains(t, err, "--replace requires one explicit Kit agent profile")
+	}
 }
 
 func TestRunInstallReportsKeptSkillsAfterWriteFailure(t *testing.T) {

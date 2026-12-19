@@ -27,11 +27,11 @@ func TestWaitForJobSurvivesOneFailedPoll(t *testing.T) {
 		case "/api/jobs":
 			switch polls.Add(1) {
 			case 1:
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}}})
+				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}})
 			case 2:
 				w.WriteHeader(http.StatusServiceUnavailable) // daemon restarting
 			default:
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 			}
 		case "/api/review":
 			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
@@ -54,7 +54,7 @@ func TestWaitForJobCancellationDuringHealthyPoll(t *testing.T) {
 	defer cancel()
 	served := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}}})
+		writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusRunning}})
 		close(served)
 	}))
 	defer server.Close()
@@ -75,7 +75,7 @@ func TestWaitForJobRecoversReviewFetch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 		case "/api/review":
 			if reviews.Add(1) == 1 {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -96,7 +96,7 @@ func TestWaitForJobReviewFetchOutage(t *testing.T) {
 	t.Cleanup(func() { daemon.WaitOutageLimit = old })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/jobs" {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -145,7 +145,7 @@ func TestWaitForJobInterruptedResponseBody(t *testing.T) {
 					return
 				}
 				if r.URL.Path == "/api/jobs" {
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 				} else {
 					writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
 				}
@@ -168,7 +168,7 @@ func TestWaitUsesSelectedServer(t *testing.T) {
 		}
 		if r.URL.Path == "/api/jobs" {
 			calls.Add(1)
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone}})
 		} else {
 			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found.", VerdictBool: new(1)})
 		}

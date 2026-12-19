@@ -27,6 +27,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -101,7 +102,7 @@ func setupRefineRepo(t *testing.T) (string, string) {
 	t.Helper()
 
 	testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	repo := NewGitTestRepo(t)
+	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "base", "base commit")
 
 	repo.Run("checkout", "-b", "feature")
@@ -118,43 +119,6 @@ func newFastRunContext(t *testing.T, repoDir string) RunContext {
 		PollInterval:    1 * time.Millisecond,
 		PostCommitDelay: 1 * time.Millisecond,
 	}
-}
-
-func TestEnqueueReviewRefine(t *testing.T) {
-	t.Run("returns job ID on success", func(t *testing.T) {
-		md := NewMockDaemon(t, MockRefineHooks{
-			OnEnqueue: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				var req daemon.EnqueueRequest
-				json.NewDecoder(r.Body).Decode(&req)
-
-				assert.False(t, req.RepoPath != "/test/repo" || req.GitRef != "abc..def")
-
-				w.WriteHeader(http.StatusCreated)
-				json.NewEncoder(w).Encode(storage.ReviewJob{ID: 123})
-				return true
-			},
-		})
-		defer md.Close()
-
-		jobID, err := enqueueReview(t.Context(), "/test/repo", "abc..def", "codex")
-		require.NoError(t, err)
-
-		assert.EqualValues(t, 123, jobID)
-	})
-
-	t.Run("returns error on failure", func(t *testing.T) {
-		md := NewMockDaemon(t, MockRefineHooks{
-			OnEnqueue: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				w.WriteHeader(http.StatusBadRequest)
-				w.Write([]byte(`{"error":"invalid repo"}`))
-				return true
-			},
-		})
-		defer md.Close()
-
-		_, err := enqueueReview(t.Context(), "/bad/repo", "HEAD", "codex")
-		require.Error(t, err, "expected error")
-	})
 }
 
 func TestSummarizeAgentOutput(t *testing.T) {
@@ -341,43 +305,6 @@ func TestRunRefineStopsLiveTimerOnAgentError(t *testing.T) {
 // Integration Tests for Refine Loop Business Logic
 // ============================================================================
 
-func TestRefineLoopWaitForReviewCompletion(t *testing.T) {
-	// Test waiting for a review to complete
-
-	t.Run("returns review when job completes successfully", func(t *testing.T) {
-		md := NewMockDaemon(t, MockRefineHooks{})
-		defer md.Close()
-
-		md.State.jobs[42] = &storage.ReviewJob{ID: 42, GitRef: "abc123", Status: storage.JobStatusDone}
-		md.State.reviews["abc123"] = &storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("All tests pass. No issues found."),
-			ID:          1, JobID: 42, Output: "All tests pass. No issues found.", Closed: false,
-		}
-
-		review, err := waitForReviewWithInterval(t.Context(), 42, 1*time.Millisecond)
-		require.NoError(t, err)
-
-		require.NotNil(t, review, "expected review")
-		assert.Contains(t, review.Output, "No issues found")
-	})
-
-	t.Run("returns error when job fails", func(t *testing.T) {
-		md := NewMockDaemon(t, MockRefineHooks{})
-		defer md.Close()
-
-		md.State.jobs[42] = &storage.ReviewJob{
-			ID:     42,
-			GitRef: "abc123",
-			Status: storage.JobStatusFailed,
-			Error:  "Agent timeout after 10 minutes",
-		}
-
-		_, err := waitForReviewWithInterval(t.Context(), 42, 1*time.Millisecond)
-		require.Error(t, err, "expected error for failed job")
-		assert.Contains(t, err.Error(), "timeout")
-	})
-}
-
 // TestRefinePendingJobWaitDoesNotConsumeIteration verifies that waiting for a pending
 // (in-progress) job does not consume a refinement iteration. The test runs with
 // maxIterations=1 and a job that starts as Running then transitions to Done with a
@@ -397,7 +324,7 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 			job, ok := s.jobs[jobID]
 			if !ok {
 				s.mu.Unlock()
-				json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{}})
+				writeJobs(w, nil)
 				return true
 			}
 			// On first poll, job is still Running; on subsequent polls, transition to Done
@@ -407,7 +334,7 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 			}
 			jobCopy := *job
 			s.mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{jobCopy}})
+			writeJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		if gitRef := q.Get("git_ref"); gitRef != "" {
@@ -422,7 +349,7 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 			if job != nil {
 				jobCopy := *job
 				s.mu.Unlock()
-				json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{jobCopy}})
+				writeJobs(w, []storage.ReviewJob{jobCopy})
 				return true
 			}
 			s.mu.Unlock()
@@ -521,116 +448,11 @@ func TestShowJobFlagRequiresArgument(t *testing.T) {
 	assert.Contains(t, err.Error(), "--job requires a job ID argument")
 }
 
-// ============================================================================
-// filterGitEnv Tests
-// ============================================================================
-
-func TestFilterGitEnv(t *testing.T) {
-	env := []string{
-		"PATH=/usr/bin",
-		"GIT_DIR=/some/repo/.git",
-		"HOME=/home/user",
-		"GIT_WORK_TREE=/some/repo",
-		"GIT_INDEX_FILE=/some/repo/.git/index",
-		"ROBOREV_DATA_DIR=/tmp/roborev",
-		"GIT_CEILING_DIRECTORIES=/home",
-		"Git_Dir=/mixed/case",                        // Windows-style mixed case
-		"git_work_tree=/lowercase",                   // all lowercase
-		"GIT_SSH_COMMAND=ssh -i ~/.ssh/deploy_key",   // auth/transport: keep
-		"GIT_ASKPASS=/usr/lib/ssh/askpass",           // auth/transport: keep
-		"GIT_CONFIG_PARAMETERS='core.autocrlf=true'", // config propagation: strip
-		"GIT_CONFIG_COUNT=1",                         // config propagation: strip
-		"GIT_CONFIG_KEY_0=core.autocrlf",             // numbered config: strip
-		"GIT_CONFIG_VALUE_0=true",                    // numbered config: strip
-	}
-
-	filtered := filterGitEnv(env)
-
-	want := []string{
-		"PATH=/usr/bin",
-		"HOME=/home/user",
-		"ROBOREV_DATA_DIR=/tmp/roborev",
-		"GIT_SSH_COMMAND=ssh -i ~/.ssh/deploy_key",
-		"GIT_ASKPASS=/usr/lib/ssh/askpass",
-	}
-
-	assert.Len(t, filtered, len(want))
-	for i, got := range filtered {
-		assert.Equal(t, got, want[i])
-	}
-}
-
-func TestIsGoTestBinaryPath(t *testing.T) {
-	tests := []struct {
-		path string
-		want bool
-	}{
-		{path: "/tmp/roborev.test", want: true},
-		{path: "/tmp/roborev.test.exe", want: true},
-		{path: "/tmp/ROBOREV.TEST", want: true},
-		{path: "/tmp/roborev", want: false},
-		{path: "/tmp/roborev.exe", want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.path, func(t *testing.T) {
-			got := isGoTestBinaryPath(tt.path)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestShouldRefuseAutoStartDaemon(t *testing.T) {
-	t.Run("refuses test binary by default", func(t *testing.T) {
-		t.Setenv("ROBOREV_TEST_ALLOW_AUTOSTART", "")
-		p := filepath.FromSlash("/tmp/roborev.test")
-		require.True(t, shouldRefuseAutoStartDaemon(p), "expected refusal for test binary without opt-in")
-	})
-
-	t.Run("allows explicit opt in for test binary", func(t *testing.T) {
-		t.Setenv("ROBOREV_TEST_ALLOW_AUTOSTART", "1")
-		p := filepath.FromSlash("/tmp/roborev.test")
-		require.False(t, shouldRefuseAutoStartDaemon(p), "expected no refusal for test binary when opt-in is set")
-	})
-
-	t.Run("does not refuse normal binary", func(t *testing.T) {
-		t.Setenv("ROBOREV_TEST_ALLOW_AUTOSTART", "")
-		p := filepath.FromSlash("/usr/local/bin/roborev")
-		require.False(t, shouldRefuseAutoStartDaemon(p), "expected no refusal for non-test binary")
-	})
-
-	t.Run("refuses go run binary from build cache", func(t *testing.T) {
-		p := filepath.FromSlash(
-			"/Users/x/Library/Caches/go-build/72/abc-d/roborev",
-		)
-		require.True(t, shouldRefuseAutoStartDaemon(p), "expected refusal for go-build cache binary")
-	})
-
-	t.Run("refuses go run binary from tmp", func(t *testing.T) {
-		p := filepath.FromSlash(
-			"/var/folders/y4/abc/T/go-build123/b001/exe/roborev",
-		)
-		require.True(t, shouldRefuseAutoStartDaemon(p), "expected refusal for go-build tmp binary")
-	})
-
-	t.Run("allows binary under go-builder username", func(t *testing.T) {
-		t.Setenv("ROBOREV_TEST_ALLOW_AUTOSTART", "")
-		p := filepath.FromSlash("/home/go-builder/bin/roborev")
-		require.False(t, shouldRefuseAutoStartDaemon(p), "should not refuse binary under go-builder")
-	})
-
-	t.Run("allows binary under go-build1user dir", func(t *testing.T) {
-		t.Setenv("ROBOREV_TEST_ALLOW_AUTOSTART", "")
-		p := filepath.FromSlash("/opt/go-build1user/bin/roborev")
-		require.False(t, shouldRefuseAutoStartDaemon(p), "should not refuse binary under go-build1user")
-	})
-}
-
 func TestStartDaemonRefusesFromGoTestBinary(t *testing.T) {
 	exe, err := os.Executable()
 	require.NoError(t, err, "os.Executable failed: %v")
 
-	if !isGoTestBinaryPath(exe) {
+	if !procutil.IsGoTestBinaryPath(exe) {
 		t.Skipf("expected go test binary path, got %q", exe)
 	}
 
@@ -691,10 +513,11 @@ func TestInstalledSkillsNeedUpdateForAgentOnlyInstall(t *testing.T) {
 
 func TestRepairHooksAfterUpdateUsesRegisteredRepos(t *testing.T) {
 	var gotOpts repairHookOptions
-	repairHooksAfterUpdate(t.Context(), "/tmp/bin", false, func(opts repairHookOptions) error {
+	err := repairHooksAfterUpdateResult(t.Context(), "/tmp/bin", func(opts repairHookOptions) error {
 		gotOpts = opts
 		return nil
 	})
+	require.NoError(t, err)
 
 	wantBinary := filepath.Join("/tmp/bin", "roborev")
 	if runtime.GOOS == "windows" {
@@ -705,19 +528,6 @@ func TestRepairHooksAfterUpdateUsesRegisteredRepos(t *testing.T) {
 	assert.True(gotOpts.registered)
 	assert.True(gotOpts.gitDirOnly)
 	assert.Equal(wantBinary, gotOpts.binary)
-}
-
-func TestRepairHooksAfterUpdateSkipsWhenNoRestart(t *testing.T) {
-	called := false
-	output := captureStdout(t, func() {
-		repairHooksAfterUpdate(t.Context(), "/tmp/bin", true, func(opts repairHookOptions) error {
-			called = true
-			return nil
-		})
-	})
-
-	assert.False(t, called)
-	assert.Contains(t, output, "Skipping git hook update (--no-restart)")
 }
 
 func TestRepairHooksAfterUpdateUsesNewBinary(t *testing.T) {
@@ -755,7 +565,7 @@ func main() {
 	require.NoError(t, err, "build fake roborev: %s", out)
 	t.Setenv("ROBOREV_FAKE_ARGS", argsPath)
 
-	repairHooksAfterUpdate(t.Context(), binDir, false, nil)
+	require.NoError(t, repairHooksAfterUpdateResult(t.Context(), binDir, nil))
 
 	gotBytes, err := os.ReadFile(argsPath)
 	require.NoError(t, err)
@@ -768,7 +578,7 @@ func main() {
 }
 
 // stubRestartVars saves and restores all package-level vars used by
-// restartDaemonAfterUpdate. Returns a struct with call counters.
+// the update restart path. Returns a struct with call counters.
 type restartStubs struct {
 	stopCalls  int
 	startCalls int
@@ -815,65 +625,6 @@ func stubRestartVars(t *testing.T) *restartStubs {
 	return s
 }
 
-func TestRestartDaemonAfterUpdateNoRestart(t *testing.T) {
-	s := stubRestartVars(t)
-
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{PID: 100, Address: "127.0.0.1:7373"}, nil
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", true)
-	})
-
-	assert.Contains(t, output, "Skipping daemon restart (--no-restart)")
-	assert.Equal(t, 0, s.stopCalls)
-	assert.Equal(t, 0, s.startCalls)
-}
-
-func TestRestartDaemonAfterUpdateManagerRestarted(t *testing.T) {
-	s := stubRestartVars(t)
-
-	var getCalls int
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		getCalls++
-		if getCalls == 1 {
-			return &daemon.RuntimeInfo{PID: 100, Address: "127.0.0.1:7373"}, nil
-		}
-		// After stop, an external manager restarted with a new PID.
-		return &daemon.RuntimeInfo{PID: 200, Address: "127.0.0.1:7373"}, nil
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", false)
-	})
-
-	assert.Contains(t, output, "Restarting daemon... OK")
-	assert.Equal(t, 1, s.stopCalls)
-	assert.Equal(t, 0, s.startCalls)
-}
-
-func TestRestartDaemonAfterUpdateStopFailureSamePID(t *testing.T) {
-	s := stubRestartVars(t)
-
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{PID: 100, Address: "127.0.0.1:7373"}, nil
-	}
-	stopDaemonForUpdate = func() error {
-		s.stopCalls++
-		return errors.New("cannot stop daemon")
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", false)
-	})
-
-	assert.Contains(t, output, "warning: failed to stop daemon: cannot stop daemon")
-	assert.Contains(t, output, "warning: daemon pid 100 is still running; restart it manually")
-	assert.NotContains(t, output, "Restarting daemon... OK")
-	assert.Equal(t, 0, s.startCalls)
-}
-
 func TestWaitForDaemonExitProbeErrorWithStaleRuntimeExits(t *testing.T) {
 	stubRestartVars(t)
 
@@ -888,8 +639,8 @@ func TestWaitForDaemonExitProbeErrorWithStaleRuntimeExits(t *testing.T) {
 		return false
 	}
 
-	exited, newPID := waitForDaemonExit(100, time.Second)
-	assert.True(t, exited)
+	newPID, err := waitForDaemonExitContext(t.Context(), 100)
+	require.NoError(t, err)
 	assert.Equal(t, 0, newPID)
 }
 
@@ -907,8 +658,10 @@ func TestWaitForDaemonExitRuntimeGoneButPIDAliveTimesOut(t *testing.T) {
 			return pid == 100
 		}
 
-		exited, newPID := waitForDaemonExit(100, 5*time.Millisecond)
-		assert.False(t, exited)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
+		defer cancel()
+		newPID, err := waitForDaemonExitContext(ctx, 100)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.Equal(t, 0, newPID)
 	})
 }
@@ -928,8 +681,8 @@ func TestWaitForDaemonExitRuntimeGonePIDReusedAsNonDaemonExits(t *testing.T) {
 		return false
 	}
 
-	exited, newPID := waitForDaemonExit(100, time.Second)
-	assert.True(t, exited)
+	newPID, err := waitForDaemonExitContext(t.Context(), 100)
+	require.NoError(t, err)
 	assert.Equal(t, 0, newPID)
 }
 
@@ -948,330 +701,42 @@ func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *tes
 		return pid == 200
 	}
 
-	exited, newPID := waitForDaemonExit(100, time.Second)
-	require.True(t, exited, "expected exited=true when previous pid is gone")
+	newPID, err := waitForDaemonExitContext(t.Context(), 100)
+	require.NoError(t, err, "expected exit when previous pid is gone")
 	assert.Equal(t, 200, newPID)
 }
 
-func TestInitialPIDsExitedRequiresPIDDeath(t *testing.T) {
-	stubRestartVars(t)
-
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return nil, nil
-	}
-	isPIDAliveForUpdate = func(pid int) bool {
-		return pid == 101
-	}
-
-	ok := initialPIDsExited(
-		map[int]struct{}{
-			100: {},
-			101: {},
-		},
-		0,
-	)
-	require.False(t, ok, "expected false when an initial PID is still alive")
-}
-
-func TestInitialPIDsExitedAllowsManagerPID(t *testing.T) {
-	stubRestartVars(t)
-
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return nil, nil
-	}
-	isPIDAliveForUpdate = func(pid int) bool {
-		return pid == 500
-	}
-
-	ok := initialPIDsExited(
-		map[int]struct{}{
-			100: {},
-			500: {},
-		},
-		500,
-	)
-	require.True(t, ok, "expected true when only allowPID remains alive")
-}
-
-func TestRestartDaemonAfterUpdateManagerHandoffUnresponsiveUsesRuntimePID(t *testing.T) {
-	s := stubRestartVars(t)
-
-	var getCalls int
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		getCalls++
-		if getCalls == 1 {
-			return &daemon.RuntimeInfo{PID: 100, Address: "127.0.0.1:7373"}, nil
-		}
-		// Replacement daemon is not yet responsive.
-		return nil, os.ErrNotExist
-	}
-
-	var listCalls int
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		listCalls++
-		if listCalls == 1 {
-			// Initial snapshot for stop validation.
-			return []*daemon.RuntimeInfo{
-				{PID: 100, Address: "127.0.0.1:7373"},
-			}, nil
-		}
-		// Runtime handoff to manager-restarted PID.
-		return []*daemon.RuntimeInfo{
-			{PID: 200, Address: "127.0.0.1:7373"},
-		}, nil
-	}
-	isPIDAliveForUpdate = func(pid int) bool {
-		return pid == 200
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", false)
-	})
-
-	assert.Equal(t, 0, s.startCalls)
-	assert.NotContains(t, output, "Restarting daemon... OK")
-	assert.Contains(t, output, "warning: daemon handoff detected but replacement is not ready; restart it manually")
-}
-
-func TestRestartDaemonAfterUpdateStopFailedPreviousPIDExitedButInitialPIDLingering(t *testing.T) {
-	s := stubRestartVars(t)
-
-	var getCalls int
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		getCalls++
-		if getCalls == 1 {
-			// Initial probe sees previous PID.
-			return &daemon.RuntimeInfo{PID: 100, Address: "127.0.0.1:7373"}, nil
-		}
-		// previousPID exited quickly; no replacement PID observed.
-		return nil, os.ErrNotExist
-	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		switch getCalls {
-		case 0:
-			// Initial snapshot includes multiple daemon PIDs.
-			return []*daemon.RuntimeInfo{
-				{PID: 100, Address: "127.0.0.1:7373"},
-				{PID: 101, Address: "127.0.0.1:7373"},
-			}, nil
-		case 1:
-			// waitForDaemonExit still sees previous PID.
-			return []*daemon.RuntimeInfo{
-				{PID: 100, Address: "127.0.0.1:7373"},
-				{PID: 101, Address: "127.0.0.1:7373"},
-			}, nil
-		default:
-			// previousPID gone, but another initial PID lingers.
-			return []*daemon.RuntimeInfo{
-				{PID: 101, Address: "127.0.0.1:7373"},
-			}, nil
-		}
-	}
-	stopDaemonForUpdate = func() error {
-		s.stopCalls++
-		return errors.New("cannot stop all daemons")
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", false)
-	})
-
-	assert.Equal(t, 0, s.startCalls)
-	assert.Contains(t, output, "warning: older daemon runtimes still present after stop; restart it manually")
-	assert.NotContains(t, output, "Restarting daemon... OK")
-}
-
-func TestRestartDaemonAfterUpdateStopFailedInitialSnapshotErrorWithLingeringRuntimeSkipsStart(t *testing.T) {
-	s := stubRestartVars(t)
-
-	var getCalls int
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		getCalls++
-		if getCalls == 1 {
-			// Initial probe sees previous PID.
-			return &daemon.RuntimeInfo{PID: 100, Address: "127.0.0.1:7373"}, nil
-		}
-		// After stop attempt, daemon probe fails.
-		return nil, os.ErrNotExist
-	}
-
-	var listCalls int
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		listCalls++
-		switch listCalls {
-		case 1:
-			// Initial runtime snapshot fails.
-			return nil, errors.New("cannot read runtime files")
-		case 2:
-			// waitForDaemonExit still sees previous PID.
-			return []*daemon.RuntimeInfo{
-				{PID: 100, Address: "127.0.0.1:7373"},
-			}, nil
-		case 3:
-			// previousPID is now gone from runtime files.
-			return nil, nil
-		default:
-			// Verification after stop failure finds another lingering runtime.
-			return []*daemon.RuntimeInfo{
-				{PID: 101, Address: "127.0.0.1:7373"},
-			}, nil
-		}
-	}
-
-	stopDaemonForUpdate = func() error {
-		s.stopCalls++
-		return errors.New("cannot stop daemon")
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", false)
-	})
-
-	assert.Equal(t, 0, s.startCalls)
-	assert.Contains(t, output, "warning: older daemon runtimes still present after stop; restart it manually")
-}
-
-func TestRestartDaemonAfterUpdateProbeFailFallback(t *testing.T) {
-	s := stubRestartVars(t)
-	updateRestartWaitTimeout = 200 * time.Millisecond
-
-	var getCalls int
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		getCalls++
-		if getCalls <= 2 {
-			return nil, os.ErrNotExist
-		}
-		if getCalls <= 4 {
-			return nil, os.ErrNotExist
-		}
-		return &daemon.RuntimeInfo{PID: 300, Address: "127.0.0.1:7373"}, nil
-	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		if getCalls <= 3 {
-			return []*daemon.RuntimeInfo{
-				{PID: 100, Address: "127.0.0.1:7373"},
-			}, nil
-		}
-		return nil, nil
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", false)
-	})
-
-	assert.Contains(t, output, "Restarting daemon... OK")
-	assert.Equal(t, 1, s.stopCalls)
-	assert.Equal(t, 1, s.startCalls)
-}
-
-func TestRestartDaemonAfterUpdateNoDaemon(t *testing.T) {
-	s := stubRestartVars(t)
-
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, os.ErrNotExist
-	}
-	listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
-		return nil, nil
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", false)
-	})
-
-	assert.Empty(t, output)
-	assert.Equal(t, 0, s.stopCalls)
-	assert.Equal(t, 0, s.startCalls)
-}
-
-func TestRestartDaemonAfterUpdateExitsQuickly(t *testing.T) {
-	s := stubRestartVars(t)
-
-	var getCalls int
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		getCalls++
-		if getCalls == 1 {
-			return &daemon.RuntimeInfo{PID: 100, Address: "127.0.0.1:7373"}, nil
-		}
-		if getCalls == 2 {
-			return nil, os.ErrNotExist
-		}
-		return &daemon.RuntimeInfo{PID: 400, Address: "127.0.0.1:7373"}, nil
-	}
-
-	output := captureStdout(t, func() {
-		restartDaemonAfterUpdate("/tmp/bin", false)
-	})
-
-	assert.Contains(t, output, "Restarting daemon... OK")
-	assert.Equal(t, 1, s.stopCalls)
-	assert.Equal(t, 1, s.startCalls)
-}
-
-func TestShortJobRef(t *testing.T) {
-	commitID := int64(123)
-	diffContent := "some diff"
-
-	tests := []struct {
+func TestReplacementRuntimePID(t *testing.T) {
+	for _, tc := range []struct {
 		name     string
-		job      storage.ReviewJob
-		expected string
+		runtimes []*daemon.RuntimeInfo
+		listErr  error
+		want     int
 	}{
 		{
-			name:     "run job with new git_ref",
-			job:      storage.ReviewJob{GitRef: "run", CommitID: nil, DiffContent: nil},
-			expected: "run",
+			name: "lowest live PID other than the previous one",
+			runtimes: []*daemon.RuntimeInfo{
+				{PID: 100}, {PID: 150}, {PID: 300}, {PID: 200},
+			},
+			want: 200,
 		},
 		{
-			name:     "legacy prompt job shows as run",
-			job:      storage.ReviewJob{GitRef: "prompt", CommitID: nil, DiffContent: nil},
-			expected: "run",
+			name:    "runtime listing fails",
+			listErr: errors.New("runtime directory unreadable"),
+			want:    0,
 		},
-		{
-			name:     "analyze job",
-			job:      storage.ReviewJob{GitRef: "analyze", CommitID: nil, DiffContent: nil},
-			expected: "analyze",
-		},
-		{
-			name:     "custom label job",
-			job:      storage.ReviewJob{GitRef: "my-task", CommitID: nil, DiffContent: nil},
-			expected: "my-task",
-		},
-		{
-			name:     "branch literally named prompt (has CommitID)",
-			job:      storage.ReviewJob{GitRef: "prompt", CommitID: &commitID},
-			expected: "prompt",
-		},
-		{
-			name:     "branch literally named run (has CommitID)",
-			job:      storage.ReviewJob{GitRef: "run", CommitID: &commitID},
-			expected: "run",
-		},
-		{
-			name:     "normal SHA review",
-			job:      storage.ReviewJob{GitRef: "abc1234567890", CommitID: &commitID},
-			expected: "abc1234",
-		},
-		{
-			name:     "normal SHA review with Prompt set (after worker starts)",
-			job:      storage.ReviewJob{GitRef: "abc1234567890", CommitID: &commitID, Prompt: "Review this commit..."},
-			expected: "abc1234",
-		},
-		{
-			name:     "commit range",
-			job:      storage.ReviewJob{GitRef: "abc1234..def5678", CommitID: nil},
-			expected: "abc1234..def5678",
-		},
-		{
-			name:     "dirty review (has DiffContent)",
-			job:      storage.ReviewJob{GitRef: "dirty", CommitID: nil, DiffContent: &diffContent},
-			expected: "dirty",
-		},
-	}
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubRestartVars(t)
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+				return tc.runtimes, tc.listErr
+			}
+			// 150 is a stale runtime file whose process is gone.
+			isPIDAliveForUpdate = func(pid int) bool {
+				return pid == 100 || pid == 200 || pid == 300
+			}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := shortJobRef(tt.job)
-			assert.Equal(t, tt.expected, got)
+			assert.Equal(t, tc.want, replacementRuntimePID(100))
 		})
 	}
 }

@@ -206,20 +206,10 @@ func fetchJobBatch(ctx context.Context, ids []int64) (map[int64]storage.JobWithR
 	if err != nil {
 		return nil, fmt.Errorf("batch fetch: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("batch fetch failed (%d): %s", resp.StatusCode, body)
-	}
-
-	var batchResp struct {
+	batchResp, err := decodeDaemonResponse[struct {
 		Results map[int64]storage.JobWithReview `json:"results"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &batchResp); err != nil {
-		return nil, fmt.Errorf("decode batch response: %w", err)
-	}
-	return batchResp.Results, nil
+	}](resp, "batch fetch failed")
+	return batchResp.Results, err
 }
 
 // enqueueConsolidation creates and enqueues a consolidation job.
@@ -578,22 +568,10 @@ func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, labe
 	if err != nil {
 		return nil, fmt.Errorf("connect to daemon: %w", err)
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("enqueue failed: %s", body)
-	}
-
-	var job storage.ReviewJob
-	if err := json.Unmarshal(body, &job); err != nil {
-		return nil, fmt.Errorf("parse response: %w", err)
-	}
-
 	return &job, nil
 }
 
@@ -624,14 +602,5 @@ func cancelJob(serverAddr string, jobID int64) error {
 		return fmt.Errorf("connect to daemon: %w", err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("cancel failed: %s", body)
-	}
-
-	return nil
+	return checkDaemonResponse(resp, "cancel failed")
 }

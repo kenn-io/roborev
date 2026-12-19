@@ -17,7 +17,6 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -552,22 +551,10 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, err
 	}
-
-	if resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("enqueue failed: %s", body)
-	}
-
-	var job storage.ReviewJob
-	if err := json.Unmarshal(body, &job); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
 	return &job, nil
 }
 
@@ -745,11 +732,6 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 	}
 }
 
-// buildFixPrompt constructs a prompt for the fixer agent
-func buildFixPrompt(analysisType *analyze.AnalysisType, analysisOutput string) string {
-	return buildFixPromptWithMetadata(analysisType, analysisOutput, config.FixCommitMetadata{})
-}
-
 func buildFixPromptWithMetadata(
 	analysisType *analyze.AnalysisType,
 	analysisOutput string,
@@ -774,11 +756,6 @@ func buildFixPromptWithMetadata(
 	return sb.String()
 }
 
-// buildCommitPrompt constructs a prompt to commit uncommitted changes
-func buildCommitPrompt(analysisType *analyze.AnalysisType) string {
-	return buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{})
-}
-
 func buildCommitPromptWithMetadata(
 	analysisType *analyze.AnalysisType,
 	metadata config.FixCommitMetadata,
@@ -800,44 +777,9 @@ func buildCommitPromptWithMetadata(
 
 // runFixAgent runs an agent locally in agentic mode to apply fixes
 func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prompt string, quiet bool) error {
-	// Load config
-	cfg, err := loadClientConfig()
+	a, err := resolveFixAgent(repoPath, fixOptions{agentName: agentName, model: model, reasoning: reasoning})
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
-
-	// Resolve reasoning level (defaults to "standard" for fix)
-	reasoning, reasonErr := config.ResolveFixReasoning(reasoning, repoPath, cfg)
-	if reasonErr != nil {
-		return fmt.Errorf("resolve fix reasoning: %w", reasonErr)
-	}
-	if err := config.ValidateRepoConfig(repoPath); err != nil {
-		return fmt.Errorf("resolve workflow config: %w", err)
-	}
-
-	// Resolve agent and model via fix workflow config.
-	resolution, err := agent.ResolveWorkflowConfig(
-		agentName, repoPath, cfg, "fix", reasoning,
-	)
-	if err != nil {
-		return fmt.Errorf("resolve workflow config: %w", err)
-	}
-	agentName = resolution.PreferredAgent
-
-	a, err := agent.GetPreferredOrBackupWithConfig(
-		repoPath, agentName, cfg, resolution.BackupAgent,
-	)
-	if err != nil {
-		return fmt.Errorf("get agent: %w", err)
-	}
-
-	model = resolution.ModelForSelectedAgent(a.Name(), model)
-
-	// Configure agent: agentic mode, with model and reasoning
-	reasoningLevel := agent.ParseReasoningLevel(reasoning)
-	a = a.WithAgentic(true).WithReasoning(reasoningLevel)
-	if model != "" {
-		a = a.WithModel(model)
+		return err
 	}
 
 	// Use stdout for streaming output, with stream formatting for TTY
@@ -887,15 +829,7 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 			return struct{}{}, err
 		}
 		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusUnauthorized {
-			return struct{}{}, fmt.Errorf("%w: server error (%d)", daemon.ErrDaemonAccessDenied, resp.StatusCode)
-		}
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return struct{}{}, fmt.Errorf("close job failed: %s", body)
-		}
-		return struct{}{}, nil
+		return struct{}{}, checkDaemonResponse(resp, "close job failed")
 	})
 	return err
 }

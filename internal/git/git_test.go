@@ -3791,3 +3791,22 @@ func TestListRefFiles(t *testing.T) {
 	oid := strings.TrimSpace(repo.Run("rev-parse", "HEAD:nested/source.go"))
 	assert.Contains(t, files, TreeBlob{Path: "nested/source.go", OID: oid})
 }
+
+func TestUserConfigRunnerCredentialHelper(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	globalConfig := filepath.Join(home, ".gitconfig")
+	storePath := filepath.Join(t.TempDir(), "credentials")
+	store := "https://synthetic-user:synthetic-password@credential-test.invalid/private/repo.git\n"
+	require.NoError(t, os.WriteFile(storePath, []byte(store), 0o600))
+	helper := "store --file=\"" + filepath.ToSlash(storePath) + "\""
+	config := exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "credential.https://credential-test.invalid.helper", helper)
+	require.NoError(t, config.Run())
+
+	request := strings.NewReader("protocol=https\nhost=credential-test.invalid\npath=private/repo.git\n\n")
+	stdout, _, err := UserConfigRunner().Run(t.Context(), t.TempDir(), request, "credential", "fill")
+	require.NoError(t, err)
+	assert.Contains(t, string(stdout), "username=synthetic-user")
+	assert.Contains(t, string(stdout), "password=synthetic-password")
+}

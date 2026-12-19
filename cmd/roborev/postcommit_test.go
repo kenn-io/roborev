@@ -35,6 +35,43 @@ func executePostCommitCmd(
 	return stdout.String(), stderr.String(), err
 }
 
+// runPostCommit runs the post-commit command, which must succeed.
+func runPostCommit(t *testing.T, args ...string) {
+	t.Helper()
+	_, _, err := executePostCommitCmd(args...)
+	require.NoError(t, err)
+}
+
+// flushPush reports ref as pushed at sha, the way git feeds a pre-push hook.
+func flushPush(t *testing.T, repoDir, ref, sha string) {
+	t.Helper()
+	flushPushedPostCommitBatches(t.Context(), repoDir, strings.NewReader(
+		ref+" "+sha+" "+ref+" "+strings.Repeat("0", 40)+"\n",
+	))
+}
+
+// patchHookLog points the hook log at a temporary file and returns its path.
+// Its directory does not exist yet, as on a fresh install without a data
+// directory: the hook must create it.
+func patchHookLog(t *testing.T) string {
+	t.Helper()
+	old := hookLogPath
+	hookLogPath = filepath.Join(t.TempDir(), "subdir", "post-commit.log")
+	t.Cleanup(func() { hookLogPath = old })
+	return hookLogPath
+}
+
+// loadBatchState reads the batch state file, which must exist.
+func loadBatchState(t *testing.T, repoDir string) postCommitBatchState {
+	t.Helper()
+	statePath, err := postCommitBatchStatePath(repoDir)
+	require.NoError(t, err)
+	state, exists, err := loadPostCommitBatchState(statePath)
+	require.NoError(t, err)
+	require.True(t, exists)
+	return state
+}
+
 func executeEnqueueAliasCmd(
 	args ...string,
 ) (string, string, error) {
@@ -61,12 +98,10 @@ func TestPostCommitSubmitsHEAD(t *testing.T) {
 	assert.Empty(t, stderr, "a queued commit prints nothing to git's output")
 
 	repo.CommitFile("file.txt", "updated", "second commit")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
 	repo.CommitFile("file.txt", "updated again", "third commit")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
 }
 
@@ -76,13 +111,9 @@ func TestPostCommitLogsSkippedEnqueue(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"skipped":true,"reason":"reviews are paused"}`))
 	})
-	logFile := filepath.Join(t.TempDir(), "post-commit.log")
-	old := hookLogPath
-	hookLogPath = logFile
-	t.Cleanup(func() { hookLogPath = old })
+	logFile := patchHookLog(t)
 	repo.CommitFile("file.txt", "content", "initial")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"skip"`)
@@ -143,8 +174,7 @@ func TestPostCommitFailedImmediateEnqueueRetriesWithNextCommit(t *testing.T) {
 		"the retry reviews the missed commit together with the new one")
 
 	repo.CommitFile("three.txt", "three", "three")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.Equal(t, "HEAD", (<-requests).GitRef, "a successful retry clears the pending range")
 }
 
@@ -168,12 +198,10 @@ func TestPostCommitFailedImmediateEnqueueKeepsCommitWhenBranchAdvances(t *testin
 
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	<-requests
 
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.Equal(t, base+".."+later, (<-requests).GitRef,
 		"the retry still covers the commit whose enqueue failed")
 }
@@ -196,23 +224,17 @@ func TestPostCommitRepeatedFailuresKeepLatestCommitFlushable(t *testing.T) {
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	<-requests
 	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 	repo.Run("branch", "-m", "work", "renamed")
 
 	// Both enqueues failed. A tag pushed at the newer commit must flush the
 	// pending range through that commit, not only through the first one.
 	repo.Run("tag", "v1", head)
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/tags/v1 %s refs/tags/v1 %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/tags/v1", head)
 	require.Len(t, requests, 1)
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
@@ -242,11 +264,7 @@ func TestPostCommitFailedBranchReviewFlushesOnPush(t *testing.T) {
 	assert.Equal(t, mainSHA+"..HEAD", (<-requests).GitRef)
 	assert.Contains(t, stderr, "the next commit or push will retry it")
 
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/feature %s refs/heads/feature %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/feature", head)
 	require.Len(t, requests, 1, "the push retries the failed branch review")
 	assert.Equal(t, mainSHA+".."+head, (<-requests).GitRef, "the retry keeps the full-branch scope")
 }
@@ -268,16 +286,11 @@ func TestPostCommitFailedImmediateEnqueueFlushesOnPush(t *testing.T) {
 
 	base := repo.CommitFile("base.txt", "base", "base")
 	head := repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	<-requests
 
 	branch := repo.Run("branch", "--show-current")
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/%s %s refs/heads/%s %s\n",
-		branch, head, branch, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/"+branch, head)
 	require.Len(t, requests, 1, "the push flushes the commit the hook missed")
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
@@ -293,8 +306,7 @@ func TestPostCommitBranchReview(t *testing.T) {
 	repo.CommitFile("feature.txt", "feature", "feature commit")
 	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	req := <-reqCh
 	want := mainSHA + "..HEAD"
@@ -309,8 +321,7 @@ func TestPostCommitFallsBackOnBaseBranch(t *testing.T) {
 	repo.CommitFile("file.txt", "content", "initial")
 	writeRoborevConfig(t, repo, `post_commit_review = "branch"`)
 
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	req := <-reqCh
 	assert.Equal(t, "HEAD", req.GitRef)
@@ -332,14 +343,12 @@ func TestPostCommitBatchSkipsUntilThreshold(t *testing.T) {
 		repo.CommitFile(
 			fmt.Sprintf("change-%d.txt", i), "change", "change",
 		)
-		_, _, err := executePostCommitCmd("--repo", repo.Dir)
-		require.NoError(t, err)
+		runPostCommit(t, "--repo", repo.Dir)
 	}
 	assert.Empty(t, requests, "below-threshold commits must not enqueue")
 
 	head := repo.CommitFile("change-5.txt", "change", "change")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	req := <-requests
 	base := repo.Run("rev-parse", head+"~5")
 	assert.Equal(t, base+".."+head, req.GitRef)
@@ -355,8 +364,7 @@ func TestPostCommitBatchEnqueuesPlannedBranchDespiteConcurrentSwitch(
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CheckoutNewBranch("feature")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	head := repo.CommitFile("two.txt", "two", "two")
 
 	oldHook := testHookAfterBatchPlan
@@ -366,8 +374,7 @@ func TestPostCommitBatchEnqueuesPlannedBranchDespiteConcurrentSwitch(
 		repo.CheckoutNewBranch("other")
 		repo.CommitFile("three.txt", "three", "three")
 	}
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
@@ -375,47 +382,32 @@ func TestPostCommitBatchEnqueuesPlannedBranchDespiteConcurrentSwitch(
 	assert.Equal(t, base+".."+head, req.GitRef)
 }
 
-func TestPostCommitBatchBranchModeKeepsBranchRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "feature")
-	writeRoborevConfig(t, repo, `
+func TestPostCommitBatchBranchKeepsRange(t *testing.T) {
+	// On a feature branch the batch keeps the branch range; on main the
+	// branch mode falls back to the accumulated range.
+	for _, onFeature := range []bool{true, false} {
+		t.Run(fmt.Sprintf("feature=%v", onFeature), func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			reqCh := mockEnqueueCapture(t, mux)
+			repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
+			base := repo.CommitFile("base.txt", "base", "base")
+			if onFeature {
+				repo.Run("checkout", "-b", "feature")
+			}
+			writeRoborevConfig(t, repo, `
 post_commit_batch_size = 2
 post_commit_review = "branch"
 `)
 
-	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+			repo.CommitFile("one.txt", "one", "one")
+			runPostCommit(t, "--repo", repo.Dir)
+			head := repo.CommitFile("two.txt", "two", "two")
+			runPostCommit(t, "--repo", repo.Dir)
 
-	req := <-reqCh
-	assert.Equal(t, base+".."+head, req.GitRef)
-}
-
-func TestPostCommitBatchBranchFallbackKeepsAccumulatedRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-	base := repo.CommitFile("base.txt", "base", "base")
-	writeRoborevConfig(t, repo, `
-post_commit_batch_size = 2
-post_commit_review = "branch"
-`)
-
-	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-
-	req := <-reqCh
-	assert.Equal(t, base+".."+head, req.GitRef)
+			req := <-reqCh
+			assert.Equal(t, base+".."+head, req.GitRef)
+		})
+	}
 }
 
 func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
@@ -437,16 +429,13 @@ func TestPostCommitBatchFailedEnqueueRetriesRange(t *testing.T) {
 	repo.Run("checkout", "-b", "feature")
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 2`)
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	failed := <-requests
 
 	head := repo.CommitFile("three.txt", "three", "three")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	retried := <-requests
 
 	assert.Equal(t, base+".."+repo.Run("rev-parse", head+"^1"), failed.GitRef)
@@ -469,8 +458,7 @@ func TestPostCommitBatchSerializesConcurrentHooks(t *testing.T) {
 
 	repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.CommitFile("two.txt", "two", "two")
 
 	errCh := make(chan error, 2)
@@ -509,8 +497,7 @@ func TestPostCommitLockTimeoutFailsOpenToImmediateReview(t *testing.T) {
 	// In immediate mode nothing retries a skipped commit, so a lock timeout
 	// must fail open to a single-commit review instead of dropping it. No
 	// batch state is read or written without the lock.
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
@@ -558,8 +545,7 @@ func TestPostCommitLockTimeoutFailedEnqueueRetriesWithNextCommit(t *testing.T) {
 	assert.Contains(t, stderr, "the next commit or push will retry it")
 
 	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.Equal(t, base+".."+head, (<-requests).GitRef)
 }
 
@@ -610,9 +596,7 @@ func TestRememberFailedPostCommitMergesIntoPendingRange(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, recorded)
 
-			flushPushedPostCommitBatches(t.Context(), repo.Dir, strings.NewReader(fmt.Sprintf(
-				"%s %s %s %s\n", push.ref, push.sha, push.ref, strings.Repeat("0", 40),
-			)))
+			flushPush(t, repo.Dir, push.ref, push.sha)
 			require.Len(t, reqCh, 1)
 			assert.Equal(t, wantRange, (<-reqCh).GitRef, "the flush covers the failed commit")
 		})
@@ -625,14 +609,11 @@ func TestPostCommitBatchFlushesPendingCommits(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
-	_, _, err = executePostCommitCmd("--repo", repo.Dir, "--flush")
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir, "--flush")
 
 	req := <-reqCh
 	assert.Equal(t, base+".."+head, req.GitRef)
@@ -650,14 +631,9 @@ func TestPostCommitBatchFlushPushUsesTargetBranchWorktree(t *testing.T) {
 	repo.Run("worktree", "add", resolvedWorktree, "-b", "feature")
 	worktree := &TestGitRepo{Dir: resolvedWorktree, t: t}
 	head := worktree.CommitFile("feature.txt", "feature", "feature")
-	_, _, err = executePostCommitCmd("--repo", worktree.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", worktree.Dir)
 
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/feature %s refs/heads/feature %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/feature", head)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
@@ -674,29 +650,20 @@ func TestPostCommitBatchFlushPushFlushesBranchWithoutWorktree(t *testing.T) {
 	mainBranch := repo.Run("branch", "--show-current")
 	repo.Run("checkout", "-b", "feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.Run("checkout", mainBranch)
 
 	// Pushing a branch no worktree has checked out must still flush its
 	// pending range (from the pushing worktree), or its commits leave the
 	// machine unreviewed with no later event to catch them.
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/feature %s refs/heads/feature %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/feature", head)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
 	assert.Equal(t, "feature", req.Branch)
 	assert.Equal(t, base+".."+head, req.GitRef)
 	assert.Equal(t, repo.Dir, req.RepoPath)
-	statePath, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.Equal(t, head, state.Branches["feature"].Checkpoint)
 }
 
@@ -707,23 +674,15 @@ func TestPostCommitBatchFlushBranchIgnoresRebaseInProgress(t *testing.T) {
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "feature")
 	head := repo.CommitFile("feature.txt", "feature", "feature")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	// A rebase in the worktree handling the flush must not drop it: the
 	// flush carries an explicit branch and pushed SHA, and skipping it would
 	// let pending commits be pushed unreviewed.
-	gitDir := strings.TrimSpace(repo.Run("rev-parse", "--git-dir"))
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repo.Dir, gitDir)
-	}
+	gitDir := repo.Run("rev-parse", "--absolute-git-dir")
 	require.NoError(t, os.MkdirAll(filepath.Join(gitDir, "rebase-merge"), 0o755))
 
-	_, _, err = executePostCommitCmd(
-		"--repo", repo.Dir, "--flush",
-		"--flush-branch", "feature", "--flush-head", head,
-	)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir, "--flush", "--flush-branch", "feature", "--flush-head", head)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
@@ -742,12 +701,8 @@ func TestPostCommitBatchFlushPushCorruptStateFailsOpen(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(statePath), 0o700))
 	require.NoError(t, os.WriteFile(statePath, []byte("not json\n"), 0o600))
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/feature %s refs/heads/feature %s\n",
-		head, strings.Repeat("0", 40),
-	))
 
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/feature", head)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
@@ -778,12 +733,8 @@ func TestPostCommitBatchFlushPushRecoversOffChainCheckpoint(t *testing.T) {
 			"feature": {Checkpoint: side},
 		},
 	}))
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/feature %s refs/heads/feature %s\n",
-		head, strings.Repeat("0", 40),
-	))
 
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/feature", head)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
@@ -813,12 +764,8 @@ func TestPostCommitBatchFlushPushUsesExactPushedSHA(t *testing.T) {
 			"feature": {Checkpoint: base, Tip: later},
 		},
 	}))
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/feature %s refs/heads/feature %s\n",
-		pushedHead, strings.Repeat("0", 40),
-	))
 
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/feature", pushedHead)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
@@ -837,22 +784,16 @@ func TestPostCommitBatchFlushPushTagCarriesRenamedBranchRange(t *testing.T) {
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "work")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	head := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.Run("branch", "-m", "work", "renamed")
 
 	// Pushing a tag at the old tip carries the renamed branch's pending
 	// commits even though no refs/heads ref is updated; the orphaned entry's
 	// recorded range must still flush them before they leave the machine.
 	repo.Run("tag", "v1", head)
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/tags/v1 %s refs/tags/v1 %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/tags/v1", head)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
@@ -874,24 +815,17 @@ func TestPostCommitBatchPartialFlushKeepsRemainderFlushable(t *testing.T) {
 	)
 	repo.Run("checkout", "-b", "parent")
 	pOne := repo.CommitFile("p1.txt", "p1", "p1")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	pTwo := repo.CommitFile("p2.txt", "p2", "p2")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.Run("checkout", "-b", "child", pOne)
 	childHead := repo.CommitFile("c1.txt", "c1", "c1")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.Run("branch", "-m", "parent", "moved")
 
 	// The child push flushes the orphaned range only through the fork point;
 	// the flush must keep the recorded tip so the remainder stays pending.
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/child %s refs/heads/child %s\n",
-		childHead, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/child", childHead)
 	require.Len(t, requests, 2)
 	got := map[string]string{}
 	for range 2 {
@@ -905,11 +839,7 @@ func TestPostCommitBatchPartialFlushKeepsRemainderFlushable(t *testing.T) {
 
 	// A tag push at the original tip carries the unreviewed remainder.
 	repo.Run("tag", "v1", pTwo)
-	input = strings.NewReader(fmt.Sprintf(
-		"refs/tags/v1 %s refs/tags/v1 %s\n",
-		pTwo, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/tags/v1", pTwo)
 
 	require.Len(t, requests, 1)
 	req := <-requests
@@ -931,42 +861,28 @@ func TestPostCommitBatchFlushPushSideBranchDoesNotCorruptParent(t *testing.T) {
 	)
 	repo.Run("checkout", "-b", "side")
 	sideHead := repo.CommitFile("s1.txt", "s1", "s1")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.Run("checkout", "-b", "parent", base)
 	repo.Run("merge", "--no-ff", "-m", "merge side", "side")
 	mergeHead := repo.Run("rev-parse", "HEAD")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	// The merge base of the parent tip and the pushed side head is side
 	// history, reachable from the parent only through the merge's second
 	// parent. Flushing the parent there would advance its checkpoint off its
 	// first-parent chain, stranding the merge commit once the branch is
 	// renamed.
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/side %s refs/heads/side %s\n",
-		sideHead, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/side", sideHead)
 	require.Len(t, requests, 1)
 	req := <-requests
 	require.Equal(t, "side", req.Branch)
 	require.Equal(t, base+".."+sideHead, req.GitRef)
-	statePath, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	require.Equal(t, base, state.Branches["parent"].Checkpoint,
 		"a side-branch push must not move the parent's checkpoint")
 
 	repo.Run("branch", "-m", "parent", "moved")
-	input = strings.NewReader(fmt.Sprintf(
-		"refs/heads/moved %s refs/heads/moved %s\n",
-		mergeHead, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/moved", mergeHead)
 
 	require.Len(t, requests, 1)
 	req = <-requests
@@ -975,70 +891,42 @@ func TestPostCommitBatchFlushPushSideBranchDoesNotCorruptParent(t *testing.T) {
 		"the renamed branch must still flush the merge commit")
 }
 
-func TestPostCommitBatchFlushPushTagCarriesDivergedRecordedRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "work")
-	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	oldTip := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+// A branch is force-moved while its recorded range is still pending. Pushing a
+// tag at the old tip carries those commits; the flush must consult the recorded
+// range, not just the live ref, or they leave the machine unreviewed.
+func TestPostCommitBatchFlushPushTagCarriesAbandonedRange(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		checkout []string
+	}{
+		{"diverged history", []string{"checkout", "-b", "other", "HEAD~2"}},
+		// Unlike related divergence, first-parent distance to the live tip
+		// errors on an unrelated root instead of answering off-chain.
+		{"unrelated root", []string{"checkout", "--orphan", "fresh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			reqCh := mockEnqueueCapture(t, mux)
+			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+			base := repo.CommitFile("base.txt", "base", "base")
+			repo.Run("checkout", "-b", "work")
+			repo.CommitFile("one.txt", "one", "one")
+			runPostCommit(t, "--repo", repo.Dir)
+			oldTip := repo.CommitFile("two.txt", "two", "two")
+			runPostCommit(t, "--repo", repo.Dir)
 
-	// The branch is force-moved onto divergent history while its recorded
-	// range is still pending. Pushing a tag at the old tip carries those
-	// commits; the flush must consult the recorded range, not just the live
-	// ref, or they leave the machine unreviewed.
-	repo.Run("checkout", "-b", "other", base)
-	otherHead := repo.CommitFile("other.txt", "other", "other")
-	repo.Run("branch", "-f", "work", otherHead)
-	repo.Run("tag", "v1", oldTip)
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/tags/v1 %s refs/tags/v1 %s\n",
-		oldTip, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+			repo.Run(tc.checkout...)
+			moved := repo.CommitFile("moved.txt", "moved", "moved")
+			repo.Run("branch", "-f", "work", moved)
+			repo.Run("tag", "v1", oldTip)
+			flushPush(t, repo.Dir, "refs/tags/v1", oldTip)
 
-	require.Len(t, reqCh, 1)
-	req := <-reqCh
-	assert.Equal(t, "work", req.Branch)
-	assert.Equal(t, base+".."+oldTip, req.GitRef)
-}
-
-func TestPostCommitBatchFlushPushTagCarriesOrphanHistoryRange(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "work")
-	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	oldTip := repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-
-	// The branch is force-moved onto an unrelated root. Unlike related
-	// divergence, first-parent distance to the live tip errors instead of
-	// answering off-chain; the recorded range is abandoned history either
-	// way and a tag push of its tip must still flush it.
-	repo.Run("checkout", "--orphan", "fresh")
-	freshHead := repo.CommitFile("fresh.txt", "fresh", "fresh")
-	repo.Run("branch", "-f", "work", freshHead)
-	repo.Run("tag", "v1", oldTip)
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/tags/v1 %s refs/tags/v1 %s\n",
-		oldTip, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
-
-	require.Len(t, reqCh, 1)
-	req := <-reqCh
-	assert.Equal(t, "work", req.Branch)
-	assert.Equal(t, base+".."+oldTip, req.GitRef)
+			require.Len(t, reqCh, 1)
+			req := <-reqCh
+			assert.Equal(t, "work", req.Branch)
+			assert.Equal(t, base+".."+oldTip, req.GitRef)
+		})
+	}
 }
 
 func TestPostCommitBatchFlushPushKeepsBranchReviewRange(t *testing.T) {
@@ -1053,99 +941,76 @@ post_commit_review = "branch"
 `)
 
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.CommitFile("two.txt", "two", "two")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	<-reqCh
 
 	head := repo.CommitFile("three.txt", "three", "three")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/feature %s refs/heads/feature %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	runPostCommit(t, "--repo", repo.Dir)
+	flushPush(t, repo.Dir, "refs/heads/feature", head)
 
 	require.Len(t, reqCh, 1)
 	req := <-reqCh
 	assert.Equal(t, base+".."+head, req.GitRef)
 }
 
-func TestPostCommitBatchFlushPushResolvesHEADSource(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "feature")
-	head := repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+// A push can name a source that is not a branch ref. HEAD resolves to the
+// current branch; any other source is matched as an ancestor of it.
+func TestPostCommitBatchFlushPushNonBranchSource(t *testing.T) {
+	for _, source := range []string{"HEAD", "HEAD~0"} {
+		t.Run(source, func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			reqCh := mockEnqueueCapture(t, mux)
+			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+			base := repo.CommitFile("base.txt", "base", "base")
+			repo.Run("checkout", "-b", "feature")
+			head := repo.CommitFile("one.txt", "one", "one")
+			runPostCommit(t, "--repo", repo.Dir)
 
-	input := strings.NewReader(fmt.Sprintf(
-		"HEAD %s refs/heads/published %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+			flushPushedPostCommitBatches(t.Context(), repo.Dir, strings.NewReader(
+				source+" "+head+" refs/heads/published "+strings.Repeat("0", 40)+"\n",
+			))
 
-	require.Len(t, reqCh, 1)
-	req := <-reqCh
-	assert.Equal(t, "feature", req.Branch)
-	assert.Equal(t, base+".."+head, req.GitRef)
-}
-
-func TestPostCommitBatchFlushPushUsesNonBranchSourceAsAncestor(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "feature")
-	head := repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-
-	input := strings.NewReader(fmt.Sprintf(
-		"HEAD~0 %s refs/heads/published %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
-
-	require.Len(t, reqCh, 1)
-	req := <-reqCh
-	assert.Equal(t, "feature", req.Branch)
-	assert.Equal(t, base+".."+head, req.GitRef)
+			require.Len(t, reqCh, 1)
+			req := <-reqCh
+			assert.Equal(t, "feature", req.Branch)
+			assert.Equal(t, base+".."+head, req.GitRef)
+		})
+	}
 }
 
 func TestPostCommitBatchFlushPushMigratesRenamedBranch(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "old-name")
-	head := repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	repo.Run("branch", "-m", "new-name")
+	for _, tc := range []struct {
+		name    string
+		renames []string
+	}{
+		{"one rename", []string{"new"}},
+		{"consecutive renames", []string{"middle", "new"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, mux := setupTestEnvironment(t)
+			reqCh := mockEnqueueCapture(t, mux)
+			writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
+			base := repo.CommitFile("base.txt", "base", "base")
+			repo.Run("checkout", "-b", "old")
+			head := repo.CommitFile("one.txt", "one", "one")
+			runPostCommit(t, "--repo", repo.Dir)
+			for _, name := range tc.renames {
+				repo.Run("branch", "-m", name)
+			}
 
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/new-name %s refs/heads/new-name %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+			flushPush(t, repo.Dir, "refs/heads/new", head)
 
-	require.Len(t, reqCh, 1)
-	req := <-reqCh
-	assert.Equal(t, "new-name", req.Branch)
-	assert.Equal(t, base+".."+head, req.GitRef)
-	statePath, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
-	assert.NotContains(t, state.Branches, "old-name")
-	assert.Equal(t, head, state.Branches["new-name"].Checkpoint)
+			require.Len(t, reqCh, 1)
+			req := <-reqCh
+			assert.Equal(t, "new", req.Branch)
+			assert.Equal(t, base+".."+head, req.GitRef)
+			state := loadBatchState(t, repo.Dir)
+			assert.NotContains(t, state.Branches, "old")
+			assert.Equal(t, head, state.Branches["new"].Checkpoint)
+		})
+	}
 }
 
 func TestPostCommitBatchFlushPushFlushesAncestorBranchRanges(t *testing.T) {
@@ -1162,20 +1027,14 @@ func TestPostCommitBatchFlushPushFlushesAncestorBranchRanges(t *testing.T) {
 	)
 	repo.Run("checkout", "-b", "parent")
 	parentTip := repo.CommitFile("parent.txt", "parent", "parent")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.Run("checkout", "-b", "child")
 	childHead := repo.CommitFile("child.txt", "child", "child")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	parentWorktree := t.TempDir()
 	repo.Run("worktree", "add", parentWorktree, "parent")
 
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/child %s refs/heads/child %s\n",
-		childHead, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/child", childHead)
 
 	require.Len(t, requests, 2)
 	got := map[string]string{}
@@ -1205,25 +1064,18 @@ func TestPostCommitBatchFlushPushFlushesPartiallyCarriedParentRange(
 	)
 	repo.Run("checkout", "-b", "parent")
 	pOne := repo.CommitFile("p1.txt", "p1", "p1")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.CommitFile("p2.txt", "p2", "p2")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	// The child branches partway into the parent's pending range: pushing
 	// it carries p1 upstream while p2 stays local and pending.
 	repo.Run("checkout", "-b", "child", pOne)
 	childHead := repo.CommitFile("child.txt", "child", "child")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	parentWorktree := t.TempDir()
 	repo.Run("worktree", "add", parentWorktree, "parent")
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/child %s refs/heads/child %s\n",
-		childHead, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
+	flushPush(t, repo.Dir, "refs/heads/child", childHead)
 
 	require.Len(t, requests, 2)
 	got := map[string]string{}
@@ -1235,11 +1087,7 @@ func TestPostCommitBatchFlushPushFlushesPartiallyCarriedParentRange(
 		"child":  pOne + ".." + childHead,
 		"parent": base + ".." + pOne,
 	}, got)
-	statePath, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.Equal(t, pOne, state.Branches["parent"].Checkpoint)
 }
 
@@ -1250,49 +1098,19 @@ func TestPostCommitBatchDisableDrainsRenamedBranchRange(t *testing.T) {
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.Run("checkout", "-b", "old")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	repo.Run("branch", "-m", "old", "new")
 	head := repo.CommitFile("two.txt", "two", "two")
 
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	req := <-reqCh
 	assert.Equal(t, base+".."+head, req.GitRef,
 		"disabling batching after a rename must drain the pre-rename range")
-	statePath, err := postCommitBatchStatePath(repo.Dir)
-	require.NoError(t, err)
-	state, exists, err := loadPostCommitBatchState(statePath)
-	require.NoError(t, err)
-	require.True(t, exists)
+	state := loadBatchState(t, repo.Dir)
 	assert.NotContains(t, state.Branches, "old")
 	assert.NotContains(t, state.Branches, "new")
-}
-
-func TestPostCommitBatchFlushPushMigratesConsecutiveRenames(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	reqCh := mockEnqueueCapture(t, mux)
-	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
-	base := repo.CommitFile("base.txt", "base", "base")
-	repo.Run("checkout", "-b", "old")
-	head := repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-	repo.Run("branch", "-m", "old", "middle")
-	repo.Run("branch", "-m", "middle", "new")
-
-	input := strings.NewReader(fmt.Sprintf(
-		"refs/heads/new %s refs/heads/new %s\n",
-		head, strings.Repeat("0", 40),
-	))
-	flushPushedPostCommitBatches(t.Context(), repo.Dir, input)
-
-	require.Len(t, reqCh, 1)
-	req := <-reqCh
-	assert.Equal(t, "new", req.Branch)
-	assert.Equal(t, base+".."+head, req.GitRef)
 }
 
 func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
@@ -1301,20 +1119,17 @@ func TestPostCommitBatchDisableDrainsPendingRange(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	base := repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	head := repo.CommitFile("two.txt", "two", "two")
 
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	req := <-reqCh
 	assert.Equal(t, base+".."+head, req.GitRef)
 
 	repo.CommitFile("three.txt", "three", "three")
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	assert.Equal(t, "HEAD", (<-reqCh).GitRef)
 }
 
@@ -1330,16 +1145,14 @@ func TestPostCommitBatchConfigErrorPreservesPendingState(t *testing.T) {
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
 	repo.CommitFile("base.txt", "base", "base")
 	repo.CommitFile("one.txt", "one", "one")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	path, err := postCommitBatchStatePath(repo.Dir)
 	require.NoError(t, err)
 	before, _, err := loadPostCommitBatchState(path)
 	require.NoError(t, err)
 
 	writeRoborevConfig(t, repo, `post_commit_batch_size = `)
-	_, _, err = executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	after, _, err := loadPostCommitBatchState(path)
 	require.NoError(t, err)
@@ -1351,14 +1164,10 @@ func TestPostCommitBatchLogsPendingCount(t *testing.T) {
 	repo, _ := setupTestEnvironment(t)
 	repo.CommitFile("base.txt", "base", "base")
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 5`)
-	logFile := filepath.Join(t.TempDir(), "post-commit.log")
-	old := hookLogPath
-	hookLogPath = logFile
-	t.Cleanup(func() { hookLogPath = old })
+	logFile := patchHookLog(t)
 	repo.CommitFile("one.txt", "one", "one")
 
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"skip"`)
@@ -1379,10 +1188,7 @@ func TestPostCommitAcceptsQuietFlag(t *testing.T) {
 
 	repo.CommitFile("file.txt", "content", "initial")
 
-	_, _, err := executePostCommitCmd(
-		"--repo", repo.Dir, "--quiet",
-	)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir, "--quiet")
 }
 
 func TestEnqueueAliasWorksIdentically(t *testing.T) {
@@ -1402,16 +1208,12 @@ func TestPostCommitLogsSuccess(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	mockEnqueue(t, mux)
 
-	logFile := filepath.Join(t.TempDir(), "post-commit.log")
-	old := hookLogPath
-	hookLogPath = logFile
-	t.Cleanup(func() { hookLogPath = old })
+	logFile := patchHookLog(t)
 
 	repo.CommitFile("file.txt", "content", "initial commit")
 
 	hookLog(repo.Dir, "skip", "rebase in progress")
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
@@ -1423,14 +1225,10 @@ func TestPostCommitLogsSuccess(t *testing.T) {
 }
 
 func TestPostCommitLogsSkipNotARepo(t *testing.T) {
-	logFile := filepath.Join(t.TempDir(), "post-commit.log")
-	old := hookLogPath
-	hookLogPath = logFile
-	t.Cleanup(func() { hookLogPath = old })
+	logFile := patchHookLog(t)
 
 	dir := t.TempDir()
-	_, _, err := executePostCommitCmd("--repo", dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", dir)
 
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
@@ -1438,37 +1236,8 @@ func TestPostCommitLogsSkipNotARepo(t *testing.T) {
 	assert.Contains(t, string(data), "not a git repo")
 }
 
-func TestPostCommitLogsSkipRebase(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
-	repo.CommitFile("file.txt", "content", "initial commit")
-
-	logFile := filepath.Join(t.TempDir(), "post-commit.log")
-	old := hookLogPath
-	hookLogPath = logFile
-	t.Cleanup(func() { hookLogPath = old })
-
-	// Simulate rebase in progress.
-	gitDir := strings.TrimSpace(repo.Run("rev-parse", "--git-dir"))
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repo.Dir, gitDir)
-	}
-	require.NoError(t, os.MkdirAll(
-		filepath.Join(gitDir, "rebase-merge"), 0o755))
-
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
-
-	data, err := os.ReadFile(logFile)
-	require.NoError(t, err)
-	assert.Contains(t, string(data), `"outcome":"skip"`)
-	assert.Contains(t, string(data), "rebase in progress")
-}
-
 func TestPostCommitLogsDaemonFailure(t *testing.T) {
-	logFile := filepath.Join(t.TempDir(), "post-commit.log")
-	old := hookLogPath
-	hookLogPath = logFile
-	t.Cleanup(func() { hookLogPath = old })
+	logFile := patchHookLog(t)
 
 	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial")
@@ -1476,30 +1245,12 @@ func TestPostCommitLogsDaemonFailure(t *testing.T) {
 	// Point serverAddr at nothing so ensureDaemon fails.
 	patchServerAddr(t, "http://127.0.0.1:1")
 
-	_, _, err := executePostCommitCmd("--repo", repo.Dir)
-	require.NoError(t, err)
+	runPostCommit(t, "--repo", repo.Dir)
 
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"outcome":"fail"`)
 	assert.Contains(t, string(data), "daemon")
-}
-
-func TestPostCommitLogsCreatesParentDir(t *testing.T) {
-	// Log path under a directory that doesn't exist yet,
-	// simulating a fresh install where ~/.roborev is absent.
-	logFile := filepath.Join(t.TempDir(), "subdir", "post-commit.log")
-	old := hookLogPath
-	hookLogPath = logFile
-	t.Cleanup(func() { hookLogPath = old })
-
-	dir := t.TempDir()
-	_, _, err := executePostCommitCmd("--repo", dir)
-	require.NoError(t, err)
-
-	data, err := os.ReadFile(logFile)
-	require.NoError(t, err, "log file should be created even when parent dir is absent")
-	assert.Contains(t, string(data), `"outcome":"skip"`)
 }
 
 // stallingRoundTripper blocks until the request context is
@@ -1657,8 +1408,7 @@ func TestPostCommitSendsLocalRepoPath(t *testing.T) {
 
 			r.repo.CommitFile("change.txt", "content", "a commit")
 
-			_, _, err := executePostCommitCmd("--repo", r.repo.Dir)
-			require.NoError(t, err)
+			runPostCommit(t, "--repo", r.repo.Dir)
 
 			req := <-reqCh
 			assert.Equal(t, r.repo.Dir, req.RepoPath)
@@ -1695,18 +1445,17 @@ func TestPostCommitSkipsEnqueueDuringRebase(t *testing.T) {
 				http.Error(w, "unexpected", http.StatusConflict)
 			})
 
-			// Resolve the actual git dir (may differ from .git/ in
-			// linked worktrees where .git is a file).
-			gitDir := strings.TrimSpace(r.repo.Run(
-				"rev-parse", "--git-dir"))
-			if !filepath.IsAbs(gitDir) {
-				gitDir = filepath.Join(r.repo.Dir, gitDir)
-			}
-			require.NoError(t, os.MkdirAll(
-				filepath.Join(gitDir, tt.sentinel), 0o755))
+			// In a linked worktree .git is a file, so ask git for the directory.
+			gitDir := r.repo.Run("rev-parse", "--absolute-git-dir")
+			require.NoError(t, os.MkdirAll(filepath.Join(gitDir, tt.sentinel), 0o755))
+			logFile := patchHookLog(t)
 
-			_, _, err := executePostCommitCmd("--repo", r.repo.Dir)
+			runPostCommit(t, "--repo", r.repo.Dir)
+
+			data, err := os.ReadFile(logFile)
 			require.NoError(t, err)
+			assert.Contains(t, string(data), `"outcome":"skip"`)
+			assert.Contains(t, string(data), "rebase in progress")
 		})
 	}
 }

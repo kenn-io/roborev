@@ -29,8 +29,17 @@ func withAgentCallTimeout(ctx context.Context) (context.Context, context.CancelF
 }
 
 // planFix validates and stores a read-only plan before any foreground edits.
+// When opts.classify reports a quota or session limit, the error is an
+// *agentLimitError.
 func planFix(ctx context.Context, cmd *cobra.Command, repoPath string, a agent.Agent, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config) (string, error) {
-	return planFixAtRevision(ctx, cmd, repoPath, "HEAD", a, planningPrompt, implementationPrompt, jobIDs, opts, cfg)
+	planned, err := planFixAtRevision(ctx, cmd, repoPath, "HEAD", a, planningPrompt, implementationPrompt, jobIDs, opts, cfg)
+	if err != nil && opts.classify != nil {
+		cls := opts.classify(agent.CanonicalName(a.Name()), err.Error())
+		if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
+			return "", &agentLimitError{Classification: cls}
+		}
+	}
+	return planned, err
 }
 
 func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref string, a agent.Agent, planningPrompt, implementationPrompt string, jobIDs []int64, opts fixOptions, cfg *config.Config) (string, error) {

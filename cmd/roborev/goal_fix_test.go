@@ -25,7 +25,7 @@ func TestFixSingleGoalReviewRejected(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeGoalReview}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeGoalReview}})
 		case "/api/review":
 			reviews.Add(1)
 			http.Error(w, "unexpected review fetch", http.StatusBadRequest)
@@ -66,7 +66,7 @@ func TestFixBatchRejectsGoalReviewsBeforeProcessing(t *testing.T) {
 							job.JobType = storage.JobTypeGoalReview
 							job.Verdict = &verdict
 						}
-						writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
+						writeJobs(w, []storage.ReviewJob{job})
 					case "/api/review":
 						reviews.Add(1)
 						review := storage.Review{Output: "No issues found.", VerdictBool: new(1)}

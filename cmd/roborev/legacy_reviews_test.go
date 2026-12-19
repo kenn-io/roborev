@@ -79,19 +79,6 @@ func TestLegacyReviewCommands(t *testing.T) {
 	assert.Equal(t, "Converted review restored. The original remains archived.\n", out.String())
 }
 
-func TestLegacyReviewsReportsDaemonFailure(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, err := w.Write([]byte(`{"detail":"use --server to select the daemon that owns the database"}`))
-		assert.NoError(t, err)
-	}))
-	command := legacyReviewsCmd()
-	command.SetArgs([]string{"--db", filepath.Join(t.TempDir(), "other.db"), "convert"})
-	err := command.Execute()
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "use --server")
-}
-
 func TestLegacyReviewsResolvesDatabaseInCallerDirectory(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

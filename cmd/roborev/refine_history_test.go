@@ -92,7 +92,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 					job := jobs[id]
 					job.Status = storage.JobStatusFailed
 					job.Error = "review provider unavailable"
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
+					writeJobs(w, []storage.ReviewJob{job})
 					return
 				}
 				if job := jobs[id]; job.Status == storage.JobStatusRunning {
@@ -102,7 +102,7 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 						review.Job = new(job)
 					}
 				}
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{jobs[id]}})
+				writeJobs(w, []storage.ReviewJob{jobs[id]})
 				return
 			}
 			branch := r.URL.Query().Get("branch")
@@ -130,17 +130,17 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 				d.completePendingFixReviewOnLookup = false
 				d.completedPendingFixReviewOnLookup = true
 				d.pendingFixReviewMissed = false
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
+				writeJobs(w, []storage.ReviewJob{job})
 				return
 			}
 			if d.recovery != "" {
 				if id := hidden[ref]; id > 0 && d.recovery == "branch" {
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{}})
+					writeJobs(w, nil)
 					return
 				}
 				for _, job := range jobs {
 					if job.GitRef == ref && (status == "" || string(job.Status) == status) {
-						writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
+						writeJobs(w, []storage.ReviewJob{job})
 						return
 					}
 				}
@@ -175,13 +175,13 @@ func newRefineHistoryDaemon(t *testing.T, initial string) *refineHistoryDaemon {
 						d.pendingFixReviewJobID = latest
 					}
 					jobs[latest] = job
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{}})
+					writeJobs(w, nil)
 					return
 				}
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{jobs[latest]}})
+				writeJobs(w, []storage.ReviewJob{jobs[latest]})
 				return
 			}
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{}})
+			writeJobs(w, nil)
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)

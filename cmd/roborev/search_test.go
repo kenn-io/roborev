@@ -19,10 +19,7 @@ import (
 func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
 	var calls int
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			assert.Equal(t, http.MethodGet, r.Method)
 			assert.Equal(t, "memory leak", r.URL.Query().Get("q"))
@@ -31,8 +28,7 @@ func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
 			assert.Equal(t, "20", r.URL.Query().Get("limit"))
 			assert.False(t, r.URL.Query().Has("repo"), "search must remain global without --repo")
 			writeSearchResponse(t, w, emptySearchResponse("memory leak", "lexical"))
-			return true
-		},
+		}},
 	})
 
 	_, _, err := executeSearchCmd(t, "memory leak")
@@ -42,15 +38,11 @@ func TestSearchCmdUsesGlobalDefaults(t *testing.T) {
 
 func TestSearchCmdKataQueryAndAgentConvention(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "memory leak", r.URL.Query().Get("q"))
 			assert.Equal(t, "auto", r.URL.Query().Get("mode"))
 			writeSearchResponse(t, w, emptySearchResponse("memory leak", "lexical"))
-			return true
-		},
+		}},
 	})
 	for _, args := range [][]string{{"memory", "leak", "--agent"}, {"memory leak", "--agent"}} {
 		output, _, err := executeSearchCmd(t, args...)
@@ -73,13 +65,9 @@ func TestSearchCmdAgentOutputReportsResultsAndDegradation(t *testing.T) {
 		"matched_in": []string{"lexical"}, "excerpt": "Lock the \x1b[31mshared\x1b[0m map.\nNext line.",
 	}}
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			writeSearchResponse(t, w, response)
-			return true
-		},
+		}},
 	})
 	output, _, err := executeSearchCmd(t, "related race", "--agent")
 	require.NoError(t, err)
@@ -93,10 +81,7 @@ func TestSearchCmdEncodesEveryFreeFormValueAndTranslatesFlags(t *testing.T) {
 	branch := "feature/a+b ?&="
 	since := "2026-09-15T10:11:12+02:00"
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			values := r.URL.Query()
 			assert.Equal(t, query, values.Get("q"))
 			assert.Equal(t, repo, values.Get("repo"))
@@ -112,8 +97,7 @@ func TestSearchCmdEncodesEveryFreeFormValueAndTranslatesFlags(t *testing.T) {
 				assert.Contains(t, r.URL.RawQuery, key+"="+url.QueryEscape(value))
 			}
 			writeSearchResponse(t, w, emptySearchResponse(query, "semantic"))
-			return true
-		},
+		}},
 	})
 
 	_, _, err := executeSearchCmd(t,
@@ -132,14 +116,10 @@ func TestSearchCmdEncodesEveryFreeFormValueAndTranslatesFlags(t *testing.T) {
 func TestSearchCmdAcceptsTwoThousandRuneQuery(t *testing.T) {
 	query := strings.Repeat("界", 2000)
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, query, r.URL.Query().Get("q"))
 			writeSearchResponse(t, w, emptySearchResponse(query, "lexical"))
-			return true
-		},
+		}},
 	})
 
 	_, _, err := executeSearchCmd(t, query, "--lexical")
@@ -160,15 +140,11 @@ func TestSearchCmdTranslatesStateAndModeSwitches(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-					if r.URL.Path != "/api/search" {
-						return false
-					}
+				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, tt.wantState, r.URL.Query().Get("state"))
 					assert.Equal(t, tt.wantMode, r.URL.Query().Get("mode"))
 					writeSearchResponse(t, w, emptySearchResponse("query", tt.wantMode))
-					return true
-				},
+				}},
 			})
 
 			args := append([]string{"query"}, tt.args...)
@@ -237,14 +213,10 @@ func TestSearchCmdPassesThroughValidSinceValues(t *testing.T) {
 	for _, since := range []string{"90m", "2026-09-15T10:11:12+02:00"} {
 		t.Run(since, func(t *testing.T) {
 			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-					if r.URL.Path != "/api/search" {
-						return false
-					}
+				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, since, r.URL.Query().Get("since"))
 					writeSearchResponse(t, w, emptySearchResponse("query", "lexical"))
-					return true
-				},
+				}},
 			})
 
 			_, _, err := executeSearchCmd(t, "query", "--since", since)
@@ -264,10 +236,7 @@ func TestSearchCmdReturnsSanitizedTypedProblems(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-					if r.URL.Path != "/api/search" {
-						return false
-					}
+				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/problem+json")
 					w.WriteHeader(tt.status)
 					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
@@ -276,8 +245,7 @@ func TestSearchCmdReturnsSanitizedTypedProblems(t *testing.T) {
 						"detail":   "\x1b]0;owned\x07semantic\x00 search\nunavailable\t",
 						"instance": "https://provider.invalid/?token=raw-secret",
 					}))
-					return true
-				},
+				}},
 			})
 
 			_, executed, err := executeSearchCmd(t, "query-secret", "--semantic")
@@ -311,17 +279,13 @@ func TestSearchCmdUsesStatusOnlyForUnsafeProblemBodies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-					if r.URL.Path != "/api/search" {
-						return false
-					}
+				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					if tt.body != "" {
 						_, writeErr := w.Write([]byte(tt.body))
 						assert.NoError(t, writeErr)
 					}
-					return true
-				},
+				}},
 			})
 
 			_, executed, err := executeSearchCmd(t, "request-secret", "--semantic")
@@ -338,22 +302,18 @@ func TestSearchCmdUsesStatusOnlyForUnsafeProblemBodies(t *testing.T) {
 
 func TestSearchCmdSanitizesTransportFailures(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			hijacker, ok := w.(http.Hijacker)
 			assert.True(t, ok)
 			if !ok {
-				return true
+				return
 			}
 			conn, _, err := hijacker.Hijack()
 			assert.NoError(t, err)
 			if err == nil {
 				assert.NoError(t, conn.Close())
 			}
-			return true
-		},
+		}},
 	})
 
 	_, executed, err := executeSearchCmd(t, "transport-query-secret")
@@ -366,15 +326,11 @@ func TestSearchCmdSanitizesTransportFailures(t *testing.T) {
 func TestSearchCmdJSONPreservesUnsanitizedResponseBytes(t *testing.T) {
 	raw := `{"query":"q","mode":"\u001b[31mhybrid\u001b[0m","degraded":false,"bounded":false,"partial":false,"coverage":{"mirror_complete":true,"embeddings_configured":false,"vector_state":"disabled","embedding_backlog":0,"skipped":0},"hits":[{"job_id":1,"review_id":2,"repo_name":"repo\nname","repo_path":"/repo","git_ref":"main","review_type":"code","agent":"codex","closed":false,"finished_at":"2026-09-15T10:11:12Z","score":0.5,"matched_in":[],"excerpt":"raw\t\u001b]0;title\u0007"}]}`
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, err := w.Write([]byte(raw))
 			assert.NoError(t, err)
-			return true
-		},
+		}},
 	})
 
 	output, _, err := executeSearchCmd(t, "q", "--json")
@@ -384,13 +340,9 @@ func TestSearchCmdJSONPreservesUnsanitizedResponseBytes(t *testing.T) {
 
 func TestSearchCmdHumanOutputShowsModeCoverageAndZeroHits(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			writeSearchResponse(t, w, emptySearchResponse("nothing", "lexical"))
-			return true
-		},
+		}},
 	})
 
 	output, _, err := executeSearchCmd(t, "nothing")
@@ -406,10 +358,7 @@ func TestSearchCmdEmptySearchTelemetry(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			resetCLIUse(t)
 			md, rec := newCLIUseDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-					if r.URL.Path != "/api/search" {
-						return false
-					}
+				Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					response := emptySearchResponse("nothing", "lexical")
 					if mode == "populated" {
 						response["hits"] = []map[string]any{{
@@ -420,8 +369,7 @@ func TestSearchCmdEmptySearchTelemetry(t *testing.T) {
 						}}
 					}
 					writeSearchResponse(t, w, response)
-					return true
-				},
+				}},
 			}, nil)
 			ep := mustParseEndpoint(t, md.Server.URL)
 			cliUseEndpoint.Store(&ep)
@@ -475,13 +423,9 @@ func TestSearchCmdHumanOutputShowsNoticesAndCompactHit(t *testing.T) {
 		}},
 	}
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			writeSearchResponse(t, w, response)
-			return true
-		},
+		}},
 	})
 
 	output, _, err := executeSearchCmd(t, "related race")
@@ -524,13 +468,9 @@ func TestSearchCmdHumanOutputSanitizesDaemonStrings(t *testing.T) {
 		}},
 	}
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			writeSearchResponse(t, w, response)
-			return true
-		},
+		}},
 	})
 
 	output, _, err := executeSearchCmd(t, "query")
@@ -569,13 +509,9 @@ func TestSearchCmdHumanOutputPreservesCosineScorePrecisionAndClosedState(t *test
 		}},
 	}
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.URL.Path != "/api/search" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 			writeSearchResponse(t, w, response)
-			return true
-		},
+		}},
 	})
 
 	output, _, err := executeSearchCmd(t, "permissions", "--semantic")
@@ -633,13 +569,9 @@ func TestSearchCmdEveryWordHint(t *testing.T) {
 		"code":    "every_word_required",
 		"message": "no review contains every word; search again with fewer words",
 	}}
-	NewMockDaemon(t, MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-		if r.URL.Path != "/api/search" {
-			return false
-		}
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
 		writeSearchResponse(t, w, response)
-		return true
-	}})
+	}}})
 	for _, tc := range []struct {
 		name, flag, output string
 		json               bool

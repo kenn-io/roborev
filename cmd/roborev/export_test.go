@@ -20,10 +20,7 @@ func TestExportReviewsCmdFollowsCursors(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal(http.MethodGet, r.Method)
 			assert.Equal("json", r.URL.Query().Get("format"))
@@ -48,8 +45,7 @@ func TestExportReviewsCmdFollowsCursors(t *testing.T) {
 			default:
 				http.Error(w, "too many calls", http.StatusInternalServerError)
 			}
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t,
@@ -87,10 +83,7 @@ func TestExportReviewsCmdSendsUpdatedSinceOnEveryPage(t *testing.T) {
 	assert := assert.New(t)
 	var calls int
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			// --since is replaced by the cursor after the first page, but
 			// --updated-since is a filter and must keep applying.
@@ -110,8 +103,7 @@ func TestExportReviewsCmdSendsUpdatedSinceOnEveryPage(t *testing.T) {
 			default:
 				http.Error(w, "too many calls", http.StatusInternalServerError)
 			}
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "reviews", "--since", "2026-01-01", "--updated-since", "2026-07-01T00:00:00Z")
@@ -140,18 +132,14 @@ func TestExportReviewsCmdKeepsDocumentAsJSONObject(t *testing.T) {
 		`{"severity":"low","kind":null,"topic":null,"confidence":null,"problem":"Typo in a comment.","fix":"Fix the spelling.",` +
 		`"file":null,"start_line":null,"end_line":null,"location":null}]}`
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			writeExportTestPage(t, w, "", false, new("cursor-1"), []map[string]any{
 				{"review_id": testUUID("review-1"), "document": json.RawMessage(document), "subagents": []map[string]any{
 					{"review_id": testUUID("member-1"), "document": json.RawMessage(document)},
 				}},
 				{"review_id": testUUID("review-2"), "document": nil},
 			})
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "reviews")
@@ -179,17 +167,13 @@ func TestExportReviewsCmdLimitStopsAtCursor(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal("1", r.URL.Query().Get("limit"))
 			writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("next-page"), []map[string]any{
 				{"review_id": testUUID("review-1"), "content": "raw"},
 			})
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "reviews", "--limit", "1")
@@ -214,10 +198,7 @@ func TestExportReviewsCmdStartsFromCursor(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal("opaque-cursor", r.URL.Query().Get("cursor"))
 			assert.Empty(r.URL.Query().Get("since"))
@@ -226,8 +207,7 @@ func TestExportReviewsCmdStartsFromCursor(t *testing.T) {
 			writeExportTestPage(t, w, r.URL.Query().Get("profile"), false, new("resume-r2"), []map[string]any{
 				{"review_id": testUUID("review-2"), "content": nil},
 			})
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t,
@@ -255,28 +235,29 @@ func TestExportReviewsCmdExplicitLargeLimitFollowsUntilLimit(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			switch len(calls) {
 			case 1:
-				assert.Equal("5000", r.URL.Query().Get("limit"))
+				assert.Equal("3", r.URL.Query().Get("limit"))
 				assert.Empty(r.URL.Query().Get("cursor"))
-				writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("first-page"), exportTestReviews(5000, 0))
+				writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("first-page"), exportTestReviews(3, 0))
 			case 2:
-				assert.Equal("1000", r.URL.Query().Get("limit"))
+				assert.Equal("2", r.URL.Query().Get("limit"))
 				assert.Equal("first-page", r.URL.Query().Get("cursor"))
-				writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("second-page"), exportTestReviews(1000, 5000))
+				writeExportTestPage(t, w, r.URL.Query().Get("profile"), true, new("second-page"), exportTestReviews(2, 3))
 			default:
 				http.Error(w, "too many calls", http.StatusInternalServerError)
 			}
-			return true
-		},
+		}},
 	})
 
-	output := runExportCmd(t, "reviews", "--limit", "6000")
+	var out bytes.Buffer
+	cmd := exportReviewsCmd(withExportPageCap(3))
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--limit", "5"})
+	require.NoError(t, cmd.Execute())
 
 	require.Len(t, calls, 2)
 	var got struct {
@@ -284,13 +265,27 @@ func TestExportReviewsCmdExplicitLargeLimitFollowsUntilLimit(t *testing.T) {
 		NextCursor *string          `json:"next_cursor"`
 		Reviews    []map[string]any `json:"reviews"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(output), &got))
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 	assert.True(got.Truncated)
 	require.NotNil(t, got.NextCursor)
 	assert.Equal("second-page", *got.NextCursor)
-	require.Len(t, got.Reviews, 6000)
+	require.Len(t, got.Reviews, 5)
 	assert.Equal(testUUIDText("review-0000"), got.Reviews[0]["review_id"])
-	assert.Equal(testUUIDText("review-5999"), got.Reviews[5999]["review_id"])
+	assert.Equal(testUUIDText("review-0004"), got.Reviews[4]["review_id"])
+}
+
+func TestExportReviewsCmdCapsPageAtDaemonMaximum(t *testing.T) {
+	var limits []string
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
+			limits = append(limits, r.URL.Query().Get("limit"))
+			writeExportTestPage(t, w, r.URL.Query().Get("profile"), false, new("only-page"), exportTestReviews(1, 0))
+		}},
+	})
+
+	runExportCmd(t, "reviews", "--limit", "6000")
+
+	assert.Equal(t, []string{"5000"}, limits)
 }
 
 func TestExportReviewsCmdRejectsInvalidFlags(t *testing.T) {
@@ -326,16 +321,12 @@ func TestExportReviewsCmdSendsSchemaVersionOnlyWhenExplicit(t *testing.T) {
 	assert := assert.New(t)
 	var seen []string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			seen = append(seen, r.URL.Query().Get("schema_version"))
 			writeExportTestPage(t, w, r.URL.Query().Get("profile"), false, new("cursor-1"), []map[string]any{
 				{"review_id": testUUID("review-1"), "content": nil},
 			})
-			return true
-		},
+		}},
 	})
 
 	runExportCmd(t, "reviews")
@@ -347,15 +338,11 @@ func TestExportReviewsCmdSendsSchemaVersionOnlyWhenExplicit(t *testing.T) {
 func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 	t.Run("rejects page 1 mismatch with exit code 4", func(t *testing.T) {
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				writeExportTestPageWithVersion(t, w, 1, r.URL.Query().Get("profile"), false, new("cursor-1"), []map[string]any{
 					{"review_id": testUUID("review-1")},
 				})
-				return true
-			},
+			}},
 		})
 
 		cmd := exportCmd()
@@ -369,22 +356,18 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 	t.Run("rejects continuation page mismatch with exit code 4", func(t *testing.T) {
 		var calls int
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if calls == 1 {
 					writeExportTestPageWithVersion(t, w, 2, r.URL.Query().Get("profile"), true, new("cursor-1"), []map[string]any{
 						{"review_id": testUUID("review-1")},
 					})
-					return true
+					return
 				}
 				writeExportTestPageWithVersion(t, w, 1, r.URL.Query().Get("profile"), false, new("cursor-2"), []map[string]any{
 					{"review_id": testUUID("review-2")},
 				})
-				return true
-			},
+			}},
 		})
 
 		cmd := exportCmd()
@@ -397,16 +380,12 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 
 	t.Run("allows older daemon default when flag is omitted", func(t *testing.T) {
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				assert.Empty(t, r.URL.Query().Get("schema_version"))
 				writeExportTestPageWithVersion(t, w, 1, r.URL.Query().Get("profile"), false, new("cursor-1"), []map[string]any{
 					{"review_id": testUUID("review-1")},
 				})
-				return true
-			},
+			}},
 		})
 
 		output := runExportCmd(t, "reviews")
@@ -420,22 +399,18 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 	t.Run("rejects mid-export schema_version drift across pages with exit code 4", func(t *testing.T) {
 		var calls int
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if calls == 1 {
 					writeExportTestPageWithVersion(t, w, 2, "content", true, new("cursor-1"), []map[string]any{
 						{"review_id": testUUID("review-1")},
 					})
-					return true
+					return
 				}
 				writeExportTestPageWithVersion(t, w, 3, "content", false, new("cursor-2"), []map[string]any{
 					{"review_id": testUUID("review-2")},
 				})
-				return true
-			},
+			}},
 		})
 
 		cmd := exportCmd()
@@ -449,18 +424,15 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 	t.Run("rejects mid-export database_id drift with cursor reset exit code 3", func(t *testing.T) {
 		var calls int
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if calls == 1 {
 					writeExportTestPageWithVersion(t, w, 2, "content", true, new("cursor-1"), []map[string]any{
 						{"review_id": testUUID("review-1")},
 					})
-					return true
+					return
 				}
-				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 					"schema_version": 2,
 					"tool":           "roborev",
 					"tool_version":   "dev",
@@ -472,8 +444,7 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 					"next_cursor":    "cursor-2",
 					"reviews":        []map[string]any{{"review_id": testUUID("review-2")}},
 				}))
-				return true
-			},
+			}},
 		})
 
 		cmd := exportCmd()
@@ -487,22 +458,18 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 	t.Run("rejects mid-export profile drift", func(t *testing.T) {
 		var calls int
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if calls == 1 {
 					writeExportTestPageWithVersion(t, w, 2, "content", true, new("cursor-1"), []map[string]any{
 						{"review_id": testUUID("review-1")},
 					})
-					return true
+					return
 				}
 				writeExportTestPageWithVersion(t, w, 2, "metadata", false, new("cursor-2"), []map[string]any{
 					{"review_id": testUUID("review-2")},
 				})
-				return true
-			},
+			}},
 		})
 
 		cmd := exportCmd()
@@ -515,16 +482,12 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 
 	t.Run("allows pinning a future daemon schema version", func(t *testing.T) {
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "3", r.URL.Query().Get("schema_version"))
 				writeExportTestPageWithVersion(t, w, 3, "content", false, new("cursor-1"), []map[string]any{
 					{"review_id": testUUID("review-1"), "v3_only_field": "ok"},
 				})
-				return true
-			},
+			}},
 		})
 
 		output := runExportCmd(t, "reviews", "--schema-version", "3")
@@ -535,18 +498,14 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 
 	t.Run("maps daemon problem+json schema_version HTTP 400 to exit code 4", func(t *testing.T) {
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusBadRequest)
-				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 					"status": http.StatusBadRequest,
 					"detail": "unsupported export schema_version 99 (supported: 2)",
 				}))
-				return true
-			},
+			}},
 		})
 
 		cmd := exportCmd()
@@ -559,18 +518,14 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 
 	t.Run("does not misclassify cursor HTTP 400 mentioning schema_version as exit code 4", func(t *testing.T) {
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusBadRequest)
-				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 					"status": http.StatusBadRequest,
 					"detail": `invalid export cursor: duplicate object name "schema_version"`,
 				}))
-				return true
-			},
+			}},
 		})
 
 		cmd := exportCmd()
@@ -583,20 +538,16 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 	t.Run("retains prior cursor when final continuation page is empty", func(t *testing.T) {
 		var calls int
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if calls == 1 {
 					writeExportTestPageWithVersion(t, w, 2, "metadata", true, new("cursor-page-1"), []map[string]any{
 						{"review_id": testUUID("review-1")},
 					})
-					return true
+					return
 				}
 				writeExportTestPageWithVersion(t, w, 2, "metadata", false, nil, []map[string]any{})
-				return true
-			},
+			}},
 		})
 
 		output := runExportCmd(t, "reviews", "--profile", "metadata", "--closed-only")
@@ -614,14 +565,10 @@ func TestExportReviewsCmdEnforcesPinnedSchemaVersionAcrossPages(t *testing.T) {
 
 	t.Run("rejects HTTP 200 null body without panicking", func(t *testing.T) {
 		NewMockDaemon(t, MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-				if r.URL.Path != "/api/export/reviews" {
-					return false
-				}
+			Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte("null"))
-				return true
-			},
+			}},
 		})
 
 		cmd := exportCmd()
@@ -638,11 +585,8 @@ func TestExportReviewsCmdPreservesAdditiveFieldsAndNestedDocument(t *testing.T) 
 	// plus Huma's transport-level $schema link which must be stripped.
 	const futureDoc = `{"schema_version":3,"summary":"All good.","verdict":"pass","extra_doc_field":"keep-me","findings":[{"severity":"low","problem":"Minor","fix":"Fix","location":null,"extra_finding_field":123}]}`
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"$schema":          "http://127.0.0.1:7373/schemas/ExportReviewsDocument.json",
 				"schema_version":   2,
 				"tool":             "roborev",
@@ -665,8 +609,7 @@ func TestExportReviewsCmdPreservesAdditiveFieldsAndNestedDocument(t *testing.T) 
 					}},
 				}},
 			}))
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "reviews", "--schema-version", "2")
@@ -705,14 +648,10 @@ func TestExportReviewsCmdPreservesAdditiveFieldsAndNestedDocument(t *testing.T) 
 
 func TestExportReviewsCmdPropagatesCursorErrors(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "corrupt", r.URL.Query().Get("cursor"))
 			http.Error(w, "invalid export cursor: illegal base64 data", http.StatusBadRequest)
-			return true
-		},
+		}},
 	})
 
 	cmd := exportCmd()
@@ -726,14 +665,10 @@ func TestExportReviewsCmdPropagatesCursorErrors(t *testing.T) {
 
 func TestExportReviewsCmdUsesDistinctExitCodeForCursorDatabaseReset(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/reviews" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "old-cursor", r.URL.Query().Get("cursor"))
 			http.Error(w, "export cursor database reset", http.StatusConflict)
-			return true
-		},
+		}},
 	})
 
 	cmd := exportCmd()

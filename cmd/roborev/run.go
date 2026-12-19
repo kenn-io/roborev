@@ -321,57 +321,36 @@ func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 		cmd.Printf("Waiting for task to complete...")
 	}
 
-	// Poll with exponential backoff
-	maxInterval := 5 * time.Second
-	unknownStatusCount := 0
-	const maxUnknownRetries = 10 // Give up after 10 consecutive unknown statuses
-
-	for {
+	job, err := pollJobStatus(ctx, cmd, quiet, pollInterval, 5*time.Second, func() (*storage.ReviewJob, error) {
 		job, err := api.getJob(ctx, jobID)
 		if err != nil {
-			return fmt.Errorf("failed to check job status: %w", err)
+			return nil, fmt.Errorf("failed to check job status: %w", err)
 		}
+		return job, nil
+	})
+	if err != nil {
+		return err
+	}
 
-		switch job.Status {
-		case storage.JobStatusDone:
-			// Pass done message to showPromptResult - it prints after successful fetch
-			return showPromptResult(cmd, ep.BaseURL(), jobID, quiet, " done!\n\n")
-
-		case storage.JobStatusFailed:
-			if !quiet {
-				cmd.Printf(" failed!\n")
-			}
-			return fmt.Errorf("prompt failed: %s", job.Error)
-
-		case storage.JobStatusCanceled:
-			if !quiet {
-				cmd.Printf(" canceled!\n")
-			}
-			return fmt.Errorf("prompt was canceled")
-
-		case storage.JobStatusQueued, storage.JobStatusRunning:
-			// Still in progress, continue polling
-			unknownStatusCount = 0 // Reset counter on known status
-			time.Sleep(pollInterval)
-			if pollInterval < maxInterval {
-				pollInterval = min(time.Duration(float64(pollInterval)*1.5), maxInterval)
-			}
-
-		default:
-			// Unknown status - treat as transient for forward-compatibility
-			// (daemon may add new statuses in the future)
-			unknownStatusCount++
-			if unknownStatusCount >= maxUnknownRetries {
-				return fmt.Errorf("received unknown status %q %d times, giving up (daemon may be newer than CLI)", job.Status, unknownStatusCount)
-			}
-			if !quiet {
-				cmd.Printf("\n(unknown status %q, continuing to poll...)", job.Status)
-			}
-			time.Sleep(pollInterval)
-			if pollInterval < maxInterval {
-				pollInterval = min(time.Duration(float64(pollInterval)*1.5), maxInterval)
-			}
+	switch job.Status {
+	case storage.JobStatusDone:
+		// Pass done message to showPromptResult - it prints after successful fetch
+		return showPromptResult(cmd, ep.BaseURL(), jobID, quiet, " done!\n\n")
+	case storage.JobStatusFailed:
+		if !quiet {
+			cmd.Printf(" failed!\n")
 		}
+		return fmt.Errorf("prompt failed: %s", job.Error)
+	case storage.JobStatusCanceled:
+		if !quiet {
+			cmd.Printf(" canceled!\n")
+		}
+		return fmt.Errorf("prompt was canceled")
+	default: // storage.JobStatusSkipped
+		if !quiet {
+			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
+		}
+		return nil
 	}
 }
 

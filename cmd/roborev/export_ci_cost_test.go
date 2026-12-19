@@ -37,10 +37,7 @@ func TestExportCICostCmdFollowsCursors(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-costs" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal(http.MethodGet, r.Method)
 			assert.Equal("json", r.URL.Query().Get("format"))
@@ -62,8 +59,7 @@ func TestExportCICostCmdFollowsCursors(t *testing.T) {
 			default:
 				http.Error(w, "too many calls", http.StatusInternalServerError)
 			}
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "ci-costs", "--since", "2026-08-01", "--until", "2026-08-07")
@@ -111,32 +107,29 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 
 	callCount := 0
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-costs" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
 			opts := storage.ExportCICostOptions{
 				Cursor: r.URL.Query().Get("cursor"), Limit: 1,
 			}
 			var windowSince *string
 			if r.URL.Query().Get("since") != "" {
-				require.Equal(t, "2026-08-01", r.URL.Query().Get("since"))
+				assert.Equal(t, "2026-08-01", r.URL.Query().Get("since"))
 				opts.Since = since
 				windowSince = &sinceText
 			}
 			page, exportErr := db.ExportCICosts(opts)
-			require.NoError(t, exportErr)
+			assert.NoError(t, exportErr)
 			if callCount == 1 {
 				_, updateErr := db.ExecContext(t.Context(), `UPDATE review_jobs
 					SET token_usage = '{"has_cost":true,"cost_usd":0.75}'
 					WHERE id = ?`, oldJob.ID)
-				require.NoError(t, updateErr)
+				assert.NoError(t, updateErr)
 			}
 			databaseID, idErr := db.GetDatabaseID()
-			require.NoError(t, idErr)
+			assert.NoError(t, idErr)
 			w.Header().Set("Content-Type", "application/json")
-			require.NoError(t, json.NewEncoder(w).Encode(daemon.ExportCICostDocument{
+			assert.NoError(t, json.NewEncoder(w).Encode(daemon.ExportCICostDocument{
 				SchemaVersion: 1,
 				Tool:          "roborev",
 				ToolVersion:   "test",
@@ -149,8 +142,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 				NextCursor: page.NextCursor,
 				Jobs:       page.Jobs,
 			}))
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "ci-costs", "--since", "2026-08-01")
@@ -168,14 +160,11 @@ func TestExportCICostCmdPropagatesLimitAndLegacy(t *testing.T) {
 	assert := assert.New(t)
 	callCount := 0
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-costs" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
-			assert.Equal("1000", r.URL.Query().Get("limit"))
+			assert.Equal("2", r.URL.Query().Get("limit"))
 			assert.Equal("true", r.URL.Query().Get("legacy"))
-			jobs := make([]map[string]any, 1000)
+			jobs := make([]map[string]any, 2)
 			for i := range jobs {
 				jobs[i] = map[string]any{
 					"job_uuid": testUUID(fmt.Sprintf("cost-job-%d", i)), "finished_at": "2026-08-01T01:00:00Z",
@@ -183,11 +172,10 @@ func TestExportCICostCmdPropagatesLimitAndLegacy(t *testing.T) {
 				}
 			}
 			writeCICostTestPage(t, w, true, new("next-page"), jobs)
-			return true
-		},
+		}},
 	})
 
-	output := runExportCmd(t, "ci-costs", "--legacy", "--limit", "1000")
+	output := runExportCmd(t, "ci-costs", "--legacy", "--limit", "2")
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal([]byte(output), &doc))
 	assert.Equal(true, doc["truncated"])
@@ -221,13 +209,9 @@ func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			NewMockDaemon(t, MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-					if r.URL.Path != "/api/export/ci-costs" {
-						return false
-					}
+				Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 					writeCICostTestPage(t, w, true, tc.next, tc.jobs)
-					return true
-				},
+				}},
 			})
 			cmd := exportCmd()
 			cmd.SetArgs([]string{"ci-costs"})
@@ -240,13 +224,9 @@ func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {
 
 func TestExportCICostCmdUsesCursorResetExitCode(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-costs" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "export cursor database reset", http.StatusConflict)
-			return true
-		},
+		}},
 	})
 	cmd := exportCmd()
 	cmd.SetArgs([]string{"ci-costs", "--cursor", "old-cursor"})

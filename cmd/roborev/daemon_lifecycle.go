@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/roborev/internal/auth"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/procutil"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/version"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -127,7 +128,7 @@ func daemonWorkingDir() (string, error) {
 // ROBOREV_DATA_DIR to absDataDir so a daemon started with cmd.Dir set to
 // absDataDir still resolves config.DataDir() to the same directory.
 func daemonSpawnEnv(env []string, absDataDir string) []string {
-	filtered := filterGitEnv(env)
+	filtered := procutil.FilterGitEnv(env)
 	if absDataDir == "" {
 		return filtered
 	}
@@ -178,7 +179,7 @@ func defaultDaemonEndpoint() daemon.DaemonEndpoint {
 // daemon. It is only a guess, so clients keep auth_key off it over plain TCP.
 func fallbackDaemonEndpoint() daemon.DaemonEndpoint {
 	exe, err := os.Executable()
-	if err == nil && shouldRefuseAutoStartDaemon(exe) {
+	if err == nil && procutil.ShouldRefuseAutoStartDaemon(exe) {
 		return daemon.DaemonEndpoint{Network: "tcp", Address: "127.0.0.1:1"}.AsGuess()
 	}
 	return defaultDaemonEndpoint().AsGuess()
