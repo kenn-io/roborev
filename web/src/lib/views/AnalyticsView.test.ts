@@ -1,11 +1,5 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AnalyticsSnapshot } from "../api/generated/models";
 import type {
@@ -110,8 +104,6 @@ function storeFor(
     dispose: vi.fn(),
   };
 }
-
-afterEach(cleanup);
 
 describe("AnalyticsView", () => {
   it("shows verdict failures, run errors, and incomplete estimated cost", () => {

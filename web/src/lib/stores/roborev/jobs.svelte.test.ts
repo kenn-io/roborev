@@ -1,4 +1,9 @@
 import { offlineRead } from "../../testing/network";
+import {
+  makeJob as makeFixtureJob,
+  makePanelMember,
+  makePanelParent as makeFixturePanelParent,
+} from "../../testing/fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createJobsStore as createRuntimeJobsStore,
@@ -57,20 +62,11 @@ function makeJob(
   startedAt?: string,
   finishedAt?: string,
 ): ReviewJob {
-  return {
-    id,
-    agent: "codex",
-    agentic: false,
+  return makeFixtureJob(id, {
     enqueued_at: "2026-04-11T11:00:00Z",
-    git_ref: `deadbeef${id}`,
-    job_type: "review",
-    prompt_prebuilt: false,
-    repo_id: 1,
-    retry_count: 0,
-    status: "done",
     ...(startedAt ? { started_at: startedAt } : {}),
     ...(finishedAt ? { finished_at: finishedAt } : {}),
-  };
+  });
 }
 
 function stubEventStream() {
@@ -1807,7 +1803,50 @@ describe("createJobsStore pagination", () => {
     };
   }
 
-  it("preserves the loaded depth during an authoritative refresh", async () => {
+  it.each([
+    {
+      name: "preserves the loaded depth during an authoritative refresh",
+      trigger: async (store: JobsStore) => {
+        await loadJobs(store);
+      },
+      expectedLimit: 100,
+    },
+    {
+      name: "resets the loaded depth when filters change",
+      trigger: async (
+        store: JobsStore,
+        api: ReturnType<typeof paginatedApi>,
+      ) => {
+        store.setFilter("status", "failed");
+        await vi.waitFor(() =>
+          expect(api.listJobs.mock.calls.at(-1)?.[0].status).toBe("failed"),
+        );
+      },
+      expectedLimit: 50,
+    },
+    {
+      name: "preserves loaded depth when an unchanged filter is reapplied",
+      trigger: async (
+        store: JobsStore,
+        api: ReturnType<typeof paginatedApi>,
+      ) => {
+        store.setFilter("status", undefined);
+        await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(3));
+      },
+      expectedLimit: 100,
+    },
+    {
+      name: "preserves loaded depth when the same repo and branch are reapplied",
+      trigger: async (
+        store: JobsStore,
+        api: ReturnType<typeof paginatedApi>,
+      ) => {
+        store.setRepoBranchFilter(undefined, undefined);
+        await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(3));
+      },
+      expectedLimit: 100,
+    },
+  ])("$name", async ({ trigger, expectedLimit }) => {
     const api = paginatedApi();
     const store = createJobsStore({
       api: api as never,
@@ -1818,27 +1857,10 @@ describe("createJobsStore pagination", () => {
     await loadMoreJobs(store);
     expect(store.getJobs()).toHaveLength(100);
 
-    await loadJobs(store);
+    await trigger(store, api);
 
-    expect(store.getJobs()).toHaveLength(100);
-    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(100);
-  });
-
-  it("resets the loaded depth when filters change", async () => {
-    const api = paginatedApi();
-    const store = createJobsStore({
-      api: api as never,
-      navigate: vi.fn(),
-    });
-
-    await loadJobs(store);
-    await loadMoreJobs(store);
-    store.setFilter("status", "failed");
-    await vi.waitFor(() =>
-      expect(api.listJobs.mock.calls.at(-1)?.[0].status).toBe("failed"),
-    );
-
-    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(50);
+    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(expectedLimit);
+    if (expectedLimit === 100) expect(store.getJobs()).toHaveLength(100);
   });
 
   it("keeps subsequent pagination requests at one page", async () => {
@@ -1920,36 +1942,6 @@ describe("createJobsStore pagination", () => {
     expect(api.listJobs).toHaveBeenCalledTimes(1);
     expect(store.getHasMore()).toBe(false);
   });
-
-  it("preserves loaded depth when an unchanged filter is reapplied", async () => {
-    const api = paginatedApi();
-    const store = createJobsStore({
-      api: api as never,
-      navigate: vi.fn(),
-    });
-
-    await loadJobs(store);
-    await loadMoreJobs(store);
-    store.setFilter("status", undefined);
-
-    await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(3));
-    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(100);
-  });
-
-  it("preserves loaded depth when the same repo and branch are reapplied", async () => {
-    const api = paginatedApi();
-    const store = createJobsStore({
-      api: api as never,
-      navigate: vi.fn(),
-    });
-
-    await loadJobs(store);
-    await loadMoreJobs(store);
-    store.setRepoBranchFilter(undefined, undefined);
-
-    await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(3));
-    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(100);
-  });
 });
 
 describe("createJobsStore panel expansion", () => {
@@ -1961,33 +1953,19 @@ describe("createJobsStore panel expansion", () => {
     return { promise, resolve };
   }
 
-  function makePanelParent(id: number): ReviewJob {
-    return {
-      ...makeJob(id),
-      job_type: "synthesis",
-      panel_role: "synthesis",
-      panel_run_uuid: `run-${id}`,
-      panel_summary: {
-        panel_run_uuid: `run-${id}`,
-        members_total: 2,
-        members_terminal: 2,
-        members_succeeded: 2,
-        members_failed: 0,
-        members_canceled: 0,
-        members_skipped: 0,
-      },
-    };
-  }
+  const makePanelParent = (id: number): ReviewJob =>
+    makeFixturePanelParent(
+      id,
+      `run-${id}`,
+      { job_type: "synthesis" },
+      { panel_run_uuid: `run-${id}` },
+    );
 
-  function makeMember(id: number, runUuid: string, index: number): ReviewJob {
-    return {
-      ...makeJob(id),
-      panel_role: "member",
-      panel_run_uuid: runUuid,
+  const makeMember = (id: number, runUuid: string, index: number): ReviewJob =>
+    makePanelMember(id, runUuid, index === 0 ? "default" : "security", {
+      agent: "codex",
       panel_member_index: index,
-      panel_member_name: index === 0 ? "default" : "security",
-    };
-  }
+    });
 
   it("uses the priced summary when a collapsed panel's old request finishes", async () => {
     const parent = makePanelParent(10);

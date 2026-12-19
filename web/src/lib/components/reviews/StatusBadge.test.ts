@@ -1,13 +1,9 @@
-import { cleanup, render, screen } from "@testing-library/svelte";
-import { afterEach, describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/svelte";
+import { describe, expect, it } from "vitest";
 
 import StatusBadge from "@kenn-io/roborev-ui/status-badge";
 
 describe("StatusBadge", () => {
-  afterEach(() => {
-    cleanup();
-  });
-
   it("renders review status through the shared dotted chip semantics", () => {
     render(StatusBadge, {
       props: {

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen } from "@testing-library/svelte";
 import {
   afterEach,
   beforeEach,
@@ -62,7 +62,6 @@ describe("FilterBar", () => {
   });
 
   afterEach(() => {
-    cleanup();
     state.jobs = null;
     repoApi.listBranches.mockReset();
     repoApi.listRepos.mockReset();

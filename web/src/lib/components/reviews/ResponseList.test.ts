@@ -1,10 +1,4 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { createReviewStore } from "../../stores/roborev/review.svelte";
 import ResponseList from "./ResponseList.svelte";
@@ -26,7 +20,6 @@ vi.mock("../../stores/context", () => ({
 }));
 
 afterEach(() => {
-  cleanup();
   localStorage.clear();
   state.jobId = 42;
   state.addComment.mockReset();

@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { createReviewStores } from "../../stores/composition.svelte";
 import { REVIEW_STORES_KEY } from "../../stores/context";
+import { makeJob } from "../../testing/fixtures";
 import ReviewDrawer from "./ReviewDrawer.svelte";
 
 const { reportCoreAction, reportErrorShown } = vi.hoisted(() => ({
@@ -28,7 +29,6 @@ vi.mock("@kenn-io/roborev-ui/review-content", () => {
 });
 
 afterEach(() => {
-  cleanup();
   stores.dispose();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -41,19 +41,12 @@ it("reports rendered review content after Retry and ignores job-list refreshes",
     if (path === "/api/jobs") {
       return Response.json({
         jobs: [
-          {
-            id: 42,
+          makeJob(42, {
             agent: "test",
-            agentic: false,
             enqueued_at: "2026-01-01T00:00:00Z",
             git_ref: "abcdef12",
-            job_type: "review",
-            prompt_prebuilt: false,
-            repo_id: 1,
-            retry_count: 0,
-            status: "done",
             readable: true,
-          },
+          }),
         ],
         has_more: false,
       });
@@ -73,14 +66,6 @@ it("reports rendered review content after Retry and ignores job-list refreshes",
     }
     throw new Error(`Unexpected request: ${path}`);
   });
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", () => undefined);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({

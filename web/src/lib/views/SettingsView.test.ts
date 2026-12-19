@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WebRepository, WebSettings } from "../api/generated/models";
 import { createDaemonStore } from "../stores/roborev/daemon.svelte";
+import { makeSettings } from "../testing/fixtures";
 import SettingsView from "./SettingsView.svelte";
 
 const api = vi.hoisted(() => ({
@@ -32,38 +33,6 @@ vi.mock("../stores/context", () => ({
   }),
 }));
 
-function makeSettings(): WebSettings {
-  return {
-    revision: "test-revision",
-    review: { agent: "codex", model: "", reasoning: "" },
-    fix: { agent: "", model: "", reasoning: "" },
-    analysis: { agent: "", model: "", reasoning: "" },
-    backup: { agent: "", model: "" },
-    review_guidelines: "Prefer small functions.",
-    exclude_patterns: ["*.lock"],
-    review_min_severity: "",
-    auto_close_passing_reviews: false,
-    overrides: [],
-    max_workers: 4,
-    job_timeout_minutes: 30,
-    prompt_retention_days: 0,
-    job_log_retention_days: 14,
-    budget: {
-      enabled: true,
-      daily_limit_cents: 500,
-      reserve_floor_cents: 100,
-      agent_costs: { codex: 12, "acp.reviewer": 5 },
-    },
-    default_agent: "codex",
-    pinned_max_workers: 0,
-    agents: [
-      { name: "codex", available: true },
-      { name: "claude-code", available: true },
-      { name: "gemini", available: false },
-    ],
-  };
-}
-
 async function renderLoaded(editable = true) {
   render(SettingsView, { props: { editable } });
   // The category list appears once the settings have loaded.
@@ -84,7 +53,6 @@ describe("SettingsView", () => {
   });
 
   afterEach(() => {
-    cleanup();
     state.daemon = null;
   });
 
@@ -841,10 +809,6 @@ describe("SettingsView repositories", () => {
     api.removeWebRepository.mockReset();
   });
 
-  afterEach(() => {
-    cleanup();
-  });
-
   async function openRepositories(editable = true) {
     await renderLoaded(editable);
     await fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
@@ -1141,10 +1105,6 @@ describe("SettingsView Check again", () => {
     api.getWebSettings.mockReset().mockResolvedValue(makeSettings());
     api.putWebSettings.mockReset();
     state.recheck.mockReset().mockResolvedValue(true);
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   const checkButton = () => screen.queryByRole("button", { name: /^Check/ });

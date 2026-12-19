@@ -110,12 +110,11 @@ test("uses the host's Quiet dark palette", async ({ page }) => {
     "background-color",
     "rgb(21, 22, 24)",
   );
-  await expect(page.locator(".metric").first()).toHaveCSS(
-    "background-color",
-    "rgb(28, 29, 32)",
-  );
+  const metricCard = page.locator(".kit-metric-card__surface").first();
+  expect(await readRootToken(page, "--bg-surface")).toBe("#1c1d20");
+  await expect(metricCard).toHaveCSS("background-color", "rgb(33, 34, 38)");
   expect(await readRootToken(page, "--text-primary")).toBe("#ececee");
-  await expect(page.locator(".metric").first()).toHaveCSS(
+  await expect(metricCard).toHaveCSS(
     "box-shadow",
     "rgba(0, 0, 0, 0.4) 0px 1px 2px 0px",
   );
