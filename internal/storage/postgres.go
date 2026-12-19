@@ -1626,8 +1626,6 @@ func sanitizePostgresTextPointer(s *string) *string {
 	return &sanitized
 }
 
-// defaultStr returns s if non-empty, otherwise returns the default.
-// Used for NOT NULL columns that should never be nil.
 // BatchUpsertReviews inserts or updates multiple reviews in a single batch operation.
 // Returns a boolean slice indicating success/failure for each item at the corresponding index.
 func (p *PgPool) BatchUpsertReviews(ctx context.Context, reviews []SyncableReview) ([]bool, error) {

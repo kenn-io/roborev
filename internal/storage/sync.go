@@ -1579,7 +1579,6 @@ func (s *pullSession) getOrCreateCommitByRepoAndSHA(ctx context.Context, repoID 
 	return id, true, nil
 }
 
-// nullStr returns nil if s is empty, otherwise returns s
 // nullTimeStr formats a time pointer or returns nil
 func nullTimeStr(t *time.Time) any {
 	if t == nil {

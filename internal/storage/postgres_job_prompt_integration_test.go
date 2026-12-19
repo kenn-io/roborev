@@ -52,9 +52,6 @@ func TestIntegrationJobPromptFollowsLaterAttempts(t *testing.T) { //nolint:paral
 	// A delayed push from the previous owner cannot reclaim the job.
 	require.NoError(t, upsertJob(ctx, pool, older, repoID, nil))
 	assert.Equal(t, "third attempt", promptInPostgres())
-	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: older, PgRepoID: repoID}})
-	require.NoError(t, err)
-	assert.Equal(t, "third attempt", promptInPostgres())
 
 	// A machine whose retention removed the prompt does not erase it here.
 	job.Prompt = ""

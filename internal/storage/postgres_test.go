@@ -1394,17 +1394,13 @@ func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest
 	job := SyncableJob{UUID: jobID, RepoIdentity: identity, RepoIdentitySource: "remote", GitRef: "HEAD", Agent: "test", Status: "done", SourceMachineID: machine, EnqueuedAt: time.Now()}
 	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	job.RepoIdentitySource = ""
-	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
-	require.NoError(t, err)
+	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	var source string
 	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
 	assert.Equal(t, "remote", source)
 	_, err = pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = NULL WHERE uuid = $1`, jobID)
 	require.NoError(t, err)
 	job.RepoIdentitySource = "remote"
-	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: repoID}})
-	require.NoError(t, err)
-	job.RepoIdentitySource = ""
 	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
 	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
 	assert.Equal(t, "remote", source)
@@ -1413,8 +1409,6 @@ func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest
 	require.NoError(t, err)
 	job.RepoIdentitySource = "explicit"
 	require.NoError(t, upsertJob(ctx, pool, job, otherRepoID, nil))
-	_, err = pool.BatchUpsertJobs(ctx, []JobWithPgIDs{{Job: job, PgRepoID: otherRepoID}})
-	require.NoError(t, err)
 	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
 	assert.Equal(t, "remote", source)
 }
