@@ -3,6 +3,7 @@
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import type { Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
+  import type { ReviewJob } from "../../api/generated/models";
   import {
     duplicateRepoNames,
     repoDisplayName,
@@ -25,24 +26,71 @@
   } = $props();
 
   const jobs = getReviewStores().roborevJobs;
-  let hover = $state.raw<{
-    repo: number;
-    first: number;
-    id: number;
-    scope: string | undefined;
-  }>();
+  const latest = $derived(jobs.getGridGroups());
+  let hover: { repo: number; id: number } | undefined;
+  let layout = $state.raw<ReturnType<typeof measureLayout>>();
 
-  // Defer only prepends in the hovered row. Use fresh job records so
-  // status changes and removals still take effect immediately.
+  // Measure only on the first refresh under a stationary mouse. Keep the
+  // slots through the pointer, never the old job data.
+  function measureLayout(grid: HTMLElement, target: number) {
+    const rows = new SvelteMap<number, { ids: number[]; height: number }>();
+    const sizes = new SvelteMap<number, DOMRect>();
+    for (const section of grid.children) {
+      const ids: number[] = [];
+      rows.set(Number(section.getAttribute("data-repo-id")), {
+        ids,
+        height: section.getBoundingClientRect().height,
+      });
+      for (const tile of section.getElementsByClassName("job")) {
+        const id = Number(tile.getAttribute("data-grid-id"));
+        ids.push(id);
+        sizes.set(id, tile.getBoundingClientRect());
+        if (id === target)
+          return { rows, sizes, height: grid.getBoundingClientRect().height };
+      }
+    }
+  }
+
+  function releaseHover() {
+    hover = undefined;
+    layout = undefined;
+  }
+
+  $effect.pre(() => {
+    const current = latest;
+    const next = jobs.getPageScope();
+    if (!hover) return;
+    const { repo, id } = hover;
+    if (scope !== next || !current.get(repo)?.some((job) => job.id === id)) {
+      releaseHover();
+      return;
+    }
+    const grid = scroller?.querySelector<HTMLElement>(".job-grid");
+    if (grid) layout ??= measureLayout(grid, id);
+  });
+
   const groups = $derived.by(() => {
-    const latest = jobs.getGridGroups();
-    if (!hover || hover.scope !== jobs.getPageScope()) return latest;
-    const { repo, first, id } = hover;
-    const row = latest.get(repo);
-    if (!row || row[0].id === first) return latest;
-    const start = row.findIndex((job) => job.id === first);
-    if (start <= 0 || !row.some((job) => job.id === id)) return latest;
-    return new SvelteMap(latest).set(repo, row.slice(start));
+    if (!layout || !hover) return latest;
+    const { repo: target, id: hoveredId } = hover;
+    const result = new SvelteMap<number, (ReviewJob | { id: number })[]>();
+    for (const [repo, { ids }] of layout.rows) {
+      const row = latest.get(repo);
+      if (!row) {
+        result.set(repo, []);
+        continue;
+      }
+      const fresh = new Map(row.map((job) => [job.id, job]));
+      const slots = ids.map((id) => fresh.get(id) ?? { id });
+      if (repo === target) {
+        const end = row.findIndex((job) => job.id === hoveredId);
+        for (const job of row.slice(end + 1))
+          if (!layout.sizes.has(job.id)) slots.push(job);
+      }
+      result.set(repo, slots);
+    }
+    for (const [repo, row] of latest)
+      if (!result.has(repo)) result.set(repo, row);
+    return result;
   });
 
   // A keyed trigger can move without resizing or scrolling. Notify Kit's
@@ -53,11 +101,11 @@
       scroller.dispatchEvent(new Event("scroll"));
   });
   const names = $derived(
-    duplicateRepoNames(Array.from(groups.values(), ([job]) => job.repo_name)),
+    duplicateRepoNames(Array.from(latest.values(), ([job]) => job.repo_name)),
   );
 
   function openTile(id: number) {
-    hover = undefined;
+    releaseHover();
     onopen(id);
   }
 
@@ -80,7 +128,7 @@
       if (tile && visible(tile)) anchor = tile;
     }
     const keepVisible = warning && !!anchor;
-    if (!anchor) {
+    if (!anchor || (hover && !warning)) {
       const hovered = scroller.querySelector<HTMLElement>(
         "[data-grid-id]:hover",
       );
@@ -109,7 +157,7 @@
     jobs.trackGridAnchor(() => {
       const { focus, anchor } = gridPosition();
       const opener = jobs.getGridOpener();
-      return [focus, opener?.parent ?? opener?.id, anchor];
+      return [focus, opener?.parent ?? opener?.id, hover?.id ?? anchor];
     }),
   );
 
@@ -169,81 +217,102 @@
   });
 </script>
 
-<div class="job-grid" aria-busy={jobs.isSortPending()}>
+<div
+  class="job-grid"
+  style:min-height={layout && layout.height + "px"}
+  aria-busy={jobs.isSortPending()}
+>
   {#each groups as [repoId, row] (repoId)}
-    {@const { repo_name: name, repo_path: path } = row[0]}
-    {@const label = repoDisplayName(name, path || `Repo ${repoId}`, names)}
-    <section aria-label={label}>
+    {@const head = latest.get(repoId)?.[0]}
+    {@const label =
+      head &&
+      repoDisplayName(
+        head.repo_name,
+        head.repo_path || `Repo ${repoId}`,
+        names,
+      )}
+    <section
+      data-repo-id={repoId}
+      aria-label={label}
+      aria-hidden={!head}
+      style:height={head ? undefined : layout?.rows.get(repoId)?.height + "px"}
+    >
       <h3>{label}</h3>
       <div class="tiles">
         {#each row as job (job.id)}
-          {@const run = isPanelParent(job) && job.panel_run_uuid}
-          {@const expanded = !!run && jobs.isPanelExpanded(run)}
-          <div
-            class="job"
-            data-grid-id={job.id}
-            class:member={job.panel_role === "member"}
-          >
-            {#if run}
-              <button
-                type="button"
-                class="toggle"
-                aria-expanded={expanded}
-                aria-label={expanded ? "Collapse panel" : "Expand panel"}
-                onfocus={() => jobs.highlightJob(job.id)}
-                onclick={() => jobs.togglePanel(job)}
-              >
-                <ChevronRightIcon size={14} aria-hidden="true" />
-              </button>
-            {/if}
-            <Tooltip class="job-preview">
-              <button
-                type="button"
-                class="tile"
-                data-job-id={job.id}
-                aria-current={jobs.getSelectedJobId() === job.id
-                  ? "true"
-                  : undefined}
-                class:highlighted={jobs.getHighlightedJobId() === job.id}
-                onfocus={() => jobs.highlightJob(job.id)}
-                onpointerenter={(event) => {
-                  if (event.pointerType === "mouse")
-                    hover = {
-                      repo: repoId,
-                      first: row[0].id,
-                      id: job.id,
-                      scope: jobs.getPageScope(),
-                    };
-                }}
-                onpointerleave={() => (hover = undefined)}
-                onclick={() => openTile(job.id)}
-              >
-                <span>{job.id}</span>
-                <StatusBadge status={job.status} />
-              </button>
-              {#snippet content()}
-                {@const panelStatus = panelStatusLabel(job)}
-                <div class="preview">
-                  {#if job.panel_member_name}<strong
-                      >{job.panel_member_name}{job.non_voting
-                        ? " (non-voting)"
-                        : ""}</strong
-                    >{/if}
-                  {#if job.commit_subject}<strong>{job.commit_subject}</strong
-                    >{/if}
-                  <code>{job.git_ref}</code>
-                  {#if panelStatus}<div>{panelStatus}</div>{/if}
-                  <div>
-                    {formatRelativeTime(job.enqueued_at)} · Verdict <VerdictBadge
-                      verdict={job.verdict}
-                    />
+          {@const size = layout?.sizes.get(job.id)}
+          {#if !("repo_id" in job)}
+            <span
+              aria-hidden="true"
+              style:width={size!.width + "px"}
+              style:height={size!.height + "px"}
+            ></span>
+          {:else}
+            {@const run = isPanelParent(job) && job.panel_run_uuid}
+            {@const expanded = !!run && jobs.isPanelExpanded(run)}
+            <div
+              class="job"
+              data-grid-id={job.id}
+              style:width={size && size.width + "px"}
+              class:held={!!size}
+              class:member={job.panel_role === "member"}
+            >
+              {#if run}
+                <button
+                  type="button"
+                  class="toggle"
+                  aria-expanded={expanded}
+                  aria-label={expanded ? "Collapse panel" : "Expand panel"}
+                  onfocus={() => jobs.highlightJob(job.id)}
+                  onclick={() => jobs.togglePanel(job)}
+                >
+                  <ChevronRightIcon size={14} aria-hidden="true" />
+                </button>
+              {/if}
+              <Tooltip class="job-preview">
+                <button
+                  type="button"
+                  class="tile"
+                  data-job-id={job.id}
+                  aria-current={jobs.getSelectedJobId() === job.id
+                    ? "true"
+                    : undefined}
+                  class:highlighted={jobs.getHighlightedJobId() === job.id}
+                  onfocus={() => jobs.highlightJob(job.id)}
+                  onpointerenter={(event) => {
+                    if (event.pointerType === "mouse")
+                      hover = { repo: repoId, id: job.id };
+                  }}
+                  onpointerleave={releaseHover}
+                  onclick={() => openTile(job.id)}
+                >
+                  <span>{job.id}</span>
+                  <StatusBadge status={job.status} />
+                </button>
+                {#snippet content()}
+                  {@const panelStatus = panelStatusLabel(job)}
+                  <div class="preview">
+                    {#if job.panel_member_name}<strong
+                        >{job.panel_member_name}{job.non_voting
+                          ? " (non-voting)"
+                          : ""}</strong
+                      >{/if}
+                    {#if job.commit_subject}<strong>{job.commit_subject}</strong
+                      >{/if}
+                    <code>{job.git_ref}</code>
+                    {#if panelStatus}<div>{panelStatus}</div>{/if}
+                    <div>
+                      {formatRelativeTime(job.enqueued_at)} · Verdict <VerdictBadge
+                        verdict={job.verdict}
+                      />
+                    </div>
                   </div>
-                </div>
-              {/snippet}
-            </Tooltip>
-          </div>
-          {#if run && expanded}
-            {@render panelFeedback(run)}
+                {/snippet}
+              </Tooltip>
+            </div>
+            {#if run && expanded}
+              {@render panelFeedback(run)}
+            {/if}
           {/if}
         {/each}
       </div>
@@ -301,6 +370,22 @@
   }
   .job:has(.toggle) .tile {
     border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  }
+  /* Fill the original hit area and leave room for a longer live status. */
+  .held :global(.kit-tooltip-trigger),
+  .held .tile {
+    flex-grow: 1;
+    min-width: 0;
+  }
+  .held .tile {
+    padding-inline: 2px;
+    gap: 2px;
+  }
+  .held .tile :global(.kit-chip) {
+    min-width: 0;
+    padding-inline: 2px;
+    gap: 2px;
+    letter-spacing: normal;
   }
   .member .tile {
     background: var(--bg-inset);

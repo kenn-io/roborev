@@ -200,6 +200,9 @@ test.describe("Reviews grid", () => {
       "table opener",
       "hover",
       "same repo hover",
+      "burst hover",
+      "reordered hover",
+      "resized hover",
       "same repo focus",
       "same repo exit",
       "same repo keyboard",
@@ -212,14 +215,21 @@ test.describe("Reviews grid", () => {
     ]) {
       test(`keeps position and focus on ${scenario}`, async ({ page }) => {
         const size = 50;
+        const burst = scenario === "burst hover";
+        const reorder = scenario === "reordered hover";
+        const resized = scenario === "resized hover";
+        const short = reorder || resized;
+        const arrivals = burst ? size : short ? 2 : 1;
+        const target = burst ? 49 : reorder ? 45 : resized ? 47 : size;
         const sameRepo = scenario.startsWith("same repo");
+        const arrivalRepo = reorder ? 2 : sameRepo || burst || resized ? 1 : 3;
         const keyboard = scenario === "same repo keyboard";
         const hover =
           scenario.endsWith("hover") ||
           scenario === "same repo exit" ||
           keyboard;
         const tableOpener = scenario === "table opener";
-        const changing = sameRepo ? size - 1 : size;
+        const changing = sameRepo || burst ? size - 1 : size;
         const drawer =
           scenario.startsWith("drawer") ||
           scenario === "layout" ||
@@ -258,9 +268,11 @@ test.describe("Reviews grid", () => {
           const params = new URL(route.request().url()).searchParams;
           if (params.get("search") !== "abcd") return route.continue();
           // Initial open reconciles once before the event does.
-          const total = refreshed ? size + 1 : size;
+          const total = refreshed ? size + arrivals : size;
           if (opened) refreshed = true;
           const cursor = params.get("cursor");
+          // Do not let automatic paging restore the evicted row leader.
+          if (cursor && burst) return;
           if (cursor) cursorRequests.push(cursor);
           const retained = params.getAll("retain_id");
           if (total > size && !cursor) {
@@ -272,7 +284,8 @@ test.describe("Reviews grid", () => {
             }
           }
           const job = (id: number): ReviewJob => {
-            const repo = id > size && !sameRepo ? 3 : id > 25 ? 1 : 2;
+            const repo =
+              id > size ? arrivalRepo : id > (short ? 46 : 25) ? 1 : 2;
             return {
               ...(scenario === "toggle" && id === 1
                 ? makePanelParent(id)
@@ -284,10 +297,16 @@ test.describe("Reviews grid", () => {
                 scenario === "drawer" && id === 1 && total > size
                   ? "main"
                   : undefined,
-              status: id === changing && total === size ? "queued" : "done",
+              status:
+                total === size && (resized ? id >= 48 : id === changing)
+                  ? "queued"
+                  : "done",
             };
           };
-          const rows = Array.from({ length: total }, (_, i) => job(total - i));
+          const rows = Array.from(
+            { length: short ? total - 42 : total },
+            (_, i) => job(total - i),
+          );
           if (scenario === "removed" && total > size) rows.pop();
           await route.fulfill({
             json: jobsPage(rows, {
@@ -309,8 +328,11 @@ test.describe("Reviews grid", () => {
         await page.getByRole("radio", { name: "Grid" }).click();
         const region = page.getByRole("region", { name: "Review jobs" });
         await region.evaluate((el) => (el.style.overflowAnchor = "none"));
-        const tile = page.locator('[data-job-id="1"]');
-        const first = page.locator(`[data-job-id="${size}"]`);
+        const jobButton = (id: number) =>
+          region.locator(`[data-job-id="${id}"]`);
+        const tile = jobButton(1);
+        const first = jobButton(size);
+        const hovered = jobButton(target);
         const leading = region.locator("[data-job-id]").first();
         const review = page
           .locator(".review-drawer")
@@ -321,14 +343,22 @@ test.describe("Reviews grid", () => {
             : scenario === "toggle"
               ? page.getByRole("button", { name: "Expand panel" })
               : tile;
-        if (drawer || outage || hover)
+        if (short) await page.setViewportSize({ width: 320, height: 780 });
+        else if (drawer || outage || hover)
           await page.setViewportSize({ width: 390, height: 844 });
         if (tableOpener) {
           await region.evaluate((el) => (el.scrollTop = 0));
         } else if (hover) {
           if (keyboard) await first.focus();
-          await first.hover();
-          await expect(page.getByRole("tooltip")).toContainText("abcd50");
+          if (burst) {
+            await jobButton(48).press("Enter");
+            await expect(review).toBeFocused();
+            await jobButton(47).focus();
+          }
+          await hovered.hover();
+          await expect(page.getByRole("tooltip")).toContainText(
+            "abcd" + target,
+          );
         } else if (drawer) {
           await tile.tap();
           await expect(page).toHaveURL(/\/reviews\/1$/);
@@ -357,10 +387,9 @@ test.describe("Reviews grid", () => {
           expect(refreshes).toEqual([["1"]]);
           return;
         }
+        if (sameRepo || hover)
+          await expect(jobButton(changing)).toContainText("done");
         if (sameRepo) {
-          await expect(
-            page.locator(`[data-job-id="${changing}"]`),
-          ).toContainText("done");
           if (scenario === "same repo focus") {
             await expect(first).toBeFocused();
             await expect(leading).toHaveAttribute("data-job-id", "51");
@@ -406,13 +435,26 @@ test.describe("Reviews grid", () => {
         }
         if (hover) {
           expect(scroll).toBe(0);
-          await expect(first).toContainText("done");
+          if (burst) {
+            expect(refreshes).toEqual([["47", "48", "49"]]);
+            await expect(first).toHaveCount(0);
+            await expect(jobButton(47)).toBeFocused();
+            await expect(page).toHaveURL(/\/reviews\/48$/);
+          }
+          await expect(page.getByRole("tooltip")).toContainText(
+            "abcd" + target,
+          );
+          await expect(search).toHaveValue("abcd");
           // A locator click would move the pointer to follow the tile.
           await page.mouse.down();
           await page.mouse.up();
-          await expect(page).toHaveURL(/\/reviews\/50$/);
-          if (sameRepo)
-            await expect(leading).toHaveAttribute("data-job-id", "51");
+          await expect(page).toHaveURL(new RegExp("/reviews/" + target + "$"));
+          await expect(leading).toHaveAttribute(
+            "data-job-id",
+            String(size + arrivals),
+          );
+          await page.keyboard.press("Escape");
+          await expect(hovered).toBeFocused();
           return;
         }
         if (scenario === "move") {
