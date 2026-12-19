@@ -1213,6 +1213,7 @@ func TestNpmClaudeExe(t *testing.T) {
 }
 
 func TestClaudeSchemaRunsSetPWDToRepo(t *testing.T) {
+	skipIfWindows(t)
 	tests := []struct {
 		name string
 		call func(context.Context, *ClaudeAgent, string) error

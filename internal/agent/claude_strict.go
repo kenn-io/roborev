@@ -297,7 +297,7 @@ func (a *ClaudeAgent) strictReview(ctx context.Context, repoPath, prompt string,
 		args = append(args, "--json-schema", string(schema))
 		wantTools = append(wantTools, "StructuredOutput")
 	}
-	env, err := buildClaudeEnv(os.Environ(), model, baseURL)
+	env, err := buildClaudeEnv(repoEnviron(repoPath), model, baseURL)
 	if err != nil {
 		return "", err
 	}
