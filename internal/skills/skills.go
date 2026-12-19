@@ -236,7 +236,7 @@ func ompDetection(home string, spec agentSpec) (detected bool, dir, reason strin
 		}
 		return false, root, ""
 	}
-	if os.Getenv("PI_CODING_AGENT_DIR") == "" || ompProfileSelected() {
+	if os.Getenv("PI_CODING_AGENT_DIR") == "" || OmpProfileSelected() {
 		return true, "", ""
 	}
 	installed, err := installedSkillFilePaths(home, spec)
@@ -254,16 +254,14 @@ func piDetection(home string, spec agentSpec) (detected bool, dir, reason string
 		return true, "", ""
 	}
 	dir, err := agentConfigDir(home, spec)
-	if ompProfileSelected() {
+	if OmpProfileSelected() {
 		if err != nil {
 			return false, "", "could not resolve Pi config directory: " + err.Error()
 		}
 		return false, dir, "OMP_PROFILE or PI_PROFILE selects an omp profile"
 	}
-	for _, executable := range []string{"pi", "pi-bolt"} {
-		if _, err := pathenv.LookPath(executable); err == nil {
-			return true, "", ""
-		}
+	if PiExecutableOnPath() {
+		return true, "", ""
 	}
 	if err == nil {
 		installed, listErr := installedSkillFilePaths(home, spec)
@@ -277,6 +275,16 @@ func piDetection(home string, spec agentSpec) (detected bool, dir, reason string
 	return false, dir, "the directory is set only by PI_CODING_AGENT_DIR and pi is not on PATH"
 }
 
+// PiExecutableOnPath reports whether a Pi CLI executable is on PATH.
+func PiExecutableOnPath() bool {
+	for _, executable := range []string{"pi", "pi-bolt"} {
+		if _, err := pathenv.LookPath(executable); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // ompConfigRoot is omp's config root, ~/.omp unless PI_CONFIG_DIR renames it.
 func ompConfigRoot(home string) string {
 	name := os.Getenv("PI_CONFIG_DIR")
@@ -286,9 +294,9 @@ func ompConfigRoot(home string) string {
 	return filepath.Join(home, name)
 }
 
-// ompProfileSelected reports whether OMP_PROFILE, or PI_PROFILE when
+// OmpProfileSelected reports whether OMP_PROFILE, or PI_PROFILE when
 // OMP_PROFILE is unset, names a profile other than the default.
-func ompProfileSelected() bool {
+func OmpProfileSelected() bool {
 	raw, ok := os.LookupEnv("OMP_PROFILE")
 	if !ok {
 		raw = os.Getenv("PI_PROFILE")

@@ -114,13 +114,11 @@ func LocalProfileDisplayName(agent kitagenthook.Agent) (string, bool) {
 
 func profileInstalled(agent kitagenthook.Agent) bool {
 	if agent == kitagenthook.AgentPi {
-		if os.Getenv("PI_CODING_AGENT_DIR") != "" && ompProfileSelectedEnv() {
+		if os.Getenv("PI_CODING_AGENT_DIR") != "" && skills.OmpProfileSelected() {
 			return false
 		}
-		for _, executable := range []string{"pi", "pi-bolt"} {
-			if _, err := pathenv.LookPath(executable); err == nil {
-				return true
-			}
+		if skills.PiExecutableOnPath() {
+			return true
 		}
 		// PI_CODING_AGENT_DIR is also omp's directory variable. Without a Pi
 		// executable, do not claim omp's directory as Pi evidence.
@@ -163,13 +161,4 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 	}
 	info, err := os.Stat(filepath.Dir(path))
 	return err == nil && info.IsDir()
-}
-
-func ompProfileSelectedEnv() bool {
-	raw, ok := os.LookupEnv("OMP_PROFILE")
-	if !ok {
-		raw = os.Getenv("PI_PROFILE")
-	}
-	value := strings.TrimSpace(raw)
-	return value != "" && value != "default"
 }

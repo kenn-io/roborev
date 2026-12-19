@@ -13,7 +13,8 @@ roborev agent skills install
 
 Bundled skills support Claude Code, Codex, Factory Droid, Grok Build, Copilot,
 Cursor, Gemini, Hermes, omp, Pi, Qwen, and ZCode. Each agent uses its user
-configuration `skills/` directory, such as `~/.gemini/skills/`. Hermes honors
+configuration `skills/` directory, such as `~/.gemini/skills/`; Pi uses
+`~/.pi/agent/skills/` and honors `PI_CODING_AGENT_DIR`. Hermes honors
 `HERMES_HOME`.
 
 To use MCP for review data, comments, closing reviews, snoozing, and hook fix
@@ -31,19 +32,17 @@ skill or authorize its workflow. See
 [MCP guides](../integrations/mcp.md#read-bundled-skills).
 
 To install into a custom final skills directory, use `--path`. This is useful
-for agents roborev does not manage or for a non-default skills location:
-
-```bash
-roborev agent skills install --path ~/.pi/agent/skills/
-```
-
-Custom-path installs use the Claude-compatible skill variant by default. Select
-a different bundled variant with `--agent`:
+for agents roborev does not manage or for a non-default skills location. Pi is
+auto-detected at its default `~/.pi/agent/skills/`; use its managed variant
+explicitly for a custom Pi directory:
 
 ```bash
 roborev agent skills install --path /custom/skills --agent codex
-roborev agent skills install --path /custom/skills --agent droid
+roborev agent skills install --path /custom/pi-skills --agent pi
 ```
+
+Custom-path installs use the Claude-compatible skill variant by default. Select
+a different bundled variant with `--agent`.
 
 The supplied path is the directory that directly contains the individual skill
 directories; it is not an agent configuration root. Your shell expands `~`
