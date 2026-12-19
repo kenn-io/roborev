@@ -25,8 +25,6 @@ import (
 
 	googlegithub "github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/assert"
-
-	// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/secretref"
 
@@ -39,6 +37,7 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+// ciPollerHarness bundles DB, repo, config, and poller for CI poller tests.
 type ciPollerHarness struct {
 	DB       *storage.DB
 	RepoPath string
