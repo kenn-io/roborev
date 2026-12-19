@@ -212,7 +212,6 @@ export function createJobsStore(opts: JobsStoreOptions) {
   function trackGridAnchor(read: NonNullable<typeof readGridAnchor>) {
     readGridAnchor = read;
     return () => {
-      if (readGridAnchor !== read) return;
       readGridAnchor = undefined;
       gridOpener = undefined;
       if (retained.length) {
@@ -380,8 +379,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       sortError = null;
       storeError = null;
       jobs = [...authority.jobs];
-      retained =
-        readGridAnchor && authority.hasMore ? [...authority.retained] : [];
+      retained = readGridAnchor ? [...authority.retained] : [];
       hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
       allResultsLoaded = !authority.hasMore;
       nextCursor = authority.nextCursor;

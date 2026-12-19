@@ -352,7 +352,7 @@ func fixtureJobs() []fixtureJob {
 		fixtureJob{id: 53, repoID: 2, status: storage.JobStatusDone, jobType: storage.JobTypeCompact, agent: "codex", model: "fixture-large", branch: "main", verdict: &passVerdict, output: "No issues found after consolidated review."},
 		fixtureJob{id: 54, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeReview, agent: "codex", model: "fixture-large", reasoning: "thorough", commandLine: "codex exec --model fixture-large -c model_reasoning_effort=high", branch: "main", panelRole: storage.PanelRoleMember, panelMember: "correctness", panelIndex: &memberZero, panelRun: &panelRun, verdict: &failedVerdict},
 		fixtureJob{id: 55, repoID: 1, status: storage.JobStatusFailed, jobType: storage.JobTypeReview, agent: "claude", model: "fixture-medium", branch: "main", panelRole: storage.PanelRoleMember, panelMember: "security", panelIndex: &memberOne, panelRun: &panelRun},
-		fixtureJob{id: 56, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeSynthesis, agent: "codex", model: "fixture-large", branch: "main", panelRole: storage.PanelRoleSynthesis, panelRun: &panelRun, verdict: &failedVerdict, output: "The panel found one error-handling issue."},
+		fixtureJob{id: 56, repoID: 1, status: storage.JobStatusDone, jobType: storage.JobTypeSynthesis, agent: "codex", model: "fixture-large", branch: "main", panelRole: storage.PanelRoleSynthesis, panelRun: &panelRun, verdict: &failedVerdict, output: "## Panel synthesis\n\nThe panel found one error-handling issue."},
 	)
 	return jobs
 }
@@ -393,7 +393,7 @@ func jobTime(id int) time.Time {
 }
 
 func findingOutput(id int) string {
-	return fmt.Sprintf("Job %d discards an error returned by `loadReview()`.\n", id)
+	return fmt.Sprintf("## Review findings\n\n### Error handling\n\nJob %d discards an error returned by `loadReview()`.\n", id)
 }
 
 func richFindingOutput() string {

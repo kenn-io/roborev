@@ -102,7 +102,7 @@ Open **All Repos** and start typing to filter repositories by name or path.
 If loading branches or a review fails, use **Retry** in the affected view. If
 the page cannot reach the daemon at all, or the list of reviews fails to load,
 it shows the error code with **Try again** and **Copy details**. Rows already on
-screen stay.
+screen stay after a temporary failure.
 
 Search matches jobs whose ref, or the end of a range ref, starts with the text
 you type, and jobs whose branch contains it. A number such as `123`, `#123`, or
@@ -117,14 +117,11 @@ ID shows its execution status. Hover over an ID or focus it to preview the
 commit subject, ref, date or age and review verdict. A completed job can have a
 **Fail** verdict.
 
-Press `j` or `k` to move through the grid. Click, tap or press **Enter** on a
-job to open its detail drawer. **Escape** closes the drawer and returns focus to
-that job if it is still in the grid. As pages load or new jobs arrive, the grid
-keeps the visible focused job, or the first visible job when scrolled, in place
-when the scroll range allows. If a refresh fails, **Last known status** marks
-the previous results until the next successful refresh. Choose **Try again** to
-refresh them. If older jobs fill rows above you and leave the end in view,
-choose **Load more jobs** to continue.
+Click, tap or press **Enter** to open a grid job. **Escape** returns focus to it
+if it’s still there. As jobs arrive or pages load, the grid keeps the visible
+focused job or the first visible job in place where scrolling allows. **Last
+known status** marks stale results until a refresh succeeds. If older jobs fill
+rows above you and the end stays in view, choose **Load more jobs**.
 
 Both layouts load the most recent jobs first. Scroll to the end of the list to
 load the next page. Loading continues until the list fills its scroll area or no

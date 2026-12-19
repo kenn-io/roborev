@@ -169,7 +169,7 @@ function mountTable(
     navigate: vi.fn(),
   });
   context.jobs = store;
-  render(JobTable, { grid });
+  render(JobTable, { onGridOpen: grid ? store.selectJob : undefined });
   store.loadJobs();
   return api;
 }

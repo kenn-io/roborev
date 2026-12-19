@@ -357,7 +357,7 @@
     </div>
     <div class="reviews-body">
       <div class="reviews-table">
-        <JobTable {grid} onopen={openJob} />
+        <JobTable onGridOpen={grid ? openJob : undefined} />
       </div>
       <ReviewDrawer bind:activeTab />
     </div>

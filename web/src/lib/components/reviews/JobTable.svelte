@@ -18,13 +18,7 @@
   const stores = getReviewStores();
   const jobsStore = stores.roborevJobs;
 
-  let {
-    grid = false,
-    onopen = (id: number) => jobsStore.selectJob(id),
-  }: {
-    grid?: boolean;
-    onopen?: (id: number) => void;
-  } = $props();
+  let { onGridOpen }: { onGridOpen?: (id: number) => void } = $props();
 
   interface ColumnDef {
     key: SortColumn;
@@ -52,12 +46,13 @@
   let sentinel = $state<HTMLDivElement>();
   let manualPage = $state(false);
 
+  const failure = $derived(jobsStore?.getError());
   const canLoadMore = $derived(
     jobsStore !== undefined &&
       jobsStore.getHasMore() &&
       jobsStore.getJobs().length > 0 &&
       !jobsStore.isLoading() &&
-      jobsStore.getError() === null &&
+      failure === null &&
       jobsStore.getSortError() === null &&
       jobsStore.getLoadMoreError() === null,
   );
@@ -106,7 +101,7 @@
     if (!canLoadMore || !scroller || !sentinel) return;
     // A page can grow above a scrolled grid and leave the sentinel in
     // exactly the same place. Wait for re-entry or an explicit request.
-    let waitForExit = grid && scroller.scrollTop > 0;
+    let waitForExit = !!onGridOpen && scroller.scrollTop > 0;
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) {
@@ -140,13 +135,9 @@
 
   // With no rows, a failed load fills the space under the headings.
   const failedEmpty = $derived(
-    jobsStore !== undefined &&
-      jobsStore.getError() !== null &&
-      jobsStore.getJobs().length === 0,
+    failure != null && jobsStore.getJobs().length === 0,
   );
-
-  const failure = $derived(jobsStore?.getError());
-  const staleGrid = $derived(grid && failure && !failedEmpty);
+  const staleGrid = $derived(onGridOpen && failure && !failedEmpty);
 
   function retryJobs() {
     if (staleGrid) {
@@ -249,11 +240,11 @@
         </div>
       {/each}
     {/if}
-    {#if !showFirstReview && grid}
+    {#if !showFirstReview && onGridOpen}
       {#if jobsStore.getSortError() !== null}
         {@render sortError()}
       {/if}
-      <JobGrid {scroller} {onopen} {panelFeedback} />
+      <JobGrid {scroller} onopen={onGridOpen} {panelFeedback} />
     {:else if !showFirstReview}
       <table
         class="job-table"
@@ -302,7 +293,7 @@
                 selected={jobsStore.getSelectedJobId() === job.id}
                 highlighted={jobsStore.getHighlightedJobId() === job.id}
                 onfocus={() => jobsStore.highlightJob(job.id)}
-                onclick={() => onopen(job.id)}
+                onclick={() => jobsStore.selectJob(job.id)}
                 ontoggle={() => jobsStore.togglePanel(job)}
               />
               {#if expanded && runUuid !== undefined}
@@ -314,7 +305,7 @@
                     highlighted={jobsStore.getHighlightedJobId() ===
                       panelMember.id}
                     onfocus={() => jobsStore.highlightJob(panelMember.id)}
-                    onclick={() => onopen(panelMember.id)}
+                    onclick={() => jobsStore.selectJob(panelMember.id)}
                   />
                 {/each}
                 {#if jobsStore.isLoadingMembers(runUuid) || jobsStore.getPanelMemberError(runUuid)}
@@ -337,7 +328,7 @@
         aria-hidden="true"
         bind:this={sentinel}
       ></div>
-      {#if grid && manualPage && canLoadMore}
+      {#if onGridOpen && manualPage && canLoadMore}
         <div class="loading-bar">
           <Button label="Load more jobs" onclick={() => jobsStore.loadMore()} />
         </div>
@@ -361,7 +352,7 @@
 
     {#if showFirstReview}
       <FirstReview />
-    {:else if jobsStore && !jobsStore.isLoading() && jobsStore.getError() === null && jobsStore.getJobs().length === 0}
+    {:else if jobsStore && !jobsStore.isLoading() && failure === null && jobsStore.getJobs().length === 0}
       {#if filtered}
         <EmptyState
           align="top"
@@ -396,7 +387,7 @@
       <div class="loading-bar">
         Showing the first {jobsStore.getJobs().length.toLocaleString()} jobs in this
         order, the most the list loads.
-        {#if grid}The grid can also keep up to three jobs in place during
+        {#if onGridOpen}The grid can also keep up to three jobs in place during
           refresh.{/if}
         Filter the list to reach the rest.
       </div>
