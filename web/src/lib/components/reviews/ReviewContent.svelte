@@ -1,18 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Component } from "svelte";
   import { Button } from "@kenn-io/kit-ui";
   import { getReviewStores } from "../../stores/context";
+  import {
+    loadReviewContentComponent,
+    type RichReviewContentComponent,
+  } from "../../utils/review-content";
   import { canRerunJob } from "../../utils/roborev-panel";
   import { reviewTypeLabel } from "../../utils/roborev-review-type";
   import AgentOffer from "./AgentOffer.svelte";
   import CodeText from "./CodeText.svelte";
-
-  type RichReviewContentComponent = Component<{
-    output: string;
-    loading?: boolean;
-    pending?: boolean;
-  }>;
 
   let { visibleJobId = $bindable<number | undefined>() } = $props();
 
@@ -64,23 +61,15 @@
   });
   let RichReviewContent = $state<RichReviewContentComponent>();
   let loadError = $state(false);
-  let loadPromise: Promise<void> | undefined;
 
   async function loadRichReviewContent(): Promise<void> {
     if (RichReviewContent) return;
-    if (loadPromise) return loadPromise;
     loadError = false;
-    loadPromise = import("@kenn-io/roborev-ui/review-content")
-      .then((module) => {
-        RichReviewContent = module.default;
-      })
-      .catch(() => {
-        loadError = true;
-      })
-      .finally(() => {
-        loadPromise = undefined;
-      });
-    return loadPromise;
+    try {
+      RichReviewContent = await loadReviewContentComponent();
+    } catch {
+      loadError = true;
+    }
   }
 
   function reportRendererFailure(): void {

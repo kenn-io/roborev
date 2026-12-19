@@ -1,109 +1,14 @@
 import {
-  Context,
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  FiberMap,
-  Layer,
-  Option,
-  Queue,
-  Ref,
-  Schedule,
-  Schema,
-  Stream,
-} from "effect";
-import { TransientTransportError } from "../../api/effect-errors";
-import { roborevEventStream, RoborevStreamError } from "../../api/client";
-import type { RoborevEvent } from "../../api/schemas";
-import { RoborevStreamOpened } from "../../api/schemas";
-import { reconnectSchedule } from "../../api/retry-policy";
-import type { StreamingFetch } from "../../browser/streaming-fetch";
-import { makeLatestCommandByKey } from "../../effect/latest-command-by-key";
-import type { CommandQueueClosed } from "../../effect/ordered-command-queue";
-import { makeOrderedCommandQueue } from "../../effect/ordered-command-queue";
-
-export interface RoborevWorkflowService {
-  readonly catalog: <A, E, R>(
-    owner: string,
-    request: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E, R>;
-  readonly jobs: <A, E, R>(
-    owner: string,
-    request: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E, R>;
-  readonly review: <A, E, R>(
-    owner: string,
-    jobID: number,
-    request: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E, R>;
-  readonly stopReview: (owner: string) => Effect.Effect<void>;
-  readonly log: <A, E, R>(
-    owner: string,
-    jobID: number,
-    request: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E, R>;
-  readonly stopLog: (owner: string) => Effect.Effect<void>;
-  readonly stopCatalog: (owner: string) => Effect.Effect<void>;
-  readonly panel: <A, E, R, StartR, SuccessR, FailureR, SettledR>(
-    owner: string,
-    panelRun: string,
-    options: {
-      readonly read: Effect.Effect<A, E, R>;
-      readonly onStart: Effect.Effect<void, never, StartR>;
-      readonly onSuccess: (value: A) => Effect.Effect<void, never, SuccessR>;
-      readonly onFailure: (failure: E) => Effect.Effect<void, never, FailureR>;
-      readonly onSettled: Effect.Effect<void, never, SettledR>;
-    },
-  ) => Effect.Effect<void, never, R | StartR | SuccessR | FailureR | SettledR>;
-  readonly stop: (owner: string) => Effect.Effect<void>;
-  readonly connectEvents: (options: {
-    readonly owner: string;
-    readonly baseUrl: string;
-    readonly onInitialOpen: Effect.Effect<void, RoborevStreamError>;
-    readonly onOpen: Effect.Effect<void>;
-    readonly onEvent: (
-      event: RoborevEvent,
-    ) => Effect.Effect<void, RoborevStreamError>;
-    readonly onEventReconcile?:
-      | Effect.Effect<void, RoborevStreamError>
-      | undefined;
-    readonly onReconnect: (
-      checkpoint: string | undefined,
-    ) => Effect.Effect<void, RoborevStreamError>;
-    readonly onError: (failure: RoborevStreamError) => Effect.Effect<void>;
-  }) => Effect.Effect<void, never, StreamingFetch>;
-  readonly disconnectEvents: (owner: string) => Effect.Effect<void>;
-  readonly mutate: <A, E, R, ReconcileE, ReconcileR>(
-    command: RoborevMutationCommand<A, E, R, ReconcileE, ReconcileR>,
-  ) => Effect.Effect<
-    A,
-    | E
-    | RoborevMutationBlocked
-    | RoborevMutationBlockedUnknown
-    | RoborevMutationNotApplied
-    | RoborevMutationOutcomeUnknown
-    | CommandQueueClosed,
-    R | ReconcileR
-  >;
-}
-
-export interface RoborevMutationCommand<A, E, R, ReconcileE, ReconcileR> {
-  readonly key: string;
-  readonly operation: string;
-  readonly mutation: Effect.Effect<A, E | TransientTransportError, R>;
-  readonly reconcile: (
-    acknowledged: Option.Option<A>,
-  ) => Effect.Effect<Option.Option<A>, ReconcileE, ReconcileR>;
-  readonly onAcknowledgedRefreshFailure?:
-    | ((failure: ReconcileE) => Effect.Effect<void>)
-    | undefined;
-}
-
-export class RoborevWorkflow extends Context.Service<
-  RoborevWorkflow,
-  RoborevWorkflowService
->()("roborev/RoborevWorkflow") {}
+  abortError,
+  isAbortError,
+  reconnectDelayMs,
+  roborevEventStream,
+  RoborevHTTPError,
+  RoborevStreamError,
+  sleepAbortable,
+  type RoborevEvent,
+} from "../../api/client";
+import type { Fetch } from "../../api/session";
 
 let nextRoborevOwner = 0;
 
@@ -112,50 +17,90 @@ export function makeRoborevOwner(prefix: string): string {
   return `${prefix}:${nextRoborevOwner}`;
 }
 
-export class RoborevMutationError extends Schema.TaggedErrorClass<RoborevMutationError>()(
-  "RoborevMutationError",
-  {
-    operation: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
+export class RoborevMutationError extends Error {
+  readonly operation: string;
 
-export class RoborevMutationBlocked extends Schema.TaggedErrorClass<RoborevMutationBlocked>()(
-  "RoborevMutationBlocked",
-  {
-    key: Schema.String,
-    operation: Schema.String,
-    resolution: Schema.Literal("applied"),
-  },
-) {}
+  constructor(operation: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : `${operation} failed`, {
+      cause,
+    });
+    this.name = "RoborevMutationError";
+    this.operation = operation;
+  }
+}
 
-export class RoborevMutationNotApplied extends Schema.TaggedErrorClass<RoborevMutationNotApplied>()(
-  "RoborevMutationNotApplied",
-  {
-    key: Schema.String,
-    operation: Schema.String,
-  },
-) {}
+export class RoborevMutationBlocked extends Error {
+  readonly key: string;
+  readonly operation: string;
+  readonly resolution = "applied" as const;
 
-export class RoborevMutationBlockedUnknown extends Schema.TaggedErrorClass<RoborevMutationBlockedUnknown>()(
-  "RoborevMutationBlockedUnknown",
-  {
-    key: Schema.String,
-    operation: Schema.String,
-    cause: Schema.Defect(),
-    reconciliationCause: Schema.Defect(),
-  },
-) {}
+  constructor(key: string, operation: string) {
+    super(`RoborevMutationBlocked: ${operation}`);
+    this.name = "RoborevMutationBlocked";
+    this.key = key;
+    this.operation = operation;
+  }
+}
 
-export class RoborevMutationOutcomeUnknown extends Schema.TaggedErrorClass<RoborevMutationOutcomeUnknown>()(
-  "RoborevMutationOutcomeUnknown",
-  {
-    key: Schema.String,
-    operation: Schema.String,
-    cause: Schema.Defect(),
-    reconciliationCause: Schema.Defect(),
-  },
-) {}
+export class RoborevMutationNotApplied extends Error {
+  readonly key: string;
+  readonly operation: string;
+
+  constructor(key: string, operation: string) {
+    super(`RoborevMutationNotApplied: ${operation}`);
+    this.name = "RoborevMutationNotApplied";
+    this.key = key;
+    this.operation = operation;
+  }
+}
+
+export class RoborevMutationBlockedUnknown extends Error {
+  readonly key: string;
+  readonly operation: string;
+  readonly reconciliationCause: unknown;
+
+  constructor(
+    key: string,
+    operation: string,
+    cause: unknown,
+    reconciliationCause: unknown,
+  ) {
+    super(`RoborevMutationBlockedUnknown: ${operation}`, { cause });
+    this.name = "RoborevMutationBlockedUnknown";
+    this.key = key;
+    this.operation = operation;
+    this.reconciliationCause = reconciliationCause;
+  }
+}
+
+export class RoborevMutationOutcomeUnknown extends Error {
+  readonly key: string;
+  readonly operation: string;
+  readonly reconciliationCause: unknown;
+
+  constructor(
+    key: string,
+    operation: string,
+    cause: unknown,
+    reconciliationCause: unknown,
+  ) {
+    super(`RoborevMutationOutcomeUnknown: ${operation}`, { cause });
+    this.name = "RoborevMutationOutcomeUnknown";
+    this.key = key;
+    this.operation = operation;
+    this.reconciliationCause = reconciliationCause;
+  }
+}
+
+export class RoborevResponseError extends Error {
+  readonly operation: string;
+
+  constructor(operation: string, message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = "RoborevResponseError";
+    this.operation = operation;
+  }
+}
 
 export function roborevMutationFailureMessage(
   fallback: string,
@@ -173,397 +118,428 @@ export function roborevMutationFailureMessage(
   return fallback;
 }
 
-export class RoborevResponseError extends Schema.TaggedErrorClass<RoborevResponseError>()(
-  "RoborevResponseError",
-  {
-    operation: Schema.String,
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
+export type MutationReconcileResult<A> =
+  | { readonly found: true; readonly value: A }
+  | { readonly found: false };
 
-interface RoborevMutationFence {
+export interface RoborevMutationCommand<A> {
   readonly key: string;
   readonly operation: string;
-  readonly cause: TransientTransportError;
-  readonly reconcile: Effect.Effect<Option.Option<unknown>, unknown>;
+  readonly mutation: (signal: AbortSignal) => Promise<A>;
+  readonly reconcile: (
+    acknowledged:
+      | { readonly acknowledged: true; readonly value: A }
+      | { readonly acknowledged: false },
+    signal: AbortSignal,
+  ) => Promise<MutationReconcileResult<A>>;
+  readonly onAcknowledgedRefreshFailure?: (failure: unknown) => void;
 }
 
-export const makeRoborevWorkflow: Effect.Effect<
-  RoborevWorkflowService,
-  never,
-  import("effect/Scope").Scope
-> = Effect.gen(function* () {
-  const scope = yield* Effect.scope;
-  const jobFibers = yield* FiberMap.make<string, unknown, unknown>();
-  const catalogFibers = yield* FiberMap.make<string, unknown, unknown>();
-  const reviewFibers = yield* FiberMap.make<string, unknown, unknown>();
-  const logFibers = yield* FiberMap.make<string, unknown, unknown>();
-  const eventFibers = yield* FiberMap.make<string, void, never>();
-  const eventAttempts = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
-  const eventCheckpoints = yield* Ref.make<ReadonlyMap<string, string>>(
-    new Map(),
-  );
-  const panelCommands = yield* makeLatestCommandByKey<never>(
-    "Roborev panel reads",
-  );
-  const panelGenerations = yield* Ref.make<ReadonlyMap<string, number>>(
-    new Map(),
-  );
-  const panelKeysByOwner = yield* Ref.make<
-    ReadonlyMap<string, ReadonlySet<string>>
-  >(new Map());
-  const mutationFences = yield* Ref.make<
-    ReadonlyMap<string, RoborevMutationFence>
-  >(new Map());
-  const mutations = yield* makeOrderedCommandQueue(
-    "Roborev mutations",
-    (command: Effect.Effect<void>) => command,
-    64,
-  );
+export interface ConnectEventsOptions {
+  readonly owner: string;
+  readonly baseUrl: string;
+  readonly fetch?: Fetch;
+  readonly onInitialOpen: (signal: AbortSignal) => Promise<void>;
+  readonly onOpen: () => void;
+  readonly onEvent: (event: RoborevEvent) => void;
+  readonly onEventReconcile?: (signal: AbortSignal) => Promise<void>;
+  readonly onReconnect: (
+    checkpoint: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  readonly onError: (failure: RoborevStreamError) => void;
+}
 
-  const mutate = Effect.fn("RoborevWorkflow.mutate")(function* <
-    A,
-    E,
-    R,
-    ReconcileE,
-    ReconcileR,
-  >(submitted: RoborevMutationCommand<A, E, R, ReconcileE, ReconcileR>) {
-    const context = yield* Effect.context<R | ReconcileR>();
-    const result =
-      yield* Deferred.make<
-        Exit.Exit<
-          A,
-          | E
-          | RoborevMutationBlocked
-          | RoborevMutationBlockedUnknown
-          | RoborevMutationNotApplied
-          | RoborevMutationOutcomeUnknown
-        >
-      >();
-    const reconcileUnknown = submitted
-      .reconcile(Option.none())
-      .pipe(Effect.provide(context));
-    const clearFence = Ref.update(mutationFences, (fences) => {
-      const next = new Map(fences);
-      next.delete(submitted.key);
-      return next;
-    });
-    const execute = Effect.gen(function* () {
-      const existingFence = (yield* Ref.get(mutationFences)).get(submitted.key);
+export interface PanelRefreshOptions<A> {
+  readonly read: (signal: AbortSignal) => Promise<A>;
+  readonly onStart: () => void;
+  readonly onSuccess: (value: A) => void;
+  readonly onFailure: (failure: unknown) => void;
+  readonly onSettled: () => void;
+}
+
+class LatestAbortMap {
+  private readonly controllers = new Map<string, AbortController>();
+
+  async run<A>(
+    key: string,
+    fn: (signal: AbortSignal) => Promise<A>,
+  ): Promise<A> {
+    this.controllers.get(key)?.abort();
+    const controller = new AbortController();
+    this.controllers.set(key, controller);
+    try {
+      return await fn(controller.signal);
+    } finally {
+      if (this.controllers.get(key) === controller) {
+        this.controllers.delete(key);
+      }
+    }
+  }
+
+  abort(key: string): void {
+    const controller = this.controllers.get(key);
+    if (!controller) return;
+    this.controllers.delete(key);
+    controller.abort();
+  }
+
+  abortAll(): void {
+    const active = Array.from(this.controllers.values());
+    this.controllers.clear();
+    for (const controller of active) controller.abort();
+  }
+}
+
+function raceWithAbort<A>(
+  promise: Promise<A>,
+  signal: AbortSignal,
+): Promise<A> {
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<A>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+interface MutationFence {
+  readonly key: string;
+  readonly operation: string;
+  readonly cause: unknown;
+  readonly reconcile: (
+    signal: AbortSignal,
+  ) => Promise<MutationReconcileResult<unknown>>;
+}
+
+export function createRoborevWorkflow() {
+  const jobRequests = new LatestAbortMap();
+  const reviewRequests = new LatestAbortMap();
+  const logRequests = new LatestAbortMap();
+  const eventControllers = new Map<string, AbortController>();
+  const panelKeysByOwner = new Map<string, Set<string>>();
+  const panelGenerations = new Map<string, number>();
+  const panelActive = new Map<string, AbortController>();
+  const panelPending = new Map<
+    string,
+    (signal: AbortSignal) => Promise<void>
+  >();
+  const mutationFences = new Map<string, MutationFence>();
+  const disposeController = new AbortController();
+  let disposed = false;
+  let mutationTail: Promise<void> = Promise.resolve();
+
+  function mutate<A>(submitted: RoborevMutationCommand<A>): Promise<A> {
+    if (disposed) return Promise.reject(abortError());
+
+    const run = async (): Promise<A> => {
+      const signal = disposeController.signal;
+      if (signal.aborted) throw abortError();
+
+      const existingFence = mutationFences.get(submitted.key);
       if (existingFence !== undefined) {
-        const reconciliation = yield* Effect.exit(existingFence.reconcile);
-        if (Exit.isFailure(reconciliation)) {
-          return yield* Effect.fail(
-            RoborevMutationBlockedUnknown.make({
-              key: existingFence.key,
-              operation: existingFence.operation,
-              cause: existingFence.cause,
-              reconciliationCause: reconciliation.cause,
-            }),
+        let resolved: MutationReconcileResult<unknown>;
+        try {
+          resolved = await raceWithAbort(
+            existingFence.reconcile(signal),
+            signal,
+          );
+        } catch (reconciliationCause) {
+          if (signal.aborted) throw abortError();
+          throw new RoborevMutationBlockedUnknown(
+            existingFence.key,
+            existingFence.operation,
+            existingFence.cause,
+            reconciliationCause,
           );
         }
-        yield* clearFence;
-        if (Option.isSome(reconciliation.value)) {
-          return yield* Effect.fail(
-            RoborevMutationBlocked.make({
-              key: existingFence.key,
-              operation: existingFence.operation,
-              resolution: "applied",
-            }),
+        mutationFences.delete(submitted.key);
+        if (resolved.found) {
+          throw new RoborevMutationBlocked(
+            existingFence.key,
+            existingFence.operation,
           );
         }
       }
 
-      return yield* submitted.mutation.pipe(
-        Effect.provide(context),
-        Effect.flatMap((value) =>
-          submitted.reconcile(Option.some(value)).pipe(
-            Effect.provide(context),
-            Effect.catch(
-              (failure) =>
-                submitted.onAcknowledgedRefreshFailure?.(failure) ??
-                Effect.void,
-            ),
-            Effect.as(value),
-          ),
-        ),
-        Effect.catchIf(
-          (failure): failure is TransientTransportError =>
-            failure instanceof TransientTransportError,
-          (cause) =>
-            Effect.gen(function* () {
-              const fence: RoborevMutationFence = {
-                key: submitted.key,
-                operation: submitted.operation,
-                cause,
-                reconcile: reconcileUnknown,
-              };
-              yield* Ref.update(mutationFences, (fences) =>
-                new Map(fences).set(submitted.key, fence),
-              );
-              const reconciliation = yield* Effect.exit(reconcileUnknown);
-              if (Exit.isFailure(reconciliation)) {
-                return yield* Effect.fail(
-                  RoborevMutationOutcomeUnknown.make({
-                    key: submitted.key,
-                    operation: submitted.operation,
-                    cause,
-                    reconciliationCause: reconciliation.cause,
-                  }),
-                );
-              }
-              yield* clearFence;
-              if (Option.isSome(reconciliation.value))
-                return reconciliation.value.value;
-              return yield* Effect.fail(
-                RoborevMutationNotApplied.make({
-                  key: submitted.key,
-                  operation: submitted.operation,
-                }),
-              );
-            }),
-        ),
-      );
-    });
-    const command = Effect.exit(execute).pipe(
-      Effect.flatMap((exit) => Deferred.succeed(result, exit)),
-      Effect.asVoid,
+      let value: A;
+      try {
+        value = await raceWithAbort(submitted.mutation(signal), signal);
+      } catch (cause) {
+        // A response error comes from a read that got an HTTP answer, so no
+        // write outcome is in doubt and no fence is needed.
+        if (
+          signal.aborted ||
+          isAbortError(cause) ||
+          cause instanceof RoborevHTTPError ||
+          cause instanceof RoborevMutationError ||
+          cause instanceof RoborevResponseError
+        ) {
+          throw cause;
+        }
+        const reconcileUnknown = (reconcileSignal: AbortSignal) =>
+          submitted.reconcile({ acknowledged: false }, reconcileSignal);
+        mutationFences.set(submitted.key, {
+          key: submitted.key,
+          operation: submitted.operation,
+          cause,
+          reconcile: reconcileUnknown,
+        });
+        let resolved: MutationReconcileResult<A>;
+        try {
+          resolved = await raceWithAbort(reconcileUnknown(signal), signal);
+        } catch (reconciliationCause) {
+          if (signal.aborted) throw abortError();
+          throw new RoborevMutationOutcomeUnknown(
+            submitted.key,
+            submitted.operation,
+            cause,
+            reconciliationCause,
+          );
+        }
+        mutationFences.delete(submitted.key);
+        if (resolved.found) return resolved.value;
+        throw new RoborevMutationNotApplied(submitted.key, submitted.operation);
+      }
+
+      try {
+        await raceWithAbort(
+          submitted.reconcile({ acknowledged: true, value }, signal),
+          signal,
+        );
+      } catch (refreshFailure) {
+        if (!signal.aborted) {
+          submitted.onAcknowledgedRefreshFailure?.(refreshFailure);
+        }
+      }
+      return value;
+    };
+
+    const result = mutationTail.then(run);
+    mutationTail = result.then(
+      () => undefined,
+      () => undefined,
     );
-    const completion = yield* mutations.accept(command);
-    yield* completion;
-    return yield* Deferred.await(result).pipe(Effect.flatMap((exit) => exit));
-  });
+    return result;
+  }
 
-  const eventRetrySchedule = reconnectSchedule.pipe(
-    Schedule.while(
-      ({ input }) => input instanceof RoborevStreamError && input.retryable,
-    ),
-  );
+  function panel<A>(
+    owner: string,
+    panelRun: string,
+    options: PanelRefreshOptions<A>,
+  ): void {
+    const key = JSON.stringify([owner, panelRun]);
+    let owned = panelKeysByOwner.get(owner);
+    if (!owned) {
+      owned = new Set<string>();
+      panelKeysByOwner.set(owner, owned);
+    }
+    owned.add(key);
 
-  const connectEvents = Effect.fn("RoborevWorkflow.connectEvents")(
-    function* (options: {
-      readonly owner: string;
-      readonly baseUrl: string;
-      readonly onInitialOpen: Effect.Effect<void, RoborevStreamError>;
-      readonly onOpen: Effect.Effect<void>;
-      readonly onEvent: (
-        event: RoborevEvent,
-      ) => Effect.Effect<void, RoborevStreamError>;
-      readonly onEventReconcile?:
-        | Effect.Effect<void, RoborevStreamError>
-        | undefined;
-      readonly onReconnect: (
-        checkpoint: string | undefined,
-      ) => Effect.Effect<void, RoborevStreamError>;
-      readonly onError: (failure: RoborevStreamError) => Effect.Effect<void>;
-    }) {
-      yield* Ref.update(eventAttempts, (attempts) => {
-        const next = new Map(attempts);
-        next.set(options.owner, 0);
-        return next;
-      });
-      const reconcileSignals = yield* Queue.sliding<true>(1);
-      const stream = Stream.unwrap(
-        Ref.modify(
-          eventAttempts,
-          (attempts): readonly [number, ReadonlyMap<string, number>] => {
-            const attempt = attempts.get(options.owner) ?? 0;
-            const next = new Map(attempts);
-            next.set(options.owner, attempt + 1);
-            return [attempt, next];
-          },
-        ).pipe(
-          Effect.map((attempt) =>
-            roborevEventStream(options.baseUrl).pipe(
-              Stream.tap((event) => {
-                if (event instanceof RoborevStreamOpened) {
-                  const reconcile =
-                    attempt === 0
-                      ? options.onInitialOpen
-                      : Ref.get(eventCheckpoints).pipe(
-                          Effect.flatMap((checkpoints) =>
-                            options.onReconnect(checkpoints.get(options.owner)),
-                          ),
-                        );
-                  return reconcile.pipe(Effect.andThen(options.onOpen));
+    const generation = (panelGenerations.get(key) ?? 0) + 1;
+    panelGenerations.set(key, generation);
+    options.onStart();
+
+    const task = async (signal: AbortSignal): Promise<void> => {
+      try {
+        const value = await options.read(signal);
+        if (panelGenerations.get(key) === generation) options.onSuccess(value);
+      } catch (failure) {
+        if (panelGenerations.get(key) === generation && !signal.aborted) {
+          options.onFailure(failure);
+        }
+      } finally {
+        if (panelGenerations.get(key) === generation) options.onSettled();
+      }
+    };
+
+    if (panelActive.has(key)) {
+      panelPending.set(key, task);
+      return;
+    }
+
+    const controller = new AbortController();
+    panelActive.set(key, controller);
+    void (async () => {
+      let current: ((signal: AbortSignal) => Promise<void>) | undefined = task;
+      try {
+        while (current !== undefined && !controller.signal.aborted) {
+          await current(controller.signal);
+          current = panelPending.get(key);
+          panelPending.delete(key);
+        }
+      } finally {
+        if (panelActive.get(key) === controller) panelActive.delete(key);
+      }
+    })();
+  }
+
+  function connectEvents(options: ConnectEventsOptions): void {
+    disconnectEvents(options.owner);
+    const controller = new AbortController();
+    const signal = controller.signal;
+    eventControllers.set(options.owner, controller);
+
+    let reconcileNeeded = false;
+    let reconcileRunning = false;
+    const triggerReconcile = () => {
+      if (!options.onEventReconcile || signal.aborted) return;
+      reconcileNeeded = true;
+      if (reconcileRunning) return;
+      reconcileRunning = true;
+      void (async () => {
+        try {
+          while (reconcileNeeded && !signal.aborted) {
+            reconcileNeeded = false;
+            let retryAttempt = 0;
+            for (;;) {
+              try {
+                await options.onEventReconcile!(signal);
+                break;
+              } catch (cause) {
+                if (signal.aborted) return;
+                if (!(cause instanceof RoborevStreamError && cause.retryable)) {
+                  break;
                 }
-                const scheduleReconcile =
-                  options.onEventReconcile === undefined
-                    ? Effect.void
-                    : Queue.offer(reconcileSignals, true).pipe(Effect.asVoid);
-                return options.onEvent(event).pipe(
-                  Effect.andThen(scheduleReconcile),
-                  Effect.andThen(
-                    Ref.update(eventCheckpoints, (checkpoints) => {
-                      const next = new Map(checkpoints);
-                      next.set(options.owner, event.ts);
-                      return next;
-                    }),
-                  ),
-                );
-              }),
-            ),
-          ),
-        ),
-      ).pipe(
-        Stream.tapError(options.onError),
-        Stream.retry(eventRetrySchedule),
-      );
-      const runStream = Stream.runDrain(stream).pipe(
-        Effect.catch(() => Effect.void),
-      );
-      const run =
-        options.onEventReconcile === undefined
-          ? runStream
-          : Effect.zip(
-              runStream,
-              Effect.forever(
-                Queue.take(reconcileSignals).pipe(
-                  Effect.andThen(options.onEventReconcile),
-                  Effect.retry(eventRetrySchedule),
-                  Effect.catch(() => Effect.void),
-                ),
-              ),
-              { concurrent: true },
-            ).pipe(Effect.asVoid);
-      yield* FiberMap.run(eventFibers, options.owner, run);
-    },
-  );
+                try {
+                  await sleepAbortable(
+                    reconnectDelayMs(retryAttempt++),
+                    signal,
+                  );
+                } catch {
+                  return;
+                }
+              }
+            }
+          }
+        } finally {
+          reconcileRunning = false;
+        }
+      })();
+    };
 
-  const disconnectEvents = (owner: string) =>
-    FiberMap.remove(eventFibers, owner).pipe(
-      Effect.andThen(
-        Ref.update(eventAttempts, (attempts) => {
-          const next = new Map(attempts);
-          next.delete(owner);
-          return next;
-        }),
-      ),
-      Effect.andThen(
-        Ref.update(eventCheckpoints, (checkpoints) => {
-          const next = new Map(checkpoints);
-          next.delete(owner);
-          return next;
-        }),
-      ),
-    );
+    void (async () => {
+      let attempt = 0;
+      let backoffAttempt = 0;
+      let checkpoint: string | undefined;
+      while (!signal.aborted) {
+        const currentAttempt = attempt;
+        attempt += 1;
+        try {
+          for await (const item of roborevEventStream(options.baseUrl, {
+            signal,
+            ...(options.fetch !== undefined && { fetch: options.fetch }),
+          })) {
+            if (signal.aborted) return;
+            if (item.kind === "opened") {
+              if (currentAttempt === 0) {
+                await options.onInitialOpen(signal);
+              } else {
+                await options.onReconnect(checkpoint, signal);
+              }
+              if (signal.aborted) return;
+              options.onOpen();
+            } else {
+              // An open that closes at once is not a recovery; only a
+              // delivered event resets the reconnect backoff.
+              backoffAttempt = 0;
+              options.onEvent(item.event);
+              checkpoint = item.event.ts;
+              triggerReconcile();
+            }
+          }
+        } catch (cause) {
+          if (signal.aborted || isAbortError(cause)) return;
+          const failure =
+            cause instanceof RoborevStreamError
+              ? cause
+              : new RoborevStreamError("read Roborev event stream", {
+                  retryable: true,
+                  cause,
+                });
+          options.onError(failure);
+          if (!failure.retryable) return;
+          try {
+            await sleepAbortable(reconnectDelayMs(backoffAttempt++), signal);
+          } catch {
+            return;
+          }
+        }
+      }
+    })();
+  }
+
+  function disconnectEvents(owner: string): void {
+    const controller = eventControllers.get(owner);
+    if (!controller) return;
+    eventControllers.delete(owner);
+    controller.abort();
+  }
+
+  function stopOwnerPanels(owner: string): void {
+    const owned = panelKeysByOwner.get(owner);
+    if (!owned) return;
+    panelKeysByOwner.delete(owner);
+    for (const key of owned) {
+      panelGenerations.delete(key);
+      panelPending.delete(key);
+      const controller = panelActive.get(key);
+      if (controller) {
+        panelActive.delete(key);
+        controller.abort();
+      }
+    }
+  }
+
+  function stop(owner: string): void {
+    stopOwnerPanels(owner);
+    jobRequests.abort(owner);
+    reviewRequests.abort(owner);
+    logRequests.abort(owner);
+    disconnectEvents(owner);
+  }
+
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    disposeController.abort();
+    for (const owner of Array.from(panelKeysByOwner.keys())) {
+      stopOwnerPanels(owner);
+    }
+    jobRequests.abortAll();
+    reviewRequests.abortAll();
+    logRequests.abortAll();
+    for (const owner of Array.from(eventControllers.keys())) {
+      disconnectEvents(owner);
+    }
+  }
 
   return {
-    catalog: <A, E, R>(owner: string, request: Effect.Effect<A, E, R>) =>
-      FiberMap.run(catalogFibers, owner, request).pipe(
-        Effect.flatMap(Fiber.join),
-      ),
-    jobs: <A, E, R>(owner: string, request: Effect.Effect<A, E, R>) =>
-      FiberMap.run(jobFibers, owner, request).pipe(Effect.flatMap(Fiber.join)),
-    review: <A, E, R>(
-      owner: string,
-      _jobID: number,
-      request: Effect.Effect<A, E, R>,
-    ) =>
-      FiberMap.run(reviewFibers, owner, request).pipe(
-        Effect.flatMap(Fiber.join),
-      ),
-    stopReview: (owner: string) => FiberMap.remove(reviewFibers, owner),
-    log: <A, E, R>(
-      owner: string,
-      _jobID: number,
-      request: Effect.Effect<A, E, R>,
-    ) =>
-      FiberMap.run(logFibers, owner, request).pipe(Effect.flatMap(Fiber.join)),
-    stopLog: (owner: string) => FiberMap.remove(logFibers, owner),
-    stopCatalog: (owner: string) => FiberMap.remove(catalogFibers, owner),
-    panel: <A, E, R, StartR, SuccessR, FailureR, SettledR>(
-      owner: string,
-      panelRun: string,
-      options: {
-        readonly read: Effect.Effect<A, E, R>;
-        readonly onStart: Effect.Effect<void, never, StartR>;
-        readonly onSuccess: (value: A) => Effect.Effect<void, never, SuccessR>;
-        readonly onFailure: (
-          failure: E,
-        ) => Effect.Effect<void, never, FailureR>;
-        readonly onSettled: Effect.Effect<void, never, SettledR>;
-      },
-    ) => {
-      const key = JSON.stringify([owner, panelRun]);
-      return Effect.gen(function* () {
-        const context = yield* Effect.context<
-          R | StartR | SuccessR | FailureR | SettledR
-        >();
-        yield* Ref.update(panelKeysByOwner, (keysByOwner) => {
-          const next = new Map(keysByOwner);
-          const ownedKeys = new Set(keysByOwner.get(owner));
-          ownedKeys.add(key);
-          next.set(owner, ownedKeys);
-          return next;
-        });
-        const generation = yield* Ref.modify(
-          panelGenerations,
-          (generations): readonly [number, ReadonlyMap<string, number>] => {
-            const nextGeneration = (generations.get(key) ?? 0) + 1;
-            const next = new Map(generations);
-            next.set(key, nextGeneration);
-            return [nextGeneration, next];
-          },
-        );
-        yield* options.onStart;
-        const ownsGeneration = <Requirements>(
-          callback: Effect.Effect<void, never, Requirements>,
-        ): Effect.Effect<void, never, Requirements> =>
-          Ref.get(panelGenerations).pipe(
-            Effect.flatMap((generations) =>
-              generations.get(key) === generation ? callback : Effect.void,
-            ),
-          );
-        const command = Effect.matchEffect(options.read, {
-          onFailure: (failure) => ownsGeneration(options.onFailure(failure)),
-          onSuccess: (value) => ownsGeneration(options.onSuccess(value)),
-        }).pipe(
-          Effect.ensuring(ownsGeneration(options.onSettled)),
-          Effect.provide(context),
-        );
-        yield* Effect.forkIn(
-          panelCommands.submit(key, command).pipe(Effect.ignore),
-          scope,
-        );
-      });
-    },
-    stop: (owner: string) =>
-      Effect.gen(function* () {
-        const panelKeys = yield* Ref.modify(
-          panelKeysByOwner,
-          (
-            keysByOwner,
-          ): readonly [
-            ReadonlyArray<string>,
-            ReadonlyMap<string, ReadonlySet<string>>,
-          ] => {
-            const ownedKeys = Array.from(keysByOwner.get(owner) ?? []);
-            const next = new Map(keysByOwner);
-            next.delete(owner);
-            return [ownedKeys, next];
-          },
-        );
-        yield* Ref.update(panelGenerations, (generations) => {
-          const next = new Map(generations);
-          for (const key of panelKeys) next.delete(key);
-          return next;
-        });
-        yield* Effect.forEach(panelKeys, panelCommands.cancel, {
-          discard: true,
-        });
-        yield* FiberMap.remove(jobFibers, owner);
-        yield* FiberMap.remove(catalogFibers, owner);
-        yield* FiberMap.remove(reviewFibers, owner);
-        yield* FiberMap.remove(logFibers, owner);
-        yield* disconnectEvents(owner);
-      }),
+    jobs: <A>(owner: string, fn: (signal: AbortSignal) => Promise<A>) =>
+      jobRequests.run(owner, fn),
+    stopJobs: (owner: string) => jobRequests.abort(owner),
+    review: <A>(owner: string, fn: (signal: AbortSignal) => Promise<A>) =>
+      reviewRequests.run(owner, fn),
+    stopReview: (owner: string) => reviewRequests.abort(owner),
+    log: <A>(owner: string, fn: (signal: AbortSignal) => Promise<A>) =>
+      logRequests.run(owner, fn),
+    stopLog: (owner: string) => logRequests.abort(owner),
+    panel,
     connectEvents,
     disconnectEvents,
     mutate,
+    stop,
+    dispose,
   };
-});
+}
 
-export const RoborevWorkflowLive =
-  Layer.effect(RoborevWorkflow)(makeRoborevWorkflow);
+export type RoborevWorkflow = ReturnType<typeof createRoborevWorkflow>;

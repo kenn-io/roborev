@@ -1,19 +1,19 @@
-import { Effect } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cancelJob, listJobs, rerunJob } from "../../api/generated/jobs/jobs";
 import type { RoborevRequestOptions } from "../../api/generated-fetch";
 import type { Fetch } from "../../api/session";
-import { makeAppRuntime, type OwnedAppRuntime } from "../../runtime/runtime";
 import { createJobsStore } from "./jobs.svelte";
 
-let runtime: OwnedAppRuntime;
+const disposers: Array<() => void> = [];
 
-beforeEach(() => {
-  runtime = makeAppRuntime();
-});
+function jobsStore(options: Parameters<typeof createJobsStore>[0]) {
+  const store = createJobsStore(options);
+  disposers.push(() => store.dispose());
+  return store;
+}
 
-afterEach(async () => {
-  await Effect.runPromise(runtime.disposeEffect);
+afterEach(() => {
+  while (disposers.length > 0) disposers.pop()?.();
 });
 
 function generatedJobsApi(fetch: Fetch) {
@@ -45,9 +45,8 @@ describe("Roborev mutation ownership", () => {
       has_more: false,
       stats: { queued: 1, done: 0, closed: 0, open: 1 },
     });
-    const store = createJobsStore({
+    const store = jobsStore({
       api: { listJobs, rerunJob } as never,
-      runtime,
       owner: "rerun-coalescing-test",
       navigate: vi.fn(),
     });
@@ -97,19 +96,13 @@ describe("Roborev mutation ownership", () => {
       });
     });
     const navigate = vi.fn();
-    const store = createJobsStore({
+    const store = jobsStore({
       api: { listJobs, rerunJob } as never,
-      runtime,
       owner: "rerun-idempotency-test",
       navigate,
     });
 
-    const execution = runtime.runCommand(store.rerunJobEffect(17), {
-      operation: "rerun Roborev job",
-      safeContext: {},
-      onFailure: vi.fn(),
-    });
-    await Effect.runPromise(execution.await);
+    await store.rerunJob(17);
 
     expect(rerunJob).toHaveBeenCalledTimes(2);
     expect(requestIDs[0]).toBeTruthy();
@@ -153,9 +146,8 @@ describe("Roborev mutation ownership", () => {
       );
     };
     const errors: string[] = [];
-    const store = createJobsStore({
+    const store = jobsStore({
       api: generatedJobsApi(fetchFn),
-      runtime,
       owner: "rerun-preflight-failure-test",
       navigate: vi.fn(),
       onError: (message) => errors.push(message),
@@ -206,9 +198,8 @@ describe("Roborev mutation ownership", () => {
         request_id: request.request_id,
       });
     });
-    const store = createJobsStore({
+    const store = jobsStore({
       api: { listJobs, rerunJob } as never,
-      runtime,
       owner: "rerun-baseline-test",
       navigate: vi.fn(),
     });
@@ -244,9 +235,8 @@ describe("Roborev mutation ownership", () => {
       posts.push("cancel");
       return Promise.resolve({ success: true });
     });
-    const store = createJobsStore({
+    const store = jobsStore({
       api: { cancelJob, listJobs, rerunJob } as never,
-      runtime,
       owner: "rerun-preflight-order-test",
       navigate: vi.fn(),
     });
@@ -297,9 +287,8 @@ describe("Roborev mutation ownership", () => {
       }
       return Promise.resolve(Response.json({ success: true }));
     };
-    const store = createJobsStore({
+    const store = jobsStore({
       api: generatedJobsApi(fetchFn),
-      runtime,
       owner: "mutation-test",
       navigate: vi.fn(),
     });
@@ -351,20 +340,14 @@ describe("Roborev mutation ownership", () => {
       canceled = true;
       return Promise.resolve({ success: true });
     });
-    const store = createJobsStore({
+    const store = jobsStore({
       api: { cancelJob, listJobs } as never,
-      runtime,
       owner: "mutation-revalidation-test",
       navigate: vi.fn(),
     });
     store.setSelectedJobId(17);
     const reviewRevision = store.getSelectedReviewRevision();
-    const initial = runtime.runCommand(store.loadJobsEffect(), {
-      operation: "load Roborev jobs",
-      safeContext: {},
-      onFailure: () => {},
-    });
-    await Effect.runPromise(initial.await);
+    await store.loadJobs();
 
     store.cancelJob(17);
 

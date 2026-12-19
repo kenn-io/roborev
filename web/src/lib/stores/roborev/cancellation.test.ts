@@ -1,8 +1,5 @@
 import { offlineRead } from "../../testing/network";
-import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OwnedAppRuntime } from "../../runtime/runtime";
-import { makeTestAppRuntime } from "../../testing/runtime";
 import { createJobsStore } from "./jobs.svelte";
 import { createReviewStore } from "./review.svelte";
 
@@ -12,31 +9,28 @@ vi.mock("../../utils/app-opened", () => ({
   reportCoreAction: actionReports,
   reportErrorShown: errorReports,
 }));
-let runtime: OwnedAppRuntime | undefined;
+const disposers: Array<() => void> = [];
 
 function reviewStore(
-  api: Parameters<typeof createReviewStore>[0]["api"],
+  api: NonNullable<Parameters<typeof createReviewStore>[0]>["api"],
   onError?: (message: string) => void,
 ) {
-  if (runtime === undefined)
-    throw new Error("test runtime was not initialized");
-  return createReviewStore({
+  const store = createReviewStore({
     api,
-    runtime,
     owner: "review-cancellation-test",
     ...(onError !== undefined && { onError }),
   });
+  disposers.push(() => store.dispose());
+  return store;
 }
 
 beforeEach(() => {
   actionReports.mockReset();
   errorReports.mockReset();
-  runtime = makeTestAppRuntime();
 });
 
-afterEach(async () => {
-  if (runtime !== undefined) await Effect.runPromise(runtime.disposeEffect);
-  runtime = undefined;
+afterEach(() => {
+  while (disposers.length > 0) disposers.pop()?.();
 });
 
 function abortingRequest() {
@@ -339,10 +333,10 @@ describe("Roborev request cancellation", () => {
     );
     const store = createJobsStore({
       api: { listJobs } as never,
-      runtime: runtime!,
       owner: "jobs-latest-test",
       navigate: vi.fn(),
     });
+    disposers.push(() => store.dispose());
 
     store.loadJobs();
     await vi.waitFor(() => expect(listJobs).toHaveBeenCalledOnce());
@@ -460,8 +454,7 @@ describe("Roborev request cancellation", () => {
     await vi.waitFor(() =>
       expect(getReviewProjection).toHaveBeenCalledTimes(3),
     );
-    await Effect.runPromise(runtime!.disposeEffect);
-    runtime = undefined;
+    store.dispose();
     await expect(result).resolves.toBe("cleared");
   });
 

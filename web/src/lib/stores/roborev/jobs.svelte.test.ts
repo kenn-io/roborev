@@ -1,8 +1,10 @@
 import { offlineRead } from "../../testing/network";
-import { Effect } from "effect";
+import {
+  makeJob as makeFixtureJob,
+  makePanelMember,
+  makePanelParent as makeFixturePanelParent,
+} from "../../testing/fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OwnedAppRuntime } from "../../runtime/runtime";
-import { makeTestAppRuntime } from "../../testing/runtime";
 import {
   createJobsStore as createRuntimeJobsStore,
   type JobsStore,
@@ -14,9 +16,7 @@ const actionReports = vi.hoisted(() => vi.fn());
 vi.mock("../../utils/app-opened", () => ({ reportCoreAction: actionReports }));
 
 const originalFetch = globalThis.fetch;
-const runtimes = new Set<OwnedAppRuntime>();
 const stores = new Set<JobsStore>();
-const storeRuntimes = new WeakMap<JobsStore, OwnedAppRuntime>();
 let ownerSequence = 0;
 
 function fetchSignal(
@@ -28,56 +28,32 @@ function fetchSignal(
     : (init?.signal ?? undefined);
 }
 
-function createJobsStore(options: Omit<JobsStoreOptions, "runtime" | "owner">) {
-  const runtime = makeTestAppRuntime();
-  runtimes.add(runtime);
+function createJobsStore(options: Omit<JobsStoreOptions, "owner">) {
   ownerSequence += 1;
   const store = createRuntimeJobsStore({
     ...options,
-    runtime,
     owner: `jobs-test:${ownerSequence}`,
   });
   stores.add(store);
-  storeRuntimes.set(store, runtime);
   return store;
 }
 
 async function loadJobs(store: JobsStore): Promise<void> {
-  const runtime = storeRuntimes.get(store);
-  if (runtime === undefined) throw new Error("test jobs store has no runtime");
-  const execution = runtime.runCommand(store.loadJobsEffect(), {
-    operation: "test load Roborev jobs",
-    safeContext: {},
-    onFailure: () => {},
-  });
-  const exit = await Effect.runPromise(execution.await);
-  expect(exit._tag).toBe("Success");
+  await store.loadJobs();
 }
 
 async function loadMoreJobs(store: JobsStore): Promise<void> {
-  const runtime = storeRuntimes.get(store);
-  if (runtime === undefined) throw new Error("test jobs store has no runtime");
-  const execution = runtime.runCommand(store.loadMoreEffect(), {
-    operation: "test load more Roborev jobs",
-    safeContext: {},
-    onFailure: () => {},
-  });
-  const exit = await Effect.runPromise(execution.await);
-  expect(exit._tag).toBe("Success");
+  await store.loadMore();
 }
 
 beforeEach(() => {
   localStorage.clear();
 });
 
-afterEach(async () => {
+afterEach(() => {
   globalThis.fetch = originalFetch;
   for (const store of stores) store.dispose();
   stores.clear();
-  await Promise.all(
-    Array.from(runtimes, (runtime) => Effect.runPromise(runtime.disposeEffect)),
-  );
-  runtimes.clear();
   localStorage.clear();
 });
 
@@ -86,20 +62,11 @@ function makeJob(
   startedAt?: string,
   finishedAt?: string,
 ): ReviewJob {
-  return {
-    id,
-    agent: "codex",
-    agentic: false,
+  return makeFixtureJob(id, {
     enqueued_at: "2026-04-11T11:00:00Z",
-    git_ref: `deadbeef${id}`,
-    job_type: "review",
-    prompt_prebuilt: false,
-    repo_id: 1,
-    retry_count: 0,
-    status: "done",
     ...(startedAt ? { started_at: startedAt } : {}),
     ...(finishedAt ? { finished_at: finishedAt } : {}),
-  };
+  });
 }
 
 function stubEventStream() {
@@ -188,11 +155,11 @@ describe("submitted search telemetry", () => {
     const execution = store.submitSearch("feature/search");
     await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(2));
     emitEvent(
-      '{"type":"review.completed","ts":"2026-08-04T13:00:00Z","job_id":42}\n',
+      '{"type":"review.completed","ts":"2026-08-04T13:00:00Z","job_id":42,"repo":"/workspace/repo","repo_name":"repo","sha":"abc123"}\n',
     );
     await vi.waitFor(() => expect(store.getJobs()).toEqual([makeJob(2)]));
     pending.resolve({ jobs: [] });
-    await Effect.runPromise(execution.await);
+    await execution.promise;
     expect(store.getJobs()).toEqual([makeJob(2)]);
     expect(actionReports).not.toHaveBeenCalled();
     store.disconnectEventStream(eventOwner);
@@ -204,7 +171,7 @@ describe("createJobsStore search", () => {
     const api = { listJobs: vi.fn().mockResolvedValue({ jobs: [] }) };
     const store = createJobsStore({ api: api as never, navigate: vi.fn() });
     const execution = store.submitSearch("#42");
-    await Effect.runPromise(execution.await);
+    await execution.promise;
 
     const query = api.listJobs.mock.calls.at(-1)?.[0] as Record<
       string,
@@ -260,7 +227,9 @@ describe("createJobsStore filter preferences", () => {
 
     store.setFilter("showAutoDesign", true);
     store.setFilter("branch", "(none)");
-    await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(store.getFilteredStatusCounts()).toBeDefined(),
+    );
 
     expect(api.listJobs.mock.calls.at(-1)?.[0]).toEqual(
       expect.objectContaining({ branch_empty: "true", limit: 50 }),
@@ -905,19 +874,9 @@ describe("createJobsStore event stream", () => {
     await vi.waitFor(() => expect(signals).toHaveLength(1));
     const secondLease = store.connectEventStream("/api/roborev");
     await vi.waitFor(() => expect(signals).toHaveLength(2));
+    await vi.waitFor(() => expect(store.isEventStreamConnected()).toBe(true));
 
-    const testRuntime = storeRuntimes.get(store);
-    if (testRuntime === undefined)
-      throw new Error("test jobs store has no runtime");
-    const staleTeardown = testRuntime.runCommand(
-      store.disconnectEventStreamEffect(firstLease),
-      {
-        operation: "disconnect stale Roborev event lease",
-        safeContext: {},
-        onFailure: () => {},
-      },
-    );
-    await Effect.runPromise(staleTeardown.await);
+    store.disconnectEventStream(firstLease);
 
     expect(signals[0]?.aborted).toBe(true);
     expect(signals[1]?.aborted).toBe(false);
@@ -1055,7 +1014,7 @@ describe("createJobsStore event stream", () => {
     expect(api.listJobs).toHaveBeenCalledTimes(1);
 
     emitChunk(
-      '{"type":"review.completed","ts":"2026-08-04T13:00:00Z","job_id":42}\n',
+      '{"type":"review.completed","ts":"2026-08-04T13:00:00Z","job_id":42,"repo":"/workspace/repo","repo_name":"repo","sha":"abc123"}\n',
     );
     await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(2));
     await loadJobs(store);
@@ -1068,7 +1027,7 @@ describe("createJobsStore event stream", () => {
     });
 
     emitChunk(
-      '{"type":"review.closed","ts":"2026-08-04T13:01:00Z","job_id":42}\n',
+      '{"type":"review.closed","ts":"2026-08-04T13:01:00Z","job_id":42,"repo":"/workspace/repo","repo_name":"repo","sha":"abc123"}\n',
     );
     await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(4));
 
@@ -1844,7 +1803,50 @@ describe("createJobsStore pagination", () => {
     };
   }
 
-  it("preserves the loaded depth during an authoritative refresh", async () => {
+  it.each([
+    {
+      name: "preserves the loaded depth during an authoritative refresh",
+      trigger: async (store: JobsStore) => {
+        await loadJobs(store);
+      },
+      expectedLimit: 100,
+    },
+    {
+      name: "resets the loaded depth when filters change",
+      trigger: async (
+        store: JobsStore,
+        api: ReturnType<typeof paginatedApi>,
+      ) => {
+        store.setFilter("status", "failed");
+        await vi.waitFor(() =>
+          expect(api.listJobs.mock.calls.at(-1)?.[0].status).toBe("failed"),
+        );
+      },
+      expectedLimit: 50,
+    },
+    {
+      name: "preserves loaded depth when an unchanged filter is reapplied",
+      trigger: async (
+        store: JobsStore,
+        api: ReturnType<typeof paginatedApi>,
+      ) => {
+        store.setFilter("status", undefined);
+        await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(3));
+      },
+      expectedLimit: 100,
+    },
+    {
+      name: "preserves loaded depth when the same repo and branch are reapplied",
+      trigger: async (
+        store: JobsStore,
+        api: ReturnType<typeof paginatedApi>,
+      ) => {
+        store.setRepoBranchFilter(undefined, undefined);
+        await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(3));
+      },
+      expectedLimit: 100,
+    },
+  ])("$name", async ({ trigger, expectedLimit }) => {
     const api = paginatedApi();
     const store = createJobsStore({
       api: api as never,
@@ -1855,27 +1857,10 @@ describe("createJobsStore pagination", () => {
     await loadMoreJobs(store);
     expect(store.getJobs()).toHaveLength(100);
 
-    await loadJobs(store);
+    await trigger(store, api);
 
-    expect(store.getJobs()).toHaveLength(100);
-    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(100);
-  });
-
-  it("resets the loaded depth when filters change", async () => {
-    const api = paginatedApi();
-    const store = createJobsStore({
-      api: api as never,
-      navigate: vi.fn(),
-    });
-
-    await loadJobs(store);
-    await loadMoreJobs(store);
-    store.setFilter("status", "failed");
-    await vi.waitFor(() =>
-      expect(api.listJobs.mock.calls.at(-1)?.[0].status).toBe("failed"),
-    );
-
-    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(50);
+    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(expectedLimit);
+    if (expectedLimit === 100) expect(store.getJobs()).toHaveLength(100);
   });
 
   it("keeps subsequent pagination requests at one page", async () => {
@@ -1957,36 +1942,6 @@ describe("createJobsStore pagination", () => {
     expect(api.listJobs).toHaveBeenCalledTimes(1);
     expect(store.getHasMore()).toBe(false);
   });
-
-  it("preserves loaded depth when an unchanged filter is reapplied", async () => {
-    const api = paginatedApi();
-    const store = createJobsStore({
-      api: api as never,
-      navigate: vi.fn(),
-    });
-
-    await loadJobs(store);
-    await loadMoreJobs(store);
-    store.setFilter("status", undefined);
-
-    await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(3));
-    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(100);
-  });
-
-  it("preserves loaded depth when the same repo and branch are reapplied", async () => {
-    const api = paginatedApi();
-    const store = createJobsStore({
-      api: api as never,
-      navigate: vi.fn(),
-    });
-
-    await loadJobs(store);
-    await loadMoreJobs(store);
-    store.setRepoBranchFilter(undefined, undefined);
-
-    await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(3));
-    expect(api.listJobs.mock.calls.at(-1)?.[0].limit).toBe(100);
-  });
 });
 
 describe("createJobsStore panel expansion", () => {
@@ -1998,33 +1953,19 @@ describe("createJobsStore panel expansion", () => {
     return { promise, resolve };
   }
 
-  function makePanelParent(id: number): ReviewJob {
-    return {
-      ...makeJob(id),
-      job_type: "synthesis",
-      panel_role: "synthesis",
-      panel_run_uuid: `run-${id}`,
-      panel_summary: {
-        panel_run_uuid: `run-${id}`,
-        members_total: 2,
-        members_terminal: 2,
-        members_succeeded: 2,
-        members_failed: 0,
-        members_canceled: 0,
-        members_skipped: 0,
-      },
-    };
-  }
+  const makePanelParent = (id: number): ReviewJob =>
+    makeFixturePanelParent(
+      id,
+      `run-${id}`,
+      { job_type: "synthesis" },
+      { panel_run_uuid: `run-${id}` },
+    );
 
-  function makeMember(id: number, runUuid: string, index: number): ReviewJob {
-    return {
-      ...makeJob(id),
-      panel_role: "member",
-      panel_run_uuid: runUuid,
+  const makeMember = (id: number, runUuid: string, index: number): ReviewJob =>
+    makePanelMember(id, runUuid, index === 0 ? "default" : "security", {
+      agent: "codex",
       panel_member_index: index,
-      panel_member_name: index === 0 ? "default" : "security",
-    };
-  }
+    });
 
   it("uses the priced summary when a collapsed panel's old request finishes", async () => {
     const parent = makePanelParent(10);

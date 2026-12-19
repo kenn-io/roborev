@@ -1,20 +1,16 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/svelte";
-import { Effect } from "effect";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ListJobsParams, ReviewJob } from "../../api/generated/models";
-import type { OwnedAppRuntime } from "../../runtime/runtime";
 import {
   createJobsStore,
   type JobsStore,
 } from "../../stores/roborev/jobs.svelte";
-import { makeTestAppRuntime } from "../../testing/runtime";
+import {
+  httpFailure,
+  makeJob as makeFixtureJob,
+  makeRepo,
+} from "../../testing/fixtures";
 import JobTable from "./JobTable.svelte";
 
 const context = vi.hoisted(() => ({
@@ -28,7 +24,6 @@ vi.mock("../../stores/context", () => ({
   }),
 }));
 
-vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
 const loadRepositories = vi.hoisted(() => vi.fn());
 const reviewRepository = vi.hoisted(() => vi.fn());
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
@@ -96,18 +91,9 @@ function scrollToEnd(): void {
 }
 
 function makeJob(id: number): ReviewJob {
-  return {
-    id,
-    agent: "codex",
-    agentic: false,
+  return makeFixtureJob(id, {
     enqueued_at: new Date(Date.UTC(2026, 3, 11, 0, id)).toISOString(),
-    git_ref: `deadbeef${id}`,
-    job_type: "review",
-    prompt_prebuilt: false,
-    repo_id: 1,
-    retry_count: 0,
-    status: "done",
-  };
+  });
 }
 
 interface JobsPage {
@@ -145,8 +131,6 @@ function isPageRequest(query: ListJobsParams): boolean {
   return query.cursor !== undefined;
 }
 
-let runtime: OwnedAppRuntime;
-
 function mountTable(
   listJobs: (query: ListJobsParams) => Promise<JobsPage>,
 ): ReturnType<typeof vi.fn> {
@@ -166,7 +150,6 @@ function mountTable(
   });
   const store = createJobsStore({
     api: { listJobs: api, cancelJob: vi.fn(), rerunJob: vi.fn() } as never,
-    runtime,
     owner: "job-table-test",
     navigate: vi.fn(),
   });
@@ -192,28 +175,16 @@ describe("JobTable infinite scroll", () => {
     rowsThatFit = 0;
     rowsAtScrollEnd = -1;
     loadRepositories.mockReset().mockResolvedValue({
-      repositories: [
-        {
-          name: "project",
-          root_path: "/project",
-          paused: false,
-          post_commit_hook: true,
-          head_sha: "abc123456789",
-          head_subject: "latest change",
-        },
-      ],
+      repositories: [makeRepo()],
     });
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-    runtime = makeTestAppRuntime();
   });
 
-  afterEach(async () => {
-    cleanup();
+  afterEach(() => {
     context.jobs?.dispose();
     context.jobs = undefined;
     observers.clear();
     vi.unstubAllGlobals();
-    await Effect.runPromise(runtime.disposeEffect);
   });
 
   it("loads the next page when the table scrolls to its end", async () => {
@@ -311,7 +282,6 @@ describe("JobTable infinite scroll", () => {
         cancelJob: vi.fn(),
         rerunJob: vi.fn(),
       } as never,
-      runtime,
       owner: "job-table-test",
       navigate: vi.fn(),
     });
@@ -606,19 +576,8 @@ describe("JobTable infinite scroll", () => {
 });
 
 describe("JobTable failed first reviews", () => {
-  const repo = (name: string) => ({
-    name,
-    root_path: `/${name}`,
-    paused: false,
-    post_commit_hook: true,
-    head_sha: "abc123456789",
-    head_subject: "latest change",
-  });
-  const failure = (status: number, detail: string) =>
-    new Response(JSON.stringify({ detail }), {
-      status,
-      headers: { "Content-Type": "application/json" },
-    });
+  const repo = (name: string) => makeRepo({ name, root_path: `/${name}` });
+  const failure = httpFailure;
   let jobs: ReviewJob[];
 
   beforeEach(() => {
@@ -629,7 +588,6 @@ describe("JobTable failed first reviews", () => {
     });
     reviewRepository.mockReset();
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-    runtime = makeTestAppRuntime();
     mountTable(async () => ({
       jobs,
       has_more: false,
@@ -638,13 +596,11 @@ describe("JobTable failed first reviews", () => {
     }));
   });
 
-  afterEach(async () => {
-    cleanup();
+  afterEach(() => {
     context.jobs?.dispose();
     context.jobs = undefined;
     observers.clear();
     vi.unstubAllGlobals();
-    await Effect.runPromise(runtime.disposeEffect);
   });
 
   // Holds the queued review until every button is pressed, since the list
@@ -712,28 +668,16 @@ describe("JobTable sort reload", () => {
     rowsThatFit = 0;
     rowsAtScrollEnd = -1;
     loadRepositories.mockReset().mockResolvedValue({
-      repositories: [
-        {
-          name: "project",
-          root_path: "/project",
-          paused: false,
-          post_commit_hook: true,
-          head_sha: "abc123456789",
-          head_subject: "latest change",
-        },
-      ],
+      repositories: [makeRepo()],
     });
     vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
-    runtime = makeTestAppRuntime();
   });
 
-  afterEach(async () => {
-    cleanup();
+  afterEach(() => {
     context.jobs?.dispose();
     context.jobs = undefined;
     observers.clear();
     vi.unstubAllGlobals();
-    await Effect.runPromise(runtime.disposeEffect);
   });
 
   // Newest first by default; oldest first by ID once the ID header is

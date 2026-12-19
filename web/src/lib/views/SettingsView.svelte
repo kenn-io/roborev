@@ -17,10 +17,13 @@
     type SelectDropdownOption,
   } from "@kenn-io/kit-ui";
   import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
-  import { Effect } from "effect";
   import { onDestroy, tick } from "svelte";
 
-  import { executeRoborevRequest, RoborevHTTPError } from "../api/client";
+  import {
+    executeRoborevRequest,
+    isAbortError,
+    RoborevHTTPError,
+  } from "../api/client";
   import type {
     WebBackupSettings,
     WebSettings,
@@ -32,8 +35,8 @@
     getWebSettings,
     putWebSettings,
   } from "../api/generated/web-ui/web-ui";
-  import { getAppRuntime } from "../runtime/context";
   import { getReviewStores } from "../stores/context";
+  import { comparableAgent } from "../utils/roborev-agent";
   import RepositoriesSettings from "./settings/RepositoriesSettings.svelte";
 
   interface Props {
@@ -70,7 +73,6 @@
   // The largest whole-minute count a Go time.Duration holds.
   const maxTimeoutMinutes = 153722867;
 
-  const runtime = getAppRuntime();
   const stores = getReviewStores();
   const categories: SettingsCategory[] = [
     { id: "agents", label: "Agents" },
@@ -120,7 +122,7 @@
   let conflict = $state(false);
   let saved = $state(false);
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
-  let request: ReturnType<typeof runtime.runCommand> | undefined;
+  let requestController: AbortController | undefined;
   // Covers the recheck and the settings re-read after it, which the daemon
   // store's own flag ends before.
   let checking = $state(false);
@@ -130,7 +132,7 @@
   let settingsGeneration = 0;
   let sawAgentCheck = false;
   let previousSignIn = "";
-  let agentReload: ReturnType<typeof runtime.runCommand> | undefined;
+  let agentReloadController: AbortController | undefined;
 
   $effect(() => {
     const signIn = `${stores.roborevDaemon?.getReviewAgentSignIn?.() ?? ""}\n${stores.roborevDaemon?.getAutomaticReviewAgentSignIn?.() ?? ""}`;
@@ -188,8 +190,8 @@
 
   onDestroy(() => {
     globalThis.removeEventListener("hashchange", syncHash);
-    request?.interrupt();
-    agentReload?.interrupt();
+    requestController?.abort();
+    agentReloadController?.abort();
     clearTimeout(savedTimer);
   });
 
@@ -286,15 +288,6 @@
     return [...options, { value: current, label: current }];
   }
 
-  function comparableAgent(name: string): string {
-    const aliases: Record<string, string> = {
-      claude: "claude-code",
-      agent: "cursor",
-      "grok-build": "grok",
-    };
-    return Object.hasOwn(aliases, name) ? aliases[name]! : name;
-  }
-
   function modelAgentFor(workflow: WorkflowKey, value: Draft): string {
     if (!settings?.model_suggestions) return "";
     const selected = value[workflow].agent.trim();
@@ -367,29 +360,27 @@
   });
 
   function load(): void {
-    request?.interrupt();
+    requestController?.abort();
+    const controller = new AbortController();
+    requestController = controller;
     settingsGeneration++;
     loadError = false;
-    request = runtime.runCommand(
-      executeRoborevRequest("load Roborev settings", (signal) =>
-        getWebSettings({ signal }),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            settings = result;
-            draft = toDraft(result);
-            newAgent = "";
-            conflict = false;
-            saveError = null;
-          }),
-        ),
-      ),
-      {
-        operation: "load Roborev settings",
-        safeContext: {},
-        onFailure: () => {
-          loadError = true;
-        },
+    void executeRoborevRequest(
+      "load Roborev settings",
+      (signal) => getWebSettings({ signal }),
+      controller.signal,
+    ).then(
+      (result) => {
+        if (controller.signal.aborted) return;
+        settings = result;
+        draft = toDraft(result);
+        newAgent = "";
+        conflict = false;
+        saveError = null;
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted || isAbortError(error)) return;
+        loadError = true;
       },
     );
   }
@@ -402,36 +393,34 @@
     saveError = null;
     saved = false;
     clearTimeout(savedTimer);
-    request = runtime.runCommand(
-      executeRoborevRequest("save Roborev settings", (signal) =>
-        putWebSettings(body, { signal }),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            settings = result;
-            draft = toDraft(result);
-            saved = true;
-            savedTimer = setTimeout(() => (saved = false), 3000);
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            saving = false;
-          }),
-        ),
-      ),
-      {
-        operation: "save Roborev settings",
-        safeContext: {},
-        onFailure: (error) => {
+    requestController?.abort();
+    const controller = new AbortController();
+    requestController = controller;
+    void executeRoborevRequest(
+      "save Roborev settings",
+      (signal) => putWebSettings(body, { signal }),
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          settings = result;
+          draft = toDraft(result);
+          saved = true;
+          savedTimer = setTimeout(() => (saved = false), 3000);
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted || isAbortError(error)) return;
           conflict = error instanceof RoborevHTTPError && error.status === 409;
           saveError =
             error instanceof RoborevHTTPError && error.detail
               ? error.detail
               : "Could not save settings.";
         },
-      },
-    );
+      )
+      .finally(() => {
+        if (requestController === controller) saving = false;
+      });
   }
 
   // Looks for agents again, then refreshes only the agent list, leaving the
@@ -453,33 +442,32 @@
   }
 
   async function reloadAgents(generation = settingsGeneration): Promise<void> {
-    agentReload?.interrupt();
-    const reload = runtime.runCommand(
-      executeRoborevRequest("reload Roborev agents", (signal) =>
-        getWebSettings({ signal }),
-      ),
-      {
-        operation: "reload Roborev agents",
-        safeContext: {},
-        onFailure: () => {
-          recheckFailed = true;
-        },
-      },
-    );
-    agentReload = reload;
-    const exit = await reload.exit;
-    if (
-      exit._tag === "Success" &&
-      settings !== null &&
-      generation === settingsGeneration
-    ) {
-      settings.agents = exit.value.agents;
-      if (settings.revision === exit.value.revision) {
-        settings.model_suggestions = exit.value.model_suggestions;
-        settings.inherited_analysis_model_agent =
-          exit.value.inherited_analysis_model_agent;
-        settings.analysis_model_override_agents =
-          exit.value.analysis_model_override_agents;
+    agentReloadController?.abort();
+    const controller = new AbortController();
+    agentReloadController = controller;
+    try {
+      const result = await executeRoborevRequest(
+        "reload Roborev agents",
+        (signal) => getWebSettings({ signal }),
+        controller.signal,
+      );
+      if (
+        !controller.signal.aborted &&
+        settings !== null &&
+        generation === settingsGeneration
+      ) {
+        settings.agents = result.agents;
+        if (settings.revision === result.revision) {
+          settings.model_suggestions = result.model_suggestions;
+          settings.inherited_analysis_model_agent =
+            result.inherited_analysis_model_agent;
+          settings.analysis_model_override_agents =
+            result.analysis_model_override_agents;
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && !isAbortError(error)) {
+        recheckFailed = true;
       }
     }
   }

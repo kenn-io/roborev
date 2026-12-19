@@ -7,17 +7,14 @@
   } from "@kenn-io/kit-ui";
   import BookOpenIcon from "@lucide/svelte/icons/book-open";
   import SettingsIcon from "@lucide/svelte/icons/settings";
-  import { Effect } from "effect";
   import { onDestroy, onMount } from "svelte";
 
   import { appPath } from "../base-path";
-  import { executeRoborevRequest } from "../api/client";
+  import { executeRoborevRequest, isAbortError } from "../api/client";
   import { listReleases } from "../api/generated/daemon/daemon";
   import type { ReleaseNote } from "../api/generated/models";
   import type { SessionCapabilities } from "../api/session";
   import { createRouter } from "../router/router.svelte";
-  import { setAppRuntime } from "../runtime/context";
-  import { makeAppRuntime } from "../runtime/runtime";
   import {
     createReviewStores,
     getSelectedJob,
@@ -41,7 +38,6 @@
   }
   let { capabilities }: Props = $props();
 
-  const runtime = makeAppRuntime();
   const router = createRouter();
   const route = $derived(router.getRoute());
   const page = $derived(route.page);
@@ -60,9 +56,8 @@
   let releaseNotesLoading = $state(false);
   let releaseNotesStale = $state(false);
   let releaseNotesError = $state<string | null>(null);
-  let releaseNotesRequest: ReturnType<typeof runtime.runCommand> | undefined;
+  let releaseNotesController: AbortController | undefined;
   const stores = createReviewStores({
-    runtime,
     navigate: router.navigateToReview,
     getCapabilities: () => capabilities,
     daemonInitiallyAvailable: true,
@@ -70,7 +65,6 @@
       actionError = message;
     },
   });
-  setAppRuntime(runtime);
   provideReviewStores(stores);
   onMount(setupAppOpenedReporting);
   $effect(() => reportScreenViewed(page));
@@ -83,18 +77,13 @@
     );
   });
 
-  const polling = runtime.runCommand(stores.roborevDaemon.pollingEffect, {
-    operation: "poll Roborev daemon status",
-    safeContext: {},
-    onFailure: () => {},
-  });
+  const stopPolling = stores.roborevDaemon.startPolling();
 
   onDestroy(() => {
-    polling.interrupt();
-    releaseNotesRequest?.interrupt();
-    stores.roborevJobs.dispose();
+    stopPolling();
+    releaseNotesController?.abort();
+    stores.dispose();
     router.dispose();
-    void Effect.runPromise(runtime.disposeEffect);
   });
 
   function navigateReviews(event: MouseEvent): void {
@@ -127,33 +116,32 @@
   }
 
   function loadReleaseNotes(): void {
-    releaseNotesRequest?.interrupt();
+    releaseNotesController?.abort();
+    const controller = new AbortController();
+    releaseNotesController = controller;
     releaseNotesLoading = true;
     releaseNotesError = null;
-    releaseNotesRequest = runtime.runCommand(
-      executeRoborevRequest("list Roborev releases", (signal) =>
-        listReleases({ signal }),
-      ).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            releaseNotes = result.releases ?? [];
-            releaseNotesStale = result.stale;
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            releaseNotesLoading = false;
-          }),
-        ),
-      ),
-      {
-        operation: "list Roborev releases",
-        safeContext: {},
-        onFailure: () => {
+    void executeRoborevRequest(
+      "list Roborev releases",
+      (signal) => listReleases({ signal }),
+      controller.signal,
+    )
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          releaseNotes = result.releases ?? [];
+          releaseNotesStale = result.stale;
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted || isAbortError(error)) return;
           releaseNotesError = "The daemon could not retrieve release notes.";
         },
-      },
-    );
+      )
+      .finally(() => {
+        if (releaseNotesController === controller) {
+          releaseNotesLoading = false;
+        }
+      });
   }
 </script>
 

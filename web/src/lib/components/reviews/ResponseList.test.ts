@@ -1,14 +1,6 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, expect, it, vi } from "vitest";
-import { Effect } from "effect";
 import { createReviewStore } from "../../stores/roborev/review.svelte";
-import { makeTestAppRuntime } from "../../testing/runtime";
 import ResponseList from "./ResponseList.svelte";
 
 const state = vi.hoisted(() => ({
@@ -28,7 +20,6 @@ vi.mock("../../stores/context", () => ({
 }));
 
 afterEach(() => {
-  cleanup();
   localStorage.clear();
   state.jobId = 42;
   state.addComment.mockReset();
@@ -36,7 +27,6 @@ afterEach(() => {
 });
 
 it("restores the draft after session recovery interrupts posting", async () => {
-  const runtime = makeTestAppRuntime();
   const addComment = vi.fn(() => new Promise<never>(() => {}));
   const review = createReviewStore({
     api: {
@@ -44,7 +34,6 @@ it("restores the draft after session recovery interrupts posting", async () => {
       getReview: vi.fn(() => Promise.resolve({ job_id: 42, closed: false })),
       getReviewProjection: vi.fn(() => Promise.resolve({ responses: [] })),
     } as never,
-    runtime,
     owner: "comment-test",
   });
   review.setSelectedJobId(42);
@@ -56,7 +45,7 @@ it("restores the draft after session recovery interrupts posting", async () => {
   await waitFor(() => expect(addComment).toHaveBeenCalledOnce());
   expect(input).toBeDisabled();
   view.unmount();
-  await Effect.runPromise(runtime.disposeEffect);
+  review.dispose();
   render(ResponseList);
   await waitFor(() =>
     expect(screen.getByPlaceholderText("Add a comment...")).toBeEnabled(),
@@ -67,7 +56,6 @@ it("restores the draft after session recovery interrupts posting", async () => {
 });
 
 it("keeps a restored draft when posting fails before the review loads", async () => {
-  const runtime = makeTestAppRuntime();
   const load = Promise.withResolvers<{
     responses: { id: number; responder: string; response: string }[];
   }>();
@@ -84,7 +72,6 @@ it("keeps a restored draft when posting fails before the review loads", async ()
   };
   const review = createReviewStore({
     api: api as never,
-    runtime,
     owner: "delayed-draft",
   });
   try {
@@ -106,15 +93,13 @@ it("keeps a restored draft when posting fails before the review loads", async ()
     expect(input).toHaveValue("Same comment");
   } finally {
     load.resolve({ responses: [oldComment] });
-    await Effect.runPromise(runtime.disposeEffect);
+    review.dispose();
   }
 });
 
 it("keeps each review's draft when switching jobs while mounted", async () => {
-  const runtime = makeTestAppRuntime();
   const review = createReviewStore({
     api: {} as never,
-    runtime,
     owner: "comment-test",
   });
   review.setSelectedJobId(42);
@@ -136,7 +121,7 @@ it("keeps each review's draft when switching jobs while mounted", async () => {
       "A draft",
     ),
   );
-  await Effect.runPromise(runtime.disposeEffect);
+  review.dispose();
 });
 
 it("keeps drafts separate for daemons on the same origin", async () => {

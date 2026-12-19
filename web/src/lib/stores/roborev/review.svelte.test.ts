@@ -1,10 +1,7 @@
-import { Effect } from "effect";
 import { it, expect, vi } from "vitest";
-import { makeAppRuntime } from "../../runtime/runtime";
 import { createReviewStore } from "./review.svelte";
 
 it("keeps a failed queued comment when another job is selected", async () => {
-  const runtime = makeAppRuntime();
   const close = Promise.withResolvers<{ success: boolean }>();
   const oldComment = { id: 1, responder: "web", response: "LGTM" };
   const api = {
@@ -20,7 +17,6 @@ it("keeps a failed queued comment when another job is selected", async () => {
   const failure = vi.fn();
   const store = createReviewStore({
     api: api as never,
-    runtime,
     owner: "queued-comment-switch",
   });
   try {
@@ -44,7 +40,7 @@ it("keeps a failed queued comment when another job is selected", async () => {
     expect(failure).toHaveBeenCalledOnce();
   } finally {
     close.resolve({ success: true });
-    await Effect.runPromise(runtime.disposeEffect);
+    store.dispose();
   }
 });
 
@@ -62,7 +58,6 @@ it("copies the review output through the fallback when the Clipboard API is bloc
   vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
     new DOMException("denied", "NotAllowedError"),
   );
-  const runtime = makeAppRuntime();
   const api = {
     getReview: vi.fn(({ job_id }) => Promise.resolve({ job_id, output })),
     getReviewProjection: vi.fn(() => Promise.resolve({ responses: [] })),
@@ -71,7 +66,6 @@ it("copies the review output through the fallback when the Clipboard API is bloc
   const onError = vi.fn<(msg: string) => void>();
   const store = createReviewStore({
     api: api as never,
-    runtime,
     owner: "copy-output",
     onError,
   });
@@ -100,6 +94,80 @@ it("copies the review output through the fallback when the Clipboard API is bloc
   } finally {
     vi.restoreAllMocks();
     Reflect.deleteProperty(document, "execCommand");
-    await Effect.runPromise(runtime.disposeEffect);
+    store.dispose();
+  }
+});
+
+it("does not block later review actions after a comment preflight read fails", async () => {
+  let reviewAvailable = true;
+  const api = {
+    getReview: vi.fn(({ job_id }) =>
+      reviewAvailable
+        ? Promise.resolve({ job_id, closed: false })
+        : Promise.reject(new Response(null, { status: 500 })),
+    ),
+    getReviewProjection: vi.fn(() => Promise.resolve({ responses: [] })),
+    listJobs: vi.fn(() => Promise.resolve({ jobs: [] })),
+    closeReview: vi.fn(() => Promise.resolve({ success: true })),
+    addComment: vi.fn(),
+  };
+  const onError = vi.fn<(msg: string) => void>();
+  const failure = vi.fn();
+  const store = createReviewStore({
+    api: api as never,
+    owner: "comment-preflight-failure",
+    onError,
+  });
+  try {
+    store.setSelectedJobId(1);
+    store.loadReview(1);
+    await vi.waitFor(() => expect(store.getReview()?.job_id).toBe(1));
+
+    reviewAvailable = false;
+    await store.addComment(1, "LGTM", { onFailure: failure });
+    expect(api.addComment).not.toHaveBeenCalled();
+    expect(failure).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledExactlyOnceWith("Failed to add comment");
+
+    // The comment was never sent, so closing must not wait on its outcome.
+    onError.mockClear();
+    await store.closeReview(1);
+    expect(api.closeReview).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      "Review state changed, but the refreshed review is unavailable",
+    );
+  } finally {
+    store.dispose();
+  }
+});
+
+it("cancels sibling review reads when a required read fails", async () => {
+  const pendingSignals: AbortSignal[] = [];
+  const pending = (_params: unknown, init?: { signal?: AbortSignal }) => {
+    pendingSignals.push(init!.signal!);
+    return new Promise<never>(() => {});
+  };
+  const api = {
+    getReview: vi.fn(() => Promise.reject(new Response(null, { status: 500 }))),
+    getReviewProjection: vi.fn(pending),
+    listJobs: vi.fn(pending),
+  };
+  const store = createReviewStore({
+    api: api as never,
+    owner: "review-read-failure",
+  });
+  try {
+    store.setSelectedJobId(1);
+    void store.loadReview(1);
+    await vi.waitFor(() =>
+      expect(store.getError()).toBe("Failed to load review"),
+    );
+    expect(pendingSignals).toHaveLength(2);
+    expect(pendingSignals.map((signal) => signal.aborted)).toEqual([
+      true,
+      true,
+    ]);
+  } finally {
+    store.dispose();
   }
 });

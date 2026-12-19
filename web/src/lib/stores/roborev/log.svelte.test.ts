@@ -1,36 +1,16 @@
-import { Effect } from "effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppRuntime, OwnedAppRuntime } from "../../runtime/runtime";
-import { makeTestAppRuntime } from "../../testing/runtime";
-import {
-  createLogStore as createRuntimeLogStore,
-  type LogStore,
-} from "./log.svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createLogStore, type LogStore } from "./log.svelte";
 
 const encoder = new TextEncoder();
-let runtime: OwnedAppRuntime | undefined;
+const stores: LogStore[] = [];
 
-function createLogStore(options: { readonly baseUrl: string }): LogStore {
-  if (runtime === undefined)
-    throw new Error("test runtime was not initialized");
-  return createRuntimeLogStore({
-    ...options,
-    runtime,
-  });
-}
-
-async function runLogEffect(
-  program: ReturnType<LogStore["loadSnapshotEffect"]>,
-): Promise<void> {
-  if (runtime === undefined)
-    throw new Error("test runtime was not initialized");
-  const execution = runtime.runCommand(program, {
-    operation: "test Roborev log",
-    safeContext: {},
-    onFailure: () => {},
-  });
-  const exit = await Effect.runPromise(execution.await);
-  expect(exit._tag).toBe("Success");
+function makeLogStore(options: {
+  readonly baseUrl: string;
+  readonly onError?: (msg: string) => void;
+}): LogStore {
+  const store = createLogStore(options);
+  stores.push(store);
+  return store;
 }
 
 function requestURL(input: RequestInfo | URL): string {
@@ -65,15 +45,10 @@ function ndjsonResponse(lines: unknown[], status = "done"): Response {
 }
 
 describe("createLogStore", () => {
-  beforeEach(() => {
-    runtime = makeTestAppRuntime();
-  });
-
-  afterEach(async () => {
+  afterEach(() => {
+    for (const store of stores.splice(0)) store.dispose();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    if (runtime !== undefined) await Effect.runPromise(runtime.disposeEffect);
-    runtime = undefined;
   });
 
   it("loads completed job output snapshots from the JSON response", async () => {
@@ -91,10 +66,11 @@ describe("createLogStore", () => {
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
     );
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
-    await runLogEffect(store.loadSnapshotEffect(42, "snapshot-test"));
+    store.loadSnapshot(42);
 
+    await vi.waitFor(() => expect(store.getLines()).toHaveLength(1));
     expect(requestURL(fetchMock.mock.calls[0]![0])).toBe(
       "http://roborev.test/api/job/output?job_id=42",
     );
@@ -108,20 +84,37 @@ describe("createLogStore", () => {
   });
 
   it("streams live job output from the NDJSON job output endpoint", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      ndjsonResponse([
-        {
-          type: "line",
-          ts: "2026-04-11T11:00:01Z",
-          text: "running review",
-          line_type: "tool",
-        },
-      ]),
-    );
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        ndjsonResponse([
+          {
+            type: "line",
+            ts: "2026-04-11T11:00:01Z",
+            text: "running review",
+            line_type: "tool",
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            lines: [
+              {
+                ts: "2026-04-11T11:00:01Z",
+                text: "running review",
+                line_type: "tool",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
-    await runLogEffect(store.startStreamingEffect(77, "stream-test"));
+    store.startStreaming(77);
 
+    await vi.waitFor(() => expect(store.isStreaming()).toBe(false));
     expect(requestURL(fetchMock.mock.calls[0]![0])).toBe(
       "http://roborev.test/api/job/output?job_id=77&stream=1",
     );
@@ -154,10 +147,11 @@ describe("createLogStore", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
       );
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
-    await runLogEffect(store.startStreamingEffect(81, "complete-reconcile"));
+    store.startStreaming(81);
 
+    await vi.waitFor(() => expect(store.isStreaming()).toBe(false));
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(requestURL(fetchMock.mock.calls[1]![0])).toBe(
       "http://roborev.test/api/job/output?job_id=81",
@@ -169,6 +163,7 @@ describe("createLogStore", () => {
   });
 
   it("reconnects a live output stream after a transient transport failure", async () => {
+    vi.useFakeTimers();
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockRejectedValueOnce(new TypeError("connection reset"))
@@ -196,9 +191,10 @@ describe("createLogStore", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
       );
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
-    await runLogEffect(store.startStreamingEffect(79, "reconnect-test"));
+    store.startStreaming(79);
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(store.getLines().map((line) => line.text)).toEqual([
@@ -224,7 +220,7 @@ describe("createLogStore", () => {
         ]),
       )
       .mockResolvedValueOnce(snapshot());
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
     store.startStreaming(80);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -238,12 +234,9 @@ describe("createLogStore", () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => new Response(null, { status: 500 }));
-    if (runtime === undefined)
-      throw new Error("test runtime was not initialized");
     const onError = vi.fn();
-    const store = createRuntimeLogStore({
+    const store = makeLogStore({
       baseUrl: "http://roborev.test",
-      runtime,
       onError,
     });
 
@@ -273,9 +266,8 @@ describe("createLogStore", () => {
         ),
       );
     const onError = vi.fn();
-    const store = createRuntimeLogStore({
+    const store = makeLogStore({
       baseUrl: "http://roborev.test",
-      runtime: runtime!,
       onError,
     });
 
@@ -288,6 +280,7 @@ describe("createLogStore", () => {
   });
 
   it("keeps existing output and reconnects when an attempt is requeued", async () => {
+    vi.useFakeTimers();
     let nextAttempt: ReadableStreamDefaultController<Uint8Array> | undefined;
     const nextAttemptResponse = new Response(
       new ReadableStream<Uint8Array>({
@@ -317,14 +310,11 @@ describe("createLogStore", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
       );
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
-    const streaming = runLogEffect(
-      store.startStreamingEffect(82, "requeue-reconnect"),
-    );
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2), {
-      timeout: 2_000,
-    });
+    store.startStreaming(82);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(store.getLines().map((line) => line.text)).toEqual([
       "first attempt",
     ]);
@@ -340,7 +330,7 @@ describe("createLogStore", () => {
       ),
     );
     nextAttempt?.close();
-    await streaming;
+    await vi.advanceTimersByTimeAsync(100);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(store.getLines().map((line) => line.text)).toEqual([
@@ -350,46 +340,56 @@ describe("createLogStore", () => {
   });
 
   it("reconciles partial output before reconnecting without duplicates", async () => {
+    vi.useFakeTimers();
+    const bothLines = [
+      { text: "first", line_type: "text" },
+      { text: "second", line_type: "text" },
+    ];
+    let online = false;
+    let streamRequests = 0;
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response('{"type":"line","text":"first","line_type":"text"}\n', {
+      .mockImplementation(async (input) => {
+        const streamed = new URL(requestURL(input)).searchParams.has("stream");
+        if (streamed) streamRequests += 1;
+        if (streamed && streamRequests === 1) {
+          // The live stream emits output, then drops before completing.
+          return new Response(
+            '{"type":"line","text":"first","line_type":"text"}\n',
+            { status: 200 },
+          );
+        }
+        if (!online) return new Response(null, { status: 503 });
+        if (streamed) {
+          return ndjsonResponse(
+            bothLines.map((line) => ({ type: "line", ...line })),
+          );
+        }
+        return new Response(JSON.stringify({ lines: bothLines }), {
           status: 200,
-        }),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            lines: [
-              { text: "first", line_type: "text" },
-              { text: "second", line_type: "text" },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        ndjsonResponse([
-          { type: "line", text: "first", line_type: "text" },
-          { type: "line", text: "second", line_type: "text" },
-        ]),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            lines: [
-              { text: "first", line_type: "text" },
-              { text: "second", line_type: "text" },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+    const onError = vi.fn();
+    const store = makeLogStore({ baseUrl: "http://roborev.test", onError });
 
-    await runLogEffect(store.startStreamingEffect(80, "partial-reconnect"));
+    store.startStreaming(80);
+    // Long enough to exhaust several rounds of reconciliation snapshot retries.
+    await vi.advanceTimersByTimeAsync(10_000);
 
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const snapshotRequests = fetchMock.mock.calls.filter(
+      ([input]) => !new URL(requestURL(input)).searchParams.has("stream"),
+    ).length;
+    expect(snapshotRequests).toBeGreaterThan(3);
+    expect(streamRequests).toBeGreaterThan(1);
+    expect(store.isStreaming()).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+    expect(store.getLines().map((line) => line.text)).toEqual(["first"]);
+
+    online = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onError).not.toHaveBeenCalled();
     expect(store.getLines().map((line) => line.text)).toEqual([
       "first",
       "second",
@@ -397,26 +397,47 @@ describe("createLogStore", () => {
   });
 
   it("skips malformed log records without failing later valid output", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(encoder.encode("not-json\n"));
-            controller.enqueue(
-              encoder.encode(
-                `${JSON.stringify({ type: "line", ts: "2026-04-11T11:00:02Z", text: "valid output", line_type: "text" })}\n`,
-              ),
-            );
-            controller.close();
-          },
-        }),
-        { status: 200 },
-      ),
-    );
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode("not-json\n"));
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({ type: "line", ts: "2026-04-11T11:00:02Z", text: "valid output", line_type: "text" })}\n`,
+                ),
+              );
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({ type: "complete", status: "done" })}\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            lines: [
+              {
+                ts: "2026-04-11T11:00:02Z",
+                text: "valid output",
+                line_type: "text",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
-    await runLogEffect(store.startStreamingEffect(78, "malformed-log-test"));
+    store.startStreaming(78);
 
+    await vi.waitFor(() => expect(store.isStreaming()).toBe(false));
     expect(store.getLines().map((line) => line.text)).toEqual(["valid output"]);
   });
 
@@ -433,9 +454,7 @@ describe("createLogStore", () => {
             staleSignal?.addEventListener(
               "abort",
               () => reject(new DOMException("request aborted", "AbortError")),
-              {
-                once: true,
-              },
+              { once: true },
             );
           });
         }
@@ -446,7 +465,7 @@ describe("createLogStore", () => {
           }),
         );
       });
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
     store.loadSnapshot(41);
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
@@ -466,109 +485,36 @@ describe("createLogStore", () => {
         signal?.addEventListener(
           "abort",
           () => reject(new DOMException("request aborted", "AbortError")),
-          {
-            once: true,
-          },
+          { once: true },
         );
       });
     });
-    const store = createLogStore({ baseUrl: "http://roborev.test" });
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
     const firstLease = store.startStreaming(41);
     await vi.waitFor(() => expect(signals).toHaveLength(1));
     const secondLease = store.startStreaming(42);
     await vi.waitFor(() => expect(signals).toHaveLength(2));
-    if (runtime === undefined)
-      throw new Error("test runtime was not initialized");
-    const staleTeardown = runtime.runCommand(
-      store.stopStreamingEffect(firstLease),
-      {
-        operation: "stop stale Roborev log lease",
-        safeContext: {},
-        onFailure: () => {},
-      },
-    );
-    await Effect.runPromise(staleTeardown.await);
+    store.stopStreaming(firstLease);
 
     expect(signals[0]?.aborted).toBe(true);
     expect(signals[1]?.aborted).toBe(false);
     expect(store.getConnectedJobId()).toBe(42);
     expect(store.isStreaming()).toBe(true);
-    const successorTeardown = runtime.runCommand(
-      store.stopStreamingEffect(secondLease),
-      {
-        operation: "stop current Roborev log lease",
-        safeContext: {},
-        onFailure: () => {},
-      },
-    );
-    await Effect.runPromise(successorTeardown.await);
+    store.stopStreaming(secondLease);
+    expect(signals[1]?.aborted).toBe(true);
   });
 
-  it("claims the newest public log lease before scheduled work begins", () => {
-    const scheduledRuntime = {
-      runCommand: () => ({
-        interrupt: () => {},
-        await: Effect.never,
-        exit: new Promise(() => {}),
-      }),
-      runMicrotask: () => ({
-        interrupt: () => {},
-        await: Effect.never,
-        exit: new Promise(() => {}),
-      }),
-    } satisfies AppRuntime;
-    const store = createRuntimeLogStore({
-      baseUrl: "http://roborev.test",
-      runtime: scheduledRuntime,
-    });
+  it("claims the newest public log lease immediately on rapid switches", () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const store = makeLogStore({ baseUrl: "http://roborev.test" });
 
     store.startStreaming(41);
     store.startStreaming(42);
 
     expect(store.getConnectedJobId()).toBe(42);
     expect(store.isStreaming()).toBe(true);
-  });
-
-  it("does not start a delayed log lease after that lease was stopped", async () => {
-    if (runtime === undefined)
-      throw new Error("test runtime was not initialized");
-    const liveRuntime = runtime;
-    let runDelayedStart: (() => void) | undefined;
-    const delayedRuntime: AppRuntime = {
-      runMicrotask: liveRuntime.runMicrotask,
-      runCommand(program, options) {
-        if (
-          options.operation === "stream Roborev job output" &&
-          runDelayedStart === undefined
-        ) {
-          runDelayedStart = () => {
-            liveRuntime.runCommand(program, options);
-          };
-          return {
-            interrupt: () => {},
-            await: Effect.never,
-            exit: new Promise(() => {}),
-          };
-        }
-        return liveRuntime.runCommand(program, options);
-      },
-    };
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(ndjsonResponse([]));
-    const store = createRuntimeLogStore({
-      baseUrl: "http://roborev.test",
-      runtime: delayedRuntime,
-    });
-
-    const lease = store.startStreaming(41);
-    store.stopStreaming(lease);
-    await vi.waitFor(() => expect(store.isStreaming()).toBe(false));
-    runDelayedStart?.();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(store.getConnectedJobId()).toBeUndefined();
   });
 });

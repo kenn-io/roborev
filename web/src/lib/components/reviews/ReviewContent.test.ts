@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ReviewJob } from "../../api/generated/models";
-import { makeTestAppRuntime } from "../../testing/runtime";
+import { makeSettings } from "../../testing/fixtures";
 import ReviewContent from "./ReviewContent.svelte";
 
 const state = vi.hoisted(() => ({
@@ -12,6 +13,7 @@ const state = vi.hoisted(() => ({
   notFound: false,
   status: "done",
   error: "",
+  loadError: null as string | null,
   job: {} as Partial<ReviewJob>,
   daemonSignIn: "",
   automaticAgent: "codex",
@@ -19,13 +21,19 @@ const state = vi.hoisted(() => ({
   getSettings: vi.fn(),
   putSettings: vi.fn(),
   recheck: vi.fn(),
+  loadReview: vi.fn(),
+  loadComponent: vi.fn(),
 }));
+
 vi.mock("../../api/generated/web-ui/web-ui", () => ({
   getWebSettings: state.getSettings,
   putWebSettings: state.putSettings,
 }));
-const runtime = makeTestAppRuntime();
-vi.mock("../../runtime/context", () => ({ getAppRuntime: () => runtime }));
+
+vi.mock("../../utils/review-content", () => ({
+  loadReviewContentComponent: state.loadComponent,
+}));
+
 // Reactive, so a test can select another review while one is shown.
 const selected = new SvelteMap<"id", number>();
 const errorReports = vi.hoisted(() => vi.fn());
@@ -47,24 +55,28 @@ vi.mock("../../stores/context", () => ({
       isReviewNotFound: () => state.notFound,
       reportRendererFailure: errorReports,
       retryRenderer: rendererRetries,
+      getSelectedJobId: () => selected.get("id") ?? state.job.id ?? 42,
+      loadReview: state.loadReview,
       getSelectedJob: () => ({
         ...state.job,
         id: selected.get("id") ?? state.job.id,
         status: state.status,
         error: state.error,
       }),
-      getError: () => null,
+      getError: () => state.loadError,
     },
   }),
 }));
 
-vi.mock("@kenn-io/roborev-ui/review-content", () => {
-  throw new Error("chunk unavailable");
+beforeEach(() => {
+  state.loadComponent
+    .mockReset()
+    .mockRejectedValue(new Error("chunk unavailable"));
 });
 
 afterEach(() => {
-  cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   errorReports.mockReset();
   rendererRetries.mockReset();
   state.output = "## Review output";
@@ -72,6 +84,7 @@ afterEach(() => {
   state.notFound = false;
   state.status = "done";
   state.error = "";
+  state.loadError = null;
   state.job = {};
   state.daemonSignIn = "";
   state.automaticAgent = "codex";
@@ -80,22 +93,11 @@ afterEach(() => {
   state.getSettings.mockReset();
   state.putSettings.mockReset();
   state.recheck.mockReset();
+  state.loadReview.mockReset();
 });
 
 const codexSignIn = "codex isn't signed in. Run `codex login`.";
 const switchError = "Couldn't switch the review agent. Try again.";
-
-function settings(reviewAgent = "codex", defaultAgent = "codex") {
-  return {
-    review: { agent: reviewAgent, model: "", reasoning: "" },
-    default_agent: defaultAgent,
-    agents: [
-      { name: "codex", available: true, sign_in_needed: true },
-      { name: "claude-code", available: true },
-    ],
-    overrides: [],
-  };
-}
 
 function failOnSignIn(job: Partial<ReviewJob> = {}) {
   state.output = "";
@@ -103,7 +105,14 @@ function failOnSignIn(job: Partial<ReviewJob> = {}) {
   state.status = "failed";
   state.error = `${codexSignIn}\n\nDetails: exit status 1`;
   state.job = { id: 7, job_type: "review", ...job };
-  state.getSettings.mockResolvedValue(settings());
+  state.getSettings.mockResolvedValue(
+    makeSettings({
+      agents: [
+        { name: "codex", available: true, sign_in_needed: true },
+        { name: "claude-code", available: true },
+      ],
+    }),
+  );
   state.putSettings.mockResolvedValue({});
 }
 
@@ -131,6 +140,46 @@ describe("ReviewContent", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(errorReports).not.toHaveBeenCalled();
+  });
+
+  it("keeps the failure reason and load error visible after the rich renderer loads", async () => {
+    const loaded = Promise.withResolvers<void>();
+    state.loadComponent.mockImplementation(async () => {
+      loaded.resolve();
+      return () => {};
+    });
+    vi.stubGlobal(
+      "requestIdleCallback",
+      (callback: IdleRequestCallback): number => {
+        callback({ didTimeout: false, timeRemaining: () => 50 });
+        return 1;
+      },
+    );
+    vi.stubGlobal("cancelIdleCallback", vi.fn());
+
+    state.output = "";
+    state.notFound = true;
+    state.status = "failed";
+    state.error = "provider rejected the request";
+    const first = render(ReviewContent);
+    await loaded.promise;
+    await tick();
+    expect(screen.getByRole("alert")).toHaveTextContent("Review failed");
+    expect(screen.getByRole("alert")).toHaveTextContent(state.error);
+    first.unmount();
+
+    state.loadError = "Failed to load review";
+    state.output = "Existing review output";
+    state.status = "done";
+    state.notFound = false;
+    const second = render(ReviewContent);
+    await tick();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Failed to load review",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(state.loadReview).toHaveBeenCalledExactlyOnceWith(42);
+    second.unmount();
   });
 
   it("shows why a failed review produced no output without counting the agent failure", async () => {
@@ -202,124 +251,17 @@ describe("ReviewContent", () => {
     );
   });
 
-  it("offers to switch a failed Codex review when the daemon reports another agent", async () => {
+  it("wires AgentOffer to switch agents, rerun the failed job, and recheck daemon agents", async () => {
     failOnSignIn();
     state.daemonSignIn = "gemini isn't signed in.";
     render(ReviewContent);
 
-    expect(await offerButton()).toBeEnabled();
-  });
-
-  it("switches agents, then reruns the failed review with the new one", async () => {
-    failOnSignIn();
-    state.getSettings.mockResolvedValue({
-      ...settings(),
-      model_suggestions: { codex: ["previous-model"] },
-      inherited_analysis_model_agent: "codex",
-      analysis_model_override_agents: ["codex"],
-    });
-    render(ReviewContent);
-
-    const button = await offerButton();
-    expect(
-      screen.getByText(
-        "claude-code is also installed. Reviewing with it makes it your " +
-          "default review agent and clears your review model settings.",
-      ),
-    ).toBeInTheDocument();
-    await fireEvent.click(button);
+    await fireEvent.click(await offerButton());
 
     await vi.waitFor(() =>
       expect(state.rerun).toHaveBeenCalledWith(7, "claude-code"),
     );
-    const update = state.putSettings.mock.calls[0]?.[0];
-    expect(update.review).toEqual({
-      agent: "claude-code",
-      model: "",
-      reasoning: "",
-    });
-    expect(update).not.toHaveProperty("model_suggestions");
-    expect(update).not.toHaveProperty("inherited_analysis_model_agent");
-    expect(update).not.toHaveProperty("analysis_model_override_agents");
     expect(state.recheck).toHaveBeenCalledOnce();
-  });
-
-  it("only reruns when the offered agent became the default", async () => {
-    failOnSignIn();
-    render(ReviewContent);
-    const button = await offerButton();
-    state.getSettings.mockResolvedValue(settings("claude"));
-
-    await fireEvent.click(button);
-
-    await vi.waitFor(() =>
-      expect(state.rerun).toHaveBeenCalledWith(7, "claude-code"),
-    );
-    expect(state.putSettings).not.toHaveBeenCalled();
-  });
-
-  it("keeps a default changed after the button appeared", async () => {
-    failOnSignIn();
-    render(ReviewContent);
-    const button = await offerButton();
-    state.getSettings.mockResolvedValue(settings("gemini"));
-
-    await fireEvent.click(button);
-
-    await vi.waitFor(() => expect(button).not.toBeInTheDocument());
-    expect(state.putSettings).not.toHaveBeenCalled();
-    expect(state.rerun).not.toHaveBeenCalled();
-  });
-
-  it("has no switch button once the failed agent is signed in again", async () => {
-    failOnSignIn();
-    state.getSettings.mockResolvedValue({
-      ...settings(),
-      agents: [
-        { name: "codex", available: true },
-        { name: "claude-code", available: true },
-      ],
-    });
-    render(ReviewContent);
-    await new Promise((resolve) => setTimeout(resolve));
-
-    expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
-  });
-
-  // The daemon names no automatic agent when watched repositories differ.
-  it.each(["codex", ""])(
-    "offers to switch when reviews inherit the default agent %j",
-    async (defaultAgent) => {
-      failOnSignIn();
-      state.getSettings.mockResolvedValue(settings("", defaultAgent));
-      state.automaticAgent = "";
-      render(ReviewContent);
-
-      expect(await offerButton()).toBeEnabled();
-    },
-  );
-
-  it("has no switch button when the inherited default is a third agent", async () => {
-    failOnSignIn();
-    state.getSettings.mockResolvedValue(settings("", "gemini"));
-    render(ReviewContent);
-    await new Promise((resolve) => setTimeout(resolve));
-
-    expect(screen.queryByRole("button", { name: /Review with/ })).toBeNull();
-  });
-
-  it("keeps an inherited default changed after the button appeared", async () => {
-    failOnSignIn();
-    state.getSettings.mockResolvedValue(settings(""));
-    render(ReviewContent);
-    const button = await offerButton();
-    state.getSettings.mockResolvedValue(settings("", "gemini"));
-
-    await fireEvent.click(button);
-
-    await vi.waitFor(() => expect(button).not.toBeInTheDocument());
-    expect(state.putSettings).not.toHaveBeenCalled();
-    expect(state.rerun).not.toHaveBeenCalled();
   });
 
   it.each(["default", "exhaustive"])(
