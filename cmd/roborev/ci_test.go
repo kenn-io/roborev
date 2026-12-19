@@ -1384,33 +1384,27 @@ func TestPostGitLabCIComment_CreatesNewNote(t *testing.T) {
 	assert.Contains(t, api.createdBodies[0], "review body")
 }
 
-func TestPostGitLabCIComment_UpsertUpdatesExistingNote(t *testing.T) {
-	api := &stubGitLabNotesAPI{
-		existingNotes: []map[string]any{
-			{"id": 42, "body": glpkg.CommentMarker + "\nold"},
-		},
+func TestPostGitLabCIComment_ExistingNote(t *testing.T) {
+	for _, upsert := range []bool{true, false} {
+		t.Run(fmt.Sprintf("upsert=%v", upsert), func(t *testing.T) {
+			api := &stubGitLabNotesAPI{
+				existingNotes: []map[string]any{
+					{"id": 42, "body": glpkg.CommentMarker + "\nold"},
+				},
+			}
+			api.start(t)
+
+			require.NoError(t, postGitLabCIComment(
+				t.Context(), ciReviewOpts{}, "review body", upsert, "", stubMRRef))
+			written, untouched := api.createdBodies, api.updatedBodies
+			if upsert {
+				written, untouched = api.updatedBodies, api.createdBodies
+			}
+			require.Len(t, written, 1)
+			assert.Empty(t, untouched)
+			assert.Contains(t, written[0], "review body")
+		})
 	}
-	api.start(t)
-
-	require.NoError(t, postGitLabCIComment(
-		t.Context(), ciReviewOpts{}, "review body", true, "", stubMRRef))
-	require.Len(t, api.updatedBodies, 1)
-	assert.Empty(t, api.createdBodies)
-	assert.Contains(t, api.updatedBodies[0], "review body")
-}
-
-func TestPostGitLabCIComment_WithoutUpsertIgnoresExistingNote(t *testing.T) {
-	api := &stubGitLabNotesAPI{
-		existingNotes: []map[string]any{
-			{"id": 42, "body": glpkg.CommentMarker + "\nold"},
-		},
-	}
-	api.start(t)
-
-	require.NoError(t, postGitLabCIComment(
-		t.Context(), ciReviewOpts{}, "review body", false, "", stubMRRef))
-	require.Len(t, api.createdBodies, 1)
-	assert.Empty(t, api.updatedBodies)
 }
 
 func TestPostGitLabCIComment_UsesExplicitFlagsOverEnv(t *testing.T) {

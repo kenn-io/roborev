@@ -620,18 +620,30 @@ func TestInitNoDaemonWithAgentCreatesCommentedRepoConfig(t *testing.T) {
 	}
 }
 
-func TestInitNoDaemonEnsuresDefaultSnapshotDirGitignored(t *testing.T) {
-	repo := initNoDaemonSetup(t)
-	setupMockServer(t, okHandler)
+func TestInitNoDaemonEnsuresSnapshotDirGitignored(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, dir string
+	}{
+		{"default", "", ".roborev"},
+		{"configured", "snapshot_dir = \"var/roborev\"\n", "var/roborev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := initNoDaemonSetup(t)
+			if tc.config != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Root, ".roborev.toml"), []byte(tc.config), 0o644))
+			}
+			setupMockServer(t, okHandler)
 
-	require.NoError(t, runInit("--no-daemon"))
+			require.NoError(t, runInit("--no-daemon"))
 
-	data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "# roborev snapshots\n/.roborev/\n")
+			data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "# roborev snapshots\n/"+tc.dir+"/\n")
 
-	check := exec.CommandContext(t.Context(), "git", "-C", repo.Root, "check-ignore", "--quiet", "--no-index", ".roborev/roborev-snapshot-x/file.diff")
-	require.NoError(t, check.Run())
+			check := exec.CommandContext(t.Context(), "git", "-C", repo.Root, "check-ignore", "--quiet", "--no-index", tc.dir+"/roborev-snapshot-x/file.diff")
+			require.NoError(t, check.Run())
+		})
+	}
 }
 
 func TestInitNoDaemonWithBinaryInstallsHooksUsingSpecifiedBinary(t *testing.T) {
@@ -647,25 +659,6 @@ func TestInitNoDaemonWithBinaryInstallsHooksUsingSpecifiedBinary(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(content), fmt.Sprintf("ROBOREV=%q", binPath))
 	}
-}
-
-func TestInitNoDaemonEnsuresConfiguredSnapshotDirGitignored(t *testing.T) {
-	repo := initNoDaemonSetup(t)
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repo.Root, ".roborev.toml"),
-		[]byte("snapshot_dir = \"var/roborev\"\n"),
-		0o644,
-	))
-	setupMockServer(t, okHandler)
-
-	require.NoError(t, runInit("--no-daemon"))
-
-	data, err := os.ReadFile(filepath.Join(repo.Root, ".gitignore"))
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "# roborev snapshots\n/var/roborev/\n")
-
-	check := exec.CommandContext(t.Context(), "git", "-C", repo.Root, "check-ignore", "--quiet", "--no-index", "var/roborev/roborev-snapshot-x/file.diff")
-	require.NoError(t, check.Run())
 }
 
 func TestInitNoDaemonLeavesExistingSnapshotIgnoreRuleAlone(t *testing.T) {

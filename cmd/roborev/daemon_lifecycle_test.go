@@ -37,32 +37,6 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
-func TestGetDaemonEndpointAvoidsDefaultDaemonPortInTests(t *testing.T) {
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	if !procutil.IsGoTestBinaryPath(exe) {
-		t.Skipf("expected go test binary path, got %q", exe)
-	}
-
-	origServerAddr := serverAddr
-	origParsed := parsedServerEndpoint
-	origGetAnyRunningDaemon := getAnyRunningDaemon
-	serverAddr = ""
-	parsedServerEndpoint = nil
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return nil, os.ErrNotExist
-	}
-	t.Cleanup(func() {
-		serverAddr = origServerAddr
-		parsedServerEndpoint = origParsed
-		getAnyRunningDaemon = origGetAnyRunningDaemon
-	})
-
-	got := getDaemonEndpoint()
-	assert.Equal(t, "tcp", got.Network)
-	assert.Equal(t, "127.0.0.1:1", got.Address)
-}
-
 func TestGetDaemonEndpointIgnoresCachedDefaultFromEmptyServerFlagInTests(t *testing.T) {
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -783,75 +757,53 @@ func TestStartDaemonTakeoverAfterTransientReady(t *testing.T) {
 }
 
 func TestDaemonSearchLegacyAPIKeyEnvMissingCredentialStartsLexical(t *testing.T) {
-	var requests atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(401)
-	}))
-	defer provider.Close()
-	t.Setenv("ROBOREV_TEST_LEGACY_EMBEDDING_KEY", "")
+	for _, tc := range []struct {
+		name, envName, wantSource, wantReason string
+	}{
+		{"unset variable", "ROBOREV_TEST_LEGACY_EMBEDDING_KEY", "env:ROBOREV_TEST_LEGACY_EMBEDDING_KEY", `api_key = { env = "ROBOREV_TEST_LEGACY_EMBEDDING_KEY" }`},
+		{"empty variable name", "", "", `api_key = { env = "NAME" }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(401)
+			}))
+			defer provider.Close()
+			if tc.envName != "" {
+				t.Setenv(tc.envName, "")
+			}
 
-	cfgPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, `[search.embeddings]
+			cfgPath := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, `[search.embeddings]
 base_url = %q
 model = "test"
 dims = 2
-api_key_env = "ROBOREV_TEST_LEGACY_EMBEDDING_KEY"
+api_key_env = %q
 trust_private_network = true
-`, provider.URL), 0o600))
+`, provider.URL, tc.envName), 0o600))
 
-	cfg, err := config.LoadGlobalFrom(cfgPath)
-	require.NoError(t, err)
+			cfg, err := config.LoadGlobalFrom(cfgPath)
+			require.NoError(t, err)
 
-	dbPath := filepath.Join(t.TempDir(), "reviews.db")
-	db, err := storage.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+			dbPath := filepath.Join(t.TempDir(), "reviews.db")
+			db, err := storage.Open(dbPath)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, search.Close()) })
+			search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, search.Close()) })
 
-	health := search.reconciler.Health()
-	assert.Equal(t, "missing", health.Credential)
-	assert.Equal(t, "env:ROBOREV_TEST_LEGACY_EMBEDDING_KEY", health.CredentialSource)
-	assert.Contains(t, health.CredentialReason, `api_key = { env = "ROBOREV_TEST_LEGACY_EMBEDDING_KEY" }`)
-	assert.Zero(t, requests.Load())
-}
-
-func TestDaemonSearchEmptyLegacyAPIKeyEnvReportsMissing(t *testing.T) {
-	var requests atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(401)
-	}))
-	defer provider.Close()
-
-	cfgPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, `[search.embeddings]
-base_url = %q
-model = "test"
-dims = 2
-api_key_env = ""
-trust_private_network = true
-`, provider.URL), 0o600))
-
-	cfg, err := config.LoadGlobalFrom(cfgPath)
-	require.NoError(t, err)
-
-	dbPath := filepath.Join(t.TempDir(), "reviews.db")
-	db, err := storage.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-
-	search, err := newDaemonSearch(t.Context(), db, dbPath, cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, search.Close()) })
-
-	health := search.reconciler.Health()
-	assert.Equal(t, "missing", health.Credential)
-	assert.Contains(t, health.CredentialReason, `api_key = { env = "NAME" }`)
-	assert.Zero(t, requests.Load())
+			health := search.reconciler.Health()
+			assert.Equal(t, "missing", health.Credential)
+			if tc.wantSource != "" {
+				assert.Equal(t, tc.wantSource, health.CredentialSource)
+			}
+			assert.Contains(t, health.CredentialReason, tc.wantReason)
+			assert.Zero(t, requests.Load())
+		})
+	}
 }
 
 func TestLogGlobalConfigDiagnosticsLogsDeprecationsAndUnknownKeys(t *testing.T) {

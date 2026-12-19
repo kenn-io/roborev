@@ -776,39 +776,39 @@ func TestSetConfigKeyRepoConfigPreservesExplicitEmptyFixCommitMetadata(t *testin
 	assert.Empty(t, coAuthors)
 }
 
-func TestSetConfigKeyRepoConfigWritesComments(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, ".roborev.toml")
-
-	require.NoError(t, setConfigKey(path, "agent", "claude-code", false), "setConfigKey repo")
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err, "read config")
-	got := string(data)
-
-	for _, want := range []string{
-		"# Default agent for this repo when no workflow-specific agent is set.\n",
-		"agent = 'claude-code'",
+func TestSetConfigKeyWritesComments(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		path       func(*testing.T) string
+		key, value string
+		global     bool
+		want       []string
+	}{
+		{
+			name: "repo", path: func(t *testing.T) string { return filepath.Join(t.TempDir(), ".roborev.toml") },
+			key: "agent", value: "claude-code",
+			want: []string{"# Default agent for this repo when no workflow-specific agent is set.\n", "agent = 'claude-code'"},
+		},
+		{
+			name: "global", path: setupConfigFile, key: "default_agent", value: "codex", global: true,
+			want: []string{
+				"# Default agent when no workflow-specific agent is set.\n",
+				"default_agent = 'codex'",
+				"# Hide closed reviews by default in the TUI queue.\n",
+			},
+		},
 	} {
-		require.Contains(t, got, want, "repo config missing %q:\n%s", want, got)
-	}
-}
+		t.Run(tc.name, func(t *testing.T) {
+			path := tc.path(t)
+			require.NoError(t, setConfigKey(path, tc.key, tc.value, tc.global), "setConfigKey")
 
-func TestSetConfigKeyGlobalWritesComments(t *testing.T) {
-	path := setupConfigFile(t)
-
-	require.NoError(t, setConfigKey(path, "default_agent", "codex", true), "setConfigKey")
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err, "read config")
-	got := string(data)
-
-	for _, want := range []string{
-		"# Default agent when no workflow-specific agent is set.\n",
-		"default_agent = 'codex'",
-		"# Hide closed reviews by default in the TUI queue.\n",
-	} {
-		require.Contains(t, got, want, "global config missing %q:\n%s", want, got)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err, "read config")
+			got := string(data)
+			for _, want := range tc.want {
+				require.Contains(t, got, want, "config missing %q:\n%s", want, got)
+			}
+		})
 	}
 }
 
