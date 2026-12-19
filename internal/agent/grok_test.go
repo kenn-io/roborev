@@ -284,7 +284,7 @@ func TestGrokReviewWithMockCLI(t *testing.T) {
 				argsFile = filepath.Join(t.TempDir(), "args")
 				script := `#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
-printf '%s\n' "$@" > '` + argsFile + `'
+printf '%s\0' "$@" > '` + argsFile + `'
 prompt=""
 prev=""
 for arg in "$@"; do
