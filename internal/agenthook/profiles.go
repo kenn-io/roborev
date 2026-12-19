@@ -113,6 +113,18 @@ func LocalProfileDisplayName(agent kitagenthook.Agent) (string, bool) {
 }
 
 func profileInstalled(agent kitagenthook.Agent) bool {
+	if agent == kitagenthook.AgentOmp && os.Getenv("PI_CODING_AGENT_DIR") != "" {
+		for _, executable := range profileExecutables[agent] {
+			if _, err := pathenv.LookPath(executable); err == nil {
+				return true
+			}
+		}
+		path, err := kitagenthook.ConfigPath(agent)
+		if err != nil || path == "" {
+			return false
+		}
+		return skills.OmpProfileSelected() || ompExtensionOwned(path)
+	}
 	if agent == kitagenthook.AgentPi {
 		if os.Getenv("PI_CODING_AGENT_DIR") != "" && skills.OmpProfileSelected() {
 			return false
@@ -167,4 +179,15 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 	}
 	info, err := os.Stat(filepath.Dir(path))
 	return err == nil && info.IsDir()
+}
+
+func ompExtensionOwned(path string) bool {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	text := string(body)
+	return strings.Contains(text, "// agenthook:begin") &&
+		strings.Contains(text, "--source=roborev-agent-hook") &&
+		strings.Contains(text, `"omp"`)
 }

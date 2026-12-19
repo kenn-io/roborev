@@ -323,3 +323,22 @@ func TestSelectProfilesDetectsInstalledOmpExtensionWithoutExecutable(t *testing.
 	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentOmp}, agents)
 	assert.NoFileExists(t, filepath.Join(agentDir, "extensions", "agenthook.js"))
 }
+
+func TestSelectProfilesIgnoresSharedSkillsWithoutHarnessExtension(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+		t.Setenv(name, filepath.Join(root, "agent-homes", name))
+	}
+	t.Setenv("PATH", filepath.Join(root, "empty-bin"))
+	agentDir := filepath.Join(root, "shared-agent")
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "extensions"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "skills", "roborev-fix"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(agentDir, "skills", "roborev-fix", "SKILL.md"), []byte("skill"), 0o644))
+
+	_, err := SelectProfiles("")
+	require.ErrorContains(t, err, "no installed coding agents")
+}

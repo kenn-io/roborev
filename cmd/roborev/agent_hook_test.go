@@ -428,6 +428,28 @@ func TestRunAgentHookFailsOpenWhenDaemonUnavailable(t *testing.T) {
 	assert.Contains(t, stderr.String(), "daemon unavailable")
 }
 
+func TestLocalAgentHookReportsDaemonFailure(t *testing.T) {
+	oldPost := postAgentHook
+	postAgentHook = func(context.Context, string, agenthook.Request) (agenthook.Response, error) {
+		return agenthook.Response{}, errors.New("daemon unavailable")
+	}
+	t.Cleanup(func() { postAgentHook = oldPost })
+
+	var stdout, stderr bytes.Buffer
+	err := runLocalAgentHook(
+		kitagenthook.AgentPi,
+		agenthook.DefaultOptions(),
+		strings.NewReader(`{"session_id":"session-1","hook_event_name":"Stop"}`),
+		&stdout,
+		&stderr,
+	)
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{}`, stdout.String())
+	assert.Contains(t, stderr.String(), "roborev Pi hook error:")
+	assert.Contains(t, stderr.String(), "daemon unavailable")
+}
+
 func TestRunAgentHookStaysQuietInsideRoborevAgents(t *testing.T) {
 	t.Setenv(roborevagent.HookSuppressEnv, "1")
 	oldPost := postAgentHook

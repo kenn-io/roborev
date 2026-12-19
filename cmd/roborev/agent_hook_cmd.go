@@ -144,7 +144,7 @@ func runLocalAgentHook(agent kitagenthook.Agent, opts agenthook.Options, stdin i
 		Instruction:           instruction,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "roborev %s: %v\n", displayName, err)
+		fmt.Fprintf(stderr, "roborev %s hook error: %v\n", displayName, err)
 		return json.MarshalWrite(stdout, map[string]any{})
 	}
 	if !resp.Triggered && resp.Diagnosis != "" {

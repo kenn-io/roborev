@@ -64,7 +64,7 @@ function runCommand(payload, timeout, collect, signal) {
 				}
 			}
 			stdout = [];
-			resolve({ failure: failure && detail ? `${failure}: ${detail}` : failure, response });
+			resolve({ failure: failure && detail ? `${failure}: ${detail}` : failure, response, stderr: detail });
 		};
 		const kill = () => {
 			try {
@@ -157,12 +157,35 @@ export default function (pi) {
 	// Claude's stop_hook_active semantics: true while the current continuation
 	// was caused by a Stop reminder, cleared by the next interactive prompt.
 	let stopHookActive = false;
+	let lastNotifiedFailure = "";
 	const timeoutFor = (event) => config.timeouts?.[event] ?? defaultTimeoutSeconds;
 
 	const notify = (ctx, error) => {
 		try {
 			ctx.ui?.notify?.(`roborev: ${error}`, "error");
 		} catch {}
+	};
+
+	// Keep successful hook diagnostics visible in the status bar for
+	// inspection, but only notify on actionable daemon errors. Routine
+	// reminder-check diagnoses would otherwise pop up on every event.
+	const handleDiagnostics = (ctx, stderr) => {
+		const text = (stderr || "").trim();
+		if (!text) {
+			lastNotifiedFailure = "";
+			return;
+		}
+		const firstLine = text.split(/\r?\n/)[0].slice(0, 200);
+		try {
+			ctx.ui?.setStatus?.("roborev", firstLine);
+		} catch {}
+		if (!/(?:^|\n)roborev [^:\n]+ hook error: /.test(text)) {
+			lastNotifiedFailure = "";
+			return;
+		}
+		if (text === lastNotifiedFailure) return;
+		lastNotifiedFailure = text;
+		if (!ctx.signal?.aborted) notify(ctx, text.replace(/^roborev [^:\n]+ hook error:\s*/, ""));
 	};
 	// Subagents run Pi in json or print mode with global extensions loaded;
 	// only the interactive session is one the user can resume.
@@ -206,7 +229,7 @@ export default function (pi) {
 				...sessionFields(ctx),
 				prompt: event.prompt,
 			};
-			const { failure, response } = await runCommand(
+			const { failure, response, stderr } = await runCommand(
 				payload,
 				timeoutFor("UserPromptSubmit"),
 				true,
@@ -216,6 +239,7 @@ export default function (pi) {
 				if (!ctx.signal?.aborted) notify(ctx, failure);
 				return undefined;
 			}
+			handleDiagnostics(ctx, stderr);
 			const context = additionalContextOf(response);
 			if (!context) return undefined;
 			return {
@@ -240,13 +264,17 @@ export default function (pi) {
 				tool_use_id: event.toolCallId,
 				tool_input: event.input ?? {},
 			};
-			const { failure } = await runCommand(
+			const { failure, stderr } = await runCommand(
 				payload,
 				timeoutFor("PreToolUse"),
 				false,
 				ctx.signal,
 			);
-			if (failure && !ctx.signal?.aborted) notify(ctx, failure);
+			if (failure) {
+				if (!ctx.signal?.aborted) notify(ctx, failure);
+				return undefined;
+			}
+			handleDiagnostics(ctx, stderr);
 			return undefined;
 		}),
 	);
@@ -276,11 +304,12 @@ export default function (pi) {
 			} else {
 				payload.tool_response = { content: event.content, details: event.details };
 			}
-			const { failure, response } = await runCommand(payload, timeoutFor(name), true, ctx.signal);
+			const { failure, response, stderr } = await runCommand(payload, timeoutFor(name), true, ctx.signal);
 			if (failure) {
 				if (!ctx.signal?.aborted) notify(ctx, failure);
 				return undefined;
 			}
+			handleDiagnostics(ctx, stderr);
 			const context = additionalContextOf(response);
 			if (context) {
 				pi.sendMessage({ customType, content: context, display: false }, { deliverAs: "steer" });
@@ -303,11 +332,12 @@ export default function (pi) {
 				stop_hook_active: stopHookActive,
 				...(lastAssistant ? { last_assistant_message: lastAssistant } : {}),
 			};
-			const { failure, response } = await runCommand(payload, timeoutFor("Stop"), true, ctx.signal);
+			const { failure, response, stderr } = await runCommand(payload, timeoutFor("Stop"), true, ctx.signal);
 			if (failure) {
 				if (!ctx.signal?.aborted) notify(ctx, failure);
 				return undefined;
 			}
+			handleDiagnostics(ctx, stderr);
 			const reminder = stopReminderOf(response);
 			if (!reminder) return undefined;
 			stopHookActive = true;

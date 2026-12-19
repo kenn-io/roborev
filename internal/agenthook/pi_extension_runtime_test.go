@@ -168,3 +168,103 @@ assert.equal(calls().length, beforeAbortCalls);
 assert.deepEqual(notified, []);
 console.log("PI_EXTENSION_RUNTIME_OK");
 `
+
+func TestPiExtensionRuntimeDiagnostics(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available")
+	}
+	dir := t.TempDir()
+	fakePath := filepath.Join(dir, "fake-roborev.mjs")
+	extPath := filepath.Join(dir, "agenthook.mjs")
+	harnessPath := filepath.Join(dir, "harness.mjs")
+	require.NoError(t, os.WriteFile(fakePath, []byte(piDiagnosticsResponder), 0o600))
+	data, err := renderPiExtension(PiExtensionConfig{Argv: []string{node, fakePath}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(extPath, data, 0o600))
+	require.NoError(t, os.WriteFile(harnessPath, []byte(piDiagnosticsHarness), 0o600))
+
+	cmd := exec.CommandContext(t.Context(), node, harnessPath, extPath)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+}
+
+const piDiagnosticsResponder = `
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+if (payload.hook_event_name === "UserPromptSubmit") {
+	process.stderr.write('roborev Pi: repo "demo": 0 open failed review job(s), 0 unacknowledged, threshold 1\n');
+	process.stdout.write("{}");
+} else if (payload.hook_event_name === "PostToolUseFailure") {
+	process.stderr.write('roborev Pi hook error: Post "http://127.0.0.1:7373/api/agent-hook/event": daemon not running (no responsive daemon found)\n');
+	process.stdout.write("{}");
+} else if (payload.hook_event_name === "PostToolUse") {
+	process.stdout.write(JSON.stringify({ additionalContext: "OK" }));
+} else {
+	process.stdout.write("{}");
+}
+`
+
+const piDiagnosticsHarness = `
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const [extPath] = process.argv.slice(2);
+const mod = await import(pathToFileURL(extPath).href);
+const handlers = new Map();
+const notified = [];
+const statuses = [];
+const pi = {
+	on(name, handler) {
+		if (!handlers.has(name)) handlers.set(name, []);
+		handlers.get(name).push(handler);
+	},
+	sendMessage() {},
+};
+mod.default(pi);
+const ui = {
+	notify: (message, level) => notified.push({ message, level }),
+	setStatus: (key, text) => statuses.push({ key, text }),
+};
+const ctx = {
+	mode: "tui",
+	cwd: process.cwd(),
+	sessionManager: { getSessionId: () => "pi-session", getSessionFile: () => "C:/x.jsonl" },
+	ui,
+};
+const fire = async (name, event) => {
+	let result;
+	for (const handler of handlers.get(name) ?? []) {
+		const value = await handler(event, ctx);
+		if (value !== undefined) result = value;
+	}
+	return result;
+};
+const toolResult = (isError) => ({
+	toolName: "bash",
+	toolCallId: "call",
+	input: { command: "echo hi" },
+	content: [{ type: "text", text: "boom" }],
+	details: { exitCode: isError ? 1 : 0 },
+	isError,
+});
+
+await fire("before_agent_start", { messageType: "user", prompt: "check" });
+assert.equal(notified.length, 0);
+assert.equal(statuses.at(-1).key, "roborev");
+assert.match(statuses.at(-1).text, /0 open failed review job/);
+
+await fire("tool_result", toolResult(true));
+assert.equal(notified.length, 1);
+assert.match(notified[0].message, /daemon not running/);
+
+await fire("tool_result", toolResult(true));
+assert.equal(notified.length, 1);
+
+await fire("tool_result", toolResult(false));
+assert.equal(notified.length, 1);
+await fire("tool_result", toolResult(true));
+assert.equal(notified.length, 2);
+
+console.log("PI_EXTENSION_DIAGNOSTICS_OK");
+`
