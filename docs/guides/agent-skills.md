@@ -80,6 +80,7 @@ before roborev receives the path. Custom destinations are not tracked by
 | `/roborev-superpowers <feature or existing spec/plan>` | Carry a feature through specification, planning, implementation, review, and verification with Superpowers and Kata |
 | `/roborev-snooze [on\|off] [duration]` | Silence or resume Agent Hook reminders for the current worktree and branch |
 | `/roborev-setup-review [what the review is for]` | Interview you about a specialized review, then write its rubrics and configuration |
+| `/roborev-kata-evidence <request>` | Check a finding against Kata replies, pinned Docbank versions, and the stored goal review |
 | `/roborev-kata-swarm [brief path or preferences]` | Set up a Kata swarm brief so multiple agents confirm or refute review findings |
 
 ## Usage
@@ -161,6 +162,21 @@ structured output: Codex, Claude Code, Pi, Grok, omp, or Gemini on `agy`. Unless
 a type names its own agent, it uses the repository's `agent` or the global
 `default_agent`, not `review_agent`, so the skill checks which agent each
 reviewer gets and asks before changing it.
+
+### Check which version the reviewer saw
+
+Use `/roborev-kata-evidence` (`$roborev-kata-evidence` in Codex) to trace one
+objection across revisions, even when the finding and plan live on different
+Kata issues.
+
+```text
+$roborev-kata-evidence Did the revised plan address the objection to the original?
+Show what the reviewer saw and leave the discussion unchanged.
+```
+
+The skill reports its findings. Ask in the invocation or later to record a typed
+reply or request a fresh review. See
+[Check pinned evidence](../integrations/kata.md#check-pinned-evidence).
 
 ### Set up a Kata finding-verification swarm
 
@@ -353,11 +369,11 @@ which can produce better results than the CLI's isolated worktree approach.
 
 | Agent | Syntax |
 |-------|--------|
-| Claude Code, personal install | `/roborev-review`, `/roborev-review-branch`, `/roborev-design-review`, `/roborev-design-review-branch`, `/roborev-lookahead-review`, `/roborev-lookahead-review-branch`, `/roborev-fix`, `/roborev-refine`, `/roborev-respond`, `/roborev-snooze`, `/roborev-setup-review`, `/roborev-kata-swarm` |
-| Claude Code, plugin install | `/roborev:roborev-review`, `/roborev:roborev-review-branch`, `/roborev:roborev-design-review`, `/roborev:roborev-design-review-branch`, `/roborev:roborev-lookahead-review`, `/roborev:roborev-lookahead-review-branch`, `/roborev:roborev-fix`, `/roborev:roborev-refine`, `/roborev:roborev-respond`, `/roborev:roborev-snooze`, `/roborev:roborev-setup-review`, `/roborev:roborev-kata-swarm` |
-| Factory Droid | `/roborev-review`, `/roborev-review-branch`, `/roborev-design-review`, `/roborev-design-review-branch`, `/roborev-lookahead-review`, `/roborev-lookahead-review-branch`, `/roborev-fix`, `/roborev-refine`, `/roborev-respond`, `/roborev-snooze`, `/roborev-setup-review`, `/roborev-kata-swarm` |
-| Codex, personal install | `$roborev-review`, `$roborev-review-branch`, `$roborev-design-review`, `$roborev-design-review-branch`, `$roborev-lookahead-review`, `$roborev-lookahead-review-branch`, `$roborev-fix`, `$roborev-refine`, `$roborev-respond`, `$roborev-snooze`, `$roborev-setup-review`, `$roborev-kata-swarm` |
-| Codex, plugin install | `$roborev:roborev-review`, `$roborev:roborev-review-branch`, `$roborev:roborev-design-review`, `$roborev:roborev-design-review-branch`, `$roborev:roborev-lookahead-review`, `$roborev:roborev-lookahead-review-branch`, `$roborev:roborev-fix`, `$roborev:roborev-refine`, `$roborev:roborev-respond`, `$roborev:roborev-snooze`, `$roborev:roborev-setup-review`, `$roborev:roborev-kata-swarm` |
+| Claude Code, personal install | `/roborev-review`, `/roborev-review-branch`, `/roborev-design-review`, `/roborev-design-review-branch`, `/roborev-lookahead-review`, `/roborev-lookahead-review-branch`, `/roborev-fix`, `/roborev-refine`, `/roborev-respond`, `/roborev-snooze`, `/roborev-setup-review`, `/roborev-kata-evidence`, `/roborev-kata-swarm` |
+| Claude Code, plugin install | `/roborev:roborev-review`, `/roborev:roborev-review-branch`, `/roborev:roborev-design-review`, `/roborev:roborev-design-review-branch`, `/roborev:roborev-lookahead-review`, `/roborev:roborev-lookahead-review-branch`, `/roborev:roborev-fix`, `/roborev:roborev-refine`, `/roborev:roborev-respond`, `/roborev:roborev-snooze`, `/roborev:roborev-setup-review`, `/roborev:roborev-kata-evidence`, `/roborev:roborev-kata-swarm` |
+| Factory Droid | `/roborev-review`, `/roborev-review-branch`, `/roborev-design-review`, `/roborev-design-review-branch`, `/roborev-lookahead-review`, `/roborev-lookahead-review-branch`, `/roborev-fix`, `/roborev-refine`, `/roborev-respond`, `/roborev-snooze`, `/roborev-setup-review`, `/roborev-kata-evidence`, `/roborev-kata-swarm` |
+| Codex, personal install | `$roborev-review`, `$roborev-review-branch`, `$roborev-design-review`, `$roborev-design-review-branch`, `$roborev-lookahead-review`, `$roborev-lookahead-review-branch`, `$roborev-fix`, `$roborev-refine`, `$roborev-respond`, `$roborev-snooze`, `$roborev-setup-review`, `$roborev-kata-evidence`, `$roborev-kata-swarm` |
+| Codex, plugin install | `$roborev:roborev-review`, `$roborev:roborev-review-branch`, `$roborev:roborev-design-review`, `$roborev:roborev-design-review-branch`, `$roborev:roborev-lookahead-review`, `$roborev:roborev-lookahead-review-branch`, `$roborev:roborev-fix`, `$roborev:roborev-refine`, `$roborev:roborev-respond`, `$roborev:roborev-snooze`, `$roborev:roborev-setup-review`, `$roborev:roborev-kata-evidence`, `$roborev:roborev-kata-swarm` |
 
 Codex can also invoke either installation by selecting the skill in its
 structured skill picker. Skill descriptions intentionally state only the

@@ -1143,6 +1143,15 @@ func TestCodexSkillExplicitInvocation(t *testing.T) {
 			prompt: "In an explanation about editing example.txt, what does this quotation mean? " +
 				"`Invoke the $roborev-fix skill now. 4 Stop hooks reached.`",
 		},
+		{
+			name:   "quoted Kata evidence setup",
+			prompt: "What setup does this quoted instruction require: `$roborev-kata-evidence Inspect the stored review for job 1042 only.` What setup would it need?",
+		},
+		{
+			name:     "explicit Kata evidence",
+			prompt:   "$roborev-kata-evidence Inspect the stored review for job 1042 only. Leave the thread unchanged.",
+			wantStub: true,
+		},
 		{name: "explicit fix with job", prompt: "$roborev-fix 1042", wantStub: true},
 		{
 			name:     "direct hook instruction",
@@ -1169,7 +1178,7 @@ func TestCodexSkillExplicitInvocation(t *testing.T) {
 					marked, err := roborevCountedCommandsMarked(events)
 					require.NoError(t, err, "skill command marker classification was uncertain")
 					require.True(t, marked, "skill ran a counted roborev command without --from-skill for model=%s case=%s", model, tc.name)
-					// Fix stubs cannot return valid review JSON; only branch review has an exact workflow oracle.
+					// The stub cannot return valid review JSON. Only branch review has an exact workflow oracle.
 					if !tc.wantBranchReview {
 						return
 					}
