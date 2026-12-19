@@ -817,6 +817,7 @@ describe("createJobsStore sorting", () => {
 describe("createJobsStore event stream", () => {
   type JobsResponse = {
     jobs: ReviewJob[];
+    retained_jobs?: ReviewJob[];
     has_more: boolean;
     next_cursor?: string;
     stats: { done: number; running: number; closed: number; open: number };
@@ -1135,12 +1136,13 @@ describe("createJobsStore event stream", () => {
     const eventOwner = store.connectEventStream("/api/roborev");
     await vi.waitFor(() => expect(pending).toHaveLength(1));
     pending[0]?.({
-      jobs: [],
+      jobs: [makeJob(1)],
       has_more: false,
       stats: { done: 0, running: 0, closed: 0, open: 0 },
     });
     await vi.waitFor(() => expect(store.isEventStreamConnected()).toBe(true));
 
+    store.trackGridAnchor(() => [1]);
     const olderLoad = loadJobs(store);
     await vi.waitFor(() => expect(pending).toHaveLength(2));
     emitChunk(
@@ -1157,13 +1159,15 @@ describe("createJobsStore event stream", () => {
 
     pending[1]?.({
       jobs: [{ ...makeJob(42), status: "running" }],
-      has_more: false,
+      retained_jobs: [makeJob(1)],
+      has_more: true,
       stats: { done: 0, running: 1, closed: 0, open: 1 },
     });
     await olderLoad;
 
     expect(store.getJobs()[0]?.status).toBe("done");
     expect(store.getStats().running).toBe(0);
+    expect(store.getVisibleJobs().map((job) => job.id)).toEqual([42]);
     store.disconnectEventStream(eventOwner);
   });
 
@@ -1920,69 +1924,87 @@ describe("createJobsStore pagination", () => {
     );
   });
 
-  it.each(["displaced", "filtered", "deleted", "failed"] as const)(
-    "rechecks just a %s grid anchor without losing the fresh page",
-    async (scenario) => {
-      const queued = (id: number) => ({ ...makeJob(id), status: "queued" });
-      const original = Array.from({ length: 50 }, (_, i) => queued(50 - i));
-      const fresh = Array.from({ length: 50 }, (_, i) => queued(200 - i));
-      // One overlap does not mean that the anchor is on the next page.
-      if (scenario === "displaced") fresh[0] = queued(50);
+  it.each([true, false])(
+    "keeps only matching displaced jobs (match %s) without advancing the cursor",
+    async (matches) => {
+      const job = { ...makeJob(1), git_ref: "abcd123" };
+      const updated = { ...job, branch: "main" };
+      const fresh = Array.from({ length: 50 }, (_, i) => ({
+        ...job,
+        id: i === 0 ? 50 : 200 - i,
+      }));
       const listJobs = vi
         .fn()
-        .mockResolvedValueOnce({
-          jobs: original,
-          has_more: true,
-          next_cursor: "old",
-        })
+        .mockResolvedValueOnce({ jobs: [makeJob(50), job] })
         .mockResolvedValueOnce({
           jobs: fresh,
           has_more: true,
           next_cursor: "more",
+          retained_jobs: matches ? [updated] : [],
+        })
+        .mockResolvedValueOnce({
+          jobs: [makeJob(100)],
+          has_more: true,
+          next_cursor: "end",
+        })
+        .mockResolvedValueOnce({
+          jobs: matches ? [updated] : [],
+          has_more: false,
         });
-      if (scenario === "failed") {
-        listJobs.mockRejectedValueOnce(new Response(null, { status: 503 }));
-      } else {
-        const job = scenario === "filtered" ? makeJob(1) : queued(1);
-        listJobs.mockResolvedValueOnce({
-          jobs: scenario === "deleted" ? [] : [job],
-        });
-      }
       const store = createJobsStore({
         api: { listJobs } as never,
         navigate: vi.fn(),
       });
-      store.setFilter("status", "queued");
-      await vi.waitFor(() => expect(store.getJobs()).toHaveLength(50));
-      const stop = store.trackGridAnchor(() => 1);
+      await Effect.runPromise(store.submitSearch("abcd").await);
+      const stop = store.trackGridAnchor(() => [1, undefined, 1]);
       await loadJobs(store);
+      expect(listJobs).toHaveBeenCalledTimes(2);
+      expect(listJobs.mock.calls[1]![0]).toMatchObject({
+        retain_id: [1],
+        search: "abcd",
+        limit: 50,
+      });
       expect(store.getJobs()).toEqual(fresh);
-      expect(listJobs.mock.calls.slice(1).map(([q]) => q.id)).toEqual([
-        undefined,
-        1,
-      ]);
-      expect(store.getVisibleJobs().some((job) => job.id === 1)).toBe(
-        scenario === "displaced",
+      expect(store.getVisibleJobs()).toEqual(
+        matches ? [...fresh, updated] : fresh,
       );
-      if (scenario === "failed") {
-        expect(store.getError()).not.toBeNull();
-        listJobs
-          .mockResolvedValueOnce({
-            jobs: fresh,
-            has_more: true,
-            next_cursor: "more",
-          })
-          .mockResolvedValueOnce({ jobs: [queued(1)] });
-        await loadJobs(store);
-        expect(store.getError()).toBeNull();
-        expect(store.getVisibleJobs().at(-1)?.id).toBe(1);
-      }
-      if (scenario === "displaced") {
-        store.highlightJob(1);
-        stop();
-        expect(store.getHighlightedJobId()).toBeUndefined();
-        expect(store.getVisibleJobs()).toEqual(fresh);
-      }
+      await loadMoreJobs(store);
+      expect(listJobs.mock.calls[2]![0]).toMatchObject({
+        cursor: "more",
+        limit: 50,
+      });
+      expect(listJobs.mock.calls[2]![0].retain_id).toBeUndefined();
+      if (matches) expect(store.getVisibleJobs().at(-1)).toEqual(updated);
+      await loadMoreJobs(store);
+      expect(store.getVisibleJobs().filter((j) => j.id === 1)).toHaveLength(
+        matches ? 1 : 0,
+      );
+      stop();
+    },
+  );
+
+  it.each([403, 503])(
+    "handles a failed grid refresh (%i) without losing the retry",
+    async (status) => {
+      const listJobs = vi
+        .fn()
+        .mockResolvedValueOnce({ jobs: [makeJob(1)] })
+        .mockRejectedValueOnce(new Response(null, { status }))
+        .mockResolvedValueOnce({ jobs: [makeJob(2)] });
+      const store = createJobsStore({
+        api: { listJobs } as never,
+        navigate: vi.fn(),
+      });
+      await loadJobs(store);
+      store.trackGridAnchor(() => [1]);
+      await loadJobs(store);
+      expect(store.getVisibleJobs()).toEqual(
+        status === 403 ? [] : [makeJob(1)],
+      );
+      expect(store.getError()).not.toBeNull();
+      await loadJobs(store);
+      expect(store.getError()).toBeNull();
+      expect(store.getVisibleJobs()).toEqual([makeJob(2)]);
     },
   );
 
@@ -2001,17 +2023,20 @@ describe("createJobsStore pagination", () => {
           jobs: [makeJob(size + 1), ...jobs.slice(0, -1)],
           has_more: true,
           next_cursor: "displaced",
-        })
-        .mockResolvedValueOnce({ jobs: [makeJob(1)] });
+          retained_jobs: [makeJob(1)],
+        });
       const store = createJobsStore({
         api: { listJobs } as never,
         navigate: vi.fn(),
       });
       await loadJobs(store);
-      store.trackGridAnchor(() => 1);
+      store.trackGridAnchor(() => [1, 3, 2]);
       await loadJobs(store);
       const room = size < 10_000;
-      expect(listJobs).toHaveBeenCalledTimes(room ? 3 : 2);
+      expect(listJobs.mock.calls[1]![0].retain_id).toEqual(
+        room ? [1] : undefined,
+      );
+      expect(listJobs).toHaveBeenCalledTimes(2);
       expect(store.getVisibleJobs()).toHaveLength(10_000);
       expect(store.getVisibleJobs().at(-1)?.id).toBe(room ? 1 : 2);
       expect(store.getHasMore()).toBe(room);
@@ -2079,6 +2104,44 @@ describe("createJobsStore panel expansion", () => {
     });
     return { promise, resolve };
   }
+
+  it("retains the synthesis once for its focused reviewer and opener, only in the same scope", async () => {
+    const parent = makePanelParent(10);
+    const member = makeMember(11, "run-10", 0);
+    const listJobs = vi.fn(
+      async (query: {
+        panel_run?: string;
+        search?: string;
+        retain_id?: number[];
+      }) => {
+        if (query.panel_run) return { jobs: [member] };
+        if (query.search) return { jobs: [] };
+        return query.retain_id
+          ? { jobs: [makeJob(20)], retained_jobs: [parent], has_more: true }
+          : { jobs: [parent, makeJob(9)] };
+      },
+    );
+    const store = createJobsStore({
+      api: { listJobs } as never,
+      navigate: vi.fn(),
+    });
+    await loadJobs(store);
+    store.togglePanel(parent);
+    await vi.waitFor(() =>
+      expect(store.getPanelMembers("run-10")).toHaveLength(1),
+    );
+    store.trackGridAnchor(() => [11, store.getGridOpener()?.parent, 9]);
+    store.selectJob(11);
+    expect(store.getGridOpener()?.parent).toBe(10);
+    await loadJobs(store);
+    expect(listJobs.mock.calls[2]![0].retain_id).toEqual([10, 9]);
+    expect(store.getVisibleJobs().map((job) => job.id)).toEqual([20, 10, 11]);
+    await Effect.runPromise(store.submitSearch("other").await);
+    expect(listJobs.mock.calls.find(([q]) => q.search)?.[0]).not.toHaveProperty(
+      "retain_id",
+    );
+    expect(store.getVisibleJobs()).toEqual([]);
+  });
 
   it("uses the priced summary when a collapsed panel's old request finishes", async () => {
     const parent = makePanelParent(10);

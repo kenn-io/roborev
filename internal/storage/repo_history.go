@@ -167,6 +167,10 @@ func (db *DB) SearchRepoIDs(ctx context.Context, identifier string) ([]int64, er
 }
 
 func repoIDFilter(ids []int64) (string, []any) {
+	return idFilter("j.repo_id", ids)
+}
+
+func idFilter(column string, ids []int64) (string, []any) {
 	if len(ids) == 0 {
 		return "0=1", nil
 	}
@@ -176,5 +180,5 @@ func repoIDFilter(ids []int64) (string, []any) {
 		marks[i] = "?"
 		args[i] = id
 	}
-	return "j.repo_id IN (" + strings.Join(marks, ",") + ")", args
+	return column + " IN (" + strings.Join(marks, ",") + ")", args
 }

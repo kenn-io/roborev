@@ -27,56 +27,72 @@
     duplicateRepoNames(Array.from(groups.values(), ([job]) => job.repo_name)),
   );
 
-  function visibleTile() {
-    if (!scroller) return;
+  function gridPosition() {
+    if (!scroller) return {};
+    const focused =
+      document.activeElement?.closest<HTMLElement>("[data-grid-id]");
+    const focus = focused && scroller.contains(focused) ? focused : undefined;
     const { top, bottom } = scroller.getBoundingClientRect();
-    function visible(tile: HTMLElement) {
-      const rect = tile.getBoundingClientRect();
+    function visible(job: HTMLElement) {
+      const rect = job.getBoundingClientRect();
       return rect.bottom > top && rect.top < bottom;
     }
-    const focused = scroller.querySelector<HTMLElement>("[data-job-id]:focus");
-    if (focused && visible(focused)) return focused;
-    if (!scroller.scrollTop) return;
-    for (const tile of scroller.querySelectorAll<HTMLElement>(
-      "[data-job-id]",
-    )) {
-      if (visible(tile)) return tile;
+    let anchor = focus && visible(focus) ? focus : undefined;
+    if (!anchor && scroller.scrollTop) {
+      for (const job of scroller.querySelectorAll<HTMLElement>(
+        "[data-grid-id]",
+      )) {
+        if (visible(job)) {
+          anchor = job;
+          break;
+        }
+      }
     }
+    return {
+      focus: focus && Number(focus.dataset.gridId),
+      toggle: document.activeElement?.matches(".toggle"),
+      anchor: anchor && Number(anchor.dataset.gridId),
+      offset: anchor && anchor.getBoundingClientRect().top - top,
+    };
   }
 
   $effect(() =>
     jobs.trackGridAnchor(() => {
-      const tile = visibleTile();
-      return tile && Number(tile.dataset.jobId);
+      const { focus, anchor } = gridPosition();
+      const opener = jobs.getGridOpener();
+      return [focus, opener?.parent ?? opener?.id, anchor];
     }),
   );
 
-  // Appending an older page can wrap an earlier repository onto more lines.
-  // Keep the same tile in place after native scroll anchoring has run.
+  // Focus may be off screen, or in the drawer while the user is scrolling.
+  // Restore the control independently of the visible row's residual drift.
   let scope: string | undefined;
-  let anchor: { id: string; top: number; focused: boolean } | undefined;
+  let position: ReturnType<typeof gridPosition> | undefined;
   $effect.pre(() => {
     void groups;
     const next = jobs.getPageScope();
-    const tile = scope === next && visibleTile();
+    position = scope === next ? gridPosition() : undefined;
     scope = next;
-    anchor = tile
-      ? {
-          id: tile.dataset.jobId!,
-          top: tile.getBoundingClientRect().top,
-          focused: tile === document.activeElement,
-        }
-      : undefined;
   });
   $effect(() => {
     void groups;
-    if (!anchor || !scroller) return;
+    if (!position || !scroller) return;
+    const { focus, toggle, anchor, offset } = position;
+    if (focus !== undefined) {
+      const target = scroller.querySelector<HTMLElement>(
+        `[data-grid-id="${focus}"] ${toggle ? ".toggle" : ".tile"}`,
+      );
+      (target ?? scroller).focus({ preventScroll: true });
+    }
+    if (offset === undefined) return;
     const tile = scroller.querySelector<HTMLElement>(
-      `[data-job-id="${anchor.id}"]`,
+      `[data-grid-id="${anchor}"]`,
     );
-    if (!tile) return;
-    if (anchor.focused) tile.focus({ preventScroll: true });
-    scroller.scrollTop += tile.getBoundingClientRect().top - anchor.top;
+    if (tile)
+      scroller.scrollTop +=
+        tile.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top -
+        offset;
   });
 </script>
 
@@ -90,7 +106,11 @@
         {#each row as job (job.id)}
           {@const run = isPanelParent(job) && job.panel_run_uuid}
           {@const expanded = !!run && jobs.isPanelExpanded(run)}
-          <div class="job" class:member={job.panel_role === "member"}>
+          <div
+            class="job"
+            data-grid-id={job.id}
+            class:member={job.panel_role === "member"}
+          >
             {#if run}
               <button
                 type="button"

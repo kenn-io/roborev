@@ -179,6 +179,12 @@ func TestListJobsSortOrderAndPaging(t *testing.T) {
 				all, err := db.ListJobs("", "", 0, 0, sort, members)
 				require.NoError(t, err)
 				assert.Equal(t, want, jobIDs(all), "single listing")
+				// The third row is the ordinary page's lookahead. Retaining
+				// it and a distant job must use the same clock and tie-breaker.
+				page, retained, err := db.ListJobsWithRetained(t.Context(), "", "", 3, 0, []int64{want[5], want[0], want[2]}, sort, members)
+				require.NoError(t, err)
+				assert.Equal(t, want[:3], jobIDs(page))
+				assert.Equal(t, []int64{want[2], want[5]}, jobIDs(retained))
 
 				assert.Equal(t, want, pagedSortJobs(t, db, len(want), sort, members), "paged listing")
 			})

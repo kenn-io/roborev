@@ -504,7 +504,7 @@ func TestBrowserHandlerOmitsInternalJobMetadata(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch request.URL.Path {
 		case "/api/jobs":
-			_, _ = w.Write([]byte(`{"jobs":[{"id":7,"repo_id":2,"git_ref":"HEAD","agent":"test","job_type":"review","status":"done","enqueued_at":"2026-01-02T03:04:05Z","retry_count":0,"agentic":false,"prompt_prebuilt":false,"repo_name":"example","command_line":"agent --model fixture-model","session_id":"` + secret + `","panel_member_config_json":"{\"token\":\"` + secret + `\"}","worker_id":"` + secret + `","worktree_path":"/tmp/` + secret + `"}],"has_more":false,"next_cursor":null}`))
+			_, _ = w.Write([]byte(`{"jobs":[{"id":7,"repo_id":2,"git_ref":"HEAD","agent":"test","job_type":"review","status":"done","enqueued_at":"2026-01-02T03:04:05Z","retry_count":0,"agentic":false,"prompt_prebuilt":false,"repo_name":"example","command_line":"agent --model fixture-model","session_id":"` + secret + `","panel_member_config_json":"{\"token\":\"` + secret + `\"}","worker_id":"` + secret + `","worktree_path":"/tmp/` + secret + `"}],"retained_jobs":[{"id":6,"session_id":"` + secret + `","command_line":"internal"}],"has_more":true,"next_cursor":null}`))
 		case "/api/review":
 			_, _ = w.Write([]byte(`{"id":3,"job_id":7,"agent":"test","prompt":"review","output":"P","created_at":"2026-01-02T03:05:05Z","closed":false,"job":{"id":7,"repo_id":2,"git_ref":"HEAD","agent":"test","job_type":"review","status":"done","enqueued_at":"2026-01-02T03:04:05Z","retry_count":0,"agentic":false,"prompt_prebuilt":false,"command_line":"agent --model fixture-model","session_id":"` + secret + `","panel_member_config_json":"{\"token\":\"` + secret + `\"}"}}`))
 		default:
@@ -521,13 +521,16 @@ func TestBrowserHandlerOmitsInternalJobMetadata(t *testing.T) {
 		require.Equal(t, http.StatusOK, recorder.Code, path)
 		assert.NotContains(t, recorder.Body.String(), secret, path)
 		var body struct {
-			Jobs []storage.ReviewJob `json:"jobs"`
-			Job  *storage.ReviewJob  `json:"job"`
+			Jobs     []storage.ReviewJob `json:"jobs"`
+			Retained []storage.ReviewJob `json:"retained_jobs"`
+			Job      *storage.ReviewJob  `json:"job"`
 		}
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
 		if path == "/api/jobs" {
 			require.Len(t, body.Jobs, 1)
 			assert.Empty(t, body.Jobs[0].CommandLine)
+			require.Len(t, body.Retained, 1)
+			assert.Empty(t, body.Retained[0].CommandLine)
 		} else {
 			require.NotNil(t, body.Job)
 			assert.Empty(t, body.Job.CommandLine)

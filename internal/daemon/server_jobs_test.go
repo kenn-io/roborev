@@ -31,6 +31,8 @@ import (
 
 // listJobsResponse is the JSON shape returned by GET /api/jobs.
 type listJobsResponse struct {
+	RetainedJobs  []storage.ReviewJob `json:"retained_jobs"`
+	NextCursor    *string             `json:"next_cursor"`
 	Jobs          []storage.ReviewJob `json:"jobs"`
 	HasMore       bool                `json:"has_more"`
 	Stats         storage.JobStats    `json:"stats"`
@@ -273,7 +275,7 @@ func TestListJobsWithSearch(t *testing.T) {
 	require.NoError(t, err)
 	members := []storage.EnqueueOpts{{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test", PanelMemberIndex: 0}}
 	synthesis := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "base..cafe000", Agent: "test"}
-	_, _, synth, err := db.CreateCIPanelRun("o/r", 4242, "cafe000", members, synthesis)
+	_, reviewers, synth, err := db.CreateCIPanelRun("o/r", 4242, "cafe000", members, synthesis)
 	require.NoError(t, err)
 
 	t.Run("ref prefix", func(t *testing.T) {
@@ -294,6 +296,38 @@ func TestListJobsWithSearch(t *testing.T) {
 		require.Len(t, resp.Jobs, 1)
 		assert.Equal(t, synth.ID, resp.Jobs[0].ID)
 		assert.Equal(t, 1, resp.Stats.Queued+resp.Stats.Running+resp.Stats.Done)
+	})
+	t.Run("retained matches follow the page order without advancing the cursor", func(t *testing.T) {
+		assert := assert.New(t)
+		query := fmt.Sprintf("limit=1&sort=elapsed&retain_id=%d&retain_id=%d&retain_id=%d", local.ID, synth.ID, branchJob.ID)
+		resp := fetchJobs(t, server, query)
+		require.Len(t, resp.Jobs, 1)
+		assert.Equal(synth.ID, resp.Jobs[0].ID)
+		assert.Equal(3, resp.Stats.Queued)
+		require.Len(t, resp.RetainedJobs, 2)
+		assert.Equal(branchJob.ID, resp.RetainedJobs[0].ID)
+		assert.Equal(local.ID, resp.RetainedJobs[1].ID)
+		require.NotNil(t, resp.NextCursor)
+		next := fetchJobs(t, server, "limit=1&sort=elapsed&cursor="+url.QueryEscape(*resp.NextCursor))
+		require.Len(t, next.Jobs, 1)
+		assert.Equal(branchJob.ID, next.Jobs[0].ID)
+		assert.Empty(next.RetainedJobs)
+	})
+	t.Run("retain applies listing filters after branch backfill", func(t *testing.T) {
+		_, err := db.UpdateJobBranch(local.ID, "feature/backfilled")
+		require.NoError(t, err)
+		_, err = db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc9999", Agent: "test"})
+		require.NoError(t, err)
+		query := fmt.Sprintf("limit=1&sort=id&retain_id=%d&retain_id=%d&retain_id=%d", local.ID, branchJob.ID, reviewers[0].ID)
+		ref := fetchJobs(t, server, query+"&search=abc")
+		require.Len(t, ref.RetainedJobs, 1)
+		assert.Equal(t, local.ID, ref.RetainedJobs[0].ID)
+		assert.Equal(t, "feature/backfilled", ref.RetainedJobs[0].Branch)
+		assert.Empty(t, fetchJobs(t, server, query+"&branch_empty=true").RetainedJobs)
+		direct := fetchJobs(t, server, fmt.Sprintf("id=%d&search=parser&retain_id=%d", local.ID, branchJob.ID))
+		require.Len(t, direct.Jobs, 1)
+		assert.Equal(t, local.ID, direct.Jobs[0].ID)
+		assert.Empty(t, direct.RetainedJobs)
 	})
 }
 
@@ -2410,6 +2444,8 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 
 func TestHandleListJobsIDParsing(t *testing.T) {
 	server, _, _ := newTestServer(t)
+	rr := serveHuma(t, server, http.MethodGet, "/api/jobs?retain_id=1&retain_id=2&retain_id=3&retain_id=4", nil)
+	assert.Equal(t, http.StatusUnprocessableEntity, rr.Code)
 	for _, id := range []string{"abc", "10abc", "1.5"} {
 		t.Run("invalid_id_"+id, func(t *testing.T) {
 			rr := serveHuma(t, server, http.MethodGet,

@@ -330,7 +330,9 @@
       {@const failure = jobsStore.getError()!}
       <LoadError
         align={failedEmpty ? "center" : "top"}
-        title="Can't load reviews"
+        title={grid && jobsStore.getJobs().length
+          ? "Last known status — could not refresh reviews"
+          : "Can't load reviews"}
         code={failure.code}
         unreachable={failure.unreachable}
         message={failure.message}

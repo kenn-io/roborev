@@ -160,12 +160,18 @@
       case "Escape":
         if (drawerOpen) {
           e.preventDefault();
-          const id = stores.roborevJobs.getSelectedJobId();
-          stores.roborevJobs.deselectJob();
+          const jobs = stores.roborevJobs;
+          const opener = jobs.getGridOpener();
+          const id = jobs.getSelectedJobId();
+          jobs.deselectJob();
           if (grid)
-            void tick().then(() =>
-              jobControl(id)?.focus({ preventScroll: true }),
-            );
+            void tick().then(() => {
+              const target =
+                jobControl(id) ??
+                jobControl(opener?.parent) ??
+                reviews.querySelector<HTMLElement>(".table-wrapper");
+              target?.focus({ preventScroll: true });
+            });
         }
         break;
       case "x": {

@@ -121,10 +121,11 @@ Press `j` or `k` to move through the grid. Click, tap or press **Enter** on a
 job to open its detail drawer. **Escape** closes the drawer and returns focus to
 that job if it is still in the grid. As pages load or new jobs arrive, the grid
 keeps the visible focused job, or the first visible job when scrolled, in place
-when the scroll range allows. If a refresh moves that job beyond the loaded
-page, the grid checks it by ID and keeps it visible while it matches the
-filters. If older jobs fill rows above you and leave the end in view, choose
-**Load more jobs** to continue.
+when the scroll range allows. When new jobs push a tile past the loaded page,
+the grid keeps it if it still matches the filters and there is room under the
+job limit. If a refresh fails, **Last known status** marks the previous results.
+Choose **Try again** to refresh them. If older jobs fill rows above you and
+leave the end in view, choose **Load more jobs** to continue.
 
 Both layouts load the most recent jobs first. Scroll to the end of the list to
 load the next page. Loading continues until the list fills its scroll area or no

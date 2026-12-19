@@ -107,6 +107,8 @@ type RemapMapping struct {
 //     values like -1 are treated as unlimited, matching legacy)
 //   - Offset: default -1 (negative offsets clamp to 0)
 type ListJobsInput struct {
+	// The grid has three independent positions: focus, drawer opener and viewport.
+	RetainID            []int64   `query:"retain_id,explode" maxItems:"3" doc:"Also return matching jobs beyond this page for focus, drawer and scroll restoration (repeatable)"`
 	SharedHistory       bool      `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
 	ID                  int64     `query:"id" default:"-1" doc:"Return a single job by ID"`
 	Status              string    `query:"status" doc:"Filter by job status"`
@@ -140,6 +142,7 @@ type ListJobsInput struct {
 // ListJobsOutput is the response for GET /api/jobs.
 type ListJobsOutput struct {
 	Body struct {
+		RetainedJobs  []storage.ReviewJob `json:"retained_jobs,omitempty" doc:"Requested matches after the ordinary page, in list order. These do not advance next_cursor."`
 		Jobs          []storage.ReviewJob `json:"jobs"`
 		HasMore       bool                `json:"has_more"`
 		NextCursor    *string             `json:"next_cursor" doc:"Opaque resume cursor when more jobs are available"`

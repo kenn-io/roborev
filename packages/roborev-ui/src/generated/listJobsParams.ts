@@ -13,6 +13,11 @@ import type { ListJobsOmitStats } from "./listJobsOmitStats";
 
 export type ListJobsParams = {
   /**
+   * Also return matching jobs beyond this page for focus, drawer and scroll restoration (repeatable)
+   * @maxItems 3
+   */
+  retain_id?: number[];
+  /**
    * Include committed reviews from checkouts sharing the given local repository’s identity
    */
   shared_history?: boolean;

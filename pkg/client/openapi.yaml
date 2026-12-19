@@ -3814,6 +3814,11 @@ components:
           type:
             - string
             - "null"
+        retained_jobs:
+          description: Requested matches after the ordinary page, in list order. These do not advance next_cursor.
+          items:
+            $ref: "#/components/schemas/ReviewJob"
+          type: array
         stats:
           $ref: "#/components/schemas/JobStats"
       required:
@@ -8027,6 +8032,17 @@ paths:
     get:
       operationId: list-jobs
       parameters:
+        - description: Also return matching jobs beyond this page for focus, drawer and scroll restoration (repeatable)
+          explode: true
+          in: query
+          name: retain_id
+          schema:
+            description: Also return matching jobs beyond this page for focus, drawer and scroll restoration (repeatable)
+            items:
+              format: int64
+              type: integer
+            maxItems: 3
+            type: array
         - description: Include committed reviews from checkouts sharing the given local repository’s identity
           explode: false
           in: query

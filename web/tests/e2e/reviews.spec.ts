@@ -122,96 +122,181 @@ test.describe("Reviews grid", () => {
     await expect(jobRow(page, 52)).toHaveClass(/selected/);
   });
 
-  test("keeps a filtered boundary tile in place when a new repository arrives", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 390, height: 680 });
-    const stream = Promise.withResolvers<void>();
-    await page.route(
-      "**/api/stream/events",
-      async (route) => {
-        await stream.promise;
-        await route.fulfill({
-          contentType: "application/x-ndjson",
-          body:
-            JSON.stringify({
-              type: "review.updated",
-              job_id: 51,
-              ts: "2026-08-04T13:00:00Z",
-              repo: "new",
-              repo_name: "new",
-              sha: "abc",
-            }) + "\n",
+  test.describe("filtered boundary refresh", () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 680 } });
+    for (const scenario of [
+      "backfill",
+      "toggle",
+      "drawer",
+      "retry",
+      "removed",
+    ]) {
+      test(`keeps position and focus on ${scenario}`, async ({ page }) => {
+        let fail = scenario === "retry";
+        const stream = Promise.withResolvers<void>();
+        await page.route(
+          "**/api/stream/events",
+          async (route) => {
+            await stream.promise;
+            await route.fulfill({
+              contentType: "application/x-ndjson",
+              body:
+                JSON.stringify({
+                  type: "review.updated",
+                  job_id: 51,
+                  ts: "2026-08-04T13:00:00Z",
+                  repo: "new",
+                  repo_name: "new",
+                  sha: "abc",
+                }) + "\n",
+            });
+          },
+          { times: 1 },
+        );
+        let refreshed = false;
+        let opened = false;
+        const cursorRequests: string[] = [];
+        const refreshes: string[][] = [];
+        await page.route("**/api/jobs?**", async (route) => {
+          const params = new URL(route.request().url()).searchParams;
+          if (params.get("search") !== "abcd") return route.continue();
+          // Initial open reconciles once before the event does.
+          const total = refreshed ? 51 : 50;
+          if (opened) refreshed = true;
+          const cursor = params.get("cursor");
+          if (cursor) cursorRequests.push(cursor);
+          const retained = params.getAll("retain_id");
+          if (total === 51 && !cursor) {
+            refreshes.push(retained);
+            if (fail) return route.fulfill({ status: 503 });
+          }
+          const start = Number(cursor);
+          const end = Math.min(total, start + Number(params.get("limit")));
+          const job = (id: number) => {
+            const repo = id === 51 ? 3 : id > 25 ? 1 : 2;
+            return {
+              id,
+              repo_id: repo,
+              repo_name: "project-" + repo,
+              git_ref: "abcd" + id,
+              branch:
+                scenario === "backfill" && id === 1 && total > 50
+                  ? "main"
+                  : undefined,
+              ...(scenario === "toggle" && id === 1
+                ? {
+                    panel_role: "synthesis",
+                    panel_summary: { members_total: 2 },
+                    panel_run_uuid: "run-1",
+                    job_type: "synthesis",
+                  }
+                : { job_type: "review" }),
+              enqueued_at: "2026-04-11T10:00:00Z",
+              status: id === 50 && total === 50 ? "queued" : "done",
+              agent: "test",
+            };
+          };
+          await route.fulfill({
+            json: {
+              jobs: Array.from({ length: end - start }, (_, index) =>
+                job(total - start - index),
+              ),
+              retained_jobs:
+                scenario !== "removed" && retained.includes("1") && end < total
+                  ? [job(1)]
+                  : [],
+              has_more: end < total,
+              next_cursor: end < total ? String(end) : null,
+            },
+          });
         });
-      },
-      { times: 1 },
-    );
-    let refreshed = false;
-    let opened = false;
-    const cursorRequests: string[] = [];
-    const lookups: string[] = [];
-    await page.route("**/api/jobs?**", async (route) => {
-      const params = new URL(route.request().url()).searchParams;
-      const target = params.get("id");
-      if (target) lookups.push(target);
-      if (!target && params.get("search") !== "grid") return route.continue();
-      // The stream's initial open reconciles once before the event does.
-      const total = refreshed ? 51 : 50;
-      if (opened) refreshed = true;
-      const cursor = params.get("cursor");
-      if (cursor) cursorRequests.push(cursor);
-      const start = target ? total - Number(target) : Number(cursor);
-      const end = Math.min(total, start + Number(params.get("limit")));
-      const jobs = Array.from({ length: end - start }, (_, index) => {
-        const id = total - start - index;
-        const repo = id === 51 ? 3 : id > 25 ? 1 : 2;
-        return {
-          id,
-          repo_id: repo,
-          repo_name: "project-" + repo,
-          git_ref: "grid-" + id,
-          enqueued_at: "2026-04-11T10:00:00Z",
-          status: "done",
-          agent: "test",
-          job_type: "review",
-        };
+        await openReviews(page);
+        const search = page.getByRole("searchbox", { name: "Search by ref" });
+        await search.fill("abcd");
+        await search.press("Enter");
+        await expect(jobRow(page, 1)).toBeVisible();
+        await page.getByRole("radio", { name: "Grid" }).click();
+        const region = page.getByRole("region", { name: "Review jobs" });
+        await region.evaluate((el) => (el.style.overflowAnchor = "none"));
+        const tile = page.getByRole("button", { name: "1 done", exact: true });
+        const control =
+          scenario === "toggle"
+            ? page.getByRole("button", { name: "Expand panel" })
+            : tile;
+        if (scenario === "drawer" || scenario === "removed") {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await tile.tap();
+          await expect(page).toHaveURL(/\/reviews\/1$/);
+          await expect(
+            page.getByRole("button", { name: "Review", exact: true }),
+          ).toBeFocused();
+          await expect(page.locator(".review-content")).toBeVisible();
+          await region.evaluate((el) => (el.scrollTop = el.scrollHeight));
+        } else {
+          await control.focus();
+        }
+        await expect(control).toBeInViewport();
+        const top = () =>
+          control.evaluate((el) => el.getBoundingClientRect().top);
+        const before = await top();
+        const scroll = await region.evaluate((el) => el.scrollTop);
+        expect(scroll).toBeGreaterThan(0);
+        opened = true;
+        stream.resolve();
+        if (fail) {
+          await expect(
+            page.getByText("Last known status", { exact: false }),
+          ).toBeVisible();
+          await expect(control).toBeFocused();
+          expect(await top()).toBeCloseTo(before, 0);
+          await expect(
+            region.getByRole("button", { name: "50 queued", exact: true }),
+          ).toBeVisible();
+          fail = false;
+          await page
+            .getByRole("button", { name: "Try again", exact: true })
+            .click();
+          await expect(
+            page.getByText("Last known status", { exact: false }),
+          ).toHaveCount(0);
+        }
+        await expect(region.getByRole("heading").first()).toHaveText(
+          "project-3",
+        );
+        await expect(
+          region.getByRole("button", { name: "50 done", exact: true }),
+        ).toBeVisible();
+        if (scenario === "removed") {
+          await page.keyboard.press("Escape");
+          await expect(tile).toHaveCount(0);
+          await expect(region).toBeFocused();
+          return;
+        }
+        if (scenario !== "retry") {
+          if (scenario === "drawer") {
+            await expect(
+              page.getByRole("button", { name: "Review", exact: true }),
+            ).toBeFocused();
+          } else await expect(control).toBeFocused();
+          expect(await top()).toBeCloseTo(before, 0);
+          expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(
+            scroll,
+          );
+          if (scenario === "drawer") {
+            await page.keyboard.press("Escape");
+            await expect(control).toBeFocused();
+          }
+          expect(refreshes).toHaveLength(1);
+        }
+        expect(cursorRequests).toEqual([]);
+        expect(refreshes[0]).toContain("1");
+        await expect(search).toHaveValue("abcd");
+        await page.getByRole("button", { name: "Load more jobs" }).click();
+        await expect(olderJobsMarker(page)).toHaveCount(0);
+        expect(cursorRequests).toEqual(["50"]);
+        await expect(tile).toHaveCount(1);
       });
-      await route.fulfill({
-        json: {
-          jobs,
-          has_more: end < total,
-          next_cursor: end < total ? String(end) : null,
-        },
-      });
-    });
-    await openReviews(page);
-    const search = page.getByRole("searchbox", { name: "Search by ref" });
-    await search.fill("grid");
-    await search.press("Enter");
-    await expect(jobRow(page, 1)).toBeVisible();
-    await page.getByRole("radio", { name: "Grid" }).click();
-    const region = page.getByRole("region", { name: "Review jobs" });
-    await region.evaluate((el) => (el.style.overflowAnchor = "none"));
-    const tile = page.getByRole("button", { name: "1 done", exact: true });
-    await tile.focus();
-    await expect(tile).toBeInViewport();
-    const top = () => tile.evaluate((el) => el.getBoundingClientRect().top);
-    const before = await top();
-    const scroll = await region.evaluate((el) => el.scrollTop);
-    expect(scroll).toBeGreaterThan(0);
-    opened = true;
-    stream.resolve();
-    await expect(region.getByRole("heading").first()).toHaveText("project-3");
-    await expect(tile).toBeFocused();
-    expect(await top()).toBeCloseTo(before, 0);
-    expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(scroll);
-    expect(cursorRequests).toEqual([]);
-    expect(lookups).toEqual(["1"]);
-    await expect(search).toHaveValue("grid");
-    await page.getByRole("button", { name: "Load more jobs" }).click();
-    await expect(olderJobsMarker(page)).toHaveCount(0);
-    expect(cursorRequests).toEqual(["50"]);
-    await expect(tile).toHaveCount(1);
+    }
   });
 
   test("keeps the first visible tile in place when older jobs wrap above it", async ({
