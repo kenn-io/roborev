@@ -1933,13 +1933,16 @@ describe("createJobsStore pagination", () => {
         git_ref: "abcd" + id,
       });
       const updated = { ...matchingJob(1), branch: "main" };
-      const rows = Array.from({ length: 101 }, (_, i) => matchingJob(102 - i));
+      const rows = [8, 7, 6, 5, 4, 3, 2].map(matchingJob);
       if (matches) rows.push(updated);
       const listJobs = vi
         .fn(async (query: ListJobsParams) => jobsPage(rows, query))
-        .mockResolvedValueOnce(jobsPage([matchingJob(2), matchingJob(1)], {}));
-      const fresh = rows.slice(0, 50);
+        .mockImplementationOnce(async (query) =>
+          jobsPage([matchingJob(2), matchingJob(1)], query),
+        );
+      const fresh = rows.slice(0, 3);
       const store = createJobsStore({
+        pageSize: 3,
         api: { listJobs } as never,
         navigate: vi.fn(),
       });
@@ -1950,7 +1953,7 @@ describe("createJobsStore pagination", () => {
       expect(listJobs.mock.calls[1]![0]).toMatchObject({
         retain_id: [1],
         search: "abcd",
-        limit: 50,
+        limit: 3,
       });
       expect(store.getJobs()).toEqual(fresh);
       expect(store.getVisibleJobs()).toEqual(
@@ -1958,13 +1961,17 @@ describe("createJobsStore pagination", () => {
       );
       await loadMoreJobs(store);
       expect(listJobs.mock.calls[2]![0]).toMatchObject({
-        cursor: "50",
-        limit: 50,
+        cursor: "3",
+        limit: 3,
       });
       expect(listJobs.mock.calls[2]![0].retain_id).toBeUndefined();
       if (matches) expect(store.getVisibleJobs().at(-1)).toEqual(updated);
       await loadMoreJobs(store);
-      expect(listJobs.mock.calls[3]![0].cursor).toBe("100");
+      expect(listJobs.mock.calls[3]![0]).toMatchObject({
+        cursor: "6",
+        limit: 3,
+      });
+      expect(listJobs.mock.calls[3]![0].retain_id).toBeUndefined();
       expect(store.getJobs()).toEqual(rows);
       expect(store.getVisibleJobs().filter((j) => j.id === 1)).toHaveLength(
         matches ? 1 : 0,
@@ -2024,51 +2031,54 @@ describe("createJobsStore pagination", () => {
   });
 
   it("does not load beyond the daemon result limit", async () => {
-    const rows = Array.from({ length: 9_999 }, (_, i) => makeJob(9_999 - i));
+    const rows = [5, 4, 3, 2, 1].map((id) => makeJob(id));
     const listJobs = vi.fn(async (query: ListJobsParams) =>
       jobsPage(rows, query),
     );
     const store = createJobsStore({
+      pageSize: 3,
+      maxLoadedJobs: 6,
       api: { listJobs } as never,
       navigate: vi.fn(),
     });
     await loadJobs(store);
-    for (let offset = 50; offset < rows.length; offset += 50)
-      await loadMoreJobs(store);
+    await loadMoreJobs(store);
+    expect(listJobs.mock.calls[0]![0].limit).toBe(3);
+    expect(listJobs.mock.calls[1]![0]).toMatchObject({ cursor: "3", limit: 3 });
+    expect(store.getJobs()).toEqual(rows);
     store.highlightJob(1);
     store.trackGridAnchor(() => [1, 1, 2]);
 
     // Displace two controls with only one ordinary slot left.
-    rows.unshift(makeJob(10_001), makeJob(10_000));
+    rows.unshift(makeJob(7), makeJob(6));
     await loadJobs(store);
     expect(listJobs.mock.lastCall![0]).toMatchObject({
-      limit: 9_999,
+      limit: 5,
       retain_id: [1, 2],
     });
-    expect(store.getJobs()).toHaveLength(9_999);
-    expect(store.getVisibleJobs()).toHaveLength(10_001);
+    expect(store.getJobs()).toEqual(rows.slice(0, 5));
+    expect(store.getVisibleJobs()).toEqual(rows);
     expect(store.getHighlightedJobId()).toBe(1);
     await loadMoreJobs(store);
     expect(listJobs.mock.lastCall![0]).toMatchObject({
-      cursor: "9999",
+      cursor: "5",
       limit: 1,
     });
-    expect(store.getJobs()).toHaveLength(10_000);
-    expect(store.getVisibleJobs().slice(-2)).toEqual([makeJob(2), makeJob(1)]);
+    expect(store.getJobs()).toEqual(rows.slice(0, 6));
+    expect(store.getVisibleJobs()).toEqual(rows);
     expect(store.getHighlightedJobId()).toBe(1);
     expect(store.getHasMore()).toBe(false);
     expect(store.areAllJobsLoaded()).toBe(false);
 
     // A refresh at the cap can still retain both controls outside the page.
-    rows.unshift(makeJob(10_002));
+    rows.unshift(makeJob(8));
     await loadJobs(store);
     expect(listJobs.mock.lastCall![0]).toMatchObject({
-      limit: 10_000,
+      limit: 6,
       retain_id: [1, 2],
     });
-    expect(store.getJobs()).toHaveLength(10_000);
-    expect(store.getVisibleJobs()).toHaveLength(10_002);
-    expect(store.getVisibleJobs().slice(-2)).toEqual([makeJob(2), makeJob(1)]);
+    expect(store.getJobs()).toEqual(rows.slice(0, 6));
+    expect(store.getVisibleJobs()).toEqual(rows);
     expect(store.getHighlightedJobId()).toBe(1);
     expect(store.getHasMore()).toBe(false);
     expect(store.areAllJobsLoaded()).toBe(false);

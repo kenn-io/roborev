@@ -39,6 +39,8 @@ export interface JobsStoreOptions {
     readonly listJobs: typeof listJobs;
     readonly rerunJob: typeof rerunJobRequest;
   };
+  pageSize?: number;
+  maxLoadedJobs?: number;
   runtime: AppRuntime;
   owner: string;
   navigate: (jobId?: number) => void;
@@ -82,7 +84,6 @@ type FilterKey = StringFilterKey | BooleanFilterKey;
 
 const HIDE_CLOSED_STORAGE_KEY = "roborev:web:hideClosed";
 const SHOW_AUTO_DESIGN_STORAGE_KEY = "roborev:web:showAutoDesign";
-const DEFAULT_PAGE_LIMIT = 50;
 // Numeric and time columns open largest or newest first.
 const DESCENDING_FIRST = new Set<SortColumn>([
   "id",
@@ -91,7 +92,6 @@ const DESCENDING_FIRST = new Set<SortColumn>([
   "findings",
   "enqueued_at",
 ]);
-const MAX_LOADED_JOBS = 10_000;
 const booleanFilterPreferences = $state<Record<BooleanFilterKey, boolean>>({
   hideClosed: false,
   showAutoDesign: false,
@@ -153,6 +153,7 @@ export type RepositoryReviewFailure = {
 };
 
 export function createJobsStore(opts: JobsStoreOptions) {
+  const { pageSize = 50, maxLoadedJobs = 10_000 } = opts;
   const api = opts.api ?? {
     cancelJob: cancelJobRequest,
     listJobs,
@@ -202,7 +203,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     string,
     RepositoryReviewFailure
   >();
-  let loadedLimit = DEFAULT_PAGE_LIMIT;
+  let loadedLimit = pageSize;
   // Retained jobs never advance the page cursor or increase loadedLimit.
   let retained = $state<ReviewJob[]>([]);
   const listedJobs = $derived(retained.length ? [...jobs, ...retained] : jobs);
@@ -380,7 +381,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       storeError = null;
       jobs = [...authority.jobs];
       retained = readGridAnchor ? [...authority.retained] : [];
-      hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
+      hasMore = authority.hasMore && jobs.length < maxLoadedJobs;
       allResultsLoaded = !authority.hasMore;
       nextCursor = authority.nextCursor;
       stats = authority.stats;
@@ -536,14 +537,14 @@ export function createJobsStore(opts: JobsStoreOptions) {
       if (!hasMore || loading || jobs.length === 0) return;
       const scope = filterScope();
       if (pageScope !== scope || nextCursor === undefined) return;
-      const remaining = MAX_LOADED_JOBS - jobs.length;
+      const remaining = maxLoadedJobs - jobs.length;
       if (remaining <= 0) {
         hasMore = false;
         return;
       }
       const workflow = yield* RoborevWorkflow;
       const query = buildQuery();
-      query.limit = Math.min(DEFAULT_PAGE_LIMIT, remaining);
+      query.limit = Math.min(pageSize, remaining);
       query.cursor = nextCursor;
       query.omit_stats = "true";
       // Live updates reload the list under their own owner, so they never
@@ -595,11 +596,10 @@ export function createJobsStore(opts: JobsStoreOptions) {
                 : [];
               adjustHiddenHighlight();
             }
-            hasMore =
-              (result.has_more ?? false) && jobs.length < MAX_LOADED_JOBS;
+            hasMore = (result.has_more ?? false) && jobs.length < maxLoadedJobs;
             allResultsLoaded = !(result.has_more ?? false);
             nextCursor = result.next_cursor ?? undefined;
-            loadedLimit = Math.max(DEFAULT_PAGE_LIMIT, jobs.length);
+            loadedLimit = Math.max(pageSize, jobs.length);
           });
         }).pipe(
           Effect.catch((failure) =>
@@ -693,7 +693,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         setBooleanFilterPreference(key, value, filterOwner);
         break;
     }
-    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    if (filterScope() !== previousScope) loadedLimit = pageSize;
   }
 
   function clearFilters(): void {
@@ -703,7 +703,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     filterStatus = undefined;
     filterSearch = {};
     filterJobType = undefined;
-    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    if (filterScope() !== previousScope) loadedLimit = pageSize;
     loadJobs();
   }
 
@@ -714,7 +714,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     const previousScope = filterScope();
     filterRepo = repo;
     filterBranch = branch;
-    if (filterScope() !== previousScope) loadedLimit = DEFAULT_PAGE_LIMIT;
+    if (filterScope() !== previousScope) loadedLimit = pageSize;
     loadJobs();
   }
 
@@ -725,7 +725,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       sortColumn = col;
       sortDirection = DESCENDING_FIRST.has(col) ? "desc" : "asc";
     }
-    loadedLimit = DEFAULT_PAGE_LIMIT;
+    loadedLimit = pageSize;
     reloadSortedJobs();
   }
 
@@ -1364,7 +1364,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
 
   booleanFilterSubscribers.set(filterOwner, () => {
     if (!disposed) {
-      loadedLimit = DEFAULT_PAGE_LIMIT;
+      loadedLimit = pageSize;
       loadJobs();
     }
   });
