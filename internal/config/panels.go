@@ -106,24 +106,6 @@ func MergeReviewConfigFromConfig(repoCfg *RepoConfig, globalCfg *Config) ReviewC
 	return merged
 }
 
-// MergedReviewConfig loads the repo's review config (if any) and merges it over
-// the global review config. When repoPath is empty or whitespace, no repo
-// config is loaded (global only) — guarding against LoadRepoConfig resolving
-// ".roborev.toml" relative to the process working directory.
-func MergedReviewConfig(repoPath string, globalCfg *Config) ReviewConfig {
-	var repo ReviewConfig
-	if strings.TrimSpace(repoPath) != "" {
-		if repoCfg, err := LoadRepoConfig(repoPath); err == nil && repoCfg != nil {
-			repo = repoCfg.Review
-		}
-	}
-	var global ReviewConfig
-	if globalCfg != nil {
-		global = globalCfg.Review
-	}
-	return MergeReviewConfig(repo, global)
-}
-
 // Validate reports semantic and cross-reference problems in the review config.
 // It aggregates all problems in deterministic name order rather than failing
 // on the first, and returns nil when clean.
@@ -259,50 +241,10 @@ type SynthesisSpec struct {
 	Instructions string `json:"instructions,omitempty"`
 }
 
-// ResolvePanel resolves a named panel into ordered members and a synthesis
-// spec, merging the repo and global review config. It is a hard error if the
-// panel is undefined, has no members, references an undefined subagent, or a
+// ResolveCIPanel resolves a named panel from the passed configs only, never
+// reading the working tree. It is a hard error if the panel is undefined, has
+// no members, references an undefined subagent, has no voting members, or a
 // member has an invalid review_type/reasoning.
-func ResolvePanel(panelName, repoPath string, globalCfg *Config) ([]ResolvedMember, SynthesisSpec, error) {
-	globalCfg = globalCfg.ForRepo(repoPath)
-	merged := MergedReviewConfig(repoPath, globalCfg)
-	panel, ok := merged.Panels[panelName]
-	if !ok {
-		return nil, SynthesisSpec{}, fmt.Errorf("panel %q is not defined", panelName)
-	}
-	if len(panel.Members) == 0 {
-		return nil, SynthesisSpec{}, fmt.Errorf("panel %q has no members", panelName)
-	}
-	members := make([]ResolvedMember, 0, len(panel.Members))
-	for i, name := range panel.Members {
-		spec, ok := merged.Subagents[name]
-		if !ok {
-			return nil, SynthesisSpec{}, fmt.Errorf("panel %q references undefined subagent %q", panelName, name)
-		}
-		member, err := resolveMember(name, i, spec, repoPath, globalCfg)
-		if err != nil {
-			return nil, SynthesisSpec{}, err
-		}
-		members = append(members, member)
-	}
-	if !hasVotingMember(members) {
-		return nil, SynthesisSpec{}, fmt.Errorf("panel %q has no voting members", panelName)
-	}
-	synth, err := resolveSynthesis(panel, repoPath, globalCfg)
-	if err != nil {
-		return nil, SynthesisSpec{}, err
-	}
-	return members, synth, nil
-}
-
-// ResolveCIPanel resolves a named panel for CI from the passed configs only. It
-// is the F1-safe counterpart to ResolvePanel: repoCfg is the config loaded off
-// the PR's default branch (never the daemon's working tree), so this function
-// and every helper it calls resolve entirely from repoCfg + globalCfg and never
-// call LoadRepoConfig or otherwise read the working tree. A conflicting
-// .roborev.toml in the process working directory is ignored. Error semantics
-// (undefined panel, no members, undefined subagent, invalid review_type/
-// reasoning) match ResolvePanel.
 func ResolveCIPanel(
 	panelName string,
 	repoCfg *RepoConfig,
@@ -372,22 +314,11 @@ func ResolveCISynthesis(
 	return synth, nil
 }
 
-// resolveMember fills a member's empty scalar fields from the workflow
-// resolution that matches its review type, canonicalizing review_type. An
-// omitted reasoning inherits the review default (every member, including
-// security/design ones, follows the review reasoning, not its own workflow's).
-// An omitted model on a member that pins an explicit agent inherits only a
-// workflow-specific model, never a generic default_model/repo model paired with
-// a different default agent.
-func resolveMember(name string, index int, spec SubagentSpec, repoPath string, globalCfg *Config) (ResolvedMember, error) {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	return resolveMemberFromConfig(name, index, spec, repoCfg, globalCfg)
-}
-
-// resolveMemberFromConfig is the config-taking core of resolveMember: it fills
-// the member's empty scalar fields from the passed repoCfg and globalCfg only,
-// never reading the working tree (F1). Resolution semantics are identical to
-// resolveMember.
+// resolveMemberFromConfig fills a member's empty scalar fields from the passed
+// repoCfg and globalCfg only, never reading the working tree (F1). An omitted
+// reasoning inherits the review default; an omitted model on a member that pins
+// an explicit agent inherits only a workflow-specific model, never a generic
+// default_model/repo model paired with a different default agent.
 func resolveMemberFromConfig(
 	name string,
 	index int,
@@ -467,22 +398,8 @@ func validateSubagentTimeout(timeout string) error {
 	return nil
 }
 
-// resolveSynthesis resolves the synthesis agent/model/reasoning: the panel's
-// explicit synthesis_agent/synthesis_model/synthesis_reasoning else the
-// fix-workflow resolution (synthesis consolidates like a fix). A project
-// synthesis_model or synthesis_reasoning overrides the panel's value. An
-// omitted synthesis_model inherits a workflow or default model only when the
-// configuration layer supplying that model resolves to the selected agent
-// (mirrors member resolution).
-func resolveSynthesis(panel PanelSpec, repoPath string, globalCfg *Config) (SynthesisSpec, error) {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	return resolveSynthesisFromConfig(panel, repoCfg, globalCfg)
-}
-
-// resolveSynthesisFromConfig is the config-taking core of resolveSynthesis: it
-// resolves the synthesis agent/model/reasoning from the passed repoCfg and
-// globalCfg only, never reading the working tree (F1). Resolution semantics are
-// identical to resolveSynthesis.
+// resolveSynthesisFromConfig resolves the synthesis agent/model/reasoning from
+// the passed repoCfg and globalCfg only, never reading the working tree (F1).
 func resolveSynthesisFromConfig(
 	panel PanelSpec,
 	repoCfg *RepoConfig,
@@ -569,22 +486,33 @@ func resolveExplicitPanelAgentModelFromConfig(
 	return acpCfg.Model
 }
 
-func repoPanelAgentForWorkflow(
-	repoCfg *RepoConfig, workflow, reasoning string,
-) (string, bool) {
+func panelWorkflowValue(
+	lookup func(level string) string,
+	analyze map[string]AnalyzeConfig,
+	workflow, reasoning string,
+	isAgent bool,
+) string {
+	if value := lookup(reasoning); value != "" {
+		return value
+	}
+	if value := lookup(""); value != "" {
+		return value
+	}
+	if workflowAllowsAnalyzeFallback(workflow) {
+		return analyzeField(analyze, workflow, isAgent)
+	}
+	return ""
+}
+
+func repoPanelAgentForWorkflow(repoCfg *RepoConfig, workflow, reasoning string) (string, bool) {
 	if repoCfg == nil {
 		return "", false
 	}
-	if value := repoWorkflowField(repoCfg, workflow, reasoning, true); value != "" {
+	if value := panelWorkflowValue(
+		func(level string) string { return repoWorkflowField(repoCfg, workflow, level, true) },
+		repoCfg.Analyze, workflow, reasoning, true,
+	); value != "" {
 		return value, true
-	}
-	if value := repoWorkflowField(repoCfg, workflow, "", true); value != "" {
-		return value, true
-	}
-	if workflowAllowsAnalyzeFallback(workflow) {
-		if value := analyzeField(repoCfg.Analyze, workflow, true); value != "" {
-			return value, true
-		}
 	}
 	if value := strings.TrimSpace(repoCfg.Agent); value != "" {
 		return value, true
@@ -592,40 +520,25 @@ func repoPanelAgentForWorkflow(
 	return "", false
 }
 
-func repoPanelModelForWorkflow(
-	repoCfg *RepoConfig, workflow, reasoning string,
-) string {
+func repoPanelModelForWorkflow(repoCfg *RepoConfig, workflow, reasoning string) string {
 	if repoCfg == nil {
 		return ""
 	}
-	if value := repoWorkflowField(repoCfg, workflow, reasoning, false); value != "" {
-		return value
-	}
-	if value := repoWorkflowField(repoCfg, workflow, "", false); value != "" {
-		return value
-	}
-	if workflowAllowsAnalyzeFallback(workflow) {
-		return analyzeField(repoCfg.Analyze, workflow, false)
-	}
-	return ""
+	return panelWorkflowValue(
+		func(level string) string { return repoWorkflowField(repoCfg, workflow, level, false) },
+		repoCfg.Analyze, workflow, reasoning, false,
+	)
 }
 
-func globalPanelAgentForWorkflow(
-	globalCfg *Config, workflow, reasoning string,
-) string {
+func globalPanelAgentForWorkflow(globalCfg *Config, workflow, reasoning string) string {
 	if globalCfg == nil {
 		return "codex"
 	}
-	if value := globalWorkflowField(globalCfg, workflow, reasoning, true); value != "" {
+	if value := panelWorkflowValue(
+		func(level string) string { return globalWorkflowField(globalCfg, workflow, level, true) },
+		globalCfg.Analyze, workflow, reasoning, true,
+	); value != "" {
 		return value
-	}
-	if value := globalWorkflowField(globalCfg, workflow, "", true); value != "" {
-		return value
-	}
-	if workflowAllowsAnalyzeFallback(workflow) {
-		if value := analyzeField(globalCfg.Analyze, workflow, true); value != "" {
-			return value
-		}
 	}
 	if value := strings.TrimSpace(globalCfg.DefaultAgent); value != "" {
 		return value
@@ -633,22 +546,14 @@ func globalPanelAgentForWorkflow(
 	return "codex"
 }
 
-func globalPanelModelForWorkflow(
-	globalCfg *Config, workflow, reasoning string,
-) string {
+func globalPanelModelForWorkflow(globalCfg *Config, workflow, reasoning string) string {
 	if globalCfg == nil {
 		return ""
 	}
-	if value := globalWorkflowField(globalCfg, workflow, reasoning, false); value != "" {
-		return value
-	}
-	if value := globalWorkflowField(globalCfg, workflow, "", false); value != "" {
-		return value
-	}
-	if workflowAllowsAnalyzeFallback(workflow) {
-		return analyzeField(globalCfg.Analyze, workflow, false)
-	}
-	return ""
+	return panelWorkflowValue(
+		func(level string) string { return globalWorkflowField(globalCfg, workflow, level, false) },
+		globalCfg.Analyze, workflow, reasoning, false,
+	)
 }
 
 // canonicalMemberReviewType canonicalizes a subagent's review_type, treating

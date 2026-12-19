@@ -170,15 +170,6 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		log.Printf("auto-design: invalid heuristics config for %s, skipping dispatch: %v", parent.RepoPath, err)
 		return nil
 	}
-	hh := autotype.Heuristics{
-		MinDiffLines:           h.MinDiffLines,
-		LargeDiffLines:         h.LargeDiffLines,
-		LargeFileCount:         h.LargeFileCount,
-		TriggerPaths:           h.TriggerPaths,
-		SkipPaths:              h.SkipPaths,
-		TriggerMessagePatterns: h.TriggerMessagePatterns,
-		SkipMessagePatterns:    h.SkipMessagePatterns,
-	}
 
 	// Resolve heuristic inputs. Per spec policy, git-lookup failures
 	// on a real-commit review must degrade to classifier-ambiguous,
@@ -220,7 +211,7 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		ChangedFiles: files,
 	}
 
-	d, err := autotype.Classify(ctx, in, hh, autotype.ErrOnClassifier{})
+	d, err := autotype.Classify(ctx, in, h, autotype.ErrOnClassifier{})
 	switch {
 	case err == nil && d.Method == autotype.MethodHeuristic:
 		autoDesignMetrics.RecordHeuristic(d.Run)

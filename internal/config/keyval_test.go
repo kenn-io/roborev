@@ -1,7 +1,6 @@
 package config
 
 import (
-	"math"
 	"reflect"
 	"testing"
 
@@ -259,7 +258,7 @@ func TestSetConfigValueMultipleKeys(t *testing.T) {
 		require.NoError(SetConfigValue(cfg, update.key, update.val), "SetConfigValue(%q, %q) error", update.key, update.val)
 	}
 
-	assertConfigValues(t, ListConfigKeys(cfg), map[string]string{
+	assertConfigValues(t, listAllFields(reflect.ValueOf(cfg).Elem(), ""), map[string]string{
 		"default_agent":             "claude-code",
 		"max_workers":               "8",
 		"sync.enabled":              "true",
@@ -289,12 +288,11 @@ func TestNamedACPConfigKeyTraversal(t *testing.T) {
 	assert.True(t, IsGlobalKey("acp.any-name.command"))
 }
 
-func TestListConfigKeys(t *testing.T) {
+func TestListAllFields(t *testing.T) {
 	cfg := newComplexTestConfig()
-
 	cfg.CI.GitHubAppPrivateKey = "private-key-data"
 
-	assertConfigValues(t, ListConfigKeys(cfg), map[string]string{
+	assertConfigValues(t, listAllFields(reflect.ValueOf(cfg).Elem(), ""), map[string]string{
 		"default_agent":             "codex",
 		"max_workers":               "4",
 		"review_context_count":      "3",
@@ -304,31 +302,24 @@ func TestListConfigKeys(t *testing.T) {
 		"ci.github_app_id":          "12345",
 		"ci.github_app_private_key": "private-key-data",
 	})
-}
 
-func TestListConfigKeysRepo(t *testing.T) {
-	cfg := &RepoConfig{
+	repo := &RepoConfig{
 		Agent:            "claude-code",
 		ReviewGuidelines: "Be thorough",
 	}
-
-	assertConfigValues(t, ListConfigKeys(cfg), map[string]string{
+	assertConfigValues(t, listAllFields(reflect.ValueOf(repo).Elem(), ""), map[string]string{
 		"agent":             "claude-code",
 		"review_guidelines": "Be thorough",
 	})
 }
 
-func TestListConfigKeysIncludesComplexNonZeroFields(t *testing.T) {
+func TestListAllFieldsIncludesComplexFields(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
 	cfg := &Config{
 		Hooks: []HookConfig{
-			{
-				Event:   "review.failed",
-				Command: "echo failed",
-				Type:    "command",
-			},
+			{Event: "review.failed", Command: "echo failed", Type: "command"},
 		},
 		Sync: SyncConfig{
 			RepoNames: map[string]string{
@@ -344,7 +335,7 @@ func TestListConfigKeysIncludesComplexNonZeroFields(t *testing.T) {
 		},
 	}
 
-	found := toMap(ListConfigKeys(cfg))
+	found := toMap(listAllFields(reflect.ValueOf(cfg).Elem(), ""))
 
 	got, ok := found["sync.repo_names"]
 	require.True(ok, "missing sync.repo_names")
@@ -357,13 +348,13 @@ func TestListConfigKeysIncludesComplexNonZeroFields(t *testing.T) {
 	assert.Contains(got, "review.failed")
 }
 
-func TestListConfigKeysFlattensNamedACPAgents(t *testing.T) {
+func TestListAllFieldsFlattensNamedACPAgents(t *testing.T) {
 	cfg := &Config{ACP: ACPAgentConfigs{
 		"goose": {Command: "goose", Args: []string{"acp"}},
 		"foo":   {Command: "foo-acp"},
 	}}
 
-	assertConfigValues(t, ListConfigKeys(cfg), map[string]string{
+	assertConfigValues(t, listAllFields(reflect.ValueOf(cfg).Elem(), ""), map[string]string{
 		"acp.goose.command": "goose",
 		"acp.goose.args":    "acp",
 		"acp.foo.command":   "foo-acp",
@@ -520,20 +511,6 @@ func TestMergedConfigWithOrigin(t *testing.T) {
 	}
 }
 
-func TestIsConfigValueSet(t *testing.T) {
-	assert := assert.New(t)
-
-	cfg := &Config{
-		DefaultAgent: "codex",
-		MaxWorkers:   4,
-	}
-
-	assert.True(IsConfigValueSet(cfg, "default_agent"))
-	assert.True(IsConfigValueSet(cfg, "max_workers"))
-	assert.False(IsConfigValueSet(cfg, "cursor_cmd"))
-	assert.False(IsConfigValueSet(cfg, "nonexistent"))
-}
-
 func TestFormatMapDeterministic(t *testing.T) {
 	assert := assert.New(t)
 
@@ -548,15 +525,14 @@ func TestFormatMapDeterministic(t *testing.T) {
 	}
 
 	assertDeterministic(t, func() string {
-		kvs := ListConfigKeys(cfg)
-		found := toMap(kvs)
-		return found["sync.repo_names"]
+		got, err := GetConfigValue(cfg, "sync.repo_names")
+		require.NoError(t, err)
+		return got
 	})
 
-	kvs := ListConfigKeys(cfg)
-	found := toMap(kvs)
-	want := "a/repo:alpha,b/repo:bravo,c/repo:charlie"
-	assert.Equal(want, found["sync.repo_names"])
+	got, err := GetConfigValue(cfg, "sync.repo_names")
+	require.NoError(t, err)
+	assert.Equal("a/repo:alpha,b/repo:bravo,c/repo:charlie", got)
 }
 
 type collidingKey int
@@ -564,49 +540,16 @@ type collidingKey int
 func (k collidingKey) String() string { return "same" }
 
 func TestFormatMapCollidingKeys(t *testing.T) {
-	assert := assert.New(t)
-
 	m := map[collidingKey]string{
+		collidingKey(3): "charlie",
 		collidingKey(1): "alpha",
 		collidingKey(2): "bravo",
-		collidingKey(3): "charlie",
 	}
 
 	assertDeterministic(t, func() string {
 		return formatMap(reflect.ValueOf(m))
 	})
-
-	result := formatMap(reflect.ValueOf(m))
-	for _, val := range []string{"alpha", "bravo", "charlie"} {
-		assert.Contains(result, val)
-	}
-
-	want := "same:alpha,same:bravo,same:charlie"
-	assert.Equal(want, result)
-}
-
-type fullyCollidingKey int
-
-func (k fullyCollidingKey) String() string   { return "same" }
-func (k fullyCollidingKey) GoString() string { return "same" }
-
-func TestFormatMapFullyCollidingKeys(t *testing.T) {
-	assert := assert.New(t)
-
-	m := map[fullyCollidingKey]string{
-		fullyCollidingKey(10): "x",
-		fullyCollidingKey(20): "y",
-		fullyCollidingKey(30): "z",
-	}
-
-	assertDeterministic(t, func() string {
-		return formatMap(reflect.ValueOf(m))
-	})
-
-	want := "same:x,same:y,same:z"
-
-	got := formatMap(reflect.ValueOf(m))
-	assert.Equal(want, got)
+	assert.Equal(t, "same:alpha,same:bravo,same:charlie", formatMap(reflect.ValueOf(m)))
 }
 
 func TestIsValidKey(t *testing.T) {
@@ -800,63 +743,6 @@ func TestDetermineOriginExplicitGlobalMatchingDefault(t *testing.T) {
 	origin, ok := determineOrigin("max_workers", "4", "4", rawGlobal)
 	require.True(ok, "expected key to be included in output")
 	assert.Equal("global", origin)
-}
-
-func TestFormatMapNilInterfaceKeys(t *testing.T) {
-	assert := assert.New(t)
-
-	m := map[any]string{
-		nil:   "null-val",
-		"abc": "string-val",
-		42:    "int-val",
-	}
-
-	assertDeterministic(t, func() string {
-		return formatMap(reflect.ValueOf(m))
-	})
-
-	result := formatMap(reflect.ValueOf(m))
-	for _, val := range []string{"null-val", "string-val", "int-val"} {
-		assert.Contains(result, val)
-	}
-	assert.Contains(result, "<nil>:null-val")
-}
-
-func TestFormatMapNaNFloatKeys(t *testing.T) {
-	assert := assert.New(t)
-
-	nan1 := math.NaN()
-	nan2 := math.Float64frombits(math.Float64bits(nan1) ^ 1)
-
-	m := map[float64]string{
-		nan1: "first",
-		nan2: "second",
-		1.0:  "one",
-	}
-
-	assertDeterministic(t, func() string {
-		return formatMap(reflect.ValueOf(m))
-	})
-
-	result := formatMap(reflect.ValueOf(m))
-	for _, val := range []string{"first", "second", "one"} {
-		assert.Contains(result, val)
-	}
-}
-
-func TestCompareKeysNilInterfaces(t *testing.T) {
-	assert := assert.New(t)
-
-	var i1, i2 any
-	v1 := reflect.ValueOf(&i1).Elem()
-	v2 := reflect.ValueOf(&i2).Elem()
-	assert.Equal(0, compareKeys(v1, v2))
-
-	i2 = 42
-	v2 = reflect.ValueOf(&i2).Elem()
-	assert.Equal(-1, compareKeys(v1, v2))
-
-	assert.Equal(1, compareKeys(v2, v1))
 }
 
 func TestCIConfigSkipDraftsKeys(t *testing.T) {

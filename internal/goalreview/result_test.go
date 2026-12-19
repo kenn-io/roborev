@@ -135,3 +135,10 @@ func TestGoalDocumentSurvivesStorageAsVersion3(t *testing.T) {
 	assert.Equal(t, structuredreview.SchemaVersion, doc.SchemaVersion)
 	assert.Equal(t, findings, FindingsFromDocument(doc, snapshot))
 }
+
+func TestResultCaseAliasCannotEraseFindings(t *testing.T) {
+	raw := `{"findings":[{"severity":"high","message":"Contradiction","location":{"file":"spec.md","line":1}}],"Findings":[]}`
+	snapshot := Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []Artifact{{Kind: "spec", Path: "spec.md", Content: "# Feature\n"}}}
+	findings, err := ParseResult(raw, snapshot)
+	require.Error(t, err, "case-mismatched duplicate must not erase a high finding; got %s", Render(findings))
+}

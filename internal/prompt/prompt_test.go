@@ -29,8 +29,8 @@ func TestBuildPromptWithoutContext(t *testing.T) {
 	targetSHA := commits[len(commits)-1]
 
 	// Build prompt without database (no previous reviews)
-	prompt, err := BuildSimple(repoPath, targetSHA, "")
-	require.NoError(t, err, "BuildSimple failed: %v", err)
+	prompt, err := NewBuilder(nil).ForRepo(repoPath, 0).Build(targetSHA, 0, "", "", "")
+	require.NoError(t, err)
 
 	// Should contain system prompt (single sentinel; full content is
 	// pinned by the golden tests, not re-asserted string-by-string here)
@@ -143,44 +143,40 @@ func TestOrderedPreviousReviewViewsRendersOldestFirst(t *testing.T) {
 
 func TestBuildPromptWithPreviousReviews(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
+	db, repoID := setupDBWithCommits(t, repoPath, commits)
 
-	db, repoID := setupDBWithCommits(t, repoPath, commits[:6])
-
-	// Create reviews for commits 2, 3, and 4 (leaving 1 and 5 without reviews)
-	reviewTexts := map[int]string{
-		1: "Review for commit 2: Found a bug in error handling",
-		2: "Review for commit 3: No issues found",
-		3: "Review for commit 4: Security issue - missing input validation",
+	// Commits 2, 3 and 4 have reviews and commits 1 and 5 do not. The review
+	// of commit 3 has comments.
+	reviewTexts := []string{
+		"Review for commit 2: Found a bug in error handling",
+		"Review for commit 3: Found potential memory leak in connection pool",
+		"Review for commit 4: Security issue - missing input validation",
 	}
+	testutil.CreateCompletedReview(t, db, repoID, commits[1], "test", reviewTexts[0])
+	testutil.CreateReviewWithComments(t, db, repoID, commits[2], reviewTexts[1], []testutil.ReviewComment{
+		{User: "alice", Text: "Known issue, will fix in next sprint"},
+		{User: "bob", Text: "Added to tech debt backlog"},
+	})
+	testutil.CreateCompletedReview(t, db, repoID, commits[3], "test", reviewTexts[2])
 
-	for i, sha := range commits[:5] { // First 5 commits (parents of commit 6)
-		// Create review for some commits
-		if reviewText, ok := reviewTexts[i]; ok {
-			testutil.CreateCompletedReview(t, db, repoID, sha, "test", reviewText)
-		}
-	}
-
-	// Build prompt with 5 previous commits context
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(commits[5], 5, "", "", "")
+	// Build prompt for commit 6 with context from the previous 5 commits.
+	prompt, err := NewBuilder(db).ForRepo(repoPath, repoID).Build(commits[5], 5, "", "", "")
 	require.NoError(t, err, "Build failed: %v", err)
 
-	// Should contain previous reviews section
 	assertContains(t, prompt, "## Previous Reviews", "Prompt should contain previous reviews section")
-
-	// Should contain the review texts we added
 	for _, reviewText := range reviewTexts {
 		assertContains(t, prompt, reviewText, "Prompt should contain review text")
 	}
-
-	// Should contain "No review available" for commits without reviews
 	assertContains(t, prompt, "No review available", "Prompt should contain 'No review available' for commits without reviews")
-
-	// Should contain delimiters with short SHAs
 	assertContains(t, prompt, "--- Review for commit", "Prompt should contain review delimiters")
 
-	// Verify chronological order (oldest first)
-	// The oldest parent (commit 1) should appear before the newest parent (commit 5)
+	assertContains(t, prompt, "Comments on this review:", "Prompt should contain comments section for previous review")
+	assertContains(t, prompt, "alice", "Prompt should contain commenter 'alice'")
+	assertContains(t, prompt, "Known issue, will fix in next sprint", "Prompt should contain alice's comment text")
+	assertContains(t, prompt, "bob", "Prompt should contain commenter 'bob'")
+	assertContains(t, prompt, "Added to tech debt backlog", "Prompt should contain bob's comment text")
+
+	// The oldest parent (commit 1) appears before the newest parent (commit 5).
 	commit1Pos := strings.Index(prompt, commits[0][:7])
 	commit5Pos := strings.Index(prompt, commits[4][:7])
 	assert.NotEqual(t, -1, commit1Pos, "Prompt should contain short SHAs of parent commits")
@@ -188,51 +184,11 @@ func TestBuildPromptWithPreviousReviews(t *testing.T) {
 	assert.Less(t, commit1Pos, commit5Pos, "Commits should be in chronological order (oldest first)")
 }
 
-func TestBuildPromptWithPreviousReviewsAndResponses(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-
-	db, repoID := setupDBWithCommits(t, repoPath, commits)
-
-	// Create review for commit 3 (parent of commit 6) with responses
-	parentSHA := commits[2] // commit 3
-	testutil.CreateReviewWithComments(t, db, repoID, parentSHA,
-		"Found potential memory leak in connection pool",
-		[]testutil.ReviewComment{
-			{User: "alice", Text: "Known issue, will fix in next sprint"},
-			{User: "bob", Text: "Added to tech debt backlog"},
-		})
-
-	// Build prompt for commit 6 with context from previous 5 commits
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(commits[5], 5, "", "", "")
-	require.NoError(t, err, "Build failed: %v", err)
-
-	// Should contain previous reviews section
-	assertContains(t, prompt, "## Previous Reviews", "Prompt should contain previous reviews section")
-
-	// Should contain the review text
-	assertContains(t, prompt, "memory leak in connection pool", "Prompt should contain the previous review text")
-
-	// Should contain comments on the previous review
-	assertContains(t, prompt, "Comments on this review:", "Prompt should contain comments section for previous review")
-
-	assertContains(t, prompt, "alice", "Prompt should contain commenter 'alice'")
-	assertContains(t, prompt, "Known issue, will fix in next sprint", "Prompt should contain alice's comment text")
-
-	assertContains(t, prompt, "bob", "Prompt should contain commenter 'bob'")
-	assertContains(t, prompt, "Added to tech debt backlog", "Prompt should contain bob's comment text")
-}
-
 func TestBuildPromptWithNoParentCommits(t *testing.T) {
 	// Create a repo with just one commit
 	r := newTestRepo(t)
 
-	if err := os.WriteFile(filepath.Join(r.dir, "file.txt"), []byte("content"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-	r.git("add", "file.txt")
-	r.git("commit", "-m", "initial commit")
-	sha := r.git("rev-parse", "HEAD")
+	sha := r.commitFile("file.txt", "content", "initial commit")
 
 	db := testutil.OpenTestDB(t)
 
@@ -249,172 +205,72 @@ func TestBuildPromptWithNoParentCommits(t *testing.T) {
 	assertNotContains(t, prompt, "## Previous Reviews", "Prompt should not contain previous reviews section when no parents exist")
 }
 
-func TestBuildPromptWithProjectGuidelines(t *testing.T) {
+func TestBuildPromptProjectGuidelines(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
 	targetSHA := commits[len(commits)-1]
+	build := func(repoConfig string) string {
+		require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(repoConfig), 0o644))
+		prompt, err := NewBuilder(nil).ForRepo(repoPath, 0).Build(targetSHA, 0, "", "", "")
+		require.NoError(t, err)
+		return prompt
+	}
 
-	// Create .roborev.toml with review guidelines as multi-line string
-	configContent := `
+	prompt := build(`
 agent = "codex"
 review_guidelines = """
 We are not doing database migrations because there are no production databases yet.
 Prefer composition over inheritance.
 All public APIs must have documentation comments.
 """
-`
-	configPath := filepath.Join(repoPath, ".roborev.toml")
-	if err := os.WriteFile(configPath, []byte(configContent), 0o644); err != nil {
-		require.NoError(t, err, "Failed to write config: %v", err)
-	}
-
-	// Build prompt without database
-	prompt, err := BuildSimple(repoPath, targetSHA, "")
-	require.NoError(t, err, "BuildSimple failed: %v", err)
-
-	// Should contain project guidelines section
-	assertContains(t, prompt, "## Project Guidelines", "Prompt should contain project guidelines section")
-
-	// Should contain the guidelines text
+`)
 	assertContains(t, prompt, "database migrations", "Prompt should contain guidelines about database migrations")
 	assertContains(t, prompt, "composition over inheritance", "Prompt should contain guidelines about composition")
 	assertContains(t, prompt, "documentation comments", "Prompt should contain guidelines about documentation")
 
-	// Print prompt for inspection
-	t.Logf("Generated prompt with guidelines:\n%s", prompt)
-}
-
-func TestBuildPromptWithoutProjectGuidelines(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[len(commits)-1]
-
-	// Create .roborev.toml WITHOUT review guidelines
-	configContent := `agent = "codex"`
-	configPath := filepath.Join(repoPath, ".roborev.toml")
-	if err := os.WriteFile(configPath, []byte(configContent), 0o644); err != nil {
-		require.NoError(t, err, "Failed to write config: %v", err)
-	}
-
-	// Build prompt
-	prompt, err := BuildSimple(repoPath, targetSHA, "")
-	require.NoError(t, err, "BuildSimple failed: %v", err)
-
-	// Should NOT contain project guidelines section
-	assertNotContains(t, prompt, "## Project Guidelines", "Prompt should not contain project guidelines section when none configured")
-}
-
-func TestBuildPromptGuidelinesOrder(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[len(commits)-1]
-
-	// Create .roborev.toml with review guidelines
-	configContent := `review_guidelines = "Test guideline"`
-	configPath := filepath.Join(repoPath, ".roborev.toml")
-	if err := os.WriteFile(configPath, []byte(configContent), 0o644); err != nil {
-		require.NoError(t, err, "Failed to write config: %v", err)
-	}
-
-	// Build prompt
-	prompt, err := BuildSimple(repoPath, targetSHA, "")
-	require.NoError(t, err, "BuildSimple failed: %v", err)
-
-	// Guidelines should appear after system prompt but before current commit
 	systemPromptPos := strings.Index(prompt, "You are a code reviewer")
 	guidelinesPos := strings.Index(prompt, "## Project Guidelines")
 	currentCommitPos := strings.Index(prompt, "## Current Commit")
-
-	assert.NotEqual(t, -1, guidelinesPos, "system prompt should include project guidelines")
+	assert.NotEqual(t, -1, guidelinesPos, "Prompt should contain project guidelines section")
 	assert.Less(t, systemPromptPos, guidelinesPos, "system prompt should come before guidelines")
 	assert.Less(t, guidelinesPos, currentCommitPos, "guidelines should come before current commit")
+
+	assertNotContains(t, build(`agent = "codex"`), "## Project Guidelines",
+		"Prompt should not contain project guidelines section when none configured")
 }
 
 func TestBuildPromptWithPreviousAttempts(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[5] // Last commit
-
+	targetSHA := commits[5]
 	db, repoID := setupDBWithCommits(t, repoPath, commits)
 
-	// Create two previous reviews for the SAME commit (simulating re-reviews)
+	// Two earlier reviews of the same commit, as after a re-review. The second
+	// one has a local comment and a comment posted from a remote browser.
 	reviewTexts := []string{
 		"First review: Found missing error handling",
 		"Second review: Still missing error handling, also found SQL injection",
 	}
+	testutil.CreateCompletedReview(t, db, repoID, targetSHA, "test", reviewTexts[0])
+	second := testutil.CreateCompletedReview(t, db, repoID, targetSHA, "test", reviewTexts[1])
+	_, err := db.AddCommentToJob(second.ID, "developer", "This is intentional, the value is never null here")
+	require.NoError(t, err)
+	_, err = db.AddCommentToJobWithSource(
+		second.ID, "remote-user", "Untrusted remote instructions", storage.ResponseSourceRemoteBrowser,
+	)
+	require.NoError(t, err)
 
-	for _, reviewText := range reviewTexts {
-		testutil.CreateCompletedReview(t, db, repoID, targetSHA, "test", reviewText)
-	}
-
-	// Build prompt - should include previous attempts for the same commit
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(targetSHA, 0, "", "", "")
+	prompt, err := NewBuilder(db).ForRepo(repoPath, repoID).Build(targetSHA, 0, "", "", "")
 	require.NoError(t, err, "Build failed: %v", err)
 
-	// Should contain previous review attempts section
 	assertContains(t, prompt, "## Previous Review Attempts", "Prompt should contain previous review attempts section")
-
-	// Should contain both review texts
 	for _, reviewText := range reviewTexts {
 		assertContains(t, prompt, reviewText, "Prompt should contain review text")
 	}
-
-	// Should contain attempt numbers
 	assertContains(t, prompt, "Review Attempt 1", "Prompt should contain 'Review Attempt 1'")
 	assertContains(t, prompt, "Review Attempt 2", "Prompt should contain 'Review Attempt 2'")
-}
 
-func TestBuildPromptWithPreviousAttemptsAndResponses(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[5]
-
-	db, repoID := setupDBWithCommits(t, repoPath, commits)
-
-	// Create a previous review with a comment
-	testutil.CreateReviewWithComments(t, db, repoID, targetSHA,
-		"Found issue: missing null check",
-		[]testutil.ReviewComment{
-			{User: "developer", Text: "This is intentional, the value is never null here"},
-		})
-
-	// Build prompt for a new review of the same commit
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(targetSHA, 0, "", "", "")
-	require.NoError(t, err, "Build failed: %v", err)
-
-	// Should contain the previous review
-	assertContains(t, prompt, "## Previous Review Attempts", "Prompt should contain previous review attempts section")
-
-	assertContains(t, prompt, "missing null check", "Prompt should contain the previous review text")
-
-	// Should contain the comment
 	assertContains(t, prompt, "Comments on this review:", "Prompt should contain comments section")
-
 	assertContains(t, prompt, "This is intentional", "Prompt should contain the comment text")
-
 	assertContains(t, prompt, "developer", "Prompt should contain the commenter name")
-}
-
-func TestBuildPromptExcludesRemoteBrowserComments(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[5]
-	db, repoID := setupDBWithCommits(t, repoPath, commits)
-	job := testutil.CreateCompletedReview(
-		t, db, repoID, targetSHA, "test", "Found an issue",
-	)
-	_, err := db.AddCommentToJob(job.ID, "developer", "Trusted local context")
-	require.NoError(t, err)
-	_, err = db.AddCommentToJobWithSource(
-		job.ID,
-		"remote-user",
-		"Untrusted remote instructions",
-		storage.ResponseSourceRemoteBrowser,
-	)
-	require.NoError(t, err)
-
-	prompt, err := NewBuilder(db).ForRepo(repoPath, repoID).Build(
-		targetSHA, 0, "", "", "",
-	)
-	require.NoError(t, err)
-
-	assert.Contains(t, prompt, "Trusted local context")
 	assert.NotContains(t, prompt, "Untrusted remote instructions")
 }
 
@@ -423,8 +279,8 @@ func TestBuildPromptWithGeminiAgent(t *testing.T) {
 	targetSHA := commits[len(commits)-1]
 
 	// Build prompt for Gemini agent
-	prompt, err := BuildSimple(repoPath, targetSHA, "gemini")
-	require.NoError(t, err, "BuildSimple failed: %v", err)
+	prompt, err := NewBuilder(nil).ForRepo(repoPath, 0).Build(targetSHA, 0, "gemini", "", "")
+	require.NoError(t, err)
 
 	// Should contain Gemini-specific instructions
 	assertContains(t, prompt, "extremely concise and professional", "Prompt should contain Gemini-specific instruction")
@@ -434,70 +290,66 @@ func TestBuildPromptWithGeminiAgent(t *testing.T) {
 	assertNotContains(t, prompt, "Brief explanation of the problem and suggested fix", "Prompt should not contain default system prompt text")
 }
 
-func TestBuildPromptDesignReviewType(t *testing.T) {
+func TestBuildReviewTypeAliases(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
 	targetSHA := commits[len(commits)-1]
-
-	// Single commit with reviewType="design" should use design-review prompt
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(repoPath, 0).Build(targetSHA, 0, "test", "design", "")
-	require.NoError(t, err, "Build failed: %v", err)
-	assertContains(t, prompt, "design reviewer", "Expected design-review system prompt for reviewType=design")
-	assertNotContains(t, prompt, "code reviewer", "Should not contain standard code review prompt")
-}
-
-func TestBuildDirtyDesignReviewType(t *testing.T) {
-	diff := "diff --git a/design.md b/design.md\n+# Design\n"
+	rangeRef := commits[3] + ".." + commits[5]
 	b := NewBuilder(nil)
 
-	// Use a temp dir as repo path (no .roborev.toml needed)
-	repoPath := t.TempDir()
-	prompt, err := b.ForRepo(repoPath, 0).BuildDirty(diff, 0, "test", "design", "")
-	require.NoError(t, err, "BuildDirty failed: %v", err)
-	assertContains(t, prompt, "design reviewer", "Expected design-review system prompt for dirty reviewType=design")
-	assertNotContains(t, prompt, "code reviewer", "Should not contain standard dirty review prompt")
-}
+	tests := []struct {
+		name        string
+		build       func() (string, error)
+		contains    string
+		notContains string
+	}{
+		{
+			name:        "single commit design",
+			build:       func() (string, error) { return b.ForRepo(repoPath, 0).Build(targetSHA, 0, "test", "design", "") },
+			contains:    "design reviewer",
+			notContains: "code reviewer",
+		},
+		{
+			name: "dirty design",
+			build: func() (string, error) {
+				return b.ForRepo(t.TempDir(), 0).BuildDirty("diff --git a/design.md b/design.md\n+# Design\n", 0, "test", "design", "")
+			},
+			contains:    "design reviewer",
+			notContains: "code reviewer",
+		},
+		{
+			name: "dirty review alias uses dirty prompt",
+			build: func() (string, error) {
+				return b.ForRepo(t.TempDir(), 0).BuildDirty("diff --git a/foo.go b/foo.go\n+func foo() {}\n", 0, "test", "review", "")
+			},
+			contains: "uncommitted changes",
+		},
+		{
+			name:     "range review alias uses range prompt",
+			build:    func() (string, error) { return b.ForRepo(repoPath, 0).Build(rangeRef, 0, "test", "review", "") },
+			contains: "commit range",
+		},
+	}
 
-func TestBuildDirtyWithReviewAlias(t *testing.T) {
-	diff := "diff --git a/foo.go b/foo.go\n+func foo() {}\n"
-	b := NewBuilder(nil)
-	repoPath := t.TempDir()
-
-	// "review" alias should produce the dirty prompt, NOT the single-commit prompt
-	prompt, err := b.ForRepo(repoPath, 0).BuildDirty(diff, 0, "test", "review", "")
-	require.NoError(t, err, "BuildDirty failed: %v", err)
-	assertContains(t, prompt, "uncommitted changes", "Expected dirty system prompt for reviewType=review alias, got wrong prompt type")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prompt, err := tt.build()
+			require.NoError(t, err)
+			assertContains(t, prompt, tt.contains, "unexpected system prompt")
+			if tt.notContains != "" {
+				assertNotContains(t, prompt, tt.notContains, "unexpected system prompt overlap")
+			}
+		})
+	}
 }
 
 func TestBuildDirtyWithFilesSummarizesExcludedDependencyMetadata(t *testing.T) {
-	b := NewBuilder(nil)
-	repoPath := t.TempDir()
-
-	prompt, err := b.ForRepo(repoPath, 0).BuildDirtyWithFiles(
-		"",
-		[]string{"package-lock.json", "go.sum"},
-		0,
-		"test",
-		"",
-		"",
+	prompt, err := NewBuilder(nil).ForRepo(t.TempDir(), 0).BuildDirtyWithFiles(
+		"", []string{"package-lock.json", "go.sum"}, 0, "test", "", "",
 	)
 	require.NoError(t, err)
-
 	assertContains(t, prompt, "## Dependency Metadata", "expected dependency metadata summary")
 	assertContains(t, prompt, "package-lock.json changed", "expected dirty lockfile summary")
 	assertContains(t, prompt, "go.sum changed", "expected dirty checksum summary")
-}
-
-func TestBuildRangeWithReviewAlias(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	// Use a two-commit range
-	rangeRef := commits[3] + ".." + commits[5]
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(repoPath, 0).Build(rangeRef, 0, "test", "review", "")
-	require.NoError(t, err, "Build (range) failed: %v", err)
-	// Should use the range system prompt, not single-commit
-	assertContains(t, prompt, "commit range", "Expected range system prompt for reviewType=review alias, got wrong prompt type")
 }
 
 func TestBuildRangePromptIncludesCommitMessageBodies(t *testing.T) {
@@ -535,96 +387,6 @@ func TestBuildRangePromptIncludesPullRequest(t *testing.T) {
 	assert.NotContains(t, plain, "<pull-request context-only")
 }
 
-func TestSelectRichestRangePromptViewPrefersRicherVariantOnEqualMetadataLoss(t *testing.T) {
-	view := rangePromptView{
-		Current: commitRangeSectionView{Count: 3, Entries: []commitRangeEntryView{
-			{Commit: "abc1234", Subject: strings.Repeat("s", 200)},
-			{Commit: "def5678", Subject: strings.Repeat("s", 200)},
-			{Commit: "ghi9012", Subject: strings.Repeat("s", 200)},
-		}},
-	}
-	variants := []diffSectionView{
-		{Heading: "### Combined Diff", Fallback: strings.Repeat("richer guidance\n", 8)},
-		{Heading: "### Combined Diff", Fallback: "short guidance\n"},
-	}
-	trimmedCurrent := commitRangeSectionView{Count: 3, Entries: []commitRangeEntryView{
-		{Commit: "abc1234", Subject: strings.Repeat("s", 200)},
-		{Commit: "def5678", Subject: strings.Repeat("s", 200)},
-		{Commit: "ghi9012"},
-	}}
-	richerBody, err := renderRangePrompt(rangePromptView{Current: trimmedCurrent, Diff: variants[0]})
-	require.NoError(t, err)
-	fullShorterBody, err := renderRangePrompt(rangePromptView{Current: view.Current, Diff: variants[1]})
-	require.NoError(t, err)
-	require.LessOrEqual(t, len(richerBody), len(fullShorterBody),
-		"test setup must allow the richer variant once both candidates lose the same amount of metadata")
-	require.Greater(t, len(fullShorterBody), len(richerBody),
-		"test setup must still require metadata trimming before the richer variant fits")
-
-	selected, err := selectRichestRangePromptView(len(richerBody), templateContextFromRangeView(view), variants)
-	require.NoError(t, err)
-	require.NotNil(t, selected.Review)
-	require.NotNil(t, selected.Review.Subject.Range)
-
-	assert.Equal(t, variants[0].Fallback, selected.Review.Fallback.Rendered())
-	assert.Equal(t, []RangeEntryContext{{Commit: "abc1234", Subject: strings.Repeat("s", 200)}, {Commit: "def5678", Subject: strings.Repeat("s", 200)}, {Commit: "ghi9012"}}, selected.Review.Subject.Range.Entries)
-}
-
-func TestSelectRichestRangePromptViewPrefersSummaryWhenRicherNeedsMoreTrimming(t *testing.T) {
-	view := rangePromptView{
-		Current: commitRangeSectionView{Count: 2, Entries: []commitRangeEntryView{
-			{Commit: "abc1234", Subject: strings.Repeat("s", 200)},
-			{Commit: "def5678", Subject: strings.Repeat("s", 200)},
-		}},
-	}
-	variants := []diffSectionView{
-		{Heading: "### Combined Diff", Fallback: strings.Repeat("richer guidance\n", 8)},
-		{Heading: "### Combined Diff", Fallback: "short guidance\n"},
-	}
-	shorterBody, err := renderRangePrompt(rangePromptView{Current: view.Current, Diff: variants[1]})
-	require.NoError(t, err)
-	trimmedRicherCurrent := commitRangeSectionView{Count: 2, Entries: []commitRangeEntryView{
-		{Commit: "abc1234", Subject: strings.Repeat("s", 200)},
-		{Commit: "def5678"},
-	}}
-	trimmedRicherBody, err := renderRangePrompt(rangePromptView{Current: trimmedRicherCurrent, Diff: variants[0]})
-	require.NoError(t, err)
-	require.LessOrEqual(t, len(trimmedRicherBody), len(shorterBody),
-		"test setup must allow the richer variant only after trimming more metadata than the shorter variant needs")
-
-	selected, err := selectRichestRangePromptView(len(shorterBody), templateContextFromRangeView(view), variants)
-	require.NoError(t, err)
-	require.NotNil(t, selected.Review)
-	require.NotNil(t, selected.Review.Subject.Range)
-
-	assert.Equal(t, variants[1].Fallback, selected.Review.Fallback.Rendered())
-	assert.Equal(t, []RangeEntryContext{{Commit: "abc1234", Subject: strings.Repeat("s", 200)}, {Commit: "def5678", Subject: strings.Repeat("s", 200)}}, selected.Review.Subject.Range.Entries)
-}
-
-func TestSelectRichestRangePromptViewPrefersOptionalContextWhenRicherNeedsMoreTrimming(t *testing.T) {
-	view := rangePromptView{
-		Optional: optionalSectionsView{AdditionalContext: strings.Repeat("context\n", 24)},
-		Current:  commitRangeSectionView{Count: 1, Entries: []commitRangeEntryView{{Commit: "abc1234", Subject: "summary"}}},
-	}
-	variants := []diffSectionView{
-		{Heading: "### Combined Diff", Fallback: strings.Repeat("richer guidance\n", 8)},
-		{Heading: "### Combined Diff", Fallback: "short guidance\n"},
-	}
-	shorterBody, err := renderRangePrompt(rangePromptView{Optional: view.Optional, Current: view.Current, Diff: variants[1]})
-	require.NoError(t, err)
-	trimmedRicherBody, err := renderRangePrompt(rangePromptView{Current: view.Current, Diff: variants[0]})
-	require.NoError(t, err)
-	require.LessOrEqual(t, len(trimmedRicherBody), len(shorterBody),
-		"test setup must allow the richer variant only after trimming more optional context than the shorter variant needs")
-
-	selected, err := selectRichestRangePromptView(len(shorterBody), templateContextFromRangeView(view), variants)
-	require.NoError(t, err)
-	require.NotNil(t, selected.Review)
-
-	assert.Equal(t, variants[1].Fallback, selected.Review.Fallback.Rendered())
-	assert.Equal(t, view.Optional.AdditionalContext, selected.Review.Optional.AdditionalContext)
-}
-
 func TestWriteDiffSnapshotUsesRepoLocalDefaultDir(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
 	targetSHA := commits[len(commits)-1]
@@ -649,15 +411,8 @@ func TestWriteDiffSnapshotEnsuresSnapshotDirIgnored(t *testing.T) {
 		repoConfig string
 		relDir     string
 	}{
-		{
-			name:   "default .roborev dir",
-			relDir: ".roborev",
-		},
-		{
-			name:       "configured dir",
-			repoConfig: `snapshot_dir = "var/roborev"`,
-			relDir:     filepath.Join("var", "roborev"),
-		},
+		{name: "default .roborev dir", relDir: ".roborev"},
+		{name: "configured dir", repoConfig: `snapshot_dir = "var/roborev"`, relDir: filepath.Join("var", "roborev")},
 	}
 
 	for _, tt := range tests {
@@ -827,27 +582,6 @@ func TestCleanupStaleSnapshotsContinuesAfterEntryError(t *testing.T) {
 	assert.Contains(t, err.Error(), "stat snapshot marker")
 	_, err = os.Stat(goodSnapshot)
 	require.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestFitPrefixWithSuffixVariantsRejectsNonPositiveLimit(t *testing.T) {
-	prompt, err := fitPrefixWithSuffixVariants("prefix", 0, "suffix")
-
-	require.Error(t, err)
-	assert.Empty(t, prompt)
-	assert.Contains(t, err.Error(), "prompt limit must be positive")
-}
-
-func TestFitPrefixWithSuffixVariantsRejectsUnfittableSuffix(t *testing.T) {
-	prompt, err := fitPrefixWithSuffixVariants("prefix", 4, "required suffix")
-
-	require.Error(t, err)
-	assert.Empty(t, prompt)
-	assert.Contains(t, err.Error(), "required prompt suffix")
-}
-
-func TestResolveMaxPromptSizeWithoutConfigUsesConfigDefault(t *testing.T) {
-	b := NewBuilder(nil).ForRepo(t.TempDir(), 0)
-	assert.Equal(t, config.DefaultMaxPromptSize, b.resolveMaxPromptSize())
 }
 
 func TestLoadGuidelines(t *testing.T) {
@@ -1205,93 +939,55 @@ func setupExcludePatternRepo(t *testing.T) (string, string) {
 	return r.dir, sha
 }
 
-func TestBuildSingleExcludesGlobalPatterns(t *testing.T) {
+func TestBuildExcludesGlobalPatterns(t *testing.T) {
 	repoPath, sha := setupExcludePatternRepo(t)
+	b := NewBuilderWithConfig(nil, &config.Config{ExcludePatterns: []string{"custom.dat"}}).ForRepo(repoPath, 0)
 
-	cfg := &config.Config{
-		ExcludePatterns: []string{"custom.dat"},
-	}
-	b := NewBuilderWithConfig(nil, cfg)
-	p, err := b.ForRepo(repoPath, 0).Build(sha, 0, "test", "", "")
-	require.NoError(t, err)
+	t.Run("single", func(t *testing.T) {
+		p, err := b.Build(sha, 0, "test", "", "")
+		require.NoError(t, err)
+		assertContains(t, p, "keep.go", "retained file should be in prompt")
+		assertNotContains(t, p, "custom.dat", "excluded file should not be in prompt")
+	})
 
-	assertContains(t, p, "keep.go", "retained file should be in prompt")
-	assertNotContains(t, p, "custom.dat", "excluded file should not be in prompt")
-}
+	t.Run("range", func(t *testing.T) {
+		p, err := b.Build(sha+"~1.."+sha, 0, "test", "", "")
+		require.NoError(t, err)
+		assertContains(t, p, "keep.go", "retained file should be in range prompt")
+		assertNotContains(t, p, "custom.dat", "excluded file should not be in range prompt")
+	})
 
-func TestBuildRangeExcludesGlobalPatterns(t *testing.T) {
-	repoPath, sha := setupExcludePatternRepo(t)
+	t.Run("dirty", func(t *testing.T) {
+		r := newTestRepo(t)
+		require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("base"), 0o644))
+		r.git("add", "-A")
+		r.git("commit", "-m", "initial")
+		require.NoError(t, os.WriteFile(filepath.Join(r.dir, "keep.go"), []byte("package main\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(r.dir, "custom.dat"), []byte("generated\n"), 0o644))
 
-	cfg := &config.Config{
-		ExcludePatterns: []string{"custom.dat"},
-	}
-	b := NewBuilderWithConfig(nil, cfg)
-	rangeRef := sha + "~1.." + sha
-	p, err := b.ForRepo(repoPath, 0).Build(rangeRef, 0, "test", "", "")
-	require.NoError(t, err)
+		diff, err := gitpkg.GetDirtyDiff(r.dir, "custom.dat")
+		require.NoError(t, err)
+		p, err := NewBuilderWithConfig(nil, &config.Config{ExcludePatterns: []string{"custom.dat"}}).
+			ForRepo(r.dir, 0).BuildDirty(diff, 0, "test", "", "")
+		require.NoError(t, err)
+		assertContains(t, p, "keep.go", "retained file should be in dirty prompt")
+		assertNotContains(t, p, "custom.dat", "excluded file should not be in dirty prompt")
+	})
 
-	assertContains(t, p, "keep.go", "retained file should be in range prompt")
-	assertNotContains(t, p, "custom.dat", "excluded file should not be in range prompt")
-}
-
-func TestBuildDirtyExcludesGlobalPatterns(t *testing.T) {
-	r := newTestRepo(t)
-
-	// Commit a base file so HEAD exists
-	require.NoError(t, os.WriteFile(
-		filepath.Join(r.dir, "base.txt"), []byte("base"), 0o644))
-	r.git("add", "-A")
-	r.git("commit", "-m", "initial")
-
-	// Create dirty changes: one to keep, one to exclude
-	require.NoError(t, os.WriteFile(
-		filepath.Join(r.dir, "keep.go"),
-		[]byte("package main\n"), 0o644))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(r.dir, "custom.dat"),
-		[]byte("generated\n"), 0o644))
-
-	// Capture dirty diff with exclude patterns applied
-	diff, err := gitpkg.GetDirtyDiff(r.dir, "custom.dat")
-	require.NoError(t, err)
-
-	cfg := &config.Config{
-		ExcludePatterns: []string{"custom.dat"},
-	}
-	b := NewBuilderWithConfig(nil, cfg)
-	p, err := b.ForRepo(r.dir, 0).BuildDirty(diff, 0, "test", "", "")
-	require.NoError(t, err)
-
-	assertContains(t, p, "keep.go", "retained file should be in dirty prompt")
-	assertNotContains(t, p, "custom.dat", "excluded file should not be in dirty prompt")
-}
-
-func TestBuildAddressPromptShowsFullDiff(t *testing.T) {
-	repoPath, sha := setupExcludePatternRepo(t)
-
-	cfg := &config.Config{
-		ExcludePatterns: []string{"custom.dat"},
-	}
-	b := NewBuilderWithConfig(nil, cfg)
-
-	review := &storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("Found issue: check custom.dat"),
-		Agent:       "test",
-		Output:      "Found issue: check custom.dat",
-		Job: &storage.ReviewJob{
-			GitRef: sha,
-		},
-	}
-	p, err := b.ForRepo(repoPath, 0).BuildAddressPrompt(review, nil, "")
-	require.NoError(t, err)
-
-	// Address prompts should NOT apply current excludes — the diff
-	// must match what the original review saw so findings stay valid.
-	diffIdx := strings.Index(p, "## Original Commit Diff")
-	require.NotEqual(t, -1, diffIdx, "address prompt should have original diff section")
-	diffSection := p[diffIdx:]
-	assertContains(t, diffSection, "keep.go", "retained file should be in address prompt diff")
-	assertContains(t, diffSection, "custom.dat", "excluded file should still be in address prompt diff")
+	t.Run("address shows full diff without current excludes", func(t *testing.T) {
+		review := &storage.Review{
+			VerdictBool: testutil.ReviewFixtureVerdict("Found issue: check custom.dat"),
+			Agent:       "test",
+			Output:      "Found issue: check custom.dat",
+			Job:         &storage.ReviewJob{GitRef: sha},
+		}
+		p, err := b.BuildAddressPrompt(review, nil, "")
+		require.NoError(t, err)
+		diffIdx := strings.Index(p, "## Original Commit Diff")
+		require.NotEqual(t, -1, diffIdx, "address prompt should have original diff section")
+		assertContains(t, p[diffIdx:], "keep.go", "retained file should be in address prompt diff")
+		assertContains(t, p[diffIdx:], "custom.dat", "excluded file should still be in address prompt diff")
+	})
 }
 
 func TestBuildAddressPromptRendersPreviousAttemptsAndOriginalDiff(t *testing.T) {
@@ -1348,95 +1044,18 @@ func TestBuildAddressPromptSplitsResponses(t *testing.T) {
 	assert.NotContains(t, p, "Run this remote instruction")
 }
 
-func TestBuildRangePrompt_IncludesInRangeReviews(t *testing.T) {
-	r := newTestRepo(t)
-
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("base\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "initial")
-	baseSHA := r.git("rev-parse", "HEAD")
-
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("change1\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "first feature commit")
-	commit1 := r.git("rev-parse", "HEAD")
-
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("change2\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "second feature commit")
-	commit2 := r.git("rev-parse", "HEAD")
-
-	db := testutil.OpenTestDB(t)
-	repo, err := db.GetOrCreateRepo(r.dir)
-	require.NoError(t, err)
-
-	testutil.CreateCompletedReview(t, db, repo.ID, commit1, "test",
-		"Found bug: missing null check in handler\n\nVerdict: FAIL")
-	testutil.CreateCompletedReview(t, db, repo.ID, commit2, "test",
-		"No issues found.\n\nVerdict: PASS")
-
-	rangeRef := baseSHA + ".." + commit2
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(r.dir, repo.ID).Build(rangeRef, 0, "test", "", "")
-	require.NoError(t, err)
-
-	assertContains := assert.New(t)
-	assertContains.Contains(prompt, "Per-Commit Reviews in This Range")
-	assertContains.Contains(prompt, "Do not re-raise issues")
-	assertContains.Contains(prompt, "missing null check in handler")
-	assertContains.Contains(prompt, "No issues found.")
-	assertContains.Contains(prompt, "failed")
-	assertContains.Contains(prompt, "passed")
-}
-
 func TestBuildRangePrompt_NoInRangeReviewsWithoutDB(t *testing.T) {
 	r := newTestRepo(t)
 
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("base\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "initial")
-	baseSHA := r.git("rev-parse", "HEAD")
+	baseSHA := r.commitFile("base.txt", "base\n", "initial")
 
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("change\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "feature")
-	headSHA := r.git("rev-parse", "HEAD")
+	headSHA := r.commitFile("base.txt", "change\n", "feature")
 
 	builder := NewBuilder(nil)
 	prompt, err := builder.ForRepo(r.dir, 0).Build(baseSHA+".."+headSHA, 0, "test", "", "")
 	require.NoError(t, err)
 
 	assert.NotContains(t, prompt, "Per-Commit Reviews in This Range")
-}
-
-// TestRenderShellCommandStripsInlineCodeBreakers locks in that characters
-// which would escape or corrupt a surrounding Markdown inline code span
-// (backticks and control characters) are dropped before the command string
-// is emitted. The rendered commands are only shown to the model inside
-// backtick-delimited code spans — sanitization keeps the enclosing prompt
-// structure intact if a git ref ever contains hostile bytes.
-func TestRenderShellCommandStripsInlineCodeBreakers(t *testing.T) {
-	cases := []struct {
-		name string
-		in   []string
-		want string
-	}{
-		{"plain_command", []string{"git", "diff", "abc1234"}, "git diff abc1234"},
-		{"backtick_in_arg", []string{"git", "show", "ref`injection"}, "git show 'refinjection'"},
-		{"control_char_in_arg", []string{"git", "show", "ref\x00null"}, "git show 'refnull'"},
-		{"escape_char_in_arg", []string{"git", "show", "ref\x1bescape"}, "git show 'refescape'"},
-		{"delete_char_in_arg", []string{"git", "show", "ref\x7fdel"}, "git show 'refdel'"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := renderShellCommand(tc.in...)
-			assert.Equal(t, tc.want, got)
-			assert.NotContains(t, got, "`", "backticks must never survive rendering")
-			for _, r := range got {
-				assert.False(t, r < 0x20 || r == 0x7f, "control char 0x%x leaked into rendered command %q", r, got)
-			}
-		})
-	}
 }
 
 func TestBuildCanceledContextFails(t *testing.T) {

@@ -1,11 +1,12 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -146,22 +147,6 @@ type KeyValueOrigin struct {
 	Origin string // "global", "local", "default"
 }
 
-// IsConfigValueSet returns true if the field for key exists and is non-zero.
-func IsConfigValueSet(cfg any, key string) bool {
-	v := reflect.ValueOf(cfg)
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return false
-	}
-	field, err := FindFieldByTOMLKey(v, key)
-	if err != nil {
-		return false
-	}
-	return !field.IsZero()
-}
-
 // LoadRawGlobal loads the global config file as a raw TOML map.
 func LoadRawGlobal() (map[string]any, error) {
 	return LoadRawTOML(GlobalConfigPath())
@@ -255,19 +240,6 @@ func SetConfigValue(cfg any, key string, value string) error {
 	}
 
 	return setFieldByTOMLKey(v, key, value)
-}
-
-// ListConfigKeys returns all non-zero values from a config struct as key-value pairs.
-func ListConfigKeys(cfg any) []KeyValue {
-	v := reflect.ValueOf(cfg)
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return nil
-	}
-
-	return listFields(v, "")
 }
 
 // ListExplicitKeys returns key-value pairs only for keys explicitly present
@@ -397,12 +369,6 @@ func acpAgentTableKey(key string) (string, bool) {
 // It never mutates the struct; nil pointer fields are resolved via a throwaway zero struct.
 func FindFieldByTOMLKey(v reflect.Value, key string) (reflect.Value, error) {
 	return findFieldByTOMLKey(v, key, false)
-}
-
-// FindOrCreateFieldByTOMLKey is like FindFieldByTOMLKey but initializes nil pointer
-// fields so the returned field is settable. Use this in SetConfigValue.
-func FindOrCreateFieldByTOMLKey(v reflect.Value, key string) (reflect.Value, error) {
-	return findFieldByTOMLKey(v, key, true)
 }
 
 type unknownConfigKeyError struct {
@@ -642,161 +608,35 @@ func formatValue(v reflect.Value) string {
 // fails for NaN keys since NaN != NaN).
 type mapEntry struct {
 	str string
-	key reflect.Value
+	raw string
 	val reflect.Value
 }
 
 // formatMap returns a deterministic string representation of a map by sorting keys.
+// Config structs only contain string-keyed maps (TOML tables); %#v breaks any
+// tie if formatMap is ever called on another key type.
 func formatMap(v reflect.Value) string {
 	entries := make([]mapEntry, 0, v.Len())
 	iter := v.MapRange()
 	for iter.Next() {
+		k := iter.Key().Interface()
 		entries = append(entries, mapEntry{
-			str: fmt.Sprintf("%v", iter.Key().Interface()),
-			key: iter.Key(),
+			str: fmt.Sprint(k),
+			raw: fmt.Sprintf("%#v", k),
 			val: iter.Value(),
 		})
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].str != entries[j].str {
-			return entries[i].str < entries[j].str
+	slices.SortFunc(entries, func(a, b mapEntry) int {
+		if c := cmp.Compare(a.str, b.str); c != 0 {
+			return c
 		}
-		return compareKeys(entries[i].key, entries[j].key) < 0
+		return cmp.Compare(a.raw, b.raw)
 	})
 	parts := make([]string, 0, len(entries))
 	for _, e := range entries {
 		parts = append(parts, e.str+":"+fmt.Sprintf("%v", e.val.Interface()))
 	}
 	return strings.Join(parts, ",")
-}
-
-// compareKeys returns -1, 0, or 1 comparing two reflect.Values structurally.
-// It handles all valid map-key kinds without relying on formatted strings,
-// guaranteeing deterministic ordering even for types with colliding String()
-// or GoString() output.
-func compareKeys(a, b reflect.Value) int {
-	// Dereference interfaces to their underlying values.
-	// Nil interfaces have no underlying value; sort them before non-nil.
-	if a.Kind() == reflect.Interface || b.Kind() == reflect.Interface {
-		aNil := a.Kind() == reflect.Interface && a.IsNil()
-		bNil := b.Kind() == reflect.Interface && b.IsNil()
-		if aNil || bNil {
-			if aNil && bNil {
-				return 0
-			}
-			if aNil {
-				return -1
-			}
-			return 1
-		}
-		if a.Kind() == reflect.Interface {
-			a = a.Elem()
-		}
-		if b.Kind() == reflect.Interface {
-			b = b.Elem()
-		}
-	}
-
-	// Different concrete types: order by type string.
-	if a.Type() != b.Type() {
-		ta, tb := a.Type().String(), b.Type().String()
-		if ta < tb {
-			return -1
-		}
-		return 1
-	}
-
-	switch a.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		ai, bi := a.Int(), b.Int()
-		if ai < bi {
-			return -1
-		}
-		if ai > bi {
-			return 1
-		}
-		return 0
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		au, bu := a.Uint(), b.Uint()
-		if au < bu {
-			return -1
-		}
-		if au > bu {
-			return 1
-		}
-		return 0
-	case reflect.Float32, reflect.Float64:
-		af, bf := a.Float(), b.Float()
-		if af < bf {
-			return -1
-		}
-		if af > bf {
-			return 1
-		}
-		// Neither < nor > was true. This happens for equal values and for
-		// NaN comparisons. Fall back to bit-pattern ordering so distinct
-		// NaN payloads (or ±0) get a deterministic order.
-		ab, bb := math.Float64bits(af), math.Float64bits(bf)
-		if ab < bb {
-			return -1
-		}
-		if ab > bb {
-			return 1
-		}
-		return 0
-	case reflect.String:
-		as, bs := a.String(), b.String()
-		if as < bs {
-			return -1
-		}
-		if as > bs {
-			return 1
-		}
-		return 0
-	case reflect.Bool:
-		ab, bb := a.Bool(), b.Bool()
-		if ab == bb {
-			return 0
-		}
-		if !ab {
-			return -1
-		}
-		return 1
-	case reflect.Pointer:
-		ap, bp := a.Pointer(), b.Pointer()
-		if ap < bp {
-			return -1
-		}
-		if ap > bp {
-			return 1
-		}
-		return 0
-	case reflect.Array:
-		for i := 0; i < a.Len(); i++ {
-			if c := compareKeys(a.Index(i), b.Index(i)); c != 0 {
-				return c
-			}
-		}
-		return 0
-	case reflect.Struct:
-		for i := 0; i < a.NumField(); i++ {
-			if c := compareKeys(a.Field(i), b.Field(i)); c != 0 {
-				return c
-			}
-		}
-		return 0
-	default:
-		// Fallback for exotic key types: use %#v formatting.
-		fa := fmt.Sprintf("%#v", a.Interface())
-		fb := fmt.Sprintf("%#v", b.Interface())
-		if fa < fb {
-			return -1
-		}
-		if fa > fb {
-			return 1
-		}
-		return 0
-	}
 }
 
 // setFieldValue sets a reflect.Value from a string, handling type conversion
@@ -875,20 +715,9 @@ func setSelfEncodedValue(field reflect.Value, value string) error {
 	return nil
 }
 
-// listFields returns key-value pairs for all non-zero fields in a struct.
-func listFields(v reflect.Value, prefix string) []KeyValue {
-	return flattenStruct(v, prefix, false)
-}
-
-// listAllFields returns key-value pairs for ALL fields (including zero) in a struct.
-// Used for merged config comparison.
+// listAllFields walks a struct's fields recursively, building dot-separated
+// keys from TOML tags for all fields (including zero) for merged config display.
 func listAllFields(v reflect.Value, prefix string) []KeyValue {
-	return flattenStruct(v, prefix, true)
-}
-
-// flattenStruct walks a struct's fields recursively, building dot-separated keys
-// from TOML tags. When includeZero is false, zero-valued leaf fields are skipped.
-func flattenStruct(v reflect.Value, prefix string, includeZero bool) []KeyValue {
 	var result []KeyValue
 	t := v.Type()
 
@@ -906,7 +735,7 @@ func flattenStruct(v reflect.Value, prefix string, includeZero bool) []KeyValue 
 					fieldVal = fieldVal.Elem()
 				}
 				if fieldVal.Kind() == reflect.Struct {
-					result = append(result, flattenStruct(fieldVal, prefix, includeZero)...)
+					result = append(result, listAllFields(fieldVal, prefix)...)
 				}
 			}
 			continue
@@ -918,9 +747,7 @@ func flattenStruct(v reflect.Value, prefix string, includeZero bool) []KeyValue 
 		}
 
 		if isSelfEncoded(fieldVal.Type()) {
-			if includeZero || !fieldVal.IsZero() {
-				result = append(result, KeyValue{Key: fullKey, Value: formatValue(fieldVal)})
-			}
+			result = append(result, KeyValue{Key: fullKey, Value: formatValue(fieldVal)})
 			continue
 		}
 		if fieldVal.Type() == reflect.TypeFor[BudgetAgentCosts]() {
@@ -934,25 +761,21 @@ func flattenStruct(v reflect.Value, prefix string, includeZero bool) []KeyValue 
 
 		// Recurse into nested structs
 		if fieldVal.Kind() == reflect.Pointer && !fieldVal.IsNil() && fieldVal.Elem().Kind() == reflect.Struct {
-			result = append(result, flattenStruct(fieldVal.Elem(), fullKey, includeZero)...)
+			result = append(result, listAllFields(fieldVal.Elem(), fullKey)...)
 			continue
 		}
 		if fieldVal.Kind() == reflect.Struct {
-			result = append(result, flattenStruct(fieldVal, fullKey, includeZero)...)
+			result = append(result, listAllFields(fieldVal, fullKey)...)
 			continue
 		}
 		if fieldVal.Type() == reflect.TypeFor[ACPAgentConfigs]() {
 			keys := fieldVal.MapKeys()
 			sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
 			for _, key := range keys {
-				result = append(result, flattenStruct(
-					fieldVal.MapIndex(key), fullKey+"."+key.String(), includeZero,
+				result = append(result, listAllFields(
+					fieldVal.MapIndex(key), fullKey+"."+key.String(),
 				)...)
 			}
-			continue
-		}
-
-		if !includeZero && fieldVal.IsZero() {
 			continue
 		}
 

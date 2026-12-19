@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/prompt"
 )
 
 func TestClaudeGoalReviewSuppressesRepositoryHooks(t *testing.T) {
@@ -49,7 +50,7 @@ func TestClaudeGoalReviewSuppressesRepositoryHooks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	snapshot := Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []Artifact{{Kind: "spec", Path: "spec.md", Content: "# Feature\n"}}}
-	_, err = Run(ctx, agent.NewClaudeAgent(binary).WithModel("synthetic@"+server.URL), root, snapshot, io.Discard)
+	_, err = RunPrepared(ctx, agent.NewClaudeAgent(binary).WithModel("synthetic@"+server.URL), root, snapshot, prompt.SnapshotResult{Prompt: BuildPrompt(snapshot)}, io.Discard)
 	require.Error(t, err, "the synthetic provider deliberately rejects credentials")
 	assert.NotEmpty(t, received, "Claude must reach the local provider so startup isolation is exercised")
 	assert.NoFileExists(t, filepath.Join(root, "hook-ran"), "goal critique must not execute repository lifecycle hooks")

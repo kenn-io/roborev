@@ -21,14 +21,13 @@ func TestGoalReviewConfig(t *testing.T) {
 	})
 
 	t.Run("repo settings", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(root, ".roborev.toml"), []byte(`
+		root := newTempRepo(t, `
 [goal_review]
 enabled = true
 spec_file = "docs/superpowers/specs/feature-design.md"
 plan_file = "docs/superpowers/plans/feature.md"
 watch = []
-`), 0o600))
+`)
 		repo, err := LoadRepoConfig(root)
 		require.NoError(t, err)
 		cfg := ResolveGoalReview(repo)
@@ -63,9 +62,7 @@ func TestGoalReviewGatePolicyIsGlobalOnly(t *testing.T) {
 	assert.Equal(t, "warn", ResolveGoalReviewGate(global))
 	assert.True(t, IsGlobalKey("goal_review.kata_gate.default"))
 
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".roborev.toml"),
-		[]byte("[goal_review.kata_gate]\ndefault = \"off\"\n"), 0o600))
+	root := newTempRepo(t, "[goal_review.kata_gate]\ndefault = \"off\"\n")
 	_, err = LoadRepoConfig(root)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "global-only")
@@ -81,11 +78,33 @@ func TestGoalReviewGateGlobalValidation(t *testing.T) {
 
 func TestGoalReviewWorkflow(t *testing.T) {
 	assert.Equal(t, "review", WorkflowForReviewType(ReviewTypeGoal))
-	_, err := ValidateReviewTypes([]string{ReviewTypeGoal})
+	_, err := ValidateReviewTypesFromConfig([]string{ReviewTypeGoal}, nil, nil)
 	require.Error(t, err, "commit-based matrices must not accept artifact reviews")
 	assert.NotContains(t, ExplicitReviewTypes(), ReviewTypeGoal)
 	assert.True(t, IsValidKey("goal_review.spec_file"))
 	assert.True(t, IsValidKey("goal_review.plan_file"))
 	assert.True(t, IsGlobalKey("goal_review.kata_gate.default"))
 	assert.False(t, IsGlobalKey("goal_review.enabled"))
+}
+
+func TestGoalReviewConfigPersistWatch(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		watch []string
+		want  []string
+	}{
+		{"default", nil, []string{"goal", "kata_graph"}},
+		{"explicit empty", []string{}, []string{}},
+		{"explicit graph", []string{"kata_graph"}, []string{"kata_graph"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, ".roborev.toml")
+			cfg := &RepoConfig{GoalReview: GoalReviewConfig{Enabled: true, Watch: tc.watch}}
+			require.NoError(t, SaveRepoConfigTo(path, cfg))
+			loaded, err := LoadRepoConfig(root)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, ResolveGoalReview(loaded).Watch)
+		})
+	}
 }

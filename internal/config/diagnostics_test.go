@@ -46,11 +46,10 @@ func TestUnknownGlobalKeysMissingFile(t *testing.T) {
 }
 
 func TestUnknownRepoKeys(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"), []byte(`
+	dir := newTempRepo(t, `
 agent = "claude"
 review_guidlines = "typo"
-`), 0o600))
+`)
 
 	keys, err := UnknownRepoKeys(dir)
 	require.NoError(t, err)

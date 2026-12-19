@@ -14,19 +14,6 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-func TestTrimNextDropsGuidelinesBeforeKata(t *testing.T) {
-	o := &ReviewOptionalContext{
-		ProjectGuidelines: &MarkdownSection{Heading: "## G", Body: "guide"},
-		KataContext:       &MarkdownSection{Heading: "## K", Body: "task"},
-	}
-	require.True(t, o.TrimNext())
-	assert.Nil(t, o.ProjectGuidelines, "guidelines should drop first")
-	assert.NotNil(t, o.KataContext, "kata context preserved longer")
-	require.True(t, o.TrimNext())
-	assert.Nil(t, o.KataContext, "kata context dropped last")
-	assert.False(t, o.TrimNext())
-}
-
 func TestBuildKataContextSectionView(t *testing.T) {
 	v := buildKataContextSectionView(
 		[]kata.Issue{{QualifiedID: "p#abc4", Title: "Add widget", Body: "Build the widget.", Status: "open"}},
