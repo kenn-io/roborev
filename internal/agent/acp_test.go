@@ -108,16 +108,8 @@ func TestACPAgentWithPlanningMode(t *testing.T) {
 		mode     string
 		wantMode string
 	}{
-		{
-			name:     "preserves disabled mode negotiation",
-			mode:     "",
-			wantMode: "",
-		},
-		{
-			name:     "selects read-only mode when negotiation is enabled",
-			mode:     "auto-approve",
-			wantMode: "plan",
-		},
+		{name: "preserves disabled mode negotiation", mode: "", wantMode: ""},
+		{name: "selects read-only mode when negotiation is enabled", mode: "auto-approve", wantMode: "plan"},
 	}
 
 	for _, tc := range tests {
@@ -731,30 +723,10 @@ func TestReadTextFileWindow(t *testing.T) {
 		limit     *int
 		expected  string
 	}{
-		{
-			name:      "keep suffix when no limit",
-			startLine: 1,
-			limit:     nil,
-			expected:  "line2\nline3\n",
-		},
-		{
-			name:      "apply limit",
-			startLine: 1,
-			limit:     new(1),
-			expected:  "line2",
-		},
-		{
-			name:      "start beyond content",
-			startLine: 10,
-			limit:     nil,
-			expected:  "",
-		},
-		{
-			name:      "zero limit returns empty",
-			startLine: 0,
-			limit:     new(0),
-			expected:  "",
-		},
+		{name: "keep suffix when no limit", startLine: 1, limit: nil, expected: "line2\nline3\n"},
+		{name: "apply limit", startLine: 1, limit: new(1), expected: "line2"},
+		{name: "start beyond content", startLine: 10, limit: nil, expected: ""},
+		{name: "zero limit returns empty", startLine: 0, limit: new(0), expected: ""},
 	}
 
 	for _, tc := range tests {

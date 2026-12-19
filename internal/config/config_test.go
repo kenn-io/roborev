@@ -599,30 +599,11 @@ func TestResolveAgentQuotaCooldown(t *testing.T) {
 		globalConfig *Config
 		want         time.Duration
 	}{
-		{
-			name: "default when no config",
-			want: 30 * time.Minute,
-		},
-		{
-			name:         "default when global config has empty value",
-			globalConfig: &Config{AgentQuotaCooldown: ""},
-			want:         30 * time.Minute,
-		},
-		{
-			name:         "default when global config is invalid",
-			globalConfig: &Config{AgentQuotaCooldown: "soon"},
-			want:         30 * time.Minute,
-		},
-		{
-			name:         "default when global config is non-positive",
-			globalConfig: &Config{AgentQuotaCooldown: "-1m"},
-			want:         30 * time.Minute,
-		},
-		{
-			name:         "global config takes precedence over default",
-			globalConfig: &Config{AgentQuotaCooldown: "5m"},
-			want:         5 * time.Minute,
-		},
+		{name: "default when no config", want: 30 * time.Minute},
+		{name: "default when global config has empty value", globalConfig: &Config{AgentQuotaCooldown: ""}, want: 30 * time.Minute},
+		{name: "default when global config is invalid", globalConfig: &Config{AgentQuotaCooldown: "soon"}, want: 30 * time.Minute},
+		{name: "default when global config is non-positive", globalConfig: &Config{AgentQuotaCooldown: "-1m"}, want: 30 * time.Minute},
+		{name: "global config takes precedence over default", globalConfig: &Config{AgentQuotaCooldown: "5m"}, want: 5 * time.Minute},
 	}
 
 	for _, tt := range tests {
@@ -1789,45 +1770,14 @@ func TestResolveSnapshotDir(t *testing.T) {
 		want       string
 		wantErr    string
 	}{
-		{
-			name: "default under repo .roborev",
-			want: DefaultSnapshotDir,
-		},
-		{
-			name:       "repo config override",
-			repoConfig: `snapshot_dir = "var/roborev"`,
-			want:       filepath.Join("var", "roborev"),
-		},
-		{
-			name:       "accepts local path",
-			repoConfig: `snapshot_dir = "cache/roborev"`,
-			want:       filepath.Join("cache", "roborev"),
-		},
-		{
-			name:       "rejects absolute path",
-			repoConfig: `snapshot_dir = "/tmp/roborev"`,
-			wantErr:    "relative path",
-		},
-		{
-			name:       "rejects parent traversal",
-			repoConfig: `snapshot_dir = "../tmp"`,
-			wantErr:    "repo root",
-		},
-		{
-			name:       "rejects traversal after clean",
-			repoConfig: `snapshot_dir = "tmp/../../tmp"`,
-			wantErr:    "repo root",
-		},
-		{
-			name:       "rejects git dir",
-			repoConfig: `snapshot_dir = ".git/roborev"`,
-			wantErr:    ".git",
-		},
-		{
-			name:       "rejects control characters",
-			repoConfig: "snapshot_dir = \"tmp\\nbad\"",
-			wantErr:    "control characters",
-		},
+		{name: "default under repo .roborev", want: DefaultSnapshotDir},
+		{name: "repo config override", repoConfig: `snapshot_dir = "var/roborev"`, want: filepath.Join("var", "roborev")},
+		{name: "accepts local path", repoConfig: `snapshot_dir = "cache/roborev"`, want: filepath.Join("cache", "roborev")},
+		{name: "rejects absolute path", repoConfig: `snapshot_dir = "/tmp/roborev"`, wantErr: "relative path"},
+		{name: "rejects parent traversal", repoConfig: `snapshot_dir = "../tmp"`, wantErr: "repo root"},
+		{name: "rejects traversal after clean", repoConfig: `snapshot_dir = "tmp/../../tmp"`, wantErr: "repo root"},
+		{name: "rejects git dir", repoConfig: `snapshot_dir = ".git/roborev"`, wantErr: ".git"},
+		{name: "rejects control characters", repoConfig: "snapshot_dir = \"tmp\\nbad\"", wantErr: "control characters"},
 	}
 
 	for _, tt := range tests {
@@ -3720,20 +3670,9 @@ func TestResolveDisableCodexReviewSkills(t *testing.T) {
 		global *Config
 		want   bool
 	}{
-		{
-			name: "default true",
-			want: true,
-		},
-		{
-			name:   "global false",
-			global: &Config{Agent: AgentConfig{Codex: CodexConfig{DisableReviewSkills: false}}},
-			want:   false,
-		},
-		{
-			name:   "global true",
-			global: &Config{Agent: AgentConfig{Codex: CodexConfig{DisableReviewSkills: true}}},
-			want:   true,
-		},
+		{name: "default true", want: true},
+		{name: "global false", global: &Config{Agent: AgentConfig{Codex: CodexConfig{DisableReviewSkills: false}}}, want: false},
+		{name: "global true", global: &Config{Agent: AgentConfig{Codex: CodexConfig{DisableReviewSkills: true}}}, want: true},
 	}
 
 	for _, tt := range tests {
@@ -3753,20 +3692,9 @@ func TestResolveIgnoreCodexReviewUserConfig(t *testing.T) {
 		global *Config
 		want   bool
 	}{
-		{
-			name: "default true",
-			want: true,
-		},
-		{
-			name:   "global false",
-			global: &Config{Agent: AgentConfig{Codex: CodexConfig{IgnoreReviewUserConfig: false}}},
-			want:   false,
-		},
-		{
-			name:   "global true",
-			global: &Config{Agent: AgentConfig{Codex: CodexConfig{IgnoreReviewUserConfig: true}}},
-			want:   true,
-		},
+		{name: "default true", want: true},
+		{name: "global false", global: &Config{Agent: AgentConfig{Codex: CodexConfig{IgnoreReviewUserConfig: false}}}, want: false},
+		{name: "global true", global: &Config{Agent: AgentConfig{Codex: CodexConfig{IgnoreReviewUserConfig: true}}}, want: true},
 	}
 
 	for _, tt := range tests {
@@ -4201,31 +4129,11 @@ func TestValidateFixCommitIdentity(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		{
-			name:  "valid",
-			value: "Example User <user@example.com>",
-			want:  "Example User <user@example.com>",
-		},
-		{
-			name:  "plus address",
-			value: "Example User <user+git@example.com>",
-			want:  "Example User <user+git@example.com>",
-		},
-		{
-			name:    "bare name rejected",
-			value:   "Example User",
-			wantErr: "Name <email>",
-		},
-		{
-			name:    "bare email rejected",
-			value:   "user@example.com",
-			wantErr: "Name <email>",
-		},
-		{
-			name:    "empty rejected",
-			value:   " ",
-			wantErr: "empty",
-		},
+		{name: "valid", value: "Example User <user@example.com>", want: "Example User <user@example.com>"},
+		{name: "plus address", value: "Example User <user+git@example.com>", want: "Example User <user+git@example.com>"},
+		{name: "bare name rejected", value: "Example User", wantErr: "Name <email>"},
+		{name: "bare email rejected", value: "user@example.com", wantErr: "Name <email>"},
+		{name: "empty rejected", value: " ", wantErr: "empty"},
 	}
 
 	for _, tt := range tests {
@@ -4249,36 +4157,12 @@ func TestSeverityInstruction(t *testing.T) {
 		wantEmpty   bool
 		wantSubstr  string
 	}{
-		{
-			name:        "empty returns empty",
-			minSeverity: "",
-			wantEmpty:   true,
-		},
-		{
-			name:        "low returns empty",
-			minSeverity: "low",
-			wantEmpty:   true,
-		},
-		{
-			name:        "unknown returns empty",
-			minSeverity: "bogus",
-			wantEmpty:   true,
-		},
-		{
-			name:        "medium",
-			minSeverity: "medium",
-			wantSubstr:  "Medium, High, and Critical",
-		},
-		{
-			name:        "high",
-			minSeverity: "high",
-			wantSubstr:  "High and Critical",
-		},
-		{
-			name:        "critical",
-			minSeverity: "critical",
-			wantSubstr:  "Only include Critical",
-		},
+		{name: "empty returns empty", minSeverity: "", wantEmpty: true},
+		{name: "low returns empty", minSeverity: "low", wantEmpty: true},
+		{name: "unknown returns empty", minSeverity: "bogus", wantEmpty: true},
+		{name: "medium", minSeverity: "medium", wantSubstr: "Medium, High, and Critical"},
+		{name: "high", minSeverity: "high", wantSubstr: "High and Critical"},
+		{name: "critical", minSeverity: "critical", wantSubstr: "Only include Critical"},
 	}
 
 	for _, tt := range tests {
@@ -4878,42 +4762,13 @@ func TestWebAuthTokenFile(t *testing.T) {
 		wantToken    string
 		wantErr      string
 	}{
-		{
-			name:         "terminal newline is accepted",
-			fileContents: &terminalToken,
-			wantToken:    strongToken,
-		},
-		{
-			name:         "missing file fails closed",
-			fileContents: nil,
-			wantErr:      "read web auth token file",
-		},
-		{
-			name:         "empty file fails closed",
-			fileContents: &emptyToken,
-			wantErr:      "file is empty",
-		},
-		{
-			name:         "multiple lines fail closed",
-			fileContents: &multipleLineToken,
-			wantErr:      "single token",
-		},
-		{
-			name:         "whitespace fails closed",
-			fileContents: &whitespaceToken,
-			wantErr:      "single token",
-		},
-		{
-			name:         "malformed token fails closed",
-			fileContents: &malformedToken,
-			wantErr:      "base64url-encoded 32-byte",
-		},
-		{
-			name:         "inline and file are mutually exclusive",
-			fileContents: &inlineToken,
-			inlineToken:  strongToken,
-			wantErr:      "mutually exclusive",
-		},
+		{name: "terminal newline is accepted", fileContents: &terminalToken, wantToken: strongToken},
+		{name: "missing file fails closed", fileContents: nil, wantErr: "read web auth token file"},
+		{name: "empty file fails closed", fileContents: &emptyToken, wantErr: "file is empty"},
+		{name: "multiple lines fail closed", fileContents: &multipleLineToken, wantErr: "single token"},
+		{name: "whitespace fails closed", fileContents: &whitespaceToken, wantErr: "single token"},
+		{name: "malformed token fails closed", fileContents: &malformedToken, wantErr: "base64url-encoded 32-byte"},
+		{name: "inline and file are mutually exclusive", fileContents: &inlineToken, inlineToken: strongToken, wantErr: "mutually exclusive"},
 	}
 
 	for _, tt := range tests {

@@ -21,26 +21,10 @@ const (
 
 func authTestPermissionOptions() []acp.PermissionOption {
 	return []acp.PermissionOption{
-		{
-			OptionId: authAllowOnceOptionID,
-			Kind:     acp.PermissionOptionKindAllowOnce,
-			Name:     "Allow once",
-		},
-		{
-			OptionId: authAllowAlwaysOptionID,
-			Kind:     acp.PermissionOptionKindAllowAlways,
-			Name:     "Allow always",
-		},
-		{
-			OptionId: authRejectOnceOptionID,
-			Kind:     acp.PermissionOptionKindRejectOnce,
-			Name:     "Reject once",
-		},
-		{
-			OptionId: authRejectAlwaysOptionID,
-			Kind:     acp.PermissionOptionKindRejectAlways,
-			Name:     "Reject always",
-		},
+		{OptionId: authAllowOnceOptionID, Kind: acp.PermissionOptionKindAllowOnce, Name: "Allow once"},
+		{OptionId: authAllowAlwaysOptionID, Kind: acp.PermissionOptionKindAllowAlways, Name: "Allow always"},
+		{OptionId: authRejectOnceOptionID, Kind: acp.PermissionOptionKindRejectOnce, Name: "Reject once"},
+		{OptionId: authRejectAlwaysOptionID, Kind: acp.PermissionOptionKindRejectAlways, Name: "Reject always"},
 	}
 }
 

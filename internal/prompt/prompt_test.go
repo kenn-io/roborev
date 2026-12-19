@@ -555,15 +555,8 @@ func TestWriteDiffSnapshotEnsuresSnapshotDirIgnored(t *testing.T) {
 		repoConfig string
 		relDir     string
 	}{
-		{
-			name:   "default .roborev dir",
-			relDir: ".roborev",
-		},
-		{
-			name:       "configured dir",
-			repoConfig: `snapshot_dir = "var/roborev"`,
-			relDir:     filepath.Join("var", "roborev"),
-		},
+		{name: "default .roborev dir", relDir: ".roborev"},
+		{name: "configured dir", repoConfig: `snapshot_dir = "var/roborev"`, relDir: filepath.Join("var", "roborev")},
 	}
 
 	for _, tt := range tests {

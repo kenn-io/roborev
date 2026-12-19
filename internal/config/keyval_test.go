@@ -319,11 +319,7 @@ func TestListAllFieldsIncludesComplexFields(t *testing.T) {
 
 	cfg := &Config{
 		Hooks: []HookConfig{
-			{
-				Event:   "review.failed",
-				Command: "echo failed",
-				Type:    "command",
-			},
+			{Event: "review.failed", Command: "echo failed", Type: "command"},
 		},
 		Sync: SyncConfig{
 			RepoNames: map[string]string{
