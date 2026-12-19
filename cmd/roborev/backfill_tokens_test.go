@@ -79,7 +79,9 @@ func TestMaintenanceCommandsReportDaemonFailureDetail(t *testing.T) {
 			`{"status":500,"title":"Internal Server Error","detail":"could not read pending sync work"}`, "could not read pending sync work",
 		},
 		{
-			"legacy reviews", legacyReviewsCmd, []string{"--db", filepath.Join(t.TempDir(), "other.db"), "convert"}, "", http.StatusBadRequest,
+			"legacy reviews", legacyReviewsCmd,
+			[]string{"--db", filepath.Join(t.TempDir(), "other.db"), "convert"},
+			"", http.StatusBadRequest,
 			`{"detail":"use --server to select the daemon that owns the database"}`, "use --server",
 		},
 	} {
