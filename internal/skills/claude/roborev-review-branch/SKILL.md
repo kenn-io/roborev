@@ -11,8 +11,21 @@ Request a code review for all commits on the current branch and present the resu
 ## Usage
 
 ```
-/roborev-review-branch [--base <branch>] [--type security|design] [--panel <name>|none]
+/roborev-review-branch [--base <branch>] [--type <type>] [--panel <name>|none]
 ```
+
+Use `--type` for a built-in review such as `security` or `design`, or a custom
+type configured in the repository or global config. For `--type goal`, use the
+separate goal review workflow without a commit, branch, or panel.
+
+After configuring [the setup skill’s `facts` rubric](../roborev-setup-review/SKILL.md#turn-answers-into-configuration),
+use `--panel none` to run it alone even when `default_panel` is set.
+
+`/roborev-review-branch --type facts --panel none`
+
+If providers are restricted, [verify the agents and backups](../roborev-setup-review/SKILL.md#confidential-material)
+first. With budget routing enabled, use an approved one-member panel instead
+of `--panel none` to prevent rerouting to another provider.
 
 ## Explicit invocation only
 
@@ -44,7 +57,7 @@ CLAUDE.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `/roborev-review-branch [--base <branch>] [--type security|design] [--panel <name>|none]`:
+When the user invokes `/roborev-review-branch [--base <branch>] [--type <type>] [--panel <name>|none]`:
 
 ### 1. Validate inputs
 

@@ -78,6 +78,7 @@ func skillDerivations() []skillDerivation {
 				Old: ", plugin\n`$roborev:" + skillName + "`, or structured Codex skill selection",
 				New: ", or structured\nFactory skill selection",
 			},
+			{Old: "$roborev:" + skillName, New: "/" + skillName},
 			{Old: "$roborev", New: "/roborev"},
 			{
 				Old: "`sandbox_permissions: \"require_escalated\"`",
@@ -133,6 +134,7 @@ func skillDerivations() []skillDerivation {
 				Old: ", plugin\n`$roborev:" + skillName + "`, or structured Codex skill selection",
 				New: ", or structured\nGrok Build skill selection",
 			},
+			{Old: "$roborev:" + skillName, New: "/" + skillName},
 			{Old: "$roborev", New: "/roborev"},
 			{
 				Old: "`sandbox_permissions: \"require_escalated\"`",

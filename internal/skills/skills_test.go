@@ -1086,6 +1086,35 @@ func loadReviewBranchIssueArtifact(t *testing.T) reviewBranchIssueArtifact {
 	return artifact
 }
 
+func TestReviewSkillsCustomTypes(t *testing.T) {
+	for _, spec := range supportedAgents {
+		skills, err := embeddedSkillsForAgent(spec)
+		require.NoError(t, err)
+		contents := make(map[string]string)
+		for _, skill := range skills {
+			contents[skill.DirName] = string(skill.Content)
+		}
+		prefix := "/"
+		switch spec.agent {
+		case AgentCodex:
+			prefix = "$roborev:"
+		case AgentOmp:
+			prefix = "/skill:"
+		}
+		for _, name := range []string{"roborev-review", "roborev-review-branch"} {
+			t.Run(string(spec.agent)+"/"+name, func(t *testing.T) {
+				content := contents[name]
+				usage, _, _ := strings.Cut(content, "## Explicit invocation only")
+				assert := assert.New(t)
+				assert.Contains(usage, "[--type <type>]")
+				assert.NotContains(content, "--type security|design")
+				assert.Contains(content, "../roborev-setup-review/SKILL.md#turn-answers-into-configuration")
+				assert.Contains(content, "`"+prefix+name+" --type facts --panel none`")
+			})
+		}
+	}
+}
+
 func TestReviewBranchSkillsShareOneRefValidationSnippet(t *testing.T) {
 	wantCounts := map[Agent]int{
 		AgentClaude: 2,
@@ -1478,7 +1507,8 @@ func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
 
 	omp := render(AgentOmp)
 	assert.Contains(t, omp, "/skill:roborev-fix")
-	assert.NotRegexp(t, `(^|[^:])/roborev-`, omp)
+	// Relative links to sibling skills (../roborev-*) are not invocations.
+	assert.NotRegexp(t, `(^|[^:.])/roborev-`, omp)
 	assert.Contains(t, render(AgentQwen), "/roborev-fix")
 }
 
