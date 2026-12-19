@@ -157,6 +157,23 @@ func TestHealth(t *testing.T) {
 		w := executeHealthCheck(t.Context(), server, http.MethodPost)
 		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
+
+	t.Run("WithClock Pins Uptime", func(t *testing.T) {
+		db := testutil.OpenTestDB(t)
+		cfg := config.DefaultConfig()
+		cfg.Cost.Endpoint = "https://usage.example.test/{session_id}"
+		current := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
+		server := newServerWithLogs(db, cfg, "", newTestErrorLog(), newTestActivityLog())
+		WithClock(func() time.Time { return current })(server)
+		t.Cleanup(func() { server.Close() })
+
+		first := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		assert.Equal(t, "0s", first.Uptime)
+
+		current = current.Add(2*time.Minute + 5*time.Second)
+		second := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		assert.Equal(t, "2m 5s", second.Uptime)
+	})
 }
 
 func TestHealthAllowsRunningJobsWithinTheirTimeout(t *testing.T) {

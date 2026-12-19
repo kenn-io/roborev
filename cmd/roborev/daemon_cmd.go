@@ -318,6 +318,7 @@ func daemonRunCmd() *cobra.Command {
 		addr         string
 		workers      int
 		webDevOrigin string
+		fixedNow     string
 		queuePaused  bool
 	)
 
@@ -334,6 +335,16 @@ func daemonRunCmd() *cobra.Command {
 					key, _, _ := strings.Cut(e, "=")
 					os.Unsetenv(key)
 				}
+			}
+
+			var fixedClock func() time.Time
+			if fixedNow != "" {
+				parsedNow, err := time.Parse(time.RFC3339Nano, fixedNow)
+				if err != nil {
+					return fmt.Errorf("invalid --fixed-now %q (want RFC3339): %w", fixedNow, err)
+				}
+				fixedTime := parsedNow.UTC()
+				fixedClock = func() time.Time { return fixedTime }
 			}
 
 			// Resolve relative paths before switching working directory away
@@ -493,6 +504,9 @@ func daemonRunCmd() *cobra.Command {
 			if workers > 0 {
 				serverOptions = append(serverOptions, daemon.WithPinnedMaxWorkers(workers))
 			}
+			if fixedClock != nil {
+				serverOptions = append(serverOptions, daemon.WithClock(fixedClock))
+			}
 			server := daemon.NewServer(db, cfg, configPath, serverOptions...)
 			server.SetTelemetry(telemetryReporter)
 			if syncWorker != nil {
@@ -557,6 +571,10 @@ func daemonRunCmd() *cobra.Command {
 	_ = cmd.Flags().MarkHidden("queue-paused")
 	cmd.Flags().StringVar(&webDevOrigin, "web-dev-origin", "", "exact loopback origin for web development")
 	if err := cmd.Flags().MarkHidden("web-dev-origin"); err != nil {
+		panic(err)
+	}
+	cmd.Flags().StringVar(&fixedNow, "fixed-now", "", "pin daemon domain clock to an RFC3339 instant")
+	if err := cmd.Flags().MarkHidden("fixed-now"); err != nil {
 		panic(err)
 	}
 

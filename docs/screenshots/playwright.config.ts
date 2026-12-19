@@ -13,13 +13,27 @@ export default defineConfig({
   use: {
     baseURL,
     viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
     colorScheme: "dark",
+    locale: "en-US",
     timezoneId: "America/Chicago",
+    reducedMotion: "reduce",
   },
   projects: [
     {
       name: "screenshots",
-      use: { browserName: "chromium" },
+      use: {
+        browserName: "chromium",
+        launchOptions: {
+          args: [
+            "--disable-gpu",
+            "--disable-gpu-compositing",
+            "--disable-accelerated-2d-canvas",
+            "--disable-partial-raster",
+            "--num-raster-threads=1",
+          ],
+        },
+      },
     },
   ],
 });

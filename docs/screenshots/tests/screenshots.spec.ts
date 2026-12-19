@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { join } from "node:path";
 
 import { findFirstFailingJob } from "./review-selection";
@@ -6,14 +6,34 @@ import { findFirstFailingJob } from "./review-selection";
 const outputDir = process.env.SCREENSHOT_DIR ?? "/output";
 const setupOrigin = process.env.ROBOREV_SCREENSHOT_SETUP_ORIGIN;
 
-// Relative times such as "3d ago" are measured from this instant when set, so
-// a corpus renders the same way on every capture date.
-const screenshotNow = process.env.ROBOREV_SCREENSHOT_NOW;
+// Relative times such as "3d ago" and the analytics window are measured from
+// this fixed instant so every capture of a corpus renders identically.
+const rawScreenshotNow = process.env.ROBOREV_SCREENSHOT_NOW;
+if (!rawScreenshotNow) {
+  throw new Error("ROBOREV_SCREENSHOT_NOW is required");
+}
+const screenshotNow = new Date(rawScreenshotNow);
+if (Number.isNaN(screenshotNow.getTime())) {
+  throw new Error(`Invalid ROBOREV_SCREENSHOT_NOW: ${rawScreenshotNow}`);
+}
+
+async function waitForVisualStability(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    for (const animation of document.getAnimations({ subtree: true })) {
+      const iterations = animation.effect?.getComputedTiming().iterations;
+      if (iterations !== Infinity) {
+        animation.finish();
+      }
+    }
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+}
 
 test("review workspace with an open finding", async ({ page }) => {
-  if (screenshotNow) {
-    await page.clock.setFixedTime(new Date(screenshotNow));
-  }
+  await page.clock.setFixedTime(screenshotNow);
   // The documentation shows a working installation, so fail the capture
   // rather than publish a header that says no review agent can run. The
   // header shows "Connected" until the first status arrives, so read the
@@ -36,9 +56,12 @@ test("review workspace with an open finding", async ({ page }) => {
   await expect(
     page.getByRole("region", { name: "Review details" }),
   ).toBeVisible();
-  await expect(page.locator(".review-content")).toBeVisible();
-  await page.waitForTimeout(750);
+  await expect(
+    page.locator('.review-content[data-markdown-state="ready"]'),
+  ).toBeVisible();
+  await expect(page.locator(".response-list").first()).toBeVisible();
   await expect(page.getByTitle("Connected", { exact: true })).toBeVisible();
+  await waitForVisualStability(page);
 
   await page.screenshot({
     path: join(outputDir, "web-ui.png"),
@@ -48,9 +71,7 @@ test("review workspace with an open finding", async ({ page }) => {
 });
 
 test("analytics workspace", async ({ page }) => {
-  if (screenshotNow) {
-    await page.clock.setFixedTime(new Date(screenshotNow));
-  }
+  await page.clock.setFixedTime(screenshotNow);
   await page.goto("/analytics");
 
   await expect(
@@ -68,7 +89,16 @@ test("analytics workspace", async ({ page }) => {
   await expect(
     page.getByRole("img", { name: "Logical reviews over time" }),
   ).toBeVisible();
-  await page.waitForTimeout(750);
+  await expect(page.getByText("Updated just now")).toBeVisible();
+  await expect
+    .poll(async () =>
+      page.locator(".chart svg").evaluateAll((svgs) => {
+        if (svgs.length < 4) return false;
+        return svgs.every((svg) => Number(svg.getAttribute("width")) > 0);
+      }),
+    )
+    .toBe(true);
+  await waitForVisualStability(page);
 
   await page.screenshot({
     path: join(outputDir, "web-analytics.png"),
@@ -81,9 +111,7 @@ test("first-run setup workspace", async ({ page }) => {
   if (!setupOrigin) {
     throw new Error("ROBOREV_SCREENSHOT_SETUP_ORIGIN is required");
   }
-  if (screenshotNow) {
-    await page.clock.setFixedTime(new Date(screenshotNow));
-  }
+  await page.clock.setFixedTime(screenshotNow);
   const firstStatus = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/status",
   );
@@ -104,8 +132,8 @@ test("first-run setup workspace", async ({ page }) => {
   await expect(
     page.getByRole("button", { name: "Add repository" }),
   ).toBeVisible();
-  await page.waitForTimeout(750);
   await expect(page.getByTitle("Connected", { exact: true })).toBeVisible();
+  await waitForVisualStability(page);
 
   await page.screenshot({
     path: join(outputDir, "web-setup.png"),

@@ -120,6 +120,22 @@ func TestWebAnalyticsExplicitUntilWithoutSinceIsAllTime(t *testing.T) {
 	assert.Equal(t, storage.AnalyticsBucketMonth, snapshot.Filters.Bucket)
 }
 
+func TestWebAnalyticsUsesServerClockWhenBoundsOmitted(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	fixed := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
+	WithClock(func() time.Time { return fixed })(server)
+
+	response := serveHuma(t, server, http.MethodGet, "/api/ui/analytics", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+
+	var snapshot storage.AnalyticsSnapshot
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &snapshot))
+	require.NotNil(t, snapshot.Filters.Since)
+	assert.Equal(t, fixed.Add(-30*24*time.Hour), *snapshot.Filters.Since)
+	assert.Equal(t, fixed, snapshot.Filters.Until)
+	assert.Equal(t, storage.AnalyticsBucketDay, snapshot.Filters.Bucket)
+}
+
 func TestWebAnalyticsReportsStorageFailureForValidBucket(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	_, err := db.ExecContext(t.Context(), `DROP TABLE review_jobs`)

@@ -14,7 +14,7 @@ const retentionInterval = time.Hour
 // until ctx is canceled. Settings are read on every pass, so a config reload
 // takes effect without a restart.
 func (s *Server) runRetention(ctx context.Context, interval time.Duration) {
-	s.applyRetention(ctx, time.Now())
+	s.applyRetention(ctx, s.now())
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -22,7 +22,7 @@ func (s *Server) runRetention(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.applyRetention(ctx, time.Now())
+			s.applyRetention(ctx, s.now())
 		}
 	}
 }

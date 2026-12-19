@@ -66,6 +66,7 @@
 {:else if output}
   <div
     class="review-content markdown-body"
+    data-markdown-state={highlighted?.source === output ? "ready" : "pending"}
     bind:this={markdownContainer}
     {@attach overlayScrollbars({ axis: "x" })}
   >

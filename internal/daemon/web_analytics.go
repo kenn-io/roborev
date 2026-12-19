@@ -29,7 +29,7 @@ func (s *Server) humaGetWebAnalytics(
 	ctx context.Context, input *WebAnalyticsInput,
 ) (*WebAnalyticsOutput, error) {
 	_ = ctx
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	until := now
 	var since time.Time
 	var err error

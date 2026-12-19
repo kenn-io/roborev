@@ -134,6 +134,14 @@ func TestDaemonRunPreparesStartupBeforeTakeover(t *testing.T) {
 			},
 			wantError: "load daemon_tls client certificate",
 		},
+		{
+			name: "invalid fixed-now",
+			args: func(t *testing.T, dir string) []string {
+				configPath := writeConfig(t, dir, "")
+				return []string{"--config", configPath, "--addr", "127.0.0.1:0", "--fixed-now", "not-a-timestamp"}
+			},
+			wantError: "--fixed-now",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubServiceRecovery(t)

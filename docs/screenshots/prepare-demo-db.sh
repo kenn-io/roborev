@@ -401,7 +401,7 @@ for row in selected_jobs:
     )
 
 for row in src.execute(
-    f"SELECT * FROM reviews WHERE job_id IN ({qmarks(len(selected_job_ids))})",
+    f"SELECT * FROM reviews WHERE job_id IN ({qmarks(len(selected_job_ids))}) ORDER BY id",
     selected_job_ids,
 ):
     insert_row(

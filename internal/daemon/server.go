@@ -116,6 +116,7 @@ type Server struct {
 	appOpened               telemetry.AppOpenedLimiter // daily product-event limits; outlives each capture handler
 	agentActivityGate       chan struct{}
 	agentActivityNow        func() time.Time
+	clock                   func() time.Time
 	startTime               time.Time
 	endpointMu              sync.Mutex // protects endpoint (written by Start, read by Stop)
 	mcpEnabled              bool       // [mcp] enabled at construction; /mcp is mounted on the API listener
@@ -172,6 +173,33 @@ func WithPinnedMaxWorkers(n int) ServerOption {
 	return func(s *Server) {
 		s.configWatcher.pinnedMaxWorkers = n
 	}
+}
+
+// WithClock replaces the daemon's wall clock for status, health uptime,
+// analytics defaults, exports, and retention. Tests and deterministic
+// screenshot captures use it; transport deadlines still use real time.
+func WithClock(now func() time.Time) ServerOption {
+	return func(s *Server) {
+		if now == nil {
+			return
+		}
+		s.clock = now
+		s.startTime = now()
+		s.releaseNotesNow = now
+		s.searchNow = now
+		s.kataNow = now
+		s.agentActivityNow = now
+		if s.updateCoordinator != nil {
+			s.updateCoordinator.now = now
+		}
+	}
+}
+
+func (s *Server) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 // WithWebDevelopmentOrigin adds one exact loopback origin for the disposable
@@ -261,6 +289,7 @@ func newServerWithLogs(
 		telemetryStop:      make(chan struct{}),
 		setupFinishedWake:  make(chan struct{}, 1),
 		agentActivityGate:  make(chan struct{}, 1),
+		clock:              time.Now,
 		startTime:          time.Now(),
 		shutdownCh:         make(chan struct{}),
 		readyCh:            make(chan struct{}),
@@ -788,7 +817,7 @@ func (s *Server) stopOnce0() error {
 
 	// Log daemon stop before shutting down components
 	if s.activityLog != nil {
-		uptime := time.Since(s.startTime)
+		uptime := s.now().Sub(s.startTime)
 		s.activityLog.Log(
 			"daemon.stopped", "server",
 			"daemon stopped",
@@ -1937,7 +1966,7 @@ func (s *Server) humaListJobs(
 	if sort.Column == storage.JobSortElapsed {
 		sort.AsOf = asOf
 		if position == nil {
-			sort.AsOf = time.Now()
+			sort.AsOf = s.now()
 		}
 	}
 	listOpts = append(listOpts, storage.WithSort(sort))
@@ -2337,7 +2366,7 @@ func (s *Server) humaExportReviews(
 		SchemaVersion: schemaVersion,
 		Tool:          "roborev",
 		ToolVersion:   version.Version,
-		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		GeneratedAt:   s.now().UTC().Format(time.RFC3339),
 		DatabaseID:    databaseID,
 		Profile:       profile,
 		Window: ExportReviewsWindow{
@@ -2400,7 +2429,7 @@ func (s *Server) humaExportCIMetrics(
 		SchemaVersion: 1,
 		Tool:          "roborev",
 		ToolVersion:   version.Version,
-		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		GeneratedAt:   s.now().UTC().Format(time.RFC3339),
 		DatabaseID:    databaseID,
 		Window: ExportReviewsWindow{
 			Field: "posted_at",
@@ -2457,7 +2486,7 @@ func (s *Server) humaExportCICosts(
 		SchemaVersion: 1,
 		Tool:          "roborev",
 		ToolVersion:   version.Version,
-		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		GeneratedAt:   s.now().UTC().Format(time.RFC3339),
 		DatabaseID:    databaseID,
 		Legacy:        input.Legacy,
 		Window: ExportReviewsWindow{
@@ -2684,7 +2713,7 @@ func (s *Server) humaGetStatus(
 			fmt.Sprintf("get counts: %v", err),
 		)
 	}
-	activeSnoozes, err := s.db.ListActiveAgentHookSnoozes(time.Now())
+	activeSnoozes, err := s.db.ListActiveAgentHookSnoozes(s.now())
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list active agent hook snoozes: %v", err),
@@ -4398,7 +4427,7 @@ func (s *Server) humaMarkJobRebased(
 func (s *Server) humaGetHealth(
 	ctx context.Context, input *struct{},
 ) (*HealthOutput, error) {
-	uptime := time.Since(s.startTime)
+	uptime := s.now().Sub(s.startTime)
 	uptimeStr := formatDuration(uptime)
 
 	var components []storage.ComponentHealth

@@ -31,10 +31,15 @@ COPY . .
 COPY --from=web-builder /src/web/dist ./internal/web/dist
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build \
-    -ldflags="-X go.kenn.io/roborev/internal/version.Version=${VERSION}" \
+    -buildvcs=false \
+    -ldflags="-X go.kenn.io/roborev/internal/version.Version=${VERSION} -X go.kenn.io/roborev/internal/version.Distribution=docker" \
     -o /roborev ./cmd/roborev
 
 FROM node:22.23.4-bookworm
+
+ENV TZ=UTC \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
 
 # Install dependencies for freeze + tmux screenshots
 RUN apt-get update && \
@@ -56,13 +61,11 @@ COPY docs/screenshots/package.json docs/screenshots/package-lock.json ./
 RUN npm ci && npx playwright install --with-deps chromium
 COPY docs/screenshots/ ./
 
-# Create config pointing to local daemon, plus the parent directory that
-# screenshot-all.sh copies the source repo into. docker cp keeps the host
-# owner, and git refuses a checkout owned by another user, so trust the copy.
-# Otherwise the daemon finds no usable checkout and the browser shows
-# "No review agent".
+# Create a clean standalone repository at /repos/roborev so the daemon sees a
+# valid watched checkout without inheriting host hooks, branches, or commits.
 RUN mkdir -p /root/.roborev /repos && \
     echo 'server_addr = "127.0.0.1:7373"' > /root/.roborev/config.toml && \
+    git init -q -b main /repos/roborev && \
     git config --system --add safe.directory /repos/roborev
 
 # Mock xclip for clipboard operations (atotto/clipboard uses this on Linux)
