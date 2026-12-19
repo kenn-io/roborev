@@ -338,6 +338,25 @@ func TestHeadOf(t *testing.T) {
 	assert.Empty(headOf(""), "empty ref stays empty")
 }
 
+// runningSynthesisJob enqueues a one-member panel and returns its synthesis
+// job running on testWorkerID with the given execution and backup agents.
+func runningSynthesisJob(
+	t *testing.T, tc *workerTestContext, panel, agentName, model, backupAgent, backupModel string,
+) *storage.ReviewJob {
+	t.Helper()
+	_, _, synthJob := enqueuePanelRun(t, tc, panel, []memberSpec{{name: "m0", agent: "test"}})
+	_, err := tc.DB.ExecContext(t.Context(),
+		`UPDATE review_jobs
+		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
+		 WHERE id = ?`,
+		testWorkerID, agentName, model, backupAgent, backupModel, synthJob.ID,
+	)
+	require.NoError(t, err)
+	job, err := tc.DB.GetJobByID(synthJob.ID)
+	require.NoError(t, err)
+	return job
+}
+
 func TestConfigureSynthesisAgentUsesStoredBackupWhenPrimaryUnavailable(t *testing.T) {
 	assert := assert.New(t)
 	tc := newWorkerTestContext(t, 1)
@@ -352,26 +371,13 @@ func TestConfigureSynthesisAgentUsesStoredBackupWhenPrimaryUnavailable(t *testin
 	backup := &synthesisEntrypointTestAgent{name: backupAgent}
 	agent.RegisterForTest(t, backup)
 
-	_, _, synthJob := enqueuePanelRun(t, tc, "backup-panel", []memberSpec{
-		{name: "m0", agent: "test"},
-	})
 	t.Setenv("PATH", t.TempDir())
 	originalCodex, err := agent.Get("codex")
 	require.NoError(t, err)
 	agent.Register(&agent.FakeAgent{NameStr: "codex"})
 	t.Cleanup(func() { agent.Register(originalCodex) })
 
-	_, err = tc.DB.ExecContext(t.Context(),
-		`UPDATE review_jobs
-		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
-		 WHERE id = ?`,
-		testWorkerID, primaryAgent, "primary-model", backupAgent, "backup-model", synthJob.ID,
-	)
-	require.NoError(t, err)
-	synth, err := tc.DB.GetJobByID(synthJob.ID)
-	require.NoError(t, err)
-	require.Equal(t, primaryAgent, synth.Agent)
-	require.Equal(t, backupAgent, synth.BackupAgent)
+	synth := runningSynthesisJob(t, tc, "backup-panel", primaryAgent, "primary-model", backupAgent, "backup-model")
 
 	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, synth)
 	require.NoError(t, err)
@@ -450,18 +456,7 @@ func TestConfigureSynthesisAgentKeepsPrimaryModelWhenBackupMatchesPrimary(t *tes
 	synth := &synthesisEntrypointTestAgent{name: synthAgent}
 	agent.RegisterForTest(t, synth)
 
-	_, _, synthJob := enqueuePanelRun(t, tc, "same-agent-backup-panel", []memberSpec{
-		{name: "m0", agent: "test"},
-	})
-	_, err := tc.DB.ExecContext(t.Context(),
-		`UPDATE review_jobs
-		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
-		 WHERE id = ?`,
-		testWorkerID, synthAgent, "primary-model", synthAgent, "backup-model", synthJob.ID,
-	)
-	require.NoError(t, err)
-	job, err := tc.DB.GetJobByID(synthJob.ID)
-	require.NoError(t, err)
+	job := runningSynthesisJob(t, tc, "same-agent-backup-panel", synthAgent, "primary-model", synthAgent, "backup-model")
 
 	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
@@ -490,18 +485,7 @@ func TestConfigureSynthesisAgentKeepsPrimaryModelForConfiguredACPAlias(t *testin
 		"primary-acp": {Command: acpCommand},
 	}
 
-	_, _, synthJob := enqueuePanelRun(t, tc, "configured-acp-panel", []memberSpec{
-		{name: "m0", agent: "test"},
-	})
-	_, err := tc.DB.ExecContext(t.Context(),
-		`UPDATE review_jobs
-		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
-		 WHERE id = ?`,
-		testWorkerID, "acp.primary-acp", "primary-model", "acp", "backup-model", synthJob.ID,
-	)
-	require.NoError(t, err)
-	job, err := tc.DB.GetJobByID(synthJob.ID)
-	require.NoError(t, err)
+	job := runningSynthesisJob(t, tc, "configured-acp-panel", "acp.primary-acp", "primary-model", "acp", "backup-model")
 
 	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
@@ -528,18 +512,7 @@ func TestConfigureSynthesisAgentUsesBackupModelForNamedACPBackup(t *testing.T) {
 		"goose": {Command: acpCommand},
 	}
 
-	_, _, synthJob := enqueuePanelRun(t, tc, "named-acp-backup-panel", []memberSpec{
-		{name: "m0", agent: "test"},
-	})
-	_, err := tc.DB.ExecContext(t.Context(),
-		`UPDATE review_jobs
-		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
-		 WHERE id = ?`,
-		testWorkerID, "codex", "primary-model", "acp.goose", "backup-model", synthJob.ID,
-	)
-	require.NoError(t, err)
-	job, err := tc.DB.GetJobByID(synthJob.ID)
-	require.NoError(t, err)
+	job := runningSynthesisJob(t, tc, "named-acp-backup-panel", "codex", "primary-model", "acp.goose", "backup-model")
 
 	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
