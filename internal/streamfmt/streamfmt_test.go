@@ -657,17 +657,18 @@ func TestFormatterWidth(t *testing.T) {
 func TestResolveColorProfile(t *testing.T) {
 	for _, tc := range []struct {
 		name, noColor, colorMode string
-		want                     termenv.Profile
+		want                     func() termenv.Profile
 	}{
-		{"NO_COLOR returns Ascii", "1", "", termenv.Ascii},
-		{"ROBOREV_COLOR_MODE=none returns Ascii", "", "none", termenv.Ascii},
-		{"NO_COLOR takes precedence over ROBOREV_COLOR_MODE=dark", "1", "dark", termenv.Ascii},
-		{"default returns env color profile", "", "", termenv.EnvColorProfile()},
+		{"NO_COLOR returns Ascii", "1", "", func() termenv.Profile { return termenv.Ascii }},
+		{"ROBOREV_COLOR_MODE=none returns Ascii", "", "none", func() termenv.Profile { return termenv.Ascii }},
+		{"NO_COLOR takes precedence over ROBOREV_COLOR_MODE=dark", "1", "dark", func() termenv.Profile { return termenv.Ascii }},
+		// Read the environment's profile after the subtest has set it.
+		{"default returns env color profile", "", "", termenv.EnvColorProfile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("NO_COLOR", tc.noColor)
 			t.Setenv("ROBOREV_COLOR_MODE", tc.colorMode)
-			assert.Equal(t, tc.want, ResolveColorProfile())
+			assert.Equal(t, tc.want(), ResolveColorProfile())
 		})
 	}
 }
