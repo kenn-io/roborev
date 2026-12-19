@@ -319,13 +319,15 @@ test.describe("Reviews grid refresh", () => {
     }));
     const pages: string[] = [];
     await page.route("**/api/jobs?**", async (route) => {
-      const cursor =
-        new URL(route.request().url()).searchParams.get("cursor") ?? undefined;
+      const params = new URL(route.request().url()).searchParams;
+      const cursor = params.get("cursor") ?? undefined;
       if (cursor) {
         pages.push(cursor);
         await ready.promise;
       }
-      await route.fulfill({ json: jobsPage(rows, { cursor }) });
+      await route.fulfill({
+        json: jobsPage(rows, { cursor, limit: Number(params.get("limit")) }),
+      });
     });
     await openReviews(page);
     await page.getByRole("radio", { name: "Grid" }).click();
