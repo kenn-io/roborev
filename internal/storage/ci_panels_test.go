@@ -1055,6 +1055,7 @@ func TestSplitPanelMemberJobKeepsSynthesisBlockedUntilHalvesFinish(t *testing.T)
 }
 
 func TestSplitPanelMemberJobRefusesCanceledRun(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name string
 		end  func(t *testing.T, db *DB, synthID int64)
@@ -1071,6 +1072,7 @@ func TestSplitPanelMemberJobRefusesCanceledRun(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			testSplitPanelMemberJobRefusesEndedRun(t, tt.end)
 		})
 	}
