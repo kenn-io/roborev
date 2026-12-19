@@ -12,8 +12,9 @@ roborev agent skills install
 ```
 
 Bundled skills support Claude Code, Codex, Factory Droid, Grok Build, Copilot,
-Cursor, Gemini, Hermes, omp, Qwen, and ZCode. Each agent uses its user
-configuration `skills/` directory, such as `~/.gemini/skills/`. Hermes honors
+Cursor, Gemini, Hermes, omp, Pi, Qwen, and ZCode. Each agent uses its user
+configuration `skills/` directory, such as `~/.gemini/skills/`; Pi uses
+`~/.pi/agent/skills/` and honors `PI_CODING_AGENT_DIR`. Hermes honors
 `HERMES_HOME`.
 
 To use MCP for review data, comments, closing reviews, snoozing, and hook fix
@@ -31,20 +32,17 @@ skill or authorize its workflow. See
 [MCP guides](../integrations/mcp.md#read-bundled-skills).
 
 To install into a custom final skills directory, use `--path`. This is useful
-for agents such as Pi that load skills from a directory roborev does not
-auto-detect:
-
-```bash
-roborev agent skills install --path ~/.pi/agent/skills/
-```
-
-Custom-path installs use the Claude-compatible skill variant by default. Select
-a different bundled variant with `--agent`:
+for agents roborev does not manage or for a non-default skills location. Pi is
+auto-detected at its default `~/.pi/agent/skills/`; use its managed variant
+explicitly for a custom Pi directory:
 
 ```bash
 roborev agent skills install --path /custom/skills --agent codex
-roborev agent skills install --path /custom/skills --agent droid
+roborev agent skills install --path /custom/pi-skills --agent pi
 ```
+
+Custom-path installs use the Claude-compatible skill variant by default. Select
+a different bundled variant with `--agent`.
 
 The supplied path is the directory that directly contains the individual skill
 directories; it is not an agent configuration root. Your shell expands `~`
@@ -419,18 +417,23 @@ Skills are installed as agent-specific configuration:
 - **Hermes**: `$HERMES_HOME/skills/` or `~/.hermes/skills/`
 - **omp**: `~/.omp/agent/skills/`, or the directory chosen by `OMP_PROFILE`,
     `PI_PROFILE`, `PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR`
+- **Pi**: `~/.pi/agent/skills/`, or `PI_CODING_AGENT_DIR/skills/`
 - **Qwen**: `$QWEN_HOME/skills/` or `~/.qwen/skills/`
+- **ZCode**: `~/.zcode/skills/`
 
 The same resolved directories are used when installing, updating, and checking
-skill status. Agent-hook config discovery is supplied by kit and honors each
-harness's home variable, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-`COPILOT_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. For omp, kit
-reads `PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, and `PI_CODING_AGENT_DIR`;
-an invalid profile name is an error, not a fallback to `~/.omp/agent`. Without
+skill status. Agent-hook config discovery is supplied by kit for kit profiles
+and implemented locally for Pi, Grok Build, and ZCode, honoring each harness's
+home variable, including `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`,
+`GEMINI_CLI_HOME`, `HERMES_HOME`, and `QWEN_HOME`. For omp, kit reads
+`PI_CONFIG_DIR`, `OMP_PROFILE`, `PI_PROFILE`, and `PI_CODING_AGENT_DIR`; an
+invalid profile name is an error, not a fallback to `~/.omp/agent`. Without
 `--agent omp`, that error is reported only when the `omp` executable is on
 `PATH` or omp's config root (`~/.omp`) exists. When only `PI_CODING_AGENT_DIR`
 selects the omp directory, `skills install` and `mcp install` detect omp only if
-the `omp` executable is on `PATH`. Custom paths supplied with
+the `omp` executable is on `PATH`. Pi shares `PI_CODING_AGENT_DIR` with omp and
+treats it as Pi evidence only when `pi`/`pi-bolt` is on `PATH` or roborev's Pi
+extension is already installed there. Custom paths supplied with
 `roborev agent skills install --path` are direct, user-managed destinations and
 are not included in skill status or update operations.
 

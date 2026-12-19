@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,9 +39,8 @@ func TestSelectProfilesAutoDetectsExecutableOrConfigDirectory(t *testing.T) {
 		gemini += ".bat"
 	}
 	require.NoError(t, os.WriteFile(gemini, []byte("exit 0\n"), 0o755))
-	// pi is a kit profile roborev does not install; its config directory must
-	// not select it. PI_CODING_AGENT_DIR is unset (testenv), so omp is not
-	// detected here either.
+	// Pi is a local profile in roborev; its extension directory selects it
+	// when PI_CODING_AGENT_DIR is unset (testenv), so omp is not detected here.
 	pi, err := kitagenthook.ConfigPath(kitagenthook.AgentPi)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(pi), 0o755))
@@ -53,6 +53,7 @@ func TestSelectProfilesAutoDetectsExecutableOrConfigDirectory(t *testing.T) {
 	assert.Equal(t, []kitagenthook.Agent{
 		kitagenthook.AgentGemini,
 		kitagenthook.AgentQwen,
+		kitagenthook.AgentPi,
 	}, agents)
 }
 
@@ -105,14 +106,47 @@ func TestSelectProfilesAllUsesKitOrderThenGrok(t *testing.T) {
 		kitagenthook.AgentHermes,
 		kitagenthook.AgentOmp,
 		kitagenthook.AgentQwen,
+		kitagenthook.AgentPi,
 		AgentGrok,
 		AgentZcode,
 	}, agents)
 }
 
 func TestSelectProfilesRejectsUnsupportedAgent(t *testing.T) {
-	_, err := SelectProfiles("pi")
+	_, err := SelectProfiles("opencode")
 	require.ErrorContains(t, err, "unsupported agent hook profile")
+}
+
+func TestSelectProfilesExplicitPi(t *testing.T) {
+	agents, err := SelectProfiles("pi")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentPi}, agents)
+}
+
+func TestSelectProfilesDetectsPiByExecutable(t *testing.T) {
+	for _, executable := range []string{"pi", "pi-bolt"} {
+		t.Run(executable, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HOME", root)
+			t.Setenv("USERPROFILE", root)
+			t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+			for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+				t.Setenv(name, filepath.Join(root, "agent-homes", name))
+			}
+			bin := filepath.Join(root, "bin")
+			require.NoError(t, os.MkdirAll(bin, 0o755))
+			name := executable
+			if runtime.GOOS == "windows" {
+				name += ".bat"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("exit 0\n"), 0o755))
+			t.Setenv("PATH", bin)
+
+			agents, err := SelectProfiles("")
+			require.NoError(t, err)
+			assert.Contains(t, agents, kitagenthook.AgentPi)
+		})
+	}
 }
 
 func TestSelectProfilesDoesNotTreatGrokAgentAliasAsCursor(t *testing.T) {
@@ -174,6 +208,7 @@ func TestSelectProfilesAutoDetectsZcodeConfigDirectory(t *testing.T) {
 	require.NoError(t, os.MkdirAll(home, 0o755))
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
 	t.Setenv("PATH", filepath.Join(root, "empty-bin"))
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".zcode", "cli"), 0o755))
 
@@ -224,4 +259,67 @@ func TestRunInstallExplicitOmpHonoursPiAgentDir(t *testing.T) {
 
 	assert.FileExists(t, filepath.Join(agentDir, "extensions", "agenthook-omp.js"))
 	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
+}
+
+func TestRunInstallExplicitPiHonoursPiAgentDir(t *testing.T) {
+	agentDir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	t.Setenv("PATH", t.TempDir())
+
+	require.NoError(t, RunInstall(InstallOptions{Agent: "pi", Executable: "/opt/bin/roborev", Timeout: 10 * time.Second, MCP: true}, &bytes.Buffer{}))
+
+	assert.FileExists(t, filepath.Join(agentDir, "extensions", "agenthook.js"))
+	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
+	assert.FileExists(t, filepath.Join(agentDir, "skills", "roborev-fix", "SKILL.md"))
+	ok, err := InstalledForAgent(filepath.Join(agentDir, "extensions", "agenthook.js"), "pi")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = InstalledForAgent(filepath.Join(agentDir, "extensions", "missing.js"), "pi")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestSelectProfilesDetectsInstalledPiExtensionWithoutExecutable(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+		t.Setenv(name, filepath.Join(root, "agent-homes", name))
+	}
+	t.Setenv("PATH", filepath.Join(root, "empty-bin"))
+	agentDir := filepath.Join(root, "pi-agent")
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	extPath := filepath.Join(agentDir, "extensions", "agenthook.js")
+
+	// An unrelated directory under PI_CODING_AGENT_DIR is not Pi evidence.
+	require.NoError(t, os.MkdirAll(filepath.Dir(extPath), 0o755))
+	_, err := SelectProfiles("")
+	require.ErrorContains(t, err, "no installed coding agents")
+
+	require.NoError(t, RunInstall(InstallOptions{Agent: "pi", ConfigPath: extPath, Executable: "/opt/bin/roborev", Timeout: 10 * time.Second}, &bytes.Buffer{}))
+	agents, err := SelectProfiles("")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentPi}, agents)
+	assert.NoFileExists(t, filepath.Join(agentDir, "extensions", "agenthook-omp.js"))
+}
+
+func TestSelectProfilesDetectsInstalledOmpExtensionWithoutExecutable(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+		t.Setenv(name, filepath.Join(root, "agent-homes", name))
+	}
+	t.Setenv("PATH", filepath.Join(root, "empty-bin"))
+	agentDir := filepath.Join(root, "omp-agent")
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	extPath := filepath.Join(agentDir, "extensions", "agenthook-omp.js")
+
+	require.NoError(t, RunInstall(InstallOptions{Agent: "omp", ConfigPath: extPath, Executable: "/opt/bin/roborev", Timeout: 10 * time.Second}, &bytes.Buffer{}))
+	agents, err := SelectProfiles("")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentOmp}, agents)
+	assert.NoFileExists(t, filepath.Join(agentDir, "extensions", "agenthook.js"))
 }

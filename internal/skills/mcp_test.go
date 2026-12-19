@@ -293,3 +293,135 @@ func TestInstallRefreshesExistingOmpSkillsInPiAgentDirAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, "stale", string(content))
 }
+
+func putPiOnPath(t *testing.T, executable string) {
+	t.Helper()
+	bin := t.TempDir()
+	name := executable
+	if runtime.GOOS == "windows" {
+		name += ".bat"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("exit 0\n"), 0o755))
+	t.Setenv("PATH", bin)
+}
+
+func TestPiDetectionUsesPiExecutables(t *testing.T) {
+	for _, executable := range []string{"pi", "pi-bolt"} {
+		t.Run(executable, func(t *testing.T) {
+			setupTestEnv(t)
+			root := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", root)
+			putPiOnPath(t, executable)
+
+			assert.True(t, Detected(AgentPi))
+			_, err := Install(nil)
+			require.NoError(t, err)
+			assert.FileExists(t, filepath.Join(root, "skills", "roborev-fix", "SKILL.md"))
+		})
+	}
+}
+
+func writePiExtensionFixture(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, "extensions", "agenthook.js")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(`// roborev-agenthook:begin
+const config = {
+  "argv": ["roborev", "agent-hook", "run", "--agent", "pi", "--source=roborev-agent-hook"]
+};
+// roborev-agenthook:end
+`), 0o644))
+}
+
+func TestPiDirectoryFromPiAgentDirAloneIsNotAvailableUntilExtensionInstalled(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PATH", t.TempDir())
+
+	status, ok := StatusForAgent(AgentPi)
+	require.True(t, ok)
+	assert.False(t, status.Available)
+
+	results, err := Install(nil)
+	require.NoError(t, err)
+	for _, result := range results {
+		if result.Agent == AgentPi {
+			assert.True(t, result.Skipped)
+			assert.Contains(t, result.SkipReason, "PI_CODING_AGENT_DIR")
+		}
+	}
+
+	_, err = InstallToPath(AgentPi, filepath.Join(root, "skills"), nil)
+	require.NoError(t, err)
+	assert.False(t, Detected(AgentPi), "shared skill files alone are not Pi evidence")
+
+	writePiExtensionFixture(t, root)
+	assert.True(t, Detected(AgentPi))
+	status, _ = StatusForAgent(AgentPi)
+	assert.True(t, status.Available)
+	_, err = Install(nil)
+	require.NoError(t, err)
+	status, _ = StatusForAgent(AgentPi)
+	assert.Equal(t, SkillCurrent, status.Skills["roborev-fix"])
+}
+
+func TestPiAndOmpExtensionsAreHarnessSpecificEvidence(t *testing.T) {
+	t.Run("pi extension is not omp evidence", func(t *testing.T) {
+		setupTestEnv(t)
+		root := t.TempDir()
+		t.Setenv("PI_CODING_AGENT_DIR", root)
+		t.Setenv("PATH", t.TempDir())
+		writePiExtensionFixture(t, root)
+		_, err := InstallToPath(AgentPi, filepath.Join(root, "skills"), nil)
+		require.NoError(t, err)
+
+		assert.True(t, Detected(AgentPi))
+		assert.False(t, Detected(AgentOmp))
+	})
+	t.Run("omp extension is not pi evidence", func(t *testing.T) {
+		setupTestEnv(t)
+		root := t.TempDir()
+		t.Setenv("PI_CODING_AGENT_DIR", root)
+		t.Setenv("PATH", t.TempDir())
+		ompExt := filepath.Join(root, "extensions", "agenthook-omp.js")
+		require.NoError(t, os.MkdirAll(filepath.Dir(ompExt), 0o755))
+		require.NoError(t, os.WriteFile(ompExt, []byte("// omp extension\n"), 0o644))
+		_, err := InstallToPath(AgentOmp, filepath.Join(root, "skills"), nil)
+		require.NoError(t, err)
+
+		assert.True(t, Detected(AgentOmp))
+		assert.False(t, Detected(AgentPi))
+	})
+}
+
+func TestPiDetectionSkipsSelectedOmpProfile(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("OMP_PROFILE", "work")
+	putPiOnPath(t, "pi")
+
+	assert.False(t, Detected(AgentPi))
+	results, err := Install(nil)
+	require.NoError(t, err)
+	for _, result := range results {
+		if result.Agent == AgentPi {
+			assert.True(t, result.Skipped)
+			assert.Contains(t, result.SkipReason, "OMP_PROFILE")
+			assert.NotEmpty(t, result.ConfigDir)
+		}
+	}
+	assert.NoDirExists(t, filepath.Join(root, "skills"))
+}
+
+func TestPiDetectionOmpProfilePrecedence(t *testing.T) {
+	setupTestEnv(t)
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("OMP_PROFILE", "default")
+	t.Setenv("PI_PROFILE", "work")
+	putPiOnPath(t, "pi")
+
+	assert.True(t, Detected(AgentPi))
+}

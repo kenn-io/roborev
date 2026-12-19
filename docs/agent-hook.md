@@ -20,15 +20,17 @@ The integration supports these harnesses:
 - Gemini CLI
 - Hermes Agent
 - omp (oh-my-pi)
+- Pi
 - Qwen Code
 - Grok Build
 - ZCode
 
 Nine of them use profiles from
-[`go.kenn.io/kit/agenthook`](https://pkg.go.dev/go.kenn.io/kit/agenthook); Grok
-Build and ZCode are implemented in roborev. Roborev does not install the other
-kit profiles: Antigravity (`agy`) has no post-tool event, OpenCode and Pi have
-no tool events, and Muse is unvalidated.
+[`go.kenn.io/kit/agenthook`](https://pkg.go.dev/go.kenn.io/kit/agenthook); Pi,
+Grok Build, and ZCode are implemented in roborev. Roborev does not install the
+other kit profiles: Antigravity (`agy`) has no post-tool event, OpenCode has no
+tool events, and Muse is unvalidated. Pi's kit profile has no tool events, so
+roborev installs its own Pi extension that records shell tool calls and stops.
 
 Kit owns each harness's native config format, event names, command quoting,
 payload normalization, and response encoding. Roborev owns only installed-agent
@@ -276,11 +278,11 @@ roborev agent hook install
 
 An agent is detected when its executable is on `PATH` or its config directory
 already exists. The executable candidates are `claude`, `codex`, `copilot`,
-`agent` (Cursor), `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, and
-`zcode`.
+`agent` (Cursor), `droid`, `gemini`, `hermes`, `omp`, `pi`, `pi-bolt`, `qwen`,
+`grok`, and `zcode`.
 
-Select one profile or deliberately install all eleven integrations (the nine kit
-profiles plus Grok Build and ZCode):
+Select one profile or deliberately install all twelve integrations (the nine kit
+profiles plus Pi, Grok Build, and ZCode):
 
 ```bash
 roborev agent hook install --agent qwen
@@ -349,6 +351,29 @@ rules before restarting an existing daemon. `roborev daemon status` can
 automatically replace an outdated daemon in a supported systemd user service.
 Responsive daemons in unsupported service modes stay in use with a manual
 restart command; follow local approval rules before running it.
+
+### Pi
+
+Install the Pi hook and bundled skills:
+
+```bash
+roborev agent hook install --agent pi
+```
+
+Automatic installation detects `pi` or `pi-bolt` on `PATH`, or an existing
+`~/.pi/agent/extensions/` directory. The installer writes
+`~/.pi/agent/extensions/agenthook.js` and bundled skills under
+`~/.pi/agent/skills/`; `PI_CODING_AGENT_DIR` overrides the Pi agent directory.
+Add `--mcp` to write `~/.pi/agent/mcp.json` and install MCP-aware skills.
+
+The generated extension records Pi's `UserPromptSubmit`, bash tool calls, and
+`Stop` (at `agent_before_settle`). Reminders arrive as hidden custom messages:
+pre-prompt and post-tool reminders are injected before the next model request,
+and Stop reminders continue the run once. The same thresholds,
+acknowledgments, fix-session ownership, and
+[review-guideline requirement](#review-guidelines-are-required) apply. Pi's
+extension runs in interactive TUI sessions; print, JSON, and subagent sessions
+do not record hook events.
 
 ### ZCode
 

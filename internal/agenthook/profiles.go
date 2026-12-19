@@ -80,7 +80,7 @@ func SelectProfiles(raw string) ([]kitagenthook.Agent, error) {
 // localProfiles lists agent hook integrations this repository implements
 // without a kit profile, in stable display order.
 func localProfiles() []kitagenthook.Agent {
-	return []kitagenthook.Agent{AgentGrok, AgentZcode}
+	return []kitagenthook.Agent{kitagenthook.AgentPi, AgentGrok, AgentZcode}
 }
 
 func localProfile(raw string) (kitagenthook.Agent, bool) {
@@ -102,6 +102,8 @@ func LocalProfile(raw string) (kitagenthook.Agent, bool) {
 // repository-local agent hook profile.
 func LocalProfileDisplayName(agent kitagenthook.Agent) (string, bool) {
 	switch agent {
+	case kitagenthook.AgentPi:
+		return "Pi", true
 	case AgentGrok:
 		return "Grok Build", true
 	case AgentZcode:
@@ -111,6 +113,31 @@ func LocalProfileDisplayName(agent kitagenthook.Agent) (string, bool) {
 }
 
 func profileInstalled(agent kitagenthook.Agent) bool {
+	if agent == kitagenthook.AgentPi {
+		if os.Getenv("PI_CODING_AGENT_DIR") != "" && skills.OmpProfileSelected() {
+			return false
+		}
+		if skills.PiExecutableOnPath() {
+			return true
+		}
+		path, err := kitagenthook.ConfigPath(agent)
+		if os.Getenv("PI_CODING_AGENT_DIR") != "" {
+			// PI_CODING_AGENT_DIR is also omp's directory variable, and Pi and
+			// omp share skill files. Count the directory as Pi evidence only
+			// when roborev's Pi extension is already installed there.
+			if err == nil && path != "" {
+				if owned, ownedErr := piExtensionInstalled(path); ownedErr == nil && owned {
+					return true
+				}
+			}
+			return false
+		}
+		if err != nil || path == "" {
+			return false
+		}
+		info, err := os.Stat(filepath.Dir(path))
+		return err == nil && info.IsDir()
+	}
 	for _, executable := range profileExecutables[agent] {
 		if agent == kitagenthook.AgentCursor && executable == "agent" {
 			if reviewagent.IsAvailable("cursor") {

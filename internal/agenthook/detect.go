@@ -24,7 +24,10 @@ func Installed(agent kitagenthook.Agent, path string) (bool, error) {
 func InstalledForAgent(path, agent string) (bool, error) {
 	normalized := strings.ToLower(strings.TrimSpace(agent))
 	if _, ok := localProfile(normalized); ok {
-		if kitagenthook.Agent(normalized) == AgentZcode {
+		switch kitagenthook.Agent(normalized) {
+		case kitagenthook.AgentPi:
+			return piExtensionInstalled(path)
+		case AgentZcode:
 			return zcodeInstalled(path)
 		}
 		body, err := os.ReadFile(path)

@@ -226,7 +226,7 @@ func TestRunInstallRejectsCommandForOmp(t *testing.T) {
 }
 
 func TestRunDumpRefusesProfilesInstallRefuses(t *testing.T) {
-	for _, agent := range []string{"muse", "pi", "opencode", "agy"} {
+	for _, agent := range []string{"muse", "opencode", "agy"} {
 		t.Run(agent, func(t *testing.T) {
 			var stdout bytes.Buffer
 			err := RunDump(InstallOptions{Agent: agent, Executable: "/opt/bin/roborev"}, &stdout)
@@ -245,6 +245,21 @@ func TestRunDumpPrintsOmpModule(t *testing.T) {
 	assert.Contains(t, stdout.String(), "export default function (omp)")
 	assert.Contains(t, stdout.String(), "agent-hook")
 	assert.False(t, strings.HasPrefix(strings.TrimSpace(stdout.String()), "{"))
+}
+
+func TestRunDumpPrintsPiModule(t *testing.T) {
+	var stdout bytes.Buffer
+	err := RunDump(InstallOptions{
+		Agent: "pi", Executable: "/opt/bin/roborev", ConfigPath: filepath.Join(t.TempDir(), "agenthook.js"),
+	}, &stdout)
+	require.NoError(t, err)
+	output := stdout.String()
+	assert.Contains(t, output, "\"agent-hook\"")
+	assert.Contains(t, output, "\"--agent\"")
+	assert.Contains(t, output, "\"pi\"")
+	assert.Contains(t, output, "export default function (pi)")
+	assert.Contains(t, output, "roborev-agenthook:begin")
+	assert.False(t, strings.HasPrefix(strings.TrimSpace(output), "{"))
 }
 
 func TestRunInstallRejectsCommandForDifferentProfile(t *testing.T) {
@@ -317,7 +332,7 @@ func TestRunInstallMCPMergesSharedSettingsAndInstallsSkill(t *testing.T) {
 }
 
 func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
-	for _, agent := range []string{"gemini", "qwen", "hermes", "codex", "omp"} {
+	for _, agent := range []string{"gemini", "qwen", "hermes", "codex", "omp", "pi"} {
 		t.Run(agent, func(t *testing.T) {
 			root := t.TempDir()
 			name := "settings.json"
@@ -329,6 +344,9 @@ func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
 			}
 			if agent == "omp" {
 				name = filepath.Join("extensions", "agenthook-omp.js")
+			}
+			if agent == "pi" {
+				name = filepath.Join("extensions", "agenthook.js")
 			}
 			path := filepath.Join(root, name)
 			opts := InstallOptions{Agent: agent, ConfigPath: path, MCP: true, DryRun: true, Executable: "/opt/bin/roborev"}
@@ -343,7 +361,7 @@ func TestMCPHookDryRunMatchesInstallation(t *testing.T) {
 			if agent == "codex" {
 				mcpPath = filepath.Join(root, "config.toml")
 			}
-			if agent == "omp" {
+			if agent == "omp" || agent == "pi" {
 				mcpPath = filepath.Join(root, "mcp.json")
 			}
 			installed, err := os.ReadFile(mcpPath)

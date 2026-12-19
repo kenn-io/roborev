@@ -1432,7 +1432,7 @@ func thresholdReady(countSincePrompt, threshold int) bool {
 
 func isShellCommandTool(toolName string) bool {
 	switch toolName {
-	case "", "Bash", "Execute", "run_terminal_command", "run_terminal_cmd":
+	case "", "Bash", "bash", "Execute", "run_terminal_command", "run_terminal_cmd":
 		return true
 	default:
 		return false
