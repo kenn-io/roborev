@@ -472,6 +472,25 @@ Without GitHub credentials, status checks are skipped. Status write failures,
 including missing permissions, are logged and do not reopen finalized panels. PR
 comments are still posted when a reviewer produces usable output.
 
+### Pull requests too large to read
+
+Each member reviews the whole pull request in one prompt. When that prompt is
+too large to pass inline, the reviewer gets it as a file and must read it in
+full. If the reviewer reports that it could not, roborev does not retry the same
+prompt. It replaces the member with two members that each get the same prompt
+with half of the changed files in the diff, and a note saying the other files
+are reviewed separately. A part that is still too large splits again. Every
+file's diff goes to exactly one part, so the whole change is still reviewed with
+the same instructions, pull request description, and discussion, and synthesis
+combines the parts into one PR comment. The PR comment lists the replaced member
+as `split`.
+
+A part with a single file cannot be split further. If its reviewer still cannot
+read it, the member fails over to its backup agent, then fails as `too large`.
+When every failing member failed this way, the commit status says so instead of
+reporting a generic job failure. If no member produced a review, the poller does
+not retry the run, because the same change would fail the same way.
+
 !!! note
 
     Status checks are posted per commit, not per member job. The status reflects

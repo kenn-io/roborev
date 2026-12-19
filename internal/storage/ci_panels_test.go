@@ -976,3 +976,80 @@ func TestMarkPanelRetiredIfStalePostDisallowed(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(retired, "posted row is not retired")
 }
+
+func TestSplitPanelMemberJobKeepsSynthesisBlockedUntilHalvesFinish(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+
+	repo := createRepo(t, db, "/tmp/ci-panels-split")
+	members := []EnqueueOpts{{
+		RepoID: repo.ID, GitRef: "b..h", Branch: "feature", CIBaseBranch: "main",
+		Agent: "test", Model: "m1", ReviewType: "security", MinSeverity: "medium",
+		BackupAgent: "backup", PanelName: "ci", PanelMemberName: "sec", PanelMemberIndex: 0,
+		PanelMemberConfigJSON: `{"name":"sec"}`, Prompt: "whole-range prompt", PromptPrebuilt: true,
+		JobType: JobTypeRange,
+	}}
+	synthesis := EnqueueOpts{RepoID: repo.ID, GitRef: "b..h", Agent: "test"}
+	created, _, synth, err := db.CreateCIPanelRun("o/r", 9, "h", members, synthesis)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	claimed, err := db.ClaimJob("w1")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+
+	_, _, err = db.SplitPanelMemberJob(t.Context(), claimed, "w2", []string{"part one", "part two"}, "split reason")
+	require.NoError(t, err, "a worker that does not own the job is refused without error")
+	unchanged, err := db.GetJobByID(claimed.ID)
+	require.NoError(t, err)
+	assert.Equal(JobStatusRunning, unchanged.Status)
+
+	split, halves, err := db.SplitPanelMemberJob(t.Context(), claimed, "w1", []string{"part one", "part two"}, "split reason")
+	require.NoError(t, err)
+	require.True(t, split)
+	require.Len(t, halves, 2)
+
+	original, err := db.GetJobByID(claimed.ID)
+	require.NoError(t, err)
+	assert.Equal(JobStatusSkipped, original.Status)
+	assert.Equal("split reason", original.SkipReason)
+
+	for i, part := range []string{"part one", "part two"} {
+		half, err := db.GetJobByID(halves[i].ID)
+		require.NoError(t, err)
+		assert.Equal("b..h", half.GitRef)
+		assert.Equal(part, half.Prompt)
+		assert.True(half.PromptPrebuilt, "a half runs its part of the prompt as-is")
+		assert.Equal(JobStatusQueued, half.Status)
+		assert.Equal(JobTypeRange, half.JobType)
+		assert.Equal(JobSourceCI, half.Source)
+		assert.Equal(PanelRoleMember, half.PanelRole)
+		assert.Equal(*claimed.PanelRunUUID, *half.PanelRunUUID)
+		assert.Equal("sec", half.PanelMemberName)
+		assert.Equal("security", half.ReviewType)
+		assert.Equal("medium", half.MinSeverity)
+		assert.Equal("m1", half.Model)
+		assert.Equal("backup", half.BackupAgent)
+		assert.Equal("feature", half.Branch)
+		assert.Equal("main", half.CIBaseBranch)
+	}
+
+	require.NoError(t, db.MaybeReleasePanelSynthesis(*claimed.PanelRunUUID))
+	blocked, err := db.GetJobByID(synth.ID)
+	require.NoError(t, err)
+	assert.True(blocked.ClaimBlocked, "synthesis waits for the halves")
+
+	for range halves {
+		half, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.NotNil(t, half)
+		_, err = db.FailJob(half.ID, "w1", "done elsewhere")
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.MaybeReleasePanelSynthesis(*claimed.PanelRunUUID))
+	released, err := db.GetJobByID(synth.ID)
+	require.NoError(t, err)
+	assert.False(released.ClaimBlocked, "synthesis runs once the halves are terminal")
+}

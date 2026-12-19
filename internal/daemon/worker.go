@@ -1569,6 +1569,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("build prompt: %v", err))
 		return
 	}
+	// splitSource is the complete prompt before per-attempt additions: binary
+	// evidence files, member instructions, and prior-review files. A member
+	// too large to review is split from it, and its parts get those additions
+	// again when they run.
+	splitSource := reviewPrompt
 	// Each attempt writes fresh committed binary evidence into the agent's
 	// checkout; it is removed when the attempt ends.
 	if !job.IsDirtyJob() && !job.UsesStoredPrompt() && job.Source != storage.JobSourceRebuttal {
@@ -1867,6 +1872,9 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}, err != nil)
 	}
 	var invocation *storage.ReviewInvocation
+	// promptFileSize is the length of a prompt delivered as a file, or 0 when
+	// the agent got it inline.
+	var promptFileSize int
 	if err == nil {
 		preparedPrompt, prepareErr := pb.Prepare(reviewPrompt, snapshotTarget)
 		if prepareErr != nil {
@@ -1875,6 +1883,9 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		if preparedPrompt.Cleanup != nil {
 			defer preparedPrompt.Cleanup()
+		}
+		if preparedPrompt.FilePath != "" {
+			promptFileSize = len(reviewPrompt)
 		}
 		reviewPrompt = preparedPrompt.Prompt
 		preparedAgent, toolCleanup, toolErr := agent.PrepareReviewToolPolicy(a, tools, cfg)
@@ -1989,6 +2000,13 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		log.Printf("[%s] Agent error on job %d: %v",
 			workerID, job.ID, err)
+		// An agent that could not review a prompt too large to pass inline
+		// would fail the same way on every retry.
+		if unable, ok := errors.AsType[*review.UnableToReviewError](err); ok && promptFileSize > 0 {
+			wp.failPromptTooLarge(ctx, workerID, job, agentName,
+				review.PromptTooLargeMessage(promptFileSize, unable), splitSource)
+			return
+		}
 		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
 		return
 	}

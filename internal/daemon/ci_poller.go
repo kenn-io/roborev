@@ -2874,6 +2874,8 @@ func (p *CIPoller) finalizePanelRun(row *storage.CIPanel, members []storage.Batc
 		p.finalizePanelWithoutReview(row, "No review output")
 	case OutcomeGenuineGiveUp:
 		p.finalizePanelWithoutReview(row, "All reviews failed")
+	case OutcomeTooLarge:
+		p.finalizePanelWithoutReview(row, tooLargeStatus)
 	case OutcomeDeferTransient:
 		p.deferTransientPanel(row, attempt, out.LastErrorExcerpt)
 	case OutcomeDeferGenuine:
@@ -3122,8 +3124,13 @@ func (p *CIPoller) releasePanelClaim(id int64) {
 // It counts genuine member failures, not findings or synthesis failures.
 // Availability skips add a note without failing the status. Panels without
 // usable output are deferred or finalized by finalizePanelRun before posting.
+// tooLargeStatus is the commit status of a run whose every reviewer failed
+// because the change was too large for it to read.
+const tooLargeStatus = "Change too large for reviewers to read"
+
 func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string) {
-	realFailures, skippedTotal := requiredMemberFailures(toReviewResults(members))
+	results := toReviewResults(members)
+	realFailures, skippedTotal := requiredMemberFailures(results)
 
 	state = "success"
 	desc = "Review complete"
@@ -3131,10 +3138,25 @@ func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string)
 	case realFailures > 0:
 		state = "failure"
 		desc = fmt.Sprintf("Review complete (%d/%d jobs failed)", realFailures, len(members))
+		if tooLarge := countRequiredTooLarge(results); tooLarge == realFailures {
+			desc = fmt.Sprintf("Review incomplete (%d/%d jobs could not read the whole change)", realFailures, len(members))
+		}
 	case skippedTotal > 0:
 		desc = fmt.Sprintf("Review complete (%d agent(s) skipped)", skippedTotal)
 	}
 	return state, desc
+}
+
+// countRequiredTooLarge counts required members that failed because the change
+// was too large for their agent to read.
+func countRequiredTooLarge(results []reviewpkg.ReviewResult) int {
+	n := 0
+	for _, r := range results {
+		if !r.AllowFailure && reviewpkg.IsTooLargeFailure(r) {
+			n++
+		}
+	}
+	return n
 }
 
 // supersedePriorPanels finishes cancellation of retired runs. With includeActive,
@@ -4507,7 +4529,7 @@ func formatPanelReviewerCounts(members []storage.BatchReviewResult) []string {
 	for _, m := range members {
 		counts[formatPanelReviewerStatus(m)]++
 	}
-	statuses := []string{"done", "failed", "canceled", "skipped", "running", "queued", "unknown"}
+	statuses := []string{"done", "split", "failed", "too large", "canceled", "skipped", "running", "queued", "unknown"}
 	seen := make(map[string]struct{}, len(statuses))
 	parts := make([]string, 0, len(counts))
 	for _, status := range statuses {
@@ -4532,6 +4554,8 @@ func formatPanelReviewerCounts(members []storage.BatchReviewResult) []string {
 func formatPanelReviewerStatus(member storage.BatchReviewResult) string {
 	result := toReviewResult(member)
 	switch {
+	case result.Skipped && member.SkipReason == splitReviewReason:
+		return "split"
 	case result.Skipped || result.Status == reviewpkg.ResultSkipped:
 		return "skipped"
 	case reviewpkg.IsQuotaFailure(result):
@@ -4542,6 +4566,8 @@ func formatPanelReviewerStatus(member storage.BatchReviewResult) string {
 		return "skipped"
 	case reviewpkg.IsNoVerdictFailure(result):
 		return "no verdict"
+	case reviewpkg.IsTooLargeFailure(result):
+		return "too large"
 	}
 	status := strings.TrimSpace(member.Status)
 	if status == "" {

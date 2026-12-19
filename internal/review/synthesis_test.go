@@ -483,6 +483,18 @@ func TestFormatRawBatchComment(t *testing.T) {
 	assert.NotContains(t, comment, "<details>", "raw batch comment should not use <details> blocks")
 }
 
+func TestFormatCommentsNameTooLargeFailures(t *testing.T) {
+	tooLarge := ReviewResult{Status: ResultFailed, Error: TooLargeErrorPrefix + "too big"}
+	ok := ReviewResult{Status: ResultDone, Output: "Found issue X"}
+
+	raw := FormatRawBatchComment(CommentConfig{}, []ReviewResult{ok, tooLarge}, "def456789012")
+	assert.Contains(t, raw, "the change was too large for this reviewer to read in full")
+	assert.NotContains(t, raw, "Check CI logs")
+
+	allFailed := FormatAllFailedComment([]ReviewResult{tooLarge}, "def456789012")
+	assert.Contains(t, allFailed, "- Review 1: failed (change too large to read)")
+}
+
 func TestRawBatchCommentTruncationClosesFold(t *testing.T) {
 	doc := StructuredReview{Findings: []StructuredFinding{{Severity: "medium", Nit: true, Problem: strings.Repeat("finding ", MaxCommentLen)}}}
 	comment := FormatRawBatchComment(CommentConfig{}, []ReviewResult{{Status: ResultDone, Output: "review", Structured: &doc}}, "def456789012")

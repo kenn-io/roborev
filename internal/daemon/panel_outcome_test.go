@@ -97,3 +97,18 @@ func TestClassifyPanelOutcomeAllowsConfiguredFailureAfterSuccessfulReview(t *tes
 	assert.Equal(OutcomePost, classifyPanelOutcome([]reviewpkg.ReviewResult{ok, optionalFailure}, nil, 0).Kind)
 	assert.Equal(OutcomeDeferGenuine, classifyPanelOutcome([]reviewpkg.ReviewResult{optionalFailure}, nil, 0).Kind)
 }
+
+// A run whose only failures are agents that could not read the whole change
+// ends at once: rerunning the same change fails the same way.
+func TestClassifyPanelOutcomeTooLarge(t *testing.T) {
+	assert := assert.New(t)
+	tooLarge := reviewpkg.ReviewResult{Status: reviewpkg.ResultFailed, Error: reviewpkg.TooLargeErrorPrefix + "too big"}
+	genuine := reviewpkg.ReviewResult{Status: reviewpkg.ResultFailed, Error: "bad model"}
+	transient := reviewpkg.ReviewResult{Status: reviewpkg.ResultFailed, Error: reviewpkg.OutageErrorPrefix + "429"}
+	ok := reviewpkg.ReviewResult{Status: reviewpkg.ResultDone, Output: "Findings"}
+
+	assert.Equal(OutcomeTooLarge, classifyPanelOutcome([]reviewpkg.ReviewResult{tooLarge, tooLarge}, nil, 0).Kind)
+	assert.Equal(OutcomeDeferGenuine, classifyPanelOutcome([]reviewpkg.ReviewResult{tooLarge, genuine}, nil, 0).Kind)
+	assert.Equal(OutcomeDeferTransient, classifyPanelOutcome([]reviewpkg.ReviewResult{tooLarge, transient}, nil, 0).Kind)
+	assert.Equal(OutcomePost, classifyPanelOutcome([]reviewpkg.ReviewResult{tooLarge, ok}, nil, 0).Kind)
+}
