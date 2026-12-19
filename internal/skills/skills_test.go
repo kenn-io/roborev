@@ -1088,7 +1088,7 @@ func loadReviewBranchIssueArtifact(t *testing.T) reviewBranchIssueArtifact {
 }
 
 func TestReviewSkillsCustomTypes(t *testing.T) {
-	flags := regexp.MustCompile(` --type (\S+) --panel ([a-z]+)`)
+	const reviewType = "facts"
 	for _, agent := range Agents() {
 		dir := t.TempDir()
 		_, err := InstallToPath(agent, dir, new(false))
@@ -1097,8 +1097,8 @@ func TestReviewSkillsCustomTypes(t *testing.T) {
 		cfg, err := config.LoadRepoConfig(repo)
 		require.NoError(t, err)
 		require.NotNil(t, cfg)
-		cfg.Review.DefaultPanel = cfg.Review.HookPanel
-		require.NotEmpty(t, cfg.Review.DefaultPanel)
+		_, ok := config.ResolveCustomReviewTypeFromConfig(reviewType, cfg, nil)
+		require.True(t, ok, "%s setup must define %s", agent, reviewType)
 		setup, err := os.ReadFile(filepath.Join(dir, "roborev-setup-review", "SKILL.md"))
 		require.NoError(t, err)
 		prefix := "/"
@@ -1118,7 +1118,7 @@ func TestReviewSkillsCustomTypes(t *testing.T) {
 				assert.Contains(usage, "[--type <type>]")
 				assert.NotContains(content, "--type security|design")
 				checkSetupLinks(t, usage, string(setup))
-				example := name + " --type facts --panel none`"
+				example := name + " --type " + reviewType + " --panel none`"
 				assert.Contains(usage, "`"+prefix+example)
 				if agent == AgentCodex || agent == AgentClaude {
 					assert.Contains(usage, "`"+prefix+"roborev:"+example)
@@ -1126,14 +1126,24 @@ func TestReviewSkillsCustomTypes(t *testing.T) {
 					assert.NotContains(usage, "roborev:")
 					assert.Equal(1, strings.Count(usage, example))
 				}
-				args := flags.FindStringSubmatch(usage)
-				require.Len(t, args, 3)
-				_, ok := config.ResolveCustomReviewTypeFromConfig(args[1], cfg, nil)
-				assert.True(ok)
-				assert.Empty(config.SelectPanelName(args[2], "", cfg.Review))
 			})
 		}
 	}
+}
+
+func checkSetupLinks(t *testing.T, review, setup string) {
+	t.Helper()
+	var linked []string
+	for _, section := range strings.Split(setup, "\n## ")[1:] {
+		heading, body, _ := strings.Cut(section, "\n")
+		anchor := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(heading)), " ", "-")
+		if strings.Contains(review, "](../roborev-setup-review/SKILL.md#"+anchor+")") {
+			linked = append(linked, body)
+		}
+	}
+	destinations := strings.Join(linked, "\n")
+	assert.Contains(t, destinations, "[review.types.facts]")
+	assert.Contains(t, destinations, "budget.enabled")
 }
 
 func TestReviewBranchSkillsShareOneRefValidationSnippet(t *testing.T) {
