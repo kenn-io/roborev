@@ -367,31 +367,20 @@ func TestSearchLexicalReturnsEveryGroupMemberPastTheWindow(t *testing.T) {
 }
 
 func TestSearchLexicalWidensWhenOnePanelFillsTheWindow(t *testing.T) {
-	for _, tc := range []struct {
-		name                   string
-		panels, members, limit int
-	}{
-		{"large panel", 1, 12, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			index := openGenerationTestIndex(t)
-			var docs []searchdoc.Document
-			for panel := range tc.panels {
-				for range tc.members {
-					docs = append(docs, queryTestDocument(int64(len(docs)+1), fmt.Sprintf("panel-%d", panel), "needle needle needle", queryDocOptions{}))
-				}
-			}
-			lone := queryTestDocument(int64(len(docs)+1), "lone", "needle "+strings.Repeat("filler ", 30), queryDocOptions{})
-			docs = append(docs, lone)
-			_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
-			require.NoError(t, err)
-			groups, err := index.SearchLexical(t.Context(), "needle", SearchFilters{}, tc.limit)
-			require.NoError(t, err)
-			require.Len(t, groups, tc.limit)
-			require.Len(t, groups[0].Members, 12)
-			assert.Equal(t, lone.DocKey, groups[1].Members[0].DocKey)
-		})
+	index := openGenerationTestIndex(t)
+	var docs []searchdoc.Document
+	for range 12 {
+		docs = append(docs, queryTestDocument(int64(len(docs)+1), "panel-0", "needle needle needle", queryDocOptions{}))
 	}
+	lone := queryTestDocument(int64(len(docs)+1), "lone", "needle "+strings.Repeat("filler ", 30), queryDocOptions{})
+	docs = append(docs, lone)
+	_, err := index.RefreshMirrorPage(t.Context(), docs, nil)
+	require.NoError(t, err)
+	groups, err := index.SearchLexical(t.Context(), "needle", SearchFilters{}, 2)
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+	require.Len(t, groups[0].Members, 12)
+	assert.Equal(t, lone.DocKey, groups[1].Members[0].DocKey)
 }
 
 func TestSearchLexicalBreaksEqualScoresByRecencyPastTheWindow(t *testing.T) {

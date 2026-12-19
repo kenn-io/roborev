@@ -256,23 +256,6 @@ func CreateTestJobs(t *testing.T, db *storage.DB, repo *storage.Repo, count int,
 	return jobs
 }
 
-// CreateTestJobWithSHA creates a single test job with a specific SHA.
-func CreateTestJobWithSHA(t *testing.T, db *storage.DB, repo *storage.Repo, sha, agent string) *storage.ReviewJob {
-	t.Helper()
-
-	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Test Author", "Test commit", time.Now())
-	if err != nil {
-		t.Fatalf("GetOrCreateCommit failed: %v", err)
-	}
-
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: agent})
-	if err != nil {
-		t.Fatalf("EnqueueJob failed: %v", err)
-	}
-
-	return job
-}
-
 // MakeJSONRequest creates an HTTP request with the given body marshaled as JSON.
 func MakeJSONRequest(t *testing.T, method, path string, body any) *http.Request {
 	t.Helper()
@@ -355,13 +338,6 @@ func DecodeJSON(t *testing.T, w *httptest.ResponseRecorder, v any) {
 	if err := json.Unmarshal(w.Body.Bytes(), v); err != nil {
 		t.Fatalf("Failed to unmarshal response: %v", err)
 	}
-}
-
-// Ptr returns a pointer to the given value.
-//
-//go:fix inline
-func Ptr[T any](v T) *T {
-	return new(v)
 }
 
 // MapKeys returns the keys of the map m.

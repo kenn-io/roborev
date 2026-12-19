@@ -24,8 +24,8 @@ const maxErrorBodyBytes = 64 << 10
 // The stdio transport uses it so a separate MCP process never opens the
 // daemon's database directly.
 type HTTPBackend struct {
-	baseURL string
-	client  *http.Client
+	api    *roborevclient.Client
+	apiErr error
 }
 
 // NewHTTPBackend targets the daemon at baseURL using client.
@@ -33,7 +33,8 @@ func NewHTTPBackend(baseURL string, client *http.Client) *HTTPBackend {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &HTTPBackend{baseURL: strings.TrimRight(baseURL, "/"), client: client}
+	api, err := roborevclient.NewWithHTTPClient(strings.TrimRight(baseURL, "/"), client)
+	return &HTTPBackend{api: api, apiErr: err}
 }
 
 func (b *HTTPBackend) Status(ctx context.Context) (*storage.DaemonStatus, error) {
@@ -192,11 +193,10 @@ func (b *HTTPBackend) Search(ctx context.Context, q SearchQuery) (storage.Search
 		params.Set("limit", strconv.Itoa(q.Limit))
 	}
 
-	api, err := roborevclient.NewWithHTTPClient(b.baseURL, b.client)
-	if err != nil {
+	if b.apiErr != nil {
 		return storage.SearchResponse{}, NewError(ErrorCodeInternal, "build review search request")
 	}
-	resp, err := api.SearchReviewsRaw(ctx, nil, roborevclient.WithQuery(params))
+	resp, err := b.api.SearchReviewsRaw(ctx, nil, roborevclient.WithQuery(params))
 	if err != nil {
 		return storage.SearchResponse{}, NewError(ErrorCodeUnavailable, "roborev daemon is unavailable")
 	}
@@ -339,11 +339,10 @@ func commentRefParams(ref CommentRef) url.Values {
 }
 
 func (b *HTTPBackend) getJSON(call func(*roborevclient.Client) (*http.Response, error), out any) error {
-	api, err := roborevclient.NewWithHTTPClient(b.baseURL, b.client)
-	if err != nil {
-		return NewError(ErrorCodeInternal, fmt.Sprintf("build daemon client: %v", err))
+	if b.apiErr != nil {
+		return NewError(ErrorCodeInternal, fmt.Sprintf("build daemon client: %v", b.apiErr))
 	}
-	resp, err := call(api)
+	resp, err := call(b.api)
 	if err != nil {
 		return NewError(ErrorCodeUnavailable, fmt.Sprintf("roborev daemon request failed: %v", err))
 	}
@@ -388,53 +387,47 @@ func httpStatusError(resp *http.Response) error {
 	return NewError(code, message)
 }
 
-func (b *HTTPBackend) AddComment(ctx context.Context, in AddCommentInput) (*storage.Response, error) {
-	body, err := json.Marshal(in)
+func (b *HTTPBackend) postJSON(payload any, call func(*roborevclient.Client, []byte) (*http.Response, error), out any) error {
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	return b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
+		return call(api, body)
+	}, out)
+}
+
+func (b *HTTPBackend) AddComment(ctx context.Context, in AddCommentInput) (*storage.Response, error) {
 	var out storage.Response
-	err = b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
+	err := b.postJSON(in, func(api *roborevclient.Client, body []byte) (*http.Response, error) {
 		return api.AddCommentRaw(ctx, nil, roborevclient.WithBody(body))
 	}, &out)
 	return &out, err
 }
 
 func (b *HTTPBackend) CloseReview(ctx context.Context, jobID int64) error {
-	body, err := json.Marshal(struct {
+	var out successOutput
+	return b.postJSON(struct {
 		JobID  int64 `json:"job_id"`
 		Closed bool  `json:"closed"`
-	}{jobID, true})
-	if err != nil {
-		return err
-	}
-	var out successOutput
-	return b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
+	}{jobID, true}, func(api *roborevclient.Client, body []byte) (*http.Response, error) {
 		return api.CloseReviewRaw(ctx, nil, roborevclient.WithBody(body))
 	}, &out)
 }
 
 func (b *HTTPBackend) Snooze(ctx context.Context, in SnoozeInput) (SnoozeOutput, error) {
-	body, err := json.Marshal(in)
-	if err != nil {
-		return SnoozeOutput{}, err
-	}
 	var out SnoozeOutput
-	err = b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
+	err := b.postJSON(in, func(api *roborevclient.Client, body []byte) (*http.Response, error) {
 		return api.SetAgentHookSnoozeRaw(ctx, nil, roborevclient.WithBody(body))
 	}, &out)
 	return out, err
 }
 
 func (b *HTTPBackend) CompleteFix(ctx context.Context, id uuid.UUID) error {
-	body, err := json.Marshal(completeFixInput{FixSessionID: id})
-	if err != nil {
-		return err
-	}
 	var out struct {
 		OK bool `json:"ok"`
 	}
-	return b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
+	return b.postJSON(completeFixInput{FixSessionID: id}, func(api *roborevclient.Client, body []byte) (*http.Response, error) {
 		return api.CompleteAgentHookFixRaw(ctx, nil, roborevclient.WithBody(body))
 	}, &out)
 }

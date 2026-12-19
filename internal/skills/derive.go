@@ -6,22 +6,25 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 )
-
-type skillDerivation struct {
-	TargetAgent  Agent
-	SkillName    string
-	Replacements []stringReplacement
-}
 
 type stringReplacement struct {
 	Old string
 	New string
 }
 
-var derivedDroidSkills = []string{
+type agentDerivationSpec struct {
+	agent                  Agent
+	skills                 []string
+	selectionLabel         string
+	sandboxEscalation      string
+	extraReplacements      []stringReplacement
+	disableModelInvocation func(skillName string) bool
+	checkedIn              bool
+}
+
+var derivedFullSkills = []string{
 	"roborev-design-review",
 	"roborev-design-review-branch",
 	"roborev-fix",
@@ -47,165 +50,100 @@ var derivedClaudeSkills = []string{
 	"roborev-superpowers",
 }
 
-// Grok Build uses slash-style skill invocation like Claude Code and discovers
-// skills under ~/.grok/skills (see Grok Build user guide).
-//
-// Capability set matches Droid's full derived surface (Claude-peer plus
-// review/design/lookahead skills referenced by those documents), not the
-// smaller Claude install set, so cross-links resolve without dangling
-// /roborev-* references.
-var derivedGrokSkills = []string{
-	"roborev-design-review",
-	"roborev-design-review-branch",
-	"roborev-fix",
-	"roborev-kata-swarm",
-	"roborev-lookahead-review",
-	"roborev-lookahead-review-branch",
-	"roborev-refine",
-	"roborev-respond",
-	"roborev-review",
-	"roborev-review-branch",
-	"roborev-setup-review",
-	"roborev-snooze",
-	"roborev-superpowers",
-}
-
-func skillDerivations() []skillDerivation {
-	derivations := make([]skillDerivation, 0, len(derivedDroidSkills)+len(derivedClaudeSkills)+len(derivedGrokSkills))
-	for _, skillName := range derivedDroidSkills {
-		replacements := []stringReplacement{
-			{
-				Old: ", plugin\n`$roborev:" + skillName + "`, or structured Codex skill selection",
-				New: ", or structured\nFactory skill selection",
-			},
-			{Old: "$roborev", New: "/roborev"},
-			{
-				Old: "`sandbox_permissions: \"require_escalated\"`",
-				New: "the runtime's supported sandbox escalation mechanism",
-			},
-		}
-		if skillName == "roborev-snooze" {
-			replacements = append([]stringReplacement{{
-				Old: "invokes $" + skillName + "\n---",
-				New: "invokes /" + skillName + "\ndisable-model-invocation: true\n---",
-			}}, replacements...)
-		}
-		derivations = append(derivations, skillDerivation{
-			TargetAgent:  AgentDroid,
-			SkillName:    skillName,
-			Replacements: replacements,
-		})
-	}
-	for _, skillName := range derivedClaudeSkills {
-		replacements := []stringReplacement{
-			{
-				Old: ", plugin\n`$roborev:" + skillName + "`, or structured Codex skill selection",
-				New: ", or structured\nClaude Code skill selection",
-			},
-			{Old: "$roborev", New: "/roborev"},
+var agentDerivations = []agentDerivationSpec{
+	{
+		agent:             AgentDroid,
+		skills:            derivedFullSkills,
+		selectionLabel:    "Factory",
+		sandboxEscalation: "the runtime's supported sandbox escalation mechanism",
+		disableModelInvocation: func(skillName string) bool {
+			return skillName == "roborev-snooze"
+		},
+	},
+	{
+		agent:             AgentClaude,
+		skills:            derivedClaudeSkills,
+		selectionLabel:    "Claude Code",
+		sandboxEscalation: "`dangerouslyDisableSandbox: true`",
+		extraReplacements: []stringReplacement{
 			{Old: "AGENTS.md", New: "CLAUDE.md"},
 			{Old: "Retry the same command with", New: "Retry the same Bash command with"},
-			{
-				Old: "`sandbox_permissions: \"require_escalated\"`",
-				New: "`dangerouslyDisableSandbox: true`",
-			},
-		}
+		},
 		// roborev-fix must stay model-invocable: the agent-hook Stop hook
-		// instructs the Claude Code model to invoke it, and
-		// disable-model-invocation would block that path. Its explicit-only
-		// description and body section remain the guard against implicit
-		// selection.
-		if skillName != "roborev-fix" {
-			replacements = append([]stringReplacement{{
-				Old: "invokes $" + skillName + "\n---",
-				New: "invokes /" + skillName + "\ndisable-model-invocation: true\n---",
-			}}, replacements...)
-		}
-		derivations = append(derivations, skillDerivation{
-			TargetAgent:  AgentClaude,
-			SkillName:    skillName,
-			Replacements: replacements,
-		})
-	}
-	for _, skillName := range derivedGrokSkills {
-		replacements := []stringReplacement{
-			{
-				Old: ", plugin\n`$roborev:" + skillName + "`, or structured Codex skill selection",
-				New: ", or structured\nGrok Build skill selection",
-			},
-			{Old: "$roborev", New: "/roborev"},
-			{
-				Old: "`sandbox_permissions: \"require_escalated\"`",
-				New: "the runtime's supported sandbox escalation mechanism",
-			},
-		}
-		// Same model-invocation rules as Claude: roborev-fix stays invocable
-		// for agent-hook Stop; other skills are explicit-only.
-		if skillName != "roborev-fix" {
-			replacements = append([]stringReplacement{{
-				Old: "invokes $" + skillName + "\n---",
-				New: "invokes /" + skillName + "\ndisable-model-invocation: true\n---",
-			}}, replacements...)
-		}
-		derivations = append(derivations, skillDerivation{
-			TargetAgent:  AgentGrok,
-			SkillName:    skillName,
-			Replacements: replacements,
-		})
-	}
-	return derivations
+		// instructs the model to invoke it, and disable-model-invocation would
+		// block that path.
+		disableModelInvocation: func(skillName string) bool {
+			return skillName != "roborev-fix"
+		},
+		checkedIn: true,
+	},
+	{
+		// Grok Build uses slash-style invocation and shares Droid's full
+		// derived surface so /roborev-* cross-links resolve cleanly.
+		agent:             AgentGrok,
+		skills:            derivedFullSkills,
+		selectionLabel:    "Grok Build",
+		sandboxEscalation: "the runtime's supported sandbox escalation mechanism",
+		disableModelInvocation: func(skillName string) bool {
+			return skillName != "roborev-fix"
+		},
+	},
 }
 
-func renderDerivedSkills(fsys fs.FS) (map[string][]byte, error) {
+func lookupDerivationSpec(agent Agent) (agentDerivationSpec, bool) {
+	for _, spec := range agentDerivations {
+		if spec.agent == agent {
+			return spec, true
+		}
+	}
+	return agentDerivationSpec{}, false
+}
+
+func applySkillDerivation(spec agentDerivationSpec, skillName string, content []byte) []byte {
+	rendered := string(content)
+	if spec.disableModelInvocation != nil && spec.disableModelInvocation(skillName) {
+		rendered = strings.ReplaceAll(
+			rendered,
+			"invokes $"+skillName+"\n---",
+			"invokes /"+skillName+"\ndisable-model-invocation: true\n---",
+		)
+	}
+	rendered = strings.ReplaceAll(
+		rendered,
+		", plugin\n`$roborev:"+skillName+"`, or structured Codex skill selection",
+		", or structured\n"+spec.selectionLabel+" skill selection",
+	)
+	rendered = strings.ReplaceAll(rendered, "$roborev", "/roborev")
+	for _, r := range spec.extraReplacements {
+		rendered = strings.ReplaceAll(rendered, r.Old, r.New)
+	}
+	rendered = strings.ReplaceAll(rendered, "`sandbox_permissions: \"require_escalated\"`", spec.sandboxEscalation)
+	return []byte(rendered)
+}
+
+func renderDerivedSkills(fsys fs.FS, checkedInOnly bool) (map[string][]byte, error) {
 	out := make(map[string][]byte)
-	for _, derivation := range skillDerivations() {
-		if err := validateSkillDerivation(derivation); err != nil {
-			return nil, err
+	for _, spec := range agentDerivations {
+		if checkedInOnly && !spec.checkedIn {
+			continue
 		}
-
-		content, err := fs.ReadFile(fsys, path.Join("codex", derivation.SkillName, "SKILL.md"))
-		if err != nil {
-			return nil, fmt.Errorf("read source skill %s: %w", derivation.SkillName, err)
+		if _, ok := lookupAgent(spec.agent); !ok {
+			return nil, fmt.Errorf("unknown target agent %q", spec.agent)
 		}
-
-		rendered := string(content)
-		for _, replacement := range derivation.Replacements {
-			rendered = strings.ReplaceAll(rendered, replacement.Old, replacement.New)
+		for _, skillName := range spec.skills {
+			content, err := fs.ReadFile(fsys, path.Join("codex", skillName, "SKILL.md"))
+			if err != nil {
+				return nil, fmt.Errorf("read source skill %s: %w", skillName, err)
+			}
+			out[path.Join(string(spec.agent), skillName, "SKILL.md")] = applySkillDerivation(spec, skillName, content)
 		}
-
-		out[path.Join(string(derivation.TargetAgent), derivation.SkillName, "SKILL.md")] = []byte(rendered)
 	}
 	return out, nil
 }
 
-func validateSkillDerivation(derivation skillDerivation) error {
-	if _, ok := lookupAgent(derivation.TargetAgent); !ok {
-		return fmt.Errorf("unknown target agent %q", derivation.TargetAgent)
-	}
-
-	switch derivation.TargetAgent {
-	case AgentDroid:
-		if !slices.Contains(derivedDroidSkills, derivation.SkillName) {
-			return fmt.Errorf("unknown droid derived skill %q", derivation.SkillName)
-		}
-	case AgentClaude:
-		if !slices.Contains(derivedClaudeSkills, derivation.SkillName) {
-			return fmt.Errorf("unknown claude derived skill %q", derivation.SkillName)
-		}
-	case AgentGrok:
-		if !slices.Contains(derivedGrokSkills, derivation.SkillName) {
-			return fmt.Errorf("unknown grok derived skill %q", derivation.SkillName)
-		}
-	default:
-		return fmt.Errorf("unsupported derived target agent %q", derivation.TargetAgent)
-	}
-
-	return nil
-}
-
 // WriteDerivedSkillFiles rewrites checked-in derived skill files under skillRoot.
 func WriteDerivedSkillFiles(skillRoot string) error {
-	derived, err := renderDerivedSkills(os.DirFS(skillRoot))
+	derived, err := renderDerivedSkills(os.DirFS(skillRoot), true)
 	if err != nil {
 		return err
 	}
