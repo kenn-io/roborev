@@ -557,9 +557,7 @@ func createCompletedJobWithOptions(t *testing.T, db *DB, opts EnqueueOpts, outpu
 		agent = "test-agent"
 	}
 
-	if err := completeReviewFixture(db, job.ID, agent, "prompt", output); err != nil {
-		require.NoError(t, err, "CompleteJob failed: %v")
-	}
+	require.NoError(t, completeReviewFixture(db, job.ID, agent, "prompt", output), "CompleteJob failed")
 
 	// Refresh job to get updated status/fields
 	updatedJob, err := db.GetJobByID(job.ID)

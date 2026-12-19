@@ -1202,9 +1202,7 @@ func TestPrefixFilterWithSpecialChars(t *testing.T) {
 
 	for range 3 {
 		claimed := claimJob(t, db, "w1")
-		if err := completeReviewFixture(db, claimed.ID, "codex", "p", "o"); err != nil {
-			require.NoError(t, err, "CompleteJob failed: %v")
-		}
+		require.NoError(t, completeReviewFixture(db, claimed.ID, "codex", "p", "o"), "CompleteJob failed")
 	}
 
 	t.Run("CountJobStats with special-char prefix", func(t *testing.T) {

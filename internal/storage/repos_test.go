@@ -24,9 +24,7 @@ func setupDBAndRepo(t *testing.T, name string) (*DB, *Repo) {
 func completeTestJob(t *testing.T, db *DB, jobID int64, output string) {
 	t.Helper()
 	claimJob(t, db, "worker-1")
-	if err := completeReviewFixture(db, jobID, "codex", "prompt", output); err != nil {
-		require.NoError(t, err, "CompleteJob failed: %v")
-	}
+	require.NoError(t, completeReviewFixture(db, jobID, "codex", "prompt", output), "CompleteJob failed")
 }
 
 func TestEnqueuePromptJob(t *testing.T) {
@@ -624,9 +622,7 @@ func TestGetRepoStats(t *testing.T) {
 		review, err := db.GetReviewByJobID(job1.ID)
 		require.NoError(t, err, "GetReviewByJobID failed: %v")
 
-		if err := db.MarkReviewClosed(review.ID, true); err != nil {
-			require.NoError(t, err, "MarkReviewClosed failed: %v")
-		}
+		require.NoError(t, db.MarkReviewClosed(review.ID, true), "MarkReviewClosed failed")
 
 		// Create a second job that will be open
 		commit2 := createCommit(t, db, repo.ID, "stats-sha2")
@@ -1179,9 +1175,7 @@ func TestRetriedReviewJobNotRoutedAsPromptJob(t *testing.T) {
 			claimed := claimJob(t, db, "worker-1")
 
 			if tt.manuallySavePrompt {
-				if err := db.SaveJobPrompt(claimed.ID, "Saved prompt..."); err != nil {
-					require.NoError(t, err, "SaveJobPrompt failed: %v")
-				}
+				require.NoError(t, db.SaveJobPrompt(claimed.ID, "Saved prompt..."), "SaveJobPrompt failed")
 			}
 
 			retried, err := db.RetryJob(claimed.ID, "", 3, 0)

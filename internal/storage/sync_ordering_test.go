@@ -106,9 +106,7 @@ func TestClearAllSyncedAt(t *testing.T) {
 	require.NoError(t, err, "AddCommentToJob failed: %v")
 
 	// Mark everything as synced
-	if err := h.db.MarkJobSynced(job.ID); err != nil {
-		require.NoError(t, err, "MarkJobSynced failed: %v")
-	}
+	require.NoError(t, h.db.MarkJobSynced(job.ID), "MarkJobSynced failed")
 	review, err := h.db.GetReviewByJobID(job.ID)
 	require.NoError(t, err, "GetReviewByJobID failed: %v")
 
@@ -121,9 +119,7 @@ func TestClearAllSyncedAt(t *testing.T) {
 	assert.Empty(t, reviews)
 
 	// Clear all synced_at
-	if err := h.db.ClearAllSyncedAt(); err != nil {
-		require.NoError(t, err, "ClearAllSyncedAt failed: %v")
-	}
+	require.NoError(t, h.db.ClearAllSyncedAt(), "ClearAllSyncedAt failed")
 
 	// Now everything should need to sync again
 	jobs, err = h.db.GetJobsToSync(h.machineID, 100)
@@ -132,9 +128,7 @@ func TestClearAllSyncedAt(t *testing.T) {
 	assert.Len(t, jobs, 1)
 
 	// Mark job synced so reviews become available
-	if err := h.db.MarkJobSynced(job.ID); err != nil {
-		require.NoError(t, err, "MarkJobSynced failed: %v")
-	}
+	require.NoError(t, h.db.MarkJobSynced(job.ID), "MarkJobSynced failed")
 
 	reviews, err = h.db.GetReviewsToSync(h.machineID, 100)
 	require.NoError(t, err, "GetReviewsToSync failed: %v")
@@ -214,9 +208,7 @@ func TestBatchMarkSynced(t *testing.T) {
 		for i, r := range responses {
 			responseIDs[i] = r.ID
 		}
-		if err := h.db.MarkCommentsSynced(responseIDs); err != nil {
-			require.NoError(t, err, "MarkCommentsSynced failed: %v")
-		}
+		require.NoError(t, h.db.MarkCommentsSynced(responseIDs), "MarkCommentsSynced failed")
 
 		// Verify no responses left to sync (for synced jobs)
 		responses, err = h.db.GetCommentsToSync(h.machineID, 100)
@@ -227,15 +219,9 @@ func TestBatchMarkSynced(t *testing.T) {
 
 	t.Run("empty slice is no-op", func(t *testing.T) {
 		// Empty slices should not error
-		if err := h.db.MarkJobsSynced([]JobSyncMark{}); err != nil {
-			require.NoError(t, err)
-		}
-		if err := h.db.MarkReviewsSynced(nil); err != nil {
-			require.NoError(t, err)
-		}
-		if err := h.db.MarkCommentsSynced([]int64{}); err != nil {
-			require.NoError(t, err)
-		}
+		require.NoError(t, h.db.MarkJobsSynced([]JobSyncMark{}))
+		require.NoError(t, h.db.MarkReviewsSynced(nil))
+		require.NoError(t, h.db.MarkCommentsSynced([]int64{}))
 	})
 }
 
@@ -366,9 +352,7 @@ func TestGetReviewsToSync_RequiresJobSynced(t *testing.T) {
 	assert.Empty(t, reviews)
 
 	// Mark job as synced
-	if err := h.db.MarkJobSynced(job.ID); err != nil {
-		require.NoError(t, err, "Failed to mark job synced: %v")
-	}
+	require.NoError(t, h.db.MarkJobSynced(job.ID), "Failed to mark job synced")
 
 	// Now GetReviewsToSync should return the review
 	reviews, err = h.db.GetReviewsToSync(h.machineID, 100)
@@ -479,9 +463,7 @@ func TestGetJobsToSync_RequiresRepoIdentity(t *testing.T) {
 	assert.Empty(t, jobs[0].RepoIdentity)
 
 	// Now set the repo identity
-	if err := h.db.SetRepoIdentity(h.repo.ID, "git@github.com:test/repo.git"); err != nil {
-		require.NoError(t, err, "Failed to set repo identity: %v")
-	}
+	require.NoError(t, h.db.SetRepoIdentity(h.repo.ID, "git@github.com:test/repo.git"), "Failed to set repo identity")
 
 	// GetJobsToSync should now return the job with identity
 	jobs, err = h.db.GetJobsToSync(h.machineID, 100)
@@ -500,9 +482,7 @@ func TestSyncOrder_FullWorkflow(t *testing.T) {
 	h := newSyncTestHelper(t)
 
 	// Set repo identity
-	if err := h.db.SetRepoIdentity(h.repo.ID, "git@github.com:test/workflow.git"); err != nil {
-		require.NoError(t, err, "Failed to set repo identity: %v")
-	}
+	require.NoError(t, h.db.SetRepoIdentity(h.repo.ID, "git@github.com:test/workflow.git"), "Failed to set repo identity")
 
 	// Create 3 jobs with reviews and responses
 	var createdJobs []*ReviewJob
@@ -532,9 +512,7 @@ func TestSyncOrder_FullWorkflow(t *testing.T) {
 	assert.Empty(t, responses)
 
 	// Sync first job
-	if err := h.db.MarkJobSynced(createdJobs[0].ID); err != nil {
-		require.NoError(t, err, "Failed to mark job synced: %v")
-	}
+	require.NoError(t, h.db.MarkJobSynced(createdJobs[0].ID), "Failed to mark job synced")
 
 	// Now: 2 jobs to sync, 1 review (first job synced), 1 response (first job synced)
 	jobs, err = h.db.GetJobsToSync(h.machineID, 100)
@@ -554,9 +532,7 @@ func TestSyncOrder_FullWorkflow(t *testing.T) {
 
 	// Sync remaining jobs
 	for _, j := range createdJobs[1:] {
-		if err := h.db.MarkJobSynced(j.ID); err != nil {
-			require.NoError(t, err, "Failed to mark job synced: %v")
-		}
+		require.NoError(t, h.db.MarkJobSynced(j.ID), "Failed to mark job synced")
 	}
 
 	// Now: 0 jobs to sync, 3 reviews, 3 responses

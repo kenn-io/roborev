@@ -93,12 +93,8 @@ func TestIntegration_PullReviewsFiltersByKnownJobs(t *testing.T) { //nolint:para
 	}()
 
 	// Register both machines
-	if err := pool.RegisterMachine(ctx, machineID, "test"); err != nil {
-		require.NoError(t, err, "RegisterMachine failed: %v")
-	}
-	if err := pool.RegisterMachine(ctx, otherMachineID, "other"); err != nil {
-		require.NoError(t, err, "RegisterMachine (other) failed: %v")
-	}
+	require.NoError(t, pool.RegisterMachine(ctx, machineID, "test"), "RegisterMachine failed")
+	require.NoError(t, pool.RegisterMachine(ctx, otherMachineID, "other"), "RegisterMachine (other) failed")
 
 	// Create a repo using the helper
 	repoIdentity := "test-repo-" + time.Now().Format("20060102150405")
@@ -215,9 +211,7 @@ func openTestPgPool(t *testing.T) *PgPool {
 	require.NoError(t, err, "Failed to connect: %v")
 
 	t.Cleanup(func() { pool.Close() })
-	if err := pool.EnsureSchema(ctx); err != nil {
-		require.NoError(t, err, "EnsureSchema failed: %v")
-	}
+	require.NoError(t, pool.EnsureSchema(ctx), "EnsureSchema failed")
 	return pool
 }
 
@@ -246,15 +240,11 @@ func TestIntegration_EnsureSchema_AutoInitializesVersion(t *testing.T) { //nolin
 	_, _ = pool.pool.Exec(ctx, `DELETE FROM schema_version`)
 
 	// EnsureSchema should succeed and auto-initialize
-	if err := pool.EnsureSchema(ctx); err != nil {
-		require.NoError(t, err, "EnsureSchema failed: %v")
-	}
+	require.NoError(t, pool.EnsureSchema(ctx), "EnsureSchema failed")
 
 	// Verify version was inserted
 	var version int
-	if err := pool.pool.QueryRow(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil {
-		require.NoError(t, err, "Failed to query version: %v")
-	}
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&version), "Failed to query version")
 	assert.Equal(t, pgSchemaVersion, version)
 }
 
@@ -289,9 +279,7 @@ func TestIntegration_EnsureSchema_FreshDatabase(t *testing.T) { //nolint:paralle
 	// First, check if schema exists
 	env := NewMigrationTestEnv(t)
 	var schemaExists bool
-	if err := env.QueryRow(`SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = 'roborev')`).Scan(&schemaExists); err != nil {
-		require.NoError(t, err, "Failed to check if schema exists: %v")
-	}
+	require.NoError(t, env.QueryRow(`SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = 'roborev')`).Scan(&schemaExists), "Failed to check if schema exists")
 
 	if schemaExists {
 		// Don't actually drop if it has data - just verify the bootstrap works
@@ -325,9 +313,7 @@ func TestIntegration_EnsureSchema_FreshDatabase(t *testing.T) { //nolint:paralle
 
 		t.Cleanup(func() { pool.Close() })
 
-		if err := pool.EnsureSchema(ctx); err != nil {
-			require.NoError(t, err, "EnsureSchema failed on fresh database: %v")
-		}
+		require.NoError(t, pool.EnsureSchema(ctx), "EnsureSchema failed on fresh database")
 
 		// Verify tables were created in roborev schema
 		var tableCount int
@@ -407,25 +393,17 @@ func TestIntegration_EnsureSchema_MigratesMultipleTablesAndMixedState(t *testing
 
 	defer pool.Close()
 
-	if err := pool.EnsureSchema(ctx); err != nil {
-		require.NoError(t, err, "EnsureSchema failed: %v")
-	}
+	require.NoError(t, pool.EnsureSchema(ctx), "EnsureSchema failed")
 
 	// Verify public tables gone
 	var exists bool
-	if err := pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='schema_version')`).Scan(&exists); err != nil {
-		require.NoError(t, err, "Failed to check public.schema_version: %v")
-	}
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='schema_version')`).Scan(&exists), "Failed to check public.schema_version")
 	assert.False(t, exists)
-	if err := pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='repos')`).Scan(&exists); err != nil {
-		require.NoError(t, err, "Failed to check public.repos: %v")
-	}
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='repos')`).Scan(&exists), "Failed to check public.repos")
 	assert.False(t, exists)
 
 	// Verify roborev.machines exists
-	if err := pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='roborev' AND table_name='machines')`).Scan(&exists); err != nil {
-		require.NoError(t, err, "Failed to check roborev.machines: %v")
-	}
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='roborev' AND table_name='machines')`).Scan(&exists), "Failed to check roborev.machines")
 	assert.True(t, exists)
 
 	// Verify data is accessible
@@ -502,9 +480,7 @@ func TestIntegration_EnsureSchema_EmptyPublicTableDropped(t *testing.T) { //noli
 	require.NoError(t, err, "EnsureSchema failed: %v")
 
 	var exists bool
-	if err := pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='repos')`).Scan(&exists); err != nil {
-		require.NoError(t, err, "Failed to check public.repos: %v")
-	}
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='repos')`).Scan(&exists), "Failed to check public.repos")
 	assert.False(t, exists)
 
 	// Verify roborev.repos still exists with data
@@ -1016,9 +992,7 @@ func TestIntegration_EnsureSchema_MigratesV1ToV2(t *testing.T) { //nolint:parall
 
 	defer pool.Close()
 
-	if err := pool.EnsureSchema(ctx); err != nil {
-		require.NoError(t, err, "EnsureSchema failed: %v")
-	}
+	require.NoError(t, pool.EnsureSchema(ctx), "EnsureSchema failed")
 
 	// Verify schema version advanced to 2
 	var version int
@@ -1068,9 +1042,7 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	}()
 
 	// Register machine and create repo
-	if err := pool.RegisterMachine(ctx, machineID, "test"); err != nil {
-		require.NoError(t, err, "RegisterMachine failed: %v")
-	}
+	require.NoError(t, pool.RegisterMachine(ctx, machineID, "test"), "RegisterMachine failed")
 	repoID, err := pool.GetOrCreateRepo(ctx, repoIdentity)
 	require.NoError(t, err, "GetOrCreateRepo failed: %v")
 
