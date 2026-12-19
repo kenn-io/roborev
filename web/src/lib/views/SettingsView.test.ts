@@ -810,7 +810,7 @@ describe("SettingsView repositories", () => {
   });
 
   const missingHook =
-    "Reviews are off: the hook is missing. Run roborev init in a checkout of this repository.";
+    "The post-commit hook is missing. Run roborev init in this checkout to enable automatic reviews.";
 
   it("warns only for an unpaused repository without a hook", async () => {
     api.getWebRepositories.mockResolvedValue({
@@ -863,6 +863,7 @@ describe("SettingsView repositories", () => {
     const alert = screen.getByRole("alert");
     expect(alert).toContainElement(error);
     expect(alert).toContainElement(screen.getByText(missingHook));
+    expect(alert).toHaveTextContent(app.root_path);
     expect(alert.closest("li")?.querySelectorAll(".kit-notice")).toHaveLength(
       1,
     );

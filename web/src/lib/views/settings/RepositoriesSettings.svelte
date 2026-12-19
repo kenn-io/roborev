@@ -332,9 +332,12 @@
                 </details>
               {:else if missingHooks.length}
                 <p class="notice-line">
-                  Reviews are off: the hook is missing. Run roborev init in a
-                  checkout of this repository.
+                  The post-commit hook is missing. Run roborev init in this
+                  checkout to enable automatic reviews.
                 </p>
+                {#if repo.root_path !== origin}
+                  <div class="path">{repo.root_path}</div>
+                {/if}
               {/if}
             </Notice>
           {/if}
