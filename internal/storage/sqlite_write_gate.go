@@ -35,10 +35,16 @@ func (g *writeGate) acquire(ctx context.Context) error {
 type writeGateConnector struct {
 	driver.Connector
 	gate *writeGate
+	// stmtCacheSize caps each connection's statement cache. Tests lower it.
+	stmtCacheSize int
 }
 
 func newWriteGateConnector(base driver.Connector) *writeGateConnector {
-	return &writeGateConnector{Connector: base, gate: &writeGate{queue: semaphore.NewWeighted(1)}}
+	return &writeGateConnector{
+		Connector:     base,
+		gate:          &writeGate{queue: semaphore.NewWeighted(1)},
+		stmtCacheSize: stmtCacheSize,
+	}
 }
 
 // sqliteGateConn lists the interfaces provided by modernc's connections.
@@ -58,11 +64,11 @@ func (c *writeGateConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts, err := simplelru.NewLRU[string, sqliteStmt](stmtCacheSize, nil)
+	stmts, err := simplelru.NewLRU[string, sqliteStmt](c.stmtCacheSize, nil)
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	return &writeGateConn{sqliteGateConn: conn.(sqliteGateConn), gate: c.gate, stmts: stmts}, nil
+	return &writeGateConn{sqliteGateConn: conn.(sqliteGateConn), gate: c.gate, stmts: stmts, stmtCacheSize: c.stmtCacheSize}, nil
 }
 
 // stmtCacheSize bounds each connection's statement cache. It is the default
@@ -87,7 +93,8 @@ type writeGateConn struct {
 	holding bool
 	// stmts holds idle statements. A statement leaves the cache while it
 	// runs, so a nested use of the same query prepares its own.
-	stmts *simplelru.LRU[string, sqliteStmt]
+	stmts         *simplelru.LRU[string, sqliteStmt]
+	stmtCacheSize int
 }
 
 // takeStmt removes query's statement from the cache, preparing it on a miss.
@@ -110,7 +117,7 @@ func (c *writeGateConn) putStmt(query string, stmt sqliteStmt) {
 		_ = stmt.Close()
 		return
 	}
-	if c.stmts.Len() == stmtCacheSize {
+	if c.stmts.Len() == c.stmtCacheSize {
 		if _, oldest, ok := c.stmts.RemoveOldest(); ok {
 			_ = oldest.Close()
 		}
