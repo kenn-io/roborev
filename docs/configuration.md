@@ -2,7 +2,7 @@
 type: Reference
 title: Configuration
 description: Configure roborev behavior globally and per-repository.
-generated: {by: codex/gpt-6.3-astra, at: '2026-12-18T15:16:26Z', x-model-estimated: true}
+generated: {by: codex/gpt-6.3-astra, at: '2026-12-18T15:16:26Z'}
 ---
 
 roborev uses a layered configuration system. Settings are resolved in this order
