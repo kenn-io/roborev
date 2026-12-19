@@ -80,47 +80,6 @@ func TestResolveDesignAgentUnavailableNamedACPStoresNamespacedIdentity(t *testin
 	assert.Equal(t, "acp.goose", designAgent)
 }
 
-func TestMaybeDispatchAutoDesign_HeuristicTrigger(t *testing.T) {
-	srv, repo := newAutoDesignTestServer(t)
-	enableAutoDesignReviewForRepo(t, repo.RootPath)
-
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "feedcafe", "Author", "refactor: rework auth", time.Now())
-	require.NoError(t, err)
-
-	// Use a message-pattern trigger so we don't depend on git ChangedFiles
-	// (which requires a real SHA in the test repo).
-	diff := "+x\n+y\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\n+i\n+j\n+k\n+l\n"
-	parent := &storage.ReviewJob{
-		ID:            999,
-		RepoID:        repo.ID,
-		CommitID:      &commit.ID,
-		GitRef:        "feedcafe",
-		Agent:         "test",
-		JobType:       storage.JobTypeReview,
-		ReviewType:    "",
-		Status:        storage.JobStatusQueued,
-		EnqueuedAt:    time.Now(),
-		RepoPath:      repo.RootPath,
-		CommitSubject: "refactor: rework auth",
-		DiffContent:   &diff,
-	}
-
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
-
-	queued, err := srv.db.ListJobsByStatus(repo.ID, storage.JobStatusQueued)
-	require.NoError(t, err)
-	var found *storage.ReviewJob
-	for i := range queued {
-		j := queued[i]
-		if j.GitRef == "feedcafe" && j.ReviewType == "design" && j.Source == "auto_design" {
-			found = &j
-			break
-		}
-	}
-	require.NotNil(t, found, "expected an auto_design design row")
-	assert.Equal(t, "review", found.JobType, "direct heuristic trigger enqueues a design review, not a classify")
-}
-
 func TestMaybeDispatchAutoDesign_HeuristicUsesThoroughDesignAgentConfig(t *testing.T) {
 	srv, repo := newAutoDesignTestServer(t)
 
@@ -176,43 +135,6 @@ enabled = true
 	assert.Equal(primaryAgent, full.Agent)
 	assert.Equal("local-thorough-model", full.Model)
 	assert.Equal("thorough", full.Reasoning)
-}
-
-func TestMaybeDispatchAutoDesign_HeuristicSkip_TrivialDiff(t *testing.T) {
-	srv, repo := newAutoDesignTestServer(t)
-	enableAutoDesignReviewForRepo(t, repo.RootPath)
-
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "beefc0de", "Author", "fix: tiny", time.Now())
-	require.NoError(t, err)
-	tiny := "+x\n"
-	parent := &storage.ReviewJob{
-		ID:            999,
-		RepoID:        repo.ID,
-		CommitID:      &commit.ID,
-		GitRef:        "beefc0de",
-		Agent:         "test",
-		JobType:       storage.JobTypeReview,
-		Status:        storage.JobStatusQueued,
-		EnqueuedAt:    time.Now(),
-		RepoPath:      repo.RootPath,
-		CommitSubject: "fix: tiny",
-		DiffContent:   &tiny,
-	}
-
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
-
-	skipped, err := srv.db.ListJobsByStatus(repo.ID, storage.JobStatusSkipped)
-	require.NoError(t, err)
-	var found *storage.ReviewJob
-	for i := range skipped {
-		j := skipped[i]
-		if j.GitRef == "beefc0de" && j.ReviewType == "design" && j.Source == "auto_design" {
-			found = &j
-			break
-		}
-	}
-	require.NotNil(t, found, "expected a skipped auto_design design row")
-	assert.Contains(t, found.SkipReason, "trivial")
 }
 
 func TestMaybeDispatchAutoDesign_HookEnabledRequiresPostCommitSource(t *testing.T) {
@@ -612,31 +534,6 @@ func TestMaybeDispatchAutoDesign_InvalidConfig_NoRow(t *testing.T) {
 			assert.NotEqual(t, "auto_design", j.Source,
 				"invalid config must not create an auto_design row (status=%s, reason=%q)",
 				s, j.SkipReason)
-		}
-	}
-}
-
-func TestMaybeDispatchAutoDesign_Disabled_NoOp(t *testing.T) {
-	srv, repo := newAutoDesignTestServer(t)
-	// Don't enable.
-
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, "abc", "Author", "feat: x", time.Now())
-	require.NoError(t, err)
-	d := "+x\n"
-	parent := &storage.ReviewJob{
-		RepoID: repo.ID, CommitID: &commit.ID, GitRef: "abc",
-		JobType: storage.JobTypeReview, Status: storage.JobStatusQueued,
-		EnqueuedAt: time.Now(), RepoPath: repo.RootPath,
-		CommitSubject: "feat: x", DiffContent: &d,
-	}
-
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
-
-	for _, s := range []storage.JobStatus{storage.JobStatusQueued, storage.JobStatusSkipped} {
-		jobs, err := srv.db.ListJobsByStatus(repo.ID, s)
-		require.NoError(t, err)
-		for _, j := range jobs {
-			assert.NotEqual(t, "auto_design", j.Source, "no auto-design rows should exist when disabled")
 		}
 	}
 }

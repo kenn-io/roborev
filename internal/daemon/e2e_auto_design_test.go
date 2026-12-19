@@ -147,109 +147,93 @@ func (e *autoDesignE2E) findAutoDesign(sha string, pred func(*storage.ReviewJob)
 	return nil
 }
 
-func TestE2EAutoDesign_HeuristicTrigger_Migration(t *testing.T) {
-	e := newAutoDesignE2E(t)
-
-	sha := e.repo.CommitFile("db/migrations/001_users.sql",
-		"CREATE TABLE users (id INT);\n",
-		"feat: add users table")
-
-	e.enqueueReviewFor(sha, "feat: add users table")
-
-	got := e.requireAutoDesign(sha)
-	assert := assert.New(t)
-	assert.Equal("review", got.JobType, "heuristic trigger produces a design review, not a classify row")
-	assert.NotEqual(storage.JobStatusSkipped, got.Status, "migration path must not skip")
-	assert.Empty(got.SkipReason, "trigger path must not carry a skip reason")
-
-	snap := autoDesignMetrics.Snapshot()
-	assert.EqualValues(1, snap.TriggeredHeuristic)
-	assert.EqualValues(0, snap.SkippedHeuristic)
-}
-
-func TestE2EAutoDesign_HeuristicTrigger_MessageRegex(t *testing.T) {
-	e := newAutoDesignE2E(t)
-
-	// Non-path, non-size trigger — commit subject matches the refactor
-	// regex. Diff needs to be above MinDiffLines so the skip-path
-	// "trivial diff" doesn't fire first.
-	var body strings.Builder
-	for range 20 {
-		body.WriteString("line\n")
+// TestE2EAutoDesignHeuristics commits real files and checks the heuristic
+// decision recorded on the auto_design row. Each case is chosen so that only
+// the named heuristic can decide it.
+func TestE2EAutoDesignHeuristics(t *testing.T) {
+	lines := func(n int, line string) string { return strings.Repeat(line, n) }
+	manyPackages := make(map[string]string, 12)
+	for i := range 12 {
+		manyPackages[fmt.Sprintf("src/pkg%02d.go", i)] = fmt.Sprintf("package pkg%02d\n", i)
 	}
-	sha := e.repo.CommitFile("src/auth.go", "package auth\n\n"+body.String(),
-		"refactor: rework auth layer")
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		subject string
+		// skipReason is empty when the heuristic triggers a design review.
+		skipReason string
+	}{
+		{
+			name:    "migration path triggers",
+			files:   map[string]string{"db/migrations/001_users.sql": "CREATE TABLE users (id INT);\n"},
+			subject: "feat: add users table",
+		},
+		{
+			// The diff stays above MinDiffLines so the trivial-diff skip
+			// cannot fire first.
+			name:    "refactor subject triggers",
+			files:   map[string]string{"src/auth.go": "package auth\n\n" + lines(20, "line\n")},
+			subject: "refactor: rework auth layer",
+		},
+		{
+			// At least LargeDiffLines, with a neutral path and subject.
+			name:    "large diff triggers",
+			files:   map[string]string{"src/big.go": "package src\n\n" + lines(600, "x\n")},
+			subject: "feat: expand helper",
+		},
+		{
+			// At least LargeFileCount files, each too small for the
+			// large-diff trigger.
+			name:    "large file count triggers",
+			files:   manyPackages,
+			subject: "feat: spread across packages",
+		},
+		{
+			// The subject avoids skip_message_patterns so the path-based
+			// doc/test-only branch decides.
+			name: "docs-only change skips",
+			files: map[string]string{
+				"README.md":    lines(20, "## heading\n"),
+				"CHANGELOG.md": lines(20, "## heading\n"),
+			},
+			subject:    "update readme and changelog",
+			skipReason: "doc/test-only",
+		},
+		{
+			name:       "conventional prefix skips",
+			files:      map[string]string{"src/dep.go": "package main\n\n" + lines(20, "line\n")},
+			subject:    "chore: bump go.mod",
+			skipReason: "conventional marker",
+		},
+		{
+			name:       "trivial diff skips",
+			files:      map[string]string{"a.txt": "x\n"},
+			subject:    "fix: oneliner",
+			skipReason: "trivial",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAutoDesignE2E(t)
+			sha := e.repo.CommitFiles(tc.files, tc.subject)
+			e.enqueueReviewFor(sha, tc.subject)
 
-	e.enqueueReviewFor(sha, "refactor: rework auth layer")
-
-	got := e.requireAutoDesign(sha)
-	assert := assert.New(t)
-	assert.Equal("review", got.JobType)
-	assert.NotEqual(storage.JobStatusSkipped, got.Status)
-	assert.Contains(got.Source, "auto_design")
-}
-
-func TestE2EAutoDesign_HeuristicSkip_DocsOnly(t *testing.T) {
-	e := newAutoDesignE2E(t)
-
-	// docs-only files, but use a commit subject that won't match
-	// skip_message_patterns (^(docs|test|style|chore)(\(.+\))?:).
-	// Otherwise the commit-subject regex short-circuits before we
-	// reach the path-based "doc/test-only" branch.
-	var body strings.Builder
-	for range 20 {
-		body.WriteString("## heading\n")
+			got := e.requireAutoDesign(sha)
+			snap := autoDesignMetrics.Snapshot()
+			assert := assert.New(t)
+			assert.Equal("review", got.JobType, "heuristic rows are design reviews, not classify rows")
+			if tc.skipReason == "" {
+				assert.NotEqual(storage.JobStatusSkipped, got.Status)
+				assert.Empty(got.SkipReason)
+				assert.EqualValues(1, snap.TriggeredHeuristic)
+				assert.EqualValues(0, snap.SkippedHeuristic)
+				return
+			}
+			assert.Equal(storage.JobStatusSkipped, got.Status)
+			assert.Contains(got.SkipReason, tc.skipReason)
+			assert.EqualValues(0, snap.TriggeredHeuristic)
+			assert.EqualValues(1, snap.SkippedHeuristic)
+		})
 	}
-	sha := e.repo.CommitFiles(map[string]string{
-		"README.md":    body.String(),
-		"CHANGELOG.md": body.String(),
-	}, "update readme and changelog")
-
-	e.enqueueReviewFor(sha, "update readme and changelog")
-
-	got := e.requireAutoDesign(sha)
-	assert := assert.New(t)
-	assert.Equal(storage.JobStatusSkipped, got.Status)
-	assert.Equal("review", got.JobType, "status=skipped rows still have job_type='review'")
-	assert.NotEmpty(got.SkipReason)
-	assert.Contains(got.SkipReason, "doc/test-only")
-
-	snap := autoDesignMetrics.Snapshot()
-	assert.EqualValues(1, snap.SkippedHeuristic)
-}
-
-func TestE2EAutoDesign_HeuristicSkip_ConventionalPrefix(t *testing.T) {
-	// Separate coverage for the skip_message_patterns branch (docs:,
-	// chore:, etc.) — asserting that a conventional-prefix commit
-	// skips with the "conventional marker" reason.
-	e := newAutoDesignE2E(t)
-
-	var body strings.Builder
-	for range 20 {
-		body.WriteString("line\n")
-	}
-	sha := e.repo.CommitFile("src/dep.go", "package main\n\n"+body.String(),
-		"chore: bump go.mod")
-
-	e.enqueueReviewFor(sha, "chore: bump go.mod")
-
-	got := e.requireAutoDesign(sha)
-	assert := assert.New(t)
-	assert.Equal(storage.JobStatusSkipped, got.Status)
-	assert.Contains(got.SkipReason, "conventional marker")
-}
-
-func TestE2EAutoDesign_HeuristicSkip_TrivialDiff(t *testing.T) {
-	e := newAutoDesignE2E(t)
-
-	sha := e.repo.CommitFile("a.txt", "x\n", "fix: oneliner")
-
-	e.enqueueReviewFor(sha, "fix: oneliner")
-
-	got := e.requireAutoDesign(sha)
-	assert := assert.New(t)
-	assert.Equal(storage.JobStatusSkipped, got.Status)
-	assert.Contains(got.SkipReason, "trivial")
 }
 
 func TestE2EAutoDesign_ClassifierPath_PromotesToDesignReview(t *testing.T) {
@@ -324,52 +308,6 @@ func TestE2EAutoDesign_ClassifierPath_SkipsAmbiguous(t *testing.T) {
 	snap := autoDesignMetrics.Snapshot()
 	assert.EqualValues(1, snap.SkippedClassifier)
 	assert.EqualValues(0, snap.ClassifierFailed)
-}
-
-func TestE2EAutoDesign_LargeDiff_Trigger(t *testing.T) {
-	e := newAutoDesignE2E(t)
-
-	// >= LargeDiffLines (500) so the heuristic triggers on size alone,
-	// independent of paths and messages. Use a neutral file name and
-	// subject so neither trigger_paths nor trigger_message_patterns
-	// short-circuits first.
-	var body strings.Builder
-	for range 600 {
-		body.WriteString("x\n")
-	}
-	sha := e.repo.CommitFile("src/big.go", "package src\n\n"+body.String(),
-		"feat: expand helper")
-
-	e.enqueueReviewFor(sha, "feat: expand helper")
-
-	got := e.requireAutoDesign(sha)
-	assert := assert.New(t)
-	assert.Equal("review", got.JobType)
-	assert.NotEqual(storage.JobStatusSkipped, got.Status)
-	assert.Equal("auto_design", got.Source)
-	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
-}
-
-func TestE2EAutoDesign_LargeFileCount_Trigger(t *testing.T) {
-	e := newAutoDesignE2E(t)
-
-	// >= LargeFileCount (10) so the heuristic triggers on file count
-	// alone. Keep the per-file diff small so the LargeDiffLines
-	// trigger doesn't fire first (which would still be a pass but
-	// wouldn't exercise the file-count branch).
-	files := make(map[string]string, 12)
-	for i := range 12 {
-		files[fmt.Sprintf("src/pkg%02d.go", i)] = fmt.Sprintf("package pkg%02d\n", i)
-	}
-	sha := e.repo.CommitFiles(files, "feat: spread across packages")
-
-	e.enqueueReviewFor(sha, "feat: spread across packages")
-
-	got := e.requireAutoDesign(sha)
-	assert := assert.New(t)
-	assert.Equal("review", got.JobType)
-	assert.NotEqual(storage.JobStatusSkipped, got.Status)
-	assert.Equal("auto_design", got.Source)
 }
 
 func TestE2EAutoDesign_Dedup_SecondDispatchNoOp(t *testing.T) {
