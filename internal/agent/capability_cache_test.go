@@ -118,3 +118,26 @@ func TestCapabilityProbeRefreshesResolvedExecutable(t *testing.T) {
 		})
 	}
 }
+
+func TestCapabilityProbeSeparatesSymlinkedDispatchers(t *testing.T) {
+	// One dispatcher picks its backend by invocation name, so two symlinks to
+	// it can support different flags.
+	dispatcher := writeTempCommand(t, `#!/bin/sh
+case "$(basename "$0")" in
+json-agent) echo '--output-format' ;;
+*) echo 'usage' ;;
+esac
+`)
+	dir := t.TempDir()
+	jsonAgent := filepath.Join(dir, "json-agent")
+	plainAgent := filepath.Join(dir, "plain-agent")
+	require.NoError(t, os.Symlink(dispatcher, jsonAgent))
+	require.NoError(t, os.Symlink(dispatcher, plainAgent))
+
+	supported, err := copilotSupportsJSONOutput(t.Context(), jsonAgent)
+	require.NoError(t, err)
+	assert.True(t, supported)
+	supported, err = copilotSupportsJSONOutput(t.Context(), plainAgent)
+	require.NoError(t, err)
+	assert.False(t, supported)
+}

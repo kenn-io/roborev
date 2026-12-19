@@ -16,11 +16,14 @@ import (
 // capabilityProbeKey identifies the executable and invocation used by a probe.
 // Resolve symlinks so package-manager upgrades invalidate cached capabilities
 // even when the command name and the target's size and modtime stay the same.
+// Keep the unresolved invocation path too: a dispatcher reached through
+// several symlinks can pick its backend, and so its flags, by invocation name.
 type capabilityProbeKey struct {
-	path    string
-	size    int64
-	modTime int64
-	args    string
+	invocation string
+	path       string
+	size       int64
+	modTime    int64
+	args       string
 }
 
 type helpProbeEntry struct {
@@ -28,16 +31,21 @@ type helpProbeEntry struct {
 	exitedZero bool
 }
 
-// helpProbeCache caches raw --help output per (resolved executable, args).
+// helpProbeCache caches raw --help output per (invocation, resolved
+// executable, args).
 // An unresolved executable never reuses or populates the cache.
 var helpProbeCache sync.Map
 
 func capabilityCacheKey(command string, args ...string) capabilityProbeKey {
-	path, err := resolveExecutable(command)
+	invocation, err := resolveExecutable(command)
 	if err != nil {
 		return capabilityProbeKey{}
 	}
-	path, err = pathresolve.EvalSymlinks(path)
+	invocation, err = filepath.Abs(invocation)
+	if err != nil {
+		return capabilityProbeKey{}
+	}
+	path, err := pathresolve.EvalSymlinks(invocation)
 	if err != nil {
 		return capabilityProbeKey{}
 	}
@@ -50,10 +58,11 @@ func capabilityCacheKey(command string, args ...string) capabilityProbeKey {
 		return capabilityProbeKey{}
 	}
 	return capabilityProbeKey{
-		path:    path,
-		size:    info.Size(),
-		modTime: info.ModTime().UnixNano(),
-		args:    strings.Join(args, "\x00"),
+		invocation: invocation,
+		path:       path,
+		size:       info.Size(),
+		modTime:    info.ModTime().UnixNano(),
+		args:       strings.Join(args, "\x00"),
 	}
 }
 
