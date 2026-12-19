@@ -297,10 +297,29 @@ func TestSelectProfilesDetectsInstalledPiExtensionWithoutExecutable(t *testing.T
 	_, err := SelectProfiles("")
 	require.ErrorContains(t, err, "no installed coding agents")
 
-	planned, err := planPiInstall(InstallOptions{Agent: "pi", ConfigPath: extPath, Executable: "/opt/bin/roborev", Timeout: 10 * time.Second})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(extPath, planned.Data, 0o600))
+	require.NoError(t, RunInstall(InstallOptions{Agent: "pi", ConfigPath: extPath, Executable: "/opt/bin/roborev", Timeout: 10 * time.Second}, &bytes.Buffer{}))
 	agents, err := SelectProfiles("")
 	require.NoError(t, err)
 	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentPi}, agents)
+	assert.NoFileExists(t, filepath.Join(agentDir, "extensions", "agenthook-omp.js"))
+}
+
+func TestSelectProfilesDetectsInstalledOmpExtensionWithoutExecutable(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+		t.Setenv(name, filepath.Join(root, "agent-homes", name))
+	}
+	t.Setenv("PATH", filepath.Join(root, "empty-bin"))
+	agentDir := filepath.Join(root, "omp-agent")
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	extPath := filepath.Join(agentDir, "extensions", "agenthook-omp.js")
+
+	require.NoError(t, RunInstall(InstallOptions{Agent: "omp", ConfigPath: extPath, Executable: "/opt/bin/roborev", Timeout: 10 * time.Second}, &bytes.Buffer{}))
+	agents, err := SelectProfiles("")
+	require.NoError(t, err)
+	assert.Equal(t, []kitagenthook.Agent{kitagenthook.AgentOmp}, agents)
+	assert.NoFileExists(t, filepath.Join(agentDir, "extensions", "agenthook.js"))
 }

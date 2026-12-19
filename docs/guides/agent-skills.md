@@ -433,7 +433,7 @@ invalid profile name is an error, not a fallback to `~/.omp/agent`. Without
 selects the omp directory, `skills install` and `mcp install` detect omp only if
 the `omp` executable is on `PATH`. Pi shares `PI_CODING_AGENT_DIR` with omp and
 treats it as Pi evidence only when `pi`/`pi-bolt` is on `PATH` or roborev's Pi
-extension or skills are already installed there. Custom paths supplied with
+extension is already installed there. Custom paths supplied with
 `roborev agent skills install --path` are direct, user-managed destinations and
 are not included in skill status or update operations.
 

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -239,6 +240,13 @@ func ompDetection(home string, spec agentSpec) (detected bool, dir, reason strin
 	if os.Getenv("PI_CODING_AGENT_DIR") == "" || OmpProfileSelected() {
 		return true, "", ""
 	}
+	extDir := filepath.Join(dir, "extensions")
+	if PiExtensionOwned(filepath.Join(extDir, "agenthook.js")) {
+		if _, statErr := os.Stat(filepath.Join(extDir, "agenthook-omp.js")); statErr == nil {
+			return true, "", ""
+		}
+		return false, dir, "the directory contains a roborev Pi extension and no omp installation"
+	}
 	installed, err := installedSkillFilePaths(home, spec)
 	if err == nil && anyFileExists(installed) {
 		return true, "", ""
@@ -263,16 +271,62 @@ func piDetection(home string, spec agentSpec) (detected bool, dir, reason string
 	if PiExecutableOnPath() {
 		return true, "", ""
 	}
-	if err == nil {
-		installed, listErr := installedSkillFilePaths(home, spec)
-		if listErr == nil && anyFileExists(installed) {
-			return true, "", ""
-		}
-	}
 	if err != nil {
 		return false, "", "could not resolve Pi config directory: " + err.Error()
 	}
+	if PiExtensionOwned(filepath.Join(dir, "extensions", "agenthook.js")) {
+		return true, "", ""
+	}
 	return false, dir, "the directory is set only by PI_CODING_AGENT_DIR and pi is not on PATH"
+}
+
+// PiExtensionOwned reports whether path is a roborev-generated Pi extension.
+func PiExtensionOwned(path string) bool {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(string(body), "\n")
+	begin, end := -1, -1
+	for i, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
+		if begin < 0 && line == "// roborev-agenthook:begin" {
+			begin = i
+		} else if begin >= 0 && line == "// roborev-agenthook:end" {
+			end = i
+			break
+		}
+	}
+	if begin < 0 || end < 0 {
+		return false
+	}
+	block := strings.TrimSpace(strings.Join(lines[begin+1:end], "\n"))
+	block, ok := strings.CutPrefix(block, "const config =")
+	if !ok {
+		return false
+	}
+	block, ok = strings.CutSuffix(strings.TrimSpace(block), ";")
+	if !ok {
+		return false
+	}
+	var cfg struct {
+		Argv []string `json:"argv"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(block)), &cfg); err != nil || len(cfg.Argv) < 4 {
+		return false
+	}
+	if cfg.Argv[1] != "agent-hook" || cfg.Argv[2] != "run" || !slices.Contains(cfg.Argv[3:], "--source=roborev-agent-hook") {
+		return false
+	}
+	for i := 3; i < len(cfg.Argv)-1; i++ {
+		if cfg.Argv[i] == "--agent" && cfg.Argv[i+1] == "pi" {
+			return true
+		}
+		if cfg.Argv[i] == "--agent=pi" {
+			return true
+		}
+	}
+	return slices.Contains(cfg.Argv[3:], "--agent=pi")
 }
 
 // PiExecutableOnPath reports whether a Pi CLI executable is on PATH.
