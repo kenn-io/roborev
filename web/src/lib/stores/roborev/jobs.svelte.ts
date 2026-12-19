@@ -551,10 +551,6 @@ export function createJobsStore(opts: JobsStoreOptions) {
       const scope = filterScope();
       if (pageScope !== scope || nextCursor === undefined) return;
       const remaining = maxLoadedJobs - jobs.length;
-      if (remaining <= 0) {
-        hasMore = false;
-        return;
-      }
       const workflow = yield* RoborevWorkflow;
       const query = buildQuery();
       query.limit = Math.min(pageSize, remaining);
@@ -996,12 +992,12 @@ export function createJobsStore(opts: JobsStoreOptions) {
             panelMemberErrors = memberErrors;
             adjustHiddenHighlight(runUuid);
           }),
-        onFailure: (failure) =>
+        onFailure: (err) =>
           Effect.sync(() => {
-            const message =
-              failure instanceof Error ? failure.message : String(failure);
+            const message = err instanceof Error ? err.message : String(err);
             panelMemberErrors = { ...panelMemberErrors, [runUuid]: message };
-            opts.onError?.(message);
+            if (!readGridAnchor || !isPanelExpanded(runUuid))
+              opts.onError?.(message);
           }),
         onSettled: Effect.sync(() => {
           loadingMembers = { ...loadingMembers, [runUuid]: false };

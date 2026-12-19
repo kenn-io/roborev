@@ -247,7 +247,8 @@ describe("JobTable infinite scroll", () => {
     await fireEvent.click(
       within(first).getByRole("button", { name: "Expand panel" }),
     );
-    const error = await within(first).findByRole("alert");
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("Job 5 · Could not refresh reviewers");
     fail = false;
     await fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
     await vi.waitFor(() => expect(renderedIds(first)).toEqual([5, 6, 7, 3, 2]));

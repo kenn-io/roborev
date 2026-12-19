@@ -110,22 +110,22 @@
       case "j":
       case "k": {
         e.preventDefault();
-        if (drawerOpen && !e.target.closest(".reviews-table")) break;
+        const outsideList = drawerOpen && !e.target.closest(".reviews-table");
+        if (grid && outsideList) break;
         const order = grid ? gridOrder() : undefined;
         if (e.key === "j") jobs.highlightNextJob(order);
         else jobs.highlightPrevJob(order);
         const id = jobs.getHighlightedJobId();
-        if (id === undefined) break;
+        if (outsideList || id === undefined) break;
         jobControl(id)?.focus();
         if (drawerOpen && selectedId !== id) jobs.selectJob(id);
         break;
       }
       case "ArrowRight":
       case "ArrowLeft": {
-        const jobsStore = stores.roborevJobs;
-        if (!jobsStore) break;
-        const highlightedId = jobsStore.getHighlightedJobId();
-        const visible = jobsStore.getVisibleJobs();
+        if (!jobs) break;
+        const highlightedId = jobs.getHighlightedJobId();
+        const visible = jobs.getVisibleJobs();
         const highlighted = visible.find(
           (candidate) => candidate.id === highlightedId,
         );
@@ -138,7 +138,7 @@
                   candidate.panel_run_uuid === highlighted?.panel_run_uuid,
               );
         if (panelParent && panelParent.panel_run_uuid) {
-          const open = jobsStore.isPanelExpanded(panelParent.panel_run_uuid);
+          const open = jobs.isPanelExpanded(panelParent.panel_run_uuid);
           if (
             (e.key === "ArrowRight" && !open) ||
             (e.key === "ArrowLeft" && open)
@@ -151,7 +151,7 @@
             ) {
               jobControl(panelParent.id)?.focus();
             }
-            jobsStore.togglePanel(panelParent);
+            jobs.togglePanel(panelParent);
           }
         }
         break;

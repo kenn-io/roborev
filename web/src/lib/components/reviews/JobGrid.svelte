@@ -21,7 +21,7 @@
   }: {
     scroller: HTMLDivElement | undefined;
     stale: boolean;
-    panelFeedback: Snippet<[string]>;
+    panelFeedback: Snippet<[string, string]>;
     onopen: (id: number) => void;
   } = $props();
 
@@ -140,6 +140,18 @@
   const names = $derived(
     duplicateRepoNames(Array.from(latest.values(), ([job]) => job.repo_name)),
   );
+  const expandedPanels = $derived.by(() => {
+    const panels: { id: number; run: string }[] = [];
+    if (!Object.values(jobs.getExpandedPanels()).some(Boolean)) return panels;
+    for (const row of groups.values()) {
+      for (const job of row) {
+        if (!("repo_id" in job) || !isPanelParent(job)) continue;
+        const run = job.panel_run_uuid;
+        if (run && jobs.isPanelExpanded(run)) panels.push({ id: job.id, run });
+      }
+    }
+    return panels;
+  });
 
   function openTile(id: number) {
     releaseHover();
@@ -305,6 +317,9 @@
                 <button
                   type="button"
                   class="toggle"
+                  title={expanded && jobs.getPanelMemberError(run)
+                    ? "Could not refresh reviewers. Retry below the grid."
+                    : undefined}
                   aria-expanded={expanded}
                   aria-label={expanded ? "Collapse panel" : "Expand panel"}
                   onfocus={() => jobs.highlightJob(job.id)}
@@ -354,15 +369,17 @@
                 {/snippet}
               </Tooltip>
             </div>
-            {#if run && expanded}
-              {@render panelFeedback(run)}
-            {/if}
           {/if}
         {/each}
       </div>
     </section>
   {/each}
 </div>
+
+<!-- Feedback can change while the pointer is held over any later repository. -->
+{#each expandedPanels as { id, run } (id)}
+  {@render panelFeedback(run, `Job ${id} · `)}
+{/each}
 
 <style>
   .job-grid[aria-busy="true"] {
@@ -416,6 +433,10 @@
   }
   .toggle[aria-expanded="true"] :global(svg) {
     transform: rotate(90deg);
+  }
+  .toggle[title] {
+    color: var(--accent-red);
+    border-color: var(--accent-red);
   }
   .job:has(.toggle) .tile {
     border-radius: 0 var(--radius-sm) var(--radius-sm) 0;

@@ -158,14 +158,14 @@
   }
 </script>
 
-{#snippet panelFeedback(run: string)}
+{#snippet panelFeedback(run: string, label?: string)}
   {#if jobsStore.isLoadingMembers(run)}
-    <span role="status"
-      >{jobsStore.getPanelMembers(run) ? "Refreshing" : "Loading"} reviewers…</span
+    <span role="status" class:grid-feedback={!!label}
+      >{label}{jobsStore.getPanelMembers(run) ? "Refreshing" : "Loading"} reviewers…</span
     >
   {:else if jobsStore.getPanelMemberError(run)}
-    <span role="alert" class="members-error">
-      Could not refresh reviewers.
+    <span role="alert" class="members-error" class:grid-feedback={!!label}>
+      {label}Could not refresh reviewers.
       <button
         type="button"
         class="members-retry"
@@ -538,6 +538,12 @@
 
   .members-error {
     color: var(--accent-red);
+  }
+
+  .grid-feedback {
+    display: block;
+    padding: 6px 14px;
+    font-size: var(--font-size-sm);
   }
 
   /* Sticky so the sentinel stays inside the observed area when a wide table

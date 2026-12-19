@@ -45,6 +45,83 @@ async function holdUpdate(page: Page, id: number) {
 }
 
 test.describe("Reviews grid refresh", () => {
+  test("keeps the hovered job through panel refresh, failure and retry", async ({
+    page,
+  }) => {
+    const stream = await holdUpdate(page, 56);
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    await page.getByRole("button", { name: "Expand panel" }).click();
+    await expect(page.locator('[data-job-id="54"]')).toBeVisible();
+
+    const failure = Promise.withResolvers<void>();
+    const recovery = Promise.withResolvers<void>();
+    let retrying = false;
+    await page.route("**/api/jobs?**", async (route) => {
+      if (!new URL(route.request().url()).searchParams.has("panel_run"))
+        return route.continue();
+      if (!retrying) {
+        await failure.promise;
+        return route.fulfill({ status: 503 });
+      }
+      await recovery.promise;
+      return route.continue();
+    });
+
+    const tile = page.locator('[data-job-id="52"]');
+    await tile.hover();
+    const before = await tile.boundingBox();
+    const checkTarget = async () => {
+      await expect(page.getByRole("tooltip")).toContainText(
+        "Fixture change 52",
+      );
+      expect(await tile.boundingBox()).toEqual(before);
+    };
+    await checkTarget();
+    stream.resolve();
+    const refreshing = page.getByText("Refreshing reviewers");
+    await expect(refreshing).toBeVisible();
+    await checkTarget();
+    await expect(refreshing).toContainText("Job 56");
+    failure.resolve();
+    const error = page.getByRole("alert").filter({ hasText: "Job 56" });
+    await expect(error).toContainText("Could not refresh reviewers");
+    await checkTarget();
+    retrying = true;
+    await error.getByRole("button", { name: "Retry" }).press("Enter");
+    await expect(refreshing).toBeVisible();
+    await checkTarget();
+    recovery.resolve();
+    await expect(refreshing).toBeHidden();
+    await expect(error).toBeHidden();
+    await checkTarget();
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(page).toHaveURL(/\/reviews\/52$/);
+  });
+
+  test("the panel retry stays clickable below a tall grid", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 660 });
+    await openReviews(page);
+    await page.getByRole("radio", { name: "Grid" }).click();
+    let fail = true;
+    await page.route("**/api/jobs?**", (route) => {
+      if (fail && new URL(route.request().url()).searchParams.has("panel_run"))
+        return route.fulfill({ status: 503 });
+      return route.continue();
+    });
+    await page.getByRole("button", { name: "Expand panel" }).click();
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(retry).not.toBeInViewport();
+    fail = false;
+    await retry.click();
+    await expect(page.locator('[data-job-id="54"]')).toBeVisible();
+    await expect(retry).toBeHidden();
+  });
+
   for (const action of ["click", "Enter"]) {
     test(
       action + " preserves its target across status and heading changes",
@@ -154,6 +231,28 @@ test.describe("Reviews grid refresh", () => {
 });
 
 test.describe("Reviews grid", () => {
+  test("j and k in the Table drawer move only the highlight", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    await jobRow(page, 52).click();
+    const review = page.getByRole("button", { name: "Review", exact: true });
+    await review.focus();
+    for (const [key, id] of [
+      ["j", 51],
+      ["k", 52],
+      ["k", 53],
+    ] as const) {
+      await page.keyboard.press(key);
+      await expect(jobRow(page, id)).toHaveClass(/highlighted/);
+      await expect(review).toBeFocused();
+      await expect(page).toHaveURL(/\/reviews\/52$/);
+    }
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/reviews\/53$/);
+  });
+
   test("table navigation starts at the row reached by Tab", async ({
     page,
   }) => {
