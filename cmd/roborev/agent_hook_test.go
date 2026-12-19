@@ -84,7 +84,7 @@ func TestAgentHookInstallForeignOwnership(t *testing.T) {
 }
 
 func TestAgentHookInstallReplaceRequiresExplicitKitProfile(t *testing.T) {
-	for _, profile := range []string{"", "all", "grok", "zcode"} {
+	for _, profile := range []string{"", "all", "grok", "zcode", "pi"} {
 		err := agenthook.RunInstall(agenthook.InstallOptions{Agent: profile, ReplaceForeign: true}, io.Discard)
 		require.ErrorContains(t, err, "--replace requires one explicit Kit agent profile")
 	}
@@ -866,6 +866,31 @@ func TestZcodeUserPromptSubmitHookInjectsAdditionalContext(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &output))
 	_, blocked := output["decision"]
 	assert.False(t, blocked)
+	specific, ok := output["hookSpecificOutput"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "UserPromptSubmit", specific["hookEventName"])
+	assert.Contains(t, specific["additionalContext"], "[roborev] demo has 1 unaddressed review finding.")
+}
+
+func TestPiUserPromptSubmitHookInjectsAdditionalContext(t *testing.T) {
+	oldPost := postAgentHook
+	postAgentHook = func(context.Context, string, agenthook.Request) (agenthook.Response, error) {
+		return agenthook.Response{Triggered: true, TriggeredBy: "failed_reviews", Reason: "[roborev] demo has 1 unaddressed review finding."}, nil
+	}
+	t.Cleanup(func() { postAgentHook = oldPost })
+
+	var stdout bytes.Buffer
+	err := runLocalAgentHook(
+		kitagenthook.AgentPi,
+		agenthook.DefaultOptions(),
+		strings.NewReader(`{"session_id":"s1","hook_event_name":"UserPromptSubmit","cwd":"/repo"}`),
+		&stdout,
+		io.Discard,
+	)
+	require.NoError(t, err)
+
+	var output map[string]any
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &output))
 	specific, ok := output["hookSpecificOutput"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, "UserPromptSubmit", specific["hookEventName"])

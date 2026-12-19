@@ -104,7 +104,7 @@ func TestUninstallAllContinuesAfterInvalidProfileConfig(t *testing.T) {
 	require.NoError(t, os.WriteFile(broken, []byte("{"), 0o600))
 	var out bytes.Buffer
 	require.ErrorContains(t, RunUninstall(InstallOptions{Agent: "all"}, &out), broken)
-	assert.Equal(t, 10, bytes.Count(out.Bytes(), []byte("removed roborev")))
+	assert.Equal(t, 11, bytes.Count(out.Bytes(), []byte("removed roborev")))
 	data, err := os.ReadFile(broken)
 	require.NoError(t, err)
 	assert.Equal(t, "{", string(data))

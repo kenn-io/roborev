@@ -3,6 +3,7 @@ package agenthook
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -14,6 +15,9 @@ import (
 // Inspect and preview use the same in-memory removal as uninstall. Only the
 // selected config is a registration target, including ZCode's plugins.dirs.
 func planLocalRemoval(agent kitagenthook.Agent, opts InstallOptions, preview *[]string) (kitagenthook.Result, bool, error) {
+	if agent == kitagenthook.AgentPi {
+		return planPiRemoval(opts, preview)
+	}
 	var path string
 	if agent == AgentZcode {
 		path = zcodeTargetConfigPath(opts)
@@ -81,7 +85,13 @@ func unregisterZcodePlugin(root map[string]any, path string, preview *[]string) 
 func uninstallLocalRegistration(agent kitagenthook.Agent, opts InstallOptions, preview *[]string) (kitagenthook.Result, error) {
 	result, _, err := planLocalRemoval(agent, opts, preview)
 	if err == nil && result.Changed && !opts.DryRun {
-		err = agentconfig.Write(result.ConfigPath, result.Data)
+		if agent == kitagenthook.AgentPi {
+			if removeErr := os.Remove(result.ConfigPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				err = fmt.Errorf("remove Pi extension %s: %w", result.ConfigPath, removeErr)
+			}
+		} else {
+			err = agentconfig.Write(result.ConfigPath, result.Data)
+		}
 	}
 	return result, err
 }

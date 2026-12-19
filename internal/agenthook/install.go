@@ -148,6 +148,8 @@ func RunDump(opts InstallOptions, stdout io.Writer) error {
 
 func planNativeHooks(agent kitagenthook.Agent, opts InstallOptions) (kitagenthook.Result, error) {
 	switch agent {
+	case kitagenthook.AgentPi:
+		return planPiInstall(opts)
 	case AgentGrok:
 		return planGrokInstall(opts)
 	case AgentZcode:
@@ -311,7 +313,7 @@ func localAgentConfigRoot(agent kitagenthook.Agent, configDir string) string {
 	if agent == AgentZcode && strings.EqualFold(filepath.Base(configDir), "cli") {
 		return filepath.Dir(configDir)
 	}
-	if agent == kitagenthook.AgentOmp && strings.EqualFold(filepath.Base(configDir), "extensions") {
+	if (agent == kitagenthook.AgentOmp || agent == kitagenthook.AgentPi) && strings.EqualFold(filepath.Base(configDir), "extensions") {
 		return filepath.Dir(configDir)
 	}
 	return configDir

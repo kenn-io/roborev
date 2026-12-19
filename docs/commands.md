@@ -2070,7 +2070,7 @@ roborev agent setup --mcp               # Also register MCP
 roborev agent setup --check             # Check readiness
 roborev agent setup --print             # Print Claude and Codex MCP commands
 roborev agent hook install              # Install profiles for detected agents
-roborev agent hook install --agent all  # Install all eleven integrations
+roborev agent hook install --agent all  # Install all twelve integrations
 roborev agent hook install --agent hermes --config ~/.hermes/config.yaml
 roborev agent hook install --binary ~/.local/bin/roborev
 roborev agent hook check --agent codex  # Inspect hook registration and trust
@@ -2115,10 +2115,10 @@ modified new hook.
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `pi`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
 | `--dry-run` | Report whether each target needs changes without writing (`install` and `uninstall`) |
 | `--config <path>` | Override the native config path for one explicit profile |
-| `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
+| `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Pi, Grok, or ZCode) |
 | `--command <cmd>` | Override the full command for one explicit profile; it must select the same agent |
 | `--binary <path>` | Bare `roborev` or `roborev.exe` is checked on PATH and kept as given. Other values (including shims) are saved as absolute paths; pass a full path to pin one. Mutually exclusive with `--command` |
 
@@ -2129,7 +2129,8 @@ with `roborev agent hook install --agent claude --replace --dry-run` and omit
 `--dry-run` to apply. Keep the same config and command overrides.
 
 Install and check detect agents by executable or existing config directory.
-Uninstall requires a profile or `--agent all`, which skips detection. See
+Uninstall requires a profile or `--agent all`, which skips detection. Pi
+installs a generated extension in `~/.pi/agent/extensions/agenthook.js`. See
 [checking and removing registrations](/docs/agent-hook/#check-and-remove-registrations)
 for readiness states and what uninstall preserves. Factory Droid remains
 user-scoped and rejects project `.factory/hooks.json` paths. Hermes queues

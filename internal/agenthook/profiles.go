@@ -80,7 +80,7 @@ func SelectProfiles(raw string) ([]kitagenthook.Agent, error) {
 // localProfiles lists agent hook integrations this repository implements
 // without a kit profile, in stable display order.
 func localProfiles() []kitagenthook.Agent {
-	return []kitagenthook.Agent{AgentGrok, AgentZcode}
+	return []kitagenthook.Agent{kitagenthook.AgentPi, AgentGrok, AgentZcode}
 }
 
 func localProfile(raw string) (kitagenthook.Agent, bool) {
@@ -102,6 +102,8 @@ func LocalProfile(raw string) (kitagenthook.Agent, bool) {
 // repository-local agent hook profile.
 func LocalProfileDisplayName(agent kitagenthook.Agent) (string, bool) {
 	switch agent {
+	case kitagenthook.AgentPi:
+		return "Pi", true
 	case AgentGrok:
 		return "Grok Build", true
 	case AgentZcode:
@@ -111,6 +113,27 @@ func LocalProfileDisplayName(agent kitagenthook.Agent) (string, bool) {
 }
 
 func profileInstalled(agent kitagenthook.Agent) bool {
+	if agent == kitagenthook.AgentPi {
+		if os.Getenv("PI_CODING_AGENT_DIR") != "" && ompProfileSelectedEnv() {
+			return false
+		}
+		for _, executable := range []string{"pi", "pi-bolt"} {
+			if _, err := pathenv.LookPath(executable); err == nil {
+				return true
+			}
+		}
+		// PI_CODING_AGENT_DIR is also omp's directory variable. Without a Pi
+		// executable, do not claim omp's directory as Pi evidence.
+		if strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")) != "" {
+			return false
+		}
+		path, err := kitagenthook.ConfigPath(agent)
+		if err != nil || path == "" {
+			return false
+		}
+		info, err := os.Stat(filepath.Dir(path))
+		return err == nil && info.IsDir()
+	}
 	for _, executable := range profileExecutables[agent] {
 		if agent == kitagenthook.AgentCursor && executable == "agent" {
 			if reviewagent.IsAvailable("cursor") {
@@ -140,4 +163,14 @@ func profileInstalled(agent kitagenthook.Agent) bool {
 	}
 	info, err := os.Stat(filepath.Dir(path))
 	return err == nil && info.IsDir()
+}
+
+func ompProfileSelectedEnv() bool {
+	for _, name := range []string{"OMP_PROFILE", "PI_PROFILE"} {
+		value := strings.TrimSpace(os.Getenv(name))
+		if value != "" && value != "default" {
+			return true
+		}
+	}
+	return false
 }
