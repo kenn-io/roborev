@@ -71,7 +71,8 @@
       return;
     }
 
-    if (document.querySelector('[aria-modal="true"]') !== null) return;
+    // Settings stays mounted under a hidden container after browser Back.
+    if (document.querySelector('[aria-modal="true"]:not([hidden] *)')) return;
 
     const drawerOpen = stores.roborevJobs?.getSelectedJobId() !== undefined;
 
