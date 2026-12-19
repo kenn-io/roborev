@@ -901,28 +901,35 @@ func TestEnqueuePanelUndefinedIsHardError(t *testing.T) {
 
 // TestEnqueuePanelNoneForcesSingle verifies Panel="none" forces a single-agent
 // job even with a default_panel configured.
-func TestEnqueuePanelNoneForcesSingle(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
+func TestEnqueueSkipsConfiguredPanel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		req      EnqueueRequest
+		wantType string
+	}{
+		{"panel none forces single", EnqueueRequest{GitRef: "HEAD", Agent: "test", Panel: "none"}, storage.JobTypeReview},
+		{"stored prompt", EnqueueRequest{GitRef: "prompt", Agent: "test", JobType: storage.JobTypeTask, CustomPrompt: "Summarize the recent changes."}, storage.JobTypeTask},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			server, db, _ := newTestServer(t)
 
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelTOML)
-	repo.CommitFile("a.txt", "a", "add a")
+			repo := testutil.NewGitRepo(t)
+			repo.WriteFile(".roborev.toml", panelTOML)
+			repo.CommitFile("a.txt", "a", "add a")
 
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repo.Path(),
-		GitRef:   "HEAD",
-		Agent:    "test",
-		Panel:    "none",
-	})
+			tc.req.RepoPath = repo.Path()
+			job := enqueueViaHTTP(t, server, tc.req)
 
-	assert.Empty(job.PanelRunUUID, "none forces a single-agent job")
-	assert.Empty(job.PanelRole)
+			assert.Empty(job.PanelRunUUID, "job must not fan into a panel")
+			assert.Empty(job.PanelRole)
 
-	stored, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(storage.JobTypeReview, stored.JobType)
-	assert.Empty(stored.PanelRunUUID)
+			stored, err := db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(tc.wantType, stored.JobType)
+			assert.Empty(stored.PanelRunUUID)
+		})
+	}
 }
 
 // TestPostCommitStaysSingleAgent verifies an automatic source with a
@@ -1001,34 +1008,6 @@ trigger_paths = ["migrations/**"]
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should see the post_commit source from HTTP enqueue")
 	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
-}
-
-// TestEnqueueStoredPromptSkipsPanel verifies a stored-prompt job (run/analyze/
-// compact) is never fanned into a review panel, even with default_panel set:
-// the panel synthesis worker assumes member code reviews, not prompt output.
-func TestEnqueueStoredPromptSkipsPanel(t *testing.T) {
-	assert := assert.New(t)
-	server, db, _ := newTestServer(t)
-
-	repo := testutil.NewGitRepo(t)
-	repo.WriteFile(".roborev.toml", panelTOML)
-	repo.CommitFile("a.txt", "a", "add a")
-
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
-		RepoPath:     repo.Path(),
-		GitRef:       "prompt",
-		Agent:        "test",
-		JobType:      storage.JobTypeTask,
-		CustomPrompt: "Summarize the recent changes.",
-	})
-
-	assert.Empty(job.PanelRunUUID, "stored-prompt job must not fan into a panel")
-	assert.Empty(job.PanelRole)
-
-	stored, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(storage.JobTypeTask, stored.JobType)
-	assert.Empty(stored.PanelRunUUID)
 }
 
 // TestEnqueuePanelNonVotingMemberGetsBanner verifies a non_voting subagent is

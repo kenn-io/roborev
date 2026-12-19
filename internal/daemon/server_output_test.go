@@ -186,18 +186,6 @@ func TestHandleJobOutput(t *testing.T) {
 	})
 }
 
-func TestHandleJobOutputIDParsing(t *testing.T) {
-	server, _, _ := newTestServer(t)
-	for _, id := range []string{"abc", "10abc", "1.5"} {
-		t.Run("invalid_id_"+id, func(t *testing.T) {
-			rr := serveHuma(t, server, http.MethodGet,
-				"/api/job/output?job_id="+id, nil)
-			assert.GreaterOrEqual(t, rr.Code, 400,
-				"expected client error for invalid id %q", id)
-		})
-	}
-}
-
 func TestHandleJobLog(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
@@ -531,90 +519,39 @@ func TestJobLogSafeEnd(t *testing.T) {
 	}
 }
 
-func TestHandleJobLogRunningPlainText(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
+func TestHandleJobLogRunningReturnsRawLog(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, payload string
+	}{
+		{"plain text", "test", "agent still streaming this review"},
+		{"jsonl with stderr tail", "codex", `{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}` + "\nwarning: retrying model"},
+		// Unterminated brace-prefixed text is not a JSON document.
+		{"literal brace prefix", "test", `{"note":"unterminated assistant text`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, tmpDir := newTestServer(t)
+			t.Setenv("ROBOREV_DATA_DIR", tmpDir)
 
-	repo, err := db.GetOrCreateRepo(filepath.Join(tmpDir, "plain-log-repo"))
-	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID: repo.ID,
-		GitRef: "abc1234",
-		Agent:  "test",
-	})
-	require.NoError(t, err)
-	_, err = db.ClaimJob("worker-plain")
-	require.NoError(t, err)
+			repo, err := db.GetOrCreateRepo(filepath.Join(tmpDir, "log-repo"))
+			require.NoError(t, err)
+			job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "abc1234", Agent: tc.agent})
+			require.NoError(t, err)
+			_, err = db.ClaimJob("worker-log")
+			require.NoError(t, err)
 
-	const payload = "agent still streaming this review"
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(payload), 0o600))
+			require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
+			require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(tc.payload), 0o600))
 
-	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
+			w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
 
-	require.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, "running", w.Header().Get("X-Job-Status"))
-	assert.Equal(t, payload, w.Body.String())
-	offset, err := strconv.ParseInt(w.Header().Get("X-Log-Offset"), 10, 64)
-	require.NoError(t, err)
-	assert.Equal(t, int64(len(payload)), offset)
-}
-
-func TestHandleJobLogRunningLiteralBracePrefix(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-
-	repo, err := db.GetOrCreateRepo(filepath.Join(tmpDir, "brace-log-repo"))
-	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID: repo.ID,
-		GitRef: "abc1234",
-		Agent:  "test",
-	})
-	require.NoError(t, err)
-	_, err = db.ClaimJob("worker-brace")
-	require.NoError(t, err)
-
-	const payload = `{"note":"unterminated assistant text`
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(payload), 0o600))
-
-	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
-
-	require.Equal(t, http.StatusOK, w.Code)
-	// Unterminated brace-prefixed text is not a JSON document, so JSONEq
-	// cannot compare it.
-	assert.Equal(t, payload, w.Body.String()) //nolint:testifylint
-}
-
-func TestHandleJobLogRunningJSONLStderr(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
-
-	repo, err := db.GetOrCreateRepo(filepath.Join(tmpDir, "jsonl-stderr-repo"))
-	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID: repo.ID,
-		GitRef: "abc1234",
-		Agent:  "codex",
-	})
-	require.NoError(t, err)
-	_, err = db.ClaimJob("worker-jsonl-stderr")
-	require.NoError(t, err)
-
-	complete := `{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}` + "\n"
-	stderrTail := "warning: retrying model"
-	payload := complete + stderrTail
-	require.NoError(t, os.MkdirAll(JobLogDir(), 0o700))
-	require.NoError(t, os.WriteFile(JobLogPath(job.ID), []byte(payload), 0o600))
-
-	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/log?job_id=%d", job.ID), nil)
-
-	require.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, payload, w.Body.String())
-	offset, err := strconv.ParseInt(w.Header().Get("X-Log-Offset"), 10, 64)
-	require.NoError(t, err)
-	assert.Equal(t, int64(len(payload)), offset)
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, "running", w.Header().Get("X-Job-Status"))
+			assert.Equal(t, tc.payload, w.Body.String())
+			offset, err := strconv.ParseInt(w.Header().Get("X-Log-Offset"), 10, 64)
+			require.NoError(t, err)
+			assert.Equal(t, int64(len(tc.payload)), offset)
+		})
+	}
 }
 
 func writeTempFile(t *testing.T, data []byte) *os.File {

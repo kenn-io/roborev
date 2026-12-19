@@ -530,57 +530,42 @@ func TestPanelClosedPRPostsNothing(t *testing.T) {
 	assert.False(reviewed, "same-HEAD reopen must be reviewable")
 }
 
-func TestPanelStalePRHeadPostsNothing(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
+func TestPanelUndeliverableTargetPostsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name, targetHead, repoIdentity, reason string
+	}{
+		{"stale head", "new-headsha", "", "stale_head"},
+		{"repo identity mismatch", "headsha", "https://github.com/other/private.git", "repo_mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			comments := h.CaptureComments()
+			statuses := h.CaptureCommitStatuses()
 
-	const reviewedHead = "headsha-stale"
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{Open: true, HeadSHA: "new-headsha"}, nil
+			const reviewedHead = "headsha"
+			h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+				return panelPostTarget{Open: true, HeadSHA: tc.targetHead}, nil
+			}
+			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 18, reviewedHead, "base.."+reviewedHead,
+				[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Private finding"}})
+			if tc.repoIdentity != "" {
+				require.NoError(t, h.DB.SetRepoIdentity(h.Repo.ID, tc.repoIdentity))
+			}
+			h.completeSynthesisWithReview(t, synth.ID, "## Combined\nprivate finding")
+
+			h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
+			assertPanelRetireReason(t, h.DB, panel.ID, tc.reason)
+
+			assert.Empty(*comments, "must not post a PR comment")
+			assert.Empty(*statuses, "must not set commit status")
+			assert.False(h.panelPostedAt(t, panel.ID), "panel is not marked posted")
+			assert.True(h.panelRetiredAt(t, panel.ID), "panel is retired")
+			attempt, err := h.DB.GetReviewAttempt("acme/api", 18, reviewedHead)
+			require.NoError(t, err)
+			assert.Nil(attempt, "panel deletes its attempt row")
+		})
 	}
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 18, reviewedHead, "base.."+reviewedHead,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Stale finding"}})
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nstale finding")
-
-	h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-	assertPanelRetireReason(t, h.DB, panel.ID, "stale_head")
-
-	assert.Empty(*comments, "stale-head panel must not post a PR comment")
-	assert.Empty(*statuses, "stale-head panel must not set commit status")
-	assert.False(h.panelPostedAt(t, panel.ID), "stale-head panel is not marked posted")
-	assert.True(h.panelRetiredAt(t, panel.ID), "stale-head panel is retired")
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 18, reviewedHead)
-	require.NoError(t, err)
-	assert.Nil(attempt, "stale-head panel deletes its attempt row")
-}
-
-func TestPanelRepoIdentityMismatchPostsNothing(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
-
-	const headSHA = "headsha-mismatch"
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{Open: true, HeadSHA: headSHA}, nil
-	}
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 19, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Private finding"}})
-	require.NoError(t, h.DB.SetRepoIdentity(h.Repo.ID, "https://github.com/other/private.git"))
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nprivate finding")
-
-	h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-	assertPanelRetireReason(t, h.DB, panel.ID, "repo_mismatch")
-
-	assert.Empty(*comments, "repo mismatch must not post a PR comment")
-	assert.Empty(*statuses, "repo mismatch must not set commit status")
-	assert.False(h.panelPostedAt(t, panel.ID), "repo mismatch panel is not marked posted")
-	assert.True(h.panelRetiredAt(t, panel.ID), "repo mismatch panel is retired")
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 19, headSHA)
-	require.NoError(t, err)
-	assert.Nil(attempt, "repo mismatch deletes its attempt row")
 }
 
 func TestPanelRefusedCommentAbandons(t *testing.T) {

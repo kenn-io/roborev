@@ -464,59 +464,44 @@ func TestConfigureSynthesisAgentKeepsPrimaryModelWhenBackupMatchesPrimary(t *tes
 	assert.Equal("primary-model", configuredSynth.model)
 }
 
-func TestConfigureSynthesisAgentKeepsPrimaryModelForConfiguredACPAlias(t *testing.T) {
-	assert := assert.New(t)
-	tc := newWorkerTestContext(t, 1)
+func TestConfigureSynthesisAgentACPModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, acpName, command, primary, backup string
+		// onlyACPOnPath hides every other binary so the primary is unavailable.
+		onlyACPOnPath        bool
+		wantAgent, wantModel string
+	}{
+		{"configured ACP alias keeps primary model", "primary-acp", "primary-acp", "acp.primary-acp", "acp", false, "acp.primary-acp", "primary-model"},
+		{"named ACP backup uses backup model", "goose", "backup-acp", "codex", "acp.goose", true, "acp.goose", "backup-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			wc := newWorkerTestContext(t, 1)
 
-	binDir := t.TempDir()
-	const acpCommand = "primary-acp"
-	acpBinary := acpCommand
-	if runtime.GOOS == "windows" {
-		acpBinary += ".exe"
+			binDir := t.TempDir()
+			acpBinary := tc.command
+			if runtime.GOOS == "windows" {
+				acpBinary += ".exe"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, acpBinary), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			path := binDir
+			if !tc.onlyACPOnPath {
+				path += string(os.PathListSeparator) + os.Getenv("PATH")
+			}
+			t.Setenv("PATH", path)
+			wc.Pool.cfgGetter.Config().ACP = config.ACPAgentConfigs{tc.acpName: {Command: tc.command}}
+
+			job := runningSynthesisJob(t, wc, tc.acpName+"-panel", tc.primary, "primary-model", tc.backup, "backup-model")
+
+			configured, agentName, err := wc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
+			require.NoError(t, err)
+
+			assert.Equal(tc.wantAgent, agentName)
+			configuredACP, ok := configured.(*agent.ACPAgent)
+			require.True(t, ok)
+			assert.Equal(tc.wantModel, configuredACP.Model)
+		})
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, acpBinary), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	tc.Pool.cfgGetter.Config().ACP = config.ACPAgentConfigs{
-		"primary-acp": {Command: acpCommand},
-	}
-
-	job := runningSynthesisJob(t, tc, "configured-acp-panel", "acp.primary-acp", "primary-model", "acp", "backup-model")
-
-	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
-	require.NoError(t, err)
-
-	assert.Equal("acp.primary-acp", agentName)
-	configuredACP, ok := configured.(*agent.ACPAgent)
-	require.True(t, ok)
-	assert.Equal("primary-model", configuredACP.Model)
-}
-
-func TestConfigureSynthesisAgentUsesBackupModelForNamedACPBackup(t *testing.T) {
-	assert := assert.New(t)
-	tc := newWorkerTestContext(t, 1)
-
-	binDir := t.TempDir()
-	const acpCommand = "backup-acp"
-	acpBinary := acpCommand
-	if runtime.GOOS == "windows" {
-		acpBinary += ".exe"
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, acpBinary), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", binDir)
-	tc.Pool.cfgGetter.Config().ACP = config.ACPAgentConfigs{
-		"goose": {Command: acpCommand},
-	}
-
-	job := runningSynthesisJob(t, tc, "named-acp-backup-panel", "codex", "primary-model", "acp.goose", "backup-model")
-
-	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
-	require.NoError(t, err)
-
-	assert.Equal("acp.goose", agentName)
-	configuredACP, ok := configured.(*agent.ACPAgent)
-	require.True(t, ok)
-	assert.Equal("backup-model", configuredACP.Model)
 }
 
 func TestConfigureSynthesisAgentUsesCISnapshottedACPConfig(t *testing.T) {

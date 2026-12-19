@@ -483,27 +483,22 @@ func TestAutoDesignStatusForResponse_GlobalEnableBypassesCache(t *testing.T) {
 }
 
 func TestAutoDesignStatusForResponse_EnabledRepoSurfaces(t *testing.T) {
-	resetAutoDesignMetrics()
-	srv, repo := newAutoDesignTestServer(t)
-	enableAutoDesignReviewForRepo(t, repo.RootPath)
+	for name, enable := range map[string]func(*testing.T, string){
+		"review":      enableAutoDesignReviewForRepo,
+		"post-commit": enableHookAutoDesignReviewForRepo,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetAutoDesignMetrics()
+			srv, repo := newAutoDesignTestServer(t)
+			enable(t, repo.RootPath)
 
-	srv.autoDesignStatusForResponse()
-	waitForAutoDesignRepoScan(t, srv)
-	got := srv.autoDesignStatusForResponse()
-	require.NotNil(t, got)
-	assert.True(t, got.Enabled)
-}
-
-func TestAutoDesignStatusForResponse_HookEnabledRepoSurfaces(t *testing.T) {
-	resetAutoDesignMetrics()
-	srv, repo := newAutoDesignTestServer(t)
-	enableHookAutoDesignReviewForRepo(t, repo.RootPath)
-
-	srv.autoDesignStatusForResponse()
-	waitForAutoDesignRepoScan(t, srv)
-	got := srv.autoDesignStatusForResponse()
-	require.NotNil(t, got)
-	assert.True(t, got.Enabled)
+			srv.autoDesignStatusForResponse()
+			waitForAutoDesignRepoScan(t, srv)
+			got := srv.autoDesignStatusForResponse()
+			require.NotNil(t, got)
+			assert.True(t, got.Enabled)
+		})
+	}
 }
 
 func TestMaybeDispatchAutoDesign_InvalidConfig_NoRow(t *testing.T) {

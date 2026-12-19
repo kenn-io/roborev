@@ -594,41 +594,35 @@ func TestHumaExportReviewsValidation(t *testing.T) {
 	}
 }
 
-func TestHumaExportReviewsDefaultLimitIsBounded(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	seedHumaExportReviews(t, db, repo.ID, 501)
+func TestHumaExportReviewsLimitIsBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		seed  int
+		query string
+		want  int
+	}{
+		{"default", 501, "", 500},
+		{"clamped", 5001, "?limit=999999", 5000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, db, _ := newTestServer(t)
+			repo := testutil.CreateTestRepo(t, db)
+			seedHumaExportReviews(t, db, repo.ID, tc.seed)
 
-	rr := serveHuma(t, srv, http.MethodGet, "/api/export/reviews", nil)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			rr := serveHuma(t, srv, http.MethodGet, "/api/export/reviews"+tc.query, nil)
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
-	var body struct {
-		Truncated  bool                   `json:"truncated"`
-		NextCursor *string                `json:"next_cursor"`
-		Reviews    []storage.ExportReview `json:"reviews"`
+			var body struct {
+				Truncated  bool                   `json:"truncated"`
+				NextCursor *string                `json:"next_cursor"`
+				Reviews    []storage.ExportReview `json:"reviews"`
+			}
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+			assert.Len(t, body.Reviews, tc.want)
+			assert.True(t, body.Truncated)
+			assert.NotNil(t, body.NextCursor)
+		})
 	}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-	assert.Len(t, body.Reviews, 500)
-	assert.True(t, body.Truncated)
-}
-
-func TestHumaExportReviewsMaxLimitIsClamped(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.CreateTestRepo(t, db)
-	seedHumaExportReviews(t, db, repo.ID, 5001)
-
-	rr := serveHuma(t, srv, http.MethodGet, "/api/export/reviews?limit=999999", nil)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-
-	var body struct {
-		Truncated  bool                   `json:"truncated"`
-		NextCursor *string                `json:"next_cursor"`
-		Reviews    []storage.ExportReview `json:"reviews"`
-	}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-	assert.Len(t, body.Reviews, 5000)
-	assert.True(t, body.Truncated)
-	assert.NotNil(t, body.NextCursor)
 }
 
 func TestHumaExportCIMetrics(t *testing.T) {

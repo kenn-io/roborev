@@ -1748,41 +1748,33 @@ func TestCIPollerProcessPR_InvalidReviewType(t *testing.T) {
 	}
 }
 
-func TestCIPollerProcessPR_DesignReviewType(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.CI.ReviewTypes = []string{"design"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
-	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
+func TestCIPollerProcessPRReviewTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reviewTypes []string
+		want        string
+	}{
+		{"design", []string{"design"}, "design"},
+		{"aliases of default dedupe to one member", []string{"default", "review", "general"}, "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
+			h.Cfg.CI.ReviewTypes = tc.reviewTypes
+			h.Cfg.CI.Agents = []string{"codex"}
+			h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
+			h.stubProcessPRGit()
+			h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
-		Number: 10, HeadRefOid: "design-head", BaseRefName: "main",
-	}, h.Cfg)
-	require.NoError(t, err, "processPR")
+			err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
+				Number: 10, HeadRefOid: "head", BaseRefName: "main",
+			}, h.Cfg)
+			require.NoError(t, err, "processPR")
 
-	members := h.panelMembers(t, "acme/api", 10, "design-head")
-	require.Len(t, members, 1)
-	assert.Equal(t, "design", members[0].ReviewType)
-}
-
-func TestCIPollerProcessPR_AliasDeduplication(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	// All three are aliases for "default" — should be deduped to one
-	h.Cfg.CI.ReviewTypes = []string{"default", "review", "general"}
-	h.Cfg.CI.Agents = []string{"codex"}
-	h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
-	h.stubProcessPRGit()
-	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
-
-	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
-		Number: 11, HeadRefOid: "dedup-head", BaseRefName: "main",
-	}, h.Cfg)
-	require.NoError(t, err, "processPR")
-
-	members := h.panelMembers(t, "acme/api", 11, "dedup-head")
-	require.Len(t, members, 1, "expected 1 member (deduped from 3 aliases)")
-	assert.Equal(t, "default", members[0].ReviewType)
+			members := h.panelMembers(t, "acme/api", 10, "head")
+			require.Len(t, members, 1)
+			assert.Equal(t, tc.want, members[0].ReviewType)
+		})
+	}
 }
 
 func TestCIPollerFindLocalRepo_AmbiguousRepoResolved(t *testing.T) {
@@ -3033,66 +3025,42 @@ func TestResolveCIMatrixMembersUsesPassedRepoConfigForAgentModelAndEvidence(t *t
 	assert.True(t, members[0].BinaryEvidence)
 }
 
-func TestResolveCIMatrixMembersUsesCustomTypeReasoning(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Cfg.DefaultAgent = "global-agent"
-	h.Poller.agentResolverFn = func(name string) (string, error) {
-		return name, nil
-	}
-	repoCfg := &config.RepoConfig{
-		Review: config.ReviewConfig{Types: map[string]config.ReviewTypeSpec{
-			"thermonuclear": {
-				Template:  "review.tmpl",
-				Reasoning: "maximum",
-			},
-		}},
-		CI: config.RepoCIConfig{
-			Agents:      []string{""},
-			ReviewTypes: []string{"thermonuclear"},
-		},
-	}
+func TestResolveCIMatrixMembersCustomTypeReasoning(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, ciReasoning, want string
+	}{
+		{"custom type reasoning applies", "", "", "maximum"},
+		{"invalid ci reasoning uses fallback", "codex", "invalid", "thorough"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
+			h.Cfg.DefaultAgent = "global-agent"
+			h.Poller.agentResolverFn = func(name string) (string, error) {
+				return name, nil
+			}
+			repoCfg := &config.RepoConfig{
+				Review: config.ReviewConfig{Types: map[string]config.ReviewTypeSpec{
+					"thermonuclear": {Template: "review.tmpl", Reasoning: "maximum"},
+				}},
+				CI: config.RepoCIConfig{
+					Agents:      []string{tc.agent},
+					ReviewTypes: []string{"thermonuclear"},
+					Reasoning:   tc.ciReasoning,
+				},
+			}
 
-	members, _, err := h.Poller.resolveCIMatrixMembers(
-		h.Repo, repoCfg, map[string]any{
-			"ci": map[string]any{
-				"agents": []any{""}, "review_types": []any{"thermonuclear"},
-			},
-		}, h.Cfg, "acme/api",
-	)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "maximum", members[0].Reasoning)
-}
-
-func TestResolveCIMatrixMembersInvalidCIReasoningUsesFallback(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	h.Poller.agentResolverFn = func(name string) (string, error) {
-		return name, nil
+			members, _, err := h.Poller.resolveCIMatrixMembers(
+				h.Repo, repoCfg, map[string]any{
+					"ci": map[string]any{
+						"agents": []any{tc.agent}, "review_types": []any{"thermonuclear"},
+					},
+				}, h.Cfg, "acme/api",
+			)
+			require.NoError(t, err)
+			require.Len(t, members, 1)
+			assert.Equal(t, tc.want, members[0].Reasoning)
+		})
 	}
-	repoCfg := &config.RepoConfig{
-		Review: config.ReviewConfig{Types: map[string]config.ReviewTypeSpec{
-			"thermonuclear": {
-				Template:  "review.tmpl",
-				Reasoning: "maximum",
-			},
-		}},
-		CI: config.RepoCIConfig{
-			Agents:      []string{"codex"},
-			ReviewTypes: []string{"thermonuclear"},
-			Reasoning:   "invalid",
-		},
-	}
-
-	members, _, err := h.Poller.resolveCIMatrixMembers(
-		h.Repo, repoCfg, map[string]any{
-			"ci": map[string]any{
-				"agents": []any{"codex"}, "review_types": []any{"thermonuclear"},
-			},
-		}, h.Cfg, "acme/api",
-	)
-	require.NoError(t, err)
-	require.Len(t, members, 1)
-	assert.Equal(t, "thorough", members[0].Reasoning)
 }
 
 func TestResolveMatrixMemberAgentBlankAgent(t *testing.T) {

@@ -1553,15 +1553,15 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "is not in this clone")
 }
 
-func TestHandleListJobsIDParsing(t *testing.T) {
+func TestJobIDQueryParsing(t *testing.T) {
 	server, _, _ := newTestServer(t)
-	for _, id := range []string{"abc", "10abc", "1.5"} {
-		t.Run("invalid_id_"+id, func(t *testing.T) {
-			rr := serveHuma(t, server, http.MethodGet,
-				"/api/jobs?id="+id, nil)
-			assert.GreaterOrEqual(t, rr.Code, 400,
-				"expected client error for invalid id %q", id)
-		})
+	for _, route := range []string{"/api/jobs?id=", "/api/job/output?job_id=", "/api/comments?job_id="} {
+		for _, id := range []string{"abc", "10abc", "1.5"} {
+			t.Run(route+id, func(t *testing.T) {
+				rr := serveHuma(t, server, http.MethodGet, route+id, nil)
+				assert.GreaterOrEqual(t, rr.Code, 400, "expected client error for invalid id %q", id)
+			})
+		}
 	}
 }
 

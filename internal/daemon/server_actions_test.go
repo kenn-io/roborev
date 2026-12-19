@@ -1059,127 +1059,53 @@ func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
 }
 
 func TestHandleCloseReview_BroadcastsEvent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-
-	// Create a completed job (which creates a review)
-	job := createTestJob(t, db, tmpDir, "abc123", "test")
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
-
-	// Subscribe to broadcaster before the close call
-	_, eventCh := server.broadcaster.Subscribe("")
-
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
-		JobID:  job.ID,
-		Closed: true,
-	}))
-
-	assert.Equal(http.StatusOK, w.Code)
-
-	// Verify event was broadcast with full metadata
-	select {
-	case event := <-eventCh:
-		assert.Equal("review.closed", event.Type)
-		assert.Equal(job.ID, event.JobID)
-		assert.NotEmpty(event.Repo)
-		assert.NotEmpty(event.RepoName)
-		assert.Equal("abc123", event.SHA)
-		assert.Equal("test", event.Agent)
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for review.closed event")
+	reviewJob := func(t *testing.T, db *storage.DB, dir string) *storage.ReviewJob {
+		return createTestJob(t, db, dir, "abc123", "test")
 	}
-}
+	for _, tc := range []struct {
+		name              string
+		create            func(*testing.T, *storage.DB, string) *storage.ReviewJob
+		closed            bool
+		wantType, wantSHA string
+		wantAgent         string
+	}{
+		{"close review", reviewJob, true, "review.closed", "abc123", "test"},
+		{"reopen review", reviewJob, false, "review.reopened", "abc123", "test"},
+		{"close goal review", createTestGoalReviewJob, true, "goal_review.closed", "goal-review-digest", ""},
+		{"reopen goal review", createTestGoalReviewJob, false, "goal_review.reopened", "goal-review-digest", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			server, db, tmpDir := newTestServer(t)
+			job := tc.create(t, db, tmpDir)
+			claimed, err := db.ClaimJob("worker-1")
+			require.NoError(t, err)
+			require.Equal(t, job.ID, claimed.ID)
+			require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+			if !tc.closed {
+				require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+			}
 
-func TestHandleCloseGoalReview_BroadcastsGoalReviewEvent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-	job := createTestGoalReviewJob(t, db, tmpDir)
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+			_, eventCh := server.broadcaster.Subscribe("")
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
+				JobID: job.ID, Closed: tc.closed,
+			}))
+			require.Equal(t, http.StatusOK, w.Code)
 
-	_, eventCh := server.broadcaster.Subscribe("")
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
-		JobID: job.ID, Closed: true,
-	}))
-	require.Equal(t, http.StatusOK, w.Code)
-
-	select {
-	case event := <-eventCh:
-		assert.Equal("goal_review.closed", event.Type)
-		assert.Equal(job.ID, event.JobID)
-		assert.NotEmpty(event.Repo)
-		assert.NotEmpty(event.RepoName)
-		assert.Equal("goal-review-digest", event.SHA)
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for goal_review.closed event")
-	}
-}
-
-func TestHandleCloseReview_BroadcastsReopenEvent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-
-	job := createTestJob(t, db, tmpDir, "reopen123", "test")
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
-
-	// Close first, then reopen
-	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
-
-	_, eventCh := server.broadcaster.Subscribe("")
-
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
-		JobID:  job.ID,
-		Closed: false,
-	}))
-
-	assert.Equal(http.StatusOK, w.Code)
-
-	select {
-	case event := <-eventCh:
-		assert.Equal("review.reopened", event.Type)
-		assert.Equal(job.ID, event.JobID)
-		assert.NotEmpty(event.Repo)
-		assert.NotEmpty(event.RepoName)
-		assert.Equal("reopen123", event.SHA)
-		assert.Equal("test", event.Agent)
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for review.reopened event")
-	}
-}
-
-func TestHandleReopenGoalReview_BroadcastsGoalReviewEvent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-	job := createTestGoalReviewJob(t, db, tmpDir)
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
-	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
-
-	_, eventCh := server.broadcaster.Subscribe("")
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
-		JobID: job.ID, Closed: false,
-	}))
-	require.Equal(t, http.StatusOK, w.Code)
-
-	select {
-	case event := <-eventCh:
-		assert.Equal("goal_review.reopened", event.Type)
-		assert.Equal(job.ID, event.JobID)
-		assert.NotEmpty(event.Repo)
-		assert.NotEmpty(event.RepoName)
-		assert.Equal("goal-review-digest", event.SHA)
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for goal_review.reopened event")
+			select {
+			case event := <-eventCh:
+				assert.Equal(tc.wantType, event.Type)
+				assert.Equal(job.ID, event.JobID)
+				assert.NotEmpty(event.Repo)
+				assert.NotEmpty(event.RepoName)
+				assert.Equal(tc.wantSHA, event.SHA)
+				if tc.wantAgent != "" {
+					assert.Equal(tc.wantAgent, event.Agent)
+				}
+			case <-time.After(time.Second):
+				require.FailNow(t, "timed out waiting for "+tc.wantType+" event")
+			}
+		})
 	}
 }
 
@@ -1249,18 +1175,6 @@ func TestHandleEnqueue_BroadcastsEvent(t *testing.T) {
 		assert.Equal("test", event.Agent)
 	case <-time.After(time.Second):
 		require.FailNow(t, "timed out waiting for job.enqueued event")
-	}
-}
-
-func TestHandleListCommentsJobIDParsing(t *testing.T) {
-	server, _, _ := newTestServer(t)
-	for _, id := range []string{"abc", "10abc", "1.5"} {
-		t.Run("invalid_id_"+id, func(t *testing.T) {
-			rr := serveHuma(t, server, http.MethodGet,
-				"/api/comments?job_id="+id, nil)
-			assert.GreaterOrEqual(t, rr.Code, 400,
-				"expected client error for invalid id %q", id)
-		})
 	}
 }
 

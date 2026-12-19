@@ -528,31 +528,37 @@ func TestResolveCommand(t *testing.T) {
 	assert.NotEmpty(t, cmd)
 }
 
-func TestHookRunnerFiresHooks(t *testing.T) {
-	tmpDir := t.TempDir()
-	markerFile := filepath.Join(tmpDir, "hook-fired")
+func TestHookRunnerFiresOnlyMatchingHooks(t *testing.T) {
+	for _, tc := range []struct {
+		eventType string
+		wantFired bool
+	}{
+		{"review.completed", true},
+		{"review.failed", false},
+	} {
+		t.Run(tc.eventType, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			markerFile := filepath.Join(tmpDir, "hook-fired")
+			cfg := &config.Config{
+				Hooks: []config.HookConfig{
+					{Event: "review.completed", Command: touchCmd(markerFile)},
+				},
+			}
+			hr, broadcaster := setupRunner(t, cfg)
 
-	cfg := &config.Config{
-		Hooks: []config.HookConfig{
-			{Event: "review.completed", Command: touchCmd(markerFile)},
-		},
+			broadcaster.Broadcast(Event{
+				Type: tc.eventType, TS: time.Now(), JobID: 1, Repo: tmpDir,
+				RepoName: "test", SHA: "abc123", Agent: "test", Verdict: "P",
+			})
+
+			hr.WaitUntilIdle()
+			if tc.wantFired {
+				assert.FileExists(t, markerFile)
+			} else {
+				assert.NoFileExists(t, markerFile, "hook should not fire for a non-matching event")
+			}
+		})
 	}
-
-	hr, broadcaster := setupRunner(t, cfg)
-
-	broadcaster.Broadcast(Event{
-		Type:     "review.completed",
-		TS:       time.Now(),
-		JobID:    1,
-		Repo:     tmpDir,
-		RepoName: "test",
-		SHA:      "abc123",
-		Agent:    "test",
-		Verdict:  "P",
-	})
-
-	hr.WaitUntilIdle()
-	assert.FileExists(t, markerFile)
 }
 
 func TestHookRunnerGoalReviewEvents(t *testing.T) {
@@ -636,34 +642,6 @@ func TestHookRunnerWorkingDirectory(t *testing.T) {
 		equal = strings.EqualFold(got, want)
 	}
 	assert.True(t, equal, "hook ran in %q, want %q", got, want)
-}
-
-func TestHookRunnerNoMatchDoesNotFire(t *testing.T) {
-	tmpDir := t.TempDir()
-	markerFile := filepath.Join(tmpDir, "should-not-exist")
-
-	cfg := &config.Config{
-		Hooks: []config.HookConfig{
-			{Event: "review.completed", Command: touchCmd(markerFile)},
-		},
-	}
-
-	hr, broadcaster := setupRunner(t, cfg)
-
-	// Send a failed event - hook is only for completed
-	broadcaster.Broadcast(Event{
-		Type:     "review.failed",
-		TS:       time.Now(),
-		JobID:    1,
-		Repo:     tmpDir,
-		RepoName: "test",
-		SHA:      "abc",
-		Agent:    "test",
-		Error:    "fail",
-	})
-
-	hr.WaitUntilIdle()
-	require.NoFileExists(t, markerFile, "hook should not have fired for non-matching event")
 }
 
 func TestHookRunnerBranchFilter(t *testing.T) {
