@@ -588,6 +588,12 @@ export function createJobsStore(opts: JobsStoreOptions) {
               .filter((job) => !existingIds.has(job.id))
               .slice(0, remaining);
             jobs = [...jobs, ...fresh];
+            // A refresh can evict the reviewers while the panel stays expanded.
+            for (const job of fresh) {
+              const run = job.panel_run_uuid;
+              if (run && isPanelParent(job) && isPanelExpanded(run))
+                ensurePanelMembers(run);
+            }
             if (retained.length) {
               retained = result.has_more
                 ? retained.filter(
@@ -1011,13 +1017,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       if (highlightedMember) highlightedJobId = job.id;
     }
     expandedPanels = { ...expandedPanels, [runUuid]: !open };
-    if (
-      !open &&
-      panelMembers[runUuid] === undefined &&
-      loadingMembers[runUuid] !== true
-    ) {
-      fetchPanelMembers(runUuid);
-    }
+    if (!open) ensurePanelMembers(runUuid);
   }
 
   function ensurePanelMembers(runUuid: string): void {

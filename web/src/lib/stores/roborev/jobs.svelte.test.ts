@@ -2127,6 +2127,32 @@ describe("createJobsStore panel expansion", () => {
     return { promise, resolve };
   }
 
+  it("reloads reviewers when an expanded panel returns on the next page", async () => {
+    const parent = makePanelParent(10);
+    const members = [makeMember(11, "run-10", 0), makeMember(12, "run-10", 1)];
+    const rows = [parent];
+    const listJobs = async (query: ListJobsParams) =>
+      query.panel_run ? { jobs: [parent, ...members] } : jobsPage(rows, query);
+    const store = createJobsStore({
+      pageSize: 1,
+      api: { listJobs } as never,
+      navigate: vi.fn(),
+    });
+    await loadJobs(store);
+    store.togglePanel(parent);
+    await vi.waitFor(() =>
+      expect(store.getPanelMembers("run-10")).toHaveLength(2),
+    );
+    rows.unshift(makeJob(14));
+    await loadJobs(store);
+    expect(store.getVisibleJobs()).toEqual([rows[0]]);
+    await loadMoreJobs(store);
+    expect(store.isPanelExpanded("run-10")).toBe(true);
+    await vi.waitFor(() =>
+      expect(store.getVisibleJobs()).toEqual([...rows, ...members]),
+    );
+  });
+
   it("retains the synthesis once for its focused reviewer and opener, only in the same scope", async () => {
     const parent = makePanelParent(10);
     const members = [makeMember(11, "run-10", 0), makeMember(12, "run-10", 1)];
