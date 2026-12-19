@@ -2,7 +2,7 @@
 type: Guide
 title: Engineering with Superpowers and Kata
 description: Help agents carry intent through a tracked, reviewed, and verified implementation.
-generated: {by: unknown/unknown, at: '2026-12-03T02:29:43Z'}
+generated: {by: human:rodboev, at: '2026-12-03T02:29:43Z'}
 ---
 
 Check that a specification, its implementation plan, and open Kata tasks agree
