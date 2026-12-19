@@ -170,11 +170,7 @@ func (c *workerTestContext) exhaustRetries(t *testing.T, job *storage.ReviewJob,
 
 func (c *workerTestContext) assertJobPendingCancel(t *testing.T, jobID int64, expected bool) {
 	t.Helper()
-	if got := c.Pool.IsJobPendingCancel(jobID); got != expected {
-		assert.Condition(t, func() bool {
-			return false
-		}, "IsJobPendingCancel(%d) = %v, want %v", jobID, got, expected)
-	}
+	assert.Equal(t, expected, c.Pool.IsJobPendingCancel(jobID), "IsJobPendingCancel(%d)", jobID)
 }
 
 // assertJobStatus fetches the job by ID and asserts its status matches want.
@@ -293,11 +289,7 @@ func TestWorkerPoolPendingCancellationAfterDBCancel(t *testing.T) {
 	job := tc.createAndClaimJob(t, "api-cancel-race", testWorkerID)
 
 	// Simulate the API path: db.CancelJob first
-	if err := tc.DB.CancelJob(job.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "db.CancelJob failed: %v", err)
-	}
+	require.NoError(t, tc.DB.CancelJob(job.ID), "db.CancelJob failed")
 
 	jobAfterDBCancel := tc.assertJobStatus(t, job.ID, storage.JobStatusCanceled)
 	require.NotEmpty(t, jobAfterDBCancel.WorkerID)
@@ -529,11 +521,7 @@ func TestWorkerPoolCancelJobFinishedDuringWindow(t *testing.T) {
 	tc := newWorkerTestContext(t, 1)
 	job := tc.createAndClaimJob(t, "finish-window", testWorkerID)
 
-	if err := testutil.CompleteReviewFixture(tc.DB, job.ID, "test", "prompt", "output"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
+	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "test", "prompt", "output"), "CompleteJob failed")
 
 	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 

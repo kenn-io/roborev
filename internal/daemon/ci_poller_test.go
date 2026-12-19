@@ -1612,11 +1612,7 @@ func TestCIPollerProcessPR_WhitespaceReasoning(t *testing.T) {
 	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	if err := os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"   \"\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"   \"\n"), 0o644), "write .roborev.toml")
 
 	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
 		Number: 50, HeadRefOid: "whitespace-reasoning-sha", BaseRefName: "main",
@@ -1633,11 +1629,7 @@ func TestCIPollerProcessPR_InvalidReasoning(t *testing.T) {
 	h := newProcessPRHarness(t, "git@github.com:acme/api.git")
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	if err := os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"invalid\"\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nreasoning = \"invalid\"\n"), 0o644), "write .roborev.toml")
 	statuses := h.CaptureCommitStatuses()
 
 	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
@@ -2124,26 +2116,16 @@ func TestCIPollerFindOrCloneRepo_ReusesExistingDir(t *testing.T) {
 	// Pre-create the clone directory with a git repo (simulates
 	// leftover from a previous run where DB was wiped).
 	clonePath := filepath.Join(dataDir, "clones", "acme", "leftover")
-	if err := os.MkdirAll(clonePath, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "mkdir: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(clonePath, 0o755), "mkdir")
 	cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", clonePath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "git init: %s: %s", err, out)
-	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git init: %s", out)
 	cmd = exec.CommandContext(t.Context(),
 		"git", "-C", clonePath, "remote", "add",
 		"origin", "https://github.com/acme/leftover.git",
 	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "git remote add: %s: %s", err, out)
-	}
+	out, err = cmd.CombinedOutput()
+	require.NoError(t, err, "git remote add: %s", out)
 
 	// gitCloneFn should NOT be called since dir already exists
 	p.gitCloneFn = func(
@@ -2204,27 +2186,15 @@ func TestCIPollerFindOrCloneRepo_InvalidExistingDir(t *testing.T) {
 			name:     "empty dir is re-cloned",
 			repoName: "acme/empty",
 			setupFs: func(t *testing.T, _ string, p string) {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(p, 0o755), "mkdir")
 			},
 		},
 		{
 			name:     "non-git dir is re-cloned",
 			repoName: "acme/notgit",
 			setupFs: func(t *testing.T, _ string, p string) {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
-				if err := os.WriteFile(filepath.Join(p, "README.md"), []byte("not a repo"), 0o644); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "write: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(p, 0o755), "mkdir")
+				require.NoError(t, os.WriteFile(filepath.Join(p, "README.md"), []byte("not a repo"), 0o644), "write")
 			},
 		},
 		{
@@ -2232,56 +2202,31 @@ func TestCIPollerFindOrCloneRepo_InvalidExistingDir(t *testing.T) {
 			repoName: "acme/filerepo",
 			setupFs: func(t *testing.T, dataDir string, p string) {
 				parentDir := filepath.Join(dataDir, "clones", "acme")
-				if err := os.MkdirAll(parentDir, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
-				if err := os.WriteFile(p, []byte("oops"), 0o644); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "write: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(parentDir, 0o755), "mkdir")
+				require.NoError(t, os.WriteFile(p, []byte("oops"), 0o644), "write")
 			},
 		},
 		{
 			name:     "mismatched origin is re-cloned",
 			repoName: "acme/mismatch",
 			setupFs: func(t *testing.T, _ string, p string) {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(p, 0o755), "mkdir")
 				cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", p)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "git init: %s: %s", err, out)
-				}
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "git init: %s", out)
 				cmd = exec.CommandContext(t.Context(), "git", "-C", p, "remote", "add", "origin", "https://github.com/other/repo.git")
-				if out, err := cmd.CombinedOutput(); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "git remote add: %s: %s", err, out)
-				}
+				out, err = cmd.CombinedOutput()
+				require.NoError(t, err, "git remote add: %s", out)
 			},
 		},
 		{
 			name:     "missing origin is re-cloned",
 			repoName: "acme/noorigin",
 			setupFs: func(t *testing.T, _ string, p string) {
-				if err := os.MkdirAll(p, 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "mkdir: %v", err)
-				}
+				require.NoError(t, os.MkdirAll(p, 0o755), "mkdir")
 				cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", p)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, "git init: %s: %s", err, out)
-				}
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "git init: %s", out)
 			},
 		},
 	}
@@ -2316,20 +2261,14 @@ func TestCloneRemoteMatches(t *testing.T) {
 	t.Run("matching origin", func(t *testing.T) {
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 		cmd = exec.CommandContext(t.Context(),
 			"git", "-C", dir, "remote", "add",
 			"origin", "https://github.com/acme/match.git",
 		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git remote add: %s: %s", err, out)
-		}
+		out, err = cmd.CombinedOutput()
+		require.NoError(t, err, "git remote add: %s", out)
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/match", "")
 		require.NoError(t, err)
@@ -2339,11 +2278,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 	t.Run("missing origin returns false nil", func(t *testing.T) {
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
 		require.NoError(t, err)
@@ -2353,20 +2289,14 @@ func TestCloneRemoteMatches(t *testing.T) {
 	t.Run("mismatched origin returns false nil", func(t *testing.T) {
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 		cmd = exec.CommandContext(t.Context(),
 			"git", "-C", dir, "remote", "add",
 			"origin", "https://github.com/other/repo.git",
 		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git remote add: %s: %s", err, out)
-		}
+		out, err = cmd.CombinedOutput()
+		require.NoError(t, err, "git remote add: %s", out)
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/different", "")
 		require.NoError(t, err)
@@ -2388,17 +2318,10 @@ func TestCloneRemoteMatches(t *testing.T) {
 		// as no-origin (false, nil), not an operational error.
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 		cfgPath := filepath.Join(dir, ".git", "config")
-		if err := os.Remove(cfgPath); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "remove .git/config: %v", err)
-		}
+		require.NoError(t, os.Remove(cfgPath), "remove .git/config")
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
 		require.NoError(t, err)
@@ -2410,21 +2333,12 @@ func TestCloneRemoteMatches(t *testing.T) {
 		// failure, not a missing-origin signal.
 		dir := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), "git", "init", "-b", "main", dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git init: %s: %s", err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git init: %s", out)
 		cfgPath := filepath.Join(dir, ".git", "config")
-		if err := os.WriteFile(
-			cfgPath, []byte("<<<bad config>>>"), 0o644,
-		); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "write corrupt config: %v", err)
-		}
+		require.NoError(t, os.WriteFile(cfgPath, []byte("<<<bad config>>>"), 0o644), "write corrupt config")
 
-		_, err := cloneRemoteMatches(t.Context(), dir, "acme/any", "")
+		_, err = cloneRemoteMatches(t.Context(), dir, "acme/any", "")
 		require.Error(t, err)
 	})
 
@@ -2446,11 +2360,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 		for _, args := range cmds {
 			cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "%v: %s: %s", args, err, out)
-			}
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%v: %s", args, out)
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/rewritten", "")
@@ -2466,11 +2377,8 @@ func TestCloneRemoteMatches(t *testing.T) {
 		}
 		for _, args := range cmds {
 			cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "%v: %s: %s", args, err, out)
-			}
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%v: %s", args, out)
 		}
 
 		ok, err := cloneRemoteMatches(t.Context(), dir, "acme/enterprise", "https://ghe.example.com/api/v3/")
@@ -2581,11 +2489,8 @@ func TestEnsureCloneRemoteURL_RedactsCredentialedMismatch(t *testing.T) {
 	}
 	for _, args := range cmds {
 		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "%v: %s: %s", args, err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%v: %s", args, out)
 	}
 
 	err := ensureCloneRemoteURL(t.Context(), dir, "acme/api", "https://ghe.example.com/api/v3/")
@@ -2703,11 +2608,7 @@ func TestCIPollerProcessPR_RepoOverrides(t *testing.T) {
 	h.stubProcessPRGit()
 	h.Poller.mergeBaseFn = func(_, _, _ string) (string, error) { return "base-sha", nil }
 
-	if err := os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nagents = [\"codex\"]\nreview_types = [\"review\"]\nreasoning = \"fast\"\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(h.RepoPath+"/.roborev.toml", []byte("[ci]\nagents = [\"codex\"]\nreview_types = [\"review\"]\nreasoning = \"fast\"\n"), 0o644), "write .roborev.toml")
 
 	err := h.Poller.processPR(t.Context(), "acme/api", ghPR{
 		Number: 99, HeadRefOid: "repo-override-sha", BaseRefName: "main",
@@ -2855,11 +2756,7 @@ func initGitRepoWithOrigin(t *testing.T) (dir string, runGit func(args ...string
 	runGit("init", "-b", "main")
 	runGit("config", "user.email", "test@test.com")
 	runGit("config", "user.name", "Test")
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("init"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write README.md: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("init"), 0o644), "write README.md")
 	runGit("add", "-A")
 	runGit("commit", "-m", "initial")
 	runGit("remote", "add", "origin", dir)
@@ -2872,12 +2769,8 @@ func TestLoadCIRepoConfig_LoadsFromDefaultBranch(t *testing.T) {
 	dir, runGit := initGitRepoWithOrigin(t)
 
 	// Commit .roborev.toml on main with CI agents override
-	if err := os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[ci]\nagents = [\"claude\"]\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
+		[]byte("[ci]\nagents = [\"claude\"]\n"), 0o644), "write .roborev.toml")
 	runGit("add", ".roborev.toml")
 	runGit("commit", "-m", "add config")
 	runGit("fetch", "origin")
@@ -2893,12 +2786,8 @@ func TestLoadCIRepoConfig_FallsBackWhenNoConfigOnDefaultBranch(t *testing.T) {
 	dir, _ := initGitRepoWithOrigin(t)
 
 	// No .roborev.toml on origin/main, but put one in the working tree
-	if err := os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[ci]\nagents = [\"codex\"]\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
+		[]byte("[ci]\nagents = [\"codex\"]\n"), 0o644), "write .roborev.toml")
 
 	repoConfig, err := loadCIRepoConfig(dir)
 	require.NoError(t, err, "loadCIRepoConfig")
@@ -2911,23 +2800,15 @@ func TestLoadCIRepoConfig_PropagatesParseError(t *testing.T) {
 	dir, runGit := initGitRepoWithOrigin(t)
 
 	// Commit invalid TOML on main
-	if err := os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("this is not valid toml [[["), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
+		[]byte("this is not valid toml [[["), 0o644), "write .roborev.toml")
 	runGit("add", ".roborev.toml")
 	runGit("commit", "-m", "add bad config")
 	runGit("fetch", "origin")
 
 	// Also put valid config in working tree -- should NOT be used
-	if err := os.WriteFile(filepath.Join(dir, ".roborev.toml"),
-		[]byte("[ci]\nagents = [\"codex\"]\n"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".roborev.toml"),
+		[]byte("[ci]\nagents = [\"codex\"]\n"), 0o644), "write .roborev.toml")
 
 	repoConfig, err := loadCIRepoConfig(dir)
 	require.Error(t, err, "expected parse error, got cfg=%+v", repoConfig.Config)
@@ -3739,14 +3620,10 @@ func TestCIPollerProcessPR_RepoEmptyReviewsDisables(
 	// Repo config with empty [ci.reviews] disables reviews
 	repoConfig := "[ci]\n" +
 		"[ci.reviews]\n"
-	if err := os.WriteFile(
+	require.NoError(t, os.WriteFile(
 		filepath.Join(h.RepoPath, ".roborev.toml"),
 		[]byte(repoConfig), 0o644,
-	); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write .roborev.toml: %v", err)
-	}
+	), "write .roborev.toml")
 
 	err := h.Poller.processPR(
 		t.Context(), "acme/api",
