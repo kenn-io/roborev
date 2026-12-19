@@ -1977,10 +1977,6 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 }
 
 func TestFixJobDirectUnbornHead(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	t.Run("agent creates first commit", func(t *testing.T) {
 		// Create a fresh git repo with no commits (unborn HEAD)
 		dir := t.TempDir()
@@ -2057,10 +2053,6 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 }
 
 func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	dir := t.TempDir()
 	for _, args := range [][]string{
 		{"init"},
@@ -4525,10 +4517,6 @@ func TestFixJobDirect_RetryClassifiesAgentLimit(t *testing.T) {
 	// uncommitted changes: once for the fix, once with commit
 	// instructions. A quota or session-limit error on that second
 	// call must produce *agentLimitError, not a swallowed warning.
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	dir := t.TempDir()
 	for _, args := range [][]string{
 		{"init"},

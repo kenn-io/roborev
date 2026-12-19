@@ -37,9 +37,6 @@ type TestGitRepo struct {
 // newTestGitRepo creates and initializes a temporary git repository.
 func newTestGitRepo(t *testing.T) *TestGitRepo {
 	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
 	repo := testutil.NewGitRepo(t)
 	return &TestGitRepo{TestRepo: repo, Dir: repo.Path(), t: t}
 }

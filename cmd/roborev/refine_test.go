@@ -530,10 +530,6 @@ func chdirForTest(t *testing.T, dir string) {
 }
 
 func TestValidateRefineContext_SinceIgnoresUpstreamMissing(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	// --since provides the merge base explicitly, so an unfetched or
 	// missing @{upstream} must not block a valid --since invocation.
 	repo := testutil.InitTestRepo(t)
@@ -555,10 +551,6 @@ func TestValidateRefineContext_SinceIgnoresUpstreamMissing(t *testing.T) {
 }
 
 func TestValidateRefineContext_UpstreamMissingErrorsWithoutSince(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	// Without --since, a configured-but-unfetched upstream must surface
 	// as UpstreamMissingError rather than silently falling back to the
 	// repository default branch (which could yield the wrong range).
@@ -578,10 +570,6 @@ func TestValidateRefineContext_UpstreamMissingErrorsWithoutSince(t *testing.T) {
 }
 
 func TestValidateRefineContext_PrefersNonOriginUpstream(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	// Fork workflow: origin (stale fork) lags behind upstream (real repo).
 	// Feature branch tracks upstream/main. validateRefineContext must
 	// pick upstream/main as the base so commits already merged upstream
@@ -618,10 +606,6 @@ func TestValidateRefineContext_PrefersNonOriginUpstream(t *testing.T) {
 }
 
 func TestValidateRefineContext_RefusesLocalMainTrackingNonOriginUpstream(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	// Local main tracking upstream/main must still hit the "refusing to
 	// refine on main" guardrail even though base is "upstream/main"
 	// (not "origin/main"). Regression for IsOnBaseBranch's non-origin
@@ -641,10 +625,6 @@ func TestValidateRefineContext_RefusesLocalMainTrackingNonOriginUpstream(t *test
 }
 
 func TestCommitWithHookRetrySucceeds(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	repo := testutil.InitTestRepo(t)
 
 	repo.WriteNamedHook("pre-commit", `#!/bin/sh
@@ -677,10 +657,6 @@ exit 0
 }
 
 func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	repo := testutil.InitTestRepo(t)
 
 	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644); err != nil {
@@ -745,10 +721,6 @@ func TestRefinePatchPreservesGlobalLineEndings(t *testing.T) {
 }
 
 func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
 	submoduleSource := newTestGitRepo(t)
 	markerPath := filepath.Join(t.TempDir(), "post-checkout.marker")
@@ -790,10 +762,6 @@ func TestCreateRefineWorktreeInitializesSubmoduleResolvedFromUserGitConfig(t *te
 }
 
 func TestCreateRefineWorktreeIgnoresInheritedGitEnvironment(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
 	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
@@ -811,10 +779,6 @@ func TestCreateRefineWorktreeIgnoresInheritedGitEnvironment(t *testing.T) {
 }
 
 func TestCreateRefineWorktreeDoesNotRunUserHooksOnWorktreeAdd(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
 	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "parent\n", "parent base")
@@ -836,10 +800,6 @@ func TestCreateRefineWorktreeDoesNotRunUserHooksOnWorktreeAdd(t *testing.T) {
 }
 
 func TestUserConfigRunnerCredentialHelper(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
 	storePath := filepath.Join(t.TempDir(), "credentials")
 	store := "https://synthetic-user:synthetic-password@credential-test.invalid/private/repo.git\n"
@@ -857,10 +817,6 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 }
 
 func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="synthetic"`)
 		w.Header().Set("Connection", "close")
@@ -904,10 +860,6 @@ func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
 }
 
 func TestChangedRefineSubmodulesDetectsDirtySubmoduleIgnoredByParentStatus(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -934,10 +886,6 @@ func TestChangedRefineSubmodulesDetectsDirtySubmoduleIgnoredByParentStatus(t *te
 }
 
 func TestChangedRefineSubmodulesDetectsGitlinkOnlyChange(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -959,10 +907,6 @@ func TestChangedRefineSubmodulesDetectsGitlinkOnlyChange(t *testing.T) {
 }
 
 func TestChangedRefineSubmodulesDetectsGitmodulesOnlyChange(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -983,10 +927,6 @@ func TestChangedRefineSubmodulesDetectsGitmodulesOnlyChange(t *testing.T) {
 }
 
 func TestCommitWithHookRetryDoesNotRunHookFixAgentWithSubmodules(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -1014,10 +954,6 @@ exit 1
 }
 
 func TestCommitWithHookRetryRestoresSubmoduleGitlinkFromFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -1052,10 +988,6 @@ exit 1
 }
 
 func TestCommitWithHookRetryRestoresSubmoduleWorktreeFromFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -1092,10 +1024,6 @@ exit 1
 }
 
 func TestCommitWithHookRetryRestoresNewSubmoduleFromFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -1129,10 +1057,6 @@ exit 1
 }
 
 func TestCommitWithHookRetryPreservesExistingPathFromFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	newSubmoduleSHA := submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -1169,10 +1093,6 @@ exit 1
 }
 
 func TestCommitWithHookRetryPreservesGitmodulesWithoutPriorGitlinks(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -1208,10 +1128,6 @@ exit 1
 }
 
 func TestCommitWithHookRetryRestoresGitmodulesOnlyFailedHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	require.NoError(t, os.WriteFile(filepath.Join(parent.Dir, ".git", "hooks", "pre-commit"), []byte(`#!/bin/sh
@@ -1241,10 +1157,6 @@ exit 1
 }
 
 func TestCommitWithHookRetryRollsBackIndexedGitmodulesFromSuccessfulHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	parent := newTestGitRepo(t)
 	parent.CommitFile("parent.txt", "base\n", "parent base")
 	headBefore := parent.Run("rev-parse", "HEAD")
@@ -1267,10 +1179,6 @@ exit 0
 }
 
 func TestCommitWithHookRetryRollsBackSubmoduleGitlinkFromSuccessfulHook(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	submoduleSource := newTestGitRepo(t)
 	submoduleSource.CommitFile("sub.txt", "base\n", "submodule base")
 
@@ -1298,10 +1206,6 @@ exit 0
 }
 
 func TestCommitWithHookRetryExhausted(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	repo := testutil.InitTestRepo(t)
 
 	repo.WriteNamedHook("pre-commit",
@@ -1318,10 +1222,6 @@ func TestCommitWithHookRetryExhausted(t *testing.T) {
 }
 
 func TestCommitWithHookRetrySkipsNonHookError(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	repo := testutil.InitTestRepo(t)
 
 	testAgent := agent.NewTestAgent()
@@ -1333,10 +1233,6 @@ func TestCommitWithHookRetrySkipsNonHookError(t *testing.T) {
 }
 
 func TestCommitWithHookRetrySkipsAddPhaseError(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	repo := testutil.InitTestRepo(t)
 
 	repo.WriteNamedHook("pre-commit", "#!/bin/sh\nexit 0\n")
@@ -1360,10 +1256,6 @@ func TestCommitWithHookRetrySkipsAddPhaseError(t *testing.T) {
 }
 
 func TestCommitWithHookRetrySkipsCommitPhaseNonHookError(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-
 	repo := testutil.InitTestRepo(t)
 
 	repo.WriteNamedHook("pre-commit", "#!/bin/sh\nexit 0\n")
