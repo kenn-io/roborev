@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { compilationStub } from "./embed-assets";
+import { childExit, pollDaemonRuntime, stopProcessTree } from "./process-utils";
 
 interface RuntimeRecord {
   metadata?: Record<string, string>;
@@ -50,9 +51,11 @@ export async function runBrowserTests(): Promise<number> {
         await closeServer(controlServer);
       }
       if (activeRestart) await activeRestart.catch(() => undefined);
-      await Promise.all(Array.from(commands, stop));
+      await Promise.all(
+        Array.from(commands, (child) => stopProcessTree(child)),
+      );
       if (daemon) {
-        await stop(daemon);
+        await stopProcessTree(daemon);
       }
       if (assetsEmbedded) {
         await run("bun", ["run", "assets:restore"], webRoot);
@@ -157,7 +160,7 @@ export async function runBrowserTests(): Promise<number> {
       }
       activeRestart = (async () => {
         assertRunning();
-        if (daemon) await stop(daemon);
+        if (daemon) await stopProcessTree(daemon);
         assertRunning();
         daemon = startDaemon();
         const restartedOrigin = await waitForBrowserOrigin(dataDir, daemon);
@@ -197,7 +200,7 @@ export async function runBrowserTests(): Promise<number> {
     );
     if (remoteResult !== 0) return remoteResult;
 
-    if (daemon) await stop(daemon);
+    if (daemon) await stopProcessTree(daemon);
     assertRunning();
     await writeFile(
       config,
@@ -333,14 +336,13 @@ async function waitForBrowserOrigin(
     throw new Error("browser test daemon did not start");
   }
   const runtime = join(dataDir, "runtime", `daemon.${daemon.pid}.json`);
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    if (daemon.exitCode !== null || daemon.signalCode !== null) {
-      throw new Error(
-        "browser test daemon exited before publishing runtime metadata",
-      );
-    }
-    try {
+  return pollDaemonRuntime({
+    timeoutMs: 20_000,
+    isExited: () => daemon.exitCode !== null || daemon.signalCode !== null,
+    exitedMessage:
+      "browser test daemon exited before publishing runtime metadata",
+    timeoutMessage: "timed out waiting for the browser test daemon",
+    async read() {
       const record = JSON.parse(
         await readFile(runtime, "utf8"),
       ) as RuntimeRecord;
@@ -349,61 +351,9 @@ async function waitForBrowserOrigin(
         const ping = await fetch(`${origin}/api/ping`);
         if (ping.ok) return origin;
       }
-    } catch {
-      // Runtime publication and listener startup are both asynchronous.
-    }
-    await delay(25);
-  }
-  throw new Error("timed out waiting for the browser test daemon");
-}
-
-async function stop(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  signalProcessTree(child, "SIGTERM");
-  if (await exitsWithin(child, 3_000)) return;
-  signalProcessTree(child, "SIGKILL");
-  await exitsWithin(child, 1_000);
-}
-
-function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (!child.pid) return;
-  if (process.platform === "win32") {
-    const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-      stdio: "ignore",
-    });
-    killer.unref();
-    return;
-  }
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
-    // The process group may have exited between the state check and signal.
-  }
-}
-
-function exitsWithin(
-  child: ChildProcess,
-  milliseconds: number,
-): Promise<boolean> {
-  return Promise.race([
-    childExit(child).then(() => true),
-    delay(milliseconds).then(() => false),
-  ]);
-}
-
-function childExit(child: ChildProcess): Promise<number> {
-  return new Promise((resolveExit) => {
-    if (child.exitCode !== null) {
-      resolveExit(child.exitCode);
-      return;
-    }
-    child.once("error", () => resolveExit(1));
-    child.once("exit", (code) => resolveExit(code ?? 1));
+      return undefined;
+    },
   });
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 }
 
 const entrypoint = process.argv[1];

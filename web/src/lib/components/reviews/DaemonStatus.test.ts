@@ -5,10 +5,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/svelte";
-import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { makeTestAppRuntime } from "../../testing/runtime";
 import { createDaemonStore as createRealDaemonStore } from "../../stores/roborev/daemon.svelte";
 import DaemonStatus from "./DaemonStatus.svelte";
 
@@ -162,7 +160,6 @@ describe("DaemonStatus", () => {
   });
 
   describe("Check again", () => {
-    let runtime: ReturnType<typeof makeTestAppRuntime>;
     let agents: boolean;
     let automaticAgents: boolean | undefined;
     let recheck: ReturnType<typeof vi.fn>;
@@ -186,7 +183,6 @@ describe("DaemonStatus", () => {
       const store = createRealDaemonStore({
         getStatus: vi.fn(async () => status()) as never,
         recheckAgents: recheck as never,
-        runtime,
       });
       state.daemon = store as never;
       store.checkHealth();
@@ -197,14 +193,9 @@ describe("DaemonStatus", () => {
     const button = () => screen.queryByRole("button", { name: /Check/ });
 
     beforeEach(() => {
-      runtime = makeTestAppRuntime();
       agents = false;
       automaticAgents = undefined;
       recheck = vi.fn().mockResolvedValue({});
-    });
-
-    afterEach(async () => {
-      await Effect.runPromise(runtime.disposeEffect);
     });
 
     it("shows the button only without an agent for a local browser", async () => {

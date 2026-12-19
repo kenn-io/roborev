@@ -1,6 +1,5 @@
 import { appPath } from "../base-path";
 import type { SessionCapabilities } from "../api/session";
-import type { OwnedAppRuntime } from "../runtime/runtime";
 import {
   createDaemonStore,
   type DaemonStore,
@@ -17,17 +16,17 @@ import {
   type ReviewStore,
   type ReviewStoreOptions as NativeReviewStoreOptions,
 } from "./roborev/review.svelte";
-import { makeRoborevOwner } from "./roborev/workflow";
+import { createRoborevWorkflow, makeRoborevOwner } from "./roborev/workflow";
 
 export function getSelectedJob(
   stores: ReviewStores,
   jobId: number | undefined,
 ) {
   if (jobId === undefined) return undefined;
-  const job =
+  return (
     stores.roborevJobs?.getVisibleJobs().find((job) => job.id === jobId) ??
-    stores.roborevReview?.getSelectedJob();
-  return job;
+    stores.roborevReview?.getSelectedJob()
+  );
 }
 
 export interface ReviewStores {
@@ -36,10 +35,10 @@ export interface ReviewStores {
   roborevReview: ReviewStore;
   roborevLog: LogStore;
   getCapabilities: () => SessionCapabilities;
+  dispose: () => void;
 }
 
 export interface ReviewStoreOptions {
-  runtime: OwnedAppRuntime;
   daemonStatus?: DaemonStoreOptions["getStatus"];
   jobsApi?: JobsStoreOptions["api"];
   reviewApi?: NativeReviewStoreOptions["api"];
@@ -50,9 +49,10 @@ export interface ReviewStoreOptions {
 }
 
 export function createReviewStores(options: ReviewStoreOptions): ReviewStores {
+  const workflow = createRoborevWorkflow();
   const owner = makeRoborevOwner("native-reviews");
   const shared = {
-    runtime: options.runtime,
+    workflow,
     ...(options.onError !== undefined && { onError: options.onError }),
   };
 
@@ -60,7 +60,6 @@ export function createReviewStores(options: ReviewStoreOptions): ReviewStores {
     ...(options.daemonStatus !== undefined && {
       getStatus: options.daemonStatus,
     }),
-    runtime: options.runtime,
     initiallyAvailable: options.daemonInitiallyAvailable,
   });
   const roborevJobs = createJobsStore({
@@ -72,7 +71,7 @@ export function createReviewStores(options: ReviewStoreOptions): ReviewStores {
   const roborevReview = createReviewStore({
     ...(options.reviewApi !== undefined && { api: options.reviewApi }),
     owner,
-    refreshJobs: roborevJobs.loadJobsEffect,
+    refreshJobs: roborevJobs.loadJobs,
     ...shared,
   });
   const roborevLog = createLogStore({
@@ -86,5 +85,11 @@ export function createReviewStores(options: ReviewStoreOptions): ReviewStores {
     roborevReview,
     roborevLog,
     getCapabilities: options.getCapabilities,
+    dispose: () => {
+      roborevJobs.dispose();
+      roborevReview.dispose();
+      roborevLog.dispose();
+      workflow.dispose();
+    },
   };
 }

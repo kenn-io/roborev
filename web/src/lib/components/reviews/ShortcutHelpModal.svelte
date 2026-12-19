@@ -1,9 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
-
   import { ShortcutSheet, type ShortcutGroup } from "@kenn-io/kit-ui";
-
-  import { pushModalFrame } from "../../keyboard/modal-stack.svelte";
 
   interface Props {
     open: boolean;
@@ -39,11 +35,6 @@
       ],
     },
   ];
-
-  $effect(() => {
-    if (!open) return;
-    return untrack(() => pushModalFrame("roborev-shortcut-help", []));
-  });
 </script>
 
 {#if open}

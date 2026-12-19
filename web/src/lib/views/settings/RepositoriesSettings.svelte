@@ -8,11 +8,14 @@
     TextInput,
     Toggle,
   } from "@kenn-io/kit-ui";
-  import { Effect } from "effect";
   import { onDestroy } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
 
-  import { executeRoborevRequest, RoborevHTTPError } from "../../api/client";
+  import {
+    executeRoborevRequest,
+    isAbortError,
+    RoborevHTTPError,
+  } from "../../api/client";
   import type {
     WebRepositories,
     WebRepository,
@@ -23,11 +26,9 @@
     removeWebRepository,
     setWebRepositoryPaused,
   } from "../../api/generated/web-ui/web-ui";
-  import { getAppRuntime } from "../../runtime/context";
 
   let { editable }: { editable: boolean } = $props();
 
-  const runtime = getAppRuntime();
   let repositories = $state<WebRepository[] | null>(null);
   let filter = $state("");
   let query = $derived(filter.trim().toLowerCase());
@@ -62,7 +63,7 @@
   // Remounts the switches after a failed change so they show the saved state.
   let resets = $state(0);
   let revision = 0;
-  const requests = new SvelteSet<ReturnType<typeof runtime.runCommand>>();
+  const controllers = new SvelteSet<AbortController>();
 
   function run(
     operation: string,
@@ -75,34 +76,28 @@
       repositories = result.repositories;
     },
   ): void {
-    const request = runtime.runCommand(
-      executeRoborevRequest(operation, action).pipe(
-        Effect.tap((result) =>
-          Effect.sync(() => {
-            applyResult(result);
-            onSuccess();
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            requests.delete(request);
-            onDone();
-          }),
-        ),
-      ),
-      {
-        operation,
-        safeContext: {},
-        onFailure: (error) => {
+    const controller = new AbortController();
+    controllers.add(controller);
+    void executeRoborevRequest(operation, action, controller.signal)
+      .then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          applyResult(result);
+          onSuccess();
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted || isAbortError(error)) return;
           onError(
             error instanceof RoborevHTTPError && error.detail
               ? error.detail
               : fallback,
           );
         },
-      },
-    );
-    requests.add(request);
+      )
+      .finally(() => {
+        controllers.delete(controller);
+        onDone();
+      });
   }
 
   function load(): void {
@@ -200,7 +195,7 @@
   load();
 
   onDestroy(() => {
-    for (const request of requests) request.interrupt();
+    for (const controller of controllers) controller.abort();
   });
 </script>
 
