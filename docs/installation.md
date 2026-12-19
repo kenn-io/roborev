@@ -1,6 +1,8 @@
 ---
 title: Installation
 description: Install roborev on your system
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 On macOS, use [Homebrew](#homebrew-macos). On Linux, use the

@@ -2,6 +2,8 @@
 last_edited: 2026-11-19
 title: Configuration
 description: Configure roborev behavior globally and per-repository
+type: Reference
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 roborev uses a layered configuration system. Settings are resolved in this order

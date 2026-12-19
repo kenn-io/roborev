@@ -1,6 +1,8 @@
 ---
 title: Claude Chic
 description: Alternate terminal UI for Claude Code based on Textual and the Claude Agent SDK, with live roborev review integration
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 [Claude Chic](https://github.com/mrocklin/claudechic) is an alternative terminal

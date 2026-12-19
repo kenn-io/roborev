@@ -1,3 +1,9 @@
+---
+type: Explanation
+title: Proposed HTTP completed-history synchronization
+description: Propose HTTP synchronization for completed review history.
+generated: {by: codex/gpt-6, at: "2026-12-19T08:30:18Z"}
+---
 # Proposed HTTP completed-history synchronization
 
 This is a design follow-up, not implemented behavior. Native request signing

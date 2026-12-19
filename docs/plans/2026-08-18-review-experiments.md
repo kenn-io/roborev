@@ -1,3 +1,9 @@
+---
+type: Explanation
+title: Review configuration experiments
+description: Design review configuration experiments and compare their results.
+generated: {by: codex/gpt-6, at: "2026-12-19T08:30:18Z"}
+---
 # Review configuration experiments
 
 Status: Confirmed design

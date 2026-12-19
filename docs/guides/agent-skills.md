@@ -2,6 +2,8 @@
 last_edited: 2026-11-05
 title: Agent Skills
 description: Install slash commands that let AI agents request reviews and fix findings
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 Install slash commands that let AI agents request reviews and fix findings

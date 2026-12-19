@@ -1,6 +1,8 @@
 ---
 title: Agent Hook
 description: Bring background roborev findings back into active coding-agent sessions
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 `roborev agent hook` connects roborev's asynchronous reviews to coding-agent

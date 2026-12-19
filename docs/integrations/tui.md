@@ -1,6 +1,8 @@
 ---
 title: Terminal UI (TUI)
 description: Interactive terminal interface for viewing and managing reviews
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 The interactive terminal UI (`roborev tui`) is the primary interface for working

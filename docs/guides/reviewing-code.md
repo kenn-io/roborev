@@ -1,6 +1,8 @@
 ---
 title: Reviewing Code
 description: Review branches, uncommitted changes, and commit ranges
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 When Go files or `go.mod` files change, the review prompt lists the declared Go

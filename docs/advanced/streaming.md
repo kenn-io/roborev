@@ -1,6 +1,8 @@
 ---
 title: Event Streaming & Daemon API
 description: Stream review events and integrate with the daemon REST API
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 ## Daemon API

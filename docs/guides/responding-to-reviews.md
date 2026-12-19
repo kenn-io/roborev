@@ -1,6 +1,8 @@
 ---
 title: Responding to Reviews
 description: Use reviews in your agent sessions and record responses and comments
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 The review queue is a ledger: every review stays open until you explicitly close

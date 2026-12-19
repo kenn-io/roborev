@@ -1,6 +1,8 @@
 ---
 title: Engineering with Superpowers and Kata
 description: Help agents carry intent through a tracked, reviewed, and verified implementation
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 Check that a specification, its implementation plan, and open Kata tasks agree

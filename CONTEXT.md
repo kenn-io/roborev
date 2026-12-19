@@ -1,3 +1,9 @@
+---
+type: Explanation
+title: Roborev
+description: Domain terminology and architecture for roborev reviews.
+generated: {by: codex/gpt-6, at: "2026-12-19T08:30:18Z"}
+---
 # Roborev
 
 Roborev maintains a persistent queue of AI-assisted code reviews and the work

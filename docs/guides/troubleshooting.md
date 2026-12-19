@@ -1,6 +1,8 @@
 ---
 title: Troubleshooting
 description: Diagnose and fix common roborev issues
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 ## Start with roborev doctor

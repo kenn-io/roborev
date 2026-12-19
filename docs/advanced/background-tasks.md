@@ -1,6 +1,8 @@
 ---
 title: Background Tasks
 description: Run fix jobs in isolated worktrees and manage patches from the TUI
+type: Guide
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
 ---
 
 !!! warning "Advanced opt-in feature"

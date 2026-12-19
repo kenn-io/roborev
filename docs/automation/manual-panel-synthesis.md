@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Start synthesis when you are ready
+description: Run panel reviewers and request synthesis when ready.
+generated: {by: codex/gpt-6, at: '2026-12-19T08:30:18Z'}
+---
+
 # Start synthesis when you are ready
 
 An automation client can run a panel's reviewers, inspect their results, then
