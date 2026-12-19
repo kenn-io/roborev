@@ -2008,38 +2008,78 @@ describe("createJobsStore pagination", () => {
     },
   );
 
+  it("rechecks movement once and keeps the last view if focus moves again", async () => {
+    let focus = 3;
+    const listJobs = vi
+      .fn()
+      .mockResolvedValueOnce({ jobs: [makeJob(3), makeJob(2), makeJob(1)] })
+      .mockImplementation(async () => {
+        const job = makeJob(focus);
+        focus--;
+        return { jobs: [makeJob(4)], has_more: true, retained_jobs: [job] };
+      });
+    const store = createJobsStore({
+      api: { listJobs } as never,
+      navigate: vi.fn(),
+    });
+    await loadJobs(store);
+    store.trackGridAnchor(() => [focus]);
+    await loadJobs(store);
+    expect(listJobs.mock.calls.map(([q]) => q.retain_id)).toEqual([
+      undefined,
+      [3],
+      [2],
+    ]);
+    expect(store.getVisibleJobs().at(-1)?.id).toBe(1);
+    expect(store.getError()).not.toBeNull();
+  });
+
   it.each([9_999, 10_000])(
-    "keeps the displaced job only if %i jobs leave room under the cap",
+    "keeps matching grid controls outside the %i paged jobs",
     async (size) => {
       const jobs = Array.from({ length: size }, (_, i) => makeJob(size - i));
       const listJobs = vi
         .fn()
         .mockResolvedValueOnce({
-          jobs,
+          jobs: jobs.slice(0, 50),
           has_more: true,
           next_cursor: "original",
         })
+        .mockResolvedValueOnce({ jobs: jobs.slice(50) })
         .mockResolvedValueOnce({
-          jobs: [makeJob(size + 1), ...jobs.slice(0, -1)],
+          jobs: [makeJob(size + 2), makeJob(size + 1), ...jobs.slice(0, -2)],
           has_more: true,
           next_cursor: "displaced",
-          retained_jobs: [makeJob(1)],
-        });
+          retained_jobs: jobs.slice(-2),
+        })
+        .mockResolvedValueOnce({ jobs: [makeJob(2)], has_more: true });
       const store = createJobsStore({
         api: { listJobs } as never,
         navigate: vi.fn(),
       });
       await loadJobs(store);
-      store.trackGridAnchor(() => [1, 3, 2]);
+      await loadMoreJobs(store);
+      store.highlightJob(1);
+      store.trackGridAnchor(() => [1, 1, 2]);
       await loadJobs(store);
-      const room = size < 10_000;
-      expect(listJobs.mock.calls[1]![0].retain_id).toEqual(
-        room ? [1] : undefined,
-      );
-      expect(listJobs).toHaveBeenCalledTimes(2);
-      expect(store.getVisibleJobs()).toHaveLength(10_000);
-      expect(store.getVisibleJobs().at(-1)?.id).toBe(room ? 1 : 2);
-      expect(store.getHasMore()).toBe(room);
+      expect(store.getHighlightedJobId()).toBe(1);
+      expect(listJobs.mock.calls[2]![0]).toMatchObject({
+        limit: size,
+        retain_id: [1, 2],
+      });
+      expect(store.getJobs()).toHaveLength(size);
+      expect(store.getVisibleJobs()).toHaveLength(size + 2);
+      await loadMoreJobs(store);
+      if (size < 10_000) {
+        expect(listJobs.mock.calls[3]![0].cursor).toBe("displaced");
+      } else expect(listJobs).toHaveBeenCalledTimes(3);
+      expect(store.getJobs()).toHaveLength(10_000);
+      expect(store.getVisibleJobs().slice(-2)).toEqual([
+        makeJob(2),
+        makeJob(1),
+      ]);
+      expect(store.getHasMore()).toBe(false);
+      expect(store.areAllJobsLoaded()).toBe(false);
     },
   );
 

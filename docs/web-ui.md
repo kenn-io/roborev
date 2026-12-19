@@ -114,24 +114,25 @@ The **Reviews** page opens in **Table**. Choose **Grid** to group loaded jobs by
 repository. Repositories appear in the order you first encounter them in the
 table. Each row keeps the table’s sort order and filters. The badge beside a job
 ID shows its execution status. Hover over an ID or focus it to preview the
-commit subject, ref, age and review verdict. A completed job can have a **Fail**
-verdict.
+commit subject, ref, date or age and review verdict. A completed job can have a
+**Fail** verdict.
 
 Press `j` or `k` to move through the grid. Click, tap or press **Enter** on a
 job to open its detail drawer. **Escape** closes the drawer and returns focus to
 that job if it is still in the grid. As pages load or new jobs arrive, the grid
 keeps the visible focused job, or the first visible job when scrolled, in place
-when the scroll range allows. When new jobs push a tile past the loaded page,
-the grid keeps it if it still matches the filters and there is room under the
-job limit. If a refresh fails, **Last known status** marks the previous results.
-Choose **Try again** to refresh them. If older jobs fill rows above you and
-leave the end in view, choose **Load more jobs** to continue.
+when the scroll range allows. If a refresh fails, **Last known status** marks
+the previous results until the next successful refresh. Choose **Try again** to
+refresh them. If older jobs fill rows above you and leave the end in view,
+choose **Load more jobs** to continue.
 
 Both layouts load the most recent jobs first. Scroll to the end of the list to
 load the next page. Loading continues until the list fills its scroll area or no
-more jobs remain. The list holds at most 10,000 jobs. A note at the end says
-when it stops at that limit, and filters reach the rest. If a page fails to
-load, the list shows an error with a **Retry** button. After that, or after a
+more jobs remain. Paging stops at 10,000 jobs. The grid can keep up to three
+additional jobs that still match the filters after a refresh. These are the
+focused job, the job that opened the drawer and the first visible job. A note at
+the end marks the paging limit. Use filters to reach the rest. If a page fails
+to load, the list shows an error with a **Retry** button. After that, or after a
 failed list load, scrolling loads nothing more until a retry succeeds.
 
 Select a column header to sort by that column; select it again to reverse the

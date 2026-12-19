@@ -224,12 +224,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
 
   function gridRetention() {
     if (!readGridAnchor || pageScope !== filterScope()) return;
-    const room = MAX_LOADED_JOBS - Math.max(loadedLimit, jobs.length);
-    if (room <= 0) return;
     const ids = new Set<number>();
     for (const id of new Set(readGridAnchor())) {
       if (id !== undefined) ids.add(getPanelParentForMemberId(id)?.id ?? id);
-      if (ids.size === room) break;
     }
     if (ids.size) return [...ids];
   }
@@ -335,10 +332,10 @@ export function createJobsStore(opts: JobsStoreOptions) {
 
   const fetchJobsAuthority = Effect.fn("RoborevJobs.fetchAuthority")(function* (
     query: ListJobsQuery,
+    retain: number[] | undefined,
   ) {
     const filtered = queryHasActiveFilters(query);
     const countScope = JSON.stringify(query);
-    const retain = gridRetention();
     const request = retain ? { ...query, retain_id: retain } : query;
     const result = yield* executeRoborevRequest("list Roborev jobs", (signal) =>
       api.listJobs(filtered ? request : { ...request, omit_stats: "true" }, {
@@ -381,11 +378,10 @@ export function createJobsStore(opts: JobsStoreOptions) {
       pageScope = filterScope();
       sortPending = false;
       sortError = null;
+      storeError = null;
       jobs = [...authority.jobs];
       retained =
-        readGridAnchor && authority.hasMore
-          ? authority.retained.slice(0, MAX_LOADED_JOBS - jobs.length)
-          : [];
+        readGridAnchor && authority.hasMore ? [...authority.retained] : [];
       hasMore = authority.hasMore && jobs.length < MAX_LOADED_JOBS;
       allResultsLoaded = !authority.hasMore;
       nextCursor = authority.nextCursor;
@@ -417,7 +413,10 @@ export function createJobsStore(opts: JobsStoreOptions) {
         jobsAuthorityGeneration += 1;
         return jobsAuthorityGeneration;
       });
-      const authority = yield* fetchJobsAuthority(query).pipe(
+      let requested = gridRetention();
+      const read = Effect.suspend(() =>
+        fetchJobsAuthority(query, requested),
+      ).pipe(
         Effect.tapError((failure) =>
           Effect.sync(() => {
             if (generation !== jobsAuthorityGeneration) return;
@@ -454,6 +453,33 @@ export function createJobsStore(opts: JobsStoreOptions) {
           }),
         ),
       );
+      // A user can move while the request is in flight. Only recheck an
+      // off-page control whose membership the daemon hasn't already decided.
+      let authority = yield* read;
+      let retried = false;
+      while (authority.hasMore && generation === jobsAuthorityGeneration) {
+        const current = gridRetention();
+        if (
+          !current?.some(
+            (id) =>
+              !requested?.includes(id) &&
+              !authority.jobs.some((job) => job.id === id) &&
+              !authority.retained.some((job) => job.id === id),
+          )
+        )
+          break;
+        if (retried) {
+          // Don't chase a moving target or replace a still-focused tile.
+          storeError = {
+            unreachable: false,
+            message: "Grid position changed during refresh",
+          };
+          return authority;
+        }
+        retried = true;
+        requested = current;
+        authority = yield* read;
+      }
       const expandedRuns = yield* publishJobsAuthority(authority, generation);
       yield* Effect.forEach(expandedRuns, fetchPanelMembersEffect, {
         discard: true,
@@ -483,7 +509,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         requestOwner,
         Effect.sync(() => {
           request = startLoading();
-          storeError = null;
+          if (!readGridAnchor || !jobs.length) storeError = null;
           loadMoreError = null;
           const countScope = JSON.stringify(query);
           if (hasActiveFilters() && filteredStatusCountsScope !== countScope)
@@ -567,9 +593,9 @@ export function createJobsStore(opts: JobsStoreOptions) {
             jobs = [...jobs, ...fresh];
             if (retained.length) {
               retained = result.has_more
-                ? retained
-                    .filter((old) => !fresh.some((job) => job.id === old.id))
-                    .slice(0, MAX_LOADED_JOBS - jobs.length)
+                ? retained.filter(
+                    (old) => !fresh.some((job) => job.id === old.id),
+                  )
                 : [];
               adjustHiddenHighlight();
             }

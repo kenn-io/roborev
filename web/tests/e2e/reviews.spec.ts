@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
 
+import type { ReviewJob } from "../../src/lib/api/generated/models";
+import { makeJob, makePanelParent } from "../../src/lib/testing/review-jobs";
 import {
   jobIds,
   jobRow,
@@ -128,12 +130,22 @@ test.describe("Reviews grid", () => {
       "backfill",
       "toggle",
       "drawer",
+      "limit",
+      "move",
       "retry",
+      "stale",
       "removed",
     ]) {
       test(`keeps position and focus on ${scenario}`, async ({ page }) => {
-        let fail = scenario === "retry";
+        if (scenario === "limit") test.slow();
+        const size = scenario === "limit" ? 10_000 : 50;
+        const drawer = ["drawer", "removed", "limit"].includes(scenario);
+        let fail = scenario === "retry" || scenario === "stale";
+        const pending = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
         const stream = Promise.withResolvers<void>();
+        // Hold reconnects until teardown so only this event triggers a refresh.
+        await page.route("**/api/stream/events", () => {});
         await page.route(
           "**/api/stream/events",
           async (route) => {
@@ -143,7 +155,7 @@ test.describe("Reviews grid", () => {
               body:
                 JSON.stringify({
                   type: "review.updated",
-                  job_id: 51,
+                  job_id: size + 1,
                   ts: "2026-08-04T13:00:00Z",
                   repo: "new",
                   repo_name: "new",
@@ -161,39 +173,38 @@ test.describe("Reviews grid", () => {
           const params = new URL(route.request().url()).searchParams;
           if (params.get("search") !== "abcd") return route.continue();
           // Initial open reconciles once before the event does.
-          const total = refreshed ? 51 : 50;
+          const total = refreshed ? size + 1 : size;
           if (opened) refreshed = true;
           const cursor = params.get("cursor");
           if (cursor) cursorRequests.push(cursor);
           const retained = params.getAll("retain_id");
-          if (total === 51 && !cursor) {
+          if (total > size && !cursor) {
             refreshes.push(retained);
             if (fail) return route.fulfill({ status: 503 });
+            if (scenario === "retry" || scenario === "move") {
+              pending.resolve();
+              await release.promise;
+            }
           }
           const start = Number(cursor);
-          const end = Math.min(total, start + Number(params.get("limit")));
-          const job = (id: number) => {
-            const repo = id === 51 ? 3 : id > 25 ? 1 : 2;
+          // Seed the full depth in one cursor response for the limit case.
+          const end = cursor
+            ? total
+            : Math.min(total, Number(params.get("limit")));
+          const job = (id: number): ReviewJob => {
+            const repo = id > size ? 3 : id > 25 ? 1 : 2;
             return {
-              id,
+              ...(scenario === "toggle" && id === 1
+                ? makePanelParent(id)
+                : makeJob(id)),
               repo_id: repo,
               repo_name: "project-" + repo,
               git_ref: "abcd" + id,
               branch:
-                scenario === "backfill" && id === 1 && total > 50
+                scenario === "backfill" && id === 1 && total > size
                   ? "main"
                   : undefined,
-              ...(scenario === "toggle" && id === 1
-                ? {
-                    panel_role: "synthesis",
-                    panel_summary: { members_total: 2 },
-                    panel_run_uuid: "run-1",
-                    job_type: "synthesis",
-                  }
-                : { job_type: "review" }),
-              enqueued_at: "2026-04-11T10:00:00Z",
-              status: id === 50 && total === 50 ? "queued" : "done",
-              agent: "test",
+              status: id === size && total === size ? "queued" : "done",
             };
           };
           await route.fulfill({
@@ -214,83 +225,103 @@ test.describe("Reviews grid", () => {
         const search = page.getByRole("searchbox", { name: "Search by ref" });
         await search.fill("abcd");
         await search.press("Enter");
-        await expect(jobRow(page, 1)).toBeVisible();
+        await expect(jobRow(page, size)).toBeVisible();
         await page.getByRole("radio", { name: "Grid" }).click();
         const region = page.getByRole("region", { name: "Review jobs" });
         await region.evaluate((el) => (el.style.overflowAnchor = "none"));
-        const tile = page.getByRole("button", { name: "1 done", exact: true });
+        if (scenario === "limit") await scrollJobsToEnd(page);
+        const tile = page.locator('[data-job-id="1"]');
+        const first = page.locator(`[data-job-id="${size}"]`);
+        const review = page
+          .locator(".review-drawer")
+          .getByRole("button", { name: "Review", exact: true });
         const control =
           scenario === "toggle"
             ? page.getByRole("button", { name: "Expand panel" })
             : tile;
-        if (scenario === "drawer" || scenario === "removed") {
+        if (drawer) {
           await page.setViewportSize({ width: 390, height: 844 });
           await tile.tap();
           await expect(page).toHaveURL(/\/reviews\/1$/);
-          await expect(
-            page.getByRole("button", { name: "Review", exact: true }),
-          ).toBeFocused();
+          await expect(review).toBeFocused();
           await expect(page.locator(".review-content")).toBeVisible();
           await region.evaluate((el) => (el.scrollTop = el.scrollHeight));
+        } else if (scenario === "move") {
+          await page.locator('[data-job-id="2"]').focus();
+        } else if (scenario === "stale") {
+          await first.focus();
         } else {
           await control.focus();
         }
-        await expect(control).toBeInViewport();
+        await expect(scenario === "stale" ? first : control).toBeInViewport();
         const top = () =>
           control.evaluate((el) => el.getBoundingClientRect().top);
-        const before = await top();
+        let before = await top();
         const scroll = await region.evaluate((el) => el.scrollTop);
-        expect(scroll).toBeGreaterThan(0);
         opened = true;
         stream.resolve();
+        if (scenario === "move") {
+          await pending.promise;
+          await page.keyboard.press("j");
+          await expect(tile).toBeFocused();
+          before = await top();
+        }
+        const warning = page.getByText("Last known status", { exact: false });
+        const retry = page.getByRole("button", {
+          name: "Try again",
+          exact: true,
+        });
+        if (scenario === "stale") {
+          await expect(warning).toBeInViewport();
+          await expect(retry).toBeInViewport();
+          await expect(first).toBeInViewport();
+          return;
+        }
+        expect(scroll).toBeGreaterThan(0);
         if (fail) {
-          await expect(
-            page.getByText("Last known status", { exact: false }),
-          ).toBeVisible();
+          await expect(warning).toBeVisible();
           await expect(control).toBeFocused();
           expect(await top()).toBeCloseTo(before, 0);
-          await expect(
-            region.getByRole("button", { name: "50 queued", exact: true }),
-          ).toBeVisible();
+          await expect(first).toContainText("queued");
           fail = false;
-          await page
-            .getByRole("button", { name: "Try again", exact: true })
-            .click();
-          await expect(
-            page.getByText("Last known status", { exact: false }),
-          ).toHaveCount(0);
+          await retry.click();
+          await pending.promise;
+          expect(refreshes.at(-1)).toContain("1");
+          await expect(warning).toBeInViewport();
         }
+        release.resolve();
         await expect(region.getByRole("heading").first()).toHaveText(
           "project-3",
         );
-        await expect(
-          region.getByRole("button", { name: "50 done", exact: true }),
-        ).toBeVisible();
+        await expect(first).toContainText("done");
+        await expect(warning).toHaveCount(0);
         if (scenario === "removed") {
           await page.keyboard.press("Escape");
           await expect(tile).toHaveCount(0);
           await expect(region).toBeFocused();
           return;
         }
-        if (scenario !== "retry") {
-          if (scenario === "drawer") {
-            await expect(
-              page.getByRole("button", { name: "Review", exact: true }),
-            ).toBeFocused();
-          } else await expect(control).toBeFocused();
-          expect(await top()).toBeCloseTo(before, 0);
-          expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(
-            scroll,
-          );
-          if (scenario === "drawer") {
-            await page.keyboard.press("Escape");
-            await expect(control).toBeFocused();
-          }
-          expect(refreshes).toHaveLength(1);
+        if (drawer) await expect(review).toBeFocused();
+        expect(await top()).toBeCloseTo(before, 0);
+        expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(
+          scroll,
+        );
+        if (drawer) await page.keyboard.press("Escape");
+        await expect(control).toBeFocused();
+        if (scenario === "move") {
+          expect(refreshes[0]).toContain("2");
+          expect(refreshes).toHaveLength(2);
+        } else if (scenario !== "retry") expect(refreshes).toHaveLength(1);
+        expect(refreshes.at(-1)).toContain("1");
+        if (scenario === "limit") {
+          expect(cursorRequests).toEqual(["50"]);
+          await expect(olderJobsMarker(page)).toHaveCount(0);
+          await expect(region.locator("[data-job-id]")).toHaveCount(size + 1);
+          return;
         }
         expect(cursorRequests).toEqual([]);
-        expect(refreshes[0]).toContain("1");
         await expect(search).toHaveValue("abcd");
+        await page.keyboard.press("Escape");
         await page.getByRole("button", { name: "Load more jobs" }).click();
         await expect(olderJobsMarker(page)).toHaveCount(0);
         expect(cursorRequests).toEqual(["50"]);

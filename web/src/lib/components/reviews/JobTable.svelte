@@ -145,6 +145,20 @@
       jobsStore.getJobs().length === 0,
   );
 
+  const failure = $derived(jobsStore?.getError());
+  const staleGrid = $derived(grid && failure && !failedEmpty);
+
+  function retryJobs() {
+    if (staleGrid) {
+      // Try again took focus from the tile used for refresh retention.
+      const id = jobsStore.getHighlightedJobId();
+      scroller
+        ?.querySelector<HTMLElement>(`[data-job-id="${id}"]`)
+        ?.focus({ preventScroll: true });
+    }
+    jobsStore.loadJobs();
+  }
+
   function sortDirection(col: ColumnDef) {
     return jobsStore?.getSortColumn() === col.key
       ? jobsStore.getSortDirection()
@@ -180,6 +194,21 @@
       Retry
     </button>
   </div>
+{/snippet}
+
+{#snippet loadError()}
+  {#if failure}
+    <LoadError
+      align={failedEmpty ? "center" : "top"}
+      title={staleGrid
+        ? "Last known status — could not refresh reviews"
+        : "Can't load reviews"}
+      code={failure.code}
+      unreachable={failure.unreachable}
+      message={failure.message}
+      onretry={retryJobs}
+    />
+  {/if}
 {/snippet}
 
 <div class="table-frame" bind:this={frame}>
@@ -324,20 +353,8 @@
       </div>
     {/if}
 
-    <!-- Any list error stops scroll loading, so it always offers a retry:
-       in place of the rows when there are none, else below them. -->
-    {#if jobsStore && jobsStore.getError() !== null}
-      {@const failure = jobsStore.getError()!}
-      <LoadError
-        align={failedEmpty ? "center" : "top"}
-        title={grid && jobsStore.getJobs().length
-          ? "Last known status — could not refresh reviews"
-          : "Can't load reviews"}
-        code={failure.code}
-        unreachable={failure.unreachable}
-        message={failure.message}
-        onretry={() => jobsStore.loadJobs()}
-      />
+    {#if !staleGrid}
+      {@render loadError()}
     {/if}
 
     {#if showFirstReview}
@@ -376,13 +393,39 @@
     {#if hitJobLimit && jobsStore}
       <div class="loading-bar">
         Showing the first {jobsStore.getJobs().length.toLocaleString()} jobs in this
-        order, the most the list loads. Filter the list to reach the rest.
+        order, the most the list loads.
+        {#if grid}The grid can also keep up to three jobs in place during
+          refresh.{/if}
+        Filter the list to reach the rest.
       </div>
     {/if}
   </div>
+  {#if staleGrid}
+    <div class="grid-warning">
+      {@render loadError()}
+    </div>
+  {/if}
 </div>
 
 <style>
+  /* A preview can stay open when the warning shrinks the scroll region. */
+  .grid-warning {
+    z-index: var(--z-tooltip);
+    background: var(--bg-surface);
+  }
+
+  .grid-warning :global(.kit-empty-state) {
+    padding: 8px 14px;
+    flex-direction: row;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+
+  .grid-warning :global(.kit-empty-state__icon),
+  .grid-warning :global(.kit-empty-state__actions) {
+    margin: 0;
+  }
+
   .table-frame {
     position: relative;
     display: flex;
