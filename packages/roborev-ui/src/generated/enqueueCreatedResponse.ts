@@ -53,6 +53,7 @@ export interface EnqueueCreatedResponse {
   repo_path?: string;
   requested_model?: string;
   requested_provider?: string;
+  requested_reasoning?: string;
   resume_source_job_uuid?: string;
   retry_count: number;
   review_type?: string;

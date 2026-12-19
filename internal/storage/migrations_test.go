@@ -55,6 +55,44 @@ func TestSchemaMigrationVersionsAreContiguous(t *testing.T) {
 	}
 }
 
+func TestRequestedReasoningMigrationPreservesExistingJobs(t *testing.T) {
+	t.Parallel()
+	db := openUnmigratedDB(t)
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE review_jobs (id INTEGER PRIMARY KEY, reasoning TEXT)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO review_jobs (id, reasoning) VALUES (1, 'high')`)
+	require.NoError(t, err)
+	require.NoError(t, migrateRequestedReasoning(t.Context(), db))
+	require.NoError(t, migrateRequestedReasoning(t.Context(), db))
+	var reasoning string
+	var requested sql.NullString
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT reasoning, requested_reasoning FROM review_jobs WHERE id = 1`).Scan(&reasoning, &requested))
+	assert.Equal(t, "high", reasoning)
+	assert.False(t, requested.Valid)
+}
+
+func TestSetJobProviderRequiresCurrentWorker(t *testing.T) {
+	t.Parallel()
+	db, repo := setupDBAndRepo(t, "provider-owner")
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "codex"})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("current-worker")
+	require.NoError(t, err)
+	require.ErrorIs(t, db.SetJobProvider(job.ID, "stale-worker", "openai"), sql.ErrNoRows)
+	require.NoError(t, db.SetJobProvider(job.ID, "current-worker", "openai"))
+	stored, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "openai", stored.Provider)
+	assert.Empty(t, stored.RequestedProvider)
+	require.ErrorIs(t, db.SetJobModel(job.ID, "stale-worker", "gpt-test"), sql.ErrNoRows)
+	require.NoError(t, db.SetJobModel(job.ID, "current-worker", "gpt-test"))
+	require.ErrorIs(t, db.SetJobModel(job.ID, "current-worker", "other"), sql.ErrNoRows)
+	stored, err = db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-test", stored.Model)
+	assert.Empty(t, stored.RequestedModel)
+}
+
 func TestRunSchemaMigrationsAppliesEachVersionOnce(t *testing.T) {
 	t.Parallel()
 	db := openUnmigratedDB(t)

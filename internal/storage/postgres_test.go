@@ -624,17 +624,18 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 		})
 		wtJobs := []JobWithPgIDs{{
 			Job: SyncableJob{
-				UUID:            wtJobUUID,
-				RepoIdentity:    "https://github.com/test/batch-jobs-test.git",
-				CommitSHA:       "batch-wt-sha",
-				GitRef:          "test-ref",
-				Agent:           "test",
-				Status:          "done",
-				WorktreePath:    "/worktrees/feature-x",
-				SessionID:       "antigravity-session",
-				SessionCLI:      "agy",
-				SourceMachineID: wtMachineID,
-				EnqueuedAt:      time.Now(),
+				UUID:               wtJobUUID,
+				RepoIdentity:       "https://github.com/test/batch-jobs-test.git",
+				CommitSHA:          "batch-wt-sha",
+				GitRef:             "test-ref",
+				Agent:              "test",
+				Status:             "done",
+				WorktreePath:       "/worktrees/feature-x",
+				SessionID:          "antigravity-session",
+				SessionCLI:         "agy",
+				RequestedReasoning: "high",
+				SourceMachineID:    wtMachineID,
+				EnqueuedAt:         time.Now(),
 			},
 			PgRepoID:   repoID,
 			PgCommitID: &commitID,
@@ -679,6 +680,7 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 		assert.Equal(t, "/worktrees/feature-x", found.WorktreePath)
 		assert.Equal(t, "antigravity-session", found.SessionID)
 		assert.Equal(t, "agy", found.SessionCLI)
+		assert.Equal(t, "high", found.RequestedReasoning)
 	})
 
 	t.Run("source round-trips through batch upsert and pull", func(t *testing.T) {
@@ -1276,17 +1278,18 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 
 	// Upsert with a model value - should backfill
 	job := SyncableJob{
-		UUID:              jobUUID,
-		RepoIdentity:      repoIdentity,
-		GitRef:            "HEAD",
-		Agent:             "test-agent",
-		Model:             "gpt-4", // Now providing a model
-		Provider:          "openai",
-		RequestedModel:    "gpt-4",
-		RequestedProvider: "openai",
-		Status:            "done",
-		SourceMachineID:   machineID,
-		EnqueuedAt:        time.Now(),
+		UUID:               jobUUID,
+		RepoIdentity:       repoIdentity,
+		GitRef:             "HEAD",
+		Agent:              "test-agent",
+		Model:              "gpt-4", // Now providing a model
+		Provider:           "openai",
+		RequestedModel:     "gpt-4",
+		RequestedProvider:  "openai",
+		RequestedReasoning: "high",
+		Status:             "done",
+		SourceMachineID:    machineID,
+		EnqueuedAt:         time.Now(),
 	}
 	err = pool.UpsertJob(ctx, job, repoID, nil)
 	require.NoError(t, err, "UpsertJob failed: %v")
@@ -1296,6 +1299,10 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	err = pool.pool.QueryRow(ctx, `SELECT model FROM review_jobs WHERE uuid = $1`, jobUUID).Scan(&modelAfter)
 	require.NoError(t, err, "Failed to query model after: %v")
 	assert.NotNil(t, modelAfter, "Expected model to be backfilled, but it's still NULL")
+	var requestedReasoning *string
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT requested_reasoning FROM review_jobs WHERE uuid = $1`, jobUUID).Scan(&requestedReasoning))
+	require.NotNil(t, requestedReasoning)
+	assert.Equal(t, "high", *requestedReasoning)
 	if modelAfter != nil {
 		assert.Equal(t, "gpt-4", *modelAfter)
 	}
@@ -1306,6 +1313,7 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	job.Provider = ""
 	job.RequestedModel = ""
 	job.RequestedProvider = ""
+	job.RequestedReasoning = ""
 	err = pool.UpsertJob(ctx, job, repoID, nil)
 	require.NoError(t, err, "UpsertJob (empty model/provider) failed: %v")
 
@@ -1316,6 +1324,8 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	assert.Nil(t, providerCleared, "Expected empty provider upsert to clear existing provider")
 	assert.Nil(t, requestedModelCleared, "Expected empty requested_model upsert to clear existing requested model")
 	assert.Nil(t, requestedProviderCleared, "Expected empty requested_provider upsert to clear existing requested provider")
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT requested_reasoning FROM review_jobs WHERE uuid = $1`, jobUUID).Scan(&requestedReasoning))
+	assert.Nil(t, requestedReasoning)
 }
 
 func TestIntegration_UpsertJob_PreservesSource(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL

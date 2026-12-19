@@ -65,6 +65,16 @@ var schemaMigrations = []schemaMigration{
 	{25, "rubric digest", migrateRubricDigest},
 	{26, "job sort keys", migrateJobSortKeys},
 	{27, "local kata publication state", migrateKataPublication},
+	{28, "requested job reasoning", migrateRequestedReasoning},
+}
+
+func migrateRequestedReasoning(ctx context.Context, db *DB) error {
+	exists, err := hasColumn(ctx, db, "review_jobs", "requested_reasoning")
+	if err != nil || exists {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `ALTER TABLE review_jobs ADD COLUMN requested_reasoning TEXT`)
+	return err
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {

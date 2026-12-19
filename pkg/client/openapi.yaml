@@ -1520,6 +1520,8 @@ components:
           type: string
         requested_provider:
           type: string
+        requested_reasoning:
+          type: string
         resume_source_job_uuid:
           format: uuid
           type: string
@@ -4182,6 +4184,8 @@ components:
           type: string
         requested_provider:
           type: string
+        requested_reasoning:
+          type: string
         resume_source_job_uuid:
           format: uuid
           type: string
@@ -4935,6 +4939,12 @@ components:
         job_id:
           format: int64
           type: integer
+        model:
+          type: string
+        provider:
+          type: string
+        reasoning:
+          type: string
         request_id:
           format: uuid
           type: string
@@ -5282,6 +5292,8 @@ components:
         requested_model:
           type: string
         requested_provider:
+          type: string
+        requested_reasoning:
           type: string
         resume_source_job_uuid:
           format: uuid

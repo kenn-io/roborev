@@ -7,5 +7,8 @@ export interface RerunJobRequest {
   readonly $schema?: string;
   agent?: string;
   job_id: number;
+  model?: string;
+  provider?: string;
+  reasoning?: string;
   request_id?: string;
 }

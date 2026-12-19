@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -79,10 +80,70 @@ type streamingCLISpec struct {
 	Stdin         io.Reader
 	Output        io.Writer
 	StreamStderr  bool
+	Redact        []string
 	CaptureStdout bool
 	DrainStdout   bool
 	Parse         func(io.Reader, *syncWriter) (string, error)
 }
+
+type redactingWriter struct {
+	writer   io.Writer
+	patterns [][]byte
+	pending  []byte
+}
+
+func newRedactingWriter(writer io.Writer, secrets []string) *redactingWriter {
+	r := &redactingWriter{writer: writer}
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		encoded, _ := json.Marshal(secret)
+		r.patterns = append(r.patterns, []byte(secret), encoded[1:len(encoded)-1])
+	}
+	return r
+}
+
+func (r *redactingWriter) writePending(final bool) error {
+	var output bytes.Buffer
+	for len(r.pending) > 0 {
+		matched := 0
+		partial := false
+		for _, pattern := range r.patterns {
+			if bytes.HasPrefix(r.pending, pattern) && len(pattern) > matched {
+				matched = len(pattern)
+			}
+			if len(r.pending) < len(pattern) && bytes.HasPrefix(pattern, r.pending) {
+				partial = true
+			}
+		}
+		if partial && !final {
+			break
+		}
+		if matched > 0 {
+			output.WriteString("[REDACTED]")
+			r.pending = r.pending[matched:]
+		} else {
+			output.WriteByte(r.pending[0])
+			r.pending = r.pending[1:]
+		}
+	}
+	if output.Len() == 0 {
+		return nil
+	}
+	_, err := r.writer.Write(output.Bytes())
+	return err
+}
+
+func (r *redactingWriter) Write(p []byte) (int, error) {
+	if len(r.patterns) == 0 {
+		return r.writer.Write(p)
+	}
+	r.pending = append(r.pending, p...)
+	return len(p), r.writePending(false)
+}
+
+func (r *redactingWriter) Close() error { return r.writePending(true) }
 
 type streamingCLIResult struct {
 	Result   string
@@ -110,14 +171,17 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 	sw := newSyncWriter(spec.Output)
 
 	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	var stderr io.Writer = &stderrBuf
 	if spec.StreamStderr && sw != nil {
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
+		stderr = io.MultiWriter(&stderrBuf, sw)
 	}
+	stderrRedactor := newRedactingWriter(stderr, spec.Redact)
+	cmd.Stderr = stderrRedactor
 
 	stdout := newStreamingBuffer()
 	defer stdout.Close()
-	cmd.Stdout = stdout
+	stdoutRedactor := newRedactingWriter(stdout, spec.Redact)
+	cmd.Stdout = stdoutRedactor
 
 	stopClosingPipe := closeOnContextDone(ctx, stdout, tracker)
 	defer stopClosingPipe()
@@ -135,6 +199,8 @@ func runStreamingCLI(ctx context.Context, spec streamingCLISpec) (streamingCLIRe
 	waitDone := make(chan struct{})
 	go func() {
 		waitErr = proc.Wait()
+		_ = stdoutRedactor.Close()
+		_ = stderrRedactor.Close()
 		_ = stdout.Close()
 		close(waitDone)
 	}()

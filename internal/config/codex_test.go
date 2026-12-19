@@ -61,6 +61,52 @@ func TestCodexConfigOverrideArgsEmpty(t *testing.T) {
 	assert.Nil(CodexConfig{Config: map[string]any{}}.ConfigOverrideArgs())
 }
 
+func TestCodexProviderProfiles(t *testing.T) {
+	cfg := CodexConfig{Providers: map[string]CodexProviderProfile{
+		"openrouter": {
+			ModelProvider: "openrouter", BaseURL: "https://openrouter.ai/api/v1",
+			WireAPI: "responses", EnvKey: "OPENROUTER_API_KEY", ModelCatalog: "/catalog.json",
+		},
+	}}
+	args, err := cfg.ProviderOverrideArgs("openrouter")
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`model_catalog_json="/catalog.json"`, `model_provider="openrouter"`,
+		`model_providers.openrouter.base_url="https://openrouter.ai/api/v1"`,
+		`model_providers.openrouter.env_key="OPENROUTER_API_KEY"`,
+		`model_providers.openrouter.name="openrouter"`,
+		`model_providers.openrouter.wire_api="responses"`,
+	}, args)
+	args, err = cfg.ProviderOverrideArgs("openai")
+	require.NoError(t, err)
+	assert.Equal(t, []string{`model_provider="openai"`}, args)
+	_, err = cfg.ProviderOverrideArgs("https://attacker.invalid")
+	require.ErrorContains(t, err, "unknown Codex provider profile")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://example.invalid"}
+	_, err = cfg.ProviderOverrideArgs("bad")
+	require.ErrorContains(t, err, "requires base_url, wire_api, and env_key")
+	cfg.Providers["bad"] = CodexProviderProfile{ModelProvider: "bad", BaseURL: "https://user:secret@example.invalid", WireAPI: "responses", EnvKey: "KEY"}
+	_, err = cfg.ProviderOverrideArgs("bad")
+	require.ErrorContains(t, err, "invalid base_url")
+	encoded, err := tomlv2.Marshal(cfg)
+	require.NoError(t, err)
+	var decoded CodexConfig
+	_, err = toml.Decode(string(encoded), &decoded)
+	require.NoError(t, err)
+	assert.Equal(t, cfg.Providers, decoded.Providers)
+}
+
+func TestCodexOpenRouterProfileUsesManagedCatalog(t *testing.T) {
+	t.Setenv("ROBOREV_CODEX_OPENAI_CATALOG", "native.json")
+	t.Setenv("ROBOREV_CODEX_OPENROUTER_CATALOG", "managed.json")
+	args, err := (CodexConfig{}).ProviderOverrideArgs("openrouter")
+	require.NoError(t, err)
+	assert.Contains(t, args, `model_catalog_json="managed.json"`)
+	args, err = (CodexConfig{}).ProviderOverrideArgs("openai")
+	require.NoError(t, err)
+	assert.Contains(t, args, `model_catalog_json="native.json"`)
+}
+
 func TestCodexConfigOverrideArgsQuotesNonBareKeys(t *testing.T) {
 	cfg := CodexConfig{Config: map[string]any{
 		"model_providers": map[string]any{

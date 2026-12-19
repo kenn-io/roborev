@@ -233,6 +233,7 @@ func suppliedPanelJobOpts(descriptor targetDescriptor, req EnqueueRequest, cfg *
 	opts := descriptor.baseOpts()
 	opts.Agent, opts.Model, opts.Provider, opts.Reasoning = execution.Agent, execution.Model, strings.TrimSpace(req.Provider), reasoning
 	opts.RequestedModel, opts.RequestedProvider = strings.TrimSpace(req.Model), opts.Provider
+	opts.RequestedReasoning = strings.TrimSpace(req.Reasoning)
 	opts.ReviewType, opts.Prompt, opts.PromptPrebuilt = req.ReviewType, req.ReviewPrompt, true
 	opts.BackupAgent, opts.BackupModel = execution.BackupAgent, execution.BackupModel
 	if strings.TrimSpace(req.MinSeverity) != "" {

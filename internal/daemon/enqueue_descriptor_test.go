@@ -77,6 +77,20 @@ func TestEnqueueSingleCommitUnchanged(t *testing.T) {
 	assert.Equal("add a", job.CommitSubject)
 }
 
+func TestEnqueueRejectsUnsupportedProviderBeforeQueueing(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	sha := repo.CommitFile("a.txt", "a", "add a")
+	response := enqueueRaw(t, server, EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: sha, Agent: "test", Provider: "openrouter", Model: "openai/gpt-5-nano",
+	})
+	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "does not support provider selection")
+	var count int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM review_jobs`).Scan(&count))
+	assert.Zero(t, count)
+}
+
 // TestEnqueueDirtyUnchanged pins the dirty enqueue path: the stored job must be
 // classified as dirty and preserve the supplied diff content.
 func TestEnqueueDirtyUnchanged(t *testing.T) {

@@ -28,6 +28,7 @@ type CodexAgent struct {
 	SuppressSkillInstructions bool           // Whether to suppress Codex skill instructions
 	IgnoreUserConfig          bool           // Whether to pass --ignore-user-config
 	ConfigOverrides           []string       // Extra `-c key=value` overrides injected from roborev config
+	providerEnvKey            string         // Environment variable holding the selected provider credential
 	omitThreadSource          bool           // True when this Codex CLI rejects --thread-source
 	userAuthOverrides         []string       // Sign-in keys forwarded from the ignored user config
 	sandbox                   *CodexSandbox
@@ -88,6 +89,7 @@ func (a *CodexAgent) clone(opts ...agentCloneOption) *CodexAgent {
 		SuppressSkillInstructions: a.SuppressSkillInstructions,
 		IgnoreUserConfig:          a.IgnoreUserConfig,
 		ConfigOverrides:           a.ConfigOverrides,
+		providerEnvKey:            a.providerEnvKey,
 		omitThreadSource:          a.omitThreadSource,
 		userAuthOverrides:         a.userAuthOverrides,
 		sandbox:                   a.sandbox,
@@ -110,6 +112,34 @@ func (a *CodexAgent) WithModel(model string) Agent {
 		return a
 	}
 	return a.clone(withClonedModel(model))
+}
+
+// WithProvider selects a daemon-owned Codex provider profile for this job.
+func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*CodexAgent, error) {
+	if a.sandbox != nil {
+		return nil, errors.New("codex provider profiles are unavailable with the isolated credential route")
+	}
+	profile, err := cfg.ProviderProfile(provider)
+	if err != nil {
+		return nil, err
+	}
+	if profile.EnvKey != "" && strings.TrimSpace(os.Getenv(profile.EnvKey)) == "" {
+		return nil, fmt.Errorf("codex provider %q requires the %s environment variable", provider, profile.EnvKey)
+	}
+	overrides, err := cfg.ProviderOverrideArgs(provider)
+	if err != nil {
+		return nil, err
+	}
+	clone := a.clone()
+	clone.ConfigOverrides = make([]string, 0, len(a.ConfigOverrides)+len(overrides))
+	for _, override := range a.ConfigOverrides {
+		if !strings.HasPrefix(override, "model_provider=") && !strings.HasPrefix(override, "model_catalog_json=") {
+			clone.ConfigOverrides = append(clone.ConfigOverrides, override)
+		}
+	}
+	clone.ConfigOverrides = append(clone.ConfigOverrides, overrides...)
+	clone.providerEnvKey = profile.EnvKey
+	return clone, nil
 }
 
 // WithSessionID returns a copy of the agent configured to resume a prior session.
@@ -591,6 +621,7 @@ func (a *CodexAgent) review(
 		Stdin:        strings.NewReader(prompt),
 		Output:       output,
 		StreamStderr: true,
+		Redact:       []string{os.Getenv(a.providerEnvKey)},
 		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
 			return a.parseStreamJSON(io.TeeReader(r, stdoutDiagnostics), sw, schemaPath != "")
 		},

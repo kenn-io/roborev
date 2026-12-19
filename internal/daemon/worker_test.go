@@ -42,6 +42,71 @@ import (
 
 const testWorkerID = "test-worker"
 
+func TestApplyJobProvider(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture-secret")
+	cfg := config.DefaultConfig()
+	base := agent.NewCodexAgent("codex").WithModel("openai/gpt-5-nano")
+	selected, err := applyJobProvider(base, "openrouter", cfg)
+	require.NoError(t, err)
+	command := selected.CommandLine()
+	assert.Contains(t, command, `model_provider="openrouter"`)
+	assert.Contains(t, command, "openai/gpt-5-nano")
+	assert.NotContains(t, command, "fixture-secret")
+	pi, err := applyJobProvider(agent.NewPiAgent("pi"), "anthropic", cfg)
+	require.NoError(t, err)
+	assert.Equal(t, "anthropic", pi.(*agent.PiAgent).Provider)
+	_, err = applyJobProvider(base, "unknown", cfg)
+	require.ErrorContains(t, err, "unknown Codex provider")
+}
+
+func TestPinnedCodexProviderDoesNotFailOver(t *testing.T) {
+	pool := &WorkerPool{}
+	job := &storage.ReviewJob{Agent: "codex", Provider: "openrouter", RequestedProvider: "openrouter", BackupAgent: "test"}
+	assert.Empty(t, pool.resolveBackupAgent(job))
+}
+
+func TestLegacyCodexJobUsesAndRecordsOpenAI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix shell")
+	}
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args")
+	command := filepath.Join(dir, "codex")
+	id := "12345678-1234-4234-8234-123456789abc"
+	t.Setenv("CODEX_HOME", dir)
+	sessions := filepath.Join(dir, "sessions", "2026", "12", "19")
+	require.NoError(t, os.MkdirAll(sessions, 0o700))
+	records := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q}}\n{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-fixture\"}}\n", id)
+	require.NoError(t, os.WriteFile(filepath.Join(sessions, "rollout-fixture-"+id+".jsonl"), []byte(records), 0o600))
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--help*) echo 'usage --sandbox --ignore-user-config --thread-source'; exit 0;; esac\nprintf '%%s\\n' \"$@\" > %q\necho '{\"type\":\"thread.started\",\"thread_id\":\"%s\"}'\necho 'fixture failure' >&2\nexit 1\n", argsFile, id)
+	require.NoError(t, os.WriteFile(command, []byte(script), 0o755))
+	tc := newWorkerTestContext(t, 1)
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = command
+	tc.reconfigurePool(cfg)
+	job := tc.createAndClaimJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), testWorkerID, "codex")
+	job = tc.exhaustRetries(t, job, testWorkerID, "codex")
+	tc.Pool.processJob(testWorkerID, job)
+	stored, err := tc.DB.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "openai", stored.Provider)
+	assert.Empty(t, stored.RequestedProvider)
+	assert.Equal(t, "gpt-fixture", stored.Model)
+	assert.Empty(t, stored.RequestedModel)
+	args, err := os.ReadFile(argsFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(args), `model_provider="openai"`)
+}
+
+func TestSuccessfulCodexProviderOnlyClearsItsSignInStatus(t *testing.T) {
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	agent.MarkSignInNeeded("codex", "codex")
+	clearSignInOnSuccess("codex", "openrouter")
+	assert.True(t, agent.SignInNeeded("codex"))
+	clearSignInOnSuccess("codex", "openai")
+	assert.False(t, agent.SignInNeeded("codex"))
+}
+
 // workerTestContext encapsulates the common setup for worker pool tests.
 type workerTestContext struct {
 	DB          *storage.DB
@@ -3714,6 +3779,22 @@ func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.True(t, strings.HasPrefix(updated.Error, "codex isn't signed in. Sign in to its CLI."), updated.Error)
 	assert.True(t, agent.SignInNeeded("codex"))
+}
+
+func TestOpenRouterAuthenticationFailureDoesNotMarkOpenAISignedOut(t *testing.T) {
+	agent.ClearSignInNeeded("codex")
+	t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+	tc := newWorkerTestContext(t, 1)
+	job := tc.createAndClaimJobWithAgent(t, "openrouter-401", testWorkerID, "codex")
+	job.Provider = "openrouter"
+	job.RequestedProvider = "openrouter"
+	tc.Pool.failOrRetryAgentExecutionContext(
+		t.Context(), testWorkerID, job, "codex", "codex",
+		errors.New("unexpected status 401 Unauthorized: Missing bearer or basic authentication"),
+	)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Contains(t, updated.Error, `provider "openrouter" authentication failed`)
+	assert.False(t, agent.SignInNeeded("codex"))
 }
 
 func TestClaudeWeeklyLimitFailsOverToBackupWithoutRetry(t *testing.T) {

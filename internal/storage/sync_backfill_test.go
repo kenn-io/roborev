@@ -449,25 +449,31 @@ func TestUpsertPulledJob_ClearsModelAndProviderFields(t *testing.T) {
 
 	jobUUID := testUUID("test-uuid-clear-" + time.Now().Format("20060102150405"))
 	pulledJob := PulledJob{
-		UUID:              jobUUID,
-		RepoIdentity:      "/test/repo-sync-clear",
-		GitRef:            "HEAD",
-		Agent:             "test-agent",
-		Model:             "gpt-4",
-		Provider:          "openai",
-		RequestedModel:    "gpt-4",
-		RequestedProvider: "openai",
-		Status:            "done",
-		SourceMachineID:   testUUID("test-machine"),
-		EnqueuedAt:        time.Now(),
-		UpdatedAt:         time.Now(),
+		UUID:               jobUUID,
+		RepoIdentity:       "/test/repo-sync-clear",
+		GitRef:             "HEAD",
+		Agent:              "test-agent",
+		Model:              "gpt-4",
+		Provider:           "openai",
+		RequestedModel:     "gpt-4",
+		RequestedProvider:  "openai",
+		RequestedReasoning: "high",
+		Status:             "done",
+		SourceMachineID:    testUUID("test-machine"),
+		EnqueuedAt:         time.Now(),
+		UpdatedAt:          time.Now(),
 	}
 	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
+	var requestedReasoning *string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT requested_reasoning FROM review_jobs WHERE uuid = ?`, jobUUID).Scan(&requestedReasoning))
+	require.NotNil(t, requestedReasoning)
+	assert.Equal(t, "high", *requestedReasoning)
 
 	pulledJob.Model = ""
 	pulledJob.Provider = ""
 	pulledJob.RequestedModel = ""
 	pulledJob.RequestedProvider = ""
+	pulledJob.RequestedReasoning = ""
 	pulledJob.UpdatedAt = time.Now().Add(time.Second)
 	require.NoError(t, db.UpsertPulledJob(pulledJob, repo.ID, nil))
 
@@ -478,6 +484,8 @@ func TestUpsertPulledJob_ClearsModelAndProviderFields(t *testing.T) {
 	assert.Nil(t, provider)
 	assert.Nil(t, requestedModel)
 	assert.Nil(t, requestedProvider)
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT requested_reasoning FROM review_jobs WHERE uuid = ?`, jobUUID).Scan(&requestedReasoning))
+	assert.Nil(t, requestedReasoning)
 }
 
 func TestGetJobsToSyncRepoIdentitySource(t *testing.T) {
@@ -485,7 +493,7 @@ func TestGetJobsToSyncRepoIdentitySource(t *testing.T) {
 	h := newSyncTestHelper(t)
 	repo, err := h.db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/project.git", "remote")
 	require.NoError(t, err)
-	job, err := h.db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"})
+	job, err := h.db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test", RequestedReasoning: "high"})
 	require.NoError(t, err)
 	_, err = h.db.ClaimJob("source-worker")
 	require.NoError(t, err)
@@ -494,4 +502,5 @@ func TestGetJobsToSyncRepoIdentitySource(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.Equal(t, "remote", jobs[0].RepoIdentitySource)
+	assert.Equal(t, "high", jobs[0].RequestedReasoning)
 }

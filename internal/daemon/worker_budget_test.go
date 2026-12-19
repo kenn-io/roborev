@@ -141,7 +141,9 @@ func TestProcessJobBudgetSelection(t *testing.T) {
 			sha := testutil.GetHeadSHA(t, ctx.TmpDir)
 			job := ctx.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 			job.Model = "primary-model"
-			job.Provider = "primary-provider"
+			if tc.want == "gemini" {
+				job.Provider = "primary-provider"
+			}
 			_, err = ctx.DB.ExecContext(t.Context(), `UPDATE review_jobs SET model=?,provider=? WHERE id=?`, job.Model, job.Provider, job.ID)
 			require.NoError(t, err)
 			if tc.mutate != nil {

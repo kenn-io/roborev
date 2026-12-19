@@ -371,6 +371,9 @@ type RerunJobRequest struct {
 	JobID     int64      `json:"job_id"`
 	RequestID *uuid.UUID `json:"request_id,omitempty"`
 	Agent     string     `json:"agent,omitempty"`
+	Model     *string    `json:"model,omitempty"`
+	Provider  *string    `json:"provider,omitempty"`
+	Reasoning *string    `json:"reasoning,omitempty"`
 }
 
 // AddCommentRequest is the JSON body for POST /api/comment.

@@ -86,8 +86,8 @@ func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
 		Body: &generated.EnqueueSuppliedPanelInputBody{
 			RepoPath: repo.Path(), GitRef: ref, HoldSynthesis: new(true),
 			Members: []generated.SuppliedPanelMember{
-				{Name: "general", Agent: "supplied-panel-member", Model: new("caller-model"), ReviewPrompt: "CALLER_REVIEW_POLICY_general: " + prompt.DiffFilePathPlaceholder},
-				{Name: "correctness", Agent: "supplied-panel-member", Model: new("caller-model"), ReviewPrompt: "CALLER_REVIEW_POLICY_correctness: " + prompt.DiffFilePathPlaceholder},
+				{Name: "general", Agent: "supplied-panel-member", Model: new("caller-model"), Reasoning: new("high"), ReviewPrompt: "CALLER_REVIEW_POLICY_general: " + prompt.DiffFilePathPlaceholder},
+				{Name: "correctness", Agent: "supplied-panel-member", Model: new("caller-model"), Reasoning: new("high"), ReviewPrompt: "CALLER_REVIEW_POLICY_correctness: " + prompt.DiffFilePathPlaceholder},
 			},
 			Synthesis: generated.SuppliedPanelSynthesis{Agent: "supplied-panel-synthesis", Model: new("synthesis-model"), Instructions: new("CALLER_SYNTHESIS_POLICY")},
 		},
@@ -101,6 +101,7 @@ func TestSuppliedPanelKeepsInputsThroughExecutionAndRerun(t *testing.T) {
 			require.NotNil(t, job)
 			require.Equal(t, storage.PanelRoleMember, job.PanelRole)
 			assert.Equal(t, "caller-model", job.Model)
+			assert.Equal(t, "high", job.RequestedReasoning)
 			assert.Equal(t, "review-target", job.Branch)
 			executed = append(executed, job.ID)
 			server.workerPool.processJob(testWorkerID, job)
