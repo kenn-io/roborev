@@ -44,8 +44,12 @@ func TestReviewDiffsFallBackWhenTextconvFails(t *testing.T) {
 
 	diff, err = GetDiffCtx(ctx, repo.Dir, head)
 	results["commit"] = result{diff, err}
+	diff, _, err = GetDiffLimitedCtx(ctx, repo.Dir, head, 1<<20)
+	results["commitLimited"] = result{diff, err}
 	diff, err = GetRangeDiffCtx(ctx, repo.Dir, rangeRef)
 	results["range"] = result{diff, err}
+	diff, _, err = GetRangeDiffLimitedCtx(ctx, repo.Dir, rangeRef, 1<<20)
+	results["rangeLimited"] = result{diff, err}
 
 	for name, r := range results {
 		t.Run(name, func(t *testing.T) {
