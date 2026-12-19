@@ -86,6 +86,47 @@ func runFixOpenIn(
 	})
 }
 
+// fixJobsAPI fakes /api/jobs for fix discovery. The n-th open-jobs query
+// (closed=false, limit=0) returns pages[n], or no jobs once the pages run
+// out. A fetch by id records the id and returns a done job with that id.
+type fixJobsAPI struct {
+	pages [][]storage.ReviewJob
+	// checkQuery, when set, inspects every open-jobs query.
+	checkQuery func(neturl.Values)
+
+	mu      sync.Mutex
+	queries int
+	fetched []int64
+}
+
+func (a *fixJobsAPI) handle(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if q.Get("closed") == "false" && q.Get("limit") == "0" {
+		if a.checkQuery != nil {
+			a.checkQuery(q)
+		}
+		var page []storage.ReviewJob
+		if a.queries < len(a.pages) {
+			page = a.pages[a.queries]
+		}
+		a.queries++
+		writeJobs(w, page)
+		return
+	}
+	var id int64
+	_, _ = fmt.Sscan(q.Get("id"), &id)
+	a.fetched = append(a.fetched, id)
+	writeJobs(w, []storage.ReviewJob{{ID: id, Status: storage.JobStatusDone, Agent: "test"}})
+}
+
+func (a *fixJobsAPI) fetchedIDs() []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.fetched)
+}
+
 func closeConnNoResponse(t *testing.T, w http.ResponseWriter) {
 	t.Helper()
 
@@ -1405,36 +1446,15 @@ func TestRunFixOpen(t *testing.T) {
 
 	t.Run("finds and processes open jobs", func(t *testing.T) {
 		var reviewCalls, closeCalls atomic.Int32
-		var openQueryCalls atomic.Int32
 		passVerdict := "P"
-		jobsByID := map[int64]storage.ReviewJob{
-			10: {ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			20: {ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			30: {ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &passVerdict},
-		}
+		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &passVerdict},
+		}}}
 
 		_ = newMockDaemonBuilder(t).
-			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-				q := r.URL.Query()
-				if q.Get("closed") == "false" && q.Get("limit") == "0" {
-					if openQueryCalls.Add(1) == 1 {
-						writeJobs(w, []storage.ReviewJob{
-							jobsByID[10],
-							jobsByID[20],
-							jobsByID[30],
-						})
-					} else {
-						writeJobs(w, nil)
-					}
-				} else {
-					var id int64
-					_, _ = fmt.Sscanf(q.Get("id"), "%d", &id)
-					assert.NotEqual(t, int64(30), id, "passed review should not be fetched for fixing")
-					writeJobs(w, []storage.ReviewJob{
-						jobsByID[id],
-					})
-				}
-			}).
+			WithHandler("/api/jobs", jobs.handle).
 			WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 				reviewCalls.Add(1)
 				writeJSON(w, findingsReview)
@@ -1450,6 +1470,7 @@ func TestRunFixOpen(t *testing.T) {
 		assert.Contains(t, out, "Found 2 open job(s)")
 		assert.EqualValues(t, int64(2), reviewCalls.Load())
 		assert.EqualValues(t, int64(2), closeCalls.Load())
+		assert.NotContains(t, jobs.fetchedIDs(), int64(30), "passed review should not be fetched for fixing")
 	})
 
 	t.Run("passes branch filter to API", func(t *testing.T) {
@@ -1486,45 +1507,18 @@ func TestRunFixOpen(t *testing.T) {
 		// "other-branch" should still be discovered when branch==""
 		// (all-branches mode) — filterReachableJobs must be skipped.
 		var reviewCalls atomic.Int32
-		var openQueryCalls atomic.Int32
+		jobs := &fixJobsAPI{
+			pages: [][]storage.ReviewJob{{
+				{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: "other-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
+				{ID: 31, Status: storage.JobStatusDone, Agent: "test", Branch: "yet-another", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
+			}},
+			checkQuery: func(q neturl.Values) {
+				assert.Empty(t, q.Get("branch"), "all-branches should not send branch filter")
+			},
+		}
 
 		_ = newMockDaemonBuilder(t).
-			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-				q := r.URL.Query()
-				if q.Get("closed") == "false" && q.Get("limit") == "0" {
-					// Verify no branch filter in the API query
-					assert.Empty(t, q.Get("branch"),
-						"all-branches should not send branch filter")
-					if openQueryCalls.Add(1) == 1 {
-						writeJobs(w, []storage.ReviewJob{
-							{
-								ID:      30,
-								Status:  storage.JobStatusDone,
-								Agent:   "test",
-								Branch:  "other-branch",
-								GitRef:  "dirty",
-								JobType: storage.JobTypeDirty,
-								Verdict: &failVerdict,
-							},
-							{
-								ID:      31,
-								Status:  storage.JobStatusDone,
-								Agent:   "test",
-								Branch:  "yet-another",
-								GitRef:  "dirty",
-								JobType: storage.JobTypeDirty,
-								Verdict: &failVerdict,
-							},
-						})
-					} else {
-						writeJobs(w, nil)
-					}
-				} else {
-					writeJobs(w, []storage.ReviewJob{
-						{ID: 30, Status: storage.JobStatusDone, Agent: "test"},
-					})
-				}
-			}).
+			WithHandler("/api/jobs", jobs.handle).
 			WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 				reviewCalls.Add(1)
 				writeJSON(w, findingsReview)
@@ -1542,43 +1536,18 @@ func TestRunFixOpen(t *testing.T) {
 		// When branch="target-branch", only jobs with that branch
 		// should survive filterReachableJobs (branchOnly path).
 		var reviewCalls atomic.Int32
-		var openQueryCalls atomic.Int32
+		jobs := &fixJobsAPI{
+			pages: [][]storage.ReviewJob{{
+				{ID: 40, Status: storage.JobStatusDone, Agent: "test", Branch: "target-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
+				{ID: 41, Status: storage.JobStatusDone, Agent: "test", Branch: "wrong-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
+			}},
+			checkQuery: func(q neturl.Values) {
+				assert.Equal(t, "target-branch", q.Get("branch"))
+			},
+		}
 
 		_ = newMockDaemonBuilder(t).
-			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-				q := r.URL.Query()
-				if q.Get("closed") == "false" && q.Get("limit") == "0" {
-					assert.Equal(t, "target-branch", q.Get("branch"))
-					if openQueryCalls.Add(1) == 1 {
-						writeJobs(w, []storage.ReviewJob{
-							{
-								ID:      40,
-								Status:  storage.JobStatusDone,
-								Agent:   "test",
-								Branch:  "target-branch",
-								GitRef:  "dirty",
-								JobType: storage.JobTypeDirty,
-								Verdict: &failVerdict,
-							},
-							{
-								ID:      41,
-								Status:  storage.JobStatusDone,
-								Agent:   "test",
-								Branch:  "wrong-branch",
-								GitRef:  "dirty",
-								JobType: storage.JobTypeDirty,
-								Verdict: &failVerdict,
-							},
-						})
-					} else {
-						writeJobs(w, nil)
-					}
-				} else {
-					writeJobs(w, []storage.ReviewJob{
-						{ID: 40, Status: storage.JobStatusDone, Agent: "test"},
-					})
-				}
-			}).
+			WithHandler("/api/jobs", jobs.handle).
 			WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 				reviewCalls.Add(1)
 				writeJSON(w, findingsReview)
@@ -1633,37 +1602,23 @@ func TestRunFixOpenOrdering(t *testing.T) {
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
 	failVerdict := "F"
 
-	makeBuilder := func() (*MockDaemonBuilder, *atomic.Int32) {
-		var openQueryCalls atomic.Int32
-		b := newMockDaemonBuilder(t).
-			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-				q := r.URL.Query()
-				if q.Get("closed") == "false" {
-					if openQueryCalls.Add(1) == 1 {
-						// Return newest first (as the API does)
-						writeJobs(w, []storage.ReviewJob{
-							{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-							{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-							{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						})
-					} else {
-						writeJobs(w, nil)
-					}
-				} else {
-					writeJobs(w, []storage.ReviewJob{
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test"},
-					})
-				}
-			}).
+	build := func() {
+		// Return newest first (as the API does)
+		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+			{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+		}}}
+		newMockDaemonBuilder(t).
+			WithHandler("/api/jobs", jobs.handle).
 			WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, findingsReview)
-			})
-		return b, &openQueryCalls
+			}).
+			Build()
 	}
 
 	t.Run("oldest first by default", func(t *testing.T) {
-		b, _ := makeBuilder()
-		b.Build()
+		build()
 
 		out, err := runFixOpenIn(t, repo.Dir, "", false, false, false, fixOptions{agentName: "test", reasoning: "fast"})
 		require.NoError(t, err)
@@ -1672,8 +1627,7 @@ func TestRunFixOpenOrdering(t *testing.T) {
 	})
 
 	t.Run("newest first with flag", func(t *testing.T) {
-		b, _ := makeBuilder()
-		b.Build()
+		build()
 
 		out, err := runFixOpenIn(t, repo.Dir, "", false, false, true, fixOptions{agentName: "test", reasoning: "fast"})
 		require.NoError(t, err)
@@ -1687,35 +1641,18 @@ func TestRunFixOpenRequery(t *testing.T) {
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
 	failVerdict := "F"
 
-	var queryCount atomic.Int32
+	// The second query sees a new job; the third sees nothing new.
+	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{
+		{
+			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+		},
+		{
+			{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+		},
+	}}
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			q := r.URL.Query()
-			if q.Get("closed") == "false" && q.Get("limit") == "0" {
-				n := queryCount.Add(1)
-				switch n {
-				case 1:
-					// First query: return batch 1
-					writeJobs(w, []storage.ReviewJob{
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-					})
-				case 2:
-					// Second query: new job appeared
-					writeJobs(w, []storage.ReviewJob{
-						{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-					})
-				default:
-					// Third query: no new jobs
-					writeJobs(w, nil)
-				}
-			} else {
-				// Individual job fetch
-				writeJobs(w, []storage.ReviewJob{
-					{ID: 10, Status: storage.JobStatusDone, Agent: "test"},
-				})
-			}
-		}).
+		WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, findingsReview)
 		}).
@@ -1726,7 +1663,7 @@ func TestRunFixOpenRequery(t *testing.T) {
 
 	assert.Contains(t, out, "Found 1 open job(s)")
 	assert.Contains(t, out, "Found 1 new open job(s)")
-	assert.Equal(t, 3, int(queryCount.Load()))
+	assert.Equal(t, 3, jobs.queries)
 }
 
 func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
@@ -2597,39 +2534,25 @@ func TestRunFixList(t *testing.T) {
 
 	t.Run("respects newest-first flag", func(t *testing.T) {
 		failVerdict := "F"
-		var gotIDs []int64
+		// API returns newest first
+		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+			{ID: 30, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 20, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+		}}}
 		_ = newMockDaemonBuilder(t).
-			WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-				q := r.URL.Query()
-				if q.Get("closed") == "false" && q.Get("limit") == "0" {
-					// API returns newest first
-					writeJobs(w, []storage.ReviewJob{
-						{ID: 30, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						{ID: 20, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
-					})
-				} else if q.Get("id") != "" {
-					var id int64
-					_, _ = fmt.Sscanf(q.Get("id"), "%d", &id)
-					gotIDs = append(gotIDs, id)
-					writeJobs(w, []storage.ReviewJob{
-						{ID: id, Status: storage.JobStatusDone, Agent: "test"},
-					})
-				}
-			}).
+			WithHandler("/api/jobs", jobs.handle).
 			WithReview(30, "findings").
 			WithReview(20, "findings").
 			WithReview(10, "findings").
 			Build()
 
-		gotIDs = nil
 		_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			return runFixList(cmd, "", true, false, true)
 		})
 		require.NoError(t, err, "runFixList: %v")
 
-		assert.Len(t, gotIDs, 3)
-		assert.Equal(t, []int64{30, 20, 10}, gotIDs)
+		assert.Equal(t, []int64{30, 20, 10}, jobs.fetchedIDs())
 	})
 }
 
@@ -2917,33 +2840,17 @@ func TestRunFixBatchRequery(t *testing.T) {
 	repoBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
 	failVerdict := "F"
 
-	var queryCount atomic.Int32
+	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{
+		{
+			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+		},
+		{
+			{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+		},
+	}}
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			q := r.URL.Query()
-			if q.Get("closed") == "false" && q.Get("limit") == "0" {
-				n := queryCount.Add(1)
-				switch n {
-				case 1:
-					writeJobs(w, []storage.ReviewJob{
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-					})
-				case 2:
-					writeJobs(w, []storage.ReviewJob{
-						{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-					})
-				default:
-					writeJobs(w, nil)
-				}
-				return
-			}
-			var id int64
-			fmt.Sscanf(q.Get("id"), "%d", &id)
-			writeJobs(w, []storage.ReviewJob{
-				{ID: id, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
-			})
-		}).
+		WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, findingsReview)
 		}).
@@ -2956,7 +2863,7 @@ func TestRunFixBatchRequery(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, int32(3), queryCount.Load(),
+	assert.Equal(t, 3, jobs.queries,
 		"expected 3 discovery queries: initial, requery picks up job 20, requery sees nothing")
 	assert.Contains(t, out, "Found 1 open job(s)")
 	assert.Contains(t, out, "Found 1 new open job(s)")
@@ -3512,56 +3419,17 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 	// The worktree is on wt-branch; commit there.
 	wtSHA := (&TestGitRepo{Dir: worktreeDir, t: t}).CommitFile("wt-file.txt", "wt", "worktree commit")
 
-	var reviewCalls, closeCalls atomic.Int32
-	var processedJobIDs []int64
-	var mu sync.Mutex
 	failVerdict := "F"
+	// Return jobs for both branches
+	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+		{ID: 100, Status: storage.JobStatusDone, Agent: "test", GitRef: mainOnlySHA, Branch: "main", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+		{ID: 200, Status: storage.JobStatusDone, Agent: "test", GitRef: wtSHA, Branch: "wt-branch", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+	}}}
 
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			q := r.URL.Query()
-			if q.Get("closed") == "false" && q.Get("limit") == "0" {
-				// Return jobs for both branches
-				writeJobs(w, []storage.ReviewJob{
-					{
-						ID:      100,
-						Status:  storage.JobStatusDone,
-						Agent:   "test",
-						GitRef:  mainOnlySHA,
-						Branch:  "main",
-						JobType: storage.JobTypeReview,
-						Verdict: &failVerdict,
-					},
-					{
-						ID:      200,
-						Status:  storage.JobStatusDone,
-						Agent:   "test",
-						GitRef:  wtSHA,
-						Branch:  "wt-branch",
-						JobType: storage.JobTypeReview,
-						Verdict: &failVerdict,
-					},
-				})
-			} else {
-				// Individual job fetches
-				idStr := q.Get("id")
-				var id int64
-				fmt.Sscanf(idStr, "%d", &id)
-				mu.Lock()
-				processedJobIDs = append(processedJobIDs, id)
-				mu.Unlock()
-				writeJobs(w, []storage.ReviewJob{
-					{ID: id, Status: storage.JobStatusDone, Agent: "test"},
-				})
-			}
-		}).
+		WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-			reviewCalls.Add(1)
 			writeJSON(w, findingsReview)
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-			closeCalls.Add(1)
-			w.WriteHeader(http.StatusOK)
 		}).
 		Build()
 
@@ -3573,10 +3441,7 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 	require.NoError(t, runErr, "runFixOpen")
 
 	// Only the worktree-reachable job (200) should be processed
-	mu.Lock()
-	ids := processedJobIDs
-	mu.Unlock()
-
+	ids := jobs.fetchedIDs()
 	assert.Contains(t, ids, int64(200),
 		"worktree-reachable job should be processed")
 	assert.NotContains(t, ids, int64(100),
@@ -3605,27 +3470,13 @@ func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
 	repo.Run("checkout", defaultBranch)
 	repo.Run("merge", "--no-ff", "feature/widget", "-m", "merge feature")
 
-	var processedJobIDs []int64
-	var mu sync.Mutex
+	failVerdict := "F"
+	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+		{ID: 300, Status: storage.JobStatusDone, Agent: "test", GitRef: featureSHA, Branch: "feature/widget", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+	}}}
 
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			q := r.URL.Query()
-			if q.Get("closed") == "false" && q.Get("limit") == "0" {
-				writeJobs(w, []storage.ReviewJob{
-					{ID: 300, Status: storage.JobStatusDone, Agent: "test", GitRef: featureSHA, Branch: "feature/widget"},
-				})
-			} else if q.Get("id") != "" {
-				var id int64
-				fmt.Sscanf(q.Get("id"), "%d", &id)
-				mu.Lock()
-				processedJobIDs = append(processedJobIDs, id)
-				mu.Unlock()
-				writeJobs(w, []storage.ReviewJob{
-					{ID: id, Status: storage.JobStatusDone, Agent: "test"},
-				})
-			}
-		}).
+		WithHandler("/api/jobs", jobs.handle).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, findingsReview)
 		}).
@@ -3638,10 +3489,7 @@ func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
 	// The feature branch job should NOT be processed — branch
 	// scoping excludes jobs from other branches even when the
 	// commit is reachable via a merge.
-	mu.Lock()
-	ids := processedJobIDs
-	mu.Unlock()
-	assert.NotContains(t, ids, int64(300),
+	assert.NotContains(t, jobs.fetchedIDs(), int64(300),
 		"feature branch job should be excluded on main")
 }
 
