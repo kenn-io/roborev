@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Review Hooks
-description: Run shell commands automatically when reviews complete or fail
+description: Run shell commands automatically when reviews complete or fail.
+generated: {by: unknown/unknown, at: '2026-12-09T02:17:31Z'}
 ---
 
 roborev runs reviews in the background. Without hooks, you find out about

@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Auto-Fix with Refine
-description: Iterative review-fix loop that keeps going until all reviews pass
+description: Run an iterative review-fix loop until all reviews pass.
+generated: {by: unknown/gpt-6.1-sol, at: '2026-11-17T14:18:58Z'}
 ---
 
 `roborev refine` is a fully automated loop: it finds failed reviews on your

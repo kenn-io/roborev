@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Kata
-description: Pull Kata task context into review prompts and file review findings back as Kata issues
+description: Pull Kata task context into review prompts and file review findings back as Kata issues.
+generated: {by: antigravity/gemini-4-neon-high, at: '2026-12-10T13:17:09Z'}
 ---
 
 [Kata](https://katatracker.com/) is a local-first issue tracker for humans and
