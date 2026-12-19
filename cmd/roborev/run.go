@@ -321,7 +321,7 @@ func waitForPromptJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64,
 		cmd.Printf("Waiting for task to complete...")
 	}
 
-	job, err := pollJobStatus(ctx, cmd, quiet, pollInterval, 5*time.Second, func() (*storage.ReviewJob, error) {
+	job, err := pollJobStatus(ctx, cmd, quiet, pollInterval, 5*time.Second, nil, func() (*storage.ReviewJob, error) {
 		job, err := api.getJob(ctx, jobID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check job status: %w", err)

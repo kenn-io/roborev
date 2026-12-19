@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
@@ -98,6 +99,23 @@ func decodeDaemonResponse[T any](resp *http.Response, what string, ok ...int) (T
 		return out, fmt.Errorf("decode daemon response: %w", err)
 	}
 	return out, nil
+}
+
+// getJobOutput fetches the daemon's normalized output lines for a job,
+// including the in-memory lines streamed while the job is still running.
+func (a daemonReviewAPI) getJobOutput(ctx context.Context, jobID int64) (*daemon.JobOutputResponse, error) {
+	id := strconv.FormatInt(jobID, 10)
+	resp, err := newDaemonAPI(a.baseURL, a.client).GetJobOutputRaw(ctx, &generated.GetJobOutputRequestOptions{
+		Query: &generated.GetJobOutputQuery{JobID: &id},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fetch job output: %w", err)
+	}
+	output, err := decodeDaemonResponse[daemon.JobOutputResponse](resp, "fetch job output")
+	if err != nil {
+		return nil, err
+	}
+	return &output, nil
 }
 
 func newDaemonAPI(baseURL string, httpClient *http.Client) *roborevclient.Client {

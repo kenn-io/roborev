@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,6 +21,14 @@ import (
 // waitForJob polls until a job completes and displays the review
 // Uses the provided serverAddr to ensure we poll the same daemon that received the job.
 func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool) error {
+	return waitForJobWithProgress(cmd, ep, jobID, quiet, all, nil)
+}
+
+// waitForJobWithProgress is waitForJob with an optional shared writer for
+// progress lines. waitMultiple passes a synchronized writer so concurrent
+// waits report progress without mixing in per-job review output. quiet
+// without a writer still silences everything.
+func waitForJobWithProgress(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet, all bool, progressOut io.Writer) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -27,10 +36,11 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second))
 
 	if !quiet {
-		cmd.Printf("Waiting for review to complete...")
+		cmd.Printf("Waiting for review to complete...\n")
 	}
+	progress := newWaitProgress(cmd, ep, quiet, progressOut)
 
-	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollMaxInterval, func() (*storage.ReviewJob, error) {
+	job, err := pollJobStatus(ctx, cmd, quiet, pollStartInterval, pollMaxInterval, progress, func() (*storage.ReviewJob, error) {
 		job, err := daemon.RetryWaitPoll(ctx, jobID, func() (*storage.ReviewJob, error) { return api.getJob(ctx, jobID) })
 		if err != nil {
 			if _, unreachable := errors.AsType[*daemon.DaemonUnreachableError](err); unreachable || ctx.Err() != nil {
@@ -46,24 +56,21 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 
 	switch job.Status {
 	case storage.JobStatusDone:
+		progress.finish(ctx, job, time.Now())
 		if !quiet {
-			cmd.Printf(" done!\n\n")
+			cmd.Println()
 		}
 		return showReview(cmd, ep, jobID, quiet, all)
 	case storage.JobStatusFailed:
-		if !quiet {
-			cmd.Printf(" failed!\n")
-		}
+		progress.finish(ctx, job, time.Now())
 		return fmt.Errorf("review failed: %s", job.Error)
 	case storage.JobStatusCanceled:
-		if !quiet {
-			cmd.Printf(" canceled!\n")
-		}
+		progress.finish(ctx, job, time.Now())
 		return fmt.Errorf("review was canceled")
 	default: // storage.JobStatusSkipped
 		// No agent ran, so there is no verdict to report or fail on.
 		if !quiet {
-			cmd.Printf("\n\nSkipped: %s\n", job.SkipReason)
+			cmd.Printf("\nSkipped: %s\n", job.SkipReason)
 		}
 		return nil
 	}
@@ -76,6 +83,7 @@ func waitForJob(cmd *cobra.Command, ep daemon.DaemonEndpoint, jobID int64, quiet
 func pollJobStatus(
 	ctx context.Context, cmd *cobra.Command, quiet bool,
 	interval, maxInterval time.Duration,
+	progress *waitProgress,
 	getJob func() (*storage.ReviewJob, error),
 ) (*storage.ReviewJob, error) {
 	const maxUnknownRetries = 10
@@ -85,6 +93,7 @@ func pollJobStatus(
 		if err != nil {
 			return nil, err
 		}
+		progress.observe(ctx, job, time.Now())
 		switch job.Status {
 		case storage.JobStatusDone, storage.JobStatusFailed, storage.JobStatusCanceled, storage.JobStatusSkipped:
 			return job, nil

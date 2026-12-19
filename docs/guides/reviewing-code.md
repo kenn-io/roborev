@@ -530,6 +530,12 @@ of. The async workflow creates a persistent accountability loop: reviews stay
 open in the TUI queue until explicitly addressed and closed, so nothing falls
 through the cracks.
 
+While `--wait` (and `job wait`) blocks on a queued or running job, non-quiet
+output prints a progress line about every 10 seconds with the job status,
+elapsed time, agent, latest streamed output line, and panel reviewer counts.
+This tells a waiting coding agent or terminal user that a long review is still
+running instead of looking stuck. `--quiet` stays silent.
+
 ### Exit Codes
 
 When `--wait` is used, the exit code reflects the review verdict:
