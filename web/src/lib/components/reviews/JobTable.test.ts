@@ -216,7 +216,10 @@ describe("JobTable infinite scroll", () => {
 
   it("groups pages by repository identity and retries expanded reviewers in place", async () => {
     const parent = makePanelParent(5);
-    const members = [makeMember(6, "run-5", 0), makeMember(7, "run-5", 1)];
+    const members: ReviewJob[] = [
+      makeMember(6, "run-5", 0),
+      { ...makeMember(7, "run-5", 1), non_voting: true, verdict: "F" },
+    ];
     let fail = true;
     mountTable(async (query) => {
       if (query.panel_run && fail) throw new Response(null, { status: 503 });
@@ -257,6 +260,13 @@ describe("JobTable infinite scroll", () => {
     fail = false;
     await fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
     await vi.waitFor(() => expect(ids(first)).toEqual([5, 6, 7, 3, 2]));
+    within(first).getByRole("button", { name: "7 done" }).focus();
+    const preview = await screen.findByRole("tooltip");
+    expect(preview).toHaveTextContent("security (non-voting)");
+    expect(preview).toHaveTextContent("Fail");
+    within(first).getByRole("button", { name: "6 done" }).focus();
+    const voting = await screen.findByRole("tooltip", { name: /default/ });
+    expect(voting).not.toHaveTextContent("(non-voting)");
     await fireEvent.click(
       within(first).getByRole("button", { name: "Collapse panel" }),
     );

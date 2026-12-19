@@ -142,7 +142,9 @@
                 {@const panelStatus = panelStatusLabel(job)}
                 <div class="preview">
                   {#if job.panel_member_name}<strong
-                      >{job.panel_member_name}</strong
+                      >{job.panel_member_name}{job.non_voting
+                        ? " (non-voting)"
+                        : ""}</strong
                     >{/if}
                   {#if job.commit_subject}<strong>{job.commit_subject}</strong
                     >{/if}
