@@ -447,9 +447,11 @@ export function createRoborevWorkflow() {
                 await options.onReconnect(checkpoint, signal);
               }
               if (signal.aborted) return;
-              backoffAttempt = 0;
               options.onOpen();
             } else {
+              // An open that closes at once is not a recovery; only a
+              // delivered event resets the reconnect backoff.
+              backoffAttempt = 0;
               options.onEvent(item.event);
               checkpoint = item.event.ts;
               triggerReconcile();

@@ -217,6 +217,52 @@ describe("Roborev workflow", () => {
     workflow.disconnectEvents("reconnect-owner");
   });
 
+  it("keeps backing off while the event stream opens and closes at once", async () => {
+    vi.useFakeTimers();
+    const fetchTimes: number[] = [];
+    let deliverEvent = false;
+    const workflow = createRoborevWorkflow();
+
+    workflow.connectEvents({
+      owner: "flapping-owner",
+      baseUrl: "http://roborev.test",
+      fetch: async () => {
+        fetchTimes.push(Date.now());
+        if (!deliverEvent) return new Response("");
+        deliverEvent = false;
+        return new Response(
+          `${JSON.stringify({
+            type: "review.completed",
+            ts: "2026-04-11T11:00:00Z",
+            job_id: 1,
+            repo: "/synthetic/repo",
+            repo_name: "repo",
+            sha: "abc123",
+          })}\n`,
+        );
+      },
+      onInitialOpen: async () => {},
+      onOpen: () => {},
+      onEvent: () => {},
+      onReconnect: async () => {},
+      onError: () => {},
+    });
+
+    const start = Date.now();
+    await vi.advanceTimersByTimeAsync(7_600);
+    const gaps = (times: number[]) =>
+      times.slice(1).map((time, index) => time - times[index]!);
+    expect(fetchTimes[0]).toBe(start);
+    expect(gaps(fetchTimes)).toEqual([500, 1_000, 2_000, 4_000]);
+
+    // A delivered event is a real recovery, so the next drop retries quickly.
+    deliverEvent = true;
+    await vi.advanceTimersByTimeAsync(8_000);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(gaps(fetchTimes.slice(4))).toEqual([8_000, 500]);
+    workflow.disconnectEvents("flapping-owner");
+  });
+
   it("aborts an older latest-wins request for the same owner without affecting others", async () => {
     const workflow = createRoborevWorkflow();
     const signals: AbortSignal[] = [];

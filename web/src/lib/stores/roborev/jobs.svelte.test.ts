@@ -155,7 +155,7 @@ describe("submitted search telemetry", () => {
     const execution = store.submitSearch("feature/search");
     await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(2));
     emitEvent(
-      '{"type":"review.completed","ts":"2026-08-04T13:00:00Z","job_id":42}\n',
+      '{"type":"review.completed","ts":"2026-08-04T13:00:00Z","job_id":42,"repo":"/workspace/repo","repo_name":"repo","sha":"abc123"}\n',
     );
     await vi.waitFor(() => expect(store.getJobs()).toEqual([makeJob(2)]));
     pending.resolve({ jobs: [] });
@@ -1014,7 +1014,7 @@ describe("createJobsStore event stream", () => {
     expect(api.listJobs).toHaveBeenCalledTimes(1);
 
     emitChunk(
-      '{"type":"review.completed","ts":"2026-08-04T13:00:00Z","job_id":42}\n',
+      '{"type":"review.completed","ts":"2026-08-04T13:00:00Z","job_id":42,"repo":"/workspace/repo","repo_name":"repo","sha":"abc123"}\n',
     );
     await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(2));
     await loadJobs(store);
@@ -1027,7 +1027,7 @@ describe("createJobsStore event stream", () => {
     });
 
     emitChunk(
-      '{"type":"review.closed","ts":"2026-08-04T13:01:00Z","job_id":42}\n',
+      '{"type":"review.closed","ts":"2026-08-04T13:01:00Z","job_id":42,"repo":"/workspace/repo","repo_name":"repo","sha":"abc123"}\n',
     );
     await vi.waitFor(() => expect(api.listJobs).toHaveBeenCalledTimes(4));
 
