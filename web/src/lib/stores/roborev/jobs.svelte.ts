@@ -206,26 +206,38 @@ export function createJobsStore(opts: JobsStoreOptions) {
   let loadedLimit = pageSize;
   // Retained jobs never advance the page cursor or increase loadedLimit.
   let retained = $state<ReviewJob[]>([]);
-  const listedJobs = $derived(retained.length ? [...jobs, ...retained] : jobs);
+  const gridJobs = $derived(retained.length ? [...jobs, ...retained] : jobs);
   let readGridAnchor: (() => (number | undefined)[]) | undefined;
+  const listedJobs = () => (readGridAnchor ? gridJobs : jobs);
   let gridOpener: { id: number; parent?: number } | undefined;
+
+  // The drawer survives a layout switch. Keep just its row in reserve
+  // while Table navigates the ordinary page.
+  function openerRow() {
+    return gridOpener?.parent ?? gridOpener?.id;
+  }
+
+  function retainedRows(rows: readonly ReviewJob[]) {
+    return readGridAnchor
+      ? [...rows]
+      : rows.filter((job) => job.id === openerRow());
+  }
 
   function trackGridAnchor(read: NonNullable<typeof readGridAnchor>) {
     readGridAnchor = read;
     return () => {
       readGridAnchor = undefined;
-      gridOpener = undefined;
       if (retained.length) {
-        retained = [];
+        retained = retainedRows(retained);
         adjustHiddenHighlight();
       }
     };
   }
 
   function gridRetention() {
-    if (!readGridAnchor || pageScope !== filterScope()) return;
+    if ((!readGridAnchor && !gridOpener) || pageScope !== filterScope()) return;
     const ids = new Set<number>();
-    for (const id of new Set(readGridAnchor())) {
+    for (const id of new Set(readGridAnchor?.() ?? [openerRow()])) {
       if (id !== undefined) ids.add(getPanelParentForMemberId(id)?.id ?? id);
     }
     if (ids.size) return [...ids];
@@ -319,7 +331,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   function getPanelParentForMemberId(memberId: number): ReviewJob | undefined {
     for (const [run, members] of Object.entries(panelMembers)) {
       if (members.some((member) => member.id === memberId))
-        return listedJobs.find(
+        return listedJobs().find(
           (job) => job.panel_run_uuid === run && isPanelParent(job),
         );
     }
@@ -380,7 +392,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
       sortError = null;
       storeError = null;
       jobs = [...authority.jobs];
-      retained = readGridAnchor ? [...authority.retained] : [];
+      retained = retainedRows(authority.retained);
       hasMore = authority.hasMore && jobs.length < maxLoadedJobs;
       allResultsLoaded = !authority.hasMore;
       nextCursor = authority.nextCursor;
@@ -390,7 +402,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
         filteredStatusCountsScope = authority.countScope;
       }
       const runs = new Set<string>();
-      for (const job of listedJobs) {
+      for (const job of gridJobs) {
         const runUuid = job.panel_run_uuid;
         if (runUuid && wantsPanelMembers(runUuid)) runs.add(runUuid);
       }
@@ -1043,7 +1055,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     if (getVisibleJobs().some((job) => job.id === highlightedJobId)) return;
     const parent =
       runUuid !== undefined
-        ? listedJobs.find(
+        ? listedJobs().find(
             (job) => isPanelParent(job) && job.panel_run_uuid === runUuid,
           )
         : getPanelParentForMemberId(highlightedJobId);
@@ -1070,21 +1082,23 @@ export function createJobsStore(opts: JobsStoreOptions) {
   // navigation), used by the route-sync effect to avoid
   // an infinite effect_update_depth_exceeded cycle.
   function setSelectedJobId(id: number | undefined): void {
-    if (gridOpener?.id !== id) gridOpener = undefined;
+    if (gridOpener && gridOpener.id !== id) {
+      gridOpener = undefined;
+      if (!readGridAnchor) retained = [];
+    }
     selectedJobId = id;
   }
 
   function selectJob(id: number): void {
     if (readGridAnchor)
       gridOpener = { id, parent: getPanelParentForMemberId(id)?.id };
-    selectedJobId = id;
+    setSelectedJobId(id);
     highlightedJobId = id;
     opts.navigate(id);
   }
 
   function deselectJob(): void {
-    gridOpener = undefined;
-    selectedJobId = undefined;
+    setSelectedJobId(undefined);
     opts.navigate();
   }
 
@@ -1212,8 +1226,12 @@ export function createJobsStore(opts: JobsStoreOptions) {
   }
 
   function getVisibleJobs(): ReviewJob[] {
+    return withPanelMembers(listedJobs());
+  }
+
+  function withPanelMembers(rows: ReviewJob[]): ReviewJob[] {
     const visible: ReviewJob[] = [];
-    for (const job of listedJobs) {
+    for (const job of rows) {
       visible.push(job);
       const runUuid = job.panel_run_uuid;
       if (
@@ -1228,7 +1246,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
   }
 
   const gridGroups = $derived(
-    Map.groupBy(getVisibleJobs(), (job) => job.repo_id),
+    Map.groupBy(withPanelMembers(gridJobs), (job) => job.repo_id),
   );
 
   // Highlight navigation (j/k without opening drawer)

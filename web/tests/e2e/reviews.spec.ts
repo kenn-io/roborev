@@ -167,6 +167,7 @@ test.describe("Reviews grid", () => {
     for (const scenario of [
       "toggle",
       "drawer",
+      "layout",
       "move",
       "retry",
       "stale",
@@ -174,7 +175,7 @@ test.describe("Reviews grid", () => {
     ]) {
       test(`keeps position and focus on ${scenario}`, async ({ page }) => {
         const size = 50;
-        const drawer = scenario === "drawer" || scenario === "removed";
+        const drawer = ["drawer", "layout", "removed"].includes(scenario);
         let fail = scenario === "retry" || scenario === "stale";
         const pending = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
@@ -336,8 +337,14 @@ test.describe("Reviews grid", () => {
         expect(await region.evaluate((el) => el.scrollTop)).toBeGreaterThan(
           scroll,
         );
+        if (scenario === "layout") {
+          await page.getByRole("radio", { name: "Table" }).click();
+          await expect(jobRow(page, 1)).toHaveCount(0);
+          await page.getByRole("radio", { name: "Grid" }).click();
+        }
         if (drawer) await page.keyboard.press("Escape");
         await expect(control).toBeFocused();
+        await expect(control).toBeInViewport();
         if (scenario === "toggle") {
           await page.keyboard.press("Tab");
           await expect(tile).toBeFocused();

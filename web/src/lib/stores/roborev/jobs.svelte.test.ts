@@ -2170,7 +2170,7 @@ describe("createJobsStore panel expansion", () => {
     await vi.waitFor(() =>
       expect(store.getPanelMembers("run-10")).toHaveLength(2),
     );
-    store.trackGridAnchor(() => [11, 9]);
+    const leaveGrid = store.trackGridAnchor(() => [11, 9]);
     store.selectJob(11);
     expect(store.getGridOpener()?.parent).toBe(10);
     rows.unshift(...Array.from({ length: 50 }, (_, i) => makeJob(62 - i)));
@@ -2182,6 +2182,21 @@ describe("createJobsStore panel expansion", () => {
         .slice(-4)
         .map((job) => job.id),
     ).toEqual([10, 11, 12, 9]);
+    leaveGrid();
+    expect(store.getVisibleJobs()).toEqual(store.getJobs());
+    expect(store.getHighlightedJobId()).toBeUndefined();
+    await loadJobs(store);
+    expect(
+      listJobs.mock.calls.findLast(([q]) => !q.panel_run)?.[0].retain_id,
+    ).toEqual([10]);
+    expect(store.getVisibleJobs()).toEqual(store.getJobs());
+    store.trackGridAnchor(() => [11]);
+    expect(store.getGridOpener()?.parent).toBe(10);
+    expect(store.getVisibleJobs()).toEqual([
+      ...store.getJobs(),
+      parent,
+      ...members,
+    ]);
     await Effect.runPromise(store.submitSearch("other").await);
     expect(listJobs.mock.calls.find(([q]) => q.search)?.[0]).not.toHaveProperty(
       "retain_id",
