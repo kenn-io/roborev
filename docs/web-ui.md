@@ -299,9 +299,9 @@ tools to the agents that run reviews.
 
 ### Repositories
 
-**Settings > Repositories** shows one row per repository. Filter by name, origin,
-or checkout path at the top of the list. Linked worktrees share their main
-checkout's row. Checkouts that no longer exist stay out of the list.
+**Settings > Repositories** shows one row per repository. Filter by name,
+origin, or checkout path at the top of the list. Linked worktrees share their
+main checkout's row. Checkouts that no longer exist stay out of the list.
 
 **Pause reviews** and **Remove** apply to all checkouts that share the
 [registered repository identity](/docs/guides/repository-management/), including
@@ -324,8 +324,8 @@ press **Add repository** again.
     again brings it back.
 
 If an unpaused checkout has no working post-commit hook, run `roborev init` in
-that checkout. The warning lists the affected paths when several checkouts
-share an origin.
+that checkout. The warning lists the affected paths when several checkouts share
+an origin.
 
 Pause and Remove are available only in Settings.
 
