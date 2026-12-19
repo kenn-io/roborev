@@ -169,14 +169,6 @@ func (e *integrationEnv) assertPgCountWhere(table, where string, args []any, exp
 	assert.Equal(e.T, expected, count, "rows in %s WHERE %s", table, where)
 }
 
-// pgQueryUUID returns a single UUID value from a Postgres query.
-func (e *integrationEnv) pgQueryUUID(query string, args ...any) uuid.UUID {
-	e.T.Helper()
-	var val uuid.UUID
-	require.NoError(e.T, e.Pool.pool.QueryRow(e.T.Context(), query, args...).Scan(&val), "pgQueryUUID failed")
-	return val
-}
-
 // tryCreateCompletedReview creates a repo, commit, enqueues a job, marks it running, and completes it.
 // Returns the job, review, and any error. Safe to call from goroutines (does not call t.Fatalf).
 func tryCreateCompletedReview(ctx context.Context, db *DB, repoID int64, sha, author, subject, prompt, output string) (*ReviewJob, *Review, error) {
@@ -681,38 +673,24 @@ func TestIntegration_SyncFullCycle(t *testing.T) { //nolint:paralleltest // shar
 	env := newIntegrationEnv(t)
 	db := env.openDB("test.db")
 
-	repo, err := db.GetOrCreateRepo(env.TmpDir, "git@github.com:test/integration.git")
-	require.NoError(t, err, "GetOrCreateRepo failed")
+	repo1, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo1"), "git@github.com:test/repo1.git")
+	require.NoError(t, err)
+	repo2, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo2"), "git@github.com:test/repo2.git")
+	require.NoError(t, err)
 
-	_, review := createCompletedReview(t, db, repo.ID, "abc123def456", "Test Author", "Test subject", "Test prompt", "Test review output")
-
-	worker := startSyncWorker(t, db, env.pgURL, "integration-test", "1s")
-	_ = worker
-
-	env.assertPgCount("repos", 1)
-	env.assertPgCount("review_jobs", 1)
-	env.assertPgCount("reviews", 1)
-
-	pgReviewUUID := env.pgQueryUUID("SELECT uuid FROM roborev.reviews")
-	require.NotNil(t, review.UUID)
-	assert.Equal(t, *review.UUID, pgReviewUUID, "Review UUID mismatch")
-}
-
-func TestIntegration_SyncMultipleRepos(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	env := newIntegrationEnv(t)
-	db := env.openDB("test.db")
-
-	repo1, _ := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo1"), "git@github.com:test/repo1.git")
-	repo2, _ := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo2"), "git@github.com:test/repo2.git")
-
+	// The same commit SHA in two repositories syncs as two commits.
 	sameSHA := "deadbeef12345678"
-	createCompletedReview(t, db, repo1.ID, sameSHA, "Author", "Subject", "prompt", "output")
+	_, review := createCompletedReview(t, db, repo1.ID, sameSHA, "Test Author", "Test subject", "Test prompt", "Test review output")
 	createCompletedReview(t, db, repo2.ID, sameSHA, "Author", "Subject", "prompt", "output")
 
-	startSyncWorker(t, db, env.pgURL, "multi-repo-test", "1s")
+	startSyncWorker(t, db, env.pgURL, "integration-test", "1s")
 
 	env.assertPgCount("repos", 2)
 	env.assertPgCountWhere("commits", "sha = $1", []any{sameSHA}, 2)
+	env.assertPgCount("review_jobs", 2)
+	env.assertPgCount("reviews", 2)
+	require.NotNil(t, review.UUID)
+	env.assertPgCountWhere("reviews", "uuid = $1", []any{*review.UUID}, 1)
 }
 
 func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -1238,6 +1216,7 @@ func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares
 	env := newIntegrationEnv(t)
 
 	sharedRepoIdentity := "git@github.com:test/multiplayer-repo.git"
+	sharedCommitSHA := "cccc3333"
 
 	nodeA := env.setupNode("machine-a", sharedRepoIdentity, "100ms")
 	nodeB := env.setupNode("machine-b", sharedRepoIdentity, "100ms")
@@ -1247,8 +1226,13 @@ func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares
 
 	jobA, reviewA := createCompletedReview(t, dbA, nodeA.Repo.ID, "aaaa1111", "Alice", "Feature A", "prompt A", "Review from Machine A")
 	jobB, reviewB := createCompletedReview(t, dbB, nodeB.Repo.ID, "bbbb2222", "Bob", "Feature B", "prompt B", "Review from Machine B")
-	require.NotNil(t, jobA.UUID)
-	require.NotNil(t, jobB.UUID)
+	// Both machines also review the same commit; each review keeps its own UUID.
+	sharedJobA, sharedReviewA := createCompletedReview(t, dbA, nodeA.Repo.ID, sharedCommitSHA, "Charlie", "Shared commit", "prompt", "Machine A's review of shared commit")
+	sharedJobB, sharedReviewB := createCompletedReview(t, dbB, nodeB.Repo.ID, sharedCommitSHA, "Charlie", "Shared commit", "prompt", "Machine B's review of shared commit")
+	for _, j := range []*ReviewJob{jobA, jobB, sharedJobA, sharedJobB} {
+		require.NotNil(t, j.UUID)
+	}
+	require.NotEqual(t, *sharedJobA.UUID, *sharedJobB.UUID, "Jobs from different machines should have different UUIDs")
 	_, err := dbB.ExecContext(t.Context(),
 		`UPDATE reviews
 		 SET verdict_bool = 0, structured_output = ?, synced_at = NULL,
@@ -1269,118 +1253,41 @@ func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares
 	_, err = workerB.SyncNow()
 	require.NoError(t, err, "Machine B: Second SyncNow failed")
 
-	env.waitForLocalJobs(t, dbA, 2, 10*time.Second)
-	env.waitForLocalJobs(t, dbB, 2, 10*time.Second)
+	env.waitForLocalJobs(t, dbA, 4, 10*time.Second)
+	env.waitForLocalJobs(t, dbB, 4, 10*time.Second)
 
-	env.assertPgCount("review_jobs", 2)
-	env.assertPgCount("reviews", 2)
+	env.assertPgCount("review_jobs", 4)
+	env.assertPgCount("reviews", 4)
 
-	// Verify Machine A can see Machine B's review
-	jobsA, err := dbA.ListJobs("", "", 100, 0)
-	require.NoError(t, err, "Machine A: ListJobs failed")
-	assert.Len(t, jobsA, 2, "Machine A should see 2 jobs (own + pulled), got %d", len(jobsA))
-
-	var foundBinA bool
-	for _, j := range jobsA {
-		if j.UUID != nil && *j.UUID == *jobB.UUID {
-			foundBinA = true
-			break
+	// Each machine sees its own and the pulled jobs, each with its review.
+	for _, node := range []struct {
+		machine string
+		db      *DB
+	}{{"Machine A", dbA}, {"Machine B", dbB}} {
+		jobs, err := node.db.ListJobs("", "", 100, 0)
+		require.NoError(t, err, "%s: ListJobs failed", node.machine)
+		assert.Len(t, jobs, 4, "%s should see own and pulled jobs", node.machine)
+		for _, want := range []struct {
+			job    *ReviewJob
+			review *Review
+		}{{jobA, reviewA}, {jobB, reviewB}, {sharedJobA, sharedReviewA}, {sharedJobB, sharedReviewB}} {
+			idx := slices.IndexFunc(jobs, func(j ReviewJob) bool { return j.UUID != nil && *j.UUID == *want.job.UUID })
+			if !assert.GreaterOrEqual(t, idx, 0, "%s: could not find job %s by UUID", node.machine, *want.job.UUID) {
+				continue
+			}
+			got, err := node.db.GetReviewByJobID(jobs[idx].ID)
+			if assert.NoError(t, err, "%s: failed to get review", node.machine) {
+				assert.Equal(t, want.review.UUID, got.UUID, "%s: review UUID mismatch", node.machine)
+			}
 		}
 	}
-	assert.True(t, foundBinA, "Machine A should have pulled Machine B's job")
 
-	// Verify Machine B can see Machine A's review
-	jobsB, err := dbB.ListJobs("", "", 100, 0)
-	require.NoError(t, err, "Machine B: ListJobs failed")
-	assert.Len(t, jobsB, 2, "Machine B should see 2 jobs (own + pulled), got %d", len(jobsB))
-
-	var foundAinB bool
-	for _, j := range jobsB {
-		if j.UUID != nil && *j.UUID == *jobA.UUID {
-			foundAinB = true
-			break
-		}
-	}
-	assert.True(t, foundAinB, "Machine B should have pulled Machine A's job")
-
-	// Verify review content was pulled correctly
+	// The pulled review carries the remote verdict and structured output.
 	reviewBinA, err := dbA.GetReviewByCommitSHA("bbbb2222")
 	require.NoError(t, err, "Machine A: GetReviewByCommitSHA for B's commit failed")
-	assert.False(t, reviewBinA.UUID == nil || reviewB.UUID == nil || *reviewBinA.UUID != *reviewB.UUID, "Machine A: pulled review UUID mismatch: got %s, want %s", reviewBinA.UUID, reviewB.UUID)
 	require.NotNil(t, reviewBinA.VerdictBool)
 	assert.Equal(t, 0, *reviewBinA.VerdictBool)
 	assert.Equal(t, "Canonical remote result.", reviewBinA.StructuredOutput["summary"])
-
-	reviewAinB, err := dbB.GetReviewByCommitSHA("aaaa1111")
-	require.NoError(t, err, "Machine B: GetReviewByCommitSHA for A's commit failed")
-	assert.False(t, reviewAinB.UUID == nil || reviewA.UUID == nil || *reviewAinB.UUID != *reviewA.UUID, "Machine B: pulled review UUID mismatch: got %s, want %s", reviewAinB.UUID, reviewA.UUID)
-
-	t.Log("Multiplayer sync verified: both machines can see each other's reviews")
-}
-
-func TestIntegration_MultiplayerSameCommit(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	env := newIntegrationEnv(t)
-
-	sharedRepoIdentity := "git@github.com:test/same-commit-repo.git"
-	sharedCommitSHA := "cccc3333"
-
-	nodeA := env.setupNode("machine-a", sharedRepoIdentity, "100ms")
-	nodeB := env.setupNode("machine-b", sharedRepoIdentity, "100ms")
-	dbA, dbB := nodeA.DB, nodeB.DB
-	workerA, workerB := nodeA.Worker, nodeB.Worker
-
-	jobA, reviewA := createCompletedReview(t, dbA, nodeA.Repo.ID, sharedCommitSHA, "Charlie", "Shared commit", "prompt", "Machine A's review of shared commit")
-	jobB, reviewB := createCompletedReview(t, dbB, nodeB.Repo.ID, sharedCommitSHA, "Charlie", "Shared commit", "prompt", "Machine B's review of shared commit")
-	require.NotNil(t, jobA.UUID)
-	require.NotNil(t, jobB.UUID)
-
-	require.NotEqual(t, *jobA.UUID, *jobB.UUID, "Jobs from different machines should have different UUIDs")
-	require.NotNil(t, reviewA.UUID)
-	require.NotNil(t, reviewB.UUID)
-
-	// Sync both, then pull each other's data
-	_, err := workerA.SyncNow()
-	require.NoError(t, err, "Machine A: SyncNow failed")
-	_, err = workerB.SyncNow()
-	require.NoError(t, err, "Machine B: SyncNow failed")
-	_, err = workerA.SyncNow()
-	require.NoError(t, err, "Machine A: Second SyncNow failed")
-	_, err = workerB.SyncNow()
-	require.NoError(t, err, "Machine B: Second SyncNow failed")
-
-	env.waitForLocalJobs(t, dbA, 2, 10*time.Second)
-	env.waitForLocalJobs(t, dbB, 2, 10*time.Second)
-
-	env.assertPgCount("review_jobs", 2)
-	env.assertPgCount("reviews", 2)
-
-	// Both machines should now have both jobs
-	jobsA, err := dbA.ListJobs("", "", 100, 0)
-	require.NoError(t, err, "Machine A: ListJobs failed")
-	jobsB, err := dbB.ListJobs("", "", 100, 0)
-	require.NoError(t, err, "Machine B: ListJobs failed")
-
-	assert.Len(t, jobsA, 2, "Machine A should have 2 jobs, got %d", len(jobsA))
-	assert.Len(t, jobsB, 2, "Machine B should have 2 jobs, got %d", len(jobsB))
-
-	// Both job UUIDs and their reviews are present on each machine.
-	assertReview := func(machine string, db *DB, jobs []ReviewJob, job *ReviewJob, want *Review) {
-		t.Helper()
-		idx := slices.IndexFunc(jobs, func(j ReviewJob) bool { return j.UUID != nil && *j.UUID == *job.UUID })
-		if !assert.GreaterOrEqual(t, idx, 0, "%s: could not find job %s by UUID", machine, *job.UUID) {
-			return
-		}
-		got, err := db.GetReviewByJobID(jobs[idx].ID)
-		if assert.NoError(t, err, "%s: failed to get review", machine) {
-			assert.Equal(t, want.UUID, got.UUID, "%s: review UUID mismatch", machine)
-		}
-	}
-	assertReview("Machine A", dbA, jobsA, jobA, reviewA)
-	assertReview("Machine A", dbA, jobsA, jobB, reviewB)
-	assertReview("Machine B", dbB, jobsB, jobA, reviewA)
-	assertReview("Machine B", dbB, jobsB, jobB, reviewB)
-
-	t.Log("Same-commit multiplayer verified: both reviews preserved with unique UUIDs")
 }
 
 func runConcurrentReviewsAndSync(ctx context.Context, start <-chan struct{}, db *DB, repoID int64, worker *SyncWorker, prefix, author string, count int, results chan<- uuid.UUID, errs chan<- error, done chan<- bool) {

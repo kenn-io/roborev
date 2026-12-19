@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -375,49 +376,6 @@ func countSuccesses(success []bool) int {
 	return count
 }
 
-func TestIntegration_EnsureSchema_MigratesLegacyTables(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	// This test verifies that tables in public schema are migrated to roborev
-	ctx := t.Context()
-
-	env := setupMigrationEnv(t)
-	env.SkipIfTableInSchema("roborev", "schema_version")
-	env.SkipIfTableInSchema("public", "schema_version")
-
-	// Create legacy table in public schema
-	env.Exec(`CREATE TABLE IF NOT EXISTS public.schema_version (version INTEGER PRIMARY KEY)`)
-	env.Exec(`INSERT INTO public.schema_version (version) VALUES (1) ON CONFLICT DO NOTHING`)
-
-	// Now connect with the normal pool and run EnsureSchema
-	connString := getTestPostgresURL(t)
-	pool, err := NewPgPool(ctx, connString, DefaultPgPoolConfig())
-	require.NoError(t, err, "Failed to connect: %v")
-
-	t.Cleanup(func() { pool.Close() })
-
-	if err := pool.EnsureSchema(ctx); err != nil {
-		require.NoError(t, err, "EnsureSchema failed: %v")
-	}
-
-	// Verify legacy table was migrated (no longer in public)
-	var publicExists bool
-	if err := pool.pool.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM information_schema.tables
-			WHERE table_schema = 'public' AND table_name = 'schema_version'
-		)
-	`).Scan(&publicExists); err != nil {
-		require.NoError(t, err, "Failed to check if public.schema_version exists: %v")
-	}
-	assert.False(t, publicExists)
-
-	// Verify data is accessible in roborev schema
-	var version int
-	err = pool.pool.QueryRow(ctx, `SELECT version FROM schema_version`).Scan(&version)
-	require.NoError(t, err, "Failed to query migrated data: %v")
-
-	assert.Equal(t, 1, version)
-}
-
 func TestIntegration_EnsureSchema_MigratesMultipleTablesAndMixedState(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
 	// This test verifies migration with multiple tables in public and mixed state
 	// (some tables already in roborev, some in public)
@@ -628,140 +586,18 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 		assert.Nil(t, success)
 	})
 
-	t.Run("worktree_path and session round-trip through batch upsert and pull", func(t *testing.T) {
-		wtJobUUID := uuid.New()
-		// Use a distinct machine ID so we can exclude it when pulling
-		wtMachineID := uuid.New()
-		commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{
-			RepoID: repoID, SHA: "batch-wt-sha",
-		})
-		wtJobs := []JobWithPgIDs{{
-			Job: SyncableJob{
-				UUID:            wtJobUUID,
-				RepoIdentity:    "https://github.com/test/batch-jobs-test.git",
-				CommitSHA:       "batch-wt-sha",
-				GitRef:          "test-ref",
-				Agent:           "test",
-				Status:          "done",
-				WorktreePath:    "/worktrees/feature-x",
-				SessionID:       "antigravity-session",
-				SessionCLI:      "agy",
-				SourceMachineID: wtMachineID,
-				EnqueuedAt:      time.Now(),
-			},
-			PgRepoID:   repoID,
-			PgCommitID: &commitID,
-		}}
-
-		success, err := pool.BatchUpsertJobs(ctx, wtJobs)
-		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
-
-		// Verify worktree_path directly in the database row
-		var storedWT *string
-		err = pool.pool.QueryRow(ctx,
-			`SELECT worktree_path FROM review_jobs WHERE uuid = $1`, wtJobUUID,
-		).Scan(&storedWT)
-		require.NoError(t, err)
-		require.NotNil(t, storedWT)
-		assert.Equal(t, "/worktrees/feature-x", *storedWT)
-
-		// Also verify PullJobs returns the field. Scope the pull cursor to just before
-		// this row so the test doesn't depend on table size or test shuffle order.
-		var pulledCursor string
-		var rowID int64
-		var updatedAt time.Time
-		err = pool.pool.QueryRow(ctx,
-			`SELECT updated_at, id FROM review_jobs WHERE uuid = $1`, wtJobUUID,
-		).Scan(&updatedAt, &rowID)
-		require.NoError(t, err)
-		pulledCursor = fmt.Sprintf("%s %d", updatedAt.Format(time.RFC3339Nano), rowID-1)
-
-		otherMachine := uuid.New()
-		pulled, _, err := pool.PullJobs(ctx, otherMachine, pulledCursor, 100)
-		require.NoError(t, err)
-
-		var found *PulledJob
-		for i := range pulled {
-			if pulled[i].UUID == wtJobUUID {
-				found = &pulled[i]
-				break
-			}
-		}
-		require.NotNil(t, found, "expected job %s in pull results", wtJobUUID)
-		assert.Equal(t, "/worktrees/feature-x", found.WorktreePath)
-		assert.Equal(t, "antigravity-session", found.SessionID)
-		assert.Equal(t, "agy", found.SessionCLI)
-	})
-
-	t.Run("source round-trips through batch upsert and pull", func(t *testing.T) {
+	t.Run("job fields round-trip through batch upsert and pull", func(t *testing.T) {
 		jobUUID := uuid.New()
-		machineID := uuid.New()
-		commitSHA := fmt.Sprintf("batch-source-sha-%s", jobUUID)
+		commitSHA := fmt.Sprintf("batch-round-trip-sha-%s", jobUUID)
 		commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{
 			RepoID: repoID, SHA: commitSHA,
 		})
 		jobs := []JobWithPgIDs{{
 			Job: SyncableJob{
-				UUID:            jobUUID,
-				RepoIdentity:    "https://github.com/test/batch-jobs-test.git",
-				CommitSHA:       commitSHA,
-				GitRef:          commitSHA,
-				Agent:           "test",
-				Status:          "done",
-				Source:          JobSourceCI,
-				SourceMachineID: machineID,
-				EnqueuedAt:      time.Now(),
-			},
-			PgRepoID:   repoID,
-			PgCommitID: &commitID,
-		}}
-
-		success, err := pool.BatchUpsertJobs(ctx, jobs)
-		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
-
-		var storedSource *string
-		err = pool.pool.QueryRow(ctx,
-			`SELECT source FROM review_jobs WHERE uuid = $1`, jobUUID,
-		).Scan(&storedSource)
-		require.NoError(t, err)
-		require.NotNil(t, storedSource)
-		assert.Equal(t, JobSourceCI, *storedSource)
-
-		var updatedAt time.Time
-		var rowID int64
-		err = pool.pool.QueryRow(ctx,
-			`SELECT updated_at, id FROM review_jobs WHERE uuid = $1`, jobUUID,
-		).Scan(&updatedAt, &rowID)
-		require.NoError(t, err)
-		cursor := fmt.Sprintf("%s %d", updatedAt.Format(time.RFC3339Nano), rowID-1)
-
-		pulled, _, err := pool.PullJobs(ctx, uuid.New(), cursor, 100)
-		require.NoError(t, err)
-		var found *PulledJob
-		for i := range pulled {
-			if pulled[i].UUID == jobUUID {
-				found = &pulled[i]
-				break
-			}
-		}
-		require.NotNil(t, found, "expected job %s in pull results", jobUUID)
-		assert.Equal(t, JobSourceCI, found.Source)
-	})
-
-	t.Run("model provider fields round-trip through batch upsert and pull", func(t *testing.T) {
-		jobUUID := uuid.New()
-		machineID := uuid.New()
-		commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{
-			RepoID: repoID, SHA: "batch-model-provider-sha",
-		})
-		jobs := []JobWithPgIDs{{
-			Job: SyncableJob{
 				UUID:                  jobUUID,
 				RepoIdentity:          "https://github.com/test/batch-jobs-test.git",
-				CommitSHA:             "batch-model-provider-sha",
-				GitRef:                "batch-model-provider-sha",
+				CommitSHA:             commitSHA,
+				GitRef:                commitSHA,
 				Agent:                 "codex",
 				Model:                 "gpt-5.5",
 				Provider:              "openai",
@@ -775,8 +611,13 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 				PanelMemberName:       "security",
 				PanelMemberIndex:      0,
 				PanelMemberConfigJSON: `{"name":"security"}`,
-				SourceMachineID:       machineID,
-				EnqueuedAt:            time.Now(),
+				WorktreePath:          "/worktrees/feature-x",
+				SessionID:             "antigravity-session",
+				SessionCLI:            "agy",
+				Source:                JobSourceCI,
+				// A distinct machine so the pull below, as another machine, sees the row.
+				SourceMachineID: uuid.New(),
+				EnqueuedAt:      time.Now(),
 			},
 			PgRepoID:   repoID,
 			PgCommitID: &commitID,
@@ -786,20 +627,23 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 		require.NoError(t, err)
 		assert.Equal(t, 1, countSuccesses(success))
 
-		var model, provider, requestedModel, requestedProvider *string
+		var worktree, source, model, provider, requestedModel, requestedProvider *string
 		err = pool.pool.QueryRow(ctx,
-			`SELECT model, provider, requested_model, requested_provider FROM review_jobs WHERE uuid = $1`, jobUUID,
-		).Scan(&model, &provider, &requestedModel, &requestedProvider)
+			`SELECT worktree_path, source, model, provider, requested_model, requested_provider FROM review_jobs WHERE uuid = $1`, jobUUID,
+		).Scan(&worktree, &source, &model, &provider, &requestedModel, &requestedProvider)
 		require.NoError(t, err)
-		require.NotNil(t, model)
-		require.NotNil(t, provider)
-		require.NotNil(t, requestedModel)
-		require.NotNil(t, requestedProvider)
+		for _, got := range []*string{worktree, source, model, provider, requestedModel, requestedProvider} {
+			require.NotNil(t, got)
+		}
+		assert.Equal(t, "/worktrees/feature-x", *worktree)
+		assert.Equal(t, JobSourceCI, *source)
 		assert.Equal(t, "gpt-5.5", *model)
 		assert.Equal(t, "openai", *provider)
 		assert.Equal(t, "requested-model", *requestedModel)
 		assert.Equal(t, "requested-provider", *requestedProvider)
 
+		// Scope the pull cursor to just before this row so the test doesn't
+		// depend on table size or test shuffle order.
 		var updatedAt time.Time
 		var rowID int64
 		err = pool.pool.QueryRow(ctx,
@@ -810,109 +654,66 @@ func TestIntegration_BatchUpsertJobs(t *testing.T) { //nolint:paralleltest // sh
 
 		pulled, _, err := pool.PullJobs(ctx, uuid.New(), cursor, 100)
 		require.NoError(t, err)
-		var found *PulledJob
-		for i := range pulled {
-			if pulled[i].UUID == jobUUID {
-				found = &pulled[i]
-				break
-			}
-		}
-		require.NotNil(t, found, "expected job %s in pull results", jobUUID)
+		idx := slices.IndexFunc(pulled, func(j PulledJob) bool { return j.UUID == jobUUID })
+		require.GreaterOrEqual(t, idx, 0, "expected job %s in pull results", jobUUID)
+		found := pulled[idx]
+		assert.Equal(t, "/worktrees/feature-x", found.WorktreePath)
+		assert.Equal(t, "antigravity-session", found.SessionID)
+		assert.Equal(t, "agy", found.SessionCLI)
+		assert.Equal(t, JobSourceCI, found.Source)
 		assert.Equal(t, "gpt-5.5", found.Model)
 		assert.Equal(t, "openai", found.Provider)
 		assert.Equal(t, "requested-model", found.RequestedModel)
 		assert.Equal(t, "requested-provider", found.RequestedProvider)
 	})
 
-	t.Run("invalid utf8 text fields are sanitized", func(t *testing.T) {
-		jobUUID := uuid.New()
-		machineID := uuid.New()
-		commitSHA := fmt.Sprintf("batch-invalid-utf8-sha-%s", jobUUID)
-		commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{
-			RepoID: repoID, SHA: commitSHA,
+	for _, tc := range []struct {
+		name, text string
+	}{
+		{"invalid utf8", "ReportLab PDF marker: " + string([]byte{0x93}) + " after header"},
+		{"nul", "binary marker: \x00 after header"},
+	} {
+		t.Run(tc.name+" text fields are sanitized", func(t *testing.T) {
+			jobUUID := uuid.New()
+			commitSHA := fmt.Sprintf("batch-sanitize-sha-%s", jobUUID)
+			commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{
+				RepoID: repoID, SHA: commitSHA,
+			})
+			diffContent := "diff --git a/demo.bin b/demo.bin\n" + tc.text
+			jobs := []JobWithPgIDs{{
+				Job: SyncableJob{
+					UUID:            jobUUID,
+					RepoIdentity:    "https://github.com/test/batch-jobs-test.git",
+					CommitSHA:       commitSHA,
+					GitRef:          commitSHA,
+					Agent:           "test",
+					Status:          "failed",
+					Prompt:          tc.text,
+					DiffContent:     &diffContent,
+					Error:           tc.text,
+					SourceMachineID: uuid.New(),
+					EnqueuedAt:      time.Now(),
+				},
+				PgRepoID:   repoID,
+				PgCommitID: &commitID,
+			}}
+
+			success, err := pool.BatchUpsertJobs(ctx, jobs)
+			require.NoError(t, err)
+			assert.Equal(t, 1, countSuccesses(success))
+
+			var storedPrompt, storedDiff, storedError string
+			err = pool.pool.QueryRow(ctx,
+				`SELECT prompt, diff_content, error FROM review_jobs WHERE uuid = $1`, jobUUID,
+			).Scan(&storedPrompt, &storedDiff, &storedError)
+			require.NoError(t, err)
+			for _, stored := range []string{storedPrompt, storedDiff, storedError} {
+				assert.True(t, utf8.ValidString(stored))
+				assert.NotContains(t, stored, "\x00")
+				assert.Contains(t, stored, "\uFFFD")
+			}
 		})
-		invalidText := "ReportLab PDF marker: " + string([]byte{0x93}) + " after header"
-		require.False(t, utf8.ValidString(invalidText))
-		diffContent := "diff --git a/demo.pdf b/demo.pdf\n" + invalidText
-		jobs := []JobWithPgIDs{{
-			Job: SyncableJob{
-				UUID:            jobUUID,
-				RepoIdentity:    "https://github.com/test/batch-jobs-test.git",
-				CommitSHA:       commitSHA,
-				GitRef:          commitSHA,
-				Agent:           "test",
-				Status:          "failed",
-				Prompt:          invalidText,
-				DiffContent:     &diffContent,
-				Error:           invalidText,
-				SourceMachineID: machineID,
-				EnqueuedAt:      time.Now(),
-			},
-			PgRepoID:   repoID,
-			PgCommitID: &commitID,
-		}}
-
-		success, err := pool.BatchUpsertJobs(ctx, jobs)
-		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
-
-		var storedPrompt, storedDiff, storedError string
-		err = pool.pool.QueryRow(ctx,
-			`SELECT prompt, diff_content, error FROM review_jobs WHERE uuid = $1`, jobUUID,
-		).Scan(&storedPrompt, &storedDiff, &storedError)
-		require.NoError(t, err)
-		assert.True(t, utf8.ValidString(storedPrompt))
-		assert.True(t, utf8.ValidString(storedDiff))
-		assert.True(t, utf8.ValidString(storedError))
-		assert.Contains(t, storedPrompt, "\uFFFD")
-		assert.Contains(t, storedDiff, "\uFFFD")
-		assert.Contains(t, storedError, "\uFFFD")
-	})
-
-	t.Run("nul text fields are sanitized", func(t *testing.T) {
-		jobUUID := uuid.New()
-		machineID := uuid.New()
-		commitSHA := fmt.Sprintf("batch-nul-text-sha-%s", jobUUID)
-		commitID := createTestCommit(t, pool.Pool(), TestCommitOpts{
-			RepoID: repoID, SHA: commitSHA,
-		})
-		nulText := "binary marker: \x00 after header"
-		require.True(t, utf8.ValidString(nulText))
-		diffContent := "diff --git a/demo.bin b/demo.bin\n" + nulText
-		jobs := []JobWithPgIDs{{
-			Job: SyncableJob{
-				UUID:            jobUUID,
-				RepoIdentity:    "https://github.com/test/batch-jobs-test.git",
-				CommitSHA:       commitSHA,
-				GitRef:          commitSHA,
-				Agent:           "test",
-				Status:          "failed",
-				Prompt:          nulText,
-				DiffContent:     &diffContent,
-				Error:           nulText,
-				SourceMachineID: machineID,
-				EnqueuedAt:      time.Now(),
-			},
-			PgRepoID:   repoID,
-			PgCommitID: &commitID,
-		}}
-
-		success, err := pool.BatchUpsertJobs(ctx, jobs)
-		require.NoError(t, err)
-		assert.Equal(t, 1, countSuccesses(success))
-
-		var storedPrompt, storedDiff, storedError string
-		err = pool.pool.QueryRow(ctx,
-			`SELECT prompt, diff_content, error FROM review_jobs WHERE uuid = $1`, jobUUID,
-		).Scan(&storedPrompt, &storedDiff, &storedError)
-		require.NoError(t, err)
-		assert.NotContains(t, storedPrompt, "\x00")
-		assert.NotContains(t, storedDiff, "\x00")
-		assert.NotContains(t, storedError, "\x00")
-		assert.Contains(t, storedPrompt, "\uFFFD")
-		assert.Contains(t, storedDiff, "\uFFFD")
-		assert.Contains(t, storedError, "\uFFFD")
-	})
+	}
 
 	t.Run("valid sibling persists when one job row fails", func(t *testing.T) {
 		validJobUUID := uuid.New()
@@ -1331,52 +1132,6 @@ func TestIntegration_UpsertJob_BackfillsModel(t *testing.T) { //nolint:parallelt
 	assert.Nil(t, requestedProviderCleared, "Expected empty requested_provider upsert to clear existing requested provider")
 }
 
-func TestIntegration_UpsertJob_PreservesSource(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	pool := openTestPgPool(t)
-	ctx := t.Context()
-
-	machineID := uuid.New()
-	jobUUID := uuid.New()
-	repoIdentity := "test-repo-source-" + time.Now().Format("20060102150405")
-
-	defer func() {
-		pool.pool.Exec(ctx, `DELETE FROM review_jobs WHERE uuid = $1`, jobUUID)
-		pool.pool.Exec(ctx, `DELETE FROM repos WHERE identity = $1`, repoIdentity)
-		pool.pool.Exec(ctx, `DELETE FROM machines WHERE machine_id = $1`, machineID)
-	}()
-
-	require.NoError(t, pool.RegisterMachine(ctx, machineID, "test"))
-	repoID, err := pool.GetOrCreateRepo(ctx, repoIdentity)
-	require.NoError(t, err)
-
-	job := SyncableJob{
-		UUID:            jobUUID,
-		RepoIdentity:    repoIdentity,
-		GitRef:          "HEAD",
-		Agent:           "test-agent",
-		Status:          "done",
-		Source:          JobSourceCI,
-		SourceMachineID: machineID,
-		EnqueuedAt:      time.Now(),
-	}
-	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
-
-	var source *string
-	require.NoError(t, pool.pool.QueryRow(ctx,
-		`SELECT source FROM review_jobs WHERE uuid = $1`, jobUUID,
-	).Scan(&source))
-	require.NotNil(t, source)
-	assert.Equal(t, JobSourceCI, *source)
-
-	job.Source = ""
-	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
-	require.NoError(t, pool.pool.QueryRow(ctx,
-		`SELECT source FROM review_jobs WHERE uuid = $1`, jobUUID,
-	).Scan(&source))
-	require.NotNil(t, source)
-	assert.Equal(t, JobSourceCI, *source)
-}
-
 func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
 	pool := openTestPgPool(t)
 	ctx := t.Context()
@@ -1391,13 +1146,16 @@ func TestIntegration_JobRepoIdentitySource(t *testing.T) { //nolint:paralleltest
 	require.NoError(t, pool.RegisterMachine(ctx, machine, "test"))
 	repoID, err := pool.GetOrCreateRepo(ctx, identity)
 	require.NoError(t, err)
-	job := SyncableJob{UUID: jobID, RepoIdentity: identity, RepoIdentitySource: "remote", GitRef: "HEAD", Agent: "test", Status: "done", SourceMachineID: machine, EnqueuedAt: time.Now()}
+	job := SyncableJob{UUID: jobID, RepoIdentity: identity, RepoIdentitySource: "remote", GitRef: "HEAD", Agent: "test", Status: "done", Source: JobSourceCI, SourceMachineID: machine, EnqueuedAt: time.Now()}
 	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
+	// An upsert with an empty identity source or job source keeps the stored values.
 	job.RepoIdentitySource = ""
+	job.Source = ""
 	require.NoError(t, upsertJob(ctx, pool, job, repoID, nil))
-	var source string
-	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source))
+	var source, jobSource string
+	require.NoError(t, pool.pool.QueryRow(ctx, `SELECT repo_identity_source, source FROM review_jobs WHERE uuid = $1`, jobID).Scan(&source, &jobSource))
 	assert.Equal(t, "remote", source)
+	assert.Equal(t, JobSourceCI, jobSource)
 	_, err = pool.pool.Exec(ctx, `UPDATE review_jobs SET repo_identity_source = NULL WHERE uuid = $1`, jobID)
 	require.NoError(t, err)
 	job.RepoIdentitySource = "remote"
