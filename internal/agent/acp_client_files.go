@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -84,15 +83,11 @@ func readTextFileWindow(path string, startLine int, limit *int) (string, error) 
 }
 
 func writeTextFileAtomically(path string, content []byte) error {
-	parentDir := filepath.Dir(path)
-	baseName := filepath.Base(path)
-
-	existingInfo, statErr := os.Stat(path)
-	pathExists := statErr == nil
+	_, statErr := os.Stat(path)
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return statErr
 	}
-	if pathExists {
+	if statErr == nil {
 		// Preserve write permission semantics for existing files.
 		writableProbe, err := os.OpenFile(path, os.O_WRONLY, 0)
 		if err != nil {
@@ -101,65 +96,12 @@ func writeTextFileAtomically(path string, content []byte) error {
 		_ = writableProbe.Close()
 	}
 
-	tempPerm := os.FileMode(0o644)
-	if pathExists {
-		tempPerm = existingInfo.Mode().Perm()
-	}
-
-	tempFile, err := createTempFileWithPerm(parentDir, baseName, tempPerm)
-	if err != nil {
-		return err
-	}
-	tempPath := tempFile.Name()
-	removeTemp := true
-	defer func() {
-		_ = tempFile.Close()
-		if removeTemp {
-			_ = os.Remove(tempPath)
-		}
-	}()
-
-	if _, err := tempFile.Write(content); err != nil {
-		return err
-	}
-	if pathExists {
-		if err := tempFile.Chmod(existingInfo.Mode().Perm()); err != nil {
-			return err
-		}
-	}
-	if err := tempFile.Sync(); err != nil {
-		return err
-	}
-	if err := tempFile.Close(); err != nil {
-		return err
-	}
-
-	if err := atomicfile.Replace(tempPath, path); err != nil {
-		return err
-	}
-	removeTemp = false
-	return nil
-}
-
-func createTempFileWithPerm(parentDir, baseName string, perm os.FileMode) (*os.File, error) {
-	for range 256 {
-		var suffix [8]byte
-		if _, err := rand.Read(suffix[:]); err != nil {
-			return nil, err
-		}
-		tempName := fmt.Sprintf(".%s.tmp-%x", baseName, suffix)
-		tempPath := filepath.Join(parentDir, tempName)
-
-		file, err := os.OpenFile(tempPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
-		if err == nil {
-			return file, nil
-		}
-		if os.IsExist(err) {
-			continue
-		}
-		return nil, err
-	}
-	return nil, fmt.Errorf("failed to create temporary file in %s", parentDir)
+	return atomicfile.WriteFile(
+		path,
+		content,
+		atomicfile.WithPreserveMode(),
+		atomicfile.WithCreatePerm(0o644),
+	)
 }
 
 func (c *acpClient) ReadTextFile(ctx context.Context, params acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {

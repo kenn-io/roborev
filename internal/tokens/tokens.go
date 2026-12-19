@@ -225,15 +225,6 @@ func resolveAgentsview() (string, error) {
 	return pathenv.LookPath("agentsview")
 }
 
-// FetchForSession queries agentsview for a session's token usage and
-// cost estimate. Returns nil (no error) when agentsview is not installed
-// or the session has no usage data.
-func FetchForSession(
-	ctx context.Context, sessionID string,
-) (*Usage, error) {
-	return FetchForSessionWithConfig(ctx, sessionID, FetchConfig{})
-}
-
 // FetchForSessionWithConfig queries a configured HTTP endpoint when
 // provided; otherwise it uses the agentsview CLI path. It returns nil usage
 // both for a session the provider has not indexed and for one it has with no
@@ -332,7 +323,7 @@ func FetchForSessionsWithConfig(
 			return nil, fmt.Errorf("agentsview batch usage omitted usage for session %q", result.RequestedID)
 		} else {
 			results[result.RequestedID] = SessionUsageResult{
-				Err: sessionUsageExitResult(result.ExitCode, result.Error),
+				Err: agentsviewExitResult("usage", result.ExitCode, result.Error),
 			}
 		}
 	}
@@ -371,20 +362,20 @@ func fetchForSessionCLI(
 		"session", "usage", sessionID, "--format", "json", "--no-sync",
 	)
 	// Older CLIs can still report costs, but their usage queries may sync sources.
-	if rejectsNoSync(err) {
+	if exitStderrContains(err, "unknown flag: --no-sync") {
 		out, err = runAgentsviewCommand(
 			ctx, timeout, binPath,
 			"session", "usage", sessionID, "--format", "json",
 		)
 	}
 	if err != nil {
-		if shouldFallbackToTokenUse(err) {
+		if exitStderrContains(err, "unknown command", "unknown subcommand") {
 			out, err = runAgentsviewCommand(ctx, timeout, binPath, "token-use", sessionID)
 			if err != nil {
-				return nil, handleTokenUseError(out, err)
+				return nil, handleAgentsviewCLIError("token-use", out, err, true)
 			}
 		} else {
-			return nil, handleSessionUsageError(err)
+			return nil, handleAgentsviewCLIError("usage", nil, err, false)
 		}
 	}
 
@@ -443,41 +434,38 @@ func runAgentsviewCommand(
 	return out, err
 }
 
-func shouldFallbackToTokenUse(err error) bool {
-	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if !ok || !isUsageSyntaxExitCode(exitErr.ExitCode()) {
-		return false
-	}
-	stderr := strings.ToLower(string(exitErr.Stderr))
-	return strings.Contains(stderr, "unknown command") ||
-		strings.Contains(stderr, "unknown subcommand")
-}
-
 func shouldFallbackFromBatch(err error) bool {
-	return shouldFallbackToTokenUse(err) || rejectsNoSync(err)
+	return exitStderrContains(err, "unknown command", "unknown subcommand", "unknown flag: --no-sync")
 }
 
-func rejectsNoSync(err error) bool {
+func exitStderrContains(err error, substrs ...string) bool {
 	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if !ok || !isUsageSyntaxExitCode(exitErr.ExitCode()) {
+	if !ok || (exitErr.ExitCode() != 1 && exitErr.ExitCode() != 64) {
 		return false
 	}
 	stderr := strings.ToLower(string(exitErr.Stderr))
-	return strings.Contains(stderr, "unknown flag: --no-sync")
-}
-
-func isUsageSyntaxExitCode(code int) bool {
-	return code == 1 || code == 64
-}
-
-func handleSessionUsageError(err error) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return sessionUsageExitResult(exitErr.ExitCode(), string(exitErr.Stderr))
+	for _, s := range substrs {
+		if strings.Contains(stderr, s) {
+			return true
+		}
 	}
-	return fmt.Errorf("agentsview usage: %w", err)
+	return false
 }
 
-func sessionUsageExitResult(code int, message string) error {
+func handleAgentsviewCLIError(subcmd string, out []byte, err error, allowExit1NotFound bool) error {
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return fmt.Errorf("agentsview %s: %w", subcmd, err)
+	}
+	// Earlier token-use versions signalled not-found with exit 1 and
+	// empty output; later versions use the same 2/3 codes as session usage.
+	if allowExit1NotFound && exitErr.ExitCode() == 1 && len(out) == 0 && len(exitErr.Stderr) == 0 {
+		return nil
+	}
+	return agentsviewExitResult(subcmd, exitErr.ExitCode(), string(exitErr.Stderr))
+}
+
+func agentsviewExitResult(subcmd string, code int, message string) error {
 	// Codes 2 and 3 mean a missing session or missing usage data.
 	switch code {
 	case 2:
@@ -485,24 +473,8 @@ func sessionUsageExitResult(code int, message string) error {
 	case 3:
 		return ErrSessionWithoutUsage
 	default:
-		return fmt.Errorf("agentsview usage: exit %d: %s", code, message)
+		return fmt.Errorf("agentsview %s: exit %d: %s", subcmd, code, message)
 	}
-}
-
-func handleTokenUseError(out []byte, err error) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		// Earlier token-use versions signalled not-found with exit 1 and
-		// empty output; later versions use the same 2/3 codes as session usage.
-		if exitErr.ExitCode() == 3 {
-			return ErrSessionWithoutUsage
-		}
-		if exitErr.ExitCode() == 2 ||
-			(exitErr.ExitCode() == 1 && len(out) == 0 && len(exitErr.Stderr) == 0) {
-			return nil
-		}
-		return fmt.Errorf("agentsview token-use: exit %d: %s", exitErr.ExitCode(), exitErr.Stderr)
-	}
-	return fmt.Errorf("agentsview token-use: %w", err)
 }
 
 func fetchForSessionHTTP(

@@ -138,13 +138,6 @@ func sanitizeControlChars(s string, keepNewlines bool) string {
 	return b.String()
 }
 
-// RenderLog renders a log without inferring a provider. TTY output therefore
-// uses the literal decoder; callers with job identity use RenderLogWith and an
-// explicitly selected formatter.
-func RenderLog(r io.Reader, w io.Writer, isTTY bool) error {
-	return RenderLogWith(r, New(w, isTTY, DecoderForAgent("")))
-}
-
 // RenderLogWith renders a complete log with a preconfigured formatter.
 func RenderLogWith(r io.Reader, fmtr *Formatter) error {
 	return renderLogWith(r, fmtr, true)

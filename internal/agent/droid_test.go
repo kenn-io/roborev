@@ -1,8 +1,7 @@
 package agent
 
 import (
-	"os"
-	"path/filepath"
+	"bytes"
 	"strings"
 	"testing"
 
@@ -16,7 +15,7 @@ func TestDroidBuildArgs(t *testing.T) {
 	tests := []struct {
 		name     string
 		agentic  bool
-		setup    func(*DroidAgent) *DroidAgent
+		setup    func(*cliAgent) *cliAgent
 		wantArgs []string
 		dontWant []string
 	}{
@@ -33,17 +32,17 @@ func TestDroidBuildArgs(t *testing.T) {
 		},
 		{
 			name:     "Reasoning Thorough",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningThorough).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningThorough).(*cliAgent) },
 			wantArgs: []string{"--reasoning-effort", "high"},
 		},
 		{
 			name:     "Reasoning Fast",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningFast).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningFast).(*cliAgent) },
 			wantArgs: []string{"--reasoning-effort", "low"},
 		},
 		{
 			name:     "Reasoning Standard",
-			setup:    func(a *DroidAgent) *DroidAgent { return a.WithReasoning(ReasoningStandard).(*DroidAgent) },
+			setup:    func(a *cliAgent) *cliAgent { return a.WithReasoning(ReasoningStandard).(*cliAgent) },
 			dontWant: []string{"--reasoning-effort"},
 		},
 	}
@@ -55,7 +54,7 @@ func TestDroidBuildArgs(t *testing.T) {
 				a = tt.setup(a)
 			}
 
-			args := a.buildArgs(tt.agentic, false)
+			args := droidBuildArgs(a, tt.agentic, false)
 
 			for _, want := range tt.wantArgs {
 				assertContainsArg(t, args, want)
@@ -69,154 +68,132 @@ func TestDroidBuildArgs(t *testing.T) {
 
 func TestDroidPlanningCommandLine(t *testing.T) {
 	withUnsafeAgents(t, true)
-	a := NewDroidAgent("droid").WithAgentic(true).WithReasoning(ReasoningThorough).(*DroidAgent)
+	a := NewDroidAgent("droid").WithAgentic(true).WithReasoning(ReasoningThorough).(*cliAgent)
 
 	assert.Equal(t, "droid exec --tag roborev --reasoning-effort high", a.PlanningCommandLine())
 }
 
-func TestDroidReviewOutcomes(t *testing.T) {
+func TestDroidReview(t *testing.T) {
 	tests := []struct {
-		name        string
-		mockOpts    MockCLIOpts
-		wantError   bool
-		errContains string
-		wantResult  string
-		exactMatch  bool
+		name          string
+		unixOnly      bool
+		globalUnsafe  bool
+		model         string
+		prompt        string
+		mockOpts      MockCLIOpts
+		wantErr       string
+		wantResult    string
+		wantProgress  string
+		wantArgPair   []string
+		notWantArg    string
+		wantCmdSubstr string
+		checkStdin    bool
 	}{
 		{
 			name:       "Success",
 			mockOpts:   MockCLIOpts{StdoutLines: []string{"Review feedback from Droid"}},
 			wantResult: "Review feedback from Droid\n",
-			exactMatch: true,
 		},
 		{
-			name:        "Failure",
-			mockOpts:    MockCLIOpts{StderrLines: []string{"error: something went wrong"}, ExitCode: 1},
-			wantError:   true,
-			errContains: "droid failed",
+			name:     "Failure",
+			mockOpts: MockCLIOpts{StderrLines: []string{"error: something went wrong"}, ExitCode: 1},
+			wantErr:  "droid failed",
 		},
 		{
 			name:       "Empty Output",
 			mockOpts:   MockCLIOpts{},
 			wantResult: "No review output generated",
-			exactMatch: true,
+		},
+		{
+			name:         "Streams stderr progress",
+			unixOnly:     true,
+			mockOpts:     MockCLIOpts{StderrLines: []string{"Processing..."}, StdoutLines: []string{"Done"}},
+			wantResult:   "Done\n",
+			wantProgress: "Processing",
+		},
+		{
+			name:       "Pipes prompt via stdin",
+			unixOnly:   true,
+			prompt:     "Review this commit carefully",
+			mockOpts:   MockCLIOpts{CaptureArgs: true, CaptureStdin: true, StdoutLines: []string{"ok"}},
+			wantResult: "ok\n",
+			checkStdin: true,
+		},
+		{
+			name:         "Agentic mode from global",
+			globalUnsafe: true,
+			mockOpts:     MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"result"}},
+			wantResult:   "result\n",
+			wantArgPair:  []string{"--auto", "medium"},
+		},
+		{
+			name:          "Configured model",
+			unixOnly:      true,
+			model:         "custom:My-Model-0",
+			mockOpts:      MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"ok"}},
+			wantResult:    "ok\n",
+			wantArgPair:   []string{"-m", "custom:My-Model-0"},
+			wantCmdSubstr: "-m custom:My-Model-0",
+		},
+		{
+			name:       "No model omits -m",
+			unixOnly:   true,
+			mockOpts:   MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"ok"}},
+			wantResult: "ok\n",
+			notWantArg: "-m",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.unixOnly {
+				skipIfWindows(t)
+			}
+			if tt.globalUnsafe {
+				withUnsafeAgents(t, true)
+			}
 			mock := mockAgentCLI(t, tt.mockOpts)
-			a := NewDroidAgent(mock.CmdPath)
-
-			result, err := a.Review(t.Context(), t.TempDir(), "HEAD", "review this commit", nil)
-
-			if tt.wantError {
-				require.Error(t, err)
-
-				if !strings.Contains(err.Error(), tt.errContains) {
-					require.ErrorContains(t, err, tt.errContains, "expected error to contain %q, got %v", tt.errContains, err)
+			var a Agent = NewDroidAgent(mock.CmdPath)
+			if tt.model != "" {
+				a = a.WithModel(tt.model)
+			}
+			prompt := tt.prompt
+			if prompt == "" {
+				prompt = "review this commit"
+			}
+			var progress bytes.Buffer
+			var result string
+			var err error
+			if tt.wantProgress != "" {
+				result, err = a.Review(t.Context(), t.TempDir(), "HEAD", prompt, &progress)
+			} else {
+				result, err = a.Review(t.Context(), t.TempDir(), "HEAD", prompt, nil)
+			}
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantResult, result)
+			if tt.wantProgress != "" {
+				assert.Contains(t, progress.String(), tt.wantProgress)
+			}
+			if tt.wantCmdSubstr != "" {
+				assert.Contains(t, a.CommandLine(), tt.wantCmdSubstr)
+			}
+			if tt.mockOpts.CaptureArgs {
+				args := readMockArgs(t, mock.ArgsFile)
+				if len(tt.wantArgPair) > 0 {
+					assertArgsContainContiguous(t, args, tt.wantArgPair)
 				}
-				return
+				if tt.notWantArg != "" {
+					assertNotContainsArg(t, args, tt.notWantArg)
+				}
 			}
-			require.NoError(t, err)
-
-			if tt.exactMatch {
-				require.Equal(t, tt.wantResult, result, "expected exact result %q, got %q", tt.wantResult, result)
-			} else if !strings.Contains(result, tt.wantResult) {
-				require.Contains(t, result, tt.wantResult, "expected result to contain %q, got %q", tt.wantResult, result)
+			if tt.checkStdin {
+				assertFileContent(t, mock.StdinFile, prompt)
+				assertFileNotContains(t, mock.ArgsFile, prompt)
 			}
-		})
-	}
-}
-
-func TestDroidReviewWithProgress(t *testing.T) {
-	skipIfWindows(t)
-	tmpDir := t.TempDir()
-	progressFile := filepath.Join(tmpDir, "progress.txt")
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		StderrLines: []string{"Processing..."},
-		StdoutLines: []string{"Done"},
-	})
-	a := NewDroidAgent(mock.CmdPath)
-
-	f, err := os.Create(progressFile)
-	require.NoError(t, err, "create progress file: %v")
-
-	defer f.Close()
-
-	_, err = a.Review(t.Context(), tmpDir, "deadbeef", "review this commit", f)
-	require.NoError(t, err)
-
-	progress, _ := os.ReadFile(progressFile)
-	if !strings.Contains(string(progress), "Processing") {
-		require.Contains(t, string(progress), "Processing", "expected progress output, got %q", string(progress))
-	}
-}
-
-func TestDroidReviewPipesPromptViaStdin(t *testing.T) {
-	skipIfWindows(t)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureArgs:  true,
-		CaptureStdin: true,
-		StdoutLines:  []string{"ok"},
-	})
-
-	a := NewDroidAgent(mock.CmdPath)
-	prompt := "Review this commit carefully"
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "HEAD", prompt, nil,
-	)
-	require.NoError(t, err, "Review failed: %v")
-
-	assertFileContent(t, mock.StdinFile, prompt)
-
-	assertFileNotContains(t, mock.ArgsFile, prompt)
-}
-
-func TestDroidReviewAgenticModeFromGlobal(t *testing.T) {
-	withUnsafeAgents(t, true)
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureArgs: true,
-		StdoutLines: []string{"result"},
-	})
-
-	a := NewDroidAgent(mock.CmdPath)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	args := readMockArgs(t, mock.ArgsFile)
-	assertArgsContainContiguous(t, args, []string{"--auto", "medium"})
-}
-
-func TestDroidReviewPassesModel(t *testing.T) {
-	skipIfWindows(t)
-
-	tests := []struct {
-		name      string
-		model     string
-		wantModel bool
-	}{
-		{name: "configured model", model: "custom:My-Model-0", wantModel: true},
-		{name: "no model", model: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mock := mockAgentCLI(t, MockCLIOpts{CaptureArgs: true, StdoutLines: []string{"ok"}})
-			a := NewDroidAgent(mock.CmdPath).WithModel(tt.model)
-
-			_, err := a.Review(t.Context(), t.TempDir(), "HEAD", "review this commit", nil)
-			require.NoError(t, err)
-
-			args := readMockArgs(t, mock.ArgsFile)
-			if tt.wantModel {
-				assertArgsContainContiguous(t, args, []string{"-m", tt.model})
-				assert.Contains(t, a.CommandLine(), "-m "+tt.model)
-				return
-			}
-			assertNotContainsArg(t, args, "-m")
 		})
 	}
 }

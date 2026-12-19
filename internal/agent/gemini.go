@@ -47,53 +47,30 @@ func NewGeminiAgent(command string) *GeminiAgent {
 	return &GeminiAgent{Command: command, Model: defaultGeminiModel, Reasoning: ReasoningStandard}
 }
 
-func (a *GeminiAgent) clone(opts ...agentCloneOption) *GeminiAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &GeminiAgent{
-		Command:       cfg.Command,
-		Model:         cfg.Model,
-		ModelExplicit: a.ModelExplicit,
-		Reasoning:     cfg.Reasoning,
-		Agentic:       cfg.Agentic,
-		SessionID:     cfg.SessionID,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the model preserved (reasoning not yet supported).
 func (a *GeminiAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return cloneAgent(a, func(c *GeminiAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *GeminiAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return cloneAgent(a, func(c *GeminiAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *GeminiAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	clone := a.clone(withClonedModel(model))
-	clone.ModelExplicit = true
-	return clone
+	return cloneAgent(a, func(c *GeminiAgent) {
+		c.Model = model
+		c.ModelExplicit = true
+	})
 }
 
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *GeminiAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return cloneAgent(a, func(c *GeminiAgent) { c.SessionID = sessionID })
 }
 
-// WithCommand returns a copy of the agent that runs command.
 func (a *GeminiAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
+	return cloneAgent(a, func(c *GeminiAgent) { c.Command = command })
 }
 
 func (a *GeminiAgent) Name() string {

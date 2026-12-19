@@ -67,16 +67,45 @@ func TestACPWrapperScripts(t *testing.T) {
 		t.Skip("ACP wrapper scripts are POSIX shell scripts")
 	}
 
-	scriptsDir := acpScriptsDir(t)
+	wrapper := filepath.Join(acpScriptsDir(t), "acp-agent")
 	basePath := os.Getenv("PATH")
+
+	for _, tt := range []struct {
+		name    string
+		binary  string // fake adapter binary placed first on PATH
+		script  string
+		adapter string // ROBOREV_ACP_ADAPTER; empty leaves it unset
+		args    []string
+		want    string
+	}{
+		{name: "adapter dispatch invokes claude wrapper binary from PATH", binary: "claude-agent-acp", script: "echo ACP_CLAUDE_OK", adapter: "claude", want: "ACP_CLAUDE_OK"},
+		{name: "adapter dispatch invokes codex wrapper binary from PATH", binary: "codex-acp", script: "echo ACP_CODEX_OK", adapter: "codex", want: "ACP_CODEX_OK"},
+		{name: "default adapter dispatch uses codex when adapter env is unset", binary: "codex-acp", script: "echo ACP_DEFAULT_CODEX_OK", want: "ACP_DEFAULT_CODEX_OK"},
+		{
+			name: "gemini wrapper appends --experimental-acp flag", binary: "gemini", script: "echo GEMINI_ARGS:$@",
+			adapter: "gemini", args: []string{"--test-arg"}, want: "GEMINI_ARGS:--experimental-acp --test-arg",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeBinDir := t.TempDir()
+			writeACPTestCommand(t, fakeBinDir, tt.binary, "#!/bin/sh\n"+tt.script+"\n")
+			env := map[string]string{"PATH": fakeBinDir + string(os.PathListSeparator) + basePath}
+			if tt.adapter != "" {
+				env["ROBOREV_ACP_ADAPTER"] = tt.adapter
+			}
+
+			stdout, _, err := runACPWrapperCommand(t, wrapper, env, tt.args...)
+			require.NoError(t, err)
+			assert.Contains(t, stdout, tt.want)
+		})
+	}
 
 	t.Run("ROBOREV_ACP_ADAPTER_COMMAND override takes precedence", func(t *testing.T) {
 		fakeBinDir := t.TempDir()
-		overrideCommand := filepath.Join(fakeBinDir, "override-acp")
 		writeACPTestCommand(t, fakeBinDir, "override-acp", "#!/bin/sh\necho ACP_OVERRIDE_OK\n")
 
-		stdout, _, err := runACPWrapperCommand(t, filepath.Join(scriptsDir, "acp-agent"), map[string]string{
-			"ROBOREV_ACP_ADAPTER_COMMAND": overrideCommand,
+		stdout, _, err := runACPWrapperCommand(t, wrapper, map[string]string{
+			"ROBOREV_ACP_ADAPTER_COMMAND": filepath.Join(fakeBinDir, "override-acp"),
 			"ROBOREV_ACP_ADAPTER":         "gemini",
 			"PATH":                        fakeBinDir + string(os.PathListSeparator) + basePath,
 		})
@@ -84,55 +113,8 @@ func TestACPWrapperScripts(t *testing.T) {
 		assert.Contains(t, stdout, "ACP_OVERRIDE_OK", "expected override marker in stdout")
 	})
 
-	t.Run("Adapter dispatch invokes claude wrapper binary from PATH", func(t *testing.T) {
-		fakeBinDir := t.TempDir()
-		writeACPTestCommand(t, fakeBinDir, "claude-agent-acp", "#!/bin/sh\necho ACP_CLAUDE_OK\n")
-
-		stdout, _, err := runACPWrapperCommand(t, filepath.Join(scriptsDir, "acp-agent"), map[string]string{
-			"ROBOREV_ACP_ADAPTER": "claude",
-			"PATH":                fakeBinDir + string(os.PathListSeparator) + basePath,
-		})
-		require.NoError(t, err, "expected claude adapter dispatch to succeed")
-		assert.Contains(t, stdout, "ACP_CLAUDE_OK", "expected claude marker in stdout")
-	})
-
-	t.Run("Adapter dispatch invokes codex wrapper binary from PATH", func(t *testing.T) {
-		fakeBinDir := t.TempDir()
-		writeACPTestCommand(t, fakeBinDir, "codex-acp", "#!/bin/sh\necho ACP_CODEX_OK\n")
-
-		stdout, _, err := runACPWrapperCommand(t, filepath.Join(scriptsDir, "acp-agent"), map[string]string{
-			"ROBOREV_ACP_ADAPTER": "codex",
-			"PATH":                fakeBinDir + string(os.PathListSeparator) + basePath,
-		})
-		require.NoError(t, err, "expected codex adapter dispatch to succeed")
-		assert.Contains(t, stdout, "ACP_CODEX_OK", "expected codex marker in stdout")
-	})
-
-	t.Run("Default adapter dispatch uses codex when adapter env is unset", func(t *testing.T) {
-		fakeBinDir := t.TempDir()
-		writeACPTestCommand(t, fakeBinDir, "codex-acp", "#!/bin/sh\necho ACP_DEFAULT_CODEX_OK\n")
-
-		stdout, _, err := runACPWrapperCommand(t, filepath.Join(scriptsDir, "acp-agent"), map[string]string{
-			"PATH": fakeBinDir + string(os.PathListSeparator) + basePath,
-		})
-		require.NoError(t, err, "expected default adapter dispatch to succeed")
-		assert.Contains(t, stdout, "ACP_DEFAULT_CODEX_OK", "expected default codex marker in stdout")
-	})
-
-	t.Run("Gemini wrapper appends --experimental-acp flag", func(t *testing.T) {
-		fakeBinDir := t.TempDir()
-		writeACPTestCommand(t, fakeBinDir, "gemini", "#!/bin/sh\necho GEMINI_ARGS:$@\n")
-
-		stdout, _, err := runACPWrapperCommand(t, filepath.Join(scriptsDir, "acp-agent"), map[string]string{
-			"ROBOREV_ACP_ADAPTER": "gemini",
-			"PATH":                fakeBinDir + string(os.PathListSeparator) + basePath,
-		}, "--test-arg")
-		require.NoError(t, err, "expected gemini adapter dispatch to succeed")
-		assert.Contains(t, stdout, "GEMINI_ARGS:--experimental-acp --test-arg", "expected gemini experimental flag in args")
-	})
-
-	t.Run("Unsupported adapter returns error", func(t *testing.T) {
-		stdout, stderr, err := runACPWrapperCommand(t, filepath.Join(scriptsDir, "acp-agent"), map[string]string{
+	t.Run("unsupported adapter returns error", func(t *testing.T) {
+		stdout, stderr, err := runACPWrapperCommand(t, wrapper, map[string]string{
 			"ROBOREV_ACP_ADAPTER": "unsupported",
 			"PATH":                basePath,
 		})

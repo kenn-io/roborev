@@ -11,9 +11,6 @@ import (
 	"log"
 	"slices"
 	"strings"
-
-	"go.kenn.io/roborev/internal/proctrack"
-	"go.kenn.io/roborev/internal/procutil"
 )
 
 const (
@@ -249,52 +246,27 @@ func NewGrokAgent(command string) *GrokAgent {
 	return &GrokAgent{Command: command, Reasoning: ReasoningStandard}
 }
 
-func (a *GrokAgent) clone(opts ...agentCloneOption) *GrokAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &GrokAgent{
-		Command:         cfg.Command,
-		Model:           cfg.Model,
-		Reasoning:       cfg.Reasoning,
-		Agentic:         cfg.Agentic,
-		SessionID:       cfg.SessionID,
-		Sandbox:         a.Sandbox,
-		fallbackSandbox: a.fallbackSandbox,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the specified reasoning level.
 func (a *GrokAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return cloneAgent(a, func(c *GrokAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *GrokAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return cloneAgent(a, func(c *GrokAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *GrokAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return cloneAgent(a, func(c *GrokAgent) { c.Model = model })
 }
 
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *GrokAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return cloneAgent(a, func(c *GrokAgent) { c.SessionID = sessionID })
 }
 
-// WithCommand returns a copy of the agent that runs command.
 func (a *GrokAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
+	return cloneAgent(a, func(c *GrokAgent) { c.Command = command })
 }
 
 func (a *GrokAgent) Name() string {
@@ -636,52 +608,7 @@ func (a *GrokAgent) ClassifyWithSchema(
 	schema jsontext.Value,
 	out io.Writer,
 ) (jsontext.Value, error) {
-	result, err := a.classifyWithSchema(ctx, repoPath, prompt, schema, out)
-	if fallback, ok := a.sandboxFallback(ctx, err); ok {
-		return fallback.classifyWithSchema(ctx, repoPath, prompt, schema, out)
-	}
-	return result, err
-}
-
-func (a *GrokAgent) classifyWithSchema(
-	ctx context.Context,
-	repoPath, prompt string,
-	schema jsontext.Value,
-	out io.Writer,
-) (jsontext.Value, error) {
-	promptPath, cleanup, err := createPromptFile("grok-classify", prompt)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-
-	args := a.classifyArgs(schema, promptPath)
-	cmd := procutil.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(ctx, cmd)
-
-	var stdoutBuf, stderrBuf bytes.Buffer
-	if out != nil {
-		sw := newSyncWriter(out)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-
-	if err := proctrack.Run(ctx, cmd); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return nil, ctxErr
-		}
-		stderr := strings.TrimSpace(stderrBuf.String())
-		return nil, a.wrapSandboxRefusal(ctx,
-			fmt.Errorf("grok classifier failed: %w\nstderr: %s", err, stderr),
-			stderr,
-		)
-	}
-
-	return parseGrokClassifyJSON(stdoutBuf.Bytes())
+	return a.runSchema(ctx, repoPath, prompt, schema, true, out)
 }
 
 func (a *GrokAgent) ReviewWithSchema(
@@ -690,71 +617,87 @@ func (a *GrokAgent) ReviewWithSchema(
 	schema jsontext.Value,
 	out io.Writer,
 ) (jsontext.Value, error) {
-	result, err := a.reviewWithSchema(ctx, repoPath, prompt, schema, out)
+	return a.runSchema(ctx, repoPath, prompt, schema, false, out)
+}
+
+func (a *GrokAgent) runSchema(
+	ctx context.Context,
+	repoPath, prompt string,
+	schema jsontext.Value,
+	classify bool,
+	out io.Writer,
+) (jsontext.Value, error) {
+	result, err := a.runSchemaOnce(ctx, repoPath, prompt, schema, classify, out)
 	if fallback, ok := a.sandboxFallback(ctx, err); ok {
-		return fallback.reviewWithSchema(ctx, repoPath, prompt, schema, out)
+		return fallback.runSchemaOnce(ctx, repoPath, prompt, schema, classify, out)
 	}
 	return result, err
 }
 
-func (a *GrokAgent) reviewWithSchema(
+func (a *GrokAgent) runSchemaOnce(
 	ctx context.Context,
 	repoPath, prompt string,
 	schema jsontext.Value,
+	classify bool,
 	out io.Writer,
 ) (jsontext.Value, error) {
-	promptPath, cleanup, err := createPromptFile("grok-review", prompt)
+	prefix, label := "grok-review", "structured review"
+	if classify {
+		prefix, label = "grok-classify", "classifier"
+	}
+	promptPath, cleanup, err := createPromptFile(prefix, prompt)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 
-	args := []string{
-		"--no-auto-update",
-		"--output-format", "json",
-		"--json-schema", string(schema),
-	}
-	if model := strings.TrimSpace(a.Model); model != "" {
-		args = append(args, "-m", model)
-	}
-	if effort := reasoningEffort(a.Reasoning); effort != "" {
-		args = append(args, "--reasoning-effort", effort)
-	}
-	if a.SessionID != "" {
-		args = append(args, "--resume", a.SessionID)
-	}
-	if effectiveAgentic(ctx, a.Agentic) {
-		args = append(args, "--always-approve")
-	} else if planningReadOnly(ctx) {
-		args = appendGrokPlanningSafetyArgs(args, a.planningSandboxProfile())
+	var args []string
+	if classify {
+		args = a.classifyArgs(schema, promptPath)
 	} else {
-		args = appendGrokReviewSafetyArgs(args, a.sandboxProfile())
-	}
-	args = append(args, "--prompt-file", promptPath)
-
-	cmd := procutil.CommandContext(ctx, a.Command, args...)
-	cmd.Dir = repoPath
-	tracker := configureSubprocess(ctx, cmd)
-	var stdoutBuf, stderrBuf bytes.Buffer
-	if out != nil {
-		sw := newSyncWriter(out)
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
-		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
-	} else {
-		cmd.Stdout = &stdoutBuf
-		cmd.Stderr = &stderrBuf
-	}
-	if err := proctrack.Run(ctx, cmd); err != nil {
-		if ctxErr := contextProcessError(ctx, tracker, err, nil); ctxErr != nil {
-			return nil, ctxErr
+		args = []string{
+			"--no-auto-update",
+			"--output-format", "json",
+			"--json-schema", string(schema),
 		}
-		stderr := strings.TrimSpace(stderrBuf.String())
+		if model := strings.TrimSpace(a.Model); model != "" {
+			args = append(args, "-m", model)
+		}
+		if effort := reasoningEffort(a.Reasoning); effort != "" {
+			args = append(args, "--reasoning-effort", effort)
+		}
+		if a.SessionID != "" {
+			args = append(args, "--resume", a.SessionID)
+		}
+		if effectiveAgentic(ctx, a.Agentic) {
+			args = append(args, "--always-approve")
+		} else if planningReadOnly(ctx) {
+			args = appendGrokPlanningSafetyArgs(args, a.planningSandboxProfile())
+		} else {
+			args = appendGrokReviewSafetyArgs(args, a.sandboxProfile())
+		}
+		args = append(args, "--prompt-file", promptPath)
+	}
+
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.Command,
+		Args:         args,
+		Dir:          repoPath,
+		Output:       out,
+		StreamStdout: true,
+		StreamStderr: true,
+	})
+	if res.RunErr != nil {
+		if res.CtxErr != nil {
+			return nil, res.CtxErr
+		}
+		stderr := strings.TrimSpace(res.Stderr)
 		return nil, a.wrapSandboxRefusal(ctx,
-			fmt.Errorf("grok structured review failed: %w\nstderr: %s", err, stderr),
+			fmt.Errorf("grok %s failed: %w\nstderr: %s", label, res.RunErr, stderr),
 			stderr,
 		)
 	}
-	return parseGrokClassifyJSON(stdoutBuf.Bytes())
+	return parseGrokClassifyJSON([]byte(res.Stdout))
 }
 
 // grokJSONResult is the single-object --output-format json payload.
