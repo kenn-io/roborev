@@ -463,8 +463,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
           !current?.some(
             (id) =>
               !requested?.includes(id) &&
-              !authority.jobs.some((job) => job.id === id) &&
-              !authority.retained.some((job) => job.id === id),
+              !authority.jobs.some((job) => job.id === id),
           )
         )
           break;
@@ -538,15 +537,15 @@ export function createJobsStore(opts: JobsStoreOptions) {
     Effect.gen(function* () {
       if (!hasMore || loading || jobs.length === 0) return;
       const scope = filterScope();
-      if (pageScope !== scope) return;
-      if (jobs.length >= MAX_LOADED_JOBS) {
+      if (pageScope !== scope || nextCursor === undefined) return;
+      const remaining = MAX_LOADED_JOBS - jobs.length;
+      if (remaining <= 0) {
         hasMore = false;
         return;
       }
       const workflow = yield* RoborevWorkflow;
       const query = buildQuery();
-      query.limit = DEFAULT_PAGE_LIMIT;
-      if (nextCursor === undefined) return;
+      query.limit = Math.min(DEFAULT_PAGE_LIMIT, remaining);
       query.cursor = nextCursor;
       query.omit_stats = "true";
       // Live updates reload the list under their own owner, so they never
@@ -586,7 +585,6 @@ export function createJobsStore(opts: JobsStoreOptions) {
             if (pageScope !== scope) return;
             if (!pageStillApplies()) return;
             const existingIds = new Set(jobs.map((job) => job.id));
-            const remaining = MAX_LOADED_JOBS - jobs.length;
             const fresh = (result.jobs ?? [])
               .filter((job) => !existingIds.has(job.id))
               .slice(0, remaining);

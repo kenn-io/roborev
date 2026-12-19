@@ -2052,7 +2052,10 @@ describe("createJobsStore pagination", () => {
           next_cursor: "displaced",
           retained_jobs: jobs.slice(-2),
         })
-        .mockResolvedValueOnce({ jobs: [makeJob(2)], has_more: true });
+        .mockImplementationOnce(async ({ limit }) => ({
+          jobs: jobs.slice(-2).slice(0, limit),
+          has_more: limit < 2,
+        }));
       const store = createJobsStore({
         api: { listJobs } as never,
         navigate: vi.fn(),
@@ -2071,7 +2074,11 @@ describe("createJobsStore pagination", () => {
       expect(store.getVisibleJobs()).toHaveLength(size + 2);
       await loadMoreJobs(store);
       if (size < 10_000) {
-        expect(listJobs.mock.calls[3]![0].cursor).toBe("displaced");
+        expect(store.getHighlightedJobId()).toBe(1);
+        expect(listJobs.mock.calls[3]![0]).toMatchObject({
+          cursor: "displaced",
+          limit: 1,
+        });
       } else expect(listJobs).toHaveBeenCalledTimes(3);
       expect(store.getJobs()).toHaveLength(10_000);
       expect(store.getVisibleJobs().slice(-2)).toEqual([

@@ -301,6 +301,7 @@
                 {expanded}
                 selected={jobsStore.getSelectedJobId() === job.id}
                 highlighted={jobsStore.getHighlightedJobId() === job.id}
+                onfocus={() => jobsStore.highlightJob(job.id)}
                 onclick={() => onopen(job.id)}
                 ontoggle={() => jobsStore.togglePanel(job)}
               />
@@ -312,6 +313,7 @@
                     selected={jobsStore.getSelectedJobId() === panelMember.id}
                     highlighted={jobsStore.getHighlightedJobId() ===
                       panelMember.id}
+                    onfocus={() => jobsStore.highlightJob(panelMember.id)}
                     onclick={() => onopen(panelMember.id)}
                   />
                 {/each}

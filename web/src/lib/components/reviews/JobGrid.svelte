@@ -7,7 +7,7 @@
     repoDisplayName,
   } from "../../utils/repo-display";
   import { getReviewStores } from "../../stores/context";
-  import { isPanelParent } from "../../utils/roborev-panel";
+  import { isPanelParent, panelStatusLabel } from "../../utils/roborev-panel";
   import StatusBadge from "./StatusBadge.svelte";
   import VerdictBadge from "./VerdictBadge.svelte";
 
@@ -139,6 +139,7 @@
                 <StatusBadge status={job.status} />
               </button>
               {#snippet content()}
+                {@const panelStatus = panelStatusLabel(job)}
                 <div class="preview">
                   {#if job.panel_member_name}<strong
                       >{job.panel_member_name}</strong
@@ -146,6 +147,7 @@
                   {#if job.commit_subject}<strong>{job.commit_subject}</strong
                     >{/if}
                   <code>{job.git_ref}</code>
+                  {#if panelStatus}<div>{panelStatus}</div>{/if}
                   <div>
                     {formatRelativeTime(job.enqueued_at)} · Verdict <VerdictBadge
                       verdict={job.verdict}

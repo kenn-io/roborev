@@ -2593,12 +2593,9 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 						AND COALESCE(l.job_type, '') IN ('', 'review', 'range', 'dirty', 'compact', 'synthesis')
 					ORDER BY ` + sqlitePreciseJulianExpr("l.enqueued_at") + ` DESC, l.id DESC LIMIT 1))`
 		if len(o.activeOrJobIDs) > 0 {
-			placeholders := make([]string, len(o.activeOrJobIDs))
-			for i, id := range o.activeOrJobIDs {
-				placeholders[i] = "?"
-				args = append(args, id)
-			}
-			clause += " OR j.id IN (" + strings.Join(placeholders, ",") + ")"
+			filter, ids := idFilter("j.id", o.activeOrJobIDs)
+			clause += " OR " + filter
+			args = append(args, ids...)
 		}
 		conditions = append(conditions, "("+clause+")")
 	}

@@ -77,10 +77,10 @@
 
   function handleKeydown(e: KeyboardEvent): void {
     if (e.defaultPrevented || !(e.target instanceof HTMLElement)) return;
-    const tag = e.target.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const dismissComment =
+      grid && e.key === "Escape" && e.target.matches(".comment-textarea");
+    if (!dismissComment && e.target.matches("input, textarea, select")) return;
 
     const daemonDown = !stores.roborevDaemon?.isAvailable();
 
@@ -94,14 +94,15 @@
 
     if (getStackDepth() > 0) return;
 
-    const drawerOpen = stores.roborevJobs?.getSelectedJobId() !== undefined;
+    const jobs = stores.roborevJobs;
+    const selectedId = jobs?.getSelectedJobId();
+    const drawerOpen = selectedId !== undefined;
 
     switch (e.key) {
       case "j":
       case "k": {
         e.preventDefault();
         if (drawerOpen && !e.target.closest(".reviews-table")) break;
-        const jobs = stores.roborevJobs;
         const order = grid
           ? Array.from(jobs.getGridGroups().values()).flat()
           : undefined;
@@ -110,7 +111,7 @@
         const id = jobs.getHighlightedJobId();
         if (id === undefined) break;
         jobControl(id)?.focus();
-        if (drawerOpen && jobs.getSelectedJobId() !== id) jobs.selectJob(id);
+        if (drawerOpen && selectedId !== id) jobs.selectJob(id);
         break;
       }
       case "ArrowRight":
@@ -160,17 +161,15 @@
       case "Escape":
         if (drawerOpen) {
           e.preventDefault();
-          const jobs = stores.roborevJobs;
           const opener = jobs.getGridOpener();
-          const id = jobs.getSelectedJobId();
           jobs.deselectJob();
           if (grid)
             void tick().then(() => {
               const target =
-                jobControl(id) ??
+                jobControl(selectedId) ??
                 jobControl(opener?.parent) ??
                 reviews.querySelector<HTMLElement>(".table-wrapper");
-              target?.focus({ preventScroll: true });
+              target?.focus();
             });
         }
         break;

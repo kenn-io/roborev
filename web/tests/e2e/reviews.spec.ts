@@ -15,6 +15,64 @@ import {
 } from "./support";
 
 test.describe("Reviews grid", () => {
+  test("table navigation starts at the row reached by Tab", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    await jobRow(page, 52).click();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(jobRow(page, 50)).toBeFocused();
+    await expect(page).toHaveURL(/\/reviews\/52$/);
+    await page.keyboard.press("j");
+    await expect(page).toHaveURL(/\/reviews\/49$/);
+    await expect(jobRow(page, 49)).toBeFocused();
+  });
+
+  for (const from of ["comment", "scrolled list"]) {
+    test(`Escape reveals the grid opener from the ${from}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openReviews(page);
+      await page.getByRole("radio", { name: "Grid" }).click();
+      const tile = page.getByRole("button", { name: "52 done", exact: true });
+      await tile.press("Enter");
+      const comment = page.getByPlaceholder("Add a comment...");
+      await expect(comment).toBeVisible();
+      if (from === "comment") {
+        await page.keyboard.press("c");
+        await expect(comment).toBeFocused();
+        await page.keyboard.type("jk");
+        await expect(comment).toHaveValue("jk");
+      } else {
+        await scrollJobsToEnd(page);
+        await expect(tile).not.toBeInViewport();
+      }
+      await page.keyboard.press("Escape");
+      await expect(page).toHaveURL(/\/reviews$/);
+      await expect(tile).toBeFocused();
+      await expect(tile).toBeInViewport();
+      if (from === "comment") {
+        await tile.press("Enter");
+        await expect(comment).toHaveValue("jk");
+      }
+    });
+  }
+
+  test("panel preview separates failed reviewers from the verdict", async ({
+    page,
+  }) => {
+    await openReviews(page);
+    await expect(jobRow(page, 56)).toContainText("1 failed");
+    await page.getByRole("radio", { name: "Grid" }).click();
+    const tile = page.getByRole("button", { name: "56 done", exact: true });
+    await tile.focus();
+    const preview = page.getByRole("tooltip");
+    await expect(preview).toContainText("Verdict Fail");
+    await expect(preview).toContainText("1 failed");
+  });
+
   test("arrows act on the focused panel control", async ({ page }) => {
     await openReviews(page);
     await page.getByRole("radio", { name: "Grid" }).click();
@@ -308,6 +366,11 @@ test.describe("Reviews grid", () => {
         );
         if (drawer) await page.keyboard.press("Escape");
         await expect(control).toBeFocused();
+        if (scenario === "toggle") {
+          await page.keyboard.press("Tab");
+          await expect(tile).toBeFocused();
+          await expect(page.getByRole("tooltip")).toContainText("2 ok");
+        }
         if (scenario === "move") {
           expect(refreshes[0]).toContain("2");
           expect(refreshes).toHaveLength(2);
