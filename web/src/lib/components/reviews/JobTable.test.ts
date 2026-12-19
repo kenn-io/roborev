@@ -15,6 +15,7 @@ import {
   type JobsStore,
 } from "../../stores/roborev/jobs.svelte";
 import {
+  jobsPage,
   makeJob as reviewJob,
   makePanelParent,
   makeMember,
@@ -53,9 +54,10 @@ function renderedRows(): number {
   return document.querySelectorAll("[data-job-id]").length;
 }
 
-function renderedIds(): number[] {
-  return Array.from(document.querySelectorAll(".job-row .job-id"), (cell) =>
-    Number(cell.textContent),
+function renderedIds(root: ParentNode = document): number[] {
+  return Array.from(
+    root.querySelectorAll<HTMLElement>("[data-job-id]"),
+    (job) => Number(job.dataset.jobId),
   );
 }
 
@@ -110,7 +112,7 @@ function makeJob(id: number): ReviewJob {
 interface JobsPage {
   jobs: ReviewJob[];
   has_more: boolean;
-  next_cursor: string | null;
+  next_cursor?: string | null;
   stats: {
     done: number;
     closed: number;
@@ -120,22 +122,14 @@ interface JobsPage {
   };
 }
 
-// Serves `pageCount` pages of `pageSize` jobs, newest first, linked by cursor.
-function pagedJobs(pageSize: number, pageCount: number) {
-  const total = pageSize * pageCount;
-  return (query: ListJobsParams): JobsPage => {
-    const page = query.cursor === undefined ? 0 : Number(query.cursor);
-    const newest = total - page * pageSize;
-    const hasMore = page + 1 < pageCount;
-    return {
-      jobs: Array.from({ length: pageSize }, (_, index) =>
-        makeJob(newest - index),
-      ),
-      has_more: hasMore,
-      next_cursor: hasMore ? String(page + 1) : null,
-      stats: { done: total, closed: 0, open: total },
-    };
-  };
+function pagedJobs(total: number) {
+  const rows = Array.from({ length: total }, (_, index) =>
+    makeJob(total - index),
+  );
+  return (query: ListJobsParams): JobsPage => ({
+    ...jobsPage(rows, query),
+    stats: { done: total, closed: 0, open: total },
+  });
 }
 
 function isPageRequest(query: ListJobsParams): boolean {
@@ -163,6 +157,7 @@ function mountTable(
     };
   });
   const store = createJobsStore({
+    pageSize: 10,
     api: { listJobs: api, cancelJob: vi.fn(), rerunJob: vi.fn() } as never,
     runtime,
     owner: "job-table-test",
@@ -242,24 +237,20 @@ describe("JobTable infinite scroll", () => {
     }, true);
 
     const first = await screen.findByRole("region", { name: "app (/work/1)" });
-    const ids = (row: HTMLElement) =>
-      Array.from(row.querySelectorAll<HTMLElement>("[data-job-id]"), (tile) =>
-        Number(tile.dataset.jobId),
-      );
-    expect(ids(first)).toEqual([5, 3]);
-    expect(ids(screen.getByRole("region", { name: "app (/work/2)" }))).toEqual([
-      4,
-    ]);
+    expect(renderedIds(first)).toEqual([5, 3]);
+    expect(
+      renderedIds(screen.getByRole("region", { name: "app (/work/2)" })),
+    ).toEqual([4]);
     scrollToEnd();
     await screen.findByRole("region", { name: "Repo 3" });
-    expect(ids(first)).toEqual([5, 3, 2]);
+    expect(renderedIds(first)).toEqual([5, 3, 2]);
     await fireEvent.click(
       within(first).getByRole("button", { name: "Expand panel" }),
     );
     const error = await within(first).findByRole("alert");
     fail = false;
     await fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
-    await vi.waitFor(() => expect(ids(first)).toEqual([5, 6, 7, 3, 2]));
+    await vi.waitFor(() => expect(renderedIds(first)).toEqual([5, 6, 7, 3, 2]));
     within(first).getByRole("button", { name: "7 done" }).focus();
     const preview = await screen.findByRole("tooltip");
     expect(preview).toHaveTextContent("security (non-voting)");
@@ -270,12 +261,12 @@ describe("JobTable infinite scroll", () => {
     await fireEvent.click(
       within(first).getByRole("button", { name: "Collapse panel" }),
     );
-    expect(ids(first)).toEqual([5, 3, 2]);
+    expect(renderedIds(first)).toEqual([5, 3, 2]);
   });
 
   it("loads the next page when the table scrolls to its end", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 3);
+    const serve = pagedJobs(30);
     const api = mountTable(async (query) => serve(query));
 
     await vi.waitFor(() => expect(renderedRows()).toBe(10));
@@ -287,7 +278,7 @@ describe("JobTable infinite scroll", () => {
     await vi.waitFor(() => expect(renderedRows()).toBe(20));
     await settle();
     expect(pageRequests(api)).toHaveLength(1);
-    expect(pageRequests(api)[0]?.cursor).toBe("1");
+    expect(pageRequests(api)[0]?.cursor).toBe("10");
   });
 
   it("removes first review actions after a job appears", async () => {
@@ -465,7 +456,7 @@ describe("JobTable infinite scroll", () => {
 
   it("sends one request while a page is loading", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 2);
+    const serve = pagedJobs(20);
     const pending = Promise.withResolvers<void>();
     const api = mountTable(async (query) => {
       if (isPageRequest(query)) await pending.promise;
@@ -491,7 +482,7 @@ describe("JobTable infinite scroll", () => {
 
   it("stops requesting pages after the last one", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 2);
+    const serve = pagedJobs(20);
     const api = mountTable(async (query) => serve(query));
     await vi.waitFor(() => expect(renderedRows()).toBe(10));
 
@@ -506,19 +497,22 @@ describe("JobTable infinite scroll", () => {
 
   it("keeps loading until the rows fill the scroll area", async () => {
     rowsThatFit = 25;
-    const serve = pagedJobs(10, 5);
+    const serve = pagedJobs(50);
     const api = mountTable(async (query) => serve(query));
 
     await vi.waitFor(() => expect(renderedRows()).toBe(30));
     await settle();
 
     expect(renderedRows()).toBe(30);
-    expect(pageRequests(api).map((query) => query.cursor)).toEqual(["1", "2"]);
+    expect(pageRequests(api).map((query) => query.cursor)).toEqual([
+      "10",
+      "20",
+    ]);
   });
 
   it("shows a failed page with a retry instead of retrying on scroll", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 2);
+    const serve = pagedJobs(20);
     let failPages = true;
     const api = mountTable(async (query) => {
       if (isPageRequest(query) && failPages) {
@@ -545,7 +539,7 @@ describe("JobTable infinite scroll", () => {
 
   it("shows the error code and a retry when the first load fails", async () => {
     let fail = true;
-    const serve = pagedJobs(10, 1);
+    const serve = pagedJobs(10);
     mountTable(async (query) => {
       if (fail) throw new Response(null, { status: 500 });
       return serve(query);
@@ -564,7 +558,7 @@ describe("JobTable infinite scroll", () => {
 
   it("offers a retry when a list reload fails, then resumes paging", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 2);
+    const serve = pagedJobs(20);
     let failList = false;
     const api = mountTable(async (query) => {
       if (!isPageRequest(query) && failList) throw new Error("");
@@ -593,7 +587,7 @@ describe("JobTable infinite scroll", () => {
 
   it("resumes paging after a filter change replaces an in-flight page", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 3);
+    const serve = pagedJobs(30);
     const stalled = Promise.withResolvers<void>();
     let stallPages = true;
     const api = mountTable(async (query) => {
@@ -620,13 +614,13 @@ describe("JobTable infinite scroll", () => {
     await vi.waitFor(() => expect(renderedRows()).toBe(20));
     expect(pageRequests(api).at(-1)).toMatchObject({
       status: "done",
-      cursor: "1",
+      cursor: "10",
     });
   });
 
   it("lists scroll-loaded pages in the order of the chosen sort", async () => {
     rowsThatFit = 5;
-    const serve = pagedJobs(10, 3);
+    const serve = pagedJobs(30);
     const api = mountTable(async (query) => {
       if (query.sort !== "id" || query.direction !== "asc") return serve(query);
       // Oldest-first by ID: 1..10, then 11..20 after cursor "asc-1".
