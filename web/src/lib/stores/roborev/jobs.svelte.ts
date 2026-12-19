@@ -32,6 +32,7 @@ import { type DaemonLoadFailure, describeFailure } from "./daemon.svelte";
 
 type CancelJobResponse = CancelJobOutputBody;
 type ListJobsQuery = ListJobsParams;
+type JobOrder = readonly Pick<ReviewJob, "id">[];
 
 export interface JobsStoreOptions {
   api?: {
@@ -1253,7 +1254,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     highlightedJobId = id;
   }
 
-  function highlightNextJob(visibleJobs = getVisibleJobs()): void {
+  function highlightNextJob(visibleJobs: JobOrder = getVisibleJobs()): void {
     if (visibleJobs.length === 0) return;
     if (highlightedJobId === undefined) {
       highlightedJobId = visibleJobs[0]!.id;
@@ -1265,7 +1266,7 @@ export function createJobsStore(opts: JobsStoreOptions) {
     }
   }
 
-  function highlightPrevJob(visibleJobs = getVisibleJobs()): void {
+  function highlightPrevJob(visibleJobs: JobOrder = getVisibleJobs()): void {
     if (visibleJobs.length === 0) return;
     if (highlightedJobId === undefined) {
       highlightedJobId = visibleJobs[visibleJobs.length - 1]!.id;

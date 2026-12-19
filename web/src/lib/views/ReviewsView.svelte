@@ -39,6 +39,14 @@
     return reviews.querySelector<HTMLElement>(`[data-job-id="${id}"]`);
   }
 
+  // A hovered row can defer prepends until the pointer leaves.
+  function gridOrder() {
+    return Array.from(
+      reviews.querySelectorAll<HTMLElement>(".job-grid [data-job-id]"),
+      (tile) => ({ id: Number(tile.dataset.jobId) }),
+    );
+  }
+
   async function openJob(id: number) {
     stores.roborevJobs.selectJob(id);
     if (!grid) return;
@@ -103,9 +111,7 @@
       case "k": {
         e.preventDefault();
         if (drawerOpen && !e.target.closest(".reviews-table")) break;
-        const order = grid
-          ? Array.from(jobs.getGridGroups().values()).flat()
-          : undefined;
+        const order = grid ? gridOrder() : undefined;
         if (e.key === "j") jobs.highlightNextJob(order);
         else jobs.highlightPrevJob(order);
         const id = jobs.getHighlightedJobId();

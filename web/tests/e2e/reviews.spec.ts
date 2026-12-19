@@ -202,6 +202,7 @@ test.describe("Reviews grid", () => {
       "same repo hover",
       "same repo focus",
       "same repo exit",
+      "same repo keyboard",
       "outage",
       "drawer outage",
       "move",
@@ -212,8 +213,11 @@ test.describe("Reviews grid", () => {
       test(`keeps position and focus on ${scenario}`, async ({ page }) => {
         const size = 50;
         const sameRepo = scenario.startsWith("same repo");
+        const keyboard = scenario === "same repo keyboard";
         const hover =
-          scenario.endsWith("hover") || scenario === "same repo exit";
+          scenario.endsWith("hover") ||
+          scenario === "same repo exit" ||
+          keyboard;
         const tableOpener = scenario === "table opener";
         const changing = sameRepo ? size - 1 : size;
         const drawer =
@@ -322,6 +326,7 @@ test.describe("Reviews grid", () => {
         if (tableOpener) {
           await region.evaluate((el) => (el.scrollTop = 0));
         } else if (hover) {
+          if (keyboard) await first.focus();
           await first.hover();
           await expect(page.getByRole("tooltip")).toContainText("abcd50");
         } else if (drawer) {
@@ -373,6 +378,23 @@ test.describe("Reviews grid", () => {
                 );
               });
             await expect.poll(arrowOffset).toBeCloseTo(0, 0);
+            return;
+          }
+          if (keyboard) {
+            await expect(leading).toHaveAttribute("data-job-id", "50");
+            await page.keyboard.press("k");
+            await expect(first).toBeFocused();
+            await expect(first).toHaveClass(/highlighted/);
+            await page.keyboard.press("j");
+            const next = page.locator('[data-job-id="49"]');
+            await expect(next).toBeFocused();
+            await expect(next).toHaveClass(/highlighted/);
+            await expect(leading).toHaveAttribute("data-job-id", "50");
+            await page.keyboard.press("Enter");
+            await expect(page).toHaveURL(/\/reviews\/49$/);
+            await expect(leading).toHaveAttribute("data-job-id", "51");
+            await page.keyboard.press("Escape");
+            await expect(next).toBeFocused();
             return;
           }
           if (scenario === "same repo exit") {
