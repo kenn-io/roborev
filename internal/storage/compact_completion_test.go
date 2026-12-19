@@ -14,7 +14,6 @@ import (
 func TestCompactCompletionRollsBackAndRecovers(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/compact-completion")
 	result := ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"Compact result","verdict":"fail","findings":[{"severity":"low","problem":"issue","fix":"fix"}]}`)}
 	var sources []CompactSourceIdentity
@@ -67,7 +66,6 @@ func TestCompactCompletionRejectsStaleAndClosedSources(t *testing.T) {
 	t.Parallel()
 	t.Run("stale and closed", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		repo := createRepo(t, db, "/tmp/compact-guards")
 		result := ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"review","verdict":"fail","findings":[{"severity":"low","problem":"issue","fix":"fix"}]}`)}
 		var sources []CompactSourceIdentity
@@ -103,7 +101,6 @@ func TestCompactCompletionRejectsStaleAndClosedSources(t *testing.T) {
 	})
 	t.Run("migrated", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		repo := createRepo(t, db, t.TempDir())
 		source, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "source", Agent: "test"})
 		require.NoError(t, err)

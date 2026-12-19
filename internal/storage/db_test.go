@@ -10,7 +10,6 @@ import (
 func TestAutoDesignDedup_ConcurrentProducers(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repoID := createRepo(t, db, "/synthetic/concurrent").ID
 	commitID := createCommit(t, db, repoID, "beef").ID
 	const producers = 12
@@ -39,7 +38,6 @@ func TestAutoDesignDedup_ConcurrentProducers(t *testing.T) {
 func TestAutoDesignDedup_ExplicitRowsNotAffected(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoID := createRepo(t, db, "/tmp/repo-dedup-explicit").ID
 	commitID := createCommit(t, db, repoID, "cafe").ID
@@ -58,7 +56,6 @@ func TestAutoDesignDedup_ExplicitRowsNotAffected(t *testing.T) {
 func TestAutoDesignDedup_CommitlessIndex(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repoID := createRepo(t, db, "/synthetic/commitless").ID
 	commitID := createCommit(t, db, repoID, "dirty").ID
 	require.NoError(t, db.InsertSkippedDesignJob(InsertSkippedDesignJobParams{RepoID: repoID, GitRef: "dirty"}))
@@ -77,7 +74,6 @@ func TestAutoDesignDedup_CommitlessIndex(t *testing.T) {
 func TestMigration19_Idempotent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// First run happens implicitly at openTestDB; run again manually.
 	require.NoError(t, db.migrateReviewJobsConstraintsForAutoDesign())

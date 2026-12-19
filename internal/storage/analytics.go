@@ -304,14 +304,6 @@ func queryAnalyticsRows(db *DB, opts AnalyticsOptions, aggregator *analyticsAggr
 	return sqlRows.Err()
 }
 
-func aggregateAnalytics(rows []analyticsRow, opts AnalyticsOptions) (*AnalyticsSnapshot, error) {
-	aggregator := newAnalyticsAggregator(opts)
-	for i := range rows {
-		aggregator.add(&rows[i])
-	}
-	return aggregator.snapshot(), nil
-}
-
 // analyticsAggregator folds rows into a snapshot one at a time, so a request
 // never holds every row in its window in memory.
 type analyticsAggregator struct {

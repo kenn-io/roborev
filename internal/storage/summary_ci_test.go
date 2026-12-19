@@ -25,7 +25,6 @@ func summaryPanel(t *testing.T, db *DB, repo string, pr int, key string, synthes
 func TestGetSummary_CI(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	s, err := db.GetSummary(SummaryOptions{Since: ciSummarySince})
 	require.NoError(t, err)
 	assert.Nil(t, s.CI)
@@ -71,7 +70,6 @@ func TestGetSummary_CI(t *testing.T) {
 func TestGetSummary_CIFiltersAndCost(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/ci-summary")
 	other := createRepo(t, db, "/tmp/ci-summary-other")
 	addJob := func(repoID int64, branch, key, status, usage string, invoked bool) int64 {
@@ -123,7 +121,6 @@ func TestGetSummary_CIFiltersAndCost(t *testing.T) {
 func TestGetSummary_CITurnaroundUnavailable(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	for i, stamp := range []string{"", "invalid", "2026-01-04"} {
 		id := summaryPanel(t, db, "acme/api", i+1, fmt.Sprint(i), nil)
 		_, err := db.ExecContext(t.Context(), `UPDATE ci_pr_panels SET posted_at='2026-01-03',first_attempt_at=NULLIF(?, '') WHERE id=?`, stamp, id)
@@ -203,7 +200,6 @@ func TestAggregateCIPanels_PRTies(t *testing.T) {
 func TestGetSummary_CIPeakHourRuns(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	stamps := map[int][]string{
 		// Twelve runs, one per day or more apart: no burst.
 		1: {
@@ -244,7 +240,6 @@ func TestGetSummary_CIPeakHourRuns(t *testing.T) {
 func TestGetSummary_CIPostedRetirementAndOldCosts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/ci-cost-history")
 	for _, key := range []string{"finalized", "outside"} {
 		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: key, Agent: "test"})

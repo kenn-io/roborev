@@ -143,7 +143,6 @@ func TestFindingMemberStatsAttributionAndCost(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
 	repo := createRepo(t, db, "/synthetic/repo-a")
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
@@ -256,7 +255,6 @@ func TestFindingMemberStatsPassthroughCountsCitedOnly(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
 	repo := createRepo(t, db, "/synthetic/passthrough")
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
@@ -302,7 +300,6 @@ func TestFindingMemberStatsSkipsUnattributableRunsAndSortsRepos(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
 	repoB := createRepo(t, db, "/synthetic/repo-b")
 	repoA := createRepo(t, db, "/synthetic/repo-a")

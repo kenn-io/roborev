@@ -25,7 +25,6 @@ func mustEnqueueReviewJob(t *testing.T, db *DB, repoID int64, gitRef, agent, rev
 func TestCancelJobWithError(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, err := db.GetOrCreateRepo("/tmp/test-cancel-err")
 	require.NoError(t, err)

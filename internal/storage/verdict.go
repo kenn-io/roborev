@@ -156,20 +156,6 @@ func ClassifyOutput(output string) OutputKind {
 	return OutputReviewed
 }
 
-// NoReviewLikeClauses returns SQL predicates that prefilter review rows whose
-// output may classify as anything other than OutputReviewed. The caller ORs
-// them and binds args in order; ClassifyOutput makes the final call.
-func NoReviewLikeClauses(column string) (string, []any) {
-	phrases := append([]string{strings.ToLower(NoReviewOutputPlaceholder)}, unreadableInputPhrases...)
-	clauses := make([]string, 0, len(phrases))
-	args := make([]any, 0, len(phrases))
-	for _, phrase := range phrases {
-		clauses = append(clauses, "lower("+column+") LIKE '%' || ? || '%'")
-		args = append(args, phrase)
-	}
-	return strings.Join(clauses, " OR "), args
-}
-
 // isFreeFormJobType reports whether a job's output is free-form prose that
 // never carries a verdict (task and insights jobs).
 func isFreeFormJobType(jobType string) bool {

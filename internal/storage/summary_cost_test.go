@@ -12,7 +12,6 @@ func TestGetSummaryIncludesCost(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 
 	repo := createRepo(t, db, "/tmp/summary-cost")
 	commit := createCommit(t, db, repo.ID, "sum-sha")

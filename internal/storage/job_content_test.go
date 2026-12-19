@@ -30,7 +30,6 @@ func BenchmarkContentEncoder(b *testing.B) {
 func TestJobContentIsStoredCompressed(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	prompt := strings.Repeat("diff --git a/main.go b/main.go\n+fmt.Println(\"hello\")\n", 2000)
 	job, err := db.EnqueueJob(EnqueueOpts{
@@ -73,7 +72,6 @@ func TestContentCodecsWorkAcrossSynctestBubbles(t *testing.T) {
 func TestJobContentKeepsNULBytes(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, _, job := createJobChain(t, db, t.TempDir(), "abc123")
 	require.NoError(t, db.SaveJobPrompt(job.ID, "before\x00after\xe9"))
 
@@ -85,7 +83,6 @@ func TestJobContentKeepsNULBytes(t *testing.T) {
 func TestSaveJobPromptReplacesAndClears(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, _, job := createJobChain(t, db, t.TempDir(), "abc123")
 
 	require.NoError(t, db.SaveJobPrompt(job.ID, "first prompt"))
@@ -103,7 +100,6 @@ func TestSaveJobPromptReplacesAndClears(t *testing.T) {
 func TestReviewPromptIsTheJobPrompt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, _, job := createJobChain(t, db, t.TempDir(), "abc123")
 	claimJob(t, db, "worker")
 	require.NoError(t, db.SaveJobPrompt(job.ID, "review this change"))
@@ -118,7 +114,6 @@ func TestReviewPromptIsTheJobPrompt(t *testing.T) {
 func TestCorruptJobContentIsAnError(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, _, job := createJobChain(t, db, t.TempDir(), "abc123")
 	_, err := db.ExecContext(t.Context(), `INSERT INTO job_content (job_id, prompt) VALUES (?, x'00010203')`, job.ID)
 	require.NoError(t, err)
@@ -130,7 +125,6 @@ func TestCorruptJobContentIsAnError(t *testing.T) {
 func TestPruneJobPromptsKeepsRecentAndUnrebuildableJobs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
 
@@ -175,7 +169,6 @@ func TestPruneJobPromptsKeepsRecentAndUnrebuildableJobs(t *testing.T) {
 func TestPruneJobPromptsKeepsUnpushedPromptsWhileSyncing(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	cutoff := time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC)
 	jobs := map[string]struct {
@@ -226,7 +219,6 @@ func TestPruneJobPromptsKeepsUnpushedPromptsWhileSyncing(t *testing.T) {
 func TestPulledJobContentFollowsJobChanges(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	updated := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	pulled := PulledJob{
@@ -264,7 +256,6 @@ func TestPulledJobContentFollowsJobChanges(t *testing.T) {
 func TestPulledReviewRefreshesRemoteJobPrompt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	local, err := db.GetMachineID()
 	require.NoError(t, err)
@@ -315,7 +306,6 @@ func TestPulledReviewRefreshesRemoteJobPrompt(t *testing.T) {
 func TestEnqueueJobRollsBackWhenContentWriteFails(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, t.TempDir())
 	_, err := db.ExecContext(t.Context(), `CREATE TRIGGER reject_content BEFORE INSERT ON job_content
 		BEGIN SELECT RAISE(ABORT, 'content write rejected'); END`)

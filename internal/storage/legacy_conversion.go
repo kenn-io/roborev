@@ -4,8 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"maps"
-	"slices"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/pkg/structuredreview"
@@ -152,11 +150,6 @@ type LegacyConversionReport struct {
 
 func newLegacyConversionReport(dryRun bool) LegacyConversionReport {
 	return LegacyConversionReport{Refused: map[string]int{}, DryRun: dryRun}
-}
-
-// RefusalReasons returns the refusal reasons in a stable order for display.
-func (r LegacyConversionReport) RefusalReasons() []string {
-	return slices.Sorted(maps.Keys(r.Refused))
 }
 
 // ConvertLegacyReviews converts every unresolved archived review that roborev

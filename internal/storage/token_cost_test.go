@@ -14,7 +14,6 @@ import (
 func TestTokenCostCandidateQueriesSeekStartedAtIndex(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	cutoff := time.Now().Add(-7 * 24 * time.Hour)
@@ -80,7 +79,6 @@ func TestMigrationMakesLegacyLocalJobEligibleForTokenReconciliation(t *testing.T
 func TestSaveRunningJobTokenUsageRequiresCurrentWorkerAttempt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, jobs := seedJobs(t, db, filepath.Join(t.TempDir(), "running-token-usage"), 1)
 	job, err := db.ClaimJob("worker-a")
 	require.NoError(t, err)
@@ -120,7 +118,6 @@ func TestSaveRunningJobTokenUsageRequiresCurrentWorkerAttempt(t *testing.T) {
 func TestListTokenCostCandidatesSelectsRecoverableTerminalJobs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-candidates", 14)
 
 	seeds := []struct {
@@ -178,7 +175,6 @@ func TestListTokenCostCandidatesSelectsRecoverableTerminalJobs(t *testing.T) {
 func TestListTokenCostCandidatesPagesByExclusiveJobID(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-pages", 4)
 	for i, job := range jobs {
 		_, err := db.ExecContext(t.Context(), `
@@ -220,40 +216,76 @@ func TestListTokenCostCandidatesPagesByExclusiveJobID(t *testing.T) {
 	assert.Nil(t, got)
 }
 
-func TestListTokenCostCandidatesExcludesAttemptsBeforeCutoff(t *testing.T) {
+// Both reconciliation listings skip attempts that started before the cutoff,
+// and a zero cutoff lists every candidate.
+func TestTokenCandidateListsExcludeAttemptsBeforeCutoff(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	_, jobs := seedJobs(t, db, "/tmp/token-cost-cutoff", 2)
-	for i, startedAt := range []string{
-		"datetime('now', '-30 days')", "datetime('now', '-1 hour')",
-	} {
-		_, err := db.ExecContext(t.Context(), `
-			UPDATE review_jobs
-			SET status = 'done', started_at = `+startedAt+`,
-			    finished_at = datetime('now'), session_id = ?,
-			    agent_invoked = 1, token_usage = '{}'
-			WHERE id = ?`,
-			fmt.Sprintf("cutoff-session-%d", i), jobs[i].ID)
-		require.NoError(t, err)
+	tests := []struct {
+		name string
+		// sessionID and tokenUsage make a finished attempt a candidate for list.
+		sessionID  func(i int) string
+		tokenUsage string
+		list       func(db *DB, cutoff time.Time) ([]int64, error)
+	}{
+		{
+			name:       "token cost",
+			sessionID:  func(i int) string { return fmt.Sprintf("cutoff-session-%d", i) },
+			tokenUsage: "{}",
+			list: func(db *DB, cutoff time.Time) ([]int64, error) {
+				c, err := db.ListTokenCostCandidates(0, 100, cutoff)
+				ids := make([]int64, len(c))
+				for i := range c {
+					ids[i] = c[i].JobID
+				}
+				return ids, err
+			},
+		},
+		{
+			name:       "token usage log",
+			sessionID:  func(int) string { return "" },
+			tokenUsage: "",
+			list: func(db *DB, cutoff time.Time) ([]int64, error) {
+				c, err := db.ListTokenUsageLogCandidates(0, 100, cutoff)
+				ids := make([]int64, len(c))
+				for i := range c {
+					ids[i] = c[i].JobID
+				}
+				return ids, err
+			},
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			_, jobs := seedJobs(t, db, "/tmp/token-cutoff", 2)
+			for i, startedAt := range []string{
+				"datetime('now', '-30 days')", "datetime('now', '-1 hour')",
+			} {
+				_, err := db.ExecContext(t.Context(), `
+					UPDATE review_jobs
+					SET status = 'done', started_at = `+startedAt+`,
+					    finished_at = datetime('now'), session_id = ?,
+					    agent_invoked = 1, token_usage = ?
+					WHERE id = ?`,
+					tt.sessionID(i), tt.tokenUsage, jobs[i].ID)
+				require.NoError(t, err)
+			}
 
-	bounded, err := db.ListTokenCostCandidates(
-		0, 100, time.Now().Add(-7*24*time.Hour),
-	)
-	require.NoError(t, err)
-	require.Len(t, bounded, 1)
-	assert.Equal(t, jobs[1].ID, bounded[0].JobID)
+			bounded, err := tt.list(db, time.Now().Add(-7*24*time.Hour))
+			require.NoError(t, err)
+			assert.Equal(t, []int64{jobs[1].ID}, bounded)
 
-	unbounded, err := db.ListTokenCostCandidates(0, 100, time.Time{})
-	require.NoError(t, err)
-	assert.Len(t, unbounded, 2)
+			unbounded, err := tt.list(db, time.Time{})
+			require.NoError(t, err)
+			assert.Len(t, unbounded, 2)
+		})
+	}
 }
 
 func TestListTokenCostCandidatesIncludesSerializedUnpricedUsage(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-unpriced-json", 1)
 	_, err := db.ExecContext(t.Context(), `
 		UPDATE review_jobs
@@ -273,7 +305,6 @@ func TestListTokenCostCandidatesIncludesSerializedUnpricedUsage(t *testing.T) {
 func TestListTokenUsageLogCandidatesSelectsMissingSession(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-log-candidates", 3)
 	tokenUsage := []string{"", "", `{"has_cost":true,"cost_usd":0.25}`}
 	for i, sessionID := range []string{"", "stored-session", ""} {
@@ -297,39 +328,9 @@ func TestListTokenUsageLogCandidatesSelectsMissingSession(t *testing.T) {
 	assert.False(t, got[0].StartedAt.IsZero())
 }
 
-func TestListTokenUsageLogCandidatesExcludesAttemptsBeforeCutoff(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
-	_, jobs := seedJobs(t, db, "/tmp/token-log-cutoff", 2)
-	for i, startedAt := range []string{
-		"datetime('now', '-30 days')", "datetime('now', '-1 hour')",
-	} {
-		_, err := db.ExecContext(t.Context(), `
-			UPDATE review_jobs
-			SET status = 'done', started_at = `+startedAt+`,
-			    finished_at = datetime('now'), session_id = '',
-			    agent_invoked = 1, token_usage = ''
-			WHERE id = ?`, jobs[i].ID)
-		require.NoError(t, err)
-	}
-
-	bounded, err := db.ListTokenUsageLogCandidates(
-		0, 100, time.Now().Add(-7*24*time.Hour),
-	)
-	require.NoError(t, err)
-	require.Len(t, bounded, 1)
-	assert.Equal(t, jobs[1].ID, bounded[0].JobID)
-
-	unbounded, err := db.ListTokenUsageLogCandidates(0, 100, time.Time{})
-	require.NoError(t, err)
-	assert.Len(t, unbounded, 2)
-}
-
 func TestTokenReconciliationWaitsForCanceledWorkerRelease(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-canceled-release", 2)
 
 	costJob, err := db.ClaimJob("cost-worker")
@@ -378,7 +379,6 @@ func TestTokenReconciliationWaitsForCanceledWorkerRelease(t *testing.T) {
 func TestTokenUsageCandidatesExcludeImportedJobs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-ownership", 4)
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
@@ -415,7 +415,6 @@ func TestTokenUsageCandidatesExcludeImportedJobs(t *testing.T) {
 func TestTokenCostCandidateRejectsSessionReusedByPriorAttempt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-attempt-history", 1)
 
 	first, err := db.ClaimJob("first-worker")
@@ -461,7 +460,6 @@ func TestTokenCostCandidateRejectsSessionReusedByPriorAttempt(t *testing.T) {
 func TestTokenCostCandidateRejectsPrepopulatedSessionReusedByLaterAttempt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/token-cost-prepopulated-session")
 	commit := createCommit(t, db, repo.ID, "prepopulated-session-sha")
 	job, err := db.EnqueueJob(EnqueueOpts{
@@ -505,7 +503,6 @@ func TestTokenCostCandidateRejectsPrepopulatedSessionReusedByLaterAttempt(t *tes
 func TestTokenCostCandidateRejectsSessionResumedFromImportedJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/token-cost-cross-machine-resume")
 	commit := createCommit(t, db, repo.ID, "cross-machine-resume-sha")
 
@@ -651,7 +648,6 @@ func BenchmarkSessionResumedMigration(b *testing.B) {
 func TestAutoDesignJobCapturesTokenUsageBeforeReopen(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, "/tmp/token-cost-auto-design")
 	commit := createCommit(t, db, repo.ID, "auto-design-sha")
 	jobID, err := db.EnqueueAutoDesignJob(EnqueueOpts{
@@ -695,7 +691,6 @@ func TestAutoDesignJobCapturesTokenUsageBeforeReopen(t *testing.T) {
 func TestLocallyRerunImportedJobCapturesTokenUsage(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-imported-rerun", 1)
 	job := jobs[0]
 	_, err := db.ExecContext(t.Context(), `
@@ -738,7 +733,6 @@ func TestLocallyRerunImportedJobCapturesTokenUsage(t *testing.T) {
 func TestBackfillJobTokenUsageIfCurrentRejectsReenqueuedJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-attempt-race", 1)
 	_, err := db.ExecContext(t.Context(), `
 		UPDATE review_jobs
@@ -775,7 +769,6 @@ func TestBackfillJobTokenUsageIfCurrentRejectsReenqueuedJob(t *testing.T) {
 func TestBackfillJobTokenUsageIfCurrentRejectsNewSessionReuse(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-reuse-race", 2)
 	_, err := db.ExecContext(t.Context(), `
 		UPDATE review_jobs
@@ -813,7 +806,6 @@ func TestBackfillJobTokenUsageIfCurrentRejectsNewSessionReuse(t *testing.T) {
 func TestBackfillJobTokenUsageIfCurrentRejectsStaleUsage(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/token-cost-stale-race", 1)
 	_, err := db.ExecContext(t.Context(), `
 		UPDATE review_jobs
@@ -845,7 +837,6 @@ func TestBackfillJobTokenUsageIfCurrentRejectsStaleUsage(t *testing.T) {
 func TestTokenCostLookupsGateOnlyTheirOwnUnpricedAttempt(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	machineID, err := db.GetMachineID()
 	require.NoError(t, err)
 	_, jobs := seedJobs(t, db, filepath.Join(t.TempDir(), "repo"), 3)
@@ -912,7 +903,6 @@ func TestTokenCostLookupsGateOnlyTheirOwnUnpricedAttempt(t *testing.T) {
 func TestBackfillCostListener(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	_, jobs := seedJobs(t, db, "/tmp/cost-listener", 1)
 	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'done' WHERE id = ?`, jobs[0].ID)
 	require.NoError(t, err)

@@ -75,7 +75,6 @@ func TestJobFindingCountsEligibility(t *testing.T) {
 func TestListJobsFindingCounts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/finding-counts")
 	commit := createCommit(t, db, repo.ID, "finding-counts-sha")
 	job := enqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
@@ -144,7 +143,6 @@ func TestListJobsFindingCounts(t *testing.T) {
 func TestListJobsFindingCountsOmitsTypedDiffContent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/tmp/finding-counts-typed-diff")
 	job, err := db.EnqueueJob(EnqueueOpts{
 		RepoID:      repo.ID,
