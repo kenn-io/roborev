@@ -23,7 +23,7 @@
     "dev": "vite"
   },
   "dependencies": {
-    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#9cacdda08310736fef19f1299bfe49eb3d00458e",
+    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#303b4dbfa93ec43e7dd8fca4d226d13ae4687d46",
     "@kenn-io/roborev-ui": "workspace:*",
     "@lucide/svelte": "1.23.0",
     "dompurify": "3.5.0",
