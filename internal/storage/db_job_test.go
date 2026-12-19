@@ -351,6 +351,28 @@ func TestClaimJobWithEmptyQueueSkipsWriteLock(t *testing.T) {
 	assert.Nil(t, job)
 }
 
+func TestClaimJobLosingRaceAfterProbeReturnsNoJob(t *testing.T) {
+	t.Parallel()
+	env := setupJobEnv(t, "/tmp/claim-lost-race", "claim-lost-race")
+
+	// Both workers' probes see the one queued job, then the winner claims it.
+	// The loser's claim attempt runs against an empty candidate set and must
+	// report no job rather than an error or the winner's job.
+	claimable, err := env.db.HasClaimableJob(t.Context())
+	require.NoError(t, err)
+	require.True(t, claimable)
+	won, err := env.db.ClaimJob("winner")
+	require.NoError(t, err)
+	require.NotNil(t, won)
+
+	lost, err := env.db.claimJobAttempt(t.Context(), t.Context(), "loser")
+	require.NoError(t, err)
+	assert.Nil(t, lost)
+	job, err := env.db.GetJobByID(env.job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "winner", job.WorkerID)
+}
+
 // HasClaimableJob drives the worker pool's idle poll, so it must agree with
 // the claim: a probe that is false while a claim would succeed strands a job,
 // and one that is true while the claim finds nothing makes every woken worker
