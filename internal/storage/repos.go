@@ -490,10 +490,13 @@ func (db *DB) MoveRepo(repoID int64, newPath, newIdentity string, source ...stri
 	}
 	// Other clones can still use the old origin. Carry its setting to a
 	// renamed repository without overwriting a choice at the destination.
-	if old, next := before.ReviewOrigin(), after.ReviewOrigin(); old != next && old != before.RootPath {
+	if old, next := before.ReviewOrigin(), after.ReviewOrigin(); old != next {
+		// Path settings already moved to absPath above, including the
+		// setting of a local repository gaining its first remote.
 		_, err = tx.Exec(`INSERT OR IGNORE INTO daemon_state (key, value, updated_at)
-			SELECT ?, value, updated_at FROM daemon_state WHERE key = ?`,
-			repoReviewStatePrefix+next, repoReviewStatePrefix+old)
+			SELECT ?, value, updated_at FROM daemon_state WHERE key IN (?, ?)
+			ORDER BY key = ? DESC LIMIT 1`,
+			repoReviewStatePrefix+next, repoReviewStatePrefix+old, repoReviewStatePrefix+absPath, repoReviewStatePrefix+old)
 		if err != nil {
 			return fmt.Errorf("copy repository review state: %w", err)
 		}

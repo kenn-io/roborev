@@ -173,6 +173,29 @@ func TestRepoReviewStateMoveOrigin(t *testing.T) {
 	}
 }
 
+func TestRepoReviewStateFirstRemote(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	t.Cleanup(func() { db.Close() })
+	ctx := t.Context()
+	for _, state := range []string{RepoReviewsPaused, RepoReviewsRemoved} {
+		path := t.TempDir()
+		repo, err := db.GetOrCreateRepo(path, "local://"+path)
+		require.NoError(t, err)
+		require.NoError(t, db.SetRepoReviewState(ctx, path, state))
+		if state == RepoReviewsRemoved {
+			path = t.TempDir()
+		}
+		remote := "https://example.com/team/" + state
+		require.NoError(t, db.MoveRepo(repo.ID, path, remote, "remote"))
+		clone, err := db.GetOrCreateRepo(t.TempDir(), remote, "remote")
+		require.NoError(t, err)
+		got, err := db.RepoReviewState(ctx, clone.RootPath)
+		require.NoError(t, err)
+		assert.Equal(t, state, got)
+	}
+}
+
 func TestRepoReviewStateRejectsUnknown(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
