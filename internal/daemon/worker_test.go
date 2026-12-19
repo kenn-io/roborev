@@ -1215,13 +1215,7 @@ func TestCaptureTokenUsageForSessionUsesCodexJobLog(t *testing.T) {
 	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "codex", "prompt", "No issues found."))
 
-	logPath := JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"thread-123"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":79150,`+
-			`"cached_input_tokens":2560,"output_tokens":3389}}`+"\n",
-	), 0o600))
+	writeCodexUsageLog(t, job, "thread-123", 79150, 2560, 3389)
 
 	tc.Pool.tokenUsageFetcher = func(context.Context, string) (*tokens.Usage, error) {
 		return &tokens.Usage{CostUSD: 0.42, HasCost: true}, nil
@@ -1293,13 +1287,7 @@ func TestCaptureTokenUsageForSessionKeepsJobLogWhenSessionIsReused(t *testing.T)
 	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "codex", "prompt", "No issues found."))
 
-	logPath := JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"shared-session"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":79150,`+
-			`"cached_input_tokens":2560,"output_tokens":3389}}`+"\n",
-	), 0o600))
+	writeCodexUsageLog(t, job, "shared-session", 79150, 2560, 3389)
 
 	reused := tc.createAndClaimJobWithAgent(t, "other-ref", "worker-reuse", "codex")
 	require.NoError(t, tc.DB.SaveJobSessionID(
@@ -1425,13 +1413,7 @@ func TestCaptureTokenUsageForSessionStopsRetryingAtContextDeadline(t *testing.T)
 	job := tc.createAndClaimJobWithAgent(t, sha, testWorkerID, "codex")
 	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, job.ID, "codex", "prompt", "No issues found."))
 
-	logPath := JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"fresh-session-456"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":1024,`+
-			`"output_tokens":64}}`+"\n",
-	), 0o600))
+	writeCodexUsageLog(t, job, "fresh-session-456", 1024, 0, 64)
 
 	var attempts atomic.Int32
 	tc.Pool.tokenUsageFetcher = func(ctx context.Context, _ string) (*tokens.Usage, error) {

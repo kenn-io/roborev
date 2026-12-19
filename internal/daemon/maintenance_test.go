@@ -49,19 +49,7 @@ func TestBackfillTokensUsesCodexJobLogWhenAgentsviewMissing(t *testing.T) {
 	require.Equal(t, job.ID, claimed.ID)
 	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "codex", "prompt", "No issues found."))
 
-	logPath := JobLogPath(job.ID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	require.NoError(t, os.WriteFile(logPath, []byte(
-		`{"type":"thread.started","thread_id":"thread-123"}`+"\n"+
-			`{"type":"turn.completed","usage":{"input_tokens":79150,`+
-			`"cached_input_tokens":2560,"output_tokens":3389}}`+"\n",
-	), 0o600))
-
-	// Filesystem write timestamps can lag the nanosecond-precision job start.
-	// Give this current-attempt fixture an explicit, whole-second timestamp.
-	require.NotNil(t, claimed.StartedAt)
-	logTime := claimed.StartedAt.Add(time.Second).Truncate(time.Second)
-	require.NoError(t, os.Chtimes(logPath, logTime, logTime))
+	writeCodexUsageLog(t, claimed, "thread-123", 79150, 2560, 3389)
 
 	dryResponse := maintenanceRequest(t, server, "/api/maintenance/tokens/backfill", map[string]any{"dry_run": true})
 	require.Equal(t, http.StatusOK, dryResponse.Code, dryResponse.Body.String())
@@ -400,6 +388,8 @@ func writeCodexUsageLog(
 			fmt.Sprintf("%d", cached)+`,"output_tokens":`+
 			fmt.Sprintf("%d", output)+`}}`+"\n",
 	), 0o600))
+	// Filesystem write timestamps can lag the nanosecond-precision job start,
+	// so give the current-attempt log an explicit, whole-second timestamp.
 	require.NotNil(t, job.StartedAt)
 	logTime := job.StartedAt.Add(time.Second).Truncate(time.Second)
 	require.NoError(t, os.Chtimes(logPath, logTime, logTime))
