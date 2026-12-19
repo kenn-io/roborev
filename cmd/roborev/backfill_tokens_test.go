@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"net/http"
+	"path/filepath"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,16 +60,43 @@ func TestBackfillVerdictsUsesDaemon(t *testing.T) {
 	assert.Equal(t, "Backfilled verdict_bool for 3 reviews.\n", out.String())
 }
 
-func TestBackfillVerdictsReportsDaemonProblemDetail(t *testing.T) {
-	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, err := w.Write([]byte(`{"status":500,"title":"Internal Server Error","detail":"could not repair review verdicts"}`))
-		assert.NoError(t, err)
-	}))
-	command := backfillVerdictsCmd()
-	command.SetArgs([]string{})
-	err := command.Execute()
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "could not repair review verdicts")
+func TestMaintenanceCommandsReportDaemonFailureDetail(t *testing.T) {
+	const problemJSON = "application/problem+json"
+	for _, tc := range []struct {
+		name        string
+		cmd         func() *cobra.Command
+		args        []string
+		contentType string
+		status      int
+		body, want  string
+	}{
+		{
+			"backfill verdicts", backfillVerdictsCmd, nil, problemJSON, http.StatusInternalServerError,
+			`{"status":500,"title":"Internal Server Error","detail":"could not repair review verdicts"}`, "could not repair review verdicts",
+		},
+		{
+			"sync status", syncStatusCmd, nil, problemJSON, http.StatusInternalServerError,
+			`{"status":500,"title":"Internal Server Error","detail":"could not read pending sync work"}`, "could not read pending sync work",
+		},
+		{
+			"legacy reviews", legacyReviewsCmd, []string{"--db", filepath.Join(t.TempDir(), "other.db"), "convert"}, "", http.StatusBadRequest,
+			`{"detail":"use --server to select the daemon that owns the database"}`, "use --server",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.contentType != "" {
+					w.Header().Set("Content-Type", tc.contentType)
+				}
+				w.WriteHeader(tc.status)
+				_, err := w.Write([]byte(tc.body))
+				assert.NoError(t, err)
+			}))
+			command := tc.cmd()
+			command.SetArgs(tc.args)
+			err := command.Execute()
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
 }

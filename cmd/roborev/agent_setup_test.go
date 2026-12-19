@@ -111,30 +111,22 @@ func TestAgentSetupCodexConsentOffPath(t *testing.T) {
 	assert.Equal(t, agentsetup.StateOK, states["hooks"])
 }
 
-func TestAgentSetupCodexInstallsWhenSnapshotFails(t *testing.T) {
-	home, executable := codexSetupFixture(t, true)
-	t.Setenv("ROBOREV_TEST_HOOK_LIST_FAIL", "before")
-	states, stderr, err := setupReportWithStderr(t, "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks")
-	require.ErrorIs(t, err, agentsetup.ErrNotReady)
-	assert.Equal(t, agentsetup.StateUntrusted, states["hooks"])
-	assert.Contains(t, stderr, "Could not approve Codex hooks:")
-	_, err = os.Stat(filepath.Join(home, "hooks.json"))
-	require.NoError(t, err)
-	_, err = os.Stat(filepath.Join(home, "test-trusted.json"))
-	assert.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestAgentSetupCodexPostInstallCheckFails(t *testing.T) {
-	home, executable := codexSetupFixture(t, true)
-	t.Setenv("ROBOREV_TEST_HOOK_LIST_FAIL", "after")
-	states, stderr, err := setupReportWithStderr(t, "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks")
-	require.ErrorIs(t, err, agentsetup.ErrNotReady)
-	assert.Equal(t, agentsetup.StateUntrusted, states["hooks"])
-	assert.Contains(t, stderr, "Could not approve Codex hooks:")
-	_, err = os.Stat(filepath.Join(home, "hooks.json"))
-	require.NoError(t, err)
-	_, err = os.Stat(filepath.Join(home, "test-trusted.json"))
-	assert.ErrorIs(t, err, os.ErrNotExist)
+func TestAgentSetupCodexInstallsWhenHookListFails(t *testing.T) {
+	// The hook list fails before install (snapshot) or after it (post-install check).
+	for _, when := range []string{"before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			home, executable := codexSetupFixture(t, true)
+			t.Setenv("ROBOREV_TEST_HOOK_LIST_FAIL", when)
+			states, stderr, err := setupReportWithStderr(t, "--agent", "codex", "--codex-executable", executable, "--approve-new-codex-hooks")
+			require.ErrorIs(t, err, agentsetup.ErrNotReady)
+			assert.Equal(t, agentsetup.StateUntrusted, states["hooks"])
+			assert.Contains(t, stderr, "Could not approve Codex hooks:")
+			_, err = os.Stat(filepath.Join(home, "hooks.json"))
+			require.NoError(t, err)
+			_, err = os.Stat(filepath.Join(home, "test-trusted.json"))
+			assert.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
 }
 
 func TestAgentSetupCodexConsentSkipsHooksWhenMCPFails(t *testing.T) {

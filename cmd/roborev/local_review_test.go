@@ -179,27 +179,24 @@ func TestLocalReviewRetainsLocationsForDirtyBranch(t *testing.T) {
 	assert.Contains(t, out.String(), "**Location:** added.go:2")
 }
 
-func TestLocalReviewAgentResolution(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`agent = "test"`)
+func TestLocalReviewConfigResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, reasoning, want string
+	}{
+		{"agent", `agent = "test"`, "fast", "Running test review"},
+		{"model", "agent = \"test\"\nmodel = \"test-model\"", "fast", "model: test-model"},
+		{"workflow-specific agent", "agent = \"codex\"\nreview_agent_fast = \"test\"", "fast", "Running test review"},
+		{"workflow-specific model", "agent = \"test\"\nmodel = \"default-model\"\nreview_model_thorough = \"thorough-model\"", "", "model: thorough-model"},
+		{"reasoning", "agent = \"test\"\nreview_reasoning = \"fast\"", "", "reasoning: fast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReviewHarness(t)
+			h.writeConfig(tc.config)
 
-	err := h.run(runOpts{Reasoning: "fast"})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("Running test review")
-}
-
-func TestLocalReviewModelResolution(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`
-agent = "test"
-model = "test-model"
-`)
-
-	err := h.run(runOpts{Reasoning: "fast"})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("model: test-model")
+			require.NoError(t, h.run(runOpts{Reasoning: tc.reasoning}))
+			h.assertOutputContains(tc.want)
+		})
+	}
 }
 
 func TestLocalReviewValidation(t *testing.T) {
@@ -251,46 +248,6 @@ func TestLocalReviewValidation(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestLocalReviewWorkflowSpecificAgent(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`
-agent = "codex"
-review_agent_fast = "test"
-`)
-
-	err := h.run(runOpts{Reasoning: "fast"})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("Running test review")
-}
-
-func TestLocalReviewWorkflowSpecificModel(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`
-agent = "test"
-model = "default-model"
-review_model_thorough = "thorough-model"
-`)
-
-	err := h.run(runOpts{})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("model: thorough-model")
-}
-
-func TestLocalReviewReasoningFromConfig(t *testing.T) {
-	h := newReviewHarness(t)
-	h.writeConfig(`
-agent = "test"
-review_reasoning = "fast"
-`)
-
-	err := h.run(runOpts{})
-	require.NoError(t, err, "Expected no error, got: %v")
-
-	h.assertOutputContains("reasoning: fast")
 }
 
 func TestLocalReviewQuietMode(t *testing.T) {
