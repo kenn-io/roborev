@@ -1,6 +1,4 @@
-import { vi } from "vitest";
 import type {
-  JobStats,
   PanelSummary,
   ReviewJob,
   WebRepository,
@@ -59,29 +57,6 @@ export function makePanelMember(
     panel_member_name: memberName,
     ...overrides,
   });
-}
-
-export function jobsPage(
-  jobs: ReviewJob[],
-  overrides: {
-    has_more?: boolean;
-    next_cursor?: string | null;
-    stats?: Partial<JobStats>;
-  } = {},
-) {
-  return {
-    jobs,
-    has_more: overrides.has_more ?? false,
-    ...(overrides.next_cursor !== undefined && {
-      next_cursor: overrides.next_cursor,
-    }),
-    stats: {
-      done: jobs.length,
-      closed: 0,
-      open: jobs.length,
-      ...overrides.stats,
-    },
-  };
 }
 
 export function makeRepo(
@@ -143,30 +118,4 @@ export function jsonResponse(status: number, body?: unknown): Response {
 
 export function httpFailure(status: number, detail: string): Response {
   return jsonResponse(status, { detail });
-}
-
-export function stubEventStream() {
-  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-  const encoder = new TextEncoder();
-  const fetchMock = vi.fn(
-    async () =>
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start(next) {
-            controller = next;
-          },
-        }),
-        { status: 200 },
-      ),
-  );
-  globalThis.fetch = fetchMock as typeof globalThis.fetch;
-  return {
-    fetchMock,
-    emit(line: string) {
-      controller?.enqueue(encoder.encode(line));
-    },
-    close() {
-      controller?.close();
-    },
-  };
 }
