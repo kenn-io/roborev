@@ -407,79 +407,81 @@ func assertContainsAll(t *testing.T, s string, wantLabel string, subs ...string)
 	}
 }
 
-func TestGitHubTokenForRepo_PrefersAppTokenOverEnvironment(t *testing.T) {
-	provider := &GitHubAppTokenProvider{
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_app_token_123", expires: time.Now().Add(1 * time.Hour)},
+func TestGitHubTokenForRepo(t *testing.T) {
+	appTokens := func(tokens map[int64]string) *GitHubAppTokenProvider {
+		p := &GitHubAppTokenProvider{tokens: map[int64]*cachedToken{}}
+		for id, token := range tokens {
+			p.tokens[id] = &cachedToken{token: token, expires: time.Now().Add(time.Hour)}
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name          string
+		provider      *GitHubAppTokenProvider
+		installation  int64
+		installations map[string]int64
+		env           map[string]string
+		ghAuthToken   string
+		repo, want    string
+	}{
+		{
+			name:         "app token wins over environment",
+			provider:     appTokens(map[int64]string{111111: "ghs_app_token_123"}),
+			installation: 111111,
+			env:          map[string]string{"GH_TOKEN": "personal_token", "GITHUB_TOKEN": "another_personal_token"},
+			repo:         "acme/api", want: "ghs_app_token_123",
 		},
-	}
-	cfg := config.DefaultConfig()
-	cfg.CI.GitHubAppInstallationID = 111111
-	p := &CIPoller{tokenProvider: provider, cfgGetter: NewStaticConfig(cfg)}
-
-	t.Setenv("GH_TOKEN", "personal_token")
-	t.Setenv("GITHUB_TOKEN", "another_personal_token")
-
-	assert.Equal(t, "ghs_app_token_123", p.githubTokenForRepo("acme/api"))
-}
-
-func TestGitHubTokenForRepo_FallsBackToEnvironment(t *testing.T) {
-	p := &CIPoller{tokenProvider: nil, cfgGetter: NewStaticConfig(config.DefaultConfig())}
-	t.Setenv("GH_TOKEN", "personal_token")
-	assert.Equal(t, "personal_token", p.githubTokenForRepo("acme/api"))
-}
-
-func TestGitHubTokenForRepo_UsesFallbackTokenForUnknownOwner(t *testing.T) {
-	provider := &GitHubAppTokenProvider{
-		tokens: make(map[int64]*cachedToken),
-	}
-	cfg := config.DefaultConfig()
-	cfg.CI.GitHubAppInstallations = map[string]int64{"known-org": 111111}
-	p := &CIPoller{tokenProvider: provider, cfgGetter: NewStaticConfig(cfg)}
-	t.Setenv("GITHUB_TOKEN", "fallback_token")
-
-	assert.Equal(t, "fallback_token", p.githubTokenForRepo("unknown-org/repo"))
-}
-
-func TestGitHubTokenForRepo_FallsBackToGHAuthToken(t *testing.T) {
-	installFakeGHAuthToken(t, "gh-auth-token")
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-
-	p := &CIPoller{tokenProvider: nil, cfgGetter: NewStaticConfig(config.DefaultConfig())}
-
-	assert.Equal(t, "gh-auth-token", p.githubTokenForRepo("acme/api"))
-}
-
-func TestGitHubTokenForRepo_MultiInstallationRouting(t *testing.T) {
-	provider := &GitHubAppTokenProvider{
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_token_wesm", expires: time.Now().Add(1 * time.Hour)},
-			222222: {token: "ghs_token_org", expires: time.Now().Add(1 * time.Hour)},
+		{
+			name: "environment without an app",
+			env:  map[string]string{"GH_TOKEN": "personal_token"},
+			repo: "acme/api", want: "personal_token",
 		},
-	}
-	cfg := config.DefaultConfig()
-	cfg.CI.GitHubAppInstallations = map[string]int64{
-		"wesm":        111111,
-		"roborev-dev": 222222,
-	}
-	p := &CIPoller{tokenProvider: provider, cfgGetter: NewStaticConfig(cfg)}
-
-	assert.Equal(t, "ghs_token_wesm", p.githubTokenForRepo("wesm/my-repo"))
-	assert.Equal(t, "ghs_token_org", p.githubTokenForRepo("roborev-dev/other-repo"))
-}
-
-func TestGitHubTokenForRepo_CaseInsensitiveOwner(t *testing.T) {
-	provider := &GitHubAppTokenProvider{
-		tokens: map[int64]*cachedToken{
-			111111: {token: "ghs_token_wesm", expires: time.Now().Add(1 * time.Hour)},
+		{
+			name:          "environment for an owner with no installation",
+			provider:      appTokens(nil),
+			installations: map[string]int64{"known-org": 111111},
+			env:           map[string]string{"GITHUB_TOKEN": "fallback_token"},
+			repo:          "unknown-org/repo", want: "fallback_token",
 		},
+		{
+			name:        "gh auth token when the environment is empty",
+			env:         map[string]string{"GH_TOKEN": "", "GITHUB_TOKEN": ""},
+			ghAuthToken: "gh-auth-token",
+			repo:        "acme/api", want: "gh-auth-token",
+		},
+		{
+			name:          "routes the first owner to its installation",
+			provider:      appTokens(map[int64]string{111111: "ghs_token_wesm", 222222: "ghs_token_org"}),
+			installations: map[string]int64{"wesm": 111111, "roborev-dev": 222222},
+			repo:          "wesm/my-repo", want: "ghs_token_wesm",
+		},
+		{
+			name:          "routes the second owner to its installation",
+			provider:      appTokens(map[int64]string{111111: "ghs_token_wesm", 222222: "ghs_token_org"}),
+			installations: map[string]int64{"wesm": 111111, "roborev-dev": 222222},
+			repo:          "roborev-dev/other-repo", want: "ghs_token_org",
+		},
+		{
+			name:          "owner match ignores case",
+			provider:      appTokens(map[int64]string{111111: "ghs_token_wesm"}),
+			installations: map[string]int64{"wesm": 111111},
+			repo:          "Wesm/my-repo", want: "ghs_token_wesm",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.ghAuthToken != "" {
+				installFakeGHAuthToken(t, tc.ghAuthToken)
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg := config.DefaultConfig()
+			cfg.CI.GitHubAppInstallationID = tc.installation
+			cfg.CI.GitHubAppInstallations = tc.installations
+			p := &CIPoller{tokenProvider: tc.provider, cfgGetter: NewStaticConfig(cfg)}
+			assert.Equal(t, tc.want, p.githubTokenForRepo(tc.repo))
+		})
 	}
-	cfg := config.DefaultConfig()
-	cfg.CI.GitHubAppInstallations = map[string]int64{"wesm": 111111}
-	p := &CIPoller{tokenProvider: provider, cfgGetter: NewStaticConfig(cfg)}
-
-	assert.Equal(t, "ghs_token_wesm", p.githubTokenForRepo("Wesm/my-repo"))
 }
 
 func TestCIPollerListOpenPRsRevalidatesPages(t *testing.T) {
@@ -3141,82 +3143,58 @@ func TestResolveCIMatrixMembersInvalidCIReasoningUsesFallback(t *testing.T) {
 	assert.Equal(t, "thorough", members[0].Reasoning)
 }
 
-func TestResolveMatrixMemberAgentBlankAgentAutoDetectsAvailableAgent(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-daemon"})
-
-	resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
-		h.Repo,
-		nil,
-		h.Cfg,
-		config.AgentReviewType{Agent: "", ReviewType: "default"},
-		"thorough",
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "ci-auto-daemon", resolvedAgent)
-	assert.Empty(t, resolvedModel)
-}
-
-func TestResolveMatrixMemberAgentBlankAgentHonorsConfiguredCommandOverride(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fake command uses POSIX permissions")
+func TestResolveMatrixMemberAgentBlankAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// setup prepares PATH, agents and config; it returns the expected
+		// agent, or "" when resolution must fail.
+		setup func(t *testing.T, cfg *config.Config) string
+	}{
+		{"auto-detects an available agent", func(t *testing.T, _ *config.Config) string {
+			t.Setenv("PATH", "")
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-daemon"})
+			return "ci-auto-daemon"
+		}},
+		{"honors a configured command override", func(t *testing.T, cfg *config.Config) string {
+			if runtime.GOOS == "windows" {
+				t.Skip("shell fake command uses POSIX permissions")
+			}
+			binDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "ci-codex"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			t.Setenv("PATH", binDir)
+			cfg.CodexCmd = "ci-codex"
+			return "codex"
+		}},
+		{"explicit backup stays strict", func(t *testing.T, cfg *config.Config) string {
+			t.Setenv("PATH", "")
+			cfg.ReviewBackupAgent = "claude-code"
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-daemon"})
+			return ""
+		}},
+		{"explicit primary stays strict", func(t *testing.T, cfg *config.Config) string {
+			t.Setenv("PATH", "")
+			cfg.ReviewAgent = "claude-code"
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-primary"})
+			return ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "git@github.com:acme/api.git")
+			want := tc.setup(t, h.Cfg)
+			resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
+				h.Repo, nil, h.Cfg,
+				config.AgentReviewType{Agent: "", ReviewType: "default"},
+				"thorough",
+			)
+			if want == "" {
+				require.ErrorContains(t, err, "no configured agent available")
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, want, resolvedAgent)
+			assert.Empty(t, resolvedModel)
+		})
 	}
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	binDir := t.TempDir()
-	cmdPath := filepath.Join(binDir, "ci-codex")
-	require.NoError(t, os.WriteFile(cmdPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", binDir)
-	h.Cfg.CodexCmd = "ci-codex"
-
-	resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
-		h.Repo,
-		nil,
-		h.Cfg,
-		config.AgentReviewType{Agent: "", ReviewType: "default"},
-		"thorough",
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", resolvedAgent)
-	assert.Empty(t, resolvedModel)
-}
-
-func TestResolveMatrixMemberAgentBlankAgentWithExplicitBackupStaysStrict(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	t.Setenv("PATH", "")
-	h.Cfg.ReviewBackupAgent = "claude-code"
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-daemon"})
-
-	resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
-		h.Repo,
-		nil,
-		h.Cfg,
-		config.AgentReviewType{Agent: "", ReviewType: "default"},
-		"thorough",
-	)
-	require.Error(t, err)
-	assert.Empty(t, resolvedAgent)
-	assert.Empty(t, resolvedModel)
-	assert.Contains(t, err.Error(), "no configured agent available")
-}
-
-func TestResolveMatrixMemberAgentBlankAgentWithExplicitPrimaryStaysStrict(t *testing.T) {
-	h := newCIPollerHarness(t, "git@github.com:acme/api.git")
-	t.Setenv("PATH", "")
-	h.Cfg.ReviewAgent = "claude-code"
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-unrelated-primary"})
-
-	resolvedAgent, resolvedModel, _, _, err := h.Poller.resolveMatrixMemberAgent(
-		h.Repo,
-		nil,
-		h.Cfg,
-		config.AgentReviewType{Agent: "", ReviewType: "default"},
-		"thorough",
-	)
-	require.Error(t, err)
-	assert.Empty(t, resolvedAgent)
-	assert.Empty(t, resolvedModel)
-	assert.Contains(t, err.Error(), "no configured agent available")
 }
 
 func TestResolveMatrixMemberAgentUsesPassedRepoConfigForACPAvailability(t *testing.T) {
@@ -3925,56 +3903,48 @@ func TestProcessPRAutoDesignUsesCIModelOverride(t *testing.T) {
 	assert.Equal("ci-model-override", design.Model)
 }
 
-func TestResolveCIAutoDesignAgentBlankAgentAutoDetectsAvailableAgent(t *testing.T) {
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design"})
-
-	designAgent, designModel := resolveCIAutoDesignAgent(nil, config.DefaultConfig())
-
-	assert.Equal(t, "ci-auto-design", designAgent)
-	assert.Empty(t, designModel)
-}
-
-func TestResolveCIAutoDesignAgentExplicitDesignAgentStaysStrict(t *testing.T) {
-	t.Setenv("PATH", "")
-	const primaryAgent = "ci-explicit-design-primary"
-	agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
-		name:    primaryAgent,
-		command: "roborev-missing-explicit-design-primary",
-	})
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design-available"})
-
-	cfg := config.DefaultConfig()
-	cfg.DesignAgent = primaryAgent
-	designAgent, designModel := resolveCIAutoDesignAgent(nil, cfg)
-
-	assert.Equal(t, primaryAgent, designAgent)
-	assert.Empty(t, designModel)
-}
-
-func TestResolveCIAutoDesignAgentGenericDefaultAgentCanAutoDetect(t *testing.T) {
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design-generic"})
-
-	cfg := config.DefaultConfig()
-	cfg.DefaultAgent = "claude-code"
-	designAgent, designModel := resolveCIAutoDesignAgent(nil, cfg)
-
-	assert.Equal(t, "ci-auto-design-generic", designAgent)
-	assert.Empty(t, designModel)
-}
-
-func TestResolveCIAutoDesignAgentRepoGenericShadowsGlobalDesignAgent(t *testing.T) {
-	t.Setenv("PATH", "")
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design-shadowed"})
-
-	repoCfg := &config.RepoConfig{Agent: "claude-code"}
-	cfg := config.DefaultConfig()
-	cfg.DesignAgent = "gemini"
-	designAgent, designModel := resolveCIAutoDesignAgent(repoCfg, cfg)
-
-	assert.Equal(t, "ci-auto-design-shadowed", designAgent)
-	assert.Empty(t, designModel)
+func TestResolveCIAutoDesignAgent(t *testing.T) {
+	const unavailable = "ci-explicit-design-primary"
+	for _, tc := range []struct {
+		name      string
+		repoCfg   *config.RepoConfig
+		setGlobal func(*config.Config)
+		want      string
+	}{
+		{name: "blank agent auto-detects", want: "ci-auto-design"},
+		{
+			name:      "explicit design agent stays strict",
+			setGlobal: func(c *config.Config) { c.DesignAgent = unavailable },
+			want:      unavailable,
+		},
+		{
+			name:      "generic default agent can auto-detect",
+			setGlobal: func(c *config.Config) { c.DefaultAgent = "claude-code" },
+			want:      "ci-auto-design",
+		},
+		{
+			name:      "repo generic agent shadows global design agent",
+			repoCfg:   &config.RepoConfig{Agent: "claude-code"},
+			setGlobal: func(c *config.Config) { c.DesignAgent = "gemini" },
+			want:      "ci-auto-design",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", "")
+			agent.RegisterForTest(t, &unavailableSynthesisCommandAgent{
+				name:    unavailable,
+				command: "roborev-missing-explicit-design-primary",
+			})
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "ci-auto-design"})
+			cfg := config.DefaultConfig()
+			if tc.setGlobal != nil {
+				tc.setGlobal(cfg)
+			}
+			designAgent, designModel := resolveCIAutoDesignAgent(tc.repoCfg, cfg)
+			assert.Equal(t, tc.want, designAgent)
+			assert.Empty(t, designModel)
+		})
+	}
 }
 
 // TestProcessPRSynthesisAndMembersUseSeparateMinSeverity verifies the CI
