@@ -79,13 +79,36 @@
         revealOnHover
       />
     </div>
-    <Markdown source={output} renderer={reviewMarkdownRenderer} />
+    {#snippet fallback()}
+      <div class="kit-markdown">
+        <!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized by the Markdown renderer -->
+        {@html reviewMarkdownRenderer.renderSync(output)}
+      </div>
+    {/snippet}
+    {#key output}
+      <!-- Share one highlight request and never show a previous review. -->
+      {@const highlighted = reviewMarkdownRenderer.render(output)}
+      {#await highlighted}
+        {@render fallback()}
+      {:catch}
+        {@render fallback()}
+      {/await}
+      <Markdown
+        source={output}
+        renderer={{ ...reviewMarkdownRenderer, render: () => highlighted }}
+      />
+    {/key}
   </div>
 {:else}
   <div class="review-empty">{emptyMessage}</div>
 {/if}
 
 <style>
+  .review-content :global(img) {
+    max-width: 100%;
+    height: auto;
+  }
+
   .review-actions {
     position: absolute;
     top: 16px;

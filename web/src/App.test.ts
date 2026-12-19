@@ -141,9 +141,22 @@ describe("App", () => {
     expect(location.pathname).toBe("/settings");
   });
 
-  test("keeps a settings draft when navigating away and back", async () => {
+  function renderWithSettings() {
     let settingsLoads = 0;
     renderAuthenticatedApp("/reviews", (url) => {
+      if (url.pathname === "/api/ui/repositories") {
+        return response(200, {
+          repositories: [
+            {
+              name: "app",
+              root_path: "/work/app",
+              review_origin: "example.com/team/app",
+              post_commit_hook: true,
+              paused: false,
+            },
+          ],
+        });
+      }
       if (url.pathname !== "/api/ui/settings") return;
       settingsLoads++;
       return response(200, {
@@ -172,6 +185,30 @@ describe("App", () => {
       });
     });
 
+    return () => settingsLoads;
+  }
+
+  test("allows review shortcuts after going back from a removal dialog", async () => {
+    renderWithSettings();
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Settings" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Repositories" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Remove app" }),
+    );
+    expect(await screen.findByText(/Past reviews stay/)).toBeVisible();
+
+    history.back();
+    await screen.findByRole("region", { name: "Review jobs" });
+    await fireEvent.keyDown(document.body, { key: "?" });
+    expect(screen.getByText("Keyboard shortcuts")).toBeVisible();
+  });
+
+  test("keeps a settings draft when navigating away and back", async () => {
+    const settingsLoads = renderWithSettings();
     await fireEvent.click(
       await screen.findByRole("button", { name: "Settings" }),
     );
@@ -197,7 +234,7 @@ describe("App", () => {
       "Draft instructions",
     );
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
-    expect(settingsLoads).toBe(1);
+    expect(settingsLoads()).toBe(1);
   });
 
   test.each([

@@ -335,7 +335,7 @@ function streamingFetch(fetchImpl?: Fetch): Fetch {
   );
 }
 
-function linkAbortController(signal?: AbortSignal): {
+export function linkAbortController(signal?: AbortSignal): {
   controller: AbortController;
   unlink: () => void;
 } {

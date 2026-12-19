@@ -1095,6 +1095,37 @@ func TestClaudeClassify_BuildsArgs(t *testing.T) {
 	assert.Empty(got[idx+1], "classify must pass --tools \"\" to disable file/tool access")
 }
 
+func TestClaudeToolsRetriesFailedEffortProbe(t *testing.T) {
+	command := writeTempCommand(t, `#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; esac
+if [ ! -f "$0.probed" ]; then
+    : > "$0.probed"
+    echo '--effort'
+    exit 1
+fi
+echo '--tools'
+`)
+	require.True(t, claudeSupportsEffortFlag(t.Context(), command))
+	assert.True(t, claudeSupportsToolsFlag(t.Context(), command))
+}
+
+func TestClaudeSchemaWithInheritedStdout(t *testing.T) {
+	// A wrapper exits successfully while its child still holds the output pipe.
+	command := writeTempCommand(t, `#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; esac
+sleep 1 2>/dev/null &
+printf '%s\n' '{"type":"result","result":"{\"ok\":true}"}'
+`)
+	prev := subprocessWaitDelay
+	subprocessWaitDelay = 50 * time.Millisecond
+	t.Cleanup(func() { subprocessWaitDelay = prev })
+
+	agent := &ClaudeAgent{Command: command}
+	got, err := agent.runSchema(t.Context(), t.TempDir(), "prompt", nil, nil, nil)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ok":true}`, string(got))
+}
+
 func TestClaudeClassify_ParseResult_OldResultEvent(t *testing.T) {
 	stream := `{"type":"system","subtype":"init"}
 {"type":"assistant","message":{"content":[{"type":"text","text":"partial"}]}}

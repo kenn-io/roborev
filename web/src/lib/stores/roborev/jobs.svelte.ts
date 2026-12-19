@@ -3,6 +3,7 @@ import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import {
   executeRoborevRequest,
   isAbortError,
+  linkAbortController,
   retryIdempotentRead,
   RoborevHTTPError,
   RoborevStreamError,
@@ -722,7 +723,8 @@ export function createJobsStore(opts: JobsStoreOptions) {
     // A failed lookup must not interrupt the page reload: the reload has
     // replaced any pending sort reload, and only its outcome settles
     // that sort. The lookup failure is reported once both finish.
-    const targetPromise = fetchJobAuthority(id, signal).then(
+    const { controller, unlink } = linkAbortController(signal);
+    const targetPromise = fetchJobAuthority(id, controller.signal).then(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ ok: false as const, error }),
     );
@@ -735,7 +737,12 @@ export function createJobsStore(opts: JobsStoreOptions) {
       }
     })();
 
-    const [target] = await Promise.all([targetPromise, pagePromise]);
+    const [target] = await Promise.all([targetPromise, pagePromise]).finally(
+      () => {
+        unlink();
+        controller.abort();
+      },
+    );
     if (!target.ok) throw target.error;
     if (target.value !== undefined && isApplied(target.value)) {
       return {

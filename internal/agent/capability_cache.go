@@ -69,14 +69,15 @@ func capabilityCacheKey(command string, args ...string) capabilityProbeKey {
 
 // probeHelpOutput runs command with args and caches its result keyed by the
 // invocation, resolved executable identity, and args. Exit-0 output is always
-// cached. A non-context failure is cached with its output and error only when
-// cacheFailure accepts that output, so later callers see the same failure.
+// cached. Each caller decides whether to store or reuse failed help output.
 func probeHelpOutput(ctx context.Context, command string, args []string, cacheFailure func(output string) bool) (string, bool, error) {
 	key := capabilityCacheKey(command, args...)
 	if key.path != "" {
 		if cached, ok := helpProbeCache.Load(key); ok {
 			entry := cached.(helpProbeEntry)
-			return entry.output, entry.exitedZero, entry.err
+			if entry.exitedZero || (cacheFailure != nil && cacheFailure(entry.output)) {
+				return entry.output, entry.exitedZero, entry.err
+			}
 		}
 	}
 	cmd := procutil.CommandContext(ctx, command, args...)
