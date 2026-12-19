@@ -144,30 +144,10 @@ func TestDetermineScope(t *testing.T) {
 		want       configScope
 		wantErr    bool
 	}{
-		{
-			name:       "merged default",
-			globalFlag: false,
-			localFlag:  false,
-			want:       scopeMerged,
-		},
-		{
-			name:       "global",
-			globalFlag: true,
-			localFlag:  false,
-			want:       scopeGlobal,
-		},
-		{
-			name:       "local",
-			globalFlag: false,
-			localFlag:  true,
-			want:       scopeLocal,
-		},
-		{
-			name:       "conflicting flags",
-			globalFlag: true,
-			localFlag:  true,
-			wantErr:    true,
-		},
+		{name: "merged default", globalFlag: false, localFlag: false, want: scopeMerged},
+		{name: "global", globalFlag: true, localFlag: false, want: scopeGlobal},
+		{name: "local", globalFlag: false, localFlag: true, want: scopeLocal},
+		{name: "conflicting flags", globalFlag: true, localFlag: true, wantErr: true},
 	}
 
 	for _, tt := range tests {

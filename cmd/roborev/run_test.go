@@ -457,21 +457,9 @@ func TestRunLabelFlag(t *testing.T) {
 		label       string
 		expectedRef string
 	}{
-		{
-			name:        "no label defaults to run",
-			label:       "",
-			expectedRef: "run",
-		},
-		{
-			name:        "custom label is used",
-			label:       "my-task",
-			expectedRef: "my-task",
-		},
-		{
-			name:        "analyze label",
-			label:       "analyze",
-			expectedRef: "analyze",
-		},
+		{name: "no label defaults to run", label: "", expectedRef: "run"},
+		{name: "custom label is used", label: "my-task", expectedRef: "my-task"},
+		{name: "analyze label", label: "analyze", expectedRef: "analyze"},
 	}
 
 	for _, tt := range tests {

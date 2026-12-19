@@ -955,16 +955,8 @@ func TestDetectGitLabGitRef_FirstPushWithoutDefaultBranchErrors(t *testing.T) {
 		defaultBranch string
 		wantSubstring string
 	}{
-		{
-			name:          "Unset",
-			defaultBranch: "",
-			wantSubstring: "CI_DEFAULT_BRANCH",
-		},
-		{
-			name:          "NotInClone",
-			defaultBranch: "no-such-branch",
-			wantSubstring: "could not be resolved",
-		},
+		{name: "Unset", defaultBranch: "", wantSubstring: "CI_DEFAULT_BRANCH"},
+		{name: "NotInClone", defaultBranch: "no-such-branch", wantSubstring: "could not be resolved"},
 	}
 
 	for _, tt := range tests {
@@ -1750,30 +1742,10 @@ func TestResolveCIAnthropicAPIKey(t *testing.T) {
 		envKey    string
 		want      string
 	}{
-		{
-			name:      "config key wins over env",
-			configKey: "sk-config",
-			envKey:    "sk-env",
-			want:      "sk-config",
-		},
-		{
-			name:      "env used when config empty",
-			configKey: "",
-			envKey:    "sk-env",
-			want:      "sk-env",
-		},
-		{
-			name:      "blank config falls through to env",
-			configKey: "   ",
-			envKey:    " sk-env ",
-			want:      "sk-env",
-		},
-		{
-			name:      "empty when neither is set",
-			configKey: "",
-			envKey:    "",
-			want:      "",
-		},
+		{name: "config key wins over env", configKey: "sk-config", envKey: "sk-env", want: "sk-config"},
+		{name: "env used when config empty", configKey: "", envKey: "sk-env", want: "sk-env"},
+		{name: "blank config falls through to env", configKey: "   ", envKey: " sk-env ", want: "sk-env"},
+		{name: "empty when neither is set", configKey: "", envKey: "", want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1815,24 +1787,9 @@ func TestResolveCIReviewMinSeverity(t *testing.T) {
 		repoSetting string
 		want        string
 	}{
-		{
-			name:        "FlagBeatsRepoConfig",
-			flag:        "medium",
-			repoSetting: "critical",
-			want:        "medium",
-		},
-		{
-			name:        "RepoConfigAppliesWithoutFlag",
-			flag:        "",
-			repoSetting: "critical",
-			want:        "critical",
-		},
-		{
-			name:        "EmptyWhenNeitherIsSet",
-			flag:        "",
-			repoSetting: "",
-			want:        "",
-		},
+		{name: "FlagBeatsRepoConfig", flag: "medium", repoSetting: "critical", want: "medium"},
+		{name: "RepoConfigAppliesWithoutFlag", flag: "", repoSetting: "critical", want: "critical"},
+		{name: "EmptyWhenNeitherIsSet", flag: "", repoSetting: "", want: ""},
 	}
 
 	for _, tt := range tests {

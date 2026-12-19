@@ -3699,18 +3699,9 @@ func TestFilterReachableJobsFeatureBranch(t *testing.T) {
 		{
 			name: "mixed: matching and branchless survive",
 			jobs: []storage.ReviewJob{
-				{
-					ID: 10, GitRef: featureSHA,
-					Branch: "feature-x",
-				},
-				{
-					ID: 20, GitRef: mainOnlySHA,
-					Branch: defaultBranch,
-				},
-				{
-					ID: 30, GitRef: baseSHA,
-					Branch: "other",
-				},
+				{ID: 10, GitRef: featureSHA, Branch: "feature-x"},
+				{ID: 20, GitRef: mainOnlySHA, Branch: defaultBranch},
+				{ID: 30, GitRef: baseSHA, Branch: "other"},
 			},
 			wantIDs: []int64{10},
 		},

@@ -120,21 +120,9 @@ func TestWaitArgValidation(t *testing.T) {
 			args:    []string{"not-a-ref-or-number"},
 			wantErr: "not a valid git ref or job ID",
 		},
-		{
-			name:    "positional zero is invalid",
-			args:    []string{"0"},
-			wantErr: "not a valid git ref or job ID",
-		},
-		{
-			name:    "invalid sha ref",
-			args:    []string{"--sha", "not-a-valid-ref"},
-			wantErr: "invalid git ref",
-		},
-		{
-			name:    "job flag rejects non-positive ID",
-			args:    []string{"--job", "0"},
-			wantErr: "invalid job ID",
-		},
+		{name: "positional zero is invalid", args: []string{"0"}, wantErr: "not a valid git ref or job ID"},
+		{name: "invalid sha ref", args: []string{"--sha", "not-a-valid-ref"}, wantErr: "invalid git ref"},
+		{name: "job flag rejects non-positive ID", args: []string{"--job", "0"}, wantErr: "invalid job ID"},
 	}
 
 	for _, tc := range cases {
