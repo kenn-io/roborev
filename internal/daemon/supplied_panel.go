@@ -60,12 +60,12 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	var request storage.PanelEnqueueRequest
 	if req.RequestID != nil {
 		if *req.RequestID == uuid.Nil() {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "request_id must be a nonzero UUID"})
+			return errorJSON(http.StatusBadRequest, "request_id must be a nonzero UUID"), nil
 		}
 		// Hash the wire input so changes to Go fields or JSON tags cannot strand a receipt.
 		data := jsontext.Value(input.RawBody)
 		if err := data.Canonicalize(); err != nil {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: fmt.Sprintf("invalid request JSON: %v", err)})
+			return errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid request JSON: %v", err)), nil
 		}
 		request = storage.PanelEnqueueRequest{ID: *req.RequestID, Hash: fmt.Sprintf("%x", sha256.Sum256(data))}
 		job, found, err := s.db.GetPanelEnqueueRequest(ctx, request)
@@ -77,21 +77,21 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 		}
 	}
 	if strings.TrimSpace(req.RepoPath) == "" || strings.TrimSpace(req.GitRef) == "" || req.GitRef == "dirty" || len(req.Members) == 0 {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "repo_path, a committed git_ref, and at least one member are required"})
+		return errorJSON(http.StatusBadRequest, "repo_path, a committed git_ref, and at least one member are required"), nil
 	}
 	metadata := git.OpenEnqueueMetadataReader(ctx, req.RepoPath)
 	checkoutRoot, err := metadata.Root()
 	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: fmt.Sprintf("not a git repository: %v", err)})
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("not a git repository: %v", err)), nil
 	}
 	repoRoot, err := gitrepo.MainRoot(ctx, checkoutRoot)
 	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
+		return errorJSON(http.StatusBadRequest, err.Error()), nil
 	}
 	identity, source := config.ResolveRepoIdentitySource(repoRoot, nil)
 	repo, err := s.db.GetOrCreateRepo(repoRoot, identity, source)
 	if err != nil {
-		return rawJSONOutput(http.StatusInternalServerError, ErrorResponse{Error: err.Error()})
+		return errorJSON(http.StatusInternalServerError, err.Error()), nil
 	}
 	// An explicit empty policy prevents branch/commit exclusions from the checkout.
 	descriptor, early := s.buildTargetDescriptor(ctx, freezeInputs{
@@ -110,7 +110,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 	for i, member := range req.Members {
 		member.Name = strings.TrimSpace(member.Name)
 		if member.Name == "" || names[member.Name] {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "member names must be nonempty and unique"})
+			return errorJSON(http.StatusBadRequest, "member names must be nonempty and unique"), nil
 		}
 		names[member.Name] = true
 		memberReq := EnqueueRequest{
@@ -120,7 +120,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 		}
 		members[i], err = suppliedPanelJobOpts(descriptor, memberReq, cfg)
 		if err != nil {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: fmt.Sprintf("member %q: %v", member.Name, err)})
+			return errorJSON(http.StatusBadRequest, fmt.Sprintf("member %q: %v", member.Name, err)), nil
 		}
 		members[i].PanelRunUUID, members[i].PanelRole = &run, storage.PanelRoleMember
 		members[i].PanelName, members[i].PanelMemberName, members[i].PanelMemberIndex = "supplied", member.Name, i
@@ -135,7 +135,7 @@ func (s *Server) humaEnqueueSuppliedPanel(ctx context.Context, input *EnqueueSup
 		},
 	}, cfg)
 	if err != nil {
-		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: fmt.Sprintf("synthesis: %v", err)})
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("synthesis: %v", err)), nil
 	}
 	var frozen suppliedReviewSnapshot
 	if err := json.Unmarshal([]byte(synthesis.PanelMemberConfigJSON), &frozen); err != nil {
@@ -177,7 +177,7 @@ func suppliedPanelRequestError(err error) (*RawJSONOutput, error) {
 	if errors.Is(err, storage.ErrPanelRequestConflict) {
 		status = http.StatusConflict
 	}
-	return rawJSONOutput(status, ErrorResponse{Error: fmt.Sprintf("enqueue panel: %v", err)})
+	return errorJSON(status, fmt.Sprintf("enqueue panel: %v", err)), nil
 }
 
 func (s *Server) replaySuppliedPanel(receipt *storage.ReviewJob, memberCount int) (*RawJSONOutput, error) {
@@ -186,14 +186,14 @@ func (s *Server) replaySuppliedPanel(receipt *storage.ReviewJob, memberCount int
 		return suppliedPanelRequestError(err)
 	}
 	if parent == nil || parent.ID != receipt.ID {
-		return rawJSONOutput(http.StatusGone, ErrorResponse{Error: "the panel for request_id has been deleted"})
+		return errorJSON(http.StatusGone, "the panel for request_id has been deleted"), nil
 	}
 	members, err := s.db.GetPanelMembers(*receipt.PanelRunUUID)
 	if err != nil {
 		return suppliedPanelRequestError(err)
 	}
 	if len(members) != memberCount {
-		return rawJSONOutput(http.StatusGone, ErrorResponse{Error: "the panel for request_id has been deleted"})
+		return errorJSON(http.StatusGone, "the panel for request_id has been deleted"), nil
 	}
 	ids := make([]int64, len(members))
 	for i, member := range members {

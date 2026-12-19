@@ -41,9 +41,7 @@ type listJobsResponse struct {
 // decodes the JSON body, and returns the parsed response.
 func fetchJobs(t *testing.T, server *Server, query string) listJobsResponse {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?"+query, nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/jobs?"+query, nil)
 	require.Equal(t, http.StatusOK, w.Code, "GET /api/jobs?%s: %s", query, w.Body.String())
 	var resp listJobsResponse
 	testutil.DecodeJSON(t, w, &resp)
@@ -118,20 +116,12 @@ func TestListJobsFindingCountsHTTP(t *testing.T) {
 	require.Len(t, idWithoutCounts.Jobs, 1)
 	assert.Nil(t, idWithoutCounts.Jobs[0].FindingCounts)
 
-	runUUID := testUUID("daemon-finding-panel")
-	members, _, err := db.EnqueuePanelRun(
-		[]storage.EnqueueOpts{{
-			RepoID: repo.ID, GitRef: "panel-head", Agent: "test",
-			JobType: storage.JobTypeReview, PanelRunUUID: &runUUID,
-			PanelRole: storage.PanelRoleMember, PanelName: "review",
-			PanelMemberName: "member", PanelMemberIndex: 0,
-		}},
-		storage.EnqueueOpts{
-			RepoID: repo.ID, GitRef: "panel-head", Agent: "test",
-			JobType: storage.JobTypeSynthesis, PanelRunUUID: &runUUID,
-			PanelRole: storage.PanelRoleSynthesis, PanelName: "review",
-		},
-	)
+	memberOpts, synthOpts := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "panel-head", Agent: "test",
+		JobType: storage.JobTypeReview, PanelName: "review",
+	}, 1)
+	runUUID := *synthOpts.PanelRunUUID
+	members, _, err := db.EnqueuePanelRun(memberOpts, synthOpts)
 	require.NoError(t, err)
 	require.Len(t, members, 1)
 	_, err = db.ClaimJob("daemon-panel-worker")
@@ -323,9 +313,7 @@ func TestHandleListJobsClosedFilter(t *testing.T) {
 	})
 
 	t.Run("omit stats with open filter", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?omit_stats=true&closed=false", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?omit_stats=true&closed=false", nil)
 		require.Equal(t, http.StatusOK, w.Code)
 		var body map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
@@ -368,18 +356,11 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	// Create .roborev.toml with excluded_branches
 	repoConfig := filepath.Join(repoDir, ".roborev.toml")
 	configContent := `excluded_branches = ["wip-feature", "draft"]`
-	if err := os.WriteFile(repoConfig, []byte(configContent), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to write repo config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
 	t.Run("enqueue on excluded branch returns skipped", func(t *testing.T) {
 		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200 for skipped enqueue, got %d: %s", w.Code, w.Body.String())
 
@@ -402,10 +383,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 		repo.CheckoutNewBranch("feature-ok")
 
 		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201 for successful enqueue, got %d: %s", w.Code, w.Body.String())
 
@@ -463,11 +441,7 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 				Agent:    "test",
 				Source:   tt.source,
 			}
-			req := testutil.MakeJSONRequest(
-				t, http.MethodPost, "/api/enqueue", reqData,
-			)
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 			if tt.wantSkipped {
 				assert.Equal(t, http.StatusOK, w.Code)
@@ -609,7 +583,7 @@ synthesis_agent = "test"
 				[]byte(tt.config), 0o644,
 			))
 
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue",
 				EnqueueRequest{
 					RepoPath: repoDir,
 					GitRef:   "HEAD",
@@ -617,9 +591,7 @@ synthesis_agent = "test"
 					Agent:    "test",
 					Source:   tt.source,
 				},
-			)
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			))
 
 			require.Equal(t, tt.wantStatus, w.Code, w.Body.String())
 			queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
@@ -775,11 +747,7 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 	testRepo := testutil.InitTestGitRepo(t, repoDir)
 
 	testRepo.CheckoutNewBranch("feature/session")
-	if branch := gitpkg.GetCurrentBranch(repoDir); branch != "feature/session" {
-		require.Condition(t, func() bool {
-			return false
-		}, "current branch = %q, want %q", branch, "feature/session")
-	}
+	require.Equal(t, "feature/session", gitpkg.GetCurrentBranch(repoDir))
 
 	reuseSessions := true
 	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
@@ -802,33 +770,13 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 		ReviewType: config.ReviewTypeDefault,
 	})
 	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("test-worker"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-123", prevJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed session_id: %v", err)
-	}
-	candidate, err := db.FindReusableSessionCandidate(repo.ID, "feature/session", "test", config.ReviewTypeDefault, "")
-	require.NoError(t, err, "FindReusableSessionCandidate failed")
-	require.NotNil(t, candidate, "expected reusable session candidate")
-	assert.Equal(t, "session-123", candidate.SessionID, "candidate session_id")
-
-	reused := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", sha)
-	require.Equal(t, "session-123", reused, "findReusableSessionID() = %q, want %q", reused, "session-123")
+	_, err = db.ClaimJob("test-worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."))
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-123", prevJob.ID)
+	require.NoError(t, err)
 	reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Branch: "feature/session", Agent: "test"}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -845,526 +793,153 @@ func TestHandleEnqueueReusesPreviousBranchSessionWhenEnabled(t *testing.T) {
 	require.Equal(t, "session-123", stored.SessionID, "stored session_id = %q, want %q", stored.SessionID, "session-123")
 }
 
-func TestFindReusableSessionIDUsesDirtyBaseCommit(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	repo := testutil.InitTestRepo(t)
-	repoRoot := repo.Path()
-	baseSHA := repo.HeadSHA()
+// sessionReuseFixture is a checkout on feature/session with session reuse
+// enabled, for driving findCompatibleReusableSession against real history.
+type sessionReuseFixture struct {
+	t    *testing.T
+	cfg  *config.Config
+	db   *storage.DB
+	git  *testutil.TestRepo
+	repo *storage.Repo
+}
 
+// sessionCandidate is a finished review of sha that left sessionID behind.
+type sessionCandidate struct {
+	sha       string
+	sessionID string
+	age       time.Duration
+	dirty     bool // reviewed the dirty tree on top of sha
+}
+
+func newSessionReuseFixture(t *testing.T) *sessionReuseFixture {
+	t.Helper()
+	server, db, tmpDir := newTestServer(t)
+	testRepo := testutil.InitTestGitRepo(t, filepath.Join(tmpDir, "testrepo"))
+	testRepo.CheckoutNewBranch("feature/session")
+
+	cfg := server.configWatcher.Config()
 	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
+	cfg.ReuseReviewSession = &reuseSessions
 
-	storedRepo, err := db.GetOrCreateRepo(repoRoot)
+	repoRoot, err := gitpkg.GetMainRepoRoot(testRepo.Path())
 	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(storedRepo.ID, baseSHA, "Author", "Subject", time.Now())
+	repo, err := db.GetOrCreateRepo(repoRoot)
 	require.NoError(t, err)
+	return &sessionReuseFixture{t: t, cfg: cfg, db: db, git: testRepo, repo: repo}
+}
 
-	const dirtyDiff = "diff --git a/base.txt b/base.txt\n" +
-		"--- a/base.txt\n" +
-		"+++ b/base.txt\n" +
-		"@@ -1 +1 @@\n" +
-		"-base\n" +
-		"+dirty\n"
-	prevJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:      storedRepo.ID,
-		CommitID:    commit.ID,
-		GitRef:      "dirty",
-		Branch:      "feature/session",
-		Agent:       "test",
-		ReviewType:  config.ReviewTypeDefault,
-		JobType:     storage.JobTypeDirty,
-		DiffContent: dirtyDiff,
-	})
-	require.NoError(t, err)
-	claimed, err := db.ClaimJob("test-worker")
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	require.Equal(t, prevJob.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."))
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-dirty", prevJob.ID)
-	require.NoError(t, err)
+func (f *sessionReuseFixture) seed(c sessionCandidate) {
+	f.t.Helper()
+	commit, err := f.db.GetOrCreateCommit(f.repo.ID, c.sha, "Author", "Subject", time.Now())
+	require.NoError(f.t, err)
+	opts := storage.EnqueueOpts{
+		RepoID: f.repo.ID, CommitID: commit.ID, GitRef: c.sha, Branch: "feature/session",
+		Agent: "test", Reasoning: "thorough", ReviewType: config.ReviewTypeDefault,
+	}
+	if c.dirty {
+		opts.GitRef = "dirty"
+		opts.JobType = storage.JobTypeDirty
+		opts.DiffContent = "diff --git a/base.txt b/base.txt\n--- a/base.txt\n+++ b/base.txt\n@@ -1 +1 @@\n-base\n+dirty\n"
+	}
+	job, err := f.db.EnqueueJob(opts)
+	require.NoError(f.t, err)
+	claimed, err := f.db.ClaimJob("session-worker")
+	require.NoError(f.t, err)
+	require.Equal(f.t, job.ID, claimed.ID)
+	require.NoError(f.t, testutil.CompleteReviewFixture(f.db, job.ID, "test", "prompt", "No issues found."))
+	_, err = f.db.ExecContext(f.t.Context(),
+		`UPDATE review_jobs SET session_id = ?, finished_at = ? WHERE id = ?`,
+		c.sessionID, time.Now().Add(-c.age).Format(time.RFC3339Nano), job.ID)
+	require.NoError(f.t, err)
+}
 
-	reused := server.findReusableSessionID(
-		t.Context(), repoRoot, storedRepo.ID, "feature/session", "test",
-		config.ReviewTypeDefault, "", baseSHA,
+// reusableSession returns the session a new review of targetSHA would resume.
+func (f *sessionReuseFixture) reusableSession(targetSHA string) string {
+	f.t.Helper()
+	sessionID, _, _ := findCompatibleReusableSession(
+		f.t.Context(), f.db, f.repo.RootPath, targetSHA,
+		storage.EnqueueOpts{
+			RepoID: f.repo.ID, GitRef: targetSHA, Branch: "feature/session",
+			Agent: "test", Reasoning: "thorough", ReviewType: config.ReviewTypeDefault,
+		},
+		nil, nil, f.cfg, nil, 0,
 	)
-
-	assert.Equal(t, "session-dirty", reused)
+	return sessionID
 }
 
-func TestFindReusableSessionIDRejectsReusedBranchNameFromUnrelatedHistory(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
+func TestFindCompatibleReusableSessionHistory(t *testing.T) {
+	t.Run("dirty review is reused from its base commit", func(t *testing.T) {
+		f := newSessionReuseFixture(t)
+		base := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: base, sessionID: "session-dirty", dirty: true})
 
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	unrelatedSHA := testRepo.UnrelatedCommit("unrelated history")
-
-	prevCommit, err := db.GetOrCreateCommit(repo.ID, unrelatedSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	prevJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   prevCommit.ID,
-		GitRef:     unrelatedSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
+		assert.Equal(t, "session-dirty", f.reusableSession(base))
 	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("test-worker"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-old", prevJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed session_id: %v", err)
-	}
 
-	targetSHA := testRepo.HeadSHA()
+	t.Run("reused branch name from unrelated history is rejected", func(t *testing.T) {
+		f := newSessionReuseFixture(t)
+		target := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: f.git.UnrelatedCommit("unrelated history"), sessionID: "session-old"})
 
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() = %q, want empty for unrelated history", got)
-	}
-}
-
-func TestFindReusableSessionIDRejectsCandidateThatIsTooOldOnBranch(t *testing.T) {
-	t.Parallel()
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	candidateSHA := testRepo.HeadSHA()
-	candidateCommit, err := db.GetOrCreateCommit(repo.ID, candidateSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	prevJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   candidateCommit.ID,
-		GitRef:     candidateSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
+		assert.Empty(t, f.reusableSession(target))
 	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("test-worker"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, prevJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ? WHERE id = ?`, "session-old", prevJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed session_id: %v", err)
-	}
 
-	for i := range 51 {
-		testRepo.CommitFile(
-			fmt.Sprintf("commit-%02d.txt", i),
-			fmt.Sprintf("%d\n", i),
-			fmt.Sprintf("commit %02d", i),
-		)
-	}
-	targetSHA := testRepo.HeadSHA()
+	t.Run("candidate more than 50 commits back is rejected", func(t *testing.T) {
+		t.Parallel()
+		f := newSessionReuseFixture(t)
+		f.seed(sessionCandidate{sha: f.git.HeadSHA(), sessionID: "session-old"})
 
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() = %q, want empty for old candidate", got)
-	}
-}
-
-func TestFindReusableSessionIDFallsBackToOlderValidCandidate(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	validSHA := testRepo.HeadSHA()
-	validCommit, err := db.GetOrCreateCommit(repo.ID, validSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	validJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   validCommit.ID,
-		GitRef:     validSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-valid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, validJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', '-1 minute') WHERE id = ?`, "session-valid", validJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed valid session_id: %v", err)
-	}
-
-	invalidSHA := testRepo.UnrelatedCommit("new unrelated history")
-	invalidCommit, err := db.GetOrCreateCommit(repo.ID, invalidSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	invalidJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   invalidCommit.ID,
-		GitRef:     invalidSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-invalid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, invalidJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now') WHERE id = ?`, "session-invalid", invalidJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed invalid session_id: %v", err)
-	}
-
-	targetSHA := testRepo.HeadSHA()
-
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "session-valid" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() = %q, want %q", got, "session-valid")
-	}
-}
-
-func TestFindReusableSessionIDUsesConfigurableLookback(t *testing.T) {
-	t.Parallel()
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-	server.configWatcher.Config().ReuseReviewSessionLookback = 0
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	validSHA := testRepo.HeadSHA()
-	validCommit, err := db.GetOrCreateCommit(repo.ID, validSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	validJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   validCommit.ID,
-		GitRef:     validSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-valid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, validJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', '-4 minutes') WHERE id = ?`, "session-valid", validJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed valid session_id: %v", err)
-	}
-
-	for i := range 3 {
-		invalidSHA := testRepo.UnrelatedCommit(fmt.Sprintf("unrelated %02d", i))
-		invalidCommit, err := db.GetOrCreateCommit(repo.ID, invalidSHA, "Author", "Subject", time.Now())
-		require.NoError(t, err, "GetOrCreateCommit failed")
-		invalidJob, err := db.EnqueueJob(storage.EnqueueOpts{
-			RepoID:     repo.ID,
-			CommitID:   invalidCommit.ID,
-			GitRef:     invalidSHA,
-			Branch:     "feature/session",
-			Agent:      "test",
-			ReviewType: config.ReviewTypeDefault,
-		})
-		require.NoError(t, err, "EnqueueJob failed")
-		if _, err := db.ClaimJob(fmt.Sprintf("worker-invalid-%02d", i)); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ClaimJob failed: %v", err)
+		var atLimit string
+		for i := range 51 {
+			if i == 50 {
+				atLimit = f.git.HeadSHA()
+			}
+			f.git.CommitFile(fmt.Sprintf("commit-%02d.txt", i), fmt.Sprintf("%d\n", i), fmt.Sprintf("commit %02d", i))
 		}
-		if err := testutil.CompleteReviewFixture(db, invalidJob.ID, "test", "prompt", "No issues found."); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "CompleteJob failed: %v", err)
+
+		assert.Equal(t, "session-old", f.reusableSession(atLimit), "50 commits back")
+		assert.Empty(t, f.reusableSession(f.git.HeadSHA()), "51 commits back")
+	})
+
+	t.Run("falls back to an older valid candidate", func(t *testing.T) {
+		f := newSessionReuseFixture(t)
+		target := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: target, sessionID: "session-valid", age: time.Minute})
+		f.seed(sessionCandidate{sha: f.git.UnrelatedCommit("new unrelated history"), sessionID: "session-invalid"})
+
+		assert.Equal(t, "session-valid", f.reusableSession(target))
+	})
+
+	t.Run("lookback bounds how many candidates are checked", func(t *testing.T) {
+		t.Parallel()
+		f := newSessionReuseFixture(t)
+		target := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: target, sessionID: "session-valid", age: 4 * time.Minute})
+		for i := range 3 {
+			f.seed(sessionCandidate{
+				sha:       f.git.UnrelatedCommit(fmt.Sprintf("unrelated %02d", i)),
+				sessionID: fmt.Sprintf("session-invalid-%02d", i),
+				age:       time.Duration(3-i) * time.Minute,
+			})
 		}
-		offsetMinutes := 3 - i
-		if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', ?) WHERE id = ?`, fmt.Sprintf("session-invalid-%02d", i), fmt.Sprintf("-%d minutes", offsetMinutes), invalidJob.ID); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "failed to seed invalid session_id: %v", err)
-		}
-	}
 
-	targetSHA := testRepo.HeadSHA()
-
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "session-valid" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with default lookback = %q, want %q", got, "session-valid")
-	}
-
-	server.configWatcher.Config().ReuseReviewSessionLookback = 3
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with capped lookback = %q, want empty", got)
-	}
-
-	server.configWatcher.Config().ReuseReviewSessionLookback = 4
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "session-valid" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with expanded lookback = %q, want %q", got, "session-valid")
-	}
-}
-
-func TestFindReusableSessionIDLookbackIgnoresUnusableRefs(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-	server.configWatcher.Config().ReuseReviewSessionLookback = 1
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	targetSHA := testRepo.HeadSHA()
-	validCommit, err := db.GetOrCreateCommit(repo.ID, targetSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-	validJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   validCommit.ID,
-		GitRef:     targetSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
+		f.cfg.ReuseReviewSessionLookback = 0
+		assert.Equal(t, "session-valid", f.reusableSession(target), "unlimited lookback")
+		f.cfg.ReuseReviewSessionLookback = 3
+		assert.Empty(t, f.reusableSession(target), "lookback of 3")
+		f.cfg.ReuseReviewSessionLookback = 4
+		assert.Equal(t, "session-valid", f.reusableSession(target), "lookback of 4")
 	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-valid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, validJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', '-2 minutes') WHERE id = ?`, "session-valid", validJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed valid session_id: %v", err)
-	}
 
-	dirtyJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		GitRef:     "dirty",
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
+	t.Run("newest candidate wins and its session ID is opaque", func(t *testing.T) {
+		f := newSessionReuseFixture(t)
+		f.cfg.ReuseReviewSessionLookback = 1
+		target := f.git.HeadSHA()
+		f.seed(sessionCandidate{sha: target, sessionID: "session-valid", age: time.Minute})
+		f.seed(sessionCandidate{sha: target, sessionID: "-opaque-session"})
+
+		assert.Equal(t, "-opaque-session", f.reusableSession(target))
 	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-dirty"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, dirtyJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now') WHERE id = ?`, "session-dirty", dirtyJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed dirty session_id: %v", err)
-	}
-
-	malformedJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   validCommit.ID,
-		GitRef:     targetSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-malformed"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, malformedJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET git_ref = ?, session_id = ?, finished_at = datetime('now', '-1 minute') WHERE id = ?`, targetSHA+"..", "session-malformed", malformedJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed malformed session candidate: %v", err)
-	}
-
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "session-valid" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with unusable newer refs = %q, want %q", got, "session-valid")
-	}
-}
-
-func TestFindReusableSessionIDAcceptsOpaqueStoredSessionID(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
-
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	testRepo := testutil.InitTestGitRepo(t, repoDir)
-
-	testRepo.CheckoutNewBranch("feature/session")
-
-	reuseSessions := true
-	server.configWatcher.Config().ReuseReviewSession = &reuseSessions
-	server.configWatcher.Config().ReuseReviewSessionLookback = 1
-
-	repoRoot, err := gitpkg.GetMainRepoRoot(repoDir)
-	require.NoError(t, err, "GetMainRepoRoot failed")
-	repo, err := db.GetOrCreateRepo(repoRoot)
-	require.NoError(t, err, "GetOrCreateRepo failed")
-
-	targetSHA := testRepo.HeadSHA()
-	commit, err := db.GetOrCreateCommit(repo.ID, targetSHA, "Author", "Subject", time.Now())
-	require.NoError(t, err, "GetOrCreateCommit failed")
-
-	validJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   commit.ID,
-		GitRef:     targetSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-valid"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, validJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now', '-1 minute') WHERE id = ?`, "session-valid", validJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed valid session_id: %v", err)
-	}
-
-	opaqueJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:     repo.ID,
-		CommitID:   commit.ID,
-		GitRef:     targetSHA,
-		Branch:     "feature/session",
-		Agent:      "test",
-		ReviewType: config.ReviewTypeDefault,
-	})
-	require.NoError(t, err, "EnqueueJob failed")
-	if _, err := db.ClaimJob("worker-opaque"); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ClaimJob failed: %v", err)
-	}
-	if err := testutil.CompleteReviewFixture(db, opaqueJob.ID, "test", "prompt", "No issues found."); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CompleteJob failed: %v", err)
-	}
-	if _, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, finished_at = datetime('now') WHERE id = ?`, "-opaque-session", opaqueJob.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to seed opaque session_id: %v", err)
-	}
-
-	if got := server.findReusableSessionID(t.Context(), repoRoot, repo.ID, "feature/session", "test", config.ReviewTypeDefault, "", targetSHA); got != "-opaque-session" {
-		require.Condition(t, func() bool {
-			return false
-		}, "findReusableSessionID() with opaque stored session_id = %q, want %q", got, "-opaque-session")
-	}
 }
 
 func TestHandleEnqueueBranchFallback(t *testing.T) {
@@ -1375,11 +950,8 @@ func TestHandleEnqueueBranchFallback(t *testing.T) {
 
 	// Switch to a named branch
 	branchCmd := exec.CommandContext(t.Context(), "git", "-C", repoDir, "checkout", "-b", "my-feature")
-	if out, err := branchCmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "git checkout failed: %v\n%s", err, out)
-	}
+	out, err := branchCmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 
 	// Enqueue with empty branch field
 	reqData := EnqueueRequest{
@@ -1387,9 +959,7 @@ func TestHandleEnqueueBranchFallback(t *testing.T) {
 		GitRef:   "HEAD",
 		Agent:    "test",
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1417,10 +987,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 			Agent:       "test",
 			DiffContent: largeDiff,
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	})
@@ -1433,10 +1000,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 			Agent:    "test",
 			// diff_content intentionally omitted/empty
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code, "Expected status 400, got %d: %s", w.Code, w.Body.String())
 
@@ -1457,10 +1021,7 @@ func TestHandleEnqueueLargeDirtyDiff(t *testing.T) {
 			Agent:       "test",
 			DiffContent: validDiff,
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201, got %d: %s", w.Code, w.Body.String())
 	})
@@ -1477,9 +1038,7 @@ func TestHandleListJobsByID(t *testing.T) {
 
 	t.Run("fetches specific job by ID", func(t *testing.T) {
 		// Request job 1 specifically
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job1ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job1ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1495,9 +1054,7 @@ func TestHandleListJobsByID(t *testing.T) {
 
 	t.Run("fetches middle job correctly", func(t *testing.T) {
 		// Request job 2 specifically (the middle job)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job2ID), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job2ID), nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1512,9 +1069,7 @@ func TestHandleListJobsByID(t *testing.T) {
 
 	t.Run("returns empty for non-existent job ID", func(t *testing.T) {
 		// Request a job ID that doesn't exist
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?id=99999", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?id=99999", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1523,13 +1078,11 @@ func TestHandleListJobsByID(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		assert.Empty(t, response.Jobs, "Expected 0 jobs for non-existent ID, got %d", len(response.Jobs))
+		assert.Empty(t, response.Jobs, "jobs for non-existent ID")
 	})
 
 	t.Run("returns error for invalid job ID", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?id=notanumber", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?id=notanumber", nil)
 
 		assert.GreaterOrEqual(t, w.Code, 400,
 			"expected client error for invalid id, got %d: %s",
@@ -1538,9 +1091,7 @@ func TestHandleListJobsByID(t *testing.T) {
 
 	t.Run("without id param returns all jobs", func(t *testing.T) {
 		// Request without id param should return all jobs
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -1574,10 +1125,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			Agent:        "test",
 			CustomPrompt: "Explain this codebase",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, "Expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1599,10 +1147,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			Agent:    "test",
 			// no custom_prompt - should try to resolve "prompt" as a git ref
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		// Should fail because there's no branch named "prompt", not because
 		// custom_prompt is missing
@@ -1620,10 +1165,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			Reasoning:    "fast",
 			CustomPrompt: "Quick analysis",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, "Expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1641,10 +1183,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			CustomPrompt: "Fix all bugs",
 			Agentic:      true,
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, "Expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1661,10 +1200,7 @@ func TestHandleEnqueuePromptJob(t *testing.T) {
 			Agent:        "test",
 			CustomPrompt: "Read-only review",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		require.Equal(t, http.StatusCreated, w.Code, "Expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -1808,11 +1344,7 @@ func TestResolveSingleAgentAvailability(t *testing.T) {
 			mockDir := t.TempDir()
 			for _, bin := range tt.mockBinaries {
 				name, content := mockAgentPathStub(bin)
-				if err := os.WriteFile(filepath.Join(mockDir, name), []byte(content), 0o755); err != nil {
-					require.Condition(t, func() bool {
-						return false
-					}, err)
-				}
+				require.NoError(t, os.WriteFile(filepath.Join(mockDir, name), []byte(content), 0o755))
 			}
 			os.Setenv("PATH", mockDir)
 			t.Cleanup(func() { os.Setenv("PATH", origPath) })
@@ -1855,29 +1387,19 @@ func TestHandleEnqueueWorktreeGitDirIsolation(t *testing.T) {
 	// Create a worktree
 	worktreeDir := filepath.Join(tmpDir, "worktree")
 	wtCmd := exec.CommandContext(t.Context(), "git", "-C", mainRepo, "worktree", "add", "-b", "wt-branch", worktreeDir)
-	if out, err := wtCmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "git worktree add failed: %v\n%s", err, out)
-	}
+	out, err := wtCmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 
 	// Make a new commit in the worktree so HEAD differs (commit B)
 	wtFile := filepath.Join(worktreeDir, "worktree-file.txt")
-	if err := os.WriteFile(wtFile, []byte("worktree content"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(wtFile, []byte("worktree content"), 0o644))
 	for _, args := range [][]string{
 		{"git", "-C", worktreeDir, "add", "."},
 		{"git", "-C", worktreeDir, "commit", "-m", "worktree commit"},
 	} {
 		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "%v failed: %v\n%s", args, err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%v: %s", args, out)
 	}
 	commitB := testutil.GetHeadSHA(t, worktreeDir)
 
@@ -1891,9 +1413,7 @@ func TestHandleEnqueueWorktreeGitDirIsolation(t *testing.T) {
 			GitRef:   "HEAD",
 			Agent:    "test",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 		var job storage.ReviewJob
 		testutil.DecodeJSON(t, w, &job)
@@ -1939,21 +1459,14 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 
 	// Add a second commit so we have a range
 	testFile := filepath.Join(repoDir, "second.txt")
-	if err := os.WriteFile(testFile, []byte("second"), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, err)
-	}
+	require.NoError(t, os.WriteFile(testFile, []byte("second"), 0o644))
 	for _, args := range [][]string{
 		{"git", "-C", repoDir, "add", "."},
 		{"git", "-C", repoDir, "commit", "-m", "second"},
 	} {
 		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "%v failed: %v\n%s", args, err, out)
-		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%v: %s", args, out)
 	}
 	endSHA, err := gitpkg.ResolveSHA(repoDir, "HEAD")
 	require.NoError(t, err, "resolve end SHA")
@@ -1968,10 +1481,7 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 		GitRef:   rangeRef,
 		Agent:    "test",
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -2007,10 +1517,7 @@ func TestHandleEnqueueRangeNonCommitObjectRejects(t *testing.T) {
 		GitRef:   rangeRef,
 		Agent:    "test",
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-	w := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, "expected 400, got %d: %s", w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "invalid start commit")
@@ -2036,27 +1543,25 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 	require.NotEqual(t, boundary, endSHA)
 
 	server, _, _ := newTestServer(t)
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: clone,
 		GitRef:   boundary + "^.." + endSHA,
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "is not in this clone")
 }
 
-func TestHandleListJobsIDParsing(t *testing.T) {
+func TestJobIDQueryParsing(t *testing.T) {
 	server, _, _ := newTestServer(t)
-	for _, id := range []string{"abc", "10abc", "1.5"} {
-		t.Run("invalid_id_"+id, func(t *testing.T) {
-			rr := serveHuma(t, server, http.MethodGet,
-				"/api/jobs?id="+id, nil)
-			assert.GreaterOrEqual(t, rr.Code, 400,
-				"expected client error for invalid id %q", id)
-		})
+	for _, route := range []string{"/api/jobs?id=", "/api/job/output?job_id=", "/api/comments?job_id="} {
+		for _, id := range []string{"abc", "10abc", "1.5"} {
+			t.Run(route+id, func(t *testing.T) {
+				rr := serveHuma(t, server, http.MethodGet, route+id, nil)
+				assert.GreaterOrEqual(t, rr.Code, 400, "expected client error for invalid id %q", id)
+			})
+		}
 	}
 }
 
@@ -2113,11 +1618,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 	require.NoError(t, testutil.CompleteReviewFixture(db, fixJob.ID, "test", "prompt", "fix done"))
 
 	t.Run("job_type=fix returns only fix jobs", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/jobs?job_type=fix", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?job_type=fix", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -2132,11 +1633,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 	})
 
 	t.Run("no job_type returns all jobs", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/jobs", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -2150,11 +1647,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 	})
 
 	t.Run("exclude_job_type=fix returns only non-fix jobs", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/jobs?exclude_job_type=fix", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?exclude_job_type=fix", nil)
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -2196,11 +1689,7 @@ func TestHandleListJobsJobTypeFilter(t *testing.T) {
 		`, repo.ID, skippedCommit.ID)
 		require.NoError(t, err)
 
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet, "/api/jobs?hide_classify_jobs=true", nil,
-		)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?hide_classify_jobs=true", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -2230,9 +1719,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 	seedRepoWithJobs(t, db, filepath.Join(tmpDir, "outside-repo"), 1, "outside")
 
 	t.Run("repo_prefix returns only child repos", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -2251,9 +1738,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 	t.Run("repo_prefix does not match parent directory itself", func(t *testing.T) {
 		// A repo AT the workspace path shouldn't match (must be a child)
 		seedRepoWithJobs(t, db, workspace, 1, "exact")
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -2267,9 +1752,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 
 	t.Run("repo param takes precedence over repo_prefix", func(t *testing.T) {
 		exactRepo := filepath.Join(workspace, "repo-a")
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo="+url.QueryEscape(exactRepo)+"&repo_prefix="+url.QueryEscape(workspace), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo="+url.QueryEscape(exactRepo)+"&repo_prefix="+url.QueryEscape(workspace), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -2281,9 +1764,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 	})
 
 	t.Run("repo_prefix trailing slash is normalized", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace+"/"), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(workspace+"/"), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -2297,9 +1778,7 @@ func TestHandleListJobsRepoPrefixFilter(t *testing.T) {
 	t.Run("repo_prefix with dot-dot is normalized", func(t *testing.T) {
 		// workspace/../workspace should normalize to workspace
 		dotdotPrefix := workspace + "/../" + filepath.Base(workspace)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(dotdotPrefix), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(dotdotPrefix), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -2395,16 +1874,8 @@ func TestHandleEnqueueBackupAgentUsesBackupModel(t *testing.T) {
 		gitWrapper = fmt.Appendf(nil, "#!/bin/sh\nexec %q \"$@\"\n", gitPath)
 	}
 	claudePath := filepath.Join(binDir, claudeName)
-	if err := os.WriteFile(claudePath, claudeScript, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write fake claude: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(binDir, gitName), gitWrapper, 0o755); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write git wrapper: %v", err)
-	}
+	require.NoError(t, os.WriteFile(claudePath, claudeScript, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, gitName), gitWrapper, 0o755))
 	t.Setenv("PATH", binDir)
 
 	repoDir := t.TempDir()
@@ -2424,11 +1895,7 @@ func TestHandleEnqueueBackupAgentUsesBackupModel(t *testing.T) {
 		RepoPath:  repoDir,
 		CommitSHA: headSHA,
 	}
-	req := testutil.MakeJSONRequest(
-		t, http.MethodPost, "/api/enqueue", reqData,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -2459,11 +1926,7 @@ func TestHandleEnqueueCompactReasoning(t *testing.T) {
 		JobType:      "compact",
 		// No explicit reasoning — should default to fix reasoning
 	}
-	req := testutil.MakeJSONRequest(
-		t, http.MethodPost, "/api/enqueue", reqData,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -2475,62 +1938,43 @@ func TestHandleEnqueueCompactReasoning(t *testing.T) {
 }
 
 func TestHandleEnqueueRejectsCustomReviewWithUnsupportedAgent(t *testing.T) {
-	repoDir := t.TempDir()
-	testutil.InitTestGitRepo(t, repoDir)
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repoDir, ".roborev.toml"),
-		[]byte("[review.types.custom]\ntemplate = \"custom.tmpl\"\n"),
-		0o644,
-	))
-
-	db, _ := testutil.OpenTestDBWithDir(t)
-	server := NewServer(db, config.DefaultConfig(), "")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
-		RepoPath:   repoDir,
-		GitRef:     "HEAD",
-		Agent:      "test",
-		ReviewType: "custom",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "does not support schema-constrained reviews")
-	queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
-	assert.Zero(t, queued)
-}
-
-func TestHandleEnqueueRejectsCustomReviewWithUnsupportedBackupAgent(t *testing.T) {
-	t.Parallel()
 	const primaryName = "structured-enqueue-primary"
 	agent.RegisterForTest(t, &structuredWorkerTestAgent{name: primaryName})
+	for _, tc := range []struct {
+		name, agent, backup, want string
+	}{
+		{"primary", "test", "", "does not support schema-constrained reviews"},
+		{"backup", primaryName, "test", "invalid backup agent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitTestGitRepo(t, repoDir)
+			require.NoError(t, os.WriteFile(
+				filepath.Join(repoDir, ".roborev.toml"),
+				[]byte("[review.types.custom]\ntemplate = \"custom.tmpl\"\n"),
+				0o644,
+			))
 
-	repoDir := t.TempDir()
-	testutil.InitTestGitRepo(t, repoDir)
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repoDir, ".roborev.toml"),
-		[]byte("[review.types.custom]\ntemplate = \"custom.tmpl\"\n"),
-		0o644,
-	))
+			db, _ := testutil.OpenTestDBWithDir(t)
+			cfg := config.DefaultConfig()
+			if tc.backup != "" {
+				cfg.ReviewAgent = tc.agent
+				cfg.DefaultBackupAgent = tc.backup
+			}
+			server := NewServer(db, cfg, "")
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+				RepoPath:   repoDir,
+				GitRef:     "HEAD",
+				Agent:      tc.agent,
+				ReviewType: "custom",
+			}))
 
-	db, _ := testutil.OpenTestDBWithDir(t)
-	cfg := config.DefaultConfig()
-	cfg.ReviewAgent = primaryName
-	cfg.DefaultBackupAgent = "test"
-	server := NewServer(db, cfg, "")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
-		RepoPath:   repoDir,
-		GitRef:     "HEAD",
-		Agent:      primaryName,
-		ReviewType: "custom",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "invalid backup agent")
-	queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
-	assert.Zero(t, queued)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tc.want)
+			queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
+			assert.Zero(t, queued)
+		})
+	}
 }
 
 func TestHandleEnqueueUsesConfiguredReviewReasoning(t *testing.T) {
@@ -2560,11 +2004,7 @@ func TestHandleEnqueueUsesConfiguredReviewReasoning(t *testing.T) {
 		GitRef:   "HEAD",
 		Agent:    "test",
 	}
-	req := testutil.MakeJSONRequest(
-		t, http.MethodPost, "/api/enqueue", reqData,
-	)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 	require.Equal(t, http.StatusCreated, w.Code, "expected 201, got %d: %s", w.Code, w.Body.String())
 
@@ -2591,14 +2031,12 @@ func TestHandleEnqueueRejectsMalformedRepoConfigWithExplicitReasoning(t *testing
 		require.NoError(t, server.Close())
 	})
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:  repoDir,
 		GitRef:    "HEAD",
 		Agent:     "test",
 		Reasoning: "fast",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "resolve workflow config:")
@@ -2642,13 +2080,11 @@ func TestHandleEnqueueUsesWorktreeConfigWhenPresent(t *testing.T) {
 		require.NoError(t, server.Close())
 	})
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: worktreeDir,
 		GitRef:   "HEAD",
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -2672,10 +2108,7 @@ func TestHandleListJobsSlashNormalization(t *testing.T) {
 	seedRepoWithJobs(t, db, filepath.ToSlash(tmpDir)+"/other-c", 1, "sc")
 
 	t.Run("forward-slash prefix matches stored paths", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/jobs?repo_prefix="+url.QueryEscape(ws), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/jobs?repo_prefix="+url.QueryEscape(ws), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var resp struct {
@@ -2701,9 +2134,7 @@ func TestHandleEnqueueMinSeverity(t *testing.T) {
 			Agent:       "test",
 			MinSeverity: "HIGH",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
 
 		jobs, err := db.ListJobs("", "", 0, 0)
@@ -2722,9 +2153,7 @@ func TestHandleEnqueueMinSeverity(t *testing.T) {
 			Agent:       "test",
 			MinSeverity: "bogus",
 		}
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid min_severity")
 	})
@@ -2845,9 +2274,7 @@ func TestListJobsOmitPrompt(t *testing.T) {
 func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 	enqueue := func(t *testing.T, server *Server, reqData EnqueueRequest) *httptest.ResponseRecorder {
 		t.Helper()
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 		return w
 	}
 
@@ -3008,9 +2435,7 @@ func TestHandleListJobsByIDWithArchivedReview(t *testing.T) {
 	require.NoError(t, archiveErr)
 	_, err := db.GetReviewByJobID(job.ID)
 	require.ErrorIs(t, err, storage.ErrLegacyReviewMigration)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job.ID), nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/jobs?id=%d", job.ID), nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var response struct {
 		Jobs []storage.ReviewJob `json:"jobs"`

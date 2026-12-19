@@ -279,7 +279,7 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 	}
 	issue.Comments = append(issue.Comments, dupRoot)
 
-	stats, err := server.findingStats(t.Context(), storage.SummaryOptions{Since: cutoff.Add(-2 * time.Hour), AsOf: cutoff}, "severity")
+	stats, err := server.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, storage.SummaryOptions{Since: cutoff.Add(-2 * time.Hour), AsOf: cutoff}, "severity")
 	require.NoError(t, err)
 	require.NotNil(t, stats.Kata)
 	a := assert.New(t)
@@ -298,7 +298,7 @@ func TestFindingSummaryHistoricalCutoffRootDuplicatesAndEdits(t *testing.T) {
 	issue.Comments[0].EditedAt = &editedAfter
 	issue.Comments = append(issue.Comments[:1], issue.Comments[2]) // root 0 (edited to :1) + reply targeting root 0
 
-	editedStats, err := server.findingStats(t.Context(), storage.SummaryOptions{Since: cutoff.Add(-2 * time.Hour), AsOf: cutoff}, "severity")
+	editedStats, err := server.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, storage.SummaryOptions{Since: cutoff.Add(-2 * time.Hour), AsOf: cutoff}, "severity")
 	require.NoError(t, err)
 	require.NotNil(t, editedStats.Kata)
 	a.Equal("unavailable", editedStats.Kata.State)
@@ -315,7 +315,7 @@ func TestFindingSummaryKataCancellationAndDegradation(t *testing.T) {
 	enqueueCompletedInsightsReviewJob(t, db, repo.ID, "base..head", "main", storage.JobTypeReview, failingInsightsOutput("Optional operation may need a retry"))
 
 	t.Run("disabled kata leaves coverage nil", func(t *testing.T) {
-		stats, err := s.findingStats(t.Context(), storage.SummaryOptions{}, "severity")
+		stats, err := s.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, storage.SummaryOptions{}, "severity")
 		require.NoError(t, err)
 		assert.Nil(t, stats.Kata)
 	})
@@ -325,7 +325,7 @@ func TestFindingSummaryKataCancellationAndDegradation(t *testing.T) {
 			return storage.FindingKataReview{}, errors.New("provider unavailable")
 		}
 		t.Cleanup(func() { s.findingKataReader = nil })
-		stats, err := s.findingStats(t.Context(), storage.SummaryOptions{}, "severity")
+		stats, err := s.findingStatsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, storage.SummaryOptions{}, "severity")
 		require.NoError(t, err)
 		require.NotNil(t, stats.Kata)
 		assert.Equal(t, "unavailable", stats.Kata.State)
@@ -345,7 +345,7 @@ func TestFindingSummaryKataCancellationAndDegradation(t *testing.T) {
 			return storage.FindingKataReview{}, readerCtxErr
 		}
 		t.Cleanup(func() { s.findingKataReader = nil })
-		_, err := s.findingStats(ctx, storage.SummaryOptions{}, "severity")
+		_, err := s.findingStatsWithBudget(ctx, ctx, &findingKataProbe{}, storage.SummaryOptions{}, "severity")
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorIs(t, readerCtxErr, context.Canceled)
 		assert.Equal(t, 1, calls)

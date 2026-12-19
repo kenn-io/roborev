@@ -21,21 +21,6 @@ type ConfigGetter interface {
 	Config() *config.Config
 }
 
-// StaticConfig wraps a config for use without hot-reloading (e.g., in tests)
-type StaticConfig struct {
-	cfg *config.Config
-}
-
-// NewStaticConfig creates a ConfigGetter that always returns the same config
-func NewStaticConfig(cfg *config.Config) *StaticConfig {
-	return &StaticConfig{cfg: cfg}
-}
-
-// Config returns the static config
-func (sc *StaticConfig) Config() *config.Config {
-	return sc.cfg
-}
-
 // ConfigWatcher watches config.toml for changes and reloads configuration.
 //
 // Hot-reloadable settings take effect immediately: default_agent, job_timeout,

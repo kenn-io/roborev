@@ -117,18 +117,11 @@ func (s *Server) fetchInsightsReviews(
 	return reviews, nil
 }
 
-// fetchPriorInsights walks completed insights runs for repoRoot newest-first
-// and selects the newest matching run (by anchored prompt scope header, or
-// branch column for legacy runs) that produced a guideline suggestion. If no
-// matching run produced a suggestion, it falls back to the latest matching run.
-func (s *Server) fetchPriorInsights(
-	ctx context.Context, repoRoot, branch string, since, asOf time.Time,
-) (*prompt.InsightsPrior, error) {
-	kataBudgetCtx, cancel := context.WithTimeout(ctx, findingKataReadBudget)
-	defer cancel()
-	return s.fetchPriorInsightsWithBudget(ctx, kataBudgetCtx, &findingKataProbe{}, repoRoot, branch, since, asOf)
-}
-
+// fetchPriorInsightsWithBudget walks completed insights runs for repoRoot
+// newest-first and selects the newest matching run (by anchored prompt scope
+// header, or branch column for legacy runs) that produced a guideline
+// suggestion. If no matching run produced a suggestion, it falls back to the
+// latest matching run.
 func (s *Server) fetchPriorInsightsWithBudget(
 	ctx, kataBudgetCtx context.Context,
 	kataProbe *findingKataProbe,

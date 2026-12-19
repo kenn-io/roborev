@@ -151,9 +151,7 @@ func newSearchHTTPServer(t *testing.T, search reviewSearcher) *Server {
 }
 
 func executeSearch(ctx context.Context, server *Server, values url.Values) *httptest.ResponseRecorder {
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/search?"+values.Encode(), nil)
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	recorder := serve(server, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/search?"+values.Encode(), nil))
 	return recorder
 }
 
@@ -564,9 +562,7 @@ func TestRerunWakesSearchReconcilerToDropTheDeletedReview(t *testing.T) {
 	_, err = db.FailJob(job.ID, "", "some error")
 	require.NoError(t, err)
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Len(t, reconciler.jobs, 1)

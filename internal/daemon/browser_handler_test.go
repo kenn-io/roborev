@@ -983,20 +983,10 @@ func TestBrowserHandlerRemoteSessionRejectsPanelCancellation(t *testing.T) {
 			server, db, tempDir := newTestServer(t)
 			repo, err := db.GetOrCreateRepo(tempDir)
 			require.NoError(t, err)
-			runUUID := testUUID("remote-safe-panel-run")
-			members, synth, err := db.EnqueuePanelRun(
-				[]storage.EnqueueOpts{{
-					RepoID: repo.ID, GitRef: "base..head", Agent: "test",
-					JobType: storage.JobTypeRange, PanelRunUUID: &runUUID,
-					PanelRole: storage.PanelRoleMember, PanelName: "review",
-					PanelMemberName: "default",
-				}},
-				storage.EnqueueOpts{
-					RepoID: repo.ID, GitRef: "base..head", Agent: "test",
-					PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis,
-					PanelName: "review",
-				},
-			)
+			members, synth, err := db.EnqueuePanelRun(panelRunOpts(storage.EnqueueOpts{
+				RepoID: repo.ID, GitRef: "base..head", Agent: "test",
+				JobType: storage.JobTypeRange, PanelName: "review",
+			}, 1))
 			require.NoError(t, err)
 			require.Len(t, members, 1)
 			jobID := members[0].ID
@@ -1113,20 +1103,11 @@ func TestBrowserHandlerRemoteSessionRejectsPrivilegedPanelMembers(t *testing.T) 
 			server, db, tempDir := newTestServer(t)
 			repo, err := db.GetOrCreateRepo(tempDir)
 			require.NoError(t, err)
-			runUUID := testUUID("remote-panel-run")
-			members, synth, err := db.EnqueuePanelRun(
-				[]storage.EnqueueOpts{{
-					RepoID: repo.ID, GitRef: "base..head", Agent: "test",
-					JobType: storage.JobTypeRange, Agentic: true,
-					PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember,
-					PanelName: "review", PanelMemberName: "security",
-				}},
-				storage.EnqueueOpts{
-					RepoID: repo.ID, GitRef: "base..head", Agent: "test",
-					PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis,
-					PanelName: "review",
-				},
-			)
+			memberOpts, synthOpts := panelRunOpts(storage.EnqueueOpts{
+				RepoID: repo.ID, GitRef: "base..head", Agent: "test", PanelName: "review",
+			}, 1)
+			memberOpts[0].JobType, memberOpts[0].Agentic = storage.JobTypeRange, true
+			members, synth, err := db.EnqueuePanelRun(memberOpts, synthOpts)
 			require.NoError(t, err)
 			require.Len(t, members, 1)
 			startState := storage.JobStatusQueued

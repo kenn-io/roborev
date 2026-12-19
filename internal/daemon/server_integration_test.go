@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -48,10 +47,7 @@ func TestHandleEnqueueReviewTypeNormalization(t *testing.T) {
 				Agent:      "test",
 				ReviewType: tt.reviewType,
 			}
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData)
-			w := httptest.NewRecorder()
-
-			server.httpServer.Handler.ServeHTTP(w, req)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 			require.Equal(t, tt.wantCode, w.Code, "status=%d, want %d; body=%s", w.Code, tt.wantCode, w.Body.String())
 

@@ -62,9 +62,7 @@ func TestShutdownEndpointSignalsGracefulShutdown(t *testing.T) {
 	default:
 	}
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/shutdown", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodPost, "/api/shutdown", nil)
 
 	assert.Equal(http.StatusOK, w.Code)
 	var body struct {
@@ -89,9 +87,7 @@ func TestShutdownEndpointSignalsGracefulShutdown(t *testing.T) {
 func TestShutdownEndpointRejectsGet(t *testing.T) {
 	server := setupTestServer(t)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/shutdown", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodGet, "/api/shutdown", nil)
 
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	select {

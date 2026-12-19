@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json/jsontext"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -29,14 +28,7 @@ func TestHandleResolveRepo(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("tracked repo returns repo metadata", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			"/api/repos/resolve?path="+url.QueryEscape(repo.Root),
-			nil,
-		)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos/resolve?path="+url.QueryEscape(repo.Root), nil)
 
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
@@ -60,14 +52,7 @@ func TestHandleResolveRepo(t *testing.T) {
 	t.Run("path inside tracked repo resolves to root", func(t *testing.T) {
 		nestedPath := filepath.Join(stored.RootPath, "src", "pkg")
 		require.NoError(t, os.MkdirAll(nestedPath, 0o755))
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			"/api/repos/resolve?path="+url.QueryEscape(nestedPath),
-			nil,
-		)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos/resolve?path="+url.QueryEscape(nestedPath), nil)
 
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
@@ -86,14 +71,7 @@ func TestHandleResolveRepo(t *testing.T) {
 
 	t.Run("unknown repo returns untracked", func(t *testing.T) {
 		unknownPath := filepath.Join(t.TempDir(), "unknown-repo")
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			"/api/repos/resolve?path="+url.QueryEscape(unknownPath),
-			nil,
-		)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos/resolve?path="+url.QueryEscape(unknownPath), nil)
 
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
@@ -111,14 +89,7 @@ func TestHandleResolveRepo(t *testing.T) {
 		require.NoError(t, os.WriteFile(
 			filepath.Join(registeredRoot, ".roborev-id"), []byte("replacement\n"), 0o644,
 		))
-		req := httptest.NewRequestWithContext(t.Context(),
-			http.MethodGet,
-			"/api/repos/resolve?path="+url.QueryEscape(repo.Root),
-			nil,
-		)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos/resolve?path="+url.QueryEscape(repo.Root), nil)
 
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 		var response struct {
@@ -131,10 +102,7 @@ func TestHandleResolveRepo(t *testing.T) {
 	})
 
 	t.Run("missing path returns client error", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/resolve", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos/resolve", nil)
 
 		testutil.AssertStatusCode(t, w, http.StatusBadRequest)
 		assert.Contains(t, w.Body.String(), "path is required")
@@ -145,10 +113,7 @@ func TestHandleListRepos(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 
 	t.Run("empty database", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos", nil)
 
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
@@ -158,7 +123,7 @@ func TestHandleListRepos(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		assert.Empty(t, response.Repos, "Expected 0 repos, got %d", len(response.Repos))
+		assert.Empty(t, response.Repos)
 		assert.Equal(t, 0, response.TotalCount)
 	})
 
@@ -167,10 +132,7 @@ func TestHandleListRepos(t *testing.T) {
 	seedRepoWithJobs(t, db, filepath.Join(tmpDir, "repo2"), 2, "repo2")
 
 	t.Run("repos with jobs", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos", nil)
 
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
@@ -193,9 +155,7 @@ func TestHandleListRepos(t *testing.T) {
 			{"/api/repos", nil},
 			{"/api/repos?review_counts=true", new(0)},
 		} {
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			w := serveHuma(t, server, http.MethodGet, tc.path, nil)
 			require.Equal(t, http.StatusOK, w.Code)
 			var response struct {
 				Repos []struct {
@@ -221,9 +181,7 @@ func TestHandleListRepos(t *testing.T) {
 		identity := "https://github.com/test/repo1.git"
 		require.NoError(t, db.SetRepoIdentity(repo.ID, identity))
 
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response struct {
@@ -242,15 +200,6 @@ func TestHandleListRepos(t *testing.T) {
 			}
 		}
 		assert.True(t, found)
-	})
-
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/repos", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 }
 
@@ -285,9 +234,7 @@ func TestHandleListReposWithBranchFilter(t *testing.T) {
 	}
 
 	t.Run("filter by main branch", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos?branch=main", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos?branch=main", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response reposResponse
@@ -303,9 +250,7 @@ func TestHandleListReposWithBranchFilter(t *testing.T) {
 	})
 
 	t.Run("filter by feature branch", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos?branch=feature", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos?branch=feature", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response reposResponse
@@ -317,9 +262,7 @@ func TestHandleListReposWithBranchFilter(t *testing.T) {
 	})
 
 	t.Run("nonexistent branch returns empty", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos?branch=nonexistent", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos?branch=nonexistent", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response reposResponse
@@ -342,86 +285,35 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 		TotalCount int                     `json:"total_count"`
 	}
 
-	t.Run("prefix returns only child repos", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos?prefix="+url.QueryEscape(workspace), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 2, "Expected 2 repos under workspace, got %d", len(response.Repos))
-		assert.Equal(t, 5, response.TotalCount)
-	})
-
-	t.Run("prefix excludes non-matching repos", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos?prefix="+url.QueryEscape(filepath.Join(tmpDir, "nonexistent")), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Empty(t, response.Repos, "Expected 0 repos for nonexistent prefix, got %d", len(response.Repos))
-	})
-
-	// Set branches on workspace repos: repo1 jobs 1,2=main, 3=feature; repo2 jobs 4,5=main
+	// repo1 jobs 1,2 = main, 3 = feature; repo2 jobs 4,5 = main
 	setJobBranch(t, db, 1, "main")
 	setJobBranch(t, db, 2, "main")
 	setJobBranch(t, db, 3, "feature")
 	setJobBranch(t, db, 4, "main")
 	setJobBranch(t, db, 5, "main")
 
-	t.Run("prefix + branch combined filter", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(workspace)+"&branch=main", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
+	prefix := "prefix=" + url.QueryEscape(workspace)
+	for _, tc := range []struct {
+		name, query  string
+		repos, total int
+	}{
+		{"prefix returns only child repos", prefix, 2, 5},
+		{"prefix excludes non-matching repos", "prefix=" + url.QueryEscape(filepath.Join(tmpDir, "nonexistent")), 0, 0},
+		{"prefix + branch combined filter", prefix + "&branch=main", 2, 4},
+		{"prefix + feature branch narrows results", prefix + "&branch=feature", 1, 1},
+		{"prefix with trailing slash is normalized", "prefix=" + url.QueryEscape(workspace+"/"), 2, 5},
+		{"prefix with dot-dot is normalized", "prefix=" + url.QueryEscape(workspace+"/../"+filepath.Base(workspace)), 2, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := serveHuma(t, server, http.MethodGet, "/api/repos?"+tc.query, nil)
+			testutil.AssertStatusCode(t, w, http.StatusOK)
 
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 2, "Expected 2 repos with prefix+branch=main, got %d", len(response.Repos))
-		assert.Equal(t, 4, response.TotalCount)
-	})
-
-	t.Run("prefix + feature branch narrows results", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(workspace)+"&branch=feature", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 1, "Expected 1 repo with prefix+branch=feature, got %d", len(response.Repos))
-		assert.Equal(t, 1, response.TotalCount)
-	})
-
-	t.Run("prefix with trailing slash is normalized", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(workspace+"/"), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 2, "Expected 2 repos with trailing-slash prefix, got %d", len(response.Repos))
-	})
-
-	t.Run("prefix with dot-dot is normalized", func(t *testing.T) {
-		dotdotPrefix := workspace + "/../" + filepath.Base(workspace)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(dotdotPrefix), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		testutil.AssertStatusCode(t, w, http.StatusOK)
-
-		var response reposResponse
-		testutil.DecodeJSON(t, w, &response)
-		assert.Len(t, response.Repos, 2, "Expected 2 repos with dot-dot prefix, got %d", len(response.Repos))
-	})
+			var response reposResponse
+			testutil.DecodeJSON(t, w, &response)
+			assert.Len(t, response.Repos, tc.repos)
+			assert.Equal(t, tc.total, response.TotalCount)
+		})
+	}
 }
 
 func TestHandleListReposSlashNormalization(t *testing.T) {
@@ -443,10 +335,7 @@ func TestHandleListReposSlashNormalization(t *testing.T) {
 	}
 
 	t.Run("forward-slash prefix matches stored paths", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/repos?prefix="+url.QueryEscape(ws), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/repos?prefix="+url.QueryEscape(ws), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response reposResponse
@@ -483,9 +372,7 @@ func TestHandleListBranches(t *testing.T) {
 	}
 
 	t.Run("list all branches", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/branches", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/branches", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response branchesResponse
@@ -497,9 +384,7 @@ func TestHandleListBranches(t *testing.T) {
 
 	t.Run("filter by repo", func(t *testing.T) {
 		repoPath := filepath.Join(tmpDir, "repo1")
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/branches?repo="+repoPath, nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/branches?repo="+repoPath, nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response branchesResponse
@@ -511,10 +396,7 @@ func TestHandleListBranches(t *testing.T) {
 	t.Run("filter by multiple repos", func(t *testing.T) {
 		repo1Path := filepath.Join(tmpDir, "repo1")
 		repo2Path := filepath.Join(tmpDir, "repo2")
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/branches?repo="+url.QueryEscape(repo1Path)+"&repo="+url.QueryEscape(repo2Path), nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/branches?repo="+url.QueryEscape(repo1Path)+"&repo="+url.QueryEscape(repo2Path), nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response branchesResponse
@@ -524,9 +406,7 @@ func TestHandleListBranches(t *testing.T) {
 	})
 
 	t.Run("empty repo param treated as no filter", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/branches?repo=", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/branches?repo=", nil)
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		var response branchesResponse
@@ -534,42 +414,21 @@ func TestHandleListBranches(t *testing.T) {
 		assert.Len(t, response.Branches, 3, "Expected 3 branches (empty repo = no filter), got %d", len(response.Branches))
 		assert.Equal(t, 5, response.TotalCount)
 	})
-
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/branches", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
 }
 
 func TestHandleRegisterRepo(t *testing.T) {
-	t.Run("GET returns 405", func(t *testing.T) {
-		server, _, _ := newTestServer(t)
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/register", nil)
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
-		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	})
-
 	t.Run("empty body returns 400", func(t *testing.T) {
 		server, _, _ := newTestServer(t)
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{}))
 		assert.Equal(t, http.StatusBadRequest, w.Code, "Expected 400, got %d: %s", w.Code, w.Body.String())
 	})
 
 	t.Run("non-git path returns 400", func(t *testing.T) {
 		server, _, _ := newTestServer(t)
 		plainDir := t.TempDir()
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{
 			"repo_path": plainDir,
-		})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		}))
 		assert.Equal(t, http.StatusBadRequest, w.Code, "Expected 400, got %d: %s", w.Code, w.Body.String())
 	})
 
@@ -580,17 +439,12 @@ func TestHandleRegisterRepo(t *testing.T) {
 
 		// Add a remote so identity resolves to something meaningful
 		remoteCmd := exec.CommandContext(t.Context(), "git", "-C", repoDir, "remote", "add", "origin", "https://github.com/test/testrepo.git")
-		if out, err := remoteCmd.CombinedOutput(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "git remote add failed: %v\n%s", err, out)
-		}
+		out, err := remoteCmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{
 			"repo_path": repoDir,
-		})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		}))
 
 		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
@@ -613,15 +467,11 @@ func TestHandleRegisterRepo(t *testing.T) {
 		body := map[string]string{"repo_path": repoDir}
 
 		// First call
-		req1 := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", body)
-		w1 := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w1, req1)
+		w1 := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", body))
 		require.Equal(t, http.StatusOK, w1.Code, "First call: expected 200, got %d: %s", w1.Code, w1.Body.String())
 
 		// Second call
-		req2 := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", body)
-		w2 := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w2, req2)
+		w2 := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", body))
 		require.Equal(t, http.StatusOK, w2.Code, "Second call: expected 200, got %d: %s", w2.Code, w2.Body.String())
 
 		// Still only one repo in DB

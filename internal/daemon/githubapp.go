@@ -200,9 +200,3 @@ func parsePrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
 func base64URLEncode(data []byte) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }
-
-// base64URLDecode decodes base64url data (with or without padding).
-func base64URLDecode(s string) ([]byte, error) {
-	// RawURLEncoding handles no-padding; also handle padded input
-	return base64.RawURLEncoding.DecodeString(s)
-}

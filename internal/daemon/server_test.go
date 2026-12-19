@@ -110,15 +110,9 @@ func setJobStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobS
 	}
 	res, err := db.ExecContext(t.Context(), query, jobID)
 	require.NoError(t, err, "failed to set job status")
-	if rows, err := res.RowsAffected(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to get rows affected: %v", err)
-	} else if rows != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected 1 row affected when setting job status, got %d", rows)
-	}
+	rows, err := res.RowsAffected()
+	require.NoError(t, err, "failed to get rows affected")
+	require.EqualValues(t, 1, rows, "rows affected when setting job status")
 }
 
 // createTestJob is a helper to reduce boilerplate for creating a test repo, commit, and job.
@@ -712,11 +706,8 @@ func seedRepoWithJobs(t *testing.T, db *storage.DB, repoPath string, jobCount in
 // setJobBranch directly updates a job's branch in the DB (for test setup).
 func setJobBranch(t *testing.T, db *storage.DB, jobID int64, branch string) {
 	t.Helper()
-	if _, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = ? WHERE id = ?", branch, jobID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "setJobBranch failed: %v", err)
-	}
+	_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = ? WHERE id = ?", branch, jobID)
+	require.NoError(t, err)
 }
 
 func TestGetMachineID(t *testing.T) {
