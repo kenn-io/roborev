@@ -182,28 +182,12 @@ func TestJobLogWriter(t *testing.T) {
 		defer w.Close()
 
 		n, err := w.Write([]byte("line 1\n"))
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Write error: %v", err)
-		}
-		if n != 7 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Write returned %d, want 7", n)
-		}
+		require.NoError(t, err, "Write error")
+		assert.Equal(t, 7, n, "Write returned %d, want 7", n)
 
 		n, err = w.Write([]byte("line 2\n"))
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Write error: %v", err)
-		}
-		if n != 7 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Write returned %d, want 7", n)
-		}
+		require.NoError(t, err, "Write error")
+		assert.Equal(t, 7, n, "Write returned %d, want 7", n)
 
 		if err := w.Close(); err != nil {
 			require.Condition(t, func() bool {
@@ -211,11 +195,7 @@ func TestJobLogWriter(t *testing.T) {
 			}, "Close: %v", err)
 		}
 		data, _ := os.ReadFile(JobLogPath(200))
-		if string(data) != "line 1\nline 2\n" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "contents = %q", data)
-		}
+		assert.Equal(t, "line 1\nline 2\n", string(data), "contents = %q", data)
 	})
 
 	t.Run("append_mode_preserves_existing_log", func(t *testing.T) {
@@ -352,16 +332,8 @@ func TestJobLogWriter(t *testing.T) {
 		}
 
 		data, err := os.ReadFile(JobLogPath(201))
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ReadFile: %v", err)
-		}
-		if string(data) != "line 1\nline 2\n" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "contents = %q, want %q", data, "line 1\nline 2\n")
-		}
+		require.NoError(t, err, "ReadFile")
+		assert.Equal(t, "line 1\nline 2\n", string(data), "contents = %q, want %q", data, "line 1\nline 2\n")
 	})
 
 	t.Run("flushes_buffer_on_close_after_recovery", func(t *testing.T) {
@@ -403,16 +375,8 @@ func TestJobLogWriter(t *testing.T) {
 		}
 
 		data, err := os.ReadFile(JobLogPath(202))
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ReadFile: %v", err)
-		}
-		if string(data) != "buffered\n" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "contents = %q, want %q", data, "buffered\n")
-		}
+		require.NoError(t, err, "ReadFile")
+		assert.Equal(t, "buffered\n", string(data), "contents = %q, want %q", data, "buffered\n")
 	})
 
 	t.Run("writes_log_before_companion_failure", func(t *testing.T) {
@@ -433,16 +397,8 @@ func TestJobLogWriter(t *testing.T) {
 		}
 
 		data, err := os.ReadFile(JobLogPath(203))
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ReadFile: %v", err)
-		}
-		if string(data) != "persist me\n" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "contents = %q, want %q", data, "persist me\n")
-		}
+		require.NoError(t, err, "ReadFile")
+		assert.Equal(t, "persist me\n", string(data), "contents = %q, want %q", data, "persist me\n")
 	})
 
 	t.Run("partial_direct_write_buffers_only_suffix", func(t *testing.T) {
@@ -484,11 +440,7 @@ func TestJobLogWriter(t *testing.T) {
 		w.buf.WriteString("abcdef")
 
 		err := w.flushBufferedLocked()
-		if err == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected flush error")
-		}
+		require.Error(t, err)
 		if got := pw.String(); got != "abc" {
 			require.Condition(t, func() bool {
 				return false
@@ -519,11 +471,7 @@ func TestJobLogWriter(t *testing.T) {
 		w.buf.WriteString("tail")
 
 		err := w.flushBufferedLocked()
-		if err == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected flush error")
-		}
+		require.Error(t, err)
 		if got := pw.String(); got != "NOT" {
 			require.Condition(t, func() bool {
 				return false
@@ -586,59 +534,31 @@ func TestReadJobLog(t *testing.T) {
 
 	t.Run("existing", func(t *testing.T) {
 		f := openJobLog(300)
-		if f == nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "openJobLog returned nil")
-		}
+		require.NotNil(t, f, "openJobLog returned nil")
 		_, _ = f.WriteString("log content")
 		f.Close()
 
 		data, err := ReadJobLog(300)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ReadJobLog: %v", err)
-		}
-		if string(data) != "log content" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "contents = %q, want %q", data, "log content")
-		}
+		require.NoError(t, err, "ReadJobLog")
+		assert.Equal(t, "log content", string(data), "contents = %q, want %q", data, "log content")
 	})
 
 	t.Run("missing", func(t *testing.T) {
 		_, err := ReadJobLog(999)
-		if err == nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ReadJobLog should error for missing file")
-		}
+		assert.Error(t, err, "ReadJobLog should error for missing file")
 	})
 }
 
 func TestJobLogExists(t *testing.T) {
 	setupTestEnv(t)
 
-	if JobLogExists(400) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "should not exist before creation")
-	}
+	assert.False(t, JobLogExists(400), "should not exist before creation")
 
 	f := openJobLog(400)
-	if f == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "openJobLog returned nil")
-	}
+	require.NotNil(t, f, "openJobLog returned nil")
 	f.Close()
 
-	if !JobLogExists(400) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "should exist after creation")
-	}
+	assert.True(t, JobLogExists(400), "should exist after creation")
 }
 
 func TestParseJobIDFromLogName(t *testing.T) {
@@ -659,12 +579,7 @@ func TestParseJobIDFromLogName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			id, ok := ParseJobIDFromLogName(tt.input)
-			if id != tt.wantID || ok != tt.wantOK {
-				assert.Condition(t, func() bool {
-					return false
-				}, "ParseJobIDFromLogName(%q) = (%d, %v), want (%d, %v)",
-					tt.input, id, ok, tt.wantID, tt.wantOK)
-			}
+			assert.False(t, id != tt.wantID || ok != tt.wantOK, "ParseJobIDFromLogName(%q) = (%d, %v), want (%d, %v)", tt.input, id, ok, tt.wantID, tt.wantOK)
 		})
 	}
 }

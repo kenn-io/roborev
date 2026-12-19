@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -54,21 +53,13 @@ func TestHandleStatus(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		var status storage.DaemonStatus
 		testutil.DecodeJSON(t, w, &status)
 
 		// Version should be set (non-empty)
-		if status.Version == "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected Version to be set in status response")
-		}
+		assert.NotEmpty(t, status.Version)
 	})
 
 	t.Run("wrong method fails", func(t *testing.T) {
@@ -77,11 +68,7 @@ func TestHandleStatus(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 405 for POST, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 
 	t.Run("returns max_workers from pool not config", func(t *testing.T) {
@@ -95,11 +82,7 @@ func TestHandleStatus(t *testing.T) {
 
 		// MaxWorkers should match the pool size (config default), not a potentially reloaded config value
 		expectedWorkers := config.DefaultConfig().MaxWorkers
-		if status.MaxWorkers != expectedWorkers {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected MaxWorkers %d from pool, got %d", expectedWorkers, status.MaxWorkers)
-		}
+		assert.Equal(t, expectedWorkers, status.MaxWorkers)
 	})
 
 	t.Run("includes queue paused state", func(t *testing.T) {
@@ -125,11 +108,7 @@ func TestHandleStatus(t *testing.T) {
 		testutil.DecodeJSON(t, w, &status)
 
 		// ConfigReloadedAt should be empty when no reload has occurred
-		if status.ConfigReloadedAt != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected ConfigReloadedAt to be empty initially, got %q", status.ConfigReloadedAt)
-		}
+		assert.Empty(t, status.ConfigReloadedAt)
 	})
 }
 
@@ -164,29 +143,13 @@ func TestHandlePing(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		var ping PingInfo
 		testutil.DecodeJSON(t, w, &ping)
-		if ping.Service != daemonServiceName {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected service %q, got %q", daemonServiceName, ping.Service)
-		}
-		if ping.Version == "" {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected ping version to be set")
-		}
-		if ping.PID == 0 {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected ping PID to be set")
-		}
+		require.Equal(t, daemonServiceName, ping.Service)
+		require.NotEmpty(t, ping.Version)
+		require.NotEqual(t, 0, ping.PID)
 	})
 
 	t.Run("wrong method fails", func(t *testing.T) {
@@ -195,11 +158,7 @@ func TestHandlePing(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusMethodNotAllowed {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected status 405, got %d", w.Code)
-		}
+		require.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 }
 
@@ -422,11 +381,7 @@ func TestHandleRerunJob(t *testing.T) {
 
 	// Create a repo
 	repo, err := db.GetOrCreateRepo(tmpDir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 
 	t.Run("rerun failed job", func(t *testing.T) {
 		commit, _ := db.GetOrCreateCommit(repo.ID, "rerun-failed", "Author", "Subject", time.Now())
@@ -439,23 +394,11 @@ func TestHandleRerunJob(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		updated, err := db.GetJobByID(job.ID)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetJobByID failed: %v", err)
-		}
-		if updated.Status != storage.JobStatusQueued {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 'queued', got '%s'", updated.Status)
-		}
+		require.NoError(t, err, "GetJobByID failed")
+		assert.Equal(t, storage.JobStatusQueued, updated.Status)
 	})
 
 	t.Run("rerun request is idempotent", func(t *testing.T) {
@@ -494,23 +437,11 @@ func TestHandleRerunJob(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		updated, err := db.GetJobByID(job.ID)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetJobByID failed: %v", err)
-		}
-		if updated.Status != storage.JobStatusQueued {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 'queued', got '%s'", updated.Status)
-		}
+		require.NoError(t, err, "GetJobByID failed")
+		assert.Equal(t, storage.JobStatusQueued, updated.Status)
 	})
 
 	t.Run("rerun canceled job waits for worker teardown", func(t *testing.T) {
@@ -562,23 +493,11 @@ func TestHandleRerunJob(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		updated, err := db.GetJobByID(job.ID)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetJobByID failed: %v", err)
-		}
-		if updated.Status != storage.JobStatusQueued {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 'queued', got '%s'", updated.Status)
-		}
+		require.NoError(t, err, "GetJobByID failed")
+		assert.Equal(t, storage.JobStatusQueued, updated.Status)
 	})
 
 	t.Run("rerun reevaluates implicit effective model", func(t *testing.T) {
@@ -742,11 +661,7 @@ func TestHandleRerunJob(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusNotFound {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 404 for queued job, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("rerun with invalid worktree path fails", func(t *testing.T) {
@@ -796,11 +711,7 @@ func TestHandleRerunJob(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusNotFound {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 404 for nonexistent job, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("rerun with missing job_id fails", func(t *testing.T) {
@@ -809,11 +720,7 @@ func TestHandleRerunJob(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusUnprocessableEntity {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 422 for missing job_id, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
 	})
 
 	t.Run("rerun with invalid method fails", func(t *testing.T) {
@@ -822,11 +729,7 @@ func TestHandleRerunJob(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 405 for GET, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 }
 
@@ -1134,17 +1037,9 @@ func TestHandleAddCommentToJobStates(t *testing.T) {
 
 	// Create repo and commit
 	repo, err := db.GetOrCreateRepo(filepath.Join(tmpDir, "test-repo"))
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 	commit, err := db.GetOrCreateCommit(repo.ID, "abc123", "Author", "Test commit", time.Now())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateCommit failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateCommit failed")
 
 	testCases := []struct {
 		name   string
@@ -1161,11 +1056,7 @@ func TestHandleAddCommentToJobStates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Create a job
 			job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test-agent"})
-			if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "EnqueueJob failed: %v", err)
-			}
+			require.NoError(t, err, "EnqueueJob failed")
 
 			// Set job to desired state
 			if tc.status != "" {
@@ -1183,20 +1074,12 @@ func TestHandleAddCommentToJobStates(t *testing.T) {
 
 			server.httpServer.Handler.ServeHTTP(w, req)
 
-			if w.Code != http.StatusCreated {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected status 201, got %d: %s", w.Code, w.Body.String())
-			}
+			assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201, got %d: %s", w.Code, w.Body.String())
 
 			// Verify response contains the comment
 			var resp storage.Response
 			testutil.DecodeJSON(t, w, &resp)
-			if resp.Responder != "test-user" {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected responder 'test-user', got %q", resp.Responder)
-			}
+			assert.Equal(t, "test-user", resp.Responder)
 		})
 	}
 }
@@ -1216,16 +1099,8 @@ func TestHandleAddCommentToNonExistentJob(t *testing.T) {
 
 	server.httpServer.Handler.ServeHTTP(w, req)
 
-	if w.Code != http.StatusNotFound {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected status 404, got %d: %s", w.Code, w.Body.String())
-	}
-	if !strings.Contains(w.Body.String(), "job not found") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected 'job not found' error, got: %s", w.Body.String())
-	}
+	assert.Equal(t, http.StatusNotFound, w.Code, "Expected status 404, got %d: %s", w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "job not found")
 }
 
 // TestHandleAddCommentWithoutReview tests that comments can be added to jobs
@@ -1257,29 +1132,13 @@ func TestHandleAddCommentWithoutReview(t *testing.T) {
 
 	server.httpServer.Handler.ServeHTTP(w, req)
 
-	if w.Code != http.StatusCreated {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected status 201, got %d: %s", w.Code, w.Body.String())
-	}
+	assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201, got %d: %s", w.Code, w.Body.String())
 
 	// Verify comment was stored
 	comments, err := db.GetCommentsForJob(job.ID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetCommentsForJob failed: %v", err)
-	}
-	if len(comments) != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected 1 comment, got %d", len(comments))
-	}
-	if comments[0].Response != "Comment on in-progress job without review" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Unexpected comment: %q", comments[0].Response)
-	}
+	require.NoError(t, err, "GetCommentsForJob failed")
+	require.Len(t, comments, 1, "Expected 1 comment, got %d", len(comments))
+	assert.Equal(t, "Comment on in-progress job without review", comments[0].Response)
 }
 
 func TestHandleAddCommentBroadcastsEvent(t *testing.T) {

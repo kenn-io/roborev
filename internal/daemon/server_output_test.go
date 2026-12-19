@@ -224,31 +224,19 @@ func TestHandleJobLog(t *testing.T) {
 
 	// Create a repo and a job
 	repo, err := db.GetOrCreateRepo(filepath.Join(tmpDir, "testrepo"))
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo")
 	job, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repo.ID,
 		GitRef: "abc123",
 		Agent:  "test",
 	})
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "EnqueueJob: %v", err)
-	}
+	require.NoError(t, err, "EnqueueJob")
 
 	t.Run("missing job_id returns 400", func(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/log", nil)
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
-		if w.Code != http.StatusBadRequest {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 400, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 
 	t.Run("nonexistent job returns 404", func(t *testing.T) {
@@ -257,11 +245,7 @@ func TestHandleJobLog(t *testing.T) {
 		)
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
-		if w.Code != http.StatusNotFound {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 404, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("no log file returns 404", func(t *testing.T) {
@@ -272,11 +256,7 @@ func TestHandleJobLog(t *testing.T) {
 		)
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
-		if w.Code != http.StatusNotFound {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 404, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusNotFound, w.Code, "expected 404, got %d: %s", w.Code, w.Body.String())
 	})
 
 	t.Run("returns log content with headers", func(t *testing.T) {
@@ -304,11 +284,7 @@ func TestHandleJobLog(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected 200, got %d: %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
 		if ct := w.Header().Get("Content-Type"); ct != "application/x-ndjson" {
 			assert.Condition(t, func() bool {
 				return false
@@ -321,11 +297,7 @@ func TestHandleJobLog(t *testing.T) {
 		}
 		assert.Equal(t, "test", w.Header().Get("X-Job-Agent"))
 		assert.Empty(t, w.Header().Get("X-Job-Source"))
-		if w.Body.String() != logContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected log content %q, got %q", logContent, w.Body.String())
-		}
+		assert.Equal(t, logContent, w.Body.String())
 	})
 
 	t.Run("running job with no log returns empty 200", func(t *testing.T) {
@@ -349,21 +321,13 @@ func TestHandleJobLog(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected 200, got %d: %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code, "expected 200, got %d: %s", w.Code, w.Body.String())
 		if js := w.Header().Get("X-Job-Status"); js != "running" {
 			assert.Condition(t, func() bool {
 				return false
 			}, "expected X-Job-Status running, got %q", js)
 		}
-		if w.Body.Len() != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected empty body, got %q", w.Body.String())
-		}
+		assert.Equal(t, 0, w.Body.Len(), "expected empty body, got %q", w.Body.String())
 	})
 
 	t.Run("POST returns 405", func(t *testing.T) {
@@ -374,11 +338,7 @@ func TestHandleJobLog(t *testing.T) {
 		)
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 405, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 }
 
@@ -389,11 +349,7 @@ func TestHandleJobLogOffset(t *testing.T) {
 	repo, err := db.GetOrCreateRepo(
 		filepath.Join(tmpDir, "testrepo"),
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo")
 	job, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repo.ID,
 		GitRef: "def456",
@@ -435,32 +391,14 @@ func TestHandleJobLogOffset(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected 200, got %d", w.Code)
-		}
-		if w.Body.String() != logContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected full content, got %q",
-				w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, logContent, w.Body.String())
 
 		// X-Log-Offset should equal file size.
 		offsetStr := w.Header().Get("X-Log-Offset")
 		offset, err := strconv.ParseInt(offsetStr, 10, 64)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "parse X-Log-Offset %q: %v", offsetStr, err)
-		}
-		if offset != int64(len(logContent)) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "X-Log-Offset = %d, want %d",
-				offset, len(logContent))
-		}
+		require.NoError(t, err, "parse X-Log-Offset %q: %v", offsetStr, err)
+		assert.Equal(t, int64(len(logContent)), offset, "X-Log-Offset = %d, want %d", offset, len(logContent))
 	})
 
 	t.Run("offset returns partial content", func(t *testing.T) {
@@ -476,17 +414,8 @@ func TestHandleJobLogOffset(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected 200, got %d", w.Code)
-		}
-		if w.Body.String() != line2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected second line only, got %q",
-				w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, line2, w.Body.String())
 	})
 
 	t.Run("queued agent change keeps prior log identity", func(t *testing.T) {
@@ -539,17 +468,8 @@ func TestHandleJobLogOffset(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected 200, got %d", w.Code)
-		}
-		if w.Body.Len() != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected empty body, got %q",
-				w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, 0, w.Body.Len(), "expected empty body, got %q", w.Body.String())
 	})
 
 	t.Run("negative offset returns 400", func(t *testing.T) {
@@ -563,11 +483,7 @@ func TestHandleJobLogOffset(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusBadRequest {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected 400, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 
 	t.Run("offset beyond file resets to 0", func(t *testing.T) {
@@ -582,18 +498,9 @@ func TestHandleJobLogOffset(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected 200, got %d", w.Code)
-		}
+		require.Equal(t, http.StatusOK, w.Code)
 		// Should return full content since offset was clamped.
-		if w.Body.String() != logContent {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected full content after clamp, got %q",
-				w.Body.String())
-		}
+		assert.Equal(t, logContent, w.Body.String())
 	})
 
 	t.Run("running job snaps to newline boundary", func(t *testing.T) {
@@ -611,11 +518,7 @@ func TestHandleJobLogOffset(t *testing.T) {
 			GitRef: "ghi789",
 			Agent:  "codex",
 		})
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "EnqueueJob: %v", err)
-		}
+		require.NoError(t, err, "EnqueueJob")
 		if _, err := db.ClaimJob("worker-test2"); err != nil {
 			require.Condition(t, func() bool {
 				return false
@@ -646,35 +549,17 @@ func TestHandleJobLogOffset(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "expected 200, got %d", w.Code)
-		}
+		require.Equal(t, http.StatusOK, w.Code)
 
 		// Should only return up to the newline, not the partial.
 		body := w.Body.String()
-		if body != completeLine {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected only complete line, got %q",
-				body)
-		}
+		assert.Equal(t, completeLine, body)
 
 		// X-Log-Offset should point past the newline.
 		offsetStr := w.Header().Get("X-Log-Offset")
 		offset, err := strconv.ParseInt(offsetStr, 10, 64)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "parse X-Log-Offset: %v", err)
-		}
-		if offset != int64(len(completeLine)) {
-			assert.Condition(t, func() bool {
-				return false
-			}, "X-Log-Offset = %d, want %d",
-				offset, len(completeLine))
-		}
+		require.NoError(t, err, "parse X-Log-Offset")
+		assert.Equal(t, int64(len(completeLine)), offset, "X-Log-Offset = %d, want %d", offset, len(completeLine))
 	})
 }
 
@@ -973,11 +858,7 @@ func TestHandleJobLogRunningJSONLStderr(t *testing.T) {
 func writeTempFile(t *testing.T, data []byte) *os.File {
 	t.Helper()
 	f, err := os.CreateTemp(t.TempDir(), "logtest-*")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CreateTemp: %v", err)
-	}
+	require.NoError(t, err, "CreateTemp")
 	t.Cleanup(func() { f.Close() })
 	if _, err := f.Write(data); err != nil {
 		require.Condition(t, func() bool {

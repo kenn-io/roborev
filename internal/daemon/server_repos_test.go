@@ -158,16 +158,8 @@ func TestHandleListRepos(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		if len(response.Repos) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 0 repos, got %d", len(response.Repos))
-		}
-		if response.TotalCount != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 0, got %d", response.TotalCount)
-		}
+		assert.Empty(t, response.Repos, "Expected 0 repos, got %d", len(response.Repos))
+		assert.Equal(t, 0, response.TotalCount)
 	})
 
 	// Create repos and jobs
@@ -191,16 +183,8 @@ func TestHandleListRepos(t *testing.T) {
 		}
 		testutil.DecodeJSON(t, w, &response)
 
-		if len(response.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 repos, got %d", len(response.Repos))
-		}
-		if response.TotalCount != 5 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 5, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Repos, 2, "Expected 2 repos, got %d", len(response.Repos))
+		assert.Equal(t, 5, response.TotalCount)
 
 		for _, tc := range []struct {
 			path string
@@ -227,16 +211,8 @@ func TestHandleListRepos(t *testing.T) {
 		for _, r := range response.Repos {
 			repoMap[r.Name] = r.Count
 		}
-		if repoMap["repo1"] != 3 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected repo1 count 3, got %d", repoMap["repo1"])
-		}
-		if repoMap["repo2"] != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected repo2 count 2, got %d", repoMap["repo2"])
-		}
+		assert.Equal(t, 3, repoMap["repo1"])
+		assert.Equal(t, 2, repoMap["repo2"])
 	})
 
 	t.Run("repos include identity", func(t *testing.T) {
@@ -274,11 +250,7 @@ func TestHandleListRepos(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 405 for POST, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 }
 
@@ -320,16 +292,8 @@ func TestHandleListReposWithBranchFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 repos with main branch, got %d", len(response.Repos))
-		}
-		if response.TotalCount != 4 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 4, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Repos, 2, "Expected 2 repos with main branch, got %d", len(response.Repos))
+		assert.Equal(t, 4, response.TotalCount)
 		identities := map[string]string{}
 		for _, repo := range response.Repos {
 			identities[repo.Name] = repo.Identity
@@ -346,16 +310,8 @@ func TestHandleListReposWithBranchFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 1 repo with feature branch, got %d", len(response.Repos))
-		}
-		if response.TotalCount != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 1, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Repos, 1, "Expected 1 repo with feature branch, got %d", len(response.Repos))
+		assert.Equal(t, 1, response.TotalCount)
 		require.Len(t, response.Repos, 1)
 		assert.Equal(t, repo1Identity, response.Repos[0].Identity)
 	})
@@ -368,11 +324,7 @@ func TestHandleListReposWithBranchFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if response.TotalCount != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 0 for nonexistent branch, got %d", response.TotalCount)
-		}
+		assert.Equal(t, 0, response.TotalCount)
 	})
 }
 
@@ -398,16 +350,8 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 repos under workspace, got %d", len(response.Repos))
-		}
-		if response.TotalCount != 5 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 5, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Repos, 2, "Expected 2 repos under workspace, got %d", len(response.Repos))
+		assert.Equal(t, 5, response.TotalCount)
 	})
 
 	t.Run("prefix excludes non-matching repos", func(t *testing.T) {
@@ -418,11 +362,7 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 0 repos for nonexistent prefix, got %d", len(response.Repos))
-		}
+		assert.Empty(t, response.Repos, "Expected 0 repos for nonexistent prefix, got %d", len(response.Repos))
 	})
 
 	// Set branches on workspace repos: repo1 jobs 1,2=main, 3=feature; repo2 jobs 4,5=main
@@ -441,16 +381,8 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 repos with prefix+branch=main, got %d", len(response.Repos))
-		}
-		if response.TotalCount != 4 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 4, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Repos, 2, "Expected 2 repos with prefix+branch=main, got %d", len(response.Repos))
+		assert.Equal(t, 4, response.TotalCount)
 	})
 
 	t.Run("prefix + feature branch narrows results", func(t *testing.T) {
@@ -462,16 +394,8 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 1 repo with prefix+branch=feature, got %d", len(response.Repos))
-		}
-		if response.TotalCount != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 1, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Repos, 1, "Expected 1 repo with prefix+branch=feature, got %d", len(response.Repos))
+		assert.Equal(t, 1, response.TotalCount)
 	})
 
 	t.Run("prefix with trailing slash is normalized", func(t *testing.T) {
@@ -483,11 +407,7 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 repos with trailing-slash prefix, got %d", len(response.Repos))
-		}
+		assert.Len(t, response.Repos, 2, "Expected 2 repos with trailing-slash prefix, got %d", len(response.Repos))
 	})
 
 	t.Run("prefix with dot-dot is normalized", func(t *testing.T) {
@@ -500,11 +420,7 @@ func TestHandleListReposWithPrefixFilter(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 repos with dot-dot prefix, got %d", len(response.Repos))
-		}
+		assert.Len(t, response.Repos, 2, "Expected 2 repos with dot-dot prefix, got %d", len(response.Repos))
 	})
 }
 
@@ -535,31 +451,14 @@ func TestHandleListReposSlashNormalization(t *testing.T) {
 
 		var response reposResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Repos) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 repos with forward-slash prefix, got %d",
-				len(response.Repos))
-		}
-		if response.TotalCount != 3 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 3, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Repos, 2, "Expected 2 repos with forward-slash prefix, got %d", len(response.Repos))
+		assert.Equal(t, 3, response.TotalCount)
 		names := make(map[string]bool)
 		for _, r := range response.Repos {
 			names[r.Name] = true
 		}
-		if !names["repo-x"] || !names["repo-y"] {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected repo-x and repo-y, got %v", response.Repos)
-		}
-		if names["other-z"] {
-			assert.Condition(t, func() bool {
-				return false
-			}, "other-z should not be in prefix-filtered results")
-		}
+		assert.False(t, !names["repo-x"] || !names["repo-y"], "Expected repo-x and repo-y, got %v", response.Repos)
+		assert.False(t, names["other-z"], "other-z should not be in prefix-filtered results")
 	})
 }
 
@@ -591,21 +490,9 @@ func TestHandleListBranches(t *testing.T) {
 
 		var response branchesResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Branches) != 3 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 3 branches, got %d", len(response.Branches))
-		}
-		if response.TotalCount != 5 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 5, got %d", response.TotalCount)
-		}
-		if response.NullsRemaining != 1 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected nulls_remaining 1, got %d", response.NullsRemaining)
-		}
+		assert.Len(t, response.Branches, 3, "Expected 3 branches, got %d", len(response.Branches))
+		assert.Equal(t, 5, response.TotalCount)
+		assert.Equal(t, 1, response.NullsRemaining)
 	})
 
 	t.Run("filter by repo", func(t *testing.T) {
@@ -617,16 +504,8 @@ func TestHandleListBranches(t *testing.T) {
 
 		var response branchesResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Branches) != 2 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 2 branches for repo1, got %d", len(response.Branches))
-		}
-		if response.TotalCount != 3 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 3 for repo1, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Branches, 2, "Expected 2 branches for repo1, got %d", len(response.Branches))
+		assert.Equal(t, 3, response.TotalCount)
 	})
 
 	t.Run("filter by multiple repos", func(t *testing.T) {
@@ -640,16 +519,8 @@ func TestHandleListBranches(t *testing.T) {
 
 		var response branchesResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Branches) != 3 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 3 branches for both repos, got %d", len(response.Branches))
-		}
-		if response.TotalCount != 5 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 5 for both repos, got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Branches, 3, "Expected 3 branches for both repos, got %d", len(response.Branches))
+		assert.Equal(t, 5, response.TotalCount)
 	})
 
 	t.Run("empty repo param treated as no filter", func(t *testing.T) {
@@ -660,16 +531,8 @@ func TestHandleListBranches(t *testing.T) {
 
 		var response branchesResponse
 		testutil.DecodeJSON(t, w, &response)
-		if len(response.Branches) != 3 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 3 branches (empty repo = no filter), got %d", len(response.Branches))
-		}
-		if response.TotalCount != 5 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected total_count 5 (empty repo = no filter), got %d", response.TotalCount)
-		}
+		assert.Len(t, response.Branches, 3, "Expected 3 branches (empty repo = no filter), got %d", len(response.Branches))
+		assert.Equal(t, 5, response.TotalCount)
 	})
 
 	t.Run("wrong method fails", func(t *testing.T) {
@@ -678,11 +541,7 @@ func TestHandleListBranches(t *testing.T) {
 
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 405 for POST, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 }
 
@@ -692,11 +551,7 @@ func TestHandleRegisterRepo(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/repos/register", nil)
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 405, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	})
 
 	t.Run("empty body returns 400", func(t *testing.T) {
@@ -704,11 +559,7 @@ func TestHandleRegisterRepo(t *testing.T) {
 		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", map[string]string{})
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
-		if w.Code != http.StatusBadRequest {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 400, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusBadRequest, w.Code, "Expected 400, got %d: %s", w.Code, w.Body.String())
 	})
 
 	t.Run("non-git path returns 400", func(t *testing.T) {
@@ -719,11 +570,7 @@ func TestHandleRegisterRepo(t *testing.T) {
 		})
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
-		if w.Code != http.StatusBadRequest {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected 400, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusBadRequest, w.Code, "Expected 400, got %d: %s", w.Code, w.Body.String())
 	})
 
 	t.Run("valid git repo returns 200 and persists", func(t *testing.T) {
@@ -745,37 +592,17 @@ func TestHandleRegisterRepo(t *testing.T) {
 		w := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected 200, got %d: %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code, "Expected 200, got %d: %s", w.Code, w.Body.String())
 
 		var repo storage.Repo
 		testutil.DecodeJSON(t, w, &repo)
-		if repo.ID == 0 {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected non-zero repo ID")
-		}
-		if repo.Identity == "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected non-empty identity")
-		}
+		assert.NotEqual(t, int64(0), repo.ID)
+		assert.NotEmpty(t, repo.Identity)
 
 		// Verify repo is in the DB
 		repos, err := db.ListRepos()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ListRepos: %v", err)
-		}
-		if len(repos) != 1 {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected 1 repo in DB, got %d", len(repos))
-		}
+		require.NoError(t, err, "ListRepos")
+		require.Len(t, repos, 1, "Expected 1 repo in DB, got %d", len(repos))
 	})
 
 	t.Run("idempotent", func(t *testing.T) {
@@ -789,34 +616,18 @@ func TestHandleRegisterRepo(t *testing.T) {
 		req1 := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", body)
 		w1 := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w1, req1)
-		if w1.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "First call: expected 200, got %d: %s", w1.Code, w1.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w1.Code, "First call: expected 200, got %d: %s", w1.Code, w1.Body.String())
 
 		// Second call
 		req2 := testutil.MakeJSONRequest(t, http.MethodPost, "/api/repos/register", body)
 		w2 := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(w2, req2)
-		if w2.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "Second call: expected 200, got %d: %s", w2.Code, w2.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w2.Code, "Second call: expected 200, got %d: %s", w2.Code, w2.Body.String())
 
 		// Still only one repo in DB
 		repos, err := db.ListRepos()
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "ListRepos: %v", err)
-		}
-		if len(repos) != 1 {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected 1 repo in DB after two calls, got %d", len(repos))
-		}
+		require.NoError(t, err, "ListRepos")
+		require.Len(t, repos, 1, "Expected 1 repo in DB after two calls, got %d", len(repos))
 	})
 }
 

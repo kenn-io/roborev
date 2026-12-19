@@ -66,14 +66,10 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 	}()
 
 	// Wait for daemon to start (check if DB file is created)
-	if !waitFor(t, 5*time.Second, func() bool {
+	require.True(t, waitFor(t, 5*time.Second, func() bool {
 		_, err := os.Stat(dbPath)
 		return err == nil
-	}) {
-		require.Condition(t, func() bool {
-			return false
-		}, "timed out waiting for database creation")
-	}
+	}), "timed out waiting for database creation")
 
 	// Verify DB was created (redundant with waitFor success, but keeps original intent)
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
@@ -111,11 +107,7 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 	select {
 	case <-errCh:
 		// Daemon exited - good
-		if !cleanupCalled {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected signal.Stop (cleanup) to be called")
-		}
+		assert.True(t, cleanupCalled, "expected signal.Stop (cleanup) to be called")
 	case <-time.After(10 * time.Second):
 		require.Condition(t, func() bool {
 			return false
