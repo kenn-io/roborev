@@ -23,11 +23,11 @@ func TestFetchPanelRunRequestsFullRun(t *testing.T) {
 		assert.Equal("true", r.URL.Query().Get("omit_stats"))
 		gotLimit = r.URL.Query().Get("limit")
 		gotPanelRun = r.URL.Query().Get("panel_run")
-		writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{
+		writeJobs(w, []storage.ReviewJob{
 			{ID: 41, PanelRole: storage.PanelRoleMember, PanelMemberIndex: 1},
 			{ID: 40, PanelRole: storage.PanelRoleMember, PanelMemberIndex: 0},
 			{ID: 99, PanelRole: storage.PanelRoleSynthesis},
-		}})
+		})
 	}))
 	defer server.Close()
 

@@ -32,7 +32,7 @@ func TestStatusCmdMarksRemoteAutoDesign(t *testing.T) {
 				{ID: 1, GitRef: "local", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &local},
 				{ID: 2, GitRef: "remote", RepoName: "project", Source: storage.JobSourceAutoDesign, SourceMachineID: &remote},
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs, "has_more": false})
+			writeJobs(w, jobs)
 			return true
 		},
 	})

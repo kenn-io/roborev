@@ -363,7 +363,7 @@ func TestFetchJob(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tt.statusCode)
 				if tt.statusCode == http.StatusOK {
-					writeJSON(w, map[string]any{"jobs": tt.jobs})
+					writeJobs(w, tt.jobs)
 				}
 			}))
 			defer ts.Close()
@@ -633,7 +633,7 @@ func TestPostFixWritesAuthDenialDoesNotAttemptRecovery(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/jobs":
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{}})
+					writeJobs(w, nil)
 				case r.Method == http.MethodPost && r.URL.Path == endpoint:
 					deniedPosts.Add(1)
 					w.WriteHeader(http.StatusUnauthorized)
@@ -753,13 +753,11 @@ func TestFixSingleJob(t *testing.T) {
 	ts, _ := newMockServer(t, MockServerOpts{
 		ReviewOutput: "## Issues\n- Found minor issue",
 		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{
-					ID:     99,
-					Status: storage.JobStatusDone,
-					Agent:  "test",
-				}},
-			})
+			writeJobs(w, []storage.ReviewJob{{
+				ID:     99,
+				Status: storage.JobStatusDone,
+				Agent:  "test",
+			}})
 		},
 	})
 	patchServerAddr(t, ts.URL)
@@ -791,7 +789,7 @@ func TestFixSingleJobPassesGlobalFixGuidelinesToAgent(t *testing.T) {
 	ts, _ := newMockServer(t, MockServerOpts{
 		ReviewOutput: "## Issues\n- Found minor issue",
 		OnJobs: func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 		},
 	})
 	patchServerAddr(t, ts.URL)
@@ -811,13 +809,13 @@ func TestFixSingleJobPassesReviewedRefToAgent(t *testing.T) {
 	ts, _ := newMockServer(t, MockServerOpts{
 		ReviewOutput: "## Issues\n- Restore removed behavior",
 		OnJobs: func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{
+			writeJobs(w, []storage.ReviewJob{{
 				ID:      99,
 				Status:  storage.JobStatusDone,
 				Agent:   "test",
 				JobType: storage.JobTypeReview,
 				GitRef:  "abc123def456",
-			}}})
+			}})
 		},
 	})
 	patchServerAddr(t, ts.URL)
@@ -845,7 +843,7 @@ func TestProcessFixBatchPassesGlobalFixGuidelinesToAgent(t *testing.T) {
 	ts, _ := newMockServer(t, MockServerOpts{
 		ReviewOutput: "## Issues\n- Found minor issue",
 		OnJobs: func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 		},
 	})
 	patchServerAddr(t, ts.URL)
@@ -870,11 +868,9 @@ func TestFixSingleJobRecordsSkippedOutcomeBeforeClosing(t *testing.T) {
 	var operations []string
 	var commentBody []byte
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{
-				ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed,
-			}}})
-		}).
+		WithJobs([]storage.ReviewJob{{
+			ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed,
+		}}).
 		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: 99, Output: "Finding",
@@ -929,11 +925,9 @@ func TestProcessFixBatchKeepsJobOpenWhenOutcomeCommentFails(t *testing.T) {
 	var commentCalls atomic.Int32
 	var closeCalls atomic.Int32
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{
-				ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed,
-			}}})
-		}).
+		WithJobs([]storage.ReviewJob{{
+			ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed,
+		}}).
 		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: 99, Output: "Finding",
@@ -981,11 +975,9 @@ func TestProcessFixBatchPreservesLegacyCloseWhenCommentFailsWithoutGuidelines(t 
 	failed := "F"
 	var closeCalls atomic.Int32
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{
-				ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed,
-			}}})
-		}).
+		WithJobs([]storage.ReviewJob{{
+			ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed,
+		}}).
 		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: 99, Output: "Finding",
@@ -1030,11 +1022,9 @@ func TestProcessFixBatchUsesNeutralStatusForMixedPolicyOutcome(t *testing.T) {
 	comments := make(map[int64]string)
 	var decodeErr error
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{
-				{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed},
-				{ID: 100, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed},
-			}})
+		WithJobs([]storage.ReviewJob{
+			{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed},
+			{ID: 100, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed},
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			jobID := int64(99)
@@ -1056,9 +1046,6 @@ func TestProcessFixBatchUsesNeutralStatusForMixedPolicyOutcome(t *testing.T) {
 			decodeErr = json.NewDecoder(r.Body).Decode(&request)
 			comments[request.JobID] = request.Comment
 			w.WriteHeader(http.StatusCreated)
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusOK)
 		}).
 		Build()
 	t.Setenv("ROBOREV_DATA_DIR", dataDir)
@@ -1109,7 +1096,7 @@ func TestFixFlowsRejectMalformedGlobalBeforeAgent(t *testing.T) {
 			ts, _ := newMockServer(t, MockServerOpts{
 				ReviewOutput: "## Issues\n- Found minor issue",
 				OnJobs: func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}}})
+					writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test"}})
 				},
 			})
 			patchServerAddr(t, ts.URL)
@@ -1169,10 +1156,7 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 	recoveryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJSON(w, map[string]any{
-				"jobs":     []storage.ReviewJob{},
-				"has_more": false,
-			})
+			writeJobs(w, nil)
 		case "/api/enqueue":
 			enqueueCount.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -1216,13 +1200,11 @@ func TestFixSingleJobRecoversPostFixDaemonCalls(t *testing.T) {
 				hijackAndClose(w)
 				return
 			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{
-					ID:     99,
-					Status: storage.JobStatusDone,
-					Agent:  "test",
-				}},
-			})
+			writeJobs(w, []storage.ReviewJob{{
+				ID:     99,
+				Status: storage.JobStatusDone,
+				Agent:  "test",
+			}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{
@@ -1379,10 +1361,7 @@ func TestFixAllBranchesDiscovery(t *testing.T) {
 	// --all-branches alone should pass validation and
 	// route through open discovery.
 	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     []any{},
-			"has_more": false,
-		})
+		writeJobs(w, nil)
 	}))
 
 	cmd := fixCmd()
@@ -1404,10 +1383,7 @@ func TestRunFixOpen(t *testing.T) {
 				q := r.URL.Query()
 				assert.Equal(t, "done", q.Get("status"))
 				assert.Equal(t, "false", q.Get("closed"))
-				writeJSON(w, map[string]any{
-					"jobs":     []storage.ReviewJob{},
-					"has_more": false,
-				})
+				writeJobs(w, nil)
 			}).
 			Build()
 
@@ -1434,29 +1410,20 @@ func TestRunFixOpen(t *testing.T) {
 				q := r.URL.Query()
 				if q.Get("closed") == "false" && q.Get("limit") == "0" {
 					if openQueryCalls.Add(1) == 1 {
-						writeJSON(w, map[string]any{
-							"jobs": []storage.ReviewJob{
-								jobsByID[10],
-								jobsByID[20],
-								jobsByID[30],
-							},
-							"has_more": false,
+						writeJobs(w, []storage.ReviewJob{
+							jobsByID[10],
+							jobsByID[20],
+							jobsByID[30],
 						})
 					} else {
-						writeJSON(w, map[string]any{
-							"jobs":     []storage.ReviewJob{},
-							"has_more": false,
-						})
+						writeJobs(w, nil)
 					}
 				} else {
 					var id int64
 					_, _ = fmt.Sscanf(q.Get("id"), "%d", &id)
 					assert.NotEqual(t, int64(30), id, "passed review should not be fetched for fixing")
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							jobsByID[id],
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						jobsByID[id],
 					})
 				}
 			}).
@@ -1492,10 +1459,7 @@ func TestRunFixOpen(t *testing.T) {
 				if r.URL.Query().Get("closed") == "false" {
 					gotBranch = r.URL.Query().Get("branch")
 				}
-				writeJSON(w, map[string]any{
-					"jobs":     []storage.ReviewJob{},
-					"has_more": false,
-				})
+				writeJobs(w, nil)
 			}).
 			Build()
 
@@ -1538,41 +1502,32 @@ func TestRunFixOpen(t *testing.T) {
 					assert.Empty(t, q.Get("branch"),
 						"all-branches should not send branch filter")
 					if openQueryCalls.Add(1) == 1 {
-						writeJSON(w, map[string]any{
-							"jobs": []storage.ReviewJob{
-								{
-									ID:      30,
-									Status:  storage.JobStatusDone,
-									Agent:   "test",
-									Branch:  "other-branch",
-									GitRef:  "dirty",
-									JobType: storage.JobTypeDirty,
-									Verdict: &failVerdict,
-								},
-								{
-									ID:      31,
-									Status:  storage.JobStatusDone,
-									Agent:   "test",
-									Branch:  "yet-another",
-									GitRef:  "dirty",
-									JobType: storage.JobTypeDirty,
-									Verdict: &failVerdict,
-								},
+						writeJobs(w, []storage.ReviewJob{
+							{
+								ID:      30,
+								Status:  storage.JobStatusDone,
+								Agent:   "test",
+								Branch:  "other-branch",
+								GitRef:  "dirty",
+								JobType: storage.JobTypeDirty,
+								Verdict: &failVerdict,
 							},
-							"has_more": false,
+							{
+								ID:      31,
+								Status:  storage.JobStatusDone,
+								Agent:   "test",
+								Branch:  "yet-another",
+								GitRef:  "dirty",
+								JobType: storage.JobTypeDirty,
+								Verdict: &failVerdict,
+							},
 						})
 					} else {
-						writeJSON(w, map[string]any{
-							"jobs":     []storage.ReviewJob{},
-							"has_more": false,
-						})
+						writeJobs(w, nil)
 					}
 				} else {
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 30, Status: storage.JobStatusDone, Agent: "test"},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 30, Status: storage.JobStatusDone, Agent: "test"},
 					})
 				}
 			}).
@@ -1581,9 +1536,6 @@ func TestRunFixOpen(t *testing.T) {
 				writeJSON(w, storage.Review{
 					VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 				})
-			}).
-			WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusOK)
 			}).
 			WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
@@ -1615,41 +1567,32 @@ func TestRunFixOpen(t *testing.T) {
 				if q.Get("closed") == "false" && q.Get("limit") == "0" {
 					assert.Equal(t, "target-branch", q.Get("branch"))
 					if openQueryCalls.Add(1) == 1 {
-						writeJSON(w, map[string]any{
-							"jobs": []storage.ReviewJob{
-								{
-									ID:      40,
-									Status:  storage.JobStatusDone,
-									Agent:   "test",
-									Branch:  "target-branch",
-									GitRef:  "dirty",
-									JobType: storage.JobTypeDirty,
-									Verdict: &failVerdict,
-								},
-								{
-									ID:      41,
-									Status:  storage.JobStatusDone,
-									Agent:   "test",
-									Branch:  "wrong-branch",
-									GitRef:  "dirty",
-									JobType: storage.JobTypeDirty,
-									Verdict: &failVerdict,
-								},
+						writeJobs(w, []storage.ReviewJob{
+							{
+								ID:      40,
+								Status:  storage.JobStatusDone,
+								Agent:   "test",
+								Branch:  "target-branch",
+								GitRef:  "dirty",
+								JobType: storage.JobTypeDirty,
+								Verdict: &failVerdict,
 							},
-							"has_more": false,
+							{
+								ID:      41,
+								Status:  storage.JobStatusDone,
+								Agent:   "test",
+								Branch:  "wrong-branch",
+								GitRef:  "dirty",
+								JobType: storage.JobTypeDirty,
+								Verdict: &failVerdict,
+							},
 						})
 					} else {
-						writeJSON(w, map[string]any{
-							"jobs":     []storage.ReviewJob{},
-							"has_more": false,
-						})
+						writeJobs(w, nil)
 					}
 				} else {
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 40, Status: storage.JobStatusDone, Agent: "test"},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 40, Status: storage.JobStatusDone, Agent: "test"},
 					})
 				}
 			}).
@@ -1658,9 +1601,6 @@ func TestRunFixOpen(t *testing.T) {
 				writeJSON(w, storage.Review{
 					VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 				})
-			}).
-			WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusOK)
 			}).
 			WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
@@ -1729,26 +1669,17 @@ func TestRunFixOpenOrdering(t *testing.T) {
 				if q.Get("closed") == "false" {
 					if openQueryCalls.Add(1) == 1 {
 						// Return newest first (as the API does)
-						writeJSON(w, map[string]any{
-							"jobs": []storage.ReviewJob{
-								{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-								{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-								{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-							},
-							"has_more": false,
+						writeJobs(w, []storage.ReviewJob{
+							{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+							{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+							{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 						})
 					} else {
-						writeJSON(w, map[string]any{
-							"jobs":     []storage.ReviewJob{},
-							"has_more": false,
-						})
+						writeJobs(w, nil)
 					}
 				} else {
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 10, Status: storage.JobStatusDone, Agent: "test"},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 10, Status: storage.JobStatusDone, Agent: "test"},
 					})
 				}
 			}).
@@ -1756,12 +1687,6 @@ func TestRunFixOpenOrdering(t *testing.T) {
 				writeJSON(w, storage.Review{
 					VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 				})
-			}).
-			WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusCreated)
-			}).
-			WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusOK)
 			}).
 			WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
@@ -1810,35 +1735,23 @@ func TestRunFixOpenRequery(t *testing.T) {
 				switch n {
 				case 1:
 					// First query: return batch 1
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 					})
 				case 2:
 					// Second query: new job appeared
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-							{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 					})
 				default:
 					// Third query: no new jobs
-					writeJSON(w, map[string]any{
-						"jobs":     []storage.ReviewJob{},
-						"has_more": false,
-					})
+					writeJobs(w, nil)
 				}
 			} else {
 				// Individual job fetch
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test"},
-					},
-					"has_more": false,
+				writeJobs(w, []storage.ReviewJob{
+					{ID: 10, Status: storage.JobStatusDone, Agent: "test"},
 				})
 			}
 		}).
@@ -1846,12 +1759,6 @@ func TestRunFixOpenRequery(t *testing.T) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 			})
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusCreated)
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
 		}).
 		WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -1882,26 +1789,17 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 			q := r.URL.Query()
 			if q.Get("closed") == "false" && q.Get("limit") == "0" {
 				if recoveryQueryCount.Add(1) == 1 {
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-							{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 					})
 					return
 				}
-				writeJSON(w, map[string]any{
-					"jobs":     []storage.ReviewJob{},
-					"has_more": false,
-				})
+				writeJobs(w, nil)
 				return
 			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{
-					{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
-				},
-				"has_more": false,
+			writeJobs(w, []storage.ReviewJob{
+				{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
 			})
 		case "/api/review":
 			writeJSON(w, storage.Review{
@@ -1932,28 +1830,19 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 			q := r.URL.Query()
 			if q.Get("closed") == "false" && q.Get("limit") == "0" {
 				openQueryCount.Add(1)
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-					},
-					"has_more": false,
+				writeJobs(w, []storage.ReviewJob{
+					{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 				})
 				return
 			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{
-					{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
-				},
-				"has_more": false,
+			writeJobs(w, []storage.ReviewJob{
+				{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
 			})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 			})
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusCreated)
 		}).
 		WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -2487,7 +2376,7 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 	startServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{}})
+			writeJobs(w, nil)
 		case "/api/enqueue":
 			firstPostCount.Add(1)
 			jobExists.Store(true)
@@ -2505,7 +2394,7 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 			if jobExists.Load() {
 				jobs = append(jobs, storage.ReviewJob{ID: 42, GitRef: sha})
 			}
-			writeJSON(w, map[string]any{"jobs": jobs})
+			writeJobs(w, jobs)
 		case "/api/enqueue":
 			recoveryPostCount.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -2551,9 +2440,7 @@ func TestEnqueueIfNeededSkipsEnqueueAfterTransientProbeFailure(t *testing.T) {
 				closeConnNoResponse(t, w)
 				return
 			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{ID: 42, GitRef: sha}},
-			})
+			writeJobs(w, []storage.ReviewJob{{ID: 42, GitRef: sha}})
 		case "/api/enqueue":
 			enqueueCalls.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -2581,7 +2468,7 @@ func TestEnqueueIfNeededVerificationFailureReturnsErrorWithoutDuplicatePost(t *t
 	startServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/jobs":
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{}})
+			writeJobs(w, nil)
 		case "/api/enqueue":
 			firstPostCount.Add(1)
 			closeConnNoResponse(t, w)
@@ -2670,9 +2557,7 @@ func TestEnqueueIfNeededRefreshesProbeAddressAfterConnectionError(t *testing.T) 
 		switch r.URL.Path {
 		case "/api/jobs":
 			jobsCalls.Add(1)
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{ID: 42, GitRef: sha}},
-			})
+			writeJobs(w, []storage.ReviewJob{{ID: 42, GitRef: sha}})
 		case "/api/enqueue":
 			enqueueCalls.Add(1)
 			w.WriteHeader(http.StatusCreated)
@@ -2803,23 +2688,17 @@ func TestRunFixList(t *testing.T) {
 				q := r.URL.Query()
 				if q.Get("closed") == "false" && q.Get("limit") == "0" {
 					// API returns newest first
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 30, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
-							{ID: 20, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
-							{ID: 10, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 30, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+						{ID: 20, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+						{ID: 10, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
 					})
 				} else if q.Get("id") != "" {
 					var id int64
 					_, _ = fmt.Sscanf(q.Get("id"), "%d", &id)
 					gotIDs = append(gotIDs, id)
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: id, Status: storage.JobStatusDone, Agent: "test"},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: id, Status: storage.JobStatusDone, Agent: "test"},
 					})
 				}
 			}).
@@ -2891,10 +2770,7 @@ func setupWorktreeMockDaemon(t *testing.T) (receivedRepo *string) {
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			repo = r.URL.Query().Get("repo")
 			assert.Empty(t, r.URL.Query().Get("include_findings"))
-			writeJSON(w, map[string]any{
-				"jobs":     []storage.ReviewJob{},
-				"has_more": false,
-			})
+			writeJobs(w, nil)
 		}).
 		Build()
 	return &repo
@@ -2998,13 +2874,11 @@ func TestFixSingleJobSkipsPassVerdict(t *testing.T) {
 	ts, _ := newMockServer(t, MockServerOpts{
 		ReviewOutput: "No issues found.",
 		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{
-					ID:     99,
-					Status: storage.JobStatusDone,
-					Agent:  "test",
-				}},
-			})
+			writeJobs(w, []storage.ReviewJob{{
+				ID:     99,
+				Status: storage.JobStatusDone,
+				Agent:  "test",
+			}})
 		},
 	})
 	// Wrap the server to track close calls
@@ -3069,27 +2943,20 @@ func TestFixBatchSkipsPassVerdict(t *testing.T) {
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
 			if q.Get("id") == "10" {
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{{
-						ID:      10,
-						Status:  storage.JobStatusDone,
-						Agent:   "test",
-						Verdict: &passVerdict,
-					}},
-				})
+				writeJobs(w, []storage.ReviewJob{{
+					ID:      10,
+					Status:  storage.JobStatusDone,
+					Agent:   "test",
+					Verdict: &passVerdict,
+				}})
 			} else if q.Get("id") == "20" {
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{{
-						ID:     20,
-						Status: storage.JobStatusDone,
-						Agent:  "test",
-					}},
-				})
+				writeJobs(w, []storage.ReviewJob{{
+					ID:     20,
+					Status: storage.JobStatusDone,
+					Agent:  "test",
+				}})
 			} else {
-				writeJSON(w, map[string]any{
-					"jobs":     []storage.ReviewJob{},
-					"has_more": false,
-				})
+				writeJobs(w, nil)
 			}
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
@@ -3165,47 +3032,29 @@ func TestRunFixBatchRequery(t *testing.T) {
 				n := queryCount.Add(1)
 				switch n {
 				case 1:
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 					})
 				case 2:
-					writeJSON(w, map[string]any{
-						"jobs": []storage.ReviewJob{
-							{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-							{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						},
-						"has_more": false,
+					writeJobs(w, []storage.ReviewJob{
+						{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 					})
 				default:
-					writeJSON(w, map[string]any{
-						"jobs":     []storage.ReviewJob{},
-						"has_more": false,
-					})
+					writeJobs(w, nil)
 				}
 				return
 			}
 			var id int64
 			fmt.Sscanf(q.Get("id"), "%d", &id)
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{
-					{ID: id, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
-				},
-				"has_more": false,
+			writeJobs(w, []storage.ReviewJob{
+				{ID: id, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch},
 			})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 			})
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusCreated)
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
 		}).
 		WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -3232,10 +3081,7 @@ func setupFixErrorMockDaemon(t *testing.T, processedJobs *[]int64, mu *sync.Mute
 			q := r.URL.Query()
 			jobIDStr := q.Get("id")
 			if jobIDStr == "" {
-				writeJSON(w, map[string]any{
-					"jobs":     []storage.ReviewJob{},
-					"has_more": false,
-				})
+				writeJobs(w, nil)
 				return
 			}
 			var id int64
@@ -3250,23 +3096,14 @@ func setupFixErrorMockDaemon(t *testing.T, processedJobs *[]int64, mu *sync.Mute
 			if id == 20 {
 				status = storage.JobStatusRunning
 			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{
-					{ID: id, Status: status, Agent: "test"},
-				},
-				"has_more": false,
+			writeJobs(w, []storage.ReviewJob{
+				{ID: id, Status: status, Agent: "test"},
 			})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 			})
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusCreated)
 		}).
 		WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -3354,13 +3191,11 @@ func TestRunFixWithSeenDiscoveryAbortsOnConnectionError(t *testing.T) {
 				}
 				return
 			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{
-					ID:     10,
-					Status: storage.JobStatusDone,
-					Agent:  "test",
-				}},
-			})
+			writeJobs(w, []storage.ReviewJob{{
+				ID:     10,
+				Status: storage.JobStatusDone,
+				Agent:  "test",
+			}})
 			// Simulate daemon death after responding
 			daemonDead.Store(true)
 			removeAllDaemonFiles(t)
@@ -3914,28 +3749,25 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 			q := r.URL.Query()
 			if q.Get("closed") == "false" && q.Get("limit") == "0" {
 				// Return jobs for both branches
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{
-						{
-							ID:      100,
-							Status:  storage.JobStatusDone,
-							Agent:   "test",
-							GitRef:  mainOnlySHA,
-							Branch:  "main",
-							JobType: storage.JobTypeReview,
-							Verdict: &failVerdict,
-						},
-						{
-							ID:      200,
-							Status:  storage.JobStatusDone,
-							Agent:   "test",
-							GitRef:  wtSHA,
-							Branch:  "wt-branch",
-							JobType: storage.JobTypeReview,
-							Verdict: &failVerdict,
-						},
+				writeJobs(w, []storage.ReviewJob{
+					{
+						ID:      100,
+						Status:  storage.JobStatusDone,
+						Agent:   "test",
+						GitRef:  mainOnlySHA,
+						Branch:  "main",
+						JobType: storage.JobTypeReview,
+						Verdict: &failVerdict,
 					},
-					"has_more": false,
+					{
+						ID:      200,
+						Status:  storage.JobStatusDone,
+						Agent:   "test",
+						GitRef:  wtSHA,
+						Branch:  "wt-branch",
+						JobType: storage.JobTypeReview,
+						Verdict: &failVerdict,
+					},
 				})
 			} else {
 				// Individual job fetches
@@ -3945,15 +3777,12 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 				mu.Lock()
 				processedJobIDs = append(processedJobIDs, id)
 				mu.Unlock()
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{
-						{
-							ID:     id,
-							Status: storage.JobStatusDone,
-							Agent:  "test",
-						},
+				writeJobs(w, []storage.ReviewJob{
+					{
+						ID:     id,
+						Status: storage.JobStatusDone,
+						Agent:  "test",
 					},
-					"has_more": false,
 				})
 			}
 		}).
@@ -3962,9 +3791,6 @@ func TestRunFixOpenFiltersUnreachableJobs(t *testing.T) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 			})
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusCreated)
 		}).
 		WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
 			closeCalls.Add(1)
@@ -4029,17 +3855,14 @@ func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
 			if q.Get("closed") == "false" && q.Get("limit") == "0" {
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{
-						{
-							ID:     300,
-							Status: storage.JobStatusDone,
-							Agent:  "test",
-							GitRef: featureSHA,
-							Branch: "feature/widget",
-						},
+				writeJobs(w, []storage.ReviewJob{
+					{
+						ID:     300,
+						Status: storage.JobStatusDone,
+						Agent:  "test",
+						GitRef: featureSHA,
+						Branch: "feature/widget",
 					},
-					"has_more": false,
 				})
 			} else if q.Get("id") != "" {
 				var id int64
@@ -4047,15 +3870,12 @@ func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
 				mu.Lock()
 				processedJobIDs = append(processedJobIDs, id)
 				mu.Unlock()
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{
-						{
-							ID:     id,
-							Status: storage.JobStatusDone,
-							Agent:  "test",
-						},
+				writeJobs(w, []storage.ReviewJob{
+					{
+						ID:     id,
+						Status: storage.JobStatusDone,
+						Agent:  "test",
 					},
-					"has_more": false,
 				})
 			}
 		}).
@@ -4063,12 +3883,6 @@ func TestRunFixOpenExcludesMergedBranchJobs(t *testing.T) {
 			writeJSON(w, storage.Review{
 				VerdictBool: testutil.ReviewFixtureVerdict("findings"), Output: "findings",
 			})
-		}).
-		WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusCreated)
-		}).
-		WithHandler("/api/review/close", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
 		}).
 		WithHandler("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -4262,13 +4076,11 @@ func TestFixSingleJobAbortsOnSessionLimit(t *testing.T) {
 	ts, _ := newMockServer(t, MockServerOpts{
 		ReviewOutput: "## Issues\n- Found issue",
 		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{
-					ID:     99,
-					Status: storage.JobStatusDone,
-					Agent:  "test",
-				}},
-			})
+			writeJobs(w, []storage.ReviewJob{{
+				ID:     99,
+				Status: storage.JobStatusDone,
+				Agent:  "test",
+			}})
 		},
 	})
 	patchServerAddr(t, ts.URL)
@@ -4333,18 +4145,13 @@ func TestRunFixBatchAbortsOnQuotaError(t *testing.T) {
 				if id == "20" {
 					idNum = 20
 				}
-				writeJSON(w, map[string]any{
-					"jobs": []storage.ReviewJob{{
-						ID:     idNum,
-						Status: storage.JobStatusDone,
-						Agent:  "test",
-					}},
-				})
+				writeJobs(w, []storage.ReviewJob{{
+					ID:     idNum,
+					Status: storage.JobStatusDone,
+					Agent:  "test",
+				}})
 			default:
-				writeJSON(w, map[string]any{
-					"jobs":     []storage.ReviewJob{},
-					"has_more": false,
-				})
+				writeJobs(w, nil)
 			}
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
@@ -4451,19 +4258,14 @@ func TestRunFixWithSeenDiscoveryAbortsOnAgentLimit(t *testing.T) {
 			case "20":
 				idNum = 20
 			default:
-				writeJSON(w, map[string]any{
-					"jobs":     []storage.ReviewJob{},
-					"has_more": false,
-				})
+				writeJobs(w, nil)
 				return
 			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{
-					ID:     idNum,
-					Status: storage.JobStatusDone,
-					Agent:  "test",
-				}},
-			})
+			writeJobs(w, []storage.ReviewJob{{
+				ID:     idNum,
+				Status: storage.JobStatusDone,
+				Agent:  "test",
+			}})
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{

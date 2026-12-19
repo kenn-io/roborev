@@ -361,9 +361,7 @@ func (h *mockServerHandler) handleJobs(w http.ResponseWriter, r *http.Request) {
 	count := atomic.AddInt32(&h.state.JobsCount, 1)
 
 	if h.opts.JobNotFound {
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs": []storage.ReviewJob{},
-		})
+		writeJobs(w, nil)
 		return
 	}
 
@@ -381,13 +379,11 @@ func (h *mockServerHandler) handleJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	json.NewEncoder(w).Encode(map[string]any{
-		"jobs": []storage.ReviewJob{{
-			ID:     atomic.LoadInt64(&h.jobID),
-			Status: status,
-			Error:  h.opts.JobError,
-		}},
-	})
+	writeJobs(w, []storage.ReviewJob{{
+		ID:     atomic.LoadInt64(&h.jobID),
+		Status: status,
+		Error:  h.opts.JobError,
+	}})
 }
 
 func (h *mockServerHandler) handleReview(w http.ResponseWriter, r *http.Request) {

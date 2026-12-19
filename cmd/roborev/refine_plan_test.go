@@ -106,7 +106,7 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 					if filter := r.URL.Query().Get("branch"); filter != "" && filter != branch {
 						jobs = nil
 					}
-					writeJSON(w, map[string]any{"jobs": jobs})
+					writeJobs(w, jobs)
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 					writeJSON(w, storage.Review{JobID: 7, Output: "High: missing cancellation check"})
@@ -179,9 +179,7 @@ func TestRefinePlanOnlyUsesGlobalAnthropicAPIKey(t *testing.T) {
 		GitRef: head, Branch: branch, Verdict: &verdict,
 	}
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
-		}).
+		WithJobs([]storage.ReviewJob{job}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{JobID: job.ID, Output: "High: missing cancellation"})
 		}).
@@ -289,12 +287,10 @@ func TestRefinePlanOnlyAllBranchesUsesTargetConfig(t *testing.T) {
 	})
 	verdict := "F"
 	_ = newMockDaemonBuilder(t).
-		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{
-				ID: 7, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview,
-				GitRef: targetHead, Branch: "target", Verdict: &verdict,
-			}}})
-		}).
+		WithJobs([]storage.ReviewJob{{
+			ID: 7, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview,
+			GitRef: targetHead, Branch: "target", Verdict: &verdict,
+		}}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, storage.Review{JobID: 7, Output: "High: target finding"})
 		}).
@@ -428,7 +424,7 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 			if id > 0 {
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{jobs[id]}})
+				writeJobs(w, []storage.ReviewJob{jobs[id]})
 				return
 			}
 			ref := r.URL.Query().Get("git_ref")
@@ -441,10 +437,10 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 					output = "No issues found."
 				}
 				reviews[latest] = &storage.Review{ID: latest, JobID: latest, Job: new(job), VerdictBool: testutil.ReviewFixtureVerdict(output), Output: output}
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
+				writeJobs(w, []storage.ReviewJob{job})
 				return
 			}
-			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{}})
+			writeJobs(w, nil)
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)

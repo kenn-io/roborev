@@ -21,6 +21,11 @@ func writeJSON(w http.ResponseWriter, data any) {
 	json.NewEncoder(w).Encode(data)
 }
 
+// writeJobs writes the daemon's job list response.
+func writeJobs(w http.ResponseWriter, jobs []storage.ReviewJob) {
+	writeJSON(w, map[string]any{"jobs": append([]storage.ReviewJob{}, jobs...), "has_more": false})
+}
+
 // newMockHandler creates a handler that asserts method and path, then writes a response.
 // response can be a byte slice (for raw output) or any other type (encoded as JSON).
 func newMockHandler(t *testing.T, method, path string, response any, status int) http.HandlerFunc {
@@ -79,7 +84,7 @@ func mockSequenceHandler(t *testing.T, steps ...MockStep) http.HandlerFunc {
 			assert.Equal(t, v, got)
 		}
 
-		writeJSON(w, map[string]any{"jobs": step.Jobs})
+		writeJobs(w, step.Jobs)
 	}
 }
 

@@ -44,10 +44,7 @@ func newWaitMockHandler(cfg mockConfig) http.HandlerFunc {
 		if jobs == nil {
 			jobs = []storage.ReviewJob{}
 		}
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     jobs,
-			"has_more": false,
-		})
+		writeJobs(w, jobs)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.Review != nil {
@@ -468,18 +465,12 @@ func newMultiJobMockHandler(jobs map[int64]mockJobResult) http.HandlerFunc {
 			id, _ := strconv.ParseInt(idStr, 10, 64)
 			if result, ok := jobs[id]; ok {
 				w.WriteHeader(http.StatusOK)
-				json.NewEncoder(w).Encode(map[string]any{
-					"jobs":     []storage.ReviewJob{result.job},
-					"has_more": false,
-				})
+				writeJobs(w, []storage.ReviewJob{result.job})
 				return
 			}
 		}
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     []storage.ReviewJob{},
-			"has_more": false,
-		})
+		writeJobs(w, nil)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 		jobIDStr := r.URL.Query().Get("job_id")

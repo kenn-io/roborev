@@ -356,10 +356,7 @@ func (state *mockRefineState) handleJobs(w http.ResponseWriter, r *http.Request)
 		jobs = append(jobs, *job)
 	}
 	state.mu.Unlock()
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"jobs":     jobs,
-		"has_more": false,
-	})
+	writeJobs(w, jobs)
 }
 
 // daemonFromHandler wraps a legacy http.Handler in a MockDaemon. Status and

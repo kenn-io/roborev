@@ -324,7 +324,7 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 			job, ok := s.jobs[jobID]
 			if !ok {
 				s.mu.Unlock()
-				json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{}})
+				writeJobs(w, nil)
 				return true
 			}
 			// On first poll, job is still Running; on subsequent polls, transition to Done
@@ -334,7 +334,7 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 			}
 			jobCopy := *job
 			s.mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{jobCopy}})
+			writeJobs(w, []storage.ReviewJob{jobCopy})
 			return true
 		}
 		if gitRef := q.Get("git_ref"); gitRef != "" {
@@ -349,7 +349,7 @@ func TestRefinePendingJobWaitDoesNotConsumeIteration(t *testing.T) {
 			if job != nil {
 				jobCopy := *job
 				s.mu.Unlock()
-				json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{jobCopy}})
+				writeJobs(w, []storage.ReviewJob{jobCopy})
 				return true
 			}
 			s.mu.Unlock()

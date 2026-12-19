@@ -645,7 +645,7 @@ func TestShowPromptForJob(t *testing.T) {
 					http.Error(w, "not found", http.StatusNotFound)
 				case "/api/jobs":
 					assert.Equal(t, "id=42", r.URL.RawQuery)
-					json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{{ID: 42, Agent: "codex", Status: status, Prompt: "Review this diff please"}}})
+					writeJobs(w, []storage.ReviewJob{{ID: 42, Agent: "codex", Status: status, Prompt: "Review this diff please"}})
 				default:
 					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 				}
@@ -661,7 +661,7 @@ func TestShowPromptForJob(t *testing.T) {
 		case "/api/review":
 			http.Error(w, "not found", http.StatusNotFound)
 		case "/api/jobs":
-			json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{{ID: 42, Agent: "codex", Status: storage.JobStatusFailed, Prompt: "Review this diff please"}}})
+			writeJobs(w, []storage.ReviewJob{{ID: 42, Agent: "codex", Status: storage.JobStatusFailed, Prompt: "Review this diff please"}})
 		default:
 			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 		}
@@ -684,14 +684,12 @@ func TestShowPromptForJob(t *testing.T) {
 			case "/api/review":
 				http.Error(w, "not found", http.StatusNotFound)
 			case "/api/jobs":
-				json.NewEncoder(w).Encode(map[string]any{
-					"jobs": []storage.ReviewJob{
-						{
-							ID:     42,
-							Agent:  "codex",
-							Status: storage.JobStatusQueued,
-							Prompt: "",
-						},
+				writeJobs(w, []storage.ReviewJob{
+					{
+						ID:     42,
+						Agent:  "codex",
+						Status: storage.JobStatusQueued,
+						Prompt: "",
 					},
 				})
 			}
@@ -713,9 +711,9 @@ func TestShowSkippedJob(t *testing.T) {
 		case "/api/review":
 			http.Error(w, "not found", http.StatusNotFound)
 		case "/api/jobs":
-			json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{{
+			writeJobs(w, []storage.ReviewJob{{
 				ID: 42, Agent: "codex", Status: storage.JobStatusSkipped, SkipReason: reason,
-			}}})
+			}})
 		default:
 			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 		}
@@ -756,7 +754,7 @@ func TestShowJobWithoutReviewReportsState(t *testing.T) {
 					http.Error(w, "not found", http.StatusNotFound)
 				case "/api/jobs":
 					assert.Equal("42", r.URL.Query().Get("id"))
-					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": tc.jobs})
+					writeJobs(w, tc.jobs)
 				default:
 					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 				}
@@ -826,7 +824,7 @@ func TestShowSkippedCommit(t *testing.T) {
 					http.Error(w, "not found", http.StatusNotFound)
 				case "/api/jobs":
 					assert.Equal(t, sha, r.URL.Query().Get("git_ref"))
-					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": tc.jobs})
+					writeJobs(w, tc.jobs)
 				default:
 					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
 				}
@@ -935,7 +933,7 @@ func TestShowNumericRefFallback(t *testing.T) {
 				case "/api/jobs":
 					record("prompt")
 					assert.Equal(t, "12345", r.URL.Query().Get("id"))
-					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}}})
+					writeJobs(w, []storage.ReviewJob{{ID: 12345, Status: storage.JobStatusFailed, Prompt: "stored prompt"}})
 				}
 			}))
 			cmd := showCmd()
