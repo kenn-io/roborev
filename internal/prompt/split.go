@@ -39,11 +39,12 @@ func SplitDiffPrompt(text string) (parts [2]string, ok bool) {
 		return parts, false
 	}
 
-	half, size := 0, 0
+	// Cut at the file boundary that leaves the two parts closest in size.
+	half, size, best := 0, 0, len(body)
 	for i, file := range files[:len(files)-1] {
 		size += len(file)
-		if i == 0 || 2*size <= len(body) {
-			half = i + 1
+		if gap := abs(len(body) - 2*size); gap < best {
+			half, best = i+1, gap
 		}
 	}
 	before, after := text[:open+1], text[bodyStart+len(body):]
@@ -88,4 +89,11 @@ func splitDiffFiles(diff string) []string {
 		files = append(files, diff[start:])
 	}
 	return files
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }

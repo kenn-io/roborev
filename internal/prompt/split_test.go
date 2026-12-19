@@ -63,3 +63,15 @@ func TestSplitDiffPromptWithoutDiff(t *testing.T) {
 	_, ok = SplitDiffPrompt("### Diff\n\n```diff\n```\n")
 	assert.False(t, ok, "an empty diff cannot be split")
 }
+
+func TestSplitDiffPromptBalancesParts(t *testing.T) {
+	file := func(name string, lines int) string {
+		return "diff --git a/" + name + " b/" + name + "\n" + strings.Repeat("+x\n", lines)
+	}
+	text := "### Diff\n\n```diff\n" + file("a", 1) + file("b", 50) + file("c", 49) + "```\n"
+	parts, ok := SplitDiffPrompt(text)
+	require.True(t, ok)
+	assert.Contains(t, parts[0], "b/b")
+	assert.NotContains(t, parts[0], "b/c", "the cut lands nearest the middle, after the second file")
+	assert.Contains(t, parts[1], "b/c")
+}

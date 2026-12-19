@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strings"
 
 	"go.kenn.io/roborev/internal/agent"
@@ -107,10 +108,18 @@ func (wp *WorkerPool) processSynthesisJob(
 		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single, blocked: outcome.blocked}, doc, cfg.Check)
 	default:
 		if allMembersPassed(results, succeeded) && !anyRetainedFindings(succeeded) {
-			wp.completeSynthesisDocument(workerID, job, structuredreview.Document{
+			doc := structuredreview.Document{
 				SchemaVersion: structuredreview.SchemaVersion, Summary: "No issues found.",
 				Verdict: structuredreview.VerdictPass, Findings: []structuredreview.Finding{},
-			}, outcome)
+			}
+			// Member statistics credit a clean panel from its members alone,
+			// which a split member's skip would block. Name the reviews used.
+			if slices.ContainsFunc(results, func(r reviewpkg.ReviewResult) bool {
+				return isSplitMember(r.Status, r.SkipReason)
+			}) {
+				doc.SourceLabels = reviewpkg.SynthesisSourceLabels(succeeded)
+			}
+			wp.completeSynthesisDocument(workerID, job, doc, outcome)
 			return
 		}
 		// Combine and deduplicate via one agent call.
@@ -427,7 +436,7 @@ func allMembersPassed(
 	for _, r := range results {
 		// A member split into smaller ranges is represented by those reviews.
 		if (r.AllowFailure && (r.Status == reviewpkg.ResultFailed || r.Status == "canceled")) ||
-			(r.Skipped && r.SkipReason == splitReviewReason) {
+			isSplitMember(r.Status, r.SkipReason) {
 			ignored++
 		}
 	}
