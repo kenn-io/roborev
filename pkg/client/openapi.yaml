@@ -6193,6 +6193,9 @@ components:
           type: string
         connected:
           type: boolean
+        dormant_pending:
+          format: int64
+          type: integer
         enabled:
           type: boolean
         interval:
@@ -6211,6 +6214,10 @@ components:
           type: integer
         pending_push:
           $ref: "#/components/schemas/SyncPendingCounts"
+        targets:
+          items:
+            $ref: "#/components/schemas/SyncTargetStatus"
+          type: array
         warnings:
           items:
             type: string
@@ -6224,6 +6231,29 @@ components:
         - warnings
         - pending_push
         - pending_limit
+        - pending_incomplete
+      type: object
+    SyncTargetStatus:
+      additionalProperties: false
+      properties:
+        connected:
+          type: boolean
+        message:
+          type: string
+        name:
+          type: string
+        paused:
+          type: boolean
+        pending_incomplete:
+          type: boolean
+        pending_push:
+          $ref: "#/components/schemas/SyncPendingCounts"
+      required:
+        - name
+        - connected
+        - paused
+        - message
+        - pending_push
         - pending_incomplete
       type: object
     TokenResult:

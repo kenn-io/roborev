@@ -65,6 +65,7 @@ func pgSchemaStatements() []string {
 // PgPool wraps a pgx connection pool with reconnection logic
 type PgPool struct {
 	legacyProgress atomic.Int64
+	syncDatabaseID string // immutable once the worker publishes this pool
 	pool           *pgxpool.Pool
 	connString     string
 	config         PgPoolConfig
@@ -72,6 +73,7 @@ type PgPool struct {
 
 // PgPoolConfig configures the PostgreSQL connection pool
 type PgPoolConfig struct {
+	prepareConn func(context.Context, *pgx.Conn) (bool, error) // named sync identity check
 	// ConnectTimeout is the timeout for initial connection (default: 5s)
 	ConnectTimeout time.Duration
 	// MaxConns is the maximum number of connections (default: 4)
@@ -105,6 +107,7 @@ func NewPgPool(ctx context.Context, connString string, cfg PgPoolConfig) (*PgPoo
 	}
 
 	// Apply configuration
+	poolCfg.PrepareConn = cfg.prepareConn
 	poolCfg.MaxConns = cfg.MaxConns
 	poolCfg.MinConns = cfg.MinConns
 	poolCfg.MaxConnLifetime = cfg.MaxConnLifetime

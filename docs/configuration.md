@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-19
+last_edited: 2026-12-16
 title: Configuration
 description: Configure roborev behavior globally and per-repository
 ---
@@ -1884,6 +1884,15 @@ Override with the `ROBOREV_DATA_DIR` environment variable:
 export ROBOREV_DATA_DIR=/custom/path
 ```
 
+### PostgreSQL sync
+
+Set `[sync].enabled = true` and choose one `postgres_url` for bidirectional sync
+or a `postgres_url` and `repos` list per `[sync.targets.<name>]` for push-only
+publishing. Restart the daemon after changes. See
+[named targets](/docs/advanced/postgres-sync/#named-targets) for repository
+matching and the `confirm_database_id` steps for replacing a database or
+returning to a single URL.
+
 ### Stored prompts and retention
 
 Roborev compresses stored prompts, dirty-review diffs, and fix patches to reduce
@@ -1980,10 +1989,11 @@ job_log_retention_days = 30  # remove job log files older than 30 days
     removed, so removal only empties the prompt view of old jobs.
 - Removed prompts free space inside `reviews.db` that new jobs reuse. The file
     itself does not shrink.
-- While PostgreSQL sync is enabled, or was enabled when the daemon started, a
-    job keeps its prompt until sync has pushed it, so retention never removes a
-    prompt that PostgreSQL lacks. Retention removes no prompts until sync has
-    connected, because a new sync database resets which jobs count as pushed.
+- With single-database sync, retention waits for a connection and keeps unpushed
+    prompts. The worker can reset push markers when the database changes. With
+    named targets, retention keeps prompts for bound jobs until the target
+    acknowledges their current revision. Other prompts can expire while targets
+    are offline.
 - `job_log_retention_days` deletes log files by modification time, the same
     files that `roborev job log clean --days N` removes. Logs that a running job
     still writes to are kept.

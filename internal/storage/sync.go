@@ -505,6 +505,7 @@ func PreferAutoClone(repos []Repo) *Repo {
 
 // SyncableJob contains job data needed for sync
 type SyncableJob struct {
+	revision              string // exact snapshot for named sync
 	ID                    int64
 	UUID                  uuid.UUID
 	RepoID                int64
@@ -561,26 +562,32 @@ type SyncableJob struct {
 	FinishedAtRaw         string
 }
 
-// idx_review_jobs_sync_pending covers the candidates; scheduled jobs stay local.
-var jobsToSyncQuery = `
+func syncJobColumns(resume string) string {
+	return `
 		SELECT
 			j.id, j.uuid, j.repo_id, COALESCE(r.identity, ''), COALESCE(r.identity_source, ''),
 			j.commit_id, COALESCE(c.sha, ''), COALESCE(c.author, ''), COALESCE(c.subject, ''), COALESCE(c.timestamp, ''),
-			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), NULLIF(j.resume_source_job_uuid, ''), j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, j.agent_invoked,
+			j.git_ref, COALESCE(j.branch, ''), COALESCE(j.session_id, ''), COALESCE(j.session_cli, ''), ` + resume + `, j.agent, COALESCE(j.model, ''), COALESCE(j.provider, ''), COALESCE(j.requested_model, ''), COALESCE(j.requested_provider, ''), COALESCE(j.reasoning, ''), COALESCE(j.job_type, 'review'), COALESCE(j.review_type, ''), j.rubric_sha256, COALESCE(j.patch_id, ''), j.status, j.agentic, j.agent_invoked,
 			j.enqueued_at, COALESCE(j.started_at, ''), COALESCE(j.finished_at, ''),
 			COALESCE(zstd_decompress(jc.prompt), ''), zstd_decompress(jc.diff_content), j.dirty_files, COALESCE(j.error, ''), COALESCE(j.token_usage, ''),
 			COALESCE(j.worktree_path, ''), COALESCE(j.source, ''), COALESCE(j.min_severity, ''), COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
 			NULLIF(j.panel_run_uuid, ''), COALESCE(j.panel_role, ''), COALESCE(j.panel_name, ''), COALESCE(j.panel_member_name, ''), COALESCE(j.panel_member_index, 0), COALESCE(j.panel_member_config_json, ''), COALESCE(j.non_voting, 0),
-			j.source_machine_id, j.updated_at
+			j.source_machine_id, j.updated_at`
+}
+
+const syncJobFrom = `
 		FROM review_jobs j
 		JOIN repos r ON j.repo_id = r.id
 		LEFT JOIN commits c ON j.commit_id = c.id
 		LEFT JOIN job_content jc ON jc.job_id = j.id
 		WHERE j.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')
+		AND j.uuid IS NOT NULL
+		AND COALESCE(j.source, '') != '` + JobSourceScheduled + `'`
+
+// idx_review_jobs_sync_pending covers the candidates; scheduled jobs stay local.
+var jobsToSyncQuery = syncJobColumns("NULLIF(j.resume_source_job_uuid, '')") + `, ` + jobRevisionSQL + syncJobFrom + `
 		AND j.source_machine_id = ?
 		AND j.id > ?
-		AND j.uuid IS NOT NULL
-		AND COALESCE(j.source, '') != '` + JobSourceScheduled + `'
 		AND (j.synced_at IS NULL OR ` + sqliteNormalizedTimestampExpr("j.updated_at") + ` > ` + sqliteNormalizedTimestampExpr("j.synced_at") + `)
 		ORDER BY j.id
 		LIMIT ?
@@ -594,6 +601,10 @@ func (db *DB) GetJobsToSync(machineID uuid.UUID, limit int) ([]SyncableJob, erro
 
 func (db *DB) jobsToSync(machineID uuid.UUID, afterID int64, limit int) ([]SyncableJob, error) {
 	rows, err := db.Query(jobsToSyncQuery, machineID, afterID, limit)
+	return scanSyncJobs(rows, err)
+}
+
+func scanSyncJobs(rows *sql.Rows, err error) ([]SyncableJob, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query jobs to sync: %w", err)
 	}
@@ -615,7 +626,7 @@ func (db *DB) jobsToSync(machineID uuid.UUID, afterID int64, limit int) ([]Synca
 			&j.Prompt, &diffContent, &dirtyFiles, &j.Error, &j.TokenUsage,
 			&j.WorktreePath, &j.Source, &j.MinSeverity, &j.BackupAgent, &j.BackupModel,
 			&j.PanelRunUUID, &j.PanelRole, &j.PanelName, &j.PanelMemberName, &j.PanelMemberIndex, &j.PanelMemberConfigJSON, &j.NonVoting,
-			&j.SourceMachineID, &updatedAt,
+			&j.SourceMachineID, &updatedAt, &j.revision,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)
@@ -668,44 +679,13 @@ func (db *DB) MarkJobSynced(jobID int64) error {
 // the exact terminal attempt that was pushed. MarkJobsSynced restores synced_at
 // only when the row still matches all of them.
 type JobSyncMark struct {
-	RubricSHA256    *string
-	EnqueuedAtRaw   string
-	SourceMachineID uuid.UUID
-	ID              int64
-	UpdatedAt       string // raw updated_at string from the pushed snapshot
-	TokenUsage      string // token_usage from the pushed snapshot ("" when NULL)
-	Status          string // status from the pushed snapshot (always terminal)
-	SessionID       string // session_id from the pushed snapshot ("" when NULL)
-	AgentInvoked    bool   // agent_invoked from the pushed snapshot
-	Agent           string // agent from the pushed snapshot
-	Model           string // model from the pushed snapshot ("" when NULL)
-	Provider        string // provider from the pushed snapshot ("" when NULL)
-	Error           string // error from the pushed snapshot ("" when NULL)
-	StartedAtRaw    string // raw started_at string from the pushed snapshot ("" when NULL)
-	FinishedAtRaw   string // raw finished_at string from the pushed snapshot ("" when NULL)
+	ID       int64
+	revision string
 }
 
-// NewJobSyncMark captures the snapshot fields MarkJobsSynced compares to confirm
-// a row still matches what was pushed. Keeping the field set in one place keeps
-// the push loop and the WHERE clause in agreement.
+// NewJobSyncMark captures the exact revision sent to the destination.
 func NewJobSyncMark(j SyncableJob) JobSyncMark {
-	return JobSyncMark{
-		RubricSHA256:    j.RubricSHA256,
-		EnqueuedAtRaw:   j.EnqueuedAtRaw,
-		SourceMachineID: j.SourceMachineID,
-		ID:              j.ID,
-		UpdatedAt:       j.UpdatedAtRaw,
-		TokenUsage:      j.TokenUsage,
-		Status:          j.Status,
-		SessionID:       j.SessionID,
-		AgentInvoked:    j.AgentInvoked,
-		Agent:           j.Agent,
-		Model:           j.Model,
-		Provider:        j.Provider,
-		Error:           j.Error,
-		StartedAtRaw:    j.StartedAtRaw,
-		FinishedAtRaw:   j.FinishedAtRaw,
-	}
+	return JobSyncMark{ID: j.ID, revision: j.revision}
 }
 
 // MarkJobsSynced advances synced_at only for jobs whose pushed snapshot still
@@ -747,36 +727,23 @@ func (db *DB) MarkJobsSynced(marks []JobSyncMark) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(
-		`UPDATE review_jobs SET synced_at = ?
-		 WHERE id = ? AND updated_at = ? AND COALESCE(token_usage, '') = ?
-		   AND status = ? AND COALESCE(session_id, '') = ? AND agent_invoked = ?
-		   AND agent = ? AND COALESCE(model, '') = ? AND COALESCE(provider, '') = ?
-		   AND COALESCE(error, '') = ? AND COALESCE(started_at, '') = ?
-		   AND COALESCE(finished_at, '') = ? AND enqueued_at = ? AND source_machine_id = ?
-		   AND rubric_sha256 IS ?`)
+	stmt, err := tx.Prepare(`UPDATE review_jobs AS j SET synced_at = ? WHERE j.id = ? AND ` + jobRevisionSQL + ` = ?`)
 	if err != nil {
 		return fmt.Errorf("prepare mark jobs synced: %w", err)
 	}
 	defer stmt.Close()
-
 	for _, m := range marks {
-		invoked := 0
-		if m.AgentInvoked {
-			invoked = 1
-		}
-		if _, err := stmt.Exec(
-			now, m.ID, m.UpdatedAt, m.TokenUsage, m.Status, m.SessionID, invoked,
-			m.Agent, m.Model, m.Provider, m.Error, m.StartedAtRaw, m.FinishedAtRaw, m.EnqueuedAtRaw, m.SourceMachineID, m.RubricSHA256,
-		); err != nil {
+		if _, err := stmt.Exec(now, m.ID, m.revision); err != nil {
 			return fmt.Errorf("mark job %d synced: %w", m.ID, err)
 		}
 	}
+
 	return tx.Commit()
 }
 
 // SyncableReview contains review data needed for sync
 type SyncableReview struct {
+	revision string // exact snapshot for named sync
 	// MetadataOnly republishes an already-synced review after its parent upload.
 	// It repairs attempt identity without overwriting edits made by a peer.
 	MetadataOnly       bool
@@ -800,13 +767,15 @@ type SyncableReview struct {
 	UpdatedAt          time.Time
 }
 
-const reviewsToSyncQuery = `
+const syncReviewColumns = `
 		SELECT
 			r.id, r.uuid, r.job_id, j.uuid, j.enqueued_at, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
 			r.agent, r.output, r.closed,
 			r.verdict_bool, r.structured_output, r.reviewed_file_count, r.excluded_file_count,
-			r.updated_by_machine_id, r.created_at, r.updated_at,
-			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL)
+			r.updated_by_machine_id, r.created_at, r.updated_at,`
+
+const reviewsToSyncQuery = syncReviewColumns + `
+			NOT (r.updated_by_machine_id = ? AND r.synced_at IS NULL), ''
 		FROM reviews r
 		JOIN review_jobs j ON r.job_id = j.id
 		WHERE r.uuid IS NOT NULL
@@ -834,6 +803,10 @@ func (db *DB) GetReviewsToSync(machineID uuid.UUID, limit int) ([]SyncableReview
 
 func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64, limit int) ([]SyncableReview, error) {
 	rows, err := db.Query(reviewsToSyncQuery, machineID, afterJobID, throughJobID, machineID, machineID, limit)
+	return scanSyncReviews(rows, err)
+}
+
+func scanSyncReviews(rows *sql.Rows, err error) ([]SyncableReview, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query reviews to sync: %w", err)
 	}
@@ -851,7 +824,7 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 			&r.ID, &r.UUID, &r.JobID, &r.JobUUID, &enqueuedAt, &r.JobSourceMachineID,
 			&r.Agent, &r.Output, &r.Closed,
 			&verdictBool, &structuredOutput, &reviewedFileCount, &excludedFileCount,
-			&r.UpdatedByMachineID, &createdAt, &updatedAt, &r.MetadataOnly,
+			&r.UpdatedByMachineID, &createdAt, &updatedAt, &r.MetadataOnly, &r.revision,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan review: %w", err)
@@ -915,6 +888,7 @@ func (db *DB) MarkReviewsSynced(reviews []SyncableReview) error {
 
 // SyncableResponse contains response data needed for sync
 type SyncableResponse struct {
+	revision        string // exact snapshot for named sync
 	ID              int64
 	UUID            uuid.UUID
 	JobID           int64
@@ -926,6 +900,11 @@ type SyncableResponse struct {
 	CreatedAt       time.Time
 }
 
+const syncResponseColumns = `
+		SELECT
+			r.id, r.uuid, r.job_id, j.uuid,
+			r.responder, r.response, r.source, r.source_machine_id, r.created_at`
+
 // GetCommentsToSync returns comments created locally that need to be pushed.
 // Only returns comments whose parent job has already been synced.
 func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableResponse, error) {
@@ -933,10 +912,7 @@ func (db *DB) GetCommentsToSync(machineID uuid.UUID, limit int) ([]SyncableRespo
 }
 
 func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
-	rows, err := db.Query(`
-		SELECT
-			r.id, r.uuid, r.job_id, j.uuid,
-			r.responder, r.response, r.source, r.source_machine_id, r.created_at
+	rows, err := db.Query(syncResponseColumns+`, ''
 		FROM responses r
 		JOIN review_jobs j ON r.job_id = j.id
 		WHERE r.source_machine_id = ?
@@ -948,6 +924,10 @@ func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]S
 		ORDER BY r.id
 		LIMIT ?
 	`, machineID, afterID, limit)
+	return scanSyncResponses(rows, err)
+}
+
+func scanSyncResponses(rows *sql.Rows, err error) ([]SyncableResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query responses to sync: %w", err)
 	}
@@ -961,7 +941,7 @@ func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]S
 
 		err := rows.Scan(
 			&r.ID, &r.UUID, &jobID, &r.JobUUID,
-			&r.Responder, &r.Response, &r.Source, &r.SourceMachineID, &createdAt,
+			&r.Responder, &r.Response, &r.Source, &r.SourceMachineID, &createdAt, &r.revision,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan response: %w", err)
@@ -1157,6 +1137,9 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		// Retire a different attempt, but retain the same canonical review
 		// and its archive during historical association repair.
 		if !keepReview {
+			if err := deleteTargetAcks(ctx, s.exec, "j.uuid = ?1", false, j.UUID); err != nil {
+				return false, fmt.Errorf("clear previous attempt review acks: %w", err)
+			}
 			if _, err := s.exec(ctx, `DELETE FROM reviews WHERE job_id = (SELECT id FROM review_jobs WHERE uuid = ?)`, j.UUID); err != nil {
 				return false, fmt.Errorf("clear previous attempt review: %w", err)
 			}
@@ -1285,6 +1268,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 	if hasReview && !sameReview {
 		// Validate before deleting: an ignored Markdown-only row must leave
 		// the existing review intact even when other rows share this transaction.
+		if err := deleteTargetAcks(ctx, s.exec, "j.id = ?1", false, jobID); err != nil {
+			return false, fmt.Errorf("replace pulled review attempt acks: %w", err)
+		}
 		if _, err := s.exec(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID); err != nil {
 			return false, fmt.Errorf("replace pulled review attempt: %w", err)
 		}

@@ -269,6 +269,7 @@ export * from "./suppliedReviewSettings";
 export * from "./syncNowParams";
 export * from "./syncPendingCounts";
 export * from "./syncStatusOutputBody";
+export * from "./syncTargetStatus";
 export * from "./tokenResult";
 export * from "./tokenSummary";
 export * from "./updateDrainRequestBody";

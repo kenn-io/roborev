@@ -54,12 +54,15 @@ func (s *Server) prunePrompts(ctx context.Context, cutoff time.Time, days int) {
 	// keeps pushing, so either setting keeps unpushed prompts.
 	keepUnpushed := s.syncEnabledAtStart || cfg.Sync.Enabled
 	if keepUnpushed {
-		if s.syncWorker == nil {
+		if len(s.syncWorkers) == 0 {
 			return
 		}
-		if connected, status := s.syncWorker.HealthCheck(); !connected {
-			log.Printf("retention: keeping prompts until sync connects (%s)", status)
-			return
+		// Named acknowledgments survive reconnects and database replacements.
+		if worker := s.syncWorkers[0]; worker.Target() == "" {
+			if connected, status := worker.HealthCheck(); !connected {
+				log.Printf("retention: keeping prompts until sync connects (%s)", status)
+				return
+			}
 		}
 	}
 	removed, err := s.db.PruneJobPrompts(ctx, cutoff, keepUnpushed)
