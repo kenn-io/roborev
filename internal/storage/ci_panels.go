@@ -825,7 +825,7 @@ func (db *DB) LatestPanelTimeForPR(githubRepo string, prNumber int) (time.Time, 
 }
 
 // ErrPanelRunCanceled means a panel member was not split because its run was
-// canceled.
+// canceled or retired.
 var ErrPanelRunCanceled = errors.New("panel run is canceled")
 
 // SplitPanelMemberJob replaces a running panel member with one member job per
@@ -834,7 +834,7 @@ var ErrPanelRunCanceled = errors.New("panel run is canceled")
 // and panel slot, using its part as a prebuilt prompt. The replacements are
 // queued before the member turns terminal, so the panel's synthesis stays
 // blocked until they finish too. It returns false when the worker no longer
-// owns the job, and ErrPanelRunCanceled when the run's synthesis was canceled.
+// owns the job, and ErrPanelRunCanceled when the run was canceled or retired.
 func (db *DB) SplitPanelMemberJob(
 	ctx context.Context, job *ReviewJob, workerID string, parts []string, reason string,
 ) (bool, []*ReviewJob, error) {
@@ -861,14 +861,18 @@ func (db *DB) SplitPanelMemberJob(
 		}
 	}()
 
-	// Cancellation cancels the synthesis before it lists the members to
-	// cancel. Checking it inside this write transaction means a canceled run
-	// gets no new members, and a later cancellation lists them.
+	// Cancellation retires a CI run's mapping and cancels its synthesis
+	// before it lists the members to cancel. A synthesis that already
+	// finished stays done, so the retired mapping is what marks that run.
+	// Checking both inside this write transaction means a canceled run gets
+	// no new members, and a later cancellation lists them.
 	var canceled bool
 	if err := conn.QueryRowContext(ctx, `
 		SELECT EXISTS (SELECT 1 FROM review_jobs
-		WHERE panel_run_uuid = ? AND panel_role = 'synthesis' AND status = 'canceled')`,
-		*job.PanelRunUUID).Scan(&canceled); err != nil {
+			WHERE panel_run_uuid = ? AND panel_role = 'synthesis' AND status = 'canceled')
+		OR EXISTS (SELECT 1 FROM ci_pr_panels
+			WHERE panel_run_uuid = ? AND retired_at IS NOT NULL)`,
+		*job.PanelRunUUID, *job.PanelRunUUID).Scan(&canceled); err != nil {
 		return false, nil, fmt.Errorf("check panel run of job %d: %w", job.ID, err)
 	}
 	if canceled {
