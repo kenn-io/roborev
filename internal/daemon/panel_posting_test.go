@@ -1072,112 +1072,49 @@ func (h *ciPollerHarness) panelRetiredAt(t *testing.T, id int64) bool {
 	return retiredAt != nil
 }
 
-// TestPostPanelRunDefersTransient covers the non-blocking transient policy: an
-// all-transient panel (no member succeeded; every failure is a provider outage)
-// posts NO comment, sets a pending status, defers the attempt, and retires the
-// panel run so a later sweep re-enqueues — never a terminal "Review Failed".
-func TestPostPanelRunDefersTransient(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
+// TestPostPanelRunDefers covers member failures that schedule another attempt
+// instead of posting: the status stays pending and the panel is retired.
+func TestPostPanelRunDefers(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, memberErr, wantClass string
+		wantGenuineStreak                 int
+	}{
+		{"transient", "test", reviewpkg.OutageErrorPrefix + "429 Too Many Requests", "transient", 0},
+		{"quota only", "codex", reviewpkg.QuotaErrorPrefix + "agent codex quota cooldown active", "transient", 0},
+		{"genuine", "test", "bad model config", "genuine", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			comments := h.CaptureComments()
+			statuses := h.CaptureCommitStatuses()
 
-	const headSHA = "transient1234567"
-	created, err := h.DB.ReserveReviewAttempt("acme/api", 80, headSHA, time.Now())
-	require.NoError(t, err)
-	require.True(t, created, "attempt row reserved")
+			const headSHA = "deferred1234567"
+			created, err := h.DB.ReserveReviewAttempt("acme/api", 80, headSHA, time.Now())
+			require.NoError(t, err)
+			require.True(t, created, "attempt row reserved")
+			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 80, headSHA, "base.."+headSHA,
+				[]jobSpec{{Agent: tc.agent, ReviewType: "review", Status: "failed", Error: tc.memberErr}})
+			h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
 
-	outage := reviewpkg.OutageErrorPrefix + "429 Too Many Requests"
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 80, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: outage}})
-	h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
+			h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
+			assertPanelRetireReason(t, h.DB, panel.ID, "deferred_retry")
 
-	h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
-	assertPanelRetireReason(t, h.DB, panel.ID, "deferred_retry")
+			assert.Empty(*comments, "a deferred panel posts no comment")
+			require.Len(t, *statuses, 1)
+			assert.Equal("pending", (*statuses)[0].State, "a deferred panel is pending, never failure")
+			assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
+			assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired from the active set")
 
-	assert.Empty(*comments, "transient defer must not post a comment")
-	require.Len(t, *statuses, 1, "transient defer sets exactly one status")
-	assert.Equal("pending", (*statuses)[0].State, "transient defer status is pending, never failure")
-	assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
-	assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired (removed from active set)")
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 80, headSHA)
-	require.NoError(t, err)
-	require.NotNil(t, attempt)
-	assert.Equal("deferred", attempt.State, "attempt deferred for retry")
-	assert.Equal("transient", attempt.LastErrorClass, "deferral records the transient class")
-	assert.Equal(0, attempt.ConsecutiveGenuineAttempts, "transient defer does not bump the genuine streak")
-	assert.NotNil(attempt.NextAttemptAt, "transient defer schedules a next attempt")
-}
-
-// TestPostPanelRunDefersQuotaOnly covers the agent-unavailable policy: when
-// every member is skipped because the configured agent is quota/session limited,
-// the panel is deferred for the retry sweep instead of posting an all-skipped
-// result and marking the HEAD terminal.
-func TestPostPanelRunDefersQuotaOnly(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
-
-	const headSHA = "quotaonly123456"
-	created, err := h.DB.ReserveReviewAttempt("acme/api", 86, headSHA, time.Now())
-	require.NoError(t, err)
-	require.True(t, created, "attempt row reserved")
-
-	quota := reviewpkg.QuotaErrorPrefix + "agent codex quota cooldown active"
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 86, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "codex", ReviewType: "review", Status: "failed", Error: quota}})
-	h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
-
-	h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
-
-	assert.Empty(*comments, "quota-only defer must not post a comment")
-	require.Len(t, *statuses, 1, "quota-only defer sets exactly one status")
-	assert.Equal("pending", (*statuses)[0].State, "quota-only defer status is pending")
-	assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
-	assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired for retry")
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 86, headSHA)
-	require.NoError(t, err)
-	require.NotNil(t, attempt)
-	assert.Equal("deferred", attempt.State)
-	assert.Equal("transient", attempt.LastErrorClass)
-	assert.Equal(0, attempt.ConsecutiveGenuineAttempts)
-	assert.NotNil(attempt.NextAttemptAt, "quota-only defer schedules a next attempt")
-}
-
-// TestPostPanelRunDefersGenuine covers the genuine-failure defer: a genuine
-// failure below the give-up cap posts nothing, sets pending, bumps the
-// consecutive-genuine streak, and retires the run.
-func TestPostPanelRunDefersGenuine(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
-
-	const headSHA = "genuine12345678"
-	_, err := h.DB.ReserveReviewAttempt("acme/api", 81, headSHA, time.Now())
-	require.NoError(t, err)
-
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 81, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "bad model config"}})
-	h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
-
-	h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
-	assertPanelRetireReason(t, h.DB, panel.ID, "deferred_retry")
-
-	assert.Empty(*comments, "genuine defer must not post a comment")
-	require.Len(t, *statuses, 1)
-	assert.Equal("pending", (*statuses)[0].State, "genuine defer status is pending")
-	assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired")
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 81, headSHA)
-	require.NoError(t, err)
-	require.NotNil(t, attempt)
-	assert.Equal("deferred", attempt.State)
-	assert.Equal("genuine", attempt.LastErrorClass)
-	assert.Equal(1, attempt.ConsecutiveGenuineAttempts, "genuine defer bumps the streak")
+			attempt, err := h.DB.GetReviewAttempt("acme/api", 80, headSHA)
+			require.NoError(t, err)
+			require.NotNil(t, attempt)
+			assert.Equal("deferred", attempt.State)
+			assert.Equal(tc.wantClass, attempt.LastErrorClass)
+			assert.Equal(tc.wantGenuineStreak, attempt.ConsecutiveGenuineAttempts)
+			assert.NotNil(attempt.NextAttemptAt, "deferral schedules a next attempt")
+		})
+	}
 }
 
 // Once genuine retries are exhausted, finalize with an error and no comment.
