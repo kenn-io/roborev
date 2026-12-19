@@ -336,8 +336,17 @@ func TestBuildSynthesisPrompt_NonDoneResults(t *testing.T) {
 				{Agent: "gemini", ReviewType: "security", Status: "failed", Error: QuotaErrorPrefix + "exhausted"},
 				{Agent: "droid", ReviewType: "security", Status: "failed", Error: "agent crashed"},
 			},
-			wantContains:   []string{"[SKIPPED]", "[FAILED]", "quota exhausted"},
-			wantNotContain: []string{"agent quota"},
+			wantContains:   []string{"[SKIPPED]", "[FAILED]", "quota exhausted", "(no output — review failed)"},
+			wantNotContain: []string{"agent quota", "agent crashed"},
+		},
+		{
+			name: "quota only",
+			reviews: []ReviewResult{
+				{Agent: "codex", ReviewType: "security", Status: "done", Output: "No issues."},
+				{Agent: "gemini", ReviewType: "security", Status: "failed", Error: QuotaErrorPrefix + "quota exhausted"},
+			},
+			wantContains:   []string{"[SKIPPED]", "review skipped"},
+			wantNotContain: []string{"[FAILED]"},
 		},
 		{
 			name: "explicitly skipped",
@@ -477,6 +486,12 @@ func TestFormatRawBatchComment(t *testing.T) {
 			Status:     "failed",
 			Error:      "crashed",
 		},
+		{
+			Agent:      "droid",
+			ReviewType: "security",
+			Status:     "failed",
+			Error:      QuotaErrorPrefix + "quota exhausted",
+		},
 	}
 	comment := FormatRawBatchComment(CommentConfig{},
 		reviews, "def456789012")
@@ -487,12 +502,15 @@ func TestFormatRawBatchComment(t *testing.T) {
 		"### Review 1 (done)",
 		"Found issue X",
 		"### Review 2 (failed)",
-		"Review failed",
+		"**Error:** Review failed. Check CI logs for details.",
+		"skipped (quota)",
+		"1 review skipped",
+		"quota exhausted",
 		"---",
 	})
-	assert.NotContains(t, comment, "codex")
-	assert.NotContains(t, comment, "gemini")
-	assert.NotContains(t, comment, "security")
+	for _, hidden := range []string{"codex", "gemini", "droid", "security", "crashed", "agent quota"} {
+		assert.NotContains(t, comment, hidden)
+	}
 
 	assert.NotContains(t, comment, "<details>", "raw batch comment should not use <details> blocks")
 }
@@ -508,20 +526,22 @@ func TestRawBatchCommentTruncationClosesFold(t *testing.T) {
 func TestFormatAllFailedComment(t *testing.T) {
 	t.Run("real failures", func(t *testing.T) {
 		reviews := []ReviewResult{
-			{
-				Agent:      "codex",
-				ReviewType: "security",
-				Status:     "failed",
-				Error:      "crashed",
-			},
+			{Agent: "codex", ReviewType: "security", Status: "failed", Error: "crashed"},
+			{Agent: "gemini", ReviewType: "review", Status: "failed", Error: "api error"},
 		}
 		comment := FormatAllFailedComment(
 			reviews, "aaa111222333")
 
 		assertContainsAll(t, comment, []string{
-			"Review Failed",
-			"Check CI logs",
+			"## roborev: Review Failed (`aaa1112`)",
+			"All review jobs in this batch failed",
+			"Review 1: failed",
+			"Review 2: failed",
+			"Check CI logs for error details.",
 		})
+		for _, hidden := range []string{"codex", "gemini", "security", "crashed"} {
+			assert.NotContains(t, comment, hidden)
+		}
 	})
 
 	t.Run("all quota", func(t *testing.T) {
@@ -537,7 +557,11 @@ func TestFormatAllFailedComment(t *testing.T) {
 		comment := FormatAllFailedComment(
 			reviews, "bbb222333444")
 
-		assertContainsAll(t, comment, []string{"Review Skipped"})
+		assertContainsAll(t, comment, []string{
+			"## roborev: Review Skipped (`bbb2223`)",
+			"quota exhaustion",
+			"Review 1: skipped (quota)",
+		})
 		assert.NotContains(t, comment, "Check CI logs", "all-quota should not mention CI logs")
 	})
 

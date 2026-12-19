@@ -407,92 +407,6 @@ func assertContainsAll(t *testing.T, s string, wantLabel string, subs ...string)
 	}
 }
 
-func TestBuildSynthesisPrompt(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: "No issues found.", Status: "done"},
-		{Agent: "gemini", ReviewType: "review", Output: "Consider error handling in foo.go:42", Status: "done"},
-		{Agent: "codex", ReviewType: "review", Status: "failed", Error: "timeout"},
-	}
-
-	prompt := review.BuildSynthesisPrompt(reviews, false, "")
-
-	assertContainsAll(t, prompt, "prompt",
-		"Deduplicate findings",
-		"Order findings by severity",
-		"### Review 1",
-		"### Review 2",
-		"[FAILED]",
-		"No issues found.",
-		"foo.go:42",
-		"(no output",
-	)
-	assert.NotContains(t, prompt, "Agent=")
-	assert.NotContains(t, prompt, "Type=")
-}
-
-func TestFormatRawBatchComment(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: "Finding A", Status: "done"},
-		{Agent: "gemini", ReviewType: "review", Status: "failed", Error: "timeout"},
-	}
-
-	comment := review.FormatRawBatchComment(review.CommentConfig{}, reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"## roborev: Combined Review (`abc123d`)",
-		"Synthesis unavailable",
-		"### Review 1 (done)",
-		"Finding A",
-		"### Review 2 (failed)",
-		"**Error:** Review failed. Check CI logs for details.",
-		"---",
-	)
-	assert.NotContains(t, comment, "codex")
-	assert.NotContains(t, comment, "gemini")
-	assert.NotContains(t, comment, "security")
-
-	assert.NotContains(t, comment, "<details>", "raw batch comment should not use <details> blocks")
-}
-
-func TestFormatSynthesizedComment(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Status: "done"},
-		{Agent: "gemini", ReviewType: "review", Status: "done"},
-	}
-
-	output := "All clean. No critical findings."
-	comment := review.FormatSynthesizedComment(output, reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"## roborev: Combined Review (`abc123d`)",
-		"All clean. No critical findings.",
-		"Synthesized from 2 reviews",
-	)
-	assert.NotContains(t, comment, "agents:")
-	assert.NotContains(t, comment, "types:")
-	assert.NotContains(t, comment, "security")
-}
-
-func TestFormatAllFailedComment(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Status: "failed", Error: "timeout"},
-		{Agent: "gemini", ReviewType: "review", Status: "failed", Error: "api error"},
-	}
-
-	comment := review.FormatAllFailedComment(reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"## roborev: Review Failed (`abc123d`)",
-		"All review jobs in this batch failed",
-		"Review 1: failed",
-		"Review 2: failed",
-		"Check CI logs for error details.",
-	)
-	assert.NotContains(t, comment, "codex")
-	assert.NotContains(t, comment, "gemini")
-	assert.NotContains(t, comment, "security")
-}
-
 func TestGitHubTokenForRepo_PrefersAppTokenOverEnvironment(t *testing.T) {
 	provider := &GitHubAppTokenProvider{
 		tokens: map[int64]*cachedToken{
@@ -740,15 +654,6 @@ func TestNewCIPoller_GitHubAppUsesConfiguredEnterpriseAPIURL(t *testing.T) {
 		"/api/v3/app/installations/111111/access_tokens",
 		"/api/v3/repos/acme/api/pulls",
 	}, paths)
-}
-
-func TestFormatRawBatchComment_PreservesFullOutput(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: strings.Repeat("x", 20000), Status: "done"},
-	}
-
-	comment := review.FormatRawBatchComment(review.CommentConfig{}, reviews, "abc123def456")
-	assert.Contains(t, comment, reviews[0].Output)
 }
 
 func TestFormatPanelPRComment_TruncationUTF8Safe(t *testing.T) {
@@ -2667,15 +2572,6 @@ func TestCIPollerProcessPR_RepoConfigLoadFailureDoesNotSetConfigurationStatus(t 
 	assert.Empty(t, *statuses)
 }
 
-func TestBuildSynthesisPrompt_SanitizesErrors(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Status: "failed", Error: "secret-token-abc123: auth error"},
-	}
-	prompt := review.BuildSynthesisPrompt(reviews, false, "")
-	assert.NotContains(t, prompt, "secret-token-abc123", "raw error text should not appear in synthesis prompt")
-	assert.Contains(t, prompt, "[FAILED]")
-}
-
 func TestResolveMinSeverity(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -2834,55 +2730,6 @@ func TestCIPollerProcessPR_SetsPendingCommitStatus(t *testing.T) {
 	assert.Equal(t, "status-test-sha", sc.SHA, "sha=%q, want status-test-sha", sc.SHA)
 	assert.Equal(t, "pending", sc.State, "state=%q, want pending", sc.State)
 	assert.Equal(t, "Review in progress", sc.Desc, "desc=%q, want %q", sc.Desc, "Review in progress")
-}
-
-func TestFormatAllFailedComment_AllQuotaSkipped(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "gemini", ReviewType: "security", Status: "failed", Error: review.QuotaErrorPrefix + "quota exhausted"},
-	}
-
-	comment := review.FormatAllFailedComment(reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"## roborev: Review Skipped",
-		"quota exhaustion",
-		"skipped (quota)",
-	)
-	assert.NotContains(t, comment, "Check daemon logs", "all-quota comment should not mention daemon logs")
-}
-
-func TestFormatRawBatchComment_QuotaSkippedNote(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: "Finding A", Status: "done"},
-		{Agent: "gemini", ReviewType: "security", Status: "failed", Error: review.QuotaErrorPrefix + "quota exhausted"},
-	}
-
-	comment := review.FormatRawBatchComment(review.CommentConfig{}, reviews, "abc123def456")
-
-	assertContainsAll(t, comment, "comment",
-		"skipped (quota)",
-		"1 review skipped",
-		"quota exhausted",
-	)
-	assert.NotContains(t, comment, "gemini")
-	assert.NotContains(t, comment, "agent quota")
-}
-
-func TestBuildSynthesisPrompt_QuotaSkippedLabel(t *testing.T) {
-	reviews := []review.ReviewResult{
-		{Agent: "codex", ReviewType: "security", Output: "No issues.", Status: "done"},
-		{Agent: "gemini", ReviewType: "security", Status: "failed", Error: review.QuotaErrorPrefix + "quota exhausted"},
-	}
-
-	prompt := review.BuildSynthesisPrompt(reviews, false, "")
-
-	assertContainsAll(t, prompt, "prompt",
-		"[SKIPPED]",
-		"review skipped",
-	)
-	// Should NOT contain [FAILED] for the quota-skipped review
-	// Count occurrences of [FAILED]
-	assert.NotContains(t, prompt, "[FAILED]", "quota-skipped review should use [SKIPPED], not [FAILED]")
 }
 
 func TestToReviewResults(t *testing.T) {
