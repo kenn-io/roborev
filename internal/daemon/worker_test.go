@@ -2117,24 +2117,33 @@ func TestWriteDiffSnapshot_WritesExternalReadableTempFile(t *testing.T) {
 }
 
 func TestPreparePrebuiltPrompt_ReplacesDiffFilePlaceholder(t *testing.T) {
-	tc := newWorkerTestContext(t, 1)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-	job := &storage.ReviewJob{ID: 73, Agent: "codex", GitRef: sha}
+	for _, tc := range []struct {
+		name   string
+		unsafe bool
+		prompt string
+	}{
+		{"default", false, "## Pull Request Discussion\n\n### Diff\n\nRead the diff from: `" + prompt.DiffFilePathPlaceholder + "`\n"},
+		// Unsafe mode still writes the diff file.
+		{"unsafe agents allowed", true, "### Diff\n\nRead the diff from: `" + prompt.DiffFilePathPlaceholder + "`\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := agent.AllowUnsafeAgents()
+			agent.SetAllowUnsafeAgents(tc.unsafe)
+			t.Cleanup(func() { agent.SetAllowUnsafeAgents(prev) })
+			wc := newWorkerTestContext(t, 1)
+			sha := testutil.GetHeadSHA(t, wc.TmpDir)
+			job := &storage.ReviewJob{ID: 73, Agent: "codex", GitRef: sha}
 
-	reviewPrompt, cleanup, err := preparePrebuiltPrompt(
-		t.Context(), tc.TmpDir,
-		prompt.SnapshotTarget{},
-		job,
-		"## Pull Request Discussion\n\n### Diff\n\nRead the diff from: `"+prompt.DiffFilePathPlaceholder+"`\n",
-		nil,
-	)
-	require.NoError(t, err)
-	require.NotNil(t, cleanup)
+			reviewPrompt, cleanup, err := preparePrebuiltPrompt(t.Context(), wc.TmpDir, prompt.SnapshotTarget{}, job, tc.prompt, nil)
+			require.NoError(t, err)
+			require.NotNil(t, cleanup)
 
-	assert.NotContains(t, reviewPrompt, prompt.DiffFilePathPlaceholder)
-	assert.Contains(t, reviewPrompt, "roborev-snapshot-")
+			assert.NotContains(t, reviewPrompt, prompt.DiffFilePathPlaceholder)
+			assert.Contains(t, reviewPrompt, "roborev-snapshot-")
 
-	cleanup()
+			cleanup()
+		})
+	}
 }
 
 func TestPreparePrebuiltPrompt_RequotesDiffPathWithSingleQuote(t *testing.T) {
@@ -2160,30 +2169,6 @@ func TestPreparePrebuiltPrompt_RequotesDiffPathWithSingleQuote(t *testing.T) {
 	assert.Contains(t, reviewPrompt, ".diff")
 	assert.Contains(t, reviewPrompt, `repo'\''s`)
 	assert.NotContains(t, reviewPrompt, prompt.DiffFilePathPlaceholder)
-
-	cleanup()
-}
-
-func TestPreparePrebuiltPrompt_AllowsUnsafeModeByStillWritingDiffFile(t *testing.T) {
-	prev := agent.AllowUnsafeAgents()
-	agent.SetAllowUnsafeAgents(true)
-	t.Cleanup(func() { agent.SetAllowUnsafeAgents(prev) })
-
-	tc := newWorkerTestContext(t, 1)
-	sha := testutil.GetHeadSHA(t, tc.TmpDir)
-	job := &storage.ReviewJob{ID: 75, Agent: "codex", GitRef: sha}
-
-	reviewPrompt, cleanup, err := preparePrebuiltPrompt(
-		t.Context(), tc.TmpDir,
-		prompt.SnapshotTarget{},
-		job,
-		"### Diff\n\nRead the diff from: `"+prompt.DiffFilePathPlaceholder+"`\n",
-		nil,
-	)
-	require.NoError(t, err)
-	require.NotNil(t, cleanup)
-	assert.NotContains(t, reviewPrompt, prompt.DiffFilePathPlaceholder)
-	assert.Contains(t, reviewPrompt, "roborev-snapshot-")
 
 	cleanup()
 }
