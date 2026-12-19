@@ -686,6 +686,22 @@ describe("createJobsStore sorting", () => {
     expect(ids(store)).toEqual([30, 29]);
   });
 
+  it("aborts a pending job lookup when the mutation reload fails", async () => {
+    let lookup: AbortSignal | undefined;
+    const api = {
+      cancelJob: vi.fn().mockResolvedValue({ success: true }),
+      listJobs: vi.fn().mockImplementation((query, options) => {
+        if (query.id === undefined) throw new Error("reload failed");
+        lookup = options.signal;
+        return new Promise(() => {});
+      }),
+    };
+    const store = createJobsStore({ api: api as never, navigate: vi.fn() });
+
+    await store.cancelJob(17);
+    expect(lookup?.aborted).toBe(true);
+  });
+
   it.each([
     { reload: "succeeds", sortError: null, rows: [9, 7, 5] },
     { reload: "fails", sortError: expect.any(String), rows: [30, 29] },
