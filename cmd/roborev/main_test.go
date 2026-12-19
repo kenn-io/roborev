@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -703,6 +704,41 @@ func TestWaitForDaemonExitDetectsUnresponsiveManagerHandoffFromRuntimePID(t *tes
 	newPID, err := waitForDaemonExitContext(t.Context(), 100)
 	require.NoError(t, err, "expected exit when previous pid is gone")
 	assert.Equal(t, 200, newPID)
+}
+
+func TestReplacementRuntimePID(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		runtimes []*daemon.RuntimeInfo
+		listErr  error
+		want     int
+	}{
+		{
+			name: "lowest live PID other than the previous one",
+			runtimes: []*daemon.RuntimeInfo{
+				{PID: 100}, {PID: 150}, {PID: 300}, {PID: 200},
+			},
+			want: 200,
+		},
+		{
+			name:    "runtime listing fails",
+			listErr: errors.New("runtime directory unreadable"),
+			want:    0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubRestartVars(t)
+			listAllRuntimes = func() ([]*daemon.RuntimeInfo, error) {
+				return tc.runtimes, tc.listErr
+			}
+			// 150 is a stale runtime file whose process is gone.
+			isPIDAliveForUpdate = func(pid int) bool {
+				return pid == 100 || pid == 200 || pid == 300
+			}
+
+			assert.Equal(t, tc.want, replacementRuntimePID(100))
+		})
+	}
 }
 
 func TestInstalledSkillsNeedUpdateSurfacesUnresolvedOmpProfile(t *testing.T) {
