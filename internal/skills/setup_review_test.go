@@ -55,10 +55,10 @@ func TestSetupReviewConfigExampleValidates(t *testing.T) {
 	for _, defaultAgent := range []string{"grok", "pi"} {
 		t.Run(defaultAgent, func(t *testing.T) {
 			assert := assert.New(t)
-			members, _, err := config.ResolvePanel(
+			members, _, err := config.ResolveCIPanel(
 				repoCfg.Review.HookPanel,
-				repo,
-				&config.Config{ReviewAgent: "codex", DefaultAgent: defaultAgent},
+				repoCfg,
+				(&config.Config{ReviewAgent: "codex", DefaultAgent: defaultAgent}).ForRepo(repo),
 			)
 			require.NoError(t, err)
 			require.NotEmpty(t, members)

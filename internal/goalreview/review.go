@@ -34,10 +34,6 @@ type ExecutionError struct{ Err error }
 func (e *ExecutionError) Error() string { return e.Err.Error() }
 func (e *ExecutionError) Unwrap() error { return e.Err }
 
-func Run(ctx context.Context, a agent.Agent, root string, snapshot Snapshot, out io.Writer) ([]Finding, error) {
-	return RunPrepared(ctx, a, root, snapshot, prompt.SnapshotResult{Prompt: BuildPrompt(snapshot)}, out)
-}
-
 // RunPrepared evaluates a frozen goal snapshot using the complete prompt
 // prepared by the shared prompt builder. Schema agents accept prompt text, so
 // file-backed prompts are read in full and passed through each adapter's

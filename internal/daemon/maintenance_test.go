@@ -167,7 +167,7 @@ func TestBackfillTokensPlanPhaseSessions(t *testing.T) {
 	storedUsage := func(sessionIDs string) func(*testing.T, *storage.DB, *storage.ReviewJob) {
 		return func(t *testing.T, db *storage.DB, job *storage.ReviewJob) {
 			require.NoError(t, db.SaveJobTokenUsage(job.ID, "implementation-session",
-				`{"input_tokens":300,"total_output_tokens":40,"provider_session_ids":[`+sessionIDs+`],"expected_provider_sessions":2}`))
+				`{"input_tokens":900,"total_output_tokens":70,"provider_session_ids":[`+sessionIDs+`],"expected_provider_sessions":2}`))
 		}
 	}
 	for _, tc := range []struct {
@@ -179,25 +179,30 @@ func TestBackfillTokensPlanPhaseSessions(t *testing.T) {
 		updated, skipped int
 		wantSessionIDs   []string
 		wantCost         float64
+		// Fetched phases total 300 in / 40 out; stored usage is 900 / 70.
+		wantInput, wantOutput int64
 	}{
 		{
 			name: "aggregates plan phase sessions", planner: plannerWithCounts, updated: 1,
 			wantSessionIDs: []string{"planner-session", "implementation-session"}, wantCost: 0.42,
+			wantInput: 300, wantOutput: 40,
 		},
 		{
 			name: "preserves stored counts when plan phase has no counts", planner: plannerCostOnly, updated: 1,
 			seed: storedUsage(`"planner-session","implementation-session"`), wantCost: 0.42,
+			wantInput: 900, wantOutput: 70,
 		},
 		{
 			name: "ignores partial plan log counts when fetching cost", planner: plannerCostOnly, updated: 1,
 			seed: func(t *testing.T, _ *storage.DB, job *storage.ReviewJob) {
 				writeCodexUsageLog(t, job, "implementation-session", 200, 0, 25)
 			},
-			wantCost: 0.42,
+			wantCost: 0.42, wantInput: 900, wantOutput: 70,
 		},
 		{
 			name: "does not price incomplete plan phase sessions", skipped: 1,
-			seed: storedUsage(`"implementation-session","planner-session"`),
+			seed:      storedUsage(`"implementation-session","planner-session"`),
+			wantInput: 900, wantOutput: 70,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,8 +236,8 @@ func TestBackfillTokensPlanPhaseSessions(t *testing.T) {
 			require.NoError(t, err)
 			usage := tokens.ParseJSON(after.TokenUsage)
 			require.NotNil(t, usage)
-			assert.Equal(int64(300), usage.InputTokens)
-			assert.Equal(int64(40), usage.OutputTokens)
+			assert.Equal(tc.wantInput, usage.InputTokens)
+			assert.Equal(tc.wantOutput, usage.OutputTokens)
 			assert.Equal(2, usage.ExpectedProviderSessions)
 			if tc.wantSessionIDs != nil {
 				assert.Equal(tc.wantSessionIDs, usage.ProviderSessionIDs)
@@ -264,7 +269,7 @@ func enqueuePlanUsageCandidate(t *testing.T, db *storage.DB, repoID, commitID in
 		db, job.ID, "codex", "prompt", "No issues found.",
 	))
 	require.NoError(t, db.SaveJobTokenUsage(job.ID, "implementation-session",
-		`{"input_tokens":300,"total_output_tokens":40,`+
+		`{"input_tokens":900,"total_output_tokens":70,`+
 			`"provider_session_ids":["planner-session","implementation-session"],`+
 			`"expected_provider_sessions":2}`))
 	updated, err := db.GetJobByID(job.ID)

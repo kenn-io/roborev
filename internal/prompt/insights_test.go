@@ -13,47 +13,141 @@ import (
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
-func TestBuildInsightsPrompt_Basic(t *testing.T) {
+func TestBuildInsightsPrompt(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now()
 	finished := now.Add(-1 * time.Hour)
-	data := InsightsData{
-		Reviews: []InsightsReview{
-			{
-				JobID:      1,
-				Agent:      "codex",
-				GitRef:     "abc1234",
-				Branch:     "main",
-				FinishedAt: &finished,
-				Output:     "Found SQL injection in handler.go:42",
-				Closed:     false,
-				Verdict:    "F",
+	weekAgo := now.Add(-7 * 24 * time.Hour)
+
+	var manyResponses []storage.Response
+	for i := range 50 {
+		manyResponses = append(manyResponses, storage.Response{
+			Responder: "user",
+			Response:  strings.Repeat("comment text ", 20) + fmt.Sprintf("comment-%d", i),
+		})
+	}
+	var manyReviews []InsightsReview
+	for i := range 20 {
+		manyReviews = append(manyReviews, InsightsReview{
+			JobID:  int64(i + 1),
+			Agent:  "test",
+			Output: strings.Repeat("finding text ", 100),
+		})
+	}
+	longOutput := strings.Repeat("x", 10000)
+
+	tests := []struct {
+		name        string
+		data        InsightsData
+		contains    []string
+		notContains []string
+		maxLen      int
+	}{
+		{
+			name: "basic",
+			data: InsightsData{
+				Reviews: []InsightsReview{
+					{JobID: 1, Agent: "codex", GitRef: "abc1234", Branch: "main", FinishedAt: &finished, Output: "Found SQL injection in handler.go:42", Closed: false, Verdict: "F"},
+					{JobID: 2, Agent: "gemini", GitRef: "def5678", FinishedAt: &finished, Output: "Missing error handling in parser.go:10", Closed: true, Verdict: "F"},
+				},
+				Guidelines: "Always check error returns",
+				RepoName:   "myrepo",
+				Since:      now.Add(-30 * 24 * time.Hour),
 			},
-			{
-				JobID:      2,
-				Agent:      "gemini",
-				GitRef:     "def5678",
-				FinishedAt: &finished,
-				Output:     "Missing error handling in parser.go:10",
-				Closed:     true,
-				Verdict:    "F",
-			},
+			contains: []string{"code review insights analyst", "Always check error returns", "SQL injection", "Missing error handling", "unaddressed", "addressed/closed", "codex"},
 		},
-		Guidelines: "Always check error returns",
-		RepoName:   "myrepo",
-		Since:      now.Add(-30 * 24 * time.Hour),
+		{
+			name: "includes comments",
+			data: InsightsData{
+				Reviews: []InsightsReview{{
+					JobID: 1, Agent: "test", Output: "finding",
+					Responses: []storage.Response{
+						{Responder: "user", Response: "This was intentional"},
+						{Responder: "agent", Response: "Confirmed after discussion"},
+					},
+				}},
+				Since: weekAgo,
+			},
+			contains: []string{"Comments on this review:", `- user: "This was intentional"`, `- agent: "Confirmed after discussion"`},
+		},
+		{
+			name: "truncates large comment thread",
+			data: InsightsData{
+				Reviews:       []InsightsReview{{JobID: 1, Agent: "test", Output: "a finding", Responses: manyResponses}},
+				Since:         weekAgo,
+				MaxPromptSize: 50000,
+			},
+			contains: []string{"a finding", "Comments on this review:", "remaining comments truncated", "Review 1"},
+		},
+		{
+			name:     "no guidelines",
+			data:     InsightsData{Reviews: []InsightsReview{{JobID: 1, Agent: "test", Output: "finding"}}, Since: weekAgo},
+			contains: []string{"No review guidelines configured"},
+		},
+		{
+			name: "prioritizes open",
+			data: InsightsData{
+				MaxReviews: 2,
+				Reviews: []InsightsReview{
+					{JobID: 1, Agent: "test", Output: "open finding 1", Closed: false},
+					{JobID: 2, Agent: "test", Output: "open finding 2", Closed: false},
+					{JobID: 3, Agent: "test", Output: "open finding 3", Closed: false},
+					{JobID: 4, Agent: "test", Output: "closed finding", Closed: true},
+				},
+				Since: weekAgo,
+			},
+			contains:    []string{"open finding 1", "open finding 2", "additional failing reviews were omitted"},
+			notContains: []string{"closed finding"},
+		},
+		{
+			name: "truncates long output",
+			data: InsightsData{
+				Reviews:            []InsightsReview{{JobID: 1, Agent: "test", Output: longOutput}},
+				MaxOutputPerReview: 100,
+				Since:              weekAgo,
+			},
+			contains:    []string{"... (truncated)"},
+			notContains: []string{longOutput},
+		},
+		{
+			name:     "empty",
+			data:     InsightsData{Since: weekAgo},
+			contains: []string{"0 failing review(s)"},
+		},
+		{
+			name:     "respects prompt budget",
+			data:     InsightsData{Reviews: manyReviews, Since: weekAgo, MaxPromptSize: 5000},
+			contains: []string{"omitted due to prompt size limits"},
+			maxLen:   5000,
+		},
+		{
+			name: "truncates large guidelines",
+			data: InsightsData{
+				Reviews:       []InsightsReview{{JobID: 1, Agent: "test", Output: "a finding"}},
+				Guidelines:    strings.Repeat("guideline rule ", 10000),
+				Since:         weekAgo,
+				MaxPromptSize: 10000,
+			},
+			contains: []string{"guidelines truncated", "a finding"},
+			maxLen:   10000,
+		},
 	}
 
-	result := BuildInsightsPrompt(data)
-
-	assert.Contains(t, result, "code review insights analyst")
-	assert.Contains(t, result, "Always check error returns")
-	assert.Contains(t, result, "SQL injection")
-	assert.Contains(t, result, "Missing error handling")
-	assert.Contains(t, result, "unaddressed")
-	assert.Contains(t, result, "addressed/closed")
-	assert.Contains(t, result, "codex")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := BuildInsightsPrompt(tt.data)
+			for _, want := range tt.contains {
+				assert.Contains(t, result, want)
+			}
+			for _, unwanted := range tt.notContains {
+				assert.NotContains(t, result, unwanted)
+			}
+			if tt.maxLen > 0 {
+				assert.LessOrEqual(t, len(result), tt.maxLen)
+			}
+		})
+	}
 }
 
 func TestBuildInsightsPrompt_PanelMetadata(t *testing.T) {
@@ -82,176 +176,6 @@ func TestBuildInsightsPrompt_PanelMetadata(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestBuildInsightsPrompt_IncludesComments(t *testing.T) {
-	t.Parallel()
-
-	data := InsightsData{
-		Reviews: []InsightsReview{
-			{
-				JobID:  1,
-				Agent:  "test",
-				Output: "finding",
-				Responses: []storage.Response{
-					{Responder: "user", Response: "This was intentional"},
-					{Responder: "agent", Response: "Confirmed after discussion"},
-				},
-			},
-		},
-		Since: time.Now().Add(-7 * 24 * time.Hour),
-	}
-
-	result := BuildInsightsPrompt(data)
-
-	assert.Contains(t, result, "Comments on this review:")
-	assert.Contains(t, result, `- user: "This was intentional"`)
-	assert.Contains(t, result, `- agent: "Confirmed after discussion"`)
-}
-
-func TestBuildInsightsPrompt_TruncatesLargeCommentThread(t *testing.T) {
-	t.Parallel()
-
-	var responses []storage.Response
-	for i := range 50 {
-		responses = append(responses, storage.Response{
-			Responder: "user",
-			Response:  strings.Repeat("comment text ", 20) + fmt.Sprintf("comment-%d", i),
-		})
-	}
-
-	data := InsightsData{
-		Reviews: []InsightsReview{
-			{
-				JobID:     1,
-				Agent:     "test",
-				Output:    "a finding",
-				Responses: responses,
-			},
-		},
-		Since:         time.Now().Add(-7 * 24 * time.Hour),
-		MaxPromptSize: 50000,
-	}
-
-	result := BuildInsightsPrompt(data)
-
-	assert.Contains(t, result, "a finding")
-	assert.Contains(t, result, "Comments on this review:")
-	assert.Contains(t, result, "remaining comments truncated")
-	// The review should still be included despite large comments
-	assert.Contains(t, result, "Review 1")
-}
-
-func TestBuildInsightsPrompt_NoGuidelines(t *testing.T) {
-	t.Parallel()
-
-	data := InsightsData{
-		Reviews: []InsightsReview{
-			{JobID: 1, Agent: "test", Output: "finding"},
-		},
-		Since: time.Now().Add(-7 * 24 * time.Hour),
-	}
-
-	result := BuildInsightsPrompt(data)
-
-	assert.Contains(t, result, "No review guidelines configured")
-}
-
-func TestBuildInsightsPrompt_PrioritizesOpen(t *testing.T) {
-	t.Parallel()
-
-	data := InsightsData{
-		MaxReviews: 2,
-		Reviews: []InsightsReview{
-			{JobID: 1, Agent: "test", Output: "open finding 1", Closed: false},
-			{JobID: 2, Agent: "test", Output: "open finding 2", Closed: false},
-			{JobID: 3, Agent: "test", Output: "open finding 3", Closed: false},
-			{JobID: 4, Agent: "test", Output: "closed finding", Closed: true},
-		},
-		Since: time.Now().Add(-7 * 24 * time.Hour),
-	}
-
-	result := BuildInsightsPrompt(data)
-
-	assert.Contains(t, result, "open finding 1")
-	assert.Contains(t, result, "open finding 2")
-	assert.NotContains(t, result, "closed finding")
-	assert.Contains(t, result, "additional failing reviews were omitted")
-}
-
-func TestBuildInsightsPrompt_TruncatesLongOutput(t *testing.T) {
-	t.Parallel()
-
-	longOutput := strings.Repeat("x", 10000)
-	data := InsightsData{
-		Reviews: []InsightsReview{
-			{JobID: 1, Agent: "test", Output: longOutput},
-		},
-		MaxOutputPerReview: 100,
-		Since:              time.Now().Add(-7 * 24 * time.Hour),
-	}
-
-	result := BuildInsightsPrompt(data)
-
-	assert.Contains(t, result, "... (truncated)")
-	assert.NotContains(t, result, longOutput)
-}
-
-func TestBuildInsightsPrompt_Empty(t *testing.T) {
-	t.Parallel()
-
-	data := InsightsData{
-		Since: time.Now().Add(-7 * 24 * time.Hour),
-	}
-
-	result := BuildInsightsPrompt(data)
-
-	assert.Contains(t, result, "0 failing review(s)")
-}
-
-func TestBuildInsightsPrompt_RespectsPromptBudget(t *testing.T) {
-	t.Parallel()
-
-	var reviews []InsightsReview
-	for i := range 20 {
-		reviews = append(reviews, InsightsReview{
-			JobID:  int64(i + 1),
-			Agent:  "test",
-			Output: strings.Repeat("finding text ", 100),
-		})
-	}
-
-	budget := 5000
-	data := InsightsData{
-		Reviews:       reviews,
-		Since:         time.Now().Add(-7 * 24 * time.Hour),
-		MaxPromptSize: budget,
-	}
-
-	result := BuildInsightsPrompt(data)
-
-	assert.LessOrEqual(t, len(result), budget)
-	assert.Contains(t, result, "omitted due to prompt size limits")
-}
-
-func TestBuildInsightsPrompt_TruncatesLargeGuidelines(t *testing.T) {
-	t.Parallel()
-
-	hugeGuidelines := strings.Repeat("guideline rule ", 10000)
-	data := InsightsData{
-		Reviews: []InsightsReview{
-			{JobID: 1, Agent: "test", Output: "a finding"},
-		},
-		Guidelines:    hugeGuidelines,
-		Since:         time.Now().Add(-7 * 24 * time.Hour),
-		MaxPromptSize: 10000,
-	}
-
-	result := BuildInsightsPrompt(data)
-
-	assert.LessOrEqual(t, len(result), data.MaxPromptSize)
-	assert.Contains(t, result, "guidelines truncated")
-	assert.Contains(t, result, "a finding")
 }
 
 func TestInsightsScopeHeaderRoundTrip(t *testing.T) {

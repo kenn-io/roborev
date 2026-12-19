@@ -99,15 +99,51 @@ func (r *testRepo) commitFile(name, content, message string) string {
 	return r.git("rev-parse", "HEAD")
 }
 
-func TestGoldenPrompt_SingleReviewDefault(t *testing.T) {
+func TestGoldenPrompt_SingleVariants(t *testing.T) {
 	r := newGoldenTestRepo(t)
 	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
+	b := NewBuilder(nil).ForRepo(r.dir, 0)
 
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "", "")
-	require.NoError(t, err)
+	tests := []struct {
+		name          string
+		agent         string
+		reviewType    string
+		minSeverity   string
+		additionalCtx string
+		golden        string
+	}{
+		{"default", "test", "", "", "", "single_review_default.golden"},
+		{"codex", "codex", "", "", "", "single_review_codex.golden"},
+		{"claude_code", "claude-code", "", "", "", "single_review_claude_code.golden"},
+		{"gemini", "gemini", "", "", "", "single_review_gemini.golden"},
+		{"security", "test", "security", "", "", "security_review.golden"},
+		{"design", "test", "design", "", "", "design_review.golden"},
+		{"lookahead", "test", "lookahead", "", "", "lookahead_review.golden"},
+		{"test_value", "test", "test-value", "", "", "test_value_review.golden"},
+		{"severity_filter", "test", "", "medium", "", "single_with_severity_filter.golden"},
+		{
+			name:          "additional_context",
+			agent:         "test",
+			additionalCtx: "## Pull Request Discussion\n\nReviewer noted the greeting should support i18n in a later PR.\n",
+			golden:        "single_with_additional_context.golden",
+		},
+	}
 
-	assertGolden(t, scrubDynamic(prompt), "single_review_default.golden")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				prompt string
+				err    error
+			)
+			if tt.additionalCtx != "" {
+				prompt, err = b.BuildWithAdditionalContext(sha, 0, tt.agent, tt.reviewType, tt.minSeverity, tt.additionalCtx)
+			} else {
+				prompt, err = b.Build(sha, 0, tt.agent, tt.reviewType, tt.minSeverity)
+			}
+			require.NoError(t, err)
+			assertGolden(t, scrubDynamic(prompt), tt.golden)
+		})
+	}
 }
 
 func TestGoldenPrompt_SingleWithToolchain(t *testing.T) {
@@ -115,40 +151,19 @@ func TestGoldenPrompt_SingleWithToolchain(t *testing.T) {
 	r.writeFile("go.mod", "module example.com/app\n\ngo 1.27.0\n")
 	r.git("add", "go.mod")
 	r.git("commit", "-m", "add go.mod")
-	sha := r.commitFile("main.go", "package main\n\nfunc main() {}\n", "add main")
+	goSHA := r.commitFile("main.go", "package main\n\nfunc main() {}\n", "add main")
+	mdSHA := r.commitFile("notes.md", "hello world\n", "add notes")
+	b := NewBuilder(nil).ForRepo(r.dir, 0)
 
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "", "")
+	prompt, err := b.Build(goSHA, 0, "test", "", "")
 	require.NoError(t, err)
-
 	assertGolden(t, scrubDynamic(prompt), "single_with_toolchain.golden")
-}
 
-// TestSinglePromptOmitsToolchainWithoutGoChanges locks the gating: a
-// repository may declare a toolchain, but changes that touch no Go files
-// carry no version-gated findings, so the fact stays out of the prompt.
-func TestSinglePromptOmitsToolchainWithoutGoChanges(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	r.writeFile("go.mod", "module example.com/app\n\ngo 1.27.0\n")
-	r.git("add", "go.mod")
-	r.git("commit", "-m", "add go.mod")
-	sha := r.commitFile("notes.md", "hello world\n", "add notes")
-
-	prompt, err := NewBuilder(nil).ForRepo(r.dir, 0).Build(sha, 0, "test", "", "")
+	// Changes touching no Go files carry no version-gated findings, so the
+	// toolchain section stays out of the prompt.
+	mdPrompt, err := b.Build(mdSHA, 0, "test", "", "")
 	require.NoError(t, err)
-
-	assert.NotContains(t, prompt, "## Toolchain")
-}
-
-func TestGoldenPrompt_SingleReviewCodex(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "codex", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_review_codex.golden")
+	assert.NotContains(t, mdPrompt, "## Toolchain")
 }
 
 func TestGoldenPrompt_RangeWithInRangeReviews(t *testing.T) {
@@ -192,93 +207,52 @@ func TestGoldenPrompt_DirtyReview(t *testing.T) {
 	assertGolden(t, scrubDynamic(prompt), "dirty_review.golden")
 }
 
-func TestGoldenPrompt_AddressWithSplitResponses(t *testing.T) {
+func TestGoldenPrompt_AddressVariants(t *testing.T) {
 	r := newGoldenTestRepo(t)
 	sha := r.commitFile("foo.go", "package foo\n", "add foo")
+	b := NewBuilder(nil).ForRepo(r.dir, 0)
 
-	b := NewBuilder(nil)
-	review := &storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("- Medium: foo.go:1 missing doc comment"),
-		JobID:       42,
-		Agent:       "test",
-		Output:      "- Medium: foo.go:1 missing doc comment",
-		Job:         &storage.ReviewJob{GitRef: sha},
+	tests := []struct {
+		name        string
+		jobID       int64
+		responses   []storage.Response
+		minSeverity string
+		golden      string
+	}{
+		{
+			name:  "with_split_responses",
+			jobID: 42,
+			responses: []storage.Response{
+				{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
+				{Responder: "alice", Response: "Doc comments are optional here", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
+			},
+			minSeverity: "medium",
+			golden:      "address_with_split_responses.golden",
+		},
+		{
+			name:  "without_severity",
+			jobID: 99,
+			responses: []storage.Response{
+				{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
+			},
+			golden: "address_without_severity.golden",
+		},
 	}
-	responses := []storage.Response{
-		{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-		{Responder: "alice", Response: "Doc comments are optional here", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			review := &storage.Review{
+				VerdictBool: testutil.ReviewFixtureVerdict("- Medium: foo.go:1 missing doc comment"),
+				JobID:       tt.jobID,
+				Agent:       "test",
+				Output:      "- Medium: foo.go:1 missing doc comment",
+				Job:         &storage.ReviewJob{GitRef: sha},
+			}
+			prompt, err := b.BuildAddressPrompt(review, tt.responses, tt.minSeverity)
+			require.NoError(t, err)
+			assertGolden(t, scrubDynamic(prompt), tt.golden)
+		})
 	}
-
-	prompt, err := b.ForRepo(r.dir, 0).BuildAddressPrompt(review, responses, "medium")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "address_with_split_responses.golden")
-}
-
-func TestGoldenPrompt_SecurityReview(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "security", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "security_review.golden")
-}
-
-func TestGoldenPrompt_DesignReview(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "design", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "design_review.golden")
-}
-
-func TestGoldenPrompt_LookaheadReview(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "lookahead", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "lookahead_review.golden")
-}
-
-func TestGoldenPrompt_TestValueReview(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "test-value", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "test_value_review.golden")
-}
-
-func TestGoldenPrompt_SingleReviewClaudeCode(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "claude-code", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_review_claude_code.golden")
-}
-
-func TestGoldenPrompt_SingleReviewGemini(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "gemini", "", "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_review_gemini.golden")
 }
 
 func TestGoldenPrompt_SingleWithPreviousReviews(t *testing.T) {
@@ -396,49 +370,4 @@ func TestGoldenPrompt_SingleWithGuidelines(t *testing.T) {
 	require.NoError(t, err)
 
 	assertGolden(t, scrubDynamic(prompt), "single_with_guidelines.golden")
-}
-
-func TestGoldenPrompt_SingleWithAdditionalContext(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	additional := "## Pull Request Discussion\n\nReviewer noted the greeting should support i18n in a later PR.\n"
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).BuildWithAdditionalContext(sha, 0, "test", "", "", additional)
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_with_additional_context.golden")
-}
-
-func TestGoldenPrompt_SingleWithSeverityFilter(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("hello.txt", "hello world\n", "add greeting")
-
-	b := NewBuilder(nil)
-	prompt, err := b.ForRepo(r.dir, 0).Build(sha, 0, "test", "", "medium")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "single_with_severity_filter.golden")
-}
-
-func TestGoldenPrompt_AddressWithoutSeverity(t *testing.T) {
-	r := newGoldenTestRepo(t)
-	sha := r.commitFile("foo.go", "package foo\n", "add foo")
-
-	b := NewBuilder(nil)
-	review := &storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("- Medium: foo.go:1 missing doc comment"),
-		JobID:       99,
-		Agent:       "test",
-		Output:      "- Medium: foo.go:1 missing doc comment",
-		Job:         &storage.ReviewJob{GitRef: sha},
-	}
-	responses := []storage.Response{
-		{Responder: "roborev-fix", Response: "Added doc comment", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-	}
-
-	prompt, err := b.ForRepo(r.dir, 0).BuildAddressPrompt(review, responses, "")
-	require.NoError(t, err)
-
-	assertGolden(t, scrubDynamic(prompt), "address_without_severity.golden")
 }
