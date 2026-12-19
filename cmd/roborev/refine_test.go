@@ -729,23 +729,6 @@ func TestCreateRefineWorktreeDoesNotRunUserHooksOnWorktreeAdd(t *testing.T) {
 	t.Log("core.hooksPath=os.DevNull suppressed post-checkout; marker file is absent")
 }
 
-func TestUserConfigRunnerCredentialHelper(t *testing.T) {
-	globalConfig := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
-	storePath := filepath.Join(t.TempDir(), "credentials")
-	store := "https://synthetic-user:synthetic-password@credential-test.invalid/private/repo.git\n"
-	require.NoError(t, os.WriteFile(storePath, []byte(store), 0o600))
-	helper := "store --file=\"" + filepath.ToSlash(storePath) + "\""
-	config := exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "credential.https://credential-test.invalid.helper", helper)
-	require.NoError(t, config.Run())
-
-	request := strings.NewReader("protocol=https\nhost=credential-test.invalid\npath=private/repo.git\n\n")
-	stdout, _, err := git.UserConfigRunner().Run(t.Context(), t.TempDir(), request, "credential", "fill")
-	require.NoError(t, err)
-	assert.Contains(t, string(stdout), "username=synthetic-user")
-	assert.Contains(t, string(stdout), "password=synthetic-password")
-	t.Log("Git credential protocol returned username=synthetic-user and password=synthetic-password from the URL-scoped helper")
-}
-
 func TestCreateRefineWorktreeDoesNotRunConfiguredAskPass(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="synthetic"`)

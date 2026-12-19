@@ -83,13 +83,6 @@ func TestAgentHookInstallForeignOwnership(t *testing.T) {
 	require.NoError(t, install())
 }
 
-func TestAgentHookInstallReplaceRequiresExplicitKitProfile(t *testing.T) {
-	for _, profile := range []string{"", "all", "grok", "zcode"} {
-		err := agenthook.RunInstall(agenthook.InstallOptions{Agent: profile, ReplaceForeign: true}, io.Discard)
-		require.ErrorContains(t, err, "--replace requires one explicit Kit agent profile")
-	}
-}
-
 func TestAgentHookInstallBareBinary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

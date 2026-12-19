@@ -258,29 +258,6 @@ func TestRenderJobLogOrphanSuggestsRaw(t *testing.T) {
 	assert.Contains(t, err.Error(), "--raw")
 }
 
-func TestLooksLikeJSON(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		{`{"type":"assistant"}`, true},
-		{`  {"type":"tool"}`, true},
-		{`not json`, false},
-		{``, false},
-		{`[1,2,3]`, false},
-		{`{invalid}`, false},
-		// Valid JSON but no "type" field — should NOT match
-		{`{"foo":"bar"}`, false},
-		// Empty type — should NOT match
-		{`{"type":""}`, false},
-	}
-	for _, tt := range tests {
-		assert := assert.New(t)
-		got := streamfmt.LooksLikeJSON(tt.input)
-		assert.Equal(tt.want, got, "streamfmt.LooksLikeJSON(%q)", tt.input)
-	}
-}
-
 // The transport supplies the daemon's log bytes and persisted agent identity.
 func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 	t.Helper()

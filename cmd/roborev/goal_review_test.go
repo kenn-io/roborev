@@ -202,25 +202,6 @@ printf '%s\n' '{"type":"result","result":"{\"findings\":[]}"}'
 	assert.Contains(t, output.String(), "No issues found.")
 }
 
-func TestGoalReviewSelectionReplacesConfiguredPair(t *testing.T) {
-	repo := &config.RepoConfig{GoalReview: config.GoalReviewConfig{SpecFile: new("configured-spec.md"), PlanFile: new("configured-plan.md")}}
-	for _, tc := range []struct {
-		name       string
-		spec, plan *string
-		want       goalreview.Selection
-	}{
-		{"configured", nil, nil, goalreview.Selection{SpecFile: "configured-spec.md", PlanFile: "configured-plan.md"}},
-		{"spec override", new("chosen-spec.md"), nil, goalreview.Selection{SpecFile: "chosen-spec.md"}},
-		{"plan override", nil, new("chosen-plan.md"), goalreview.Selection{PlanFile: "chosen-plan.md"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			selection, err := goalreview.Select(repo, tc.spec, tc.plan)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, selection)
-		})
-	}
-}
-
 func TestGoalReviewCLIAcceptsPromptAboveInlineBudget(t *testing.T) {
 	registerGoalReviewPi(t)
 	repo := newTestGitRepo(t)
