@@ -347,6 +347,7 @@ describe("createLogStore", () => {
     ];
     let online = false;
     let streamRequests = 0;
+    let reopened: ReadableStreamDefaultController<Uint8Array> | undefined;
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (input) => {
@@ -361,8 +362,22 @@ describe("createLogStore", () => {
         }
         if (!online) return new Response(null, { status: 503 });
         if (streamed) {
-          return ndjsonResponse(
-            bothLines.map((line) => ({ type: "line", ...line })),
+          // The reopened stream replays every line and stays open, so the
+          // check below sees its lines before any final snapshot.
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                reopened = controller;
+                for (const line of bothLines) {
+                  controller.enqueue(
+                    encoder.encode(
+                      `${JSON.stringify({ type: "line", ...line })}\n`,
+                    ),
+                  );
+                }
+              },
+            }),
+            { status: 200 },
           );
         }
         return new Response(JSON.stringify({ lines: bothLines }), {
@@ -387,6 +402,21 @@ describe("createLogStore", () => {
     expect(store.getLines().map((line) => line.text)).toEqual(["first"]);
 
     online = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(reopened).toBeDefined();
+    expect(store.isStreaming()).toBe(true);
+    expect(store.getLines().map((line) => line.text)).toEqual([
+      "first",
+      "second",
+    ]);
+
+    reopened?.enqueue(
+      encoder.encode(
+        `${JSON.stringify({ type: "complete", status: "done" })}\n`,
+      ),
+    );
+    reopened?.close();
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(onError).not.toHaveBeenCalled();
