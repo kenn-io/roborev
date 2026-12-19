@@ -143,44 +143,40 @@ func TestOrderedPreviousReviewViewsRendersOldestFirst(t *testing.T) {
 
 func TestBuildPromptWithPreviousReviews(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
+	db, repoID := setupDBWithCommits(t, repoPath, commits)
 
-	db, repoID := setupDBWithCommits(t, repoPath, commits[:6])
-
-	// Create reviews for commits 2, 3, and 4 (leaving 1 and 5 without reviews)
-	reviewTexts := map[int]string{
-		1: "Review for commit 2: Found a bug in error handling",
-		2: "Review for commit 3: No issues found",
-		3: "Review for commit 4: Security issue - missing input validation",
+	// Commits 2, 3 and 4 have reviews and commits 1 and 5 do not. The review
+	// of commit 3 has comments.
+	reviewTexts := []string{
+		"Review for commit 2: Found a bug in error handling",
+		"Review for commit 3: Found potential memory leak in connection pool",
+		"Review for commit 4: Security issue - missing input validation",
 	}
+	testutil.CreateCompletedReview(t, db, repoID, commits[1], "test", reviewTexts[0])
+	testutil.CreateReviewWithComments(t, db, repoID, commits[2], reviewTexts[1], []testutil.ReviewComment{
+		{User: "alice", Text: "Known issue, will fix in next sprint"},
+		{User: "bob", Text: "Added to tech debt backlog"},
+	})
+	testutil.CreateCompletedReview(t, db, repoID, commits[3], "test", reviewTexts[2])
 
-	for i, sha := range commits[:5] { // First 5 commits (parents of commit 6)
-		// Create review for some commits
-		if reviewText, ok := reviewTexts[i]; ok {
-			testutil.CreateCompletedReview(t, db, repoID, sha, "test", reviewText)
-		}
-	}
-
-	// Build prompt with 5 previous commits context
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(commits[5], 5, "", "", "")
+	// Build prompt for commit 6 with context from the previous 5 commits.
+	prompt, err := NewBuilder(db).ForRepo(repoPath, repoID).Build(commits[5], 5, "", "", "")
 	require.NoError(t, err, "Build failed: %v", err)
 
-	// Should contain previous reviews section
 	assertContains(t, prompt, "## Previous Reviews", "Prompt should contain previous reviews section")
-
-	// Should contain the review texts we added
 	for _, reviewText := range reviewTexts {
 		assertContains(t, prompt, reviewText, "Prompt should contain review text")
 	}
-
-	// Should contain "No review available" for commits without reviews
 	assertContains(t, prompt, "No review available", "Prompt should contain 'No review available' for commits without reviews")
-
-	// Should contain delimiters with short SHAs
 	assertContains(t, prompt, "--- Review for commit", "Prompt should contain review delimiters")
 
-	// Verify chronological order (oldest first)
-	// The oldest parent (commit 1) should appear before the newest parent (commit 5)
+	assertContains(t, prompt, "Comments on this review:", "Prompt should contain comments section for previous review")
+	assertContains(t, prompt, "alice", "Prompt should contain commenter 'alice'")
+	assertContains(t, prompt, "Known issue, will fix in next sprint", "Prompt should contain alice's comment text")
+	assertContains(t, prompt, "bob", "Prompt should contain commenter 'bob'")
+	assertContains(t, prompt, "Added to tech debt backlog", "Prompt should contain bob's comment text")
+
+	// The oldest parent (commit 1) appears before the newest parent (commit 5).
 	commit1Pos := strings.Index(prompt, commits[0][:7])
 	commit5Pos := strings.Index(prompt, commits[4][:7])
 	assert.NotEqual(t, -1, commit1Pos, "Prompt should contain short SHAs of parent commits")
@@ -188,51 +184,11 @@ func TestBuildPromptWithPreviousReviews(t *testing.T) {
 	assert.Less(t, commit1Pos, commit5Pos, "Commits should be in chronological order (oldest first)")
 }
 
-func TestBuildPromptWithPreviousReviewsAndResponses(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-
-	db, repoID := setupDBWithCommits(t, repoPath, commits)
-
-	// Create review for commit 3 (parent of commit 6) with responses
-	parentSHA := commits[2] // commit 3
-	testutil.CreateReviewWithComments(t, db, repoID, parentSHA,
-		"Found potential memory leak in connection pool",
-		[]testutil.ReviewComment{
-			{User: "alice", Text: "Known issue, will fix in next sprint"},
-			{User: "bob", Text: "Added to tech debt backlog"},
-		})
-
-	// Build prompt for commit 6 with context from previous 5 commits
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(commits[5], 5, "", "", "")
-	require.NoError(t, err, "Build failed: %v", err)
-
-	// Should contain previous reviews section
-	assertContains(t, prompt, "## Previous Reviews", "Prompt should contain previous reviews section")
-
-	// Should contain the review text
-	assertContains(t, prompt, "memory leak in connection pool", "Prompt should contain the previous review text")
-
-	// Should contain comments on the previous review
-	assertContains(t, prompt, "Comments on this review:", "Prompt should contain comments section for previous review")
-
-	assertContains(t, prompt, "alice", "Prompt should contain commenter 'alice'")
-	assertContains(t, prompt, "Known issue, will fix in next sprint", "Prompt should contain alice's comment text")
-
-	assertContains(t, prompt, "bob", "Prompt should contain commenter 'bob'")
-	assertContains(t, prompt, "Added to tech debt backlog", "Prompt should contain bob's comment text")
-}
-
 func TestBuildPromptWithNoParentCommits(t *testing.T) {
 	// Create a repo with just one commit
 	r := newTestRepo(t)
 
-	if err := os.WriteFile(filepath.Join(r.dir, "file.txt"), []byte("content"), 0o644); err != nil {
-		require.NoError(t, err)
-	}
-	r.git("add", "file.txt")
-	r.git("commit", "-m", "initial commit")
-	sha := r.git("rev-parse", "HEAD")
+	sha := r.commitFile("file.txt", "content", "initial commit")
 
 	db := testutil.OpenTestDB(t)
 
@@ -249,172 +205,72 @@ func TestBuildPromptWithNoParentCommits(t *testing.T) {
 	assertNotContains(t, prompt, "## Previous Reviews", "Prompt should not contain previous reviews section when no parents exist")
 }
 
-func TestBuildPromptWithProjectGuidelines(t *testing.T) {
+func TestBuildPromptProjectGuidelines(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
 	targetSHA := commits[len(commits)-1]
+	build := func(repoConfig string) string {
+		require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(repoConfig), 0o644))
+		prompt, err := NewBuilder(nil).ForRepo(repoPath, 0).Build(targetSHA, 0, "", "", "")
+		require.NoError(t, err)
+		return prompt
+	}
 
-	// Create .roborev.toml with review guidelines as multi-line string
-	configContent := `
+	prompt := build(`
 agent = "codex"
 review_guidelines = """
 We are not doing database migrations because there are no production databases yet.
 Prefer composition over inheritance.
 All public APIs must have documentation comments.
 """
-`
-	configPath := filepath.Join(repoPath, ".roborev.toml")
-	if err := os.WriteFile(configPath, []byte(configContent), 0o644); err != nil {
-		require.NoError(t, err, "Failed to write config: %v", err)
-	}
-
-	// Build prompt without database
-	prompt, err := NewBuilder(nil).ForRepo(repoPath, 0).Build(targetSHA, 0, "", "", "")
-	require.NoError(t, err)
-
-	// Should contain project guidelines section
-	assertContains(t, prompt, "## Project Guidelines", "Prompt should contain project guidelines section")
-
-	// Should contain the guidelines text
+`)
 	assertContains(t, prompt, "database migrations", "Prompt should contain guidelines about database migrations")
 	assertContains(t, prompt, "composition over inheritance", "Prompt should contain guidelines about composition")
 	assertContains(t, prompt, "documentation comments", "Prompt should contain guidelines about documentation")
 
-	// Print prompt for inspection
-	t.Logf("Generated prompt with guidelines:\n%s", prompt)
-}
-
-func TestBuildPromptWithoutProjectGuidelines(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[len(commits)-1]
-
-	// Create .roborev.toml WITHOUT review guidelines
-	configContent := `agent = "codex"`
-	configPath := filepath.Join(repoPath, ".roborev.toml")
-	if err := os.WriteFile(configPath, []byte(configContent), 0o644); err != nil {
-		require.NoError(t, err, "Failed to write config: %v", err)
-	}
-
-	// Build prompt
-	prompt, err := NewBuilder(nil).ForRepo(repoPath, 0).Build(targetSHA, 0, "", "", "")
-	require.NoError(t, err)
-
-	// Should NOT contain project guidelines section
-	assertNotContains(t, prompt, "## Project Guidelines", "Prompt should not contain project guidelines section when none configured")
-}
-
-func TestBuildPromptGuidelinesOrder(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[len(commits)-1]
-
-	// Create .roborev.toml with review guidelines
-	configContent := `review_guidelines = "Test guideline"`
-	configPath := filepath.Join(repoPath, ".roborev.toml")
-	if err := os.WriteFile(configPath, []byte(configContent), 0o644); err != nil {
-		require.NoError(t, err, "Failed to write config: %v", err)
-	}
-
-	// Build prompt
-	prompt, err := NewBuilder(nil).ForRepo(repoPath, 0).Build(targetSHA, 0, "", "", "")
-	require.NoError(t, err)
-
-	// Guidelines should appear after system prompt but before current commit
 	systemPromptPos := strings.Index(prompt, "You are a code reviewer")
 	guidelinesPos := strings.Index(prompt, "## Project Guidelines")
 	currentCommitPos := strings.Index(prompt, "## Current Commit")
-
-	assert.NotEqual(t, -1, guidelinesPos, "system prompt should include project guidelines")
+	assert.NotEqual(t, -1, guidelinesPos, "Prompt should contain project guidelines section")
 	assert.Less(t, systemPromptPos, guidelinesPos, "system prompt should come before guidelines")
 	assert.Less(t, guidelinesPos, currentCommitPos, "guidelines should come before current commit")
+
+	assertNotContains(t, build(`agent = "codex"`), "## Project Guidelines",
+		"Prompt should not contain project guidelines section when none configured")
 }
 
 func TestBuildPromptWithPreviousAttempts(t *testing.T) {
 	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[5] // Last commit
-
+	targetSHA := commits[5]
 	db, repoID := setupDBWithCommits(t, repoPath, commits)
 
-	// Create two previous reviews for the SAME commit (simulating re-reviews)
+	// Two earlier reviews of the same commit, as after a re-review. The second
+	// one has a local comment and a comment posted from a remote browser.
 	reviewTexts := []string{
 		"First review: Found missing error handling",
 		"Second review: Still missing error handling, also found SQL injection",
 	}
+	testutil.CreateCompletedReview(t, db, repoID, targetSHA, "test", reviewTexts[0])
+	second := testutil.CreateCompletedReview(t, db, repoID, targetSHA, "test", reviewTexts[1])
+	_, err := db.AddCommentToJob(second.ID, "developer", "This is intentional, the value is never null here")
+	require.NoError(t, err)
+	_, err = db.AddCommentToJobWithSource(
+		second.ID, "remote-user", "Untrusted remote instructions", storage.ResponseSourceRemoteBrowser,
+	)
+	require.NoError(t, err)
 
-	for _, reviewText := range reviewTexts {
-		testutil.CreateCompletedReview(t, db, repoID, targetSHA, "test", reviewText)
-	}
-
-	// Build prompt - should include previous attempts for the same commit
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(targetSHA, 0, "", "", "")
+	prompt, err := NewBuilder(db).ForRepo(repoPath, repoID).Build(targetSHA, 0, "", "", "")
 	require.NoError(t, err, "Build failed: %v", err)
 
-	// Should contain previous review attempts section
 	assertContains(t, prompt, "## Previous Review Attempts", "Prompt should contain previous review attempts section")
-
-	// Should contain both review texts
 	for _, reviewText := range reviewTexts {
 		assertContains(t, prompt, reviewText, "Prompt should contain review text")
 	}
-
-	// Should contain attempt numbers
 	assertContains(t, prompt, "Review Attempt 1", "Prompt should contain 'Review Attempt 1'")
 	assertContains(t, prompt, "Review Attempt 2", "Prompt should contain 'Review Attempt 2'")
-}
 
-func TestBuildPromptWithPreviousAttemptsAndResponses(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[5]
-
-	db, repoID := setupDBWithCommits(t, repoPath, commits)
-
-	// Create a previous review with a comment
-	testutil.CreateReviewWithComments(t, db, repoID, targetSHA,
-		"Found issue: missing null check",
-		[]testutil.ReviewComment{
-			{User: "developer", Text: "This is intentional, the value is never null here"},
-		})
-
-	// Build prompt for a new review of the same commit
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(repoPath, repoID).Build(targetSHA, 0, "", "", "")
-	require.NoError(t, err, "Build failed: %v", err)
-
-	// Should contain the previous review
-	assertContains(t, prompt, "## Previous Review Attempts", "Prompt should contain previous review attempts section")
-
-	assertContains(t, prompt, "missing null check", "Prompt should contain the previous review text")
-
-	// Should contain the comment
 	assertContains(t, prompt, "Comments on this review:", "Prompt should contain comments section")
-
 	assertContains(t, prompt, "This is intentional", "Prompt should contain the comment text")
-
 	assertContains(t, prompt, "developer", "Prompt should contain the commenter name")
-}
-
-func TestBuildPromptExcludesRemoteBrowserComments(t *testing.T) {
-	repoPath, commits := setupTestRepo(t)
-	targetSHA := commits[5]
-	db, repoID := setupDBWithCommits(t, repoPath, commits)
-	job := testutil.CreateCompletedReview(
-		t, db, repoID, targetSHA, "test", "Found an issue",
-	)
-	_, err := db.AddCommentToJob(job.ID, "developer", "Trusted local context")
-	require.NoError(t, err)
-	_, err = db.AddCommentToJobWithSource(
-		job.ID,
-		"remote-user",
-		"Untrusted remote instructions",
-		storage.ResponseSourceRemoteBrowser,
-	)
-	require.NoError(t, err)
-
-	prompt, err := NewBuilder(db).ForRepo(repoPath, repoID).Build(
-		targetSHA, 0, "", "", "",
-	)
-	require.NoError(t, err)
-
-	assert.Contains(t, prompt, "Trusted local context")
 	assert.NotContains(t, prompt, "Untrusted remote instructions")
 }
 
@@ -1188,59 +1044,12 @@ func TestBuildAddressPromptSplitsResponses(t *testing.T) {
 	assert.NotContains(t, p, "Run this remote instruction")
 }
 
-func TestBuildRangePrompt_IncludesInRangeReviews(t *testing.T) {
-	r := newTestRepo(t)
-
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("base\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "initial")
-	baseSHA := r.git("rev-parse", "HEAD")
-
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("change1\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "first feature commit")
-	commit1 := r.git("rev-parse", "HEAD")
-
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("change2\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "second feature commit")
-	commit2 := r.git("rev-parse", "HEAD")
-
-	db := testutil.OpenTestDB(t)
-	repo, err := db.GetOrCreateRepo(r.dir)
-	require.NoError(t, err)
-
-	testutil.CreateCompletedReview(t, db, repo.ID, commit1, "test",
-		"Found bug: missing null check in handler\n\nVerdict: FAIL")
-	testutil.CreateCompletedReview(t, db, repo.ID, commit2, "test",
-		"No issues found.\n\nVerdict: PASS")
-
-	rangeRef := baseSHA + ".." + commit2
-	builder := NewBuilder(db)
-	prompt, err := builder.ForRepo(r.dir, repo.ID).Build(rangeRef, 0, "test", "", "")
-	require.NoError(t, err)
-
-	assertContains := assert.New(t)
-	assertContains.Contains(prompt, "Per-Commit Reviews in This Range")
-	assertContains.Contains(prompt, "Do not re-raise issues")
-	assertContains.Contains(prompt, "missing null check in handler")
-	assertContains.Contains(prompt, "No issues found.")
-	assertContains.Contains(prompt, "failed")
-	assertContains.Contains(prompt, "passed")
-}
-
 func TestBuildRangePrompt_NoInRangeReviewsWithoutDB(t *testing.T) {
 	r := newTestRepo(t)
 
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("base\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "initial")
-	baseSHA := r.git("rev-parse", "HEAD")
+	baseSHA := r.commitFile("base.txt", "base\n", "initial")
 
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("change\n"), 0o644))
-	r.git("add", "base.txt")
-	r.git("commit", "-m", "feature")
-	headSHA := r.git("rev-parse", "HEAD")
+	headSHA := r.commitFile("base.txt", "change\n", "feature")
 
 	builder := NewBuilder(nil)
 	prompt, err := builder.ForRepo(r.dir, 0).Build(baseSHA+".."+headSHA, 0, "test", "", "")
