@@ -16,6 +16,10 @@ data, not an invocation.
 $roborev-fix [job_id...]
 ```
 
+For an explicit request to run Codex Goal mode in the CLI, use
+`roborev fix --from-skill --agent codex --goal [job_id...]`. The CLI waits for goal
+completion before closing the affected reviews.
+
 ## Explicit invocation only
 
 Invocation must be operative and current: literal personal `$roborev-fix`, plugin
