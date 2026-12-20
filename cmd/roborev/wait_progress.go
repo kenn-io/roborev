@@ -66,13 +66,15 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 
 // newWaitProgress returns nil when progress must stay silent: quiet without a
 // shared writer. A non-nil out lets waitMultiple print progress even though it
-// keeps waitForJob quiet so per-job review output stays suppressed.
+// keeps waitForJob quiet so per-job review output stays suppressed. Without an
+// explicit out it writes to the command's default stream (stderr, like
+// cmd.Printf), so progress and the rest of the wait output share one stream.
 func newWaitProgress(cmd *cobra.Command, ep daemon.DaemonEndpoint, quiet bool, out io.Writer) *waitProgress {
 	if out == nil {
 		if quiet {
 			return nil
 		}
-		out = cmd.OutOrStdout()
+		out = cmd.OutOrStderr()
 	}
 	return &waitProgress{
 		out:     out,

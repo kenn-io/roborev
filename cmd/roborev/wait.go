@@ -268,7 +268,7 @@ func waitMultiple(
 	results := make([]result, len(jobIDs))
 	var progressOut io.Writer
 	if !quiet {
-		progressOut = &lockedWriter{out: cmd.OutOrStdout()}
+		progressOut = &lockedWriter{out: cmd.OutOrStderr()}
 	}
 	var wg sync.WaitGroup
 	for i, id := range jobIDs {

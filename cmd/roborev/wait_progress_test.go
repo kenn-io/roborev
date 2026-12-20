@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -298,6 +299,20 @@ func TestWaitForJobReportsPanelMemberProgress(t *testing.T) {
 	require.Contains(t, text, "synthesis")
 	require.Contains(t, text, `panel "security": 3 reviewers, 1 done, 2 running`)
 	require.Contains(t, text, "[job 10] done (")
+}
+
+func TestWaitProgressDefaultsToCommandStderrStream(t *testing.T) {
+	ep := mustParseEndpoint(t, "http://127.0.0.1:1")
+	progress := newWaitProgress(&cobra.Command{}, ep, false, nil)
+	require.NotNil(t, progress)
+	assert.True(t, progress.out == os.Stderr, "progress must share the default stderr stream with cmd.Printf")
+
+	shared := &lockedWriter{out: &bytes.Buffer{}}
+	sharedProgress := newWaitProgress(&cobra.Command{}, ep, true, shared)
+	require.NotNil(t, sharedProgress)
+	assert.True(t, sharedProgress.out == shared, "an explicit writer must be used even in quiet mode")
+
+	assert.Nil(t, newWaitProgress(&cobra.Command{}, ep, true, nil), "quiet without a writer stays silent")
 }
 
 func TestWaitElapsed(t *testing.T) {
