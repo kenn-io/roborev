@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"sync"
 
@@ -257,19 +258,24 @@ func waitMultiple(
 	ep := getDaemonEndpoint()
 
 	// Wait for all jobs concurrently.
-	// Always poll in quiet mode to avoid interleaved output from
-	// goroutines; we display results serially after all complete.
+	// Each job stays quiet so its review output and errors are not
+	// interleaved; progress lines share one synchronized writer and the
+	// results are displayed serially after all complete.
 	type result struct {
 		jobID int64
 		err   error
 	}
 	results := make([]result, len(jobIDs))
+	var progressOut io.Writer
+	if !quiet {
+		progressOut = &lockedWriter{out: cmd.OutOrStdout()}
+	}
 	var wg sync.WaitGroup
 	for i, id := range jobIDs {
 		wg.Add(1)
 		go func(idx int, jobID int64) {
 			defer wg.Done()
-			err := waitForJob(cmd, ep, jobID, true, false)
+			err := waitForJobWithProgress(cmd, ep, jobID, true, false, progressOut)
 			results[idx] = result{jobID: jobID, err: err}
 		}(i, id)
 	}

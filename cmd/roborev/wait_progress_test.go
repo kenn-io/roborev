@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,6 +90,102 @@ func TestWaitForJobPrintsProgressUntilDone(t *testing.T) {
 	assert.Less(t, queueIdx, runningIdx, "queued progress should precede running progress")
 	assert.Less(t, runningIdx, doneIdx, "running progress should precede the done line")
 	assert.Less(t, doneIdx, reviewIdx, "progress should precede the review")
+}
+
+func TestWaitForJobPrintsStatusChangesWithinInterval(t *testing.T) {
+	setupFastPolling(t)
+	setWaitProgressInterval(t, time.Hour)
+
+	statuses := []storage.JobStatus{
+		storage.JobStatusQueued,
+		storage.JobStatusRunning,
+		storage.JobStatusRunning,
+		storage.JobStatusDone,
+	}
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/jobs":
+			idx := int(polls.Add(1)) - 1
+			if idx >= len(statuses) {
+				idx = len(statuses) - 1
+			}
+			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: 7, Agent: "codex", Status: statuses[idx]}}})
+		case "/api/job/output":
+			writeJSON(w, daemon.JobOutputResponse{JobID: 7, HasMore: true})
+		case "/api/review":
+			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	require.NoError(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, false, false))
+
+	text := out.String()
+	assert.Equal(t, 1, strings.Count(text, "[job 7] queued ("), "queued line should print once")
+	assert.Equal(t, 1, strings.Count(text, "[job 7] running ("), "status change must print immediately despite the long interval")
+	assert.Equal(t, 1, strings.Count(text, "[job 7] done ("), "final line should print once")
+	assert.Regexp(t, regexp.MustCompile(`\[job 7\] queued \(\d+s, agent: codex\)`), text)
+}
+
+func TestWaitMultipleProgressUsesSharedWriter(t *testing.T) {
+	setupFastPolling(t)
+	setWaitProgressInterval(t, time.Nanosecond)
+
+	var mu sync.Mutex
+	polls := map[int64]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/jobs":
+			id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			polls[id]++
+			count := polls[id]
+			mu.Unlock()
+			status := storage.JobStatusRunning
+			if count > 1 {
+				status = storage.JobStatusDone
+			}
+			writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{{ID: id, Agent: "codex", Status: status}}})
+		case "/api/job/output":
+			writeJSON(w, daemon.JobOutputResponse{JobID: 7, HasMore: true})
+		case "/api/review":
+			writeJSON(w, storage.Review{JobID: 7, Agent: "codex", Output: "No issues found."})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	var out bytes.Buffer
+	shared := &lockedWriter{out: &out}
+	ep := mustParseEndpoint(t, server.URL)
+	var wg sync.WaitGroup
+	for _, id := range []int64{7, 8} {
+		wg.Add(1)
+		go func(jobID int64) {
+			defer wg.Done()
+			assert.NoError(t, waitForJobWithProgress(&cobra.Command{}, ep, jobID, true, false, shared))
+		}(id)
+	}
+	wg.Wait()
+
+	text := out.String()
+	assert.Contains(t, text, "[job 7] running (")
+	assert.Contains(t, text, "[job 8] running (")
+	assert.Contains(t, text, "[job 7] done (")
+	assert.Contains(t, text, "[job 8] done (")
+	assert.NotContains(t, text, "Waiting for review to complete")
+	assert.NotContains(t, text, "Review (by")
 }
 
 func TestWaitForJobThrottlesProgress(t *testing.T) {

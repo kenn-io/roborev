@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -42,7 +44,7 @@ var waitPanelStatusOrder = []storage.JobStatus{
 // immediately, and otherwise at most once per waitProgressInterval. A nil
 // *waitProgress prints nothing, which is how --quiet stays silent.
 type waitProgress struct {
-	cmd      *cobra.Command
+	out      io.Writer
 	api      daemonReviewAPI
 	started  time.Time
 	lastAt   time.Time
@@ -50,12 +52,30 @@ type waitProgress struct {
 	lastStat storage.JobStatus
 }
 
-func newWaitProgress(cmd *cobra.Command, ep daemon.DaemonEndpoint, quiet bool) *waitProgress {
-	if quiet {
-		return nil
+// lockedWriter serializes progress lines from concurrent multi-job waits.
+type lockedWriter struct {
+	mu  sync.Mutex
+	out io.Writer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(p)
+}
+
+// newWaitProgress returns nil when progress must stay silent: quiet without a
+// shared writer. A non-nil out lets waitMultiple print progress even though it
+// keeps waitForJob quiet so per-job review output stays suppressed.
+func newWaitProgress(cmd *cobra.Command, ep daemon.DaemonEndpoint, quiet bool, out io.Writer) *waitProgress {
+	if out == nil {
+		if quiet {
+			return nil
+		}
+		out = cmd.OutOrStdout()
 	}
 	return &waitProgress{
-		cmd:     cmd,
+		out:     out,
 		api:     newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(5*time.Second)),
 		started: time.Now(),
 	}
@@ -88,7 +108,7 @@ func (p *waitProgress) finish(ctx context.Context, job *storage.ReviewJob, now t
 }
 
 func (p *waitProgress) print(ctx context.Context, job *storage.ReviewJob, now time.Time) {
-	p.cmd.Printf("  [job %d] %s\n", job.ID, p.line(ctx, job, now))
+	fmt.Fprintf(p.out, "  [job %d] %s\n", job.ID, p.line(ctx, job, now))
 	p.observed = true
 	p.lastStat = job.Status
 	p.lastAt = now
@@ -96,10 +116,8 @@ func (p *waitProgress) print(ctx context.Context, job *storage.ReviewJob, now ti
 
 func (p *waitProgress) line(ctx context.Context, job *storage.ReviewJob, now time.Time) string {
 	var details []string
-	if job.Status == storage.JobStatusRunning {
-		if name := progressLabel(job.Agent); name != "" {
-			details = append(details, "agent: "+name)
-		}
+	if name := progressLabel(job.Agent); name != "" {
+		details = append(details, "agent: "+name)
 	}
 	switch job.PanelRole {
 	case storage.PanelRoleMember:
