@@ -109,6 +109,11 @@ type CIConfig struct {
 	// PollInterval is how often to poll for PRs (e.g., "5m", "10m"). Default: 5m
 	PollInterval string `toml:"poll_interval"`
 
+	// RepoRefreshInterval is how often wildcard repository discovery and
+	// exact-repo canonicalization re-query GitHub (e.g., "5m", "15m").
+	// Default: "5m" (minimum "30s").
+	RepoRefreshInterval string `toml:"repo_refresh_interval"`
+
 	// Repos is the list of GitHub repos to poll in "owner/repo" format.
 	// Supports glob patterns (e.g., "myorg/*", "myorg/api-*") using path.Match syntax.
 	// The owner part must be literal — no wildcards before the "/".
@@ -649,6 +654,25 @@ func (c *CIConfig) ResolvedMaxRepos() int {
 		return c.MaxRepos
 	}
 	return 100
+}
+
+const (
+	defaultRepoRefreshInterval = 5 * time.Minute
+	minRepoRefreshInterval     = 30 * time.Second
+)
+
+// ResolvedRepoRefreshInterval returns how often wildcard repository discovery
+// and exact-repo canonicalization re-query GitHub. Defaults to 5m if empty,
+// unparseable, or below the 30s minimum.
+func (c *CIConfig) ResolvedRepoRefreshInterval() time.Duration {
+	if c == nil || c.RepoRefreshInterval == "" {
+		return defaultRepoRefreshInterval
+	}
+	d, err := time.ParseDuration(c.RepoRefreshInterval)
+	if err != nil || d < minRepoRefreshInterval {
+		return defaultRepoRefreshInterval
+	}
+	return d
 }
 
 // RepoCIConfig holds per-repo CI overrides (used by the CI poller for this repo).

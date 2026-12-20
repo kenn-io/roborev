@@ -617,7 +617,9 @@ Patterns use Go's `path.Match` syntax (`*` matches any sequence of characters,
 `?` matches a single character, `[...]` matches character classes). Matching is
 case-insensitive.
 
-Wildcard expansion calls the GitHub API and caches results for one hour. For an
+Wildcard expansion calls the GitHub API and caches results for
+`repo_refresh_interval` (default `5m`, minimum `30s`), revalidating unchanged
+responses with conditional `If-None-Match` (`304 Not Modified`) requests. For an
 organization, it lists every repository the token can reach. For a personal
 account, it lists the public repositories plus the private ones the token can
 reach: with a GitHub App, the repositories the app is installed on; with a user
@@ -627,12 +629,14 @@ API omits the pull-request setting. If you enable pull requests later, the next
 discovery refresh includes the repo again. Explicit (non-wildcard) repos always
 take priority when `max_repos` is reached.
 
-Failed repository lookups retry on the first poll after 15 minutes, then after
-30 minutes, and then hourly. Other lookups keep their hourly cache, and the
-poller keeps polling known repositories while discovery is incomplete. Config
-edits, including GitHub App installations, force fresh discovery on the next
-poll. Token or access fixes take effect on the first poll after the failed
-lookup's retry window.
+Failed repository lookups retry with exponential backoff starting at the lesser
+of `repo_refresh_interval` and `15m` (default `5m`, then `10m`, `20m`, `40m`) up
+to at least one hour (`max(repo_refresh_interval, 1h)`). Healthy lookups keep
+their normal refresh cache, and the poller keeps polling known repositories
+while discovery is incomplete. Config edits to `repos`, `exclude_repos`,
+`max_repos`, or GitHub App installations force fresh discovery on the next poll.
+Token or access fixes take effect on the first poll after the failed lookup's
+retry window.
 
 Exclusion patterns in `exclude_repos` apply to both exact entries and
 wildcard-expanded entries.
@@ -1243,6 +1247,7 @@ set, it takes priority over the matrix fields for that repo.
 |--------|------|---------|-------------|
 | `enabled` | bool | `false` | Enable the CI poller |
 | `poll_interval` | string | `"5m"` | How often to check for PRs (minimum 30s, invalid values default to 5m) |
+| `repo_refresh_interval` | string | `"5m"` | How often wildcard discovery and exact-repo canonicalization re-query GitHub using conditional ETags (minimum 30s, invalid values default to 5m) |
 | `repos` | array | `[]` | GitHub repos to poll in `"owner/repo"` format. Supports glob patterns (e.g. `"myorg/*"`, `"myorg/api-*"`). |
 | `exclude_repos` | array | `[]` | Glob patterns to exclude from the resolved repo list |
 | `skip_labels` | array | `[]` | GitHub PR labels that skip CI reviews (case-insensitive) |

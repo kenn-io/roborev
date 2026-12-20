@@ -2036,6 +2036,33 @@ func TestResolvedMaxRepos(t *testing.T) {
 	}
 }
 
+func TestResolvedRepoRefreshInterval(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{"default when empty", "", 5 * time.Minute},
+		{"minimum allowed", "30s", 30 * time.Second},
+		{"custom minutes", "2m", 2 * time.Minute},
+		{"custom hours", "1h", time.Hour},
+		{"below minimum falls back to default", "29s", 5 * time.Minute},
+		{"zero falls back to default", "0", 5 * time.Minute},
+		{"negative falls back to default", "-5m", 5 * time.Minute},
+		{"invalid falls back to default", "not-a-duration", 5 * time.Minute},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ci := CIConfig{RepoRefreshInterval: tt.value}
+			assert.Equal(t, tt.want, ci.ResolvedRepoRefreshInterval())
+		})
+	}
+
+	var nilCI *CIConfig
+	assert.Equal(t, 5*time.Minute, nilCI.ResolvedRepoRefreshInterval())
+}
+
 func TestLoadGlobalDecodesCIConfig(t *testing.T) {
 	ci := loadGlobalTOML(t, `
 [ci]
