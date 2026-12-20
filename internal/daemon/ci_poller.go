@@ -247,7 +247,8 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 
 	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
 	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
-		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL)
+		owner, _, _ := strings.Cut(ghRepo, "/")
+		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL, p.repoResolver.httpClientForOwner(owner))
 	}
 
 	return p
