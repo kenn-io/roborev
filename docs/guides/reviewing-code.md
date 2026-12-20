@@ -536,6 +536,12 @@ elapsed time, agent, latest streamed output line, and panel reviewer counts.
 This tells a waiting coding agent or terminal user that a long review is still
 running instead of looking stuck. `--quiet` stays silent.
 
+For agents, progress is only visible where it is streamed: run the command
+directly, or pipe it through `tee` to keep a log, and never end the pipeline
+with a buffering filter such as `tail` or `head`, which hides every line until
+the command exits. The agent harness must also show running tool output instead
+of waiting for the command to finish.
+
 ### Exit Codes
 
 When `--wait` is used, the exit code reflects the review verdict:

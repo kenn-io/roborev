@@ -350,7 +350,10 @@ completed reviews.
 While a job is queued or running, non-quiet `job wait` and `review --wait` print
 an indented status line about every 10 seconds: job status, elapsed time, the
 agent, the latest streamed output line, and, for a panel synthesis job, the
-reviewer counts. `--quiet` keeps the output empty for hooks.
+reviewer counts. `--quiet` keeps the output empty for hooks. Progress is
+streamed as it happens: agents should run these commands directly or pipe them
+through `tee` for a log, never through a buffering filter such as `tail` or
+`head`, and their harness must display running tool output.
 
 `job wait`, `review --wait`, and `review --type goal --wait` keep waiting when a
 status check temporarily fails or the daemon restarts on the same address. If
