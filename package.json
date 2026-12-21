@@ -1,7 +1,7 @@
 {
   "private": true,
   "workspaces": ["web", "packages/*"],
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.4.5",
   "scripts": {
     "web:check": "bun run --cwd web check",
     "web:test": "bun run --cwd web test && bun run --cwd packages/roborev-ui test",
@@ -10,7 +10,7 @@
     "web:generate": "bun run --cwd web generate"
   },
   "devDependencies": {
-    "playwright": "1.64.1"
+    "playwright": "1.66.0"
   },
   "overrides": {
     "lodash-es": "4.18.1"
