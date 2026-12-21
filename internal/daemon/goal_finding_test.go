@@ -52,7 +52,7 @@ func TestGoalFindingPreviewAndSubmit(t *testing.T) {
 	code, _ = doDaemonJSON[KataCommentResponse](t, server, http.MethodPost, "/api/kata/comment", KataCommentRequest{JobID: original.ID, Target: "1", Kind: "refute", Body: "A concrete counterexample demonstrates that this checkpoint is already required."})
 	require.Equal(t, http.StatusOK, code)
 	selector := "reviews#" + published.IssueShortID + "/1"
-	req := GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi"}, KataFinding: &selector}
+	req := GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi", KataFinding: &selector}
 	writes := countKataWrites(fake.Requests())
 	code, preview := doDaemonJSON[KataFindingPreviewResponse](t, server, http.MethodPost, "/api/goal-finding/preview", req)
 	require.Equal(t, http.StatusOK, code)
@@ -157,14 +157,14 @@ func TestGoalFindingRejectsIncompleteRequests(t *testing.T) {
 		req  GoalFindingRequest
 		want string
 	}{
-		{"/api/goal-finding/preview", GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal"}}, "preview requires a goal review and kata_finding"},
-		{"/api/goal-finding/submit", GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal"}, KataFinding: &selector}, "submission requires a goal review, kata_finding and snapshot ID"},
-		{"/api/goal-finding/preview", GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal"}, KataFinding: &selector, KataFindingSnapshotID: "digest"}, "preview requires a goal review and kata_finding"},
-		{"/api/goal-finding/preview", GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal"}, KataFinding: &selector}, "finding project must match the bound Kata project"},
-		{"/api/goal-finding/preview", GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", AnalysisType: "security"}, KataFinding: &selector}, "goal review rejects analysis inputs"},
-		{"/api/goal-finding/preview", GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", AnalysisFiles: []string{"file.go"}}, KataFinding: &selector}, "goal review rejects analysis inputs"},
-		{"/api/goal-finding/preview", GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", AnalysisCommitSHA: "abc"}, KataFinding: &selector}, "goal review rejects analysis inputs"},
-		{"/api/goal-finding/submit", GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", AnalysisType: "security"}, KataFinding: &selector, KataFindingSnapshotID: "digest"}, "goal review rejects analysis inputs"},
+		{"/api/goal-finding/preview", GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal"}, "preview requires a goal review and kata_finding"},
+		{"/api/goal-finding/submit", GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector}, "submission requires a goal review, kata_finding and snapshot ID"},
+		{"/api/goal-finding/preview", GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector, KataFindingSnapshotID: "digest"}, "preview requires a goal review and kata_finding"},
+		{"/api/goal-finding/preview", GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", KataFinding: &selector}, "finding project must match the bound Kata project"},
+		{"/api/goal-finding/preview", GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", AnalysisType: "security", KataFinding: &selector}, "goal review rejects analysis inputs"},
+		{"/api/goal-finding/preview", GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", AnalysisFiles: []string{"file.go"}, KataFinding: &selector}, "goal review rejects analysis inputs"},
+		{"/api/goal-finding/preview", GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", AnalysisCommitSHA: "abc", KataFinding: &selector}, "goal review rejects analysis inputs"},
+		{"/api/goal-finding/submit", GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", AnalysisType: "security", KataFinding: &selector, KataFindingSnapshotID: "digest"}, "goal review rejects analysis inputs"},
 	} {
 		code, result := doDaemonJSON[ErrorResponse](t, server, http.MethodPost, tc.path, tc.req)
 		assert.Equal(t, http.StatusBadRequest, code)
@@ -180,7 +180,7 @@ func TestGoalFindingRejectsRemoteCallers(t *testing.T) {
 	selector := "reviews#abc/1"
 	for _, ctx := range []context.Context{context.WithValue(t.Context(), remoteScopeKey{}, remoteGrant{allRepos: true}), withRemoteBrowserPrincipal(t.Context())} {
 		for _, path := range []string{"/api/goal-finding/preview", "/api/goal-finding/submit"} {
-			request := GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: "/missing", ReviewType: "goal"}, KataFinding: &selector}
+			request := GoalFindingRequest{RepoPath: "/missing", ReviewType: "goal", KataFinding: &selector}
 			if path == "/api/goal-finding/submit" {
 				request.KataFindingSnapshotID = "digest"
 			}
@@ -217,7 +217,7 @@ func TestGoalFindingSummaryPublicationDoesNotDiscloseDetails(t *testing.T) {
 	code, published := doDaemonJSON[KataDiscussionResponse](t, server, http.MethodPost, "/api/kata/publish", KataPublishRequest{JobID: original.ID})
 	require.Equal(t, http.StatusOK, code)
 	selector := "reviews#" + published.IssueShortID + "/1"
-	req := GoalFindingRequest{EnqueueRequest: EnqueueRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi"}, KataFinding: &selector}
+	req := GoalFindingRequest{RepoPath: repo.Path(), ReviewType: "goal", Agent: "pi", KataFinding: &selector}
 	code, preview := doDaemonJSON[KataFindingPreviewResponse](t, server, http.MethodPost, "/api/goal-finding/preview", req)
 	require.Equal(t, http.StatusOK, code)
 	rendered, err := json.Marshal(preview)
