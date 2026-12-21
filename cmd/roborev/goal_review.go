@@ -35,7 +35,6 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 		req := daemon.EnqueueRequest{RepoPath: root, ReviewType: config.ReviewTypeGoal, Agent: options.Agent, Model: options.Model, Provider: options.Provider, Reasoning: options.Reasoning, SpecFile: spec, PlanFile: plan}
 		finding := cmd.Flags().Lookup("kata-finding")
 		var resp *http.Response
-		var err error
 		if finding != nil && finding.Changed {
 			selector := finding.Value.String()
 			if _, _, err := goalreview.ParseFindingRef(selector); err != nil {
@@ -55,15 +54,18 @@ func runGoalReviewWithRunner(cmd *cobra.Command, root string, options goalreview
 				return err
 			}
 			resp, err = ep.APIClient(0).SubmitGoalFindingRaw(cmd.Context(), nil, roborevclient.WithBody(data))
+			if err != nil {
+				return err
+			}
 		} else {
 			data, err := json.Marshal(req)
 			if err != nil {
 				return err
 			}
 			resp, err = ep.APIClient(0).EnqueueJobRaw(cmd.Context(), nil, roborevclient.WithBody(data))
-		}
-		if err != nil {
-			return err
+			if err != nil {
+				return err
+			}
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated {

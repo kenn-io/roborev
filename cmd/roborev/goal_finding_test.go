@@ -163,3 +163,47 @@ func TestGoalFindingQuietAndDisabledPreview(t *testing.T) {
 		}
 	}
 }
+
+func TestGoalReviewSubmissionTransportError(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		withFinding bool
+		dropPath    string
+	}{
+		{name: "enqueue", withFinding: false, dropPath: "/api/enqueue"},
+		{name: "kata finding submit", withFinding: true, dropPath: "/api/goal-finding/submit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/ping" {
+					newMockRefineState().handlePing(w, r)
+					return
+				}
+				if r.URL.Path == "/api/goal-finding/preview" {
+					respondJSON(w, http.StatusOK, daemon.KataFindingPreviewResponse{SnapshotID: "snapshot", Finding: goalreview.FindingThread{Ref: "reviews#abc", Finding: 1}})
+					return
+				}
+				if r.URL.Path == tc.dropPath {
+					hj, ok := w.(http.Hijacker)
+					require.True(t, ok)
+					conn, _, err := hj.Hijack()
+					require.NoError(t, err)
+					_ = conn.Close()
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(server.Close)
+			patchServerAddr(t, server.URL)
+			cmd, _ := newTestCmd(t)
+			cmd.SetContext(t.Context())
+			if tc.withFinding {
+				cmd.Flags().String("kata-finding", "", "")
+				require.NoError(t, cmd.Flags().Set("kata-finding", "reviews#abc/1"))
+			}
+			err := runGoalReview(cmd, t.TempDir(), goalreview.AgentOptions{}, false, false, true, false, nil, nil)
+			require.Error(t, err)
+		})
+	}
+}
