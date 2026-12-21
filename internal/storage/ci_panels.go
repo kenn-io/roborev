@@ -823,3 +823,118 @@ func (db *DB) LatestPanelTimeForPR(githubRepo string, prNumber int) (time.Time, 
 	}
 	return parseSQLiteTime(createdAt.String), nil
 }
+
+// ErrPanelRunCanceled means a panel member was not split because its run was
+// canceled or retired.
+var ErrPanelRunCanceled = errors.New("panel run is canceled")
+
+// SplitPanelMemberJob replaces a running panel member with one member job per
+// prompt in parts, in one transaction: the member ends as skipped with reason,
+// and each replacement reviews the same change with its agent, review settings,
+// and panel slot, using its part as a prebuilt prompt. The replacements are
+// queued before the member turns terminal, so the panel's synthesis stays
+// blocked until they finish too. It returns false when the worker no longer
+// owns the job, and ErrPanelRunCanceled when the run was canceled or retired.
+func (db *DB) SplitPanelMemberJob(
+	ctx context.Context, job *ReviewJob, workerID string, parts []string, reason string,
+) (bool, []*ReviewJob, error) {
+	if job.PanelRole != PanelRoleMember || job.PanelRunUUID == nil {
+		return false, nil, fmt.Errorf("job %d is not a panel member", job.ID)
+	}
+	machineID, _ := db.GetMachineID() // WRITES on a pooled conn — must precede BEGIN
+	now := time.Now()
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	defer conn.Close()
+	if err := beginImmediate(ctx, conn); err != nil {
+		return false, nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			if err := rollbackConn(conn); err != nil {
+				log.Printf("SplitPanelMemberJob: rollback failed: %v", err)
+			}
+		}
+	}()
+
+	// Cancellation retires a CI run's mapping and cancels its synthesis
+	// before it lists the members to cancel. A synthesis that already
+	// finished stays done, so the retired mapping is what marks that run.
+	// Checking both inside this write transaction means a canceled run gets
+	// no new members, and a later cancellation lists them.
+	var canceled bool
+	if err := conn.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM review_jobs
+			WHERE panel_run_uuid = ? AND panel_role = 'synthesis' AND status = 'canceled')
+		OR EXISTS (SELECT 1 FROM ci_pr_panels
+			WHERE panel_run_uuid = ? AND retired_at IS NOT NULL)`,
+		*job.PanelRunUUID, *job.PanelRunUUID).Scan(&canceled); err != nil {
+		return false, nil, fmt.Errorf("check panel run of job %d: %w", job.ID, err)
+	}
+	if canceled {
+		return false, nil, ErrPanelRunCanceled
+	}
+
+	result, err := conn.ExecContext(ctx, `
+		UPDATE review_jobs
+		SET status = 'skipped', skip_reason = ?, finished_at = ?, updated_at = ?
+		WHERE id = ? AND status = 'running' AND worker_id = ?`,
+		sanitizeSkipReason(reason), preciseTimestampAt(now), now.Format(time.RFC3339), job.ID, workerID)
+	if err != nil {
+		return false, nil, fmt.Errorf("skip split panel member %d: %w", job.ID, err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, nil, err
+	}
+
+	runUUID := *job.PanelRunUUID
+	var commitID int64
+	if job.CommitID != nil {
+		commitID = *job.CommitID
+	}
+	jobs := make([]*ReviewJob, 0, len(parts))
+	for i, part := range parts {
+		inserted, err := db.insertJobTx(ctx, conn, EnqueueOpts{
+			RepoID:                job.RepoID,
+			CommitID:              commitID,
+			GitRef:                job.GitRef,
+			Prompt:                part,
+			PromptPrebuilt:        true,
+			RubricSHA256:          job.RubricSHA256,
+			Branch:                job.Branch,
+			CIBaseBranch:          job.CIBaseBranch,
+			Agent:                 job.Agent,
+			Model:                 job.Model,
+			Provider:              job.Provider,
+			RequestedModel:        job.RequestedModel,
+			RequestedProvider:     job.RequestedProvider,
+			Reasoning:             job.Reasoning,
+			ReviewType:            job.ReviewType,
+			MinSeverity:           job.MinSeverity,
+			BackupAgent:           job.BackupAgent,
+			BackupModel:           job.BackupModel,
+			JobType:               job.JobType,
+			Source:                job.Source,
+			PanelRunUUID:          &runUUID,
+			PanelRole:             PanelRoleMember,
+			PanelName:             job.PanelName,
+			PanelMemberName:       job.PanelMemberName,
+			PanelMemberIndex:      job.PanelMemberIndex,
+			PanelMemberConfigJSON: job.PanelMemberConfigJSON,
+			NonVoting:             job.NonVoting,
+		}, uuid.New(), machineID, now)
+		if err != nil {
+			return false, nil, fmt.Errorf("insert split panel member part %d: %w", i+1, err)
+		}
+		jobs = append(jobs, inserted)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return false, nil, err
+	}
+	committed = true
+	return true, jobs, nil
+}

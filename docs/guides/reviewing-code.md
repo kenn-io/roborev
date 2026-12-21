@@ -312,7 +312,11 @@ Every review agent must return the review JSON model. Agents with native JSON
 support use it; other agents receive the model in their prompt. Custom review
 types keep their existing native-schema agent requirement. Roborev validates the
 returned JSON and derives the result from finding severities. An agent that
-cannot review the change reports `unable_to_review` or an error.
+cannot review the change reports `unable_to_review` or an error. When the prompt
+was too large to pass inline, an `unable_to_review` result is not retried with
+the same agent; the CI poller
+[splits large pull requests](../integrations/github.md#pull-requests-too-large-to-read)
+instead.
 
 Set a default per repo in `.roborev.toml` or globally in
 `~/.roborev/config.toml`:
