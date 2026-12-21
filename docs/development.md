@@ -231,10 +231,10 @@ Embedded agent skills live under `internal/skills/`.
     Droid and Grok skills in memory, and writes the derived `claude/` skills
     (`roborev-fix`, `roborev-kata-evidence`, `roborev-kata-swarm`,
     `roborev-refine`, `roborev-respond`, `roborev-setup-review`,
-    `roborev-snooze`, `roborev-superpowers`), all from
-    `internal/skills/codex/`. Edit `internal/skills/codex/` for derived skills
-    (and both `codex/` and `claude/` for hand-maintained `roborev-review*`,
-    `roborev-design-review*`, and `roborev-lookahead-review*` skills), then run
+    `roborev-snooze`, `roborev-superpowers`), all from `internal/skills/codex/`.
+    Edit `internal/skills/codex/` for derived skills (and both `codex/` and
+    `claude/` for hand-maintained `roborev-review*`, `roborev-design-review*`,
+    and `roborev-lookahead-review*` skills), then run
     `go generate ./internal/skills/` to regenerate the checked-in `claude/`
     variants.
 
