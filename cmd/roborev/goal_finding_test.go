@@ -186,10 +186,12 @@ func TestGoalReviewSubmissionTransportError(t *testing.T) {
 				}
 				if r.URL.Path == tc.dropPath {
 					hj, ok := w.(http.Hijacker)
-					require.True(t, ok)
-					conn, _, err := hj.Hijack()
-					require.NoError(t, err)
-					_ = conn.Close()
+					if assert.True(t, ok) {
+						conn, _, err := hj.Hijack()
+						if assert.NoError(t, err) {
+							_ = conn.Close()
+						}
+					}
 					return
 				}
 				http.NotFound(w, r)
