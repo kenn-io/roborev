@@ -34,7 +34,7 @@ RUN CGO_ENABLED=0 go build \
     -ldflags="-X go.kenn.io/roborev/internal/version.Version=${VERSION}" \
     -o /roborev ./cmd/roborev
 
-FROM node:22.23.4-bookworm
+FROM node:26.15.0-bookworm
 
 # Install dependencies for freeze + tmux screenshots
 RUN apt-get update && \
