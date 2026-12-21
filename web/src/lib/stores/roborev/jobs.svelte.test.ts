@@ -1,16 +1,17 @@
-import { offlineRead } from "../../testing/network";
 import {
-  makeJob as makeFixtureJob,
-  makePanelMember,
-  makePanelParent as makeFixturePanelParent,
-} from "../../testing/fixtures";
+  jobsPage,
+  makeJob,
+  makePanelParent,
+  makeMember,
+} from "../../testing/review-jobs";
+import { offlineRead } from "../../testing/network";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createJobsStore as createRuntimeJobsStore,
   type JobsStore,
   type JobsStoreOptions,
 } from "./jobs.svelte";
-import type { ReviewJob } from "../../api/generated/models";
+import type { ListJobsParams, ReviewJob } from "../../api/generated/models";
 import { panelCostUsd } from "../../utils/roborev-panel";
 const actionReports = vi.hoisted(() => vi.fn());
 vi.mock("../../utils/app-opened", () => ({ reportCoreAction: actionReports }));
@@ -56,18 +57,6 @@ afterEach(() => {
   stores.clear();
   localStorage.clear();
 });
-
-function makeJob(
-  id: number,
-  startedAt?: string,
-  finishedAt?: string,
-): ReviewJob {
-  return makeFixtureJob(id, {
-    enqueued_at: "2026-04-11T11:00:00Z",
-    ...(startedAt ? { started_at: startedAt } : {}),
-    ...(finishedAt ? { finished_at: finishedAt } : {}),
-  });
-}
 
 function stubEventStream() {
   let events: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -818,6 +807,7 @@ describe("createJobsStore sorting", () => {
 describe("createJobsStore event stream", () => {
   type JobsResponse = {
     jobs: ReviewJob[];
+    retained_jobs?: ReviewJob[];
     has_more: boolean;
     next_cursor?: string;
     stats: { done: number; running: number; closed: number; open: number };
@@ -1126,12 +1116,13 @@ describe("createJobsStore event stream", () => {
     const eventOwner = store.connectEventStream("/api/roborev");
     await vi.waitFor(() => expect(pending).toHaveLength(1));
     pending[0]?.({
-      jobs: [],
+      jobs: [makeJob(1)],
       has_more: false,
-      stats: { done: 0, running: 0, closed: 0, open: 0 },
+      stats: { done: 1, running: 0, closed: 0, open: 1 },
     });
     await vi.waitFor(() => expect(store.isEventStreamConnected()).toBe(true));
 
+    store.trackGridAnchor(() => [1]);
     const olderLoad = loadJobs(store);
     await vi.waitFor(() => expect(pending).toHaveLength(2));
     emitChunk(
@@ -1144,17 +1135,19 @@ describe("createJobsStore event stream", () => {
       has_more: false,
       stats: { done: 1, running: 0, closed: 0, open: 1 },
     });
-    await vi.waitFor(() => expect(store.getJobs()[0]?.status).toBe("done"));
+    await vi.waitFor(() => expect(store.getJobs()[0]?.id).toBe(42));
 
+    const older = ids(51, 1).map((id) => makeJob(id));
+    older.find((job) => job.id === 42)!.status = "running";
     pending[1]?.({
-      jobs: [{ ...makeJob(42), status: "running" }],
-      has_more: false,
-      stats: { done: 0, running: 1, closed: 0, open: 1 },
+      ...jobsPage(older, { limit: 50, retain_id: [1] }),
+      stats: { done: 50, running: 1, closed: 0, open: 50 },
     });
     await olderLoad;
 
     expect(store.getJobs()[0]?.status).toBe("done");
     expect(store.getStats().running).toBe(0);
+    expect(store.getVisibleJobs().map((job) => job.id)).toEqual([42]);
     store.disconnectEventStream(eventOwner);
   });
 
@@ -1937,26 +1930,187 @@ describe("createJobsStore pagination", () => {
     );
   });
 
-  it("does not load beyond the daemon result limit", async () => {
-    const api = {
-      listJobs: vi.fn().mockResolvedValue({
-        jobs: Array.from({ length: 10_000 }, (_, index) =>
-          makeJob(10_000 - index),
-        ),
-        has_more: true,
-        stats: { done: 10_001, closed: 0, open: 10_001 },
-      }),
-    };
+  it.each([true, false])(
+    "keeps only matching displaced jobs (match %s) without advancing the cursor",
+    async (matches) => {
+      const matchingJob = (id: number) => ({
+        ...makeJob(id),
+        git_ref: "abcd" + id,
+      });
+      const updated = { ...matchingJob(1), branch: "main" };
+      const rows = [8, 7, 6, 5, 4, 3, 2].map(matchingJob);
+      if (matches) rows.push(updated);
+      const listJobs = vi
+        .fn(async (query: ListJobsParams) => jobsPage(rows, query))
+        .mockImplementationOnce(async (query) =>
+          jobsPage([matchingJob(2), matchingJob(1)], query),
+        );
+      const fresh = rows.slice(0, 3);
+      const store = createJobsStore({
+        pageSize: 3,
+        api: { listJobs } as never,
+        navigate: vi.fn(),
+      });
+      await store.submitSearch("abcd").promise;
+      const stop = store.trackGridAnchor(() => [1, undefined, 1]);
+      await loadJobs(store);
+      expect(listJobs).toHaveBeenCalledTimes(2);
+      expect(listJobs.mock.calls[1]![0]).toMatchObject({
+        retain_id: [1],
+        search: "abcd",
+        limit: 3,
+      });
+      expect(store.getJobs()).toEqual(fresh);
+      expect(store.getVisibleJobs()).toEqual(
+        matches ? [...fresh, updated] : fresh,
+      );
+      await loadMoreJobs(store);
+      expect(listJobs.mock.calls[2]![0]).toMatchObject({
+        cursor: "3",
+        limit: 3,
+      });
+      expect(listJobs.mock.calls[2]![0].retain_id).toBeUndefined();
+      if (matches) expect(store.getVisibleJobs().at(-1)).toEqual(updated);
+      await loadMoreJobs(store);
+      expect(listJobs.mock.calls[3]![0]).toMatchObject({
+        cursor: "6",
+        limit: 3,
+      });
+      expect(listJobs.mock.calls[3]![0].retain_id).toBeUndefined();
+      expect(store.getJobs()).toEqual(rows);
+      expect(store.getVisibleJobs().filter((j) => j.id === 1)).toHaveLength(
+        matches ? 1 : 0,
+      );
+      stop();
+    },
+  );
+
+  it.each([403, 503])(
+    "handles a failed grid refresh (%i) without losing the retry",
+    async (status) => {
+      const listJobs = vi
+        .fn()
+        .mockResolvedValueOnce({ jobs: [makeJob(1)] })
+        .mockRejectedValueOnce(new Response(null, { status }))
+        .mockResolvedValueOnce({ jobs: [makeJob(2)] });
+      const store = createJobsStore({
+        api: { listJobs } as never,
+        navigate: vi.fn(),
+      });
+      await loadJobs(store);
+      store.trackGridAnchor(() => [1]);
+      await loadJobs(store);
+      expect(store.getVisibleJobs()).toEqual(
+        status === 403 ? [] : [makeJob(1)],
+      );
+      expect(store.getError()).not.toBeNull();
+      await loadJobs(store);
+      expect(store.getError()).toBeNull();
+      expect(store.getVisibleJobs()).toEqual([makeJob(2)]);
+    },
+  );
+
+  it("rechecks movement once and keeps the last view if focus moves again", async () => {
+    let focus = 3;
+    const rows = Array.from({ length: 53 }, (_, i) => makeJob(53 - i));
+    const listJobs = vi
+      .fn(async (query: ListJobsParams) => {
+        focus--;
+        return jobsPage(rows, query);
+      })
+      .mockResolvedValueOnce(jobsPage(rows.slice(-3), {}));
     const store = createJobsStore({
-      api: api as never,
+      api: { listJobs } as never,
       navigate: vi.fn(),
     });
+    await loadJobs(store);
+    store.trackGridAnchor(() => [focus]);
+    await loadJobs(store);
+    expect(listJobs.mock.calls.map(([q]) => q.retain_id)).toEqual([
+      undefined,
+      [3],
+      [2],
+    ]);
+    expect(store.getVisibleJobs().map((job) => job.id)).toEqual([3, 2, 1]);
+    expect(store.getError()).not.toBeNull();
+  });
 
+  it("stops at the daemon's 10,000 jobs by default", async () => {
+    const rows = Array.from({ length: 10_001 }, (_, i) => makeJob(10_001 - i));
+    const listJobs = vi.fn(async (query: ListJobsParams) =>
+      jobsPage(rows, query),
+    );
+    const store = createJobsStore({
+      pageSize: 9_999,
+      api: { listJobs } as never,
+      navigate: vi.fn(),
+    });
     await loadJobs(store);
     await loadMoreJobs(store);
-
-    expect(api.listJobs).toHaveBeenCalledTimes(1);
+    expect(listJobs.mock.lastCall![0]).toMatchObject({
+      cursor: "9999",
+      limit: 1,
+    });
+    expect(store.getJobs()).toHaveLength(10_000);
     expect(store.getHasMore()).toBe(false);
+    expect(store.areAllJobsLoaded()).toBe(false);
+  });
+
+  it("does not load beyond the daemon result limit", async () => {
+    const rows = [5, 4, 3, 2, 1].map((id) => makeJob(id));
+    const listJobs = vi.fn(async (query: ListJobsParams) =>
+      jobsPage(rows, query),
+    );
+    const store = createJobsStore({
+      pageSize: 3,
+      maxLoadedJobs: 6,
+      api: { listJobs } as never,
+      navigate: vi.fn(),
+    });
+    await loadJobs(store);
+    await loadMoreJobs(store);
+    expect(listJobs.mock.calls[0]![0].limit).toBe(3);
+    expect(listJobs.mock.calls[1]![0]).toMatchObject({ cursor: "3", limit: 3 });
+    expect(store.getJobs()).toEqual(rows);
+    store.highlightJob(1);
+    store.trackGridAnchor(() => [1, 1, 2]);
+
+    // Displace two controls with only one ordinary slot left.
+    rows.unshift(makeJob(7), makeJob(6));
+    await loadJobs(store);
+    expect(listJobs.mock.lastCall![0]).toMatchObject({
+      limit: 5,
+      retain_id: [1, 2],
+    });
+    expect(store.getJobs()).toEqual(rows.slice(0, 5));
+    expect(store.getVisibleJobs()).toEqual(rows);
+    expect(store.getHighlightedJobId()).toBe(1);
+    await loadMoreJobs(store);
+    expect(listJobs.mock.lastCall![0]).toMatchObject({
+      cursor: "5",
+      limit: 1,
+    });
+    expect(store.getJobs()).toEqual(rows.slice(0, 6));
+    expect(store.getVisibleJobs()).toEqual(rows);
+    expect(store.getHighlightedJobId()).toBe(1);
+    expect(store.getHasMore()).toBe(false);
+    expect(store.areAllJobsLoaded()).toBe(false);
+
+    // A refresh at the cap can still retain both controls outside the page.
+    rows.unshift(makeJob(8));
+    await loadJobs(store);
+    expect(listJobs.mock.lastCall![0]).toMatchObject({
+      limit: 6,
+      retain_id: [1, 2],
+    });
+    expect(store.getJobs()).toEqual(rows.slice(0, 6));
+    expect(store.getVisibleJobs()).toEqual(rows);
+    expect(store.getHighlightedJobId()).toBe(1);
+    expect(store.getHasMore()).toBe(false);
+    expect(store.areAllJobsLoaded()).toBe(false);
+    const calls = listJobs.mock.calls.length;
+    await loadMoreJobs(store);
+    expect(listJobs).toHaveBeenCalledTimes(calls);
   });
 });
 
@@ -1969,19 +2123,82 @@ describe("createJobsStore panel expansion", () => {
     return { promise, resolve };
   }
 
-  const makePanelParent = (id: number): ReviewJob =>
-    makeFixturePanelParent(
-      id,
-      `run-${id}`,
-      { job_type: "synthesis" },
-      { panel_run_uuid: `run-${id}` },
-    );
-
-  const makeMember = (id: number, runUuid: string, index: number): ReviewJob =>
-    makePanelMember(id, runUuid, index === 0 ? "default" : "security", {
-      agent: "codex",
-      panel_member_index: index,
+  it("reloads reviewers when an expanded panel returns on the next page", async () => {
+    const parent = makePanelParent(10);
+    const members = [makeMember(11, "run-10", 0), makeMember(12, "run-10", 1)];
+    const rows = [parent];
+    const listJobs = async (query: ListJobsParams) =>
+      query.panel_run ? { jobs: [parent, ...members] } : jobsPage(rows, query);
+    const store = createJobsStore({
+      pageSize: 1,
+      api: { listJobs } as never,
+      navigate: vi.fn(),
     });
+    await loadJobs(store);
+    store.togglePanel(parent);
+    await vi.waitFor(() =>
+      expect(store.getPanelMembers("run-10")).toHaveLength(2),
+    );
+    rows.unshift(makeJob(14));
+    await loadJobs(store);
+    expect(store.getVisibleJobs()).toEqual([rows[0]]);
+    await loadMoreJobs(store);
+    expect(store.isPanelExpanded("run-10")).toBe(true);
+    await vi.waitFor(() =>
+      expect(store.getVisibleJobs()).toEqual([...rows, ...members]),
+    );
+  });
+
+  it("retains the synthesis once for its focused reviewer and opener, only in the same scope", async () => {
+    const parent = makePanelParent(10);
+    const members = [makeMember(11, "run-10", 0), makeMember(12, "run-10", 1)];
+    const rows = [parent, makeJob(9)];
+    const listJobs = vi.fn(async (query: ListJobsParams) => {
+      if (query.panel_run) return { jobs: [parent, ...members] };
+      return jobsPage(query.search ? [] : rows, query);
+    });
+    const store = createJobsStore({
+      api: { listJobs } as never,
+      navigate: vi.fn(),
+    });
+    await loadJobs(store);
+    store.togglePanel(parent);
+    await vi.waitFor(() =>
+      expect(store.getPanelMembers("run-10")).toHaveLength(2),
+    );
+    const leaveGrid = store.trackGridAnchor(() => [11, 9]);
+    store.selectJob(11);
+    expect(store.getGridOpener()?.parent).toBe(10);
+    rows.unshift(...Array.from({ length: 50 }, (_, i) => makeJob(62 - i)));
+    await loadJobs(store);
+    expect(listJobs.mock.calls[2]![0].retain_id).toEqual([10, 9]);
+    expect(
+      store
+        .getVisibleJobs()
+        .slice(-4)
+        .map((job) => job.id),
+    ).toEqual([10, 11, 12, 9]);
+    leaveGrid();
+    expect(store.getVisibleJobs()).toEqual(store.getJobs());
+    expect(store.getHighlightedJobId()).toBeUndefined();
+    await loadJobs(store);
+    expect(
+      listJobs.mock.calls.findLast(([q]) => !q.panel_run)?.[0].retain_id,
+    ).toEqual([10]);
+    expect(store.getVisibleJobs()).toEqual(store.getJobs());
+    store.trackGridAnchor(() => [11]);
+    expect(store.getGridOpener()?.parent).toBe(10);
+    expect(store.getVisibleJobs()).toEqual([
+      ...store.getJobs(),
+      parent,
+      ...members,
+    ]);
+    await store.submitSearch("other").promise;
+    expect(listJobs.mock.calls.find(([q]) => q.search)?.[0]).not.toHaveProperty(
+      "retain_id",
+    );
+    expect(store.getVisibleJobs()).toEqual([]);
+  });
 
   it("uses the priced summary when a collapsed panel's old request finishes", async () => {
     const parent = makePanelParent(10);

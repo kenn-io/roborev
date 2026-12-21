@@ -3,6 +3,8 @@
 package generated
 
 import (
+	"fmt"
+
 	"uuid"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
@@ -193,6 +195,9 @@ type GetJobPatchQuery struct {
 }
 
 type ListJobsQuery struct {
+	// RetainID Also return matching jobs beyond this page for focus, drawer and scroll restoration (repeatable)
+	RetainID []int64 `json:"retain_id,omitempty"`
+
 	// SharedHistory Include committed reviews from checkouts sharing the given local repository’s identity
 	SharedHistory *bool `json:"shared_history,omitempty"`
 
@@ -280,6 +285,9 @@ type ListJobsQuery struct {
 
 func (l ListJobsQuery) Validate() error {
 	var errors runtime.ValidationErrors
+	if len(l.RetainID) > 3 {
+		errors = errors.Add("RetainID", fmt.Sprintf("must have at most 3 items, got %d", len(l.RetainID)))
+	}
 	if l.BranchEmpty != nil {
 		if v, ok := any(l.BranchEmpty).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {

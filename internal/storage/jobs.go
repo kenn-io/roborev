@@ -2195,6 +2195,7 @@ type ListJobsOption func(*listJobsOptions)
 const emptyBranchCondition = "(j.branch = '' OR j.branch IS NULL OR j.branch = '(none)')"
 
 type listJobsOptions struct {
+	jobIDs             []int64
 	gitRef             string
 	gitRefsOrRanges    bool
 	activeOrJobIDs     []int64
@@ -2236,7 +2237,7 @@ func (o listJobsOptions) selective(statusFilter, repoFilter string) bool {
 	// Repository sets, prefixes, and branch disjunctions cannot read one index
 	// range in enqueue order, so closed pages need the closed-position index.
 	// Done status does not narrow closed reviews, which belong to done jobs.
-	return (statusFilter != "" && statusFilter != string(JobStatusDone)) || repoFilter != "" || len(o.repoPaths) == 1 || len(o.repoIDs) == 1 ||
+	return len(o.jobIDs) > 0 || (statusFilter != "" && statusFilter != string(JobStatusDone)) || repoFilter != "" || len(o.repoPaths) == 1 || len(o.repoIDs) == 1 ||
 		(o.branch != "" && !o.branchEmpty && !o.branchIncludeEmpty) || o.gitRef != "" || o.panelRun != uuid.Nil()
 }
 
@@ -2543,6 +2544,11 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "r.root_path LIKE ? || '/%' ESCAPE '!'")
 		args = append(args, o.repoPrefix)
 	}
+	if len(o.jobIDs) > 0 {
+		clause, values := idFilter("j.id", o.jobIDs)
+		conditions = append(conditions, clause)
+		args = append(args, values...)
+	}
 	if o.repoIDsSet {
 		clause, values := repoIDFilter(o.repoIDs)
 		conditions = append(conditions, clause)
@@ -2585,12 +2591,9 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 						AND COALESCE(l.job_type, '') IN ('', 'review', 'range', 'dirty', 'compact', 'synthesis')
 					ORDER BY ` + sqlitePreciseJulianExpr("l.enqueued_at") + ` DESC, l.id DESC LIMIT 1))`
 		if len(o.activeOrJobIDs) > 0 {
-			placeholders := make([]string, len(o.activeOrJobIDs))
-			for i, id := range o.activeOrJobIDs {
-				placeholders[i] = "?"
-				args = append(args, id)
-			}
-			clause += " OR j.id IN (" + strings.Join(placeholders, ",") + ")"
+			filter, ids := idFilter("j.id", o.activeOrJobIDs)
+			clause += " OR " + filter
+			args = append(args, ids...)
 		}
 		conditions = append(conditions, "("+clause+")")
 	}
@@ -2852,28 +2855,35 @@ func listJobsQueryArm(statusFilter, repoFilter string, limit, offset int, option
 
 // ListJobs returns jobs with optional status, repo, branch, and closed filters.
 func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int, opts ...ListJobsOption) ([]ReviewJob, error) {
+	// Legacy callers do not pass a context or request a page boundary.
+	jobs, _, err := db.ListJobsWithRetained(context.Background(), statusFilter, repoFilter, limit, offset, nil, opts...)
+	return jobs, err
+}
+
+// ListJobsWithRetained returns the listing and matching IDs in the same read
+// snapshot. When requesting retained IDs, include the one lookahead row in
+// limit. The ordinary result keeps that row for the caller's has_more check.
+func (db *DB) ListJobsWithRetained(ctx context.Context, statusFilter, repoFilter string, limit, offset int, retainIDs []int64, opts ...ListJobsOption) ([]ReviewJob, []ReviewJob, error) {
 	options := collectListJobsOptions(opts...)
-	query, args, sortKeyCount, err := listJobsQuery(statusFilter, repoFilter, limit, offset, options)
-	if err != nil {
-		return nil, err
-	}
-	// ListJobs has no context parameter; use a background context at this boundary.
-	ctx := context.Background()
+	var err error
 	var q querier = db.DB
 	var tx *sql.Tx
 	cached := options.sort.Column == JobSortClosed || options.sort.Column == JobSortCost ||
 		options.sort.Column == JobSortFindings || (options.sort.Column == JobSortVerdict && options.includeFindings) ||
 		(options.sort.Column == JobSortElapsed && limit > 0)
-	if cached {
+	if cached || len(retainIDs) > 0 {
 		tx, err = db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		defer func() {
 			if tx != nil {
 				_ = tx.Rollback()
 			}
 		}()
+		q = tx
+	}
+	if cached {
 		// Refresh all rows eligible for the listing before applying its cursor.
 		filterOptions := options
 		filterOptions.beforeCursor = nil
@@ -2888,22 +2898,72 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 			LEFT JOIN reviews rv ON rv.job_id = j.id` + filters
 		var stale bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(`+staleJobs+`)`, filterArgs...).Scan(&stale); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if stale {
 			if err = tx.Rollback(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			tx, err = db.BeginTx(ctx, nil)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if _, err = tx.ExecContext(ctx, v26SortRefreshSQL("id IN ("+staleJobs+")"), filterArgs...); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		q = tx
 	}
+	read := func(options listJobsOptions, limit, offset int) ([]ReviewJob, error) {
+		query, args, sortKeyCount, err := listJobsQuery(statusFilter, repoFilter, limit, offset, options)
+		if err != nil {
+			return nil, err
+		}
+		return readListedJobs(ctx, q, query, args, sortKeyCount, options.includeFindings)
+	}
+	jobs, err := read(options, limit, offset)
+	if err != nil {
+		return nil, nil, err
+	}
+	var retained []ReviewJob
+	if limit > 1 && len(jobs) == limit && missingRetainedJob(jobs[:limit-1], retainIDs) {
+		// Resume with the same sort clock and tie-breaker as the next page.
+		last := jobs[limit-2]
+		options.sortAfter = &JobSortPosition{Keys: last.SortKey, JobID: last.ID}
+		options.jobIDs = retainIDs
+		retained, err = read(options, len(retainIDs), 0)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, nil, err
+		}
+	}
+	all := append(jobs, retained...)
+	if err := db.attachExperimentAssignmentsToJobs(all); err != nil {
+		return nil, nil, err
+	}
+	return all[:len(jobs):len(jobs)], all[len(jobs):], nil
+}
+
+// The lookahead row belongs to the next page, so only check ordinary rows.
+// The caller requests at most three IDs. Avoid indexing the entire page.
+func missingRetainedJob(page []ReviewJob, ids []int64) bool {
+nextID:
+	for _, id := range ids {
+		for i := range page {
+			if page[i].ID == id {
+				continue nextID
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func readListedJobs(ctx context.Context, q querier, query string, args []any, sortKeyCount int, includeFindings bool) ([]ReviewJob, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -2923,7 +2983,7 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
 		}
-		applyJobWithReviewScan(&j, fields, review, options.includeFindings)
+		applyJobWithReviewScan(&j, fields, review, includeFindings)
 		jobs = append(jobs, j)
 	}
 
@@ -2931,14 +2991,6 @@ func (db *DB) ListJobs(statusFilter string, repoFilter string, limit, offset int
 		return nil, err
 	}
 	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-	}
-	if err := db.attachExperimentAssignmentsToJobs(jobs); err != nil {
 		return nil, err
 	}
 	return jobs, nil

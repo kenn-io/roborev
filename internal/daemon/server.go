@@ -1880,8 +1880,8 @@ func (s *Server) humaListJobs(
 		)
 	}
 
-	jobs, err := s.db.ListJobs(
-		input.Status, repo, fetchLimit, offset, listOpts...,
+	jobs, retained, err := s.db.ListJobsWithRetained(
+		ctx, input.Status, repo, fetchLimit, offset, input.RetainID, listOpts...,
 	)
 	if errors.Is(err, storage.ErrInvalidSortPosition) {
 		return nil, huma.Error400BadRequest(fmt.Sprintf("invalid jobs cursor: %v", err))
@@ -1907,6 +1907,8 @@ func (s *Server) humaListJobs(
 		}
 		nextCursor = &encoded
 	}
+	pageSize := len(jobs)
+	jobs = append(jobs, retained...)
 	renderFixPlanPrompts(jobs)
 
 	if input.OmitPrompt == "true" {
@@ -1971,7 +1973,8 @@ func (s *Server) humaListJobs(
 	for i := range jobs {
 		jobs[i].WebURL = s.reviewBrowserURL(jobs[i].ID)
 	}
-	resp.Body.Jobs = jobs
+	resp.Body.Jobs = jobs[:pageSize]
+	resp.Body.RetainedJobs = jobs[pageSize:]
 	resp.Body.HasMore = hasMore
 	resp.Body.NextCursor = nextCursor
 	resp.Body.Stats = stats

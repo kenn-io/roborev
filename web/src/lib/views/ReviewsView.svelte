@@ -4,8 +4,10 @@
     EmptyState,
     IconButton,
     LoadError,
+    SegmentedControl,
     StatusBar,
   } from "@kenn-io/kit-ui";
+  import { tick } from "svelte";
   import KeyboardIcon from "@lucide/svelte/icons/keyboard";
   import { getReviewStores } from "../stores/context";
   import { getSelectedJob } from "../stores/composition.svelte";
@@ -26,6 +28,31 @@
   let { jobId }: Props = $props();
 
   const stores = getReviewStores();
+
+  let layout = $state("table");
+  const grid = $derived(layout === "grid");
+  let reviews: HTMLDivElement;
+
+  function jobControl(id: number | undefined) {
+    return reviews.querySelector<HTMLElement>(`[data-job-id="${id}"]`);
+  }
+
+  // A hovered row can defer prepends until the pointer leaves.
+  function gridOrder() {
+    return Array.from(
+      reviews.querySelectorAll<HTMLElement>(".job-grid [data-job-id]"),
+      (tile) => ({ id: Number(tile.dataset.jobId) }),
+    );
+  }
+
+  async function openJob(id: number) {
+    stores.roborevJobs.selectJob(id);
+    if (!grid) return;
+    await tick();
+    reviews
+      .querySelector<HTMLButtonElement>(".review-drawer .tab")
+      ?.focus({ preventScroll: true });
+  }
 
   let helpOpen = $state(false);
   let activeTab = $state<"review" | "log" | "prompt">("review");
@@ -55,11 +82,11 @@
   });
 
   function handleKeydown(e: KeyboardEvent): void {
-    if (!(e.target instanceof HTMLElement)) return;
-    const tag = e.target.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-
+    if (e.defaultPrevented || !(e.target instanceof HTMLElement)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const dismissComment =
+      grid && e.key === "Escape" && e.target.matches(".comment-textarea");
+    if (!dismissComment && e.target.matches("input, textarea, select")) return;
 
     const daemonDown = !stores.roborevDaemon?.isAvailable();
 
@@ -74,43 +101,56 @@
     // Settings stays mounted under a hidden container after browser Back.
     if (document.querySelector('[aria-modal="true"]:not([hidden] *)')) return;
 
-    const drawerOpen = stores.roborevJobs?.getSelectedJobId() !== undefined;
+    const jobs = stores.roborevJobs;
+    const selectedId = jobs?.getSelectedJobId();
+    const drawerOpen = selectedId !== undefined;
 
     switch (e.key) {
       case "j":
+      case "k": {
         e.preventDefault();
-        stores.roborevJobs?.highlightNextJob();
+        const outsideList = drawerOpen && !e.target.closest(".reviews-table");
+        if (grid && outsideList) break;
+        const order = grid ? gridOrder() : undefined;
+        if (e.key === "j") jobs.highlightNextJob(order);
+        else jobs.highlightPrevJob(order);
+        const id = jobs.getHighlightedJobId();
+        if (outsideList || id === undefined) break;
+        jobControl(id)?.focus();
+        if (grid && drawerOpen && selectedId !== id) jobs.selectJob(id);
         break;
-      case "k":
-        e.preventDefault();
-        stores.roborevJobs?.highlightPrevJob();
-        break;
+      }
       case "ArrowRight":
       case "ArrowLeft": {
-        const jobsStore = stores.roborevJobs;
-        if (!jobsStore) break;
-        const highlightedId = jobsStore.getHighlightedJobId();
-        const highlighted = jobsStore
-          .getVisibleJobs()
-          .find((candidate) => candidate.id === highlightedId);
+        if (!jobs) break;
+        const highlightedId = jobs.getHighlightedJobId();
+        const visible = jobs.getVisibleJobs();
+        const highlighted = visible.find(
+          (candidate) => candidate.id === highlightedId,
+        );
         const panelParent =
           highlighted && isPanelParent(highlighted)
             ? highlighted
-            : jobsStore
-                .getJobs()
-                .find(
-                  (candidate) =>
-                    isPanelParent(candidate) &&
-                    candidate.panel_run_uuid === highlighted?.panel_run_uuid,
-                );
+            : visible.find(
+                (candidate) =>
+                  isPanelParent(candidate) &&
+                  candidate.panel_run_uuid === highlighted?.panel_run_uuid,
+              );
         if (panelParent && panelParent.panel_run_uuid) {
-          const open = jobsStore.isPanelExpanded(panelParent.panel_run_uuid);
+          const open = jobs.isPanelExpanded(panelParent.panel_run_uuid);
           if (
             (e.key === "ArrowRight" && !open) ||
             (e.key === "ArrowLeft" && open)
           ) {
             e.preventDefault();
-            jobsStore.togglePanel(panelParent);
+            if (
+              open &&
+              highlighted?.panel_role === "member" &&
+              e.target === jobControl(highlightedId)
+            ) {
+              jobControl(panelParent.id)?.focus();
+            }
+            jobs.togglePanel(panelParent);
           }
         }
         break;
@@ -119,14 +159,23 @@
         const id = stores.roborevJobs?.getHighlightedJobId();
         if (id !== undefined && !drawerOpen && !e.target.closest("button, a")) {
           e.preventDefault();
-          stores.roborevJobs?.selectJob(id);
+          void openJob(id);
         }
         break;
       }
       case "Escape":
         if (drawerOpen) {
           e.preventDefault();
-          stores.roborevJobs?.deselectJob();
+          const opener = jobs.getGridOpener();
+          jobs.deselectJob();
+          if (grid)
+            void tick().then(() => {
+              const target =
+                jobControl(selectedId) ??
+                jobControl(opener?.parent) ??
+                reviews.querySelector<HTMLElement>(".table-wrapper");
+              target?.focus();
+            });
         }
         break;
       case "x": {
@@ -272,7 +321,7 @@
   });
 </script>
 
-<div class="reviews-view">
+<div class="reviews-view" bind:this={reviews}>
   {#if !stores.roborevDaemon}
     <EmptyState title="Roborev integration is not configured." />
   {:else if !stores.roborevDaemon.isAvailable() && !stores.roborevDaemon.getWasEverAvailable()}
@@ -287,6 +336,15 @@
   {:else}
     <div class="reviews-header">
       <FilterBar disabled={!stores.roborevDaemon.isAvailable()} />
+      <SegmentedControl
+        ariaLabel="Reviews layout"
+        options={[
+          { label: "Table", value: "table" },
+          { label: "Grid", value: "grid" },
+        ]}
+        value={layout}
+        onchange={(value) => (layout = value)}
+      />
       <IconButton
         class="shortcuts-button"
         ariaLabel="Keyboard shortcuts"
@@ -298,7 +356,7 @@
     </div>
     <div class="reviews-body">
       <div class="reviews-table">
-        <JobTable />
+        <JobTable onGridOpen={grid ? openJob : undefined} />
       </div>
       <ReviewDrawer bind:activeTab />
     </div>
@@ -334,15 +392,13 @@
     margin-left: auto;
   }
 
-  /* Once the filters wrap, the shortcuts button stays beside their first
-     line instead of taking a line of its own. */
   @media (max-width: 640px) {
     .reviews-header {
       align-items: flex-start;
     }
 
     .reviews-header > :global(.filter-bar) {
-      flex: 1;
+      flex: 1 0 100%;
       min-width: 0;
     }
   }

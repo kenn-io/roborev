@@ -15,5 +15,7 @@ export interface ListJobsOutputBody {
    * @nullable
    */
   next_cursor: string | null;
+  /** Requested matches after the ordinary page, in list order. These do not advance next_cursor. */
+  retained_jobs?: ReviewJob[];
   stats?: JobStats;
 }

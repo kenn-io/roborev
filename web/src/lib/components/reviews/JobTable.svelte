@@ -11,11 +11,14 @@
   import type { SortColumn } from "../../stores/roborev/jobs.svelte";
   import { isPanelParent } from "../../utils/roborev-panel";
   import { withPath } from "../../utils/with-path";
+  import JobGrid from "./JobGrid.svelte";
   import JobRow from "./JobRow.svelte";
   import FirstReview from "./FirstReview.svelte";
 
   const stores = getReviewStores();
   const jobsStore = stores.roborevJobs;
+
+  let { onGridOpen }: { onGridOpen?: (id: number) => void } = $props();
 
   interface ColumnDef {
     key: SortColumn;
@@ -41,13 +44,17 @@
   let scroller = $state<HTMLDivElement>();
   let tableHead = $state<HTMLTableSectionElement>();
   let sentinel = $state<HTMLDivElement>();
+  let manualPage = $state(false);
+  let grid = $state<ReturnType<typeof JobGrid>>();
+  const held = $derived(grid?.isHeld());
 
+  const failure = $derived(jobsStore?.getError());
   const canLoadMore = $derived(
     jobsStore !== undefined &&
       jobsStore.getHasMore() &&
       jobsStore.getJobs().length > 0 &&
       !jobsStore.isLoading() &&
-      jobsStore.getError() === null &&
+      failure === null &&
       jobsStore.getSortError() === null &&
       jobsStore.getLoadMoreError() === null,
   );
@@ -94,16 +101,29 @@
   // request.
   $effect(() => {
     if (!canLoadMore || !scroller || !sentinel) return;
+    // Held rows can leave the sentinel in view even at scroll top.
+    let waitForExit = held || (!!onGridOpen && scroller.scrollTop > 0);
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (!entries.some((entry) => entry.isIntersecting)) {
+          waitForExit = false;
+          manualPage = false;
+          return;
+        }
+        if (waitForExit) {
+          manualPage = true;
+          return;
+        }
         observer.disconnect();
         jobsStore.loadMore();
       },
       { root: scroller, rootMargin: "0px 0px 200px 0px" },
     );
     observer.observe(sentinel);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      manualPage = false;
+    };
   });
 
   // A sort replaces the rows with the first page of the new order. Without
@@ -116,10 +136,26 @@
 
   // With no rows, a failed load fills the space under the headings.
   const failedEmpty = $derived(
-    jobsStore !== undefined &&
-      jobsStore.getError() !== null &&
-      jobsStore.getJobs().length === 0,
+    failure != null && jobsStore.getJobs().length === 0,
   );
+  const staleGrid = $derived(onGridOpen && failure && !failedEmpty);
+
+  function retryJobs() {
+    if (staleGrid) {
+      // Try again took focus from the tile used for refresh retention.
+      const id = jobsStore.getHighlightedJobId();
+      scroller
+        ?.querySelector<HTMLElement>(`[data-job-id="${id}"]`)
+        ?.focus({ preventScroll: true });
+    }
+    jobsStore.loadJobs();
+  }
+
+  function panelState(run: string) {
+    if (jobsStore.isLoadingMembers(run))
+      return jobsStore.getPanelMembers(run) ? "Refreshing" : "Loading";
+    return jobsStore.getPanelMemberError(run) ? "error" : undefined;
+  }
 
   function sortDirection(col: ColumnDef) {
     return jobsStore?.getSortColumn() === col.key
@@ -127,6 +163,51 @@
       : null;
   }
 </script>
+
+{#snippet panelFeedback(run: string, label = "", state = panelState(run))}
+  {#if state && state !== "error"}
+    <span role="status" class:grid-feedback={!!label}
+      >{label}{state} reviewers…</span
+    >
+  {:else if state}
+    <span role="alert" class="members-error" class:grid-feedback={!!label}>
+      {label}Could not refresh reviewers.
+      <button
+        type="button"
+        class="members-retry"
+        onclick={() => jobsStore.refreshPanelMembers(run)}>Retry</button
+      >
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet sortError()}
+  <div class="sort-error" role="alert">
+    Could not sort jobs.
+    <button
+      type="button"
+      class="sort-retry"
+      onclick={() => jobsStore.retrySort()}
+    >
+      Retry
+    </button>
+  </div>
+{/snippet}
+
+{#snippet loadError()}
+  {#if failure}
+    <LoadError
+      align={failedEmpty ? "center" : "top"}
+      title={staleGrid
+        ? "Last known status — could not refresh reviews"
+        : "Can't load reviews"}
+      code={failure.code}
+      unreachable={failure.unreachable}
+      message={failure.message}
+      onretry={retryJobs}
+    />
+  {/if}
+{/snippet}
 
 <div class="table-frame" bind:this={frame}>
   <!-- Scrollable regions need keyboard access. -->
@@ -165,6 +246,19 @@
           </span>
         </div>
       {/each}
+    {/if}
+    {#if !showFirstReview && onGridOpen}
+      {#if jobsStore.getSortError() !== null}
+        {@render sortError()}
+      {/if}
+      <JobGrid
+        bind:this={grid}
+        {scroller}
+        stale={!!staleGrid}
+        onopen={onGridOpen}
+        {panelFeedback}
+      />
+    {:else if !showFirstReview}
       <table
         class="job-table"
         class:sorting={jobsStore?.isSortPending()}
@@ -186,16 +280,7 @@
           {#if jobsStore && jobsStore.getSortError() !== null}
             <tr class="sort-error-row">
               <td colspan={columns.length}>
-                <div class="sort-error" role="alert">
-                  Could not sort jobs.
-                  <button
-                    type="button"
-                    class="sort-retry"
-                    onclick={() => jobsStore.retrySort()}
-                  >
-                    Retry
-                  </button>
-                </div>
+                {@render sortError()}
               </td>
             </tr>
           {/if}
@@ -213,10 +298,6 @@
                 runUuid !== undefined
                   ? jobsStore.getPanelMembers(runUuid)
                   : undefined}
-              {@const memberError =
-                runUuid !== undefined
-                  ? jobsStore.getPanelMemberError(runUuid)
-                  : undefined}
               <JobRow
                 {job}
                 {members}
@@ -224,44 +305,29 @@
                 {expanded}
                 selected={jobsStore.getSelectedJobId() === job.id}
                 highlighted={jobsStore.getHighlightedJobId() === job.id}
+                onfocus={() => jobsStore.highlightJob(job.id)}
                 onclick={() => jobsStore.selectJob(job.id)}
                 ontoggle={() => jobsStore.togglePanel(job)}
               />
               {#if expanded && runUuid !== undefined}
-                {#if jobsStore.isLoadingMembers(runUuid) && members === undefined}
+                {#each members ?? [] as panelMember (panelMember.id)}
+                  <JobRow
+                    job={panelMember}
+                    member
+                    selected={jobsStore.getSelectedJobId() === panelMember.id}
+                    highlighted={jobsStore.getHighlightedJobId() ===
+                      panelMember.id}
+                    onfocus={() => jobsStore.highlightJob(panelMember.id)}
+                    onclick={() => jobsStore.selectJob(panelMember.id)}
+                  />
+                {/each}
+                {@const state = panelState(runUuid)}
+                {#if state}
                   <tr class="members-status-row">
-                    <td colspan={columns.length}>Loading reviewers…</td>
+                    <td colspan={columns.length}
+                      >{@render panelFeedback(runUuid, "", state)}</td
+                    >
                   </tr>
-                {:else}
-                  {#each members ?? [] as panelMember (panelMember.id)}
-                    <JobRow
-                      job={panelMember}
-                      member
-                      selected={jobsStore.getSelectedJobId() === panelMember.id}
-                      highlighted={jobsStore.getHighlightedJobId() ===
-                        panelMember.id}
-                      onclick={() => jobsStore.selectJob(panelMember.id)}
-                    />
-                  {/each}
-                  {#if jobsStore.isLoadingMembers(runUuid)}
-                    <tr class="members-status-row">
-                      <td colspan={columns.length}>Refreshing reviewers…</td>
-                    </tr>
-                  {/if}
-                  {#if memberError}
-                    <tr class="members-status-row error">
-                      <td colspan={columns.length}>
-                        Could not refresh reviewers.
-                        <button
-                          type="button"
-                          class="members-retry"
-                          onclick={() => jobsStore.refreshPanelMembers(runUuid)}
-                        >
-                          Retry
-                        </button>
-                      </td>
-                    </tr>
-                  {/if}
                 {/if}
               {/if}
             {/each}
@@ -276,6 +342,11 @@
         aria-hidden="true"
         bind:this={sentinel}
       ></div>
+      {#if onGridOpen && manualPage && canLoadMore}
+        <div class="loading-bar">
+          <Button label="Load more jobs" onclick={() => jobsStore.loadMore()} />
+        </div>
+      {/if}
     {/if}
 
     <!-- Over an empty table the spinner sits in its middle; while more rows
@@ -289,23 +360,13 @@
       </div>
     {/if}
 
-    <!-- Any list error stops scroll loading, so it always offers a retry:
-       in place of the rows when there are none, else below them. -->
-    {#if jobsStore && jobsStore.getError() !== null}
-      {@const failure = jobsStore.getError()!}
-      <LoadError
-        align={failedEmpty ? "center" : "top"}
-        title="Can't load reviews"
-        code={failure.code}
-        unreachable={failure.unreachable}
-        message={failure.message}
-        onretry={() => jobsStore.loadJobs()}
-      />
+    {#if !staleGrid}
+      {@render loadError()}
     {/if}
 
     {#if showFirstReview}
       <FirstReview />
-    {:else if jobsStore && !jobsStore.isLoading() && jobsStore.getError() === null && jobsStore.getJobs().length === 0}
+    {:else if jobsStore && !jobsStore.isLoading() && failure === null && jobsStore.getJobs().length === 0}
       {#if filtered}
         <EmptyState
           align="top"
@@ -339,13 +400,39 @@
     {#if hitJobLimit && jobsStore}
       <div class="loading-bar">
         Showing the first {jobsStore.getJobs().length.toLocaleString()} jobs in this
-        order, the most the table loads. Filter the list to reach the rest.
+        order, the most the list loads.
+        {#if onGridOpen}The grid can also keep up to three jobs in place during
+          refresh.{/if}
+        Filter the list to reach the rest.
       </div>
     {/if}
   </div>
+  {#if staleGrid}
+    <div class="grid-warning">
+      {@render loadError()}
+    </div>
+  {/if}
 </div>
 
 <style>
+  /* A preview can stay open when the warning shrinks the scroll region. */
+  .grid-warning {
+    z-index: var(--z-tooltip);
+    background: var(--bg-surface);
+  }
+
+  .grid-warning :global(.kit-empty-state) {
+    padding: 8px 14px;
+    flex-direction: row;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+
+  .grid-warning :global(.kit-empty-state__icon),
+  .grid-warning :global(.kit-empty-state__actions) {
+    margin: 0;
+  }
+
   .table-frame {
     position: relative;
     display: flex;
@@ -456,8 +543,14 @@
     background: var(--bg-inset);
   }
 
-  .members-status-row.error td {
+  .members-error {
     color: var(--accent-red);
+  }
+
+  .grid-feedback {
+    display: block;
+    padding: 6px 14px;
+    font-size: var(--font-size-sm);
   }
 
   /* Sticky so the sentinel stays inside the observed area when a wide table
