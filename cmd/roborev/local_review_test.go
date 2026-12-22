@@ -284,6 +284,17 @@ review_reasoning = "medium"
 	}
 }
 
+func TestFreezeReviewRefRejectsShallowBoundary(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a\n", "first")
+	sha := repo.CommitFile("b.txt", "b\n", "second")
+	clone := filepath.Join(t.TempDir(), "shallow")
+	repo.RunGit("clone", "--quiet", "--depth", "1", "--no-local", "file://"+repo.Path(), clone)
+
+	_, err := freezeReviewRef(t.Context(), clone, sha)
+	require.ErrorContains(t, err, "fetch more history")
+}
+
 func TestFreezeReviewRefResolvesEachEndToACommit(t *testing.T) {
 	repo := testutil.NewGitRepo(t)
 	first := repo.CommitFile("a.txt", "a\n", "first")

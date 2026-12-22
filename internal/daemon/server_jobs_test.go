@@ -1535,6 +1535,13 @@ func TestHandleEnqueueSingleCommitShallowBoundary(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "fetch more history")
 
+	// Fetching the parent separately leaves HEAD at the shallow boundary.
+	source.Run("branch", "parent", "HEAD^")
+	source.Run("-C", clone, "fetch", "--depth", "1", "origin", "parent")
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "fetch more history")
+
 	source.Run("-C", clone, "fetch", "--unshallow")
 	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
 	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())

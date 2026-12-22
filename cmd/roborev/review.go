@@ -486,7 +486,16 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	}
 	start, end, isRange := strings.Cut(gitRef, "..")
 	if !isRange {
-		return resolve(gitRef)
+		sha, err := resolve(gitRef)
+		if err != nil {
+			return "", err
+		}
+		if _, err := git.ResolveSHACtx(ctx, repoPath, sha+"^"); err != nil {
+			if _, err := git.RootReviewBase(ctx, repoPath, sha); err != nil {
+				return "", err
+			}
+		}
+		return sha, nil
 	}
 	separator := ".."
 	if rest, ok := strings.CutPrefix(end, "."); ok {
