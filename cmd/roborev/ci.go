@@ -639,7 +639,7 @@ func detectGitRefForForge(forge ciForge, repoPath string) (string, error) {
 	if forge == ciForgeGitLab {
 		return detectGitLabGitRef(repoPath)
 	}
-	return detectGitRef()
+	return detectGitRef(repoPath)
 }
 
 // trustedCIRepoConfigRef returns the commit whose repository configuration is
@@ -971,7 +971,7 @@ func readPREvent() (*ghPREvent, error) {
 
 // detectGitRef attempts to auto-detect the git ref range from
 // the GitHub Actions environment.
-func detectGitRef() (string, error) {
+func detectGitRef(repoPath string) (string, error) {
 	event, err := readPREvent()
 	if err != nil {
 		return "", err
@@ -986,7 +986,11 @@ func detectGitRef() (string, error) {
 				"pull_request.head.sha")
 	}
 
-	return base + ".." + head, nil
+	mergeBase, err := git.GetMergeBase(repoPath, base, head)
+	if err != nil {
+		return "", fmt.Errorf("find merge base of %s and %s (check out full history with fetch-depth: 0): %w", base, head, err)
+	}
+	return mergeBase + ".." + head, nil
 }
 
 // detectCIPullRequest returns the title and description of the pull or merge

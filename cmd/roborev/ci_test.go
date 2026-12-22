@@ -319,28 +319,46 @@ func setupFakeGitHubEvent(t *testing.T, event map[string]any) {
 	t.Setenv("GITHUB_EVENT_PATH", eventFile)
 }
 
-func TestDetectGitRef(t *testing.T) {
+func setupGitHubPRRange(t *testing.T, base, head string) {
+	t.Helper()
 	setupFakeGitHubEvent(t, map[string]any{
 		"pull_request": map[string]any{
-			"base": map[string]string{
-				"sha": "aaa111",
-			},
-			"head": map[string]string{
-				"sha": "bbb222",
-			},
+			"base": map[string]string{"sha": base},
+			"head": map[string]string{"sha": head},
 		},
 	})
+}
 
-	ref, err := detectGitRef()
+func TestDetectGitRef(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	base := repo.HeadSHA()
+	branch := strings.TrimSpace(repo.RevParse("--abbrev-ref", "HEAD"))
+	repo.CheckoutNewBranch("feature")
+	head := repo.CommitFile("feature.txt", "feature", "feature work")
+	setupGitHubPRRange(t, base, head)
+	ref, err := detectGitRef(repo.Path())
 	require.NoError(t, err)
+	assert.Equal(t, base+".."+head, ref)
 
-	assert.Equal(t, "aaa111..bbb222", ref)
+	repo.CheckoutBranch(branch)
+	tip := repo.CommitFile("notes.txt", "notes", "base work")
+	setupGitHubPRRange(t, tip, head)
+	ref, err = detectGitRef(repo.Path())
+	require.NoError(t, err)
+	assert.Equal(t, base+".."+head, ref)
+
+	missing := strings.Repeat("a", 40)
+	setupGitHubPRRange(t, missing, head)
+	_, err = detectGitRef(repo.Path())
+	require.ErrorContains(t, err, "fetch-depth: 0")
+	assert.ErrorContains(t, err, missing)
+	assert.ErrorContains(t, err, head)
 }
 
 func TestDetectGitRef_NoEnv(t *testing.T) {
 	t.Setenv("GITHUB_EVENT_PATH", "")
 
-	_, err := detectGitRef()
+	_, err := detectGitRef(t.TempDir())
 	require.Error(t, err)
 }
 
@@ -688,18 +706,16 @@ func TestDetectGitLabGitRef(t *testing.T) {
 
 func TestDetectGitRefForForge_UsesForgeSpecificEnv(t *testing.T) {
 	clearForgeCIEnv(t)
-	setupFakeGitHubEvent(t, map[string]any{
-		"pull_request": map[string]any{
-			"base": map[string]string{"sha": "ghbase"},
-			"head": map[string]string{"sha": "ghhead"},
-		},
-	})
+	repo := testutil.NewTestRepoWithCommit(t)
+	base := repo.HeadSHA()
+	head := repo.CommitFile("feature.txt", "feature", "feature work")
+	setupGitHubPRRange(t, base, head)
 	t.Setenv("CI_COMMIT_SHA", "glhead")
 	t.Setenv("CI_MERGE_REQUEST_DIFF_BASE_SHA", "glbase")
 
-	ghRef, err := detectGitRefForForge(ciForgeGitHub, t.TempDir())
+	ghRef, err := detectGitRefForForge(ciForgeGitHub, repo.Path())
 	require.NoError(t, err)
-	assert.Equal(t, "ghbase..ghhead", ghRef)
+	assert.Equal(t, base+".."+head, ghRef)
 
 	glRef, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
 	require.NoError(t, err)
