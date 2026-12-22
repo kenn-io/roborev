@@ -262,10 +262,10 @@ When running commands from a worktree:
     range from the linked worktree that invoked it, even if shared Git
     configuration points at a sibling checkout
 - `refine` correctly finds and addresses reviews for commits in any worktree
-- Review timeouts (`job_timeout_minutes`), auto-close of passing reviews, automatic design review, and
-    `roborev report insights` use that worktree's `.roborev.toml`. Review
-    guidelines still come from the default branch's committed `.roborev.toml`
-    first
+- Review timeouts (`job_timeout_minutes`), auto-close of passing reviews,
+    automatic design review, and `roborev report insights` use that worktree's
+    `.roborev.toml`. Review guidelines still come from the default branch's
+    committed `.roborev.toml` first
 - If the worktree is removed, settings not yet read come from the main checkout.
     Settings fixed when the job was queued, such as an automatic design review's
     agent and model or the insights prompt, don't change
