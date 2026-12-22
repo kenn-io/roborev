@@ -67,7 +67,7 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, er
 	if err != nil {
 		return false, nil
 	}
-	hooksDir, err := HooksDir(ctx, root)
+	hooksDir, err := gitrepo.HooksPath(ctx, root)
 	if err != nil {
 		return false, fmt.Errorf("get hooks path: %w", err)
 	}
@@ -75,23 +75,40 @@ func RepairRepoHooks(ctx context.Context, repoPath, binaryPath string) (bool, er
 	var found bool
 	var errs []error
 	for _, hookName := range []string{"post-commit", "post-rewrite", "pre-push"} {
-		managed, err := hookFileHasRoborevMarker(filepath.Join(hooksDir, hookName), hookName)
+		managed, err := repairHook(hooksDir, hookName, binaryPath)
+		found = found || managed
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s hook: %w", hookName, err))
-			continue
-		}
-		if !managed {
-			continue
-		}
-		found = true
-		if err := InstallWithOptions(hooksDir, hookName, InstallOptions{
-			BinaryPath: binaryPath,
-		}); err != nil {
-			errs = append(errs, err)
 		}
 	}
 
 	return found, errors.Join(errs...)
+}
+
+func repairHook(dir, name, binary string) (bool, error) {
+	path := filepath.Join(dir, name)
+	managed, err := hookFileHasRoborevMarker(path, name)
+	if err != nil {
+		return false, err
+	}
+	migrate := false
+	if isHuskyWrapperDir(dir) {
+		dir = filepath.Dir(dir)
+		migrate = managed
+		if !managed {
+			managed, err = hookFileHasRoborevMarker(filepath.Join(dir, name), name)
+		}
+	}
+	if !managed {
+		return false, err
+	}
+	if err := InstallWithOptions(dir, name, InstallOptions{BinaryPath: binary}); err != nil {
+		return true, err
+	}
+	if migrate {
+		return true, Uninstall(path)
+	}
+	return true, nil
 }
 
 // HookBinaryStale reports whether the repo's named hook is roborev-managed

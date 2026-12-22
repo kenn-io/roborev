@@ -880,10 +880,14 @@ func isRoborevSnippetLine(line string) bool {
 // HooksDir returns the user hooks that survive Husky regenerating its wrappers.
 func HooksDir(ctx context.Context, root string) (string, error) {
 	dir, err := gitrepo.HooksPath(ctx, root)
-	if err == nil && filepath.Base(dir) == "_" && isHuskyDir(filepath.Dir(dir)) {
+	if err == nil && isHuskyWrapperDir(dir) {
 		return filepath.Dir(dir), nil
 	}
 	return dir, err
+}
+
+func isHuskyWrapperDir(dir string) bool {
+	return filepath.Base(dir) == "_" && isHuskyDir(filepath.Dir(dir))
 }
 
 func isHuskyDir(dir string) bool {

@@ -1404,3 +1404,30 @@ func TestHuskyMissingBinary(t *testing.T) {
 		assert.NoError(t, exec.CommandContext(t.Context(), sh, "-ec", script).Run())
 	}
 }
+
+func TestRepairHuskyWrapper(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	dir := filepath.Join(repo.Root, ".husky")
+	generated := filepath.Join(dir, "_")
+	require.NoError(t, os.MkdirAll(generated, 0o755))
+	wrapper := shebang + `. "$(dirname "$0")/h"` + "\n"
+	path := filepath.Join(generated, hookPostCommit)
+	require.NoError(t, os.WriteFile(path, []byte(wrapper), 0o755))
+	require.NoError(t, InstallWithOptions(generated, hookPostCommit, InstallOptions{}))
+	binary := filepath.Join(t.TempDir(), "roborev")
+	require.NoError(t, os.WriteFile(binary, []byte(shebang), 0o755))
+	user := filepath.Join(dir, hookPostCommit)
+	require.NoError(t, os.WriteFile(user, []byte("echo existing\n"), 0o644))
+
+	found, err := RepairRepoHooks(t.Context(), repo.Root, binary)
+	require.NoError(t, err)
+	require.True(t, found)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, wrapper, string(data))
+	data, err = os.ReadFile(user)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "echo existing")
+	assert.Contains(t, string(data), binary)
+}
