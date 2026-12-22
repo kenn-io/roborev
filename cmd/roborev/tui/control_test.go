@@ -374,6 +374,31 @@ func TestHandleCtrlClearFilter(t *testing.T) {
 	assert.Empty(t, updated.activeBranchFilter)
 }
 
+func TestHandleCtrlClearFilter_Defaults(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, params string
+		wantRepo     []string
+		wantBranch   string
+	}{
+		{"omitted", "", nil, ""},
+		{"empty", "{}", nil, ""},
+		{"repo only", `{"repo":true}`, nil, "main"},
+		{"branch only", `{"branch":true}`, []string{"/repo"}, ""},
+		{"explicit false", `{"repo":false}`, []string{"/repo"}, "main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newModel(testEndpoint, withExternalIODisabled())
+			m.activeRepoFilter = []string{"/repo"}
+			m.activeBranchFilter = "main"
+			updated, resp, _ := m.handleCtrlClearFilter([]byte(tc.params))
+			require.True(t, resp.OK, resp.Error)
+			assert.Equal(t, tc.wantRepo, updated.activeRepoFilter)
+			assert.Equal(t, tc.wantBranch, updated.activeBranchFilter)
+		})
+	}
+}
+
 func TestHandleCtrlClearFilter_LockedBranchNoRepoMutation(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())

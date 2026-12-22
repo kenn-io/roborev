@@ -559,7 +559,7 @@ identity. External tools can read this file to discover running TUI instances.
 | Command | Description |
 |---------|-------------|
 | `set-filter` | Set repo and/or branch filter (resolves display names to paths) |
-| `clear-filter` | Clear active filters |
+| `clear-filter` | Set `repo` or `branch` to `true` in `params` to clear that filter. Omit `params` or send `{}` to clear both. |
 | `set-hide-closed` | Toggle hide-closed state |
 | `select-job` | Select a job by ID (rejects jobs hidden by filters) |
 | `set-view` | Switch between `queue` and `tasks` views |
