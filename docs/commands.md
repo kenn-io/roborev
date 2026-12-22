@@ -1625,7 +1625,7 @@ roborev report insights --json                  # Output as JSON
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
 | `--wait` | Wait for completion and display result (default: true) |
-| `--json` | Output job info as JSON |
+| `--json` | Return job info immediately, overriding the default wait. Omit `--wait` or use `--wait=false`. |
 
 Analyzes failing code reviews together with measured finding outcomes for the
 same completion-time window to identify recurring patterns and recommend at most
@@ -1866,7 +1866,7 @@ roborev analyze --list                             # List analysis types
 | `--per-file` | One analysis job per file |
 | `--fix` | Analyze then apply fixes automatically |
 | `--fix-agent <name>` | Agent for fix step |
-| `--json` | Output job info as JSON |
+| `--json` | Return job info immediately, including in `--per-file` mode. Incompatible with `--wait` and `--fix`. |
 | `--list` | List available analysis types |
 | `--show-prompt <type>` | Show prompt template |
 
