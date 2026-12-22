@@ -131,7 +131,7 @@ func TestBuildInsightsPrompt(t *testing.T) {
 			name: "no excerpt fits",
 			data: InsightsData{Reviews: manyReviews, Since: weekAgo, MaxPromptSize: 1024, MaxReviews: 10},
 			contains: []string{
-				"only aggregate evidence is available",
+				"No review excerpts included since",
 				"Remaining 10 reviews omitted",
 				"10 additional failing reviews were omitted.",
 			},

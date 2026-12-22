@@ -195,7 +195,8 @@ func BuildInsightsPrompt(data InsightsData) string {
 	reviewSectionStart := sb.Len()
 	sb.WriteString("## Failing Reviews\n\n")
 	// The heading states how many excerpts fit, so it is inserted after the loop.
-	// Its budget is reserved here using the selected count.
+	// Its budget is reserved here using the selected count. Every form the heading
+	// takes must be no longer than this reservation.
 	const headingFormat = "Showing %d failing review(s) since %s.\n\n"
 	since := data.Since.Format("2006-01-02")
 	headingStart := sb.Len()
@@ -278,7 +279,7 @@ func BuildInsightsPrompt(data InsightsData) string {
 
 	heading := fmt.Sprintf(headingFormat, included, since)
 	if included == 0 && len(selected) > 0 {
-		heading = fmt.Sprintf("No failing review excerpts since %s fit within the prompt size limit; only aggregate evidence is available.\n\n", since)
+		heading = fmt.Sprintf("No review excerpts included since %s.\n\n", since)
 	}
 	body := sb.String()
 	body = body[:headingStart] + heading + body[headingEnd:]
