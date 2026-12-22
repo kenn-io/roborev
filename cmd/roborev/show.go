@@ -144,7 +144,8 @@ Job IDs are displayed in review notifications and the TUI.
 
 In a git repo, the argument is first tried as a git ref. A positive numeric
 argument is tried as a job ID if the ref cannot be resolved or has no review.
-When the ref has no review, a note on stderr reports the retry.
+When the ref has no review, a note on stderr reports the retry. With --json, a
+failed command leaves out the note so stderr holds only the JSON error.
 Use --job to force job ID.
 
 Examples:
