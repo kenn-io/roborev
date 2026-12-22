@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -869,10 +870,11 @@ func TestExportCmdsRetryLaterPageCursorRejection(t *testing.T) {
 }
 
 func TestExportCmdsRejectEmptySince(t *testing.T) {
-	var routes = map[string]http.HandlerFunc{}
+	var calls atomic.Int32
+	routes := map[string]http.HandlerFunc{}
 	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
 		routes["/api/export/"+name] = func(http.ResponseWriter, *http.Request) {
-			assert.Fail(t, "empty --since reached the daemon")
+			calls.Add(1)
 		}
 	}
 	NewMockDaemon(t, MockRefineHooks{Routes: routes})
@@ -888,7 +890,9 @@ func TestExportCmdsRejectEmptySince(t *testing.T) {
 
 			assert.Equal(t, 1, code, "%s %q", name, args)
 			assert.Contains(t, diagnostics.String(), "invalid --since: empty value")
+			assert.Contains(t, diagnostics.String(), "invalid --since: empty value")
 			assert.Empty(t, out.String())
 		}
 	}
+	assert.Zero(t, calls.Load(), "empty --since reached the daemon")
 }

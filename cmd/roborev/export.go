@@ -171,7 +171,6 @@ unstructured Markdown reviews).`),
 // an unset shell variable, from exporting the full history.
 func rejectEmptyExportSince(cmd *cobra.Command, since string) error {
 	if strings.TrimSpace(since) == "" && cmd.Flags().Changed("since") {
-		cmd.SilenceUsage = true
 		return errors.New("invalid --since: empty value")
 	}
 	return nil
