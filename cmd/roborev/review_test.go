@@ -694,6 +694,20 @@ func TestReviewFastFlag(t *testing.T) {
 	})
 }
 
+func TestReviewInclusiveEndpoints(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueue(t, mux)
+	repo.CommitFile("one", "one", "first")
+	repo.CommitFile("two", "two", "second")
+	repo.CommitFile("three", "three", "third")
+
+	for _, start := range []string{"HEAD~1", "HEAD"} {
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--quiet", start, "HEAD")
+		require.NoError(t, err)
+		assert.Equal(t, start+"^..HEAD", (<-reqCh).GitRef)
+	}
+}
+
 func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 
@@ -705,8 +719,22 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 
 	hooksDir := filepath.Join(repo.Dir, ".git", "hooks")
 
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--dirty")
-	require.ErrorContains(t, err, "cannot use --branch with --dirty")
+	repo.CommitFile("one", "one", "first")
+	repo.CommitFile("two", "two", "second")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--branch", "--dirty"}, "cannot use --branch with --dirty"},
+		{[]string{"HEAD", "HEAD", "missing"}, "<start> <end>"},
+		{[]string{"--dirty", "HEAD"}, "cannot specify commits with --dirty"},
+		{[]string{"--since="}, "--since cannot be empty"},
+		{[]string{"--branch="}, "--branch cannot be empty"},
+		{[]string{"HEAD", "HEAD~1"}, "empty review range"},
+	} {
+		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, tc.args...)...)
+		require.ErrorContains(t, err, tc.want)
+	}
 
 	for _, name := range []string{"post-commit", "post-rewrite"} {
 		_, statErr := os.Stat(
