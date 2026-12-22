@@ -455,11 +455,24 @@ func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath))
 }
 
-func TestHistoryRepoNameMatchesFile(t *testing.T) {
-	t.Chdir(t.TempDir())
+func TestSearchRepoNameMatchesLocalPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
 	require.NoError(t, os.WriteFile("widgets", nil, 0o600))
-	assert.Equal(t, "widgets", resolveHistoryRepo(t.Context(), "widgets"))
-	assertPath(t, resolveHistoryRepo(t.Context(), "./widgets"), resolveRepoIdentifier(t.Context(), "widgets"))
+	require.NoError(t, os.Mkdir("src", 0o755))
+	for _, name := range []string{"widgets", "src"} {
+		t.Run(name, func(t *testing.T) {
+			NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+				"/api/search": func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, name, r.URL.Query().Get("repo"))
+					writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
+				},
+			}})
+			_, _, err := executeSearchCmd(t, "--repo", name, "issues")
+			require.NoError(t, err)
+			assertPath(t, resolveHistoryRepo(t.Context(), name), filepath.Join(dir, name))
+		})
+	}
 }
 
 func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
@@ -481,7 +494,7 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 			},
 		},
 	})
-	for _, path := range []string{".", "./src", "src"} {
+	for _, path := range []string{".", "./src", src} {
 		_, _, err := executeSearchCmd(t, "--repo", path, "issues")
 		require.NoError(t, err)
 	}
