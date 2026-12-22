@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,27 +256,14 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	result, err := decodeEnqueueResponse(resp)
 	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
+		return err
 	}
-
-	if resp.StatusCode == http.StatusOK {
-		var skipped daemon.EnqueueSkippedResponse
-		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
-			return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, skipped)
-		}
+	if result.skip.Skipped {
+		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, result.skip)
 	}
-	if resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("enqueue failed: %s", body)
-	}
-
-	var job storage.ReviewJob
-	if err := json.Unmarshal(body, &job); err != nil {
-		return fmt.Errorf("failed to parse response: %w", err)
-	}
+	job := result.ReviewJob
 
 	if opts.jsonOutput {
 		receipt, err := newRunLaunchReceipt(job)

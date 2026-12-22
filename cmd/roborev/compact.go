@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -212,20 +213,21 @@ func fetchJobBatch(ctx context.Context, ids []int64) (map[int64]storage.JobWithR
 }
 
 // enqueueConsolidation creates and enqueues a consolidation job.
-func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot string, manifest review.CompactManifest, branchFilter string, opts compactOptions) (*enqueueResult, error) {
+// Returns the job ID for tracking.
+func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot string, manifest review.CompactManifest, branchFilter string, opts compactOptions) (int64, error) {
 	// Resolve agent/model/reasoning using "fix" workflow so compact
 	// uses the same config as `roborev fix`.  Pass the resolved values
 	// to the daemon so it doesn't re-resolve under the "review" workflow.
 	cfg, err := loadClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
+		return 0, fmt.Errorf("load config: %w", err)
 	}
 	reasoning, err := config.ResolveFixReasoning(opts.reasoning, repoRoot, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("resolve reasoning: %w", err)
+		return 0, fmt.Errorf("resolve reasoning: %w", err)
 	}
 	if err := config.ValidateRepoConfig(repoRoot); err != nil {
-		return nil, fmt.Errorf("resolve agent/model: %w", err)
+		return 0, fmt.Errorf("resolve agent/model: %w", err)
 	}
 	agentName := config.ResolveAgentForWorkflow(
 		opts.agentName, repoRoot, cfg, "fix", reasoning,
@@ -233,13 +235,13 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 	guidelines := prompt.LoadGuidelinesWithConfig(ctx, repoRoot, cfg)
 	compactPrompt, err := review.BuildCompactPrompt(manifest, guidelines)
 	if err != nil {
-		return nil, fmt.Errorf("build compact prompt: %w", err)
+		return 0, fmt.Errorf("build compact prompt: %w", err)
 	}
 	// The daemon treats the sent model as explicit, so resolve it for the
 	// selected agent: models paired with a different agent are skipped.
 	model, err := resolveFixModel(agentName, opts.model, repoRoot, cfg, reasoning)
 	if err != nil {
-		return nil, fmt.Errorf("resolve agent/model: %w", err)
+		return 0, fmt.Errorf("resolve agent/model: %w", err)
 	}
 
 	if !opts.quiet {
@@ -266,10 +268,10 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 	resolved.reasoning = reasoning
 	job, err := enqueueCompactJob(ctx, repoRoot, compactPrompt, outputPrefix, label, branchFilter, resolved)
 	if err != nil {
-		return nil, fmt.Errorf("enqueue verification job: %w", err)
+		return 0, fmt.Errorf("enqueue verification job: %w", err)
 	}
 
-	return job, nil
+	return job.ID, nil
 }
 
 // waitForConsolidation waits for a consolidation job to complete.
@@ -456,19 +458,13 @@ type compactGroup struct {
 func enqueueCompactGroups(ctx context.Context, cmd *cobra.Command, repoRoot string, groups []compactGroup, opts compactOptions) ([]int64, error) {
 	var ids []int64
 	for _, g := range groups {
-		job, err := enqueueConsolidation(ctx, cmd, repoRoot, g.manifest, g.branch, opts)
+		id, err := enqueueConsolidation(ctx, cmd, repoRoot, g.manifest, g.branch, opts)
 		if err != nil {
 			return ids, err
 		}
-		if job.skip.Skipped {
-			if !opts.quiet {
-				cmd.Printf("Skipped: %s\n", job.skip.Reason)
-			}
-			continue
-		}
-		ids = append(ids, job.ID)
+		ids = append(ids, id)
 		if !opts.quiet {
-			cmd.Printf("\nEnqueued consolidation job %d\n", job.ID)
+			cmd.Printf("\nEnqueued consolidation job %d\n", id)
 		}
 	}
 	return ids, nil
@@ -480,7 +476,7 @@ func finishCompact(ctx context.Context, cmd *cobra.Command, ids []int64, enqueue
 	if enqueueErr != nil && len(ids) > 0 {
 		enqueueErr = fmt.Errorf("accepted compact jobs %s before enqueue failure: %w", formatJobIDs(ids), enqueueErr)
 	}
-	if len(ids) == 0 || (enqueueErr != nil && !opts.wait) {
+	if enqueueErr != nil && (!opts.wait || len(ids) == 0) {
 		return enqueueErr
 	}
 	if !opts.wait {
@@ -569,7 +565,7 @@ func buildCompactOutputPrefix(jobCount int, branch string, jobIDs []int64) strin
 	return sb.String()
 }
 
-func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, label, branch string, opts compactOptions) (*enqueueResult, error) {
+func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, label, branch string, opts compactOptions) (*storage.ReviewJob, error) {
 	reqBody, err := json.Marshal(daemon.EnqueueRequest{
 		RepoPath:     repoRoot,
 		GitRef:       label,
@@ -591,7 +587,11 @@ func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, labe
 	if err != nil {
 		return nil, fmt.Errorf("connect to daemon: %w", err)
 	}
-	return decodeEnqueueResponse(resp)
+	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
+	if err != nil {
+		return nil, err
+	}
+	return &job, nil
 }
 
 // filterReviewJobs excludes non-review job types, goal reviews and CI reviews

@@ -450,7 +450,14 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		}
 
 		if job.skip.Skipped {
-			return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, job.skip)
+			if len(jobInfos) == 0 {
+				return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, job.skip)
+			}
+			if !opts.quiet {
+				cmd.PrintErrln(job.skip.Reason)
+			}
+			fileNames = fileNames[:i]
+			break
 		}
 
 		jobInfos = append(jobInfos, AnalyzeJobInfo{ID: job.ID, Agent: job.Agent, File: fileName})

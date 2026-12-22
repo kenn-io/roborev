@@ -114,19 +114,26 @@ type enqueueResult struct {
 }
 
 func decodeEnqueueResponse(resp *http.Response) (*enqueueResult, error) {
-	if resp.StatusCode == http.StatusOK {
-		skip, err := decodeDaemonResponse[daemon.EnqueueSkippedResponse](resp, "enqueue failed")
-		if err != nil {
-			return nil, err
-		}
-		if !skip.Skipped {
-			return nil, errors.New("enqueue failed: unexpected 200 OK response")
-		}
-		return &enqueueResult{skip: skip}, nil
-	}
-	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode == http.StatusOK {
+		var skipped daemon.EnqueueSkippedResponse
+		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
+			return &enqueueResult{skip: skipped}, nil
+		}
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return nil, fmt.Errorf("enqueue failed: %s", body)
+	}
+
+	var job storage.ReviewJob
+	if err := json.Unmarshal(body, &job); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 	return &enqueueResult{ReviewJob: job}, nil
 }

@@ -374,7 +374,6 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		failEnqueue  bool
-		skip         string
 		excluded     string
 		unusable     bool
 		wantBranches []string
@@ -383,8 +382,6 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 		{name: "excluded branch does not count toward limit", excluded: `["alpha"]`, wantBranches: []string{"beta"}},
 		{name: "unusable eligible review", excluded: `["alpha"]`, unusable: true},
 		{name: "all branches excluded", excluded: `["alpha", "beta"]`},
-		{name: "daemon skips every group", skip: "all"},
-		{name: "wait only for accepted groups", skip: "alpha", wait: true},
 		{name: "wait after job failure", wait: true},
 		{name: "quiet partial enqueue", failEnqueue: true},
 		{name: "wait after partial enqueue", failEnqueue: true, wait: true},
@@ -441,10 +438,6 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 					var req daemon.EnqueueRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					enqueued = append(enqueued, req.Branch)
-					if tc.skip == "all" || tc.skip == req.Branch {
-						writeJSON(w, daemon.EnqueueSkippedResponse{Skipped: true, Reason: "branch excluded"})
-						return
-					}
 					if tc.failEnqueue && len(enqueued) == 2 {
 						http.Error(w, "synthetic enqueue failure", http.StatusServiceUnavailable)
 						return
@@ -481,18 +474,6 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 				assert.NotContains(t, output.String(), "No open jobs found")
 				assert.Equal(t, tc.wantBranches, enqueued)
 				assert.Contains(t, output.String(), `branch "alpha" is excluded`)
-				return
-			}
-			if tc.skip != "" {
-				cmd, out := newTestCmd(t)
-				require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, agentName: "test", wait: tc.wait}))
-				assert.Contains(t, out.String(), "Skipped: branch excluded")
-				assert.NotContains(t, out.String(), "running in background")
-				if tc.wait {
-					assert.Equal(t, []string{"102"}, observed)
-				} else {
-					assert.Empty(t, observed)
-				}
 				return
 			}
 			err := runCompact(cmd, compactOptions{allBranches: true, limit: 2, quiet: true, agentName: "test", wait: tc.wait})
