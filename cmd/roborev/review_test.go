@@ -1082,3 +1082,19 @@ func submitDirtyDiff(t *testing.T, name, initial, content string) daemon.Enqueue
 	require.NoError(t, err)
 	return received
 }
+
+func TestReviewDirtyIncludesHiddenUntrackedFiles(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	repo.CommitFile("tracked.txt", "initial\n", "initial")
+	repo.Run("config", "status.showUntrackedFiles", "no")
+	repo.WriteFiles(map[string]string{"new.txt": "new content\n"})
+	captured := mockEnqueueCapture(t, mux)
+
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--agent", "test")
+	require.NoError(t, err)
+	require.Len(t, captured, 1)
+	req := <-captured
+	assert.Equal(t, []string{"new.txt"}, req.DirtyFiles)
+	assert.Contains(t, req.DiffContent, "+++ b/new.txt")
+	assert.Contains(t, req.DiffContent, "+new content\n")
+}
