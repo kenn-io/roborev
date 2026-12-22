@@ -309,8 +309,9 @@ When to use move vs rename vs merge:
 The first argument can be either:
   - The current database name
   - The current (or stale) repository path
-The second argument must be an existing directory. Inside a Git repository,
-it resolves to the main checkout, even from a linked worktree.
+The second argument is the repository's new directory, which must already
+exist: this command does not move files. If you pass a subdirectory or a linked
+worktree, roborev uses the repository's main checkout.
 
 Examples:
   # After 'mv old-project new-project', update the database from inside the new directory
@@ -376,10 +377,10 @@ func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return "", fmt.Errorf("resolve move target: %w", err)
+		return "", fmt.Errorf("cannot use new repository path: %w", err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("move target %q is not a directory", abs)
+		return "", fmt.Errorf("new repository path %q is not a directory", abs)
 	}
 	return filepath.ToSlash(resolvePathToGitRoot(ctx, abs)), nil
 }
