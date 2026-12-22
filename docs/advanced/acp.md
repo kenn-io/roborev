@@ -371,9 +371,6 @@ agents, including Codex, may end the whole turn. roborev then asks the agent onc
 more, telling it not to run commands or edit files, and to say so if it can't read
 something it needs.
 
-If the prompt was too large to send inline, the agent can still read the saved
-prompt through ACP without running a command.
-
 If you see this error, the review didn't finish. The job log may show which command
 or edit was refused. Pass `--agent <other>` to use another reviewer, or set
 [`default_backup_agent`](/docs/configuration/#backup-agents) so roborev switches for you.
