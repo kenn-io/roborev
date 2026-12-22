@@ -94,3 +94,16 @@ func TestIntegration_PullAutoDesignDuplicateContinues(t *testing.T) { //nolint:p
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT agent FROM review_jobs WHERE source = 'auto_design' AND job_type = 'review' AND id != ?`, id).Scan(&agent))
 	assert.Equal(t, "updated", agent)
 }
+
+func TestIntegration_AutoDesignDirtyIndexUpgrade(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	seedPullHistory(t, env.Pool, 2)
+	_, err := env.Pool.pool.Exec(ctx, `DROP INDEX idx_review_jobs_auto_design_dedup_ref;
+ CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id,git_ref,review_type) WHERE source='auto_design'`)
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.EnsureSchema(ctx))
+	result, err := env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET source='auto_design',review_type='design',git_ref='dirty',job_type='dirty' WHERE git_ref='main'`)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, result.RowsAffected())
+}

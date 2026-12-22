@@ -705,7 +705,7 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	if !config.IsGeneralReviewType(in.req.ReviewType) ||
 		panelHasDesignMember(members) ||
 		len(memberJobs) == 0 ||
-		memberJobs[0].JobType != storage.JobTypeReview {
+		in.req.ReviewPrompt != "" || !memberJobs[0].IsReviewJob() || memberJobs[0].IsGoalReviewJob() {
 		return
 	}
 	parent := *memberJobs[0]

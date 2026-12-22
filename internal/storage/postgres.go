@@ -501,7 +501,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		WHERE source = 'auto_design'`); err != nil {
 		return fmt.Errorf("ensure auto-design dedup index: %w", err)
 	}
-	// Widen the dedup_ref index to cover ALL auto_design rows (not
+	// Widen the dedup_ref index to cover non-dirty auto_design rows (not
 	// just commitless). The narrow form lets a (NULL, ref) row coexist
 	// with a (resolved_id, ref) row for the same git_ref because
 	// SQL's NULL != NULL semantics defeat the (repo_id, commit_id,
@@ -511,19 +511,19 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 	var dupes int
 	if err := p.pool.QueryRow(ctx, `
 		SELECT COUNT(*) FROM (
-			SELECT 1 FROM review_jobs WHERE source = 'auto_design'
+			SELECT 1 FROM review_jobs WHERE source = 'auto_design' AND git_ref <> 'dirty'
 			GROUP BY repo_id, git_ref, review_type HAVING COUNT(*) > 1
 		) t
 	`).Scan(&dupes); err != nil {
 		return fmt.Errorf("count auto-design duplicates: %w", err)
 	}
+	if _, err := p.pool.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
+		return fmt.Errorf("drop auto-design dedup ref index: %w", err)
+	}
 	if dupes == 0 {
-		if _, err := p.pool.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
-			return fmt.Errorf("drop narrow auto-design dedup ref index: %w", err)
-		}
 		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
 			ON review_jobs(repo_id, git_ref, review_type)
-			WHERE source = 'auto_design'`); err != nil {
+			WHERE source = 'auto_design' AND git_ref <> 'dirty'`); err != nil {
 			return fmt.Errorf("ensure wider auto-design dedup ref index: %w", err)
 		}
 	} else {
@@ -531,7 +531,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 			"keeping narrow dedup_ref index until cleaned up", dupes)
 		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
 			ON review_jobs(repo_id, git_ref, review_type)
-			WHERE source = 'auto_design' AND commit_id IS NULL`); err != nil {
+			WHERE source = 'auto_design' AND git_ref <> 'dirty' AND commit_id IS NULL`); err != nil {
 			return fmt.Errorf("ensure narrow auto-design dedup ref index: %w", err)
 		}
 	}

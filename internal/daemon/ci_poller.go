@@ -1735,7 +1735,7 @@ func (p *CIPoller) maybeAppendDesignMember(
 func (p *CIPoller) commitWarrantsDesign(
 	ctx context.Context, repoPath, sha string, hh autotype.Heuristics,
 ) bool {
-	files, filesErr := gitpkg.GetFilesChangedCtx(ctx, repoPath, sha)
+	files, filesErr := gitpkg.DiffPathsCtx(ctx, repoPath, sha, nil)
 	diff, diffErr := gitpkg.GetDiffCtx(ctx, repoPath, sha)
 	if filesErr != nil || diffErr != nil {
 		// Missing inputs would otherwise produce a bogus "trivial diff" skip;

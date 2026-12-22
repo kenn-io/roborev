@@ -57,10 +57,10 @@ func TestAutoDesignDedup_CommitlessIndex(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 	repoID := createRepo(t, db, "/synthetic/commitless").ID
-	commitID := createCommit(t, db, repoID, "dirty").ID
-	require.NoError(t, db.InsertSkippedDesignJob(InsertSkippedDesignJobParams{RepoID: repoID, GitRef: "dirty"}))
-	require.NoError(t, db.InsertSkippedDesignJob(InsertSkippedDesignJobParams{RepoID: repoID, GitRef: "dirty"}))
-	id, err := db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repoID, CommitID: commitID, GitRef: "dirty", ReviewType: "design"})
+	commitID := createCommit(t, db, repoID, "beef").ID
+	require.NoError(t, db.InsertSkippedDesignJob(InsertSkippedDesignJobParams{RepoID: repoID, GitRef: "beef"}))
+	require.NoError(t, db.InsertSkippedDesignJob(InsertSkippedDesignJobParams{RepoID: repoID, GitRef: "beef"}))
+	id, err := db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repoID, CommitID: commitID, GitRef: "beef", ReviewType: "design"})
 	require.NoError(t, err)
 	assert.Zero(t, id)
 	id, err = db.EnqueueAutoDesignJob(EnqueueOpts{RepoID: repoID, GitRef: "other", ReviewType: "design"})

@@ -143,7 +143,7 @@ func TestClassifyAgentDefaulted(t *testing.T) {
 	})
 }
 
-func TestResolveClassifyDiff_UsesDiffContentWhenSet(t *testing.T) {
+func TestAutoDesignInput_UsesDiffContentWhenSet(t *testing.T) {
 	prebuilt := "+already here\n"
 	job := &storage.ReviewJob{
 		ID:          1,
@@ -151,14 +151,15 @@ func TestResolveClassifyDiff_UsesDiffContentWhenSet(t *testing.T) {
 		RepoPath:    "/nonexistent",
 		DiffContent: &prebuilt,
 	}
-	got := resolveClassifyDiff(t.Context(), "worker-1", job)
+	in, _ := autoDesignInput(t.Context(), job)
+	got := in.Diff
 	assert.Equal(t, prebuilt, got,
 		"DiffContent must take precedence over the git fallback")
 }
 
-func TestResolveClassifyDiff_FetchesFromGitWhenEmpty(t *testing.T) {
+func TestAutoDesignInput_FetchesFromGitWhenEmpty(t *testing.T) {
 	// Auto-design classify rows are enqueued without diff_content.
-	// resolveClassifyDiff must fetch via git so the classifier sees
+	// autoDesignInput must fetch via git so the classifier sees
 	// the actual change instead of an empty diff.
 	repo := testutil.InitTestRepo(t)
 	sha := repo.CommitFile("src/x.go", "package x\n\nfunc X() int { return 42 }\n",
@@ -171,13 +172,14 @@ func TestResolveClassifyDiff_FetchesFromGitWhenEmpty(t *testing.T) {
 		// DiffContent intentionally nil — this is the auto-design
 		// classify row's enqueue-time state.
 	}
-	got := resolveClassifyDiff(t.Context(), "worker-2", job)
+	in, _ := autoDesignInput(t.Context(), job)
+	got := in.Diff
 	require.NotEmpty(t, got, "diff must be fetched from git when DiffContent is nil")
 	assert.Contains(t, got, "+package x")
 	assert.Contains(t, got, "+func X()")
 }
 
-func TestResolveClassifyDiff_SkipsFetchForDirty(t *testing.T) {
+func TestAutoDesignInput_SkipsFetchForDirty(t *testing.T) {
 	// "dirty" is the synthetic ref used for uncommitted reviews — git
 	// can't diff that as a single ref, so the fallback must short-
 	// circuit instead of producing a misleading error log per call.
@@ -186,16 +188,20 @@ func TestResolveClassifyDiff_SkipsFetchForDirty(t *testing.T) {
 		GitRef:   "dirty",
 		RepoPath: "/somewhere",
 	}
-	assert.Empty(t, resolveClassifyDiff(t.Context(), "worker-3", job))
+	in, err := autoDesignInput(t.Context(), job)
+	require.NoError(t, err)
+	assert.Empty(t, in.Diff)
 }
 
-func TestResolveClassifyDiff_SkipsFetchForEmptyRef(t *testing.T) {
+func TestAutoDesignInput_SkipsFetchForEmptyRef(t *testing.T) {
 	job := &storage.ReviewJob{
 		ID:       4,
 		GitRef:   "",
 		RepoPath: "/somewhere",
 	}
-	assert.Empty(t, resolveClassifyDiff(t.Context(), "worker-4", job))
+	in, err := autoDesignInput(t.Context(), job)
+	require.NoError(t, err)
+	assert.Empty(t, in.Diff)
 }
 
 func TestProcessClassifyJob_WritesStandardLogAndCommandLine(t *testing.T) {

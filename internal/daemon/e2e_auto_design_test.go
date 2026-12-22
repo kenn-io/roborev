@@ -484,50 +484,102 @@ func TestE2EAutoDesign_HTTP_ExplicitDesignBypasses(t *testing.T) {
 	assert.EqualValues(t, 0, autoDesignMetrics.Snapshot().TriggeredHeuristic)
 }
 
-func TestE2EAutoDesign_HTTP_RangeReviewBypasses(t *testing.T) {
-	// Range refs (base..head) must NOT be routed through auto-design:
-	// maybeDispatchAutoDesign's diff acquisition doesn't handle range
-	// refs, so a range-typed review would always fall into MinDiffLines
-	// and silently record a bogus "trivial" skip. The handler gate
-	// excludes range. Regression guard so a future refactor that
-	// re-adds JobTypeRange to the gate without fixing diff acquisition
-	// fails this test.
+func enqueueAutoDesignHTTP(t *testing.T, server *Server, repo *testutil.TestRepo, ref, diff string, files []string) {
+	t.Helper()
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: ref, Agent: "test", DiffContent: diff, DirtyFiles: files,
+	}))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}
+
+func TestE2EAutoDesign_HTTP_Subjects(t *testing.T) {
 	resetAutoDesignMetrics()
 	t.Cleanup(resetAutoDesignMetrics)
+	server, db, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.WriteFile(".roborev.toml", `[auto_design_review]
+enabled = true
+trigger_paths = ["file.txt", "other.txt"]
+`)
+	root := repo.CommitFile("file.txt", "a", "initial")
+	small := repo.CommitFile("b.txt", "b", "small")
+	body := strings.Repeat("line\n", 30)
+	head := repo.CommitFile("file.txt", body, "update")
+	tip := repo.CommitFile("c.txt", "c", "refactor: split parser")
+	patch := strings.Repeat("+line\n", 30)
+	for _, tc := range []struct {
+		name, ref, diff, file, kind, status string
+		count                               int
+	}{
+		{"root", root, "", "", "review", "queued", 1},
+		{"small", small, "", "", "review", "skipped", 2},
+		{"head", head, "", "", "review", "queued", 3},
+		{"dirty", "dirty", patch, "file.txt", "dirty", "queued", 4},
+		{"second dirty", "dirty", patch + "+more\n", "other.txt", "dirty", "queued", 5},
+		{"small dirty", "dirty", "+b\n", "b.txt", "dirty", "skipped", 6},
+		{"range", root + ".." + head, "", "", "range", "queued", 7},
+		{"repeat range", root + ".." + head, "", "", "range", "queued", 7},
+		{"message", head + ".." + tip, "", "", "range", "queued", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var files []string
+			if tc.file != "" {
+				files = []string{tc.file}
+			}
+			enqueueAutoDesignHTTP(t, server, repo, tc.ref, tc.diff, files)
+			var count int
+			var id int64
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*),max(id) FROM review_jobs WHERE source='auto_design'`).Scan(&count, &id))
+			require.Equal(t, tc.count, count)
+			job, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert := assert.New(t)
+			assert.Equal(tc.ref, job.GitRef)
+			assert.Equal(tc.kind, job.JobType)
+			assert.Equal(tc.status, string(job.Status))
+			if tc.status == "skipped" {
+				assert.Contains(job.SkipReason, "trivial")
+			}
+			if tc.ref == "dirty" {
+				assert.Nil(job.CommitID)
+				got, err := db.GetJobDiffContent(id)
+				require.NoError(t, err)
+				assert.Equal(tc.diff, got)
+				paths, err := db.GetJobDirtyFiles(id)
+				require.NoError(t, err)
+				assert.Equal(files, paths)
+			}
+		})
+	}
+}
 
-	server, db, tmpDir := newTestServer(t)
-	repoDir := filepath.Join(tmpDir, "repo")
-	repo := testutil.InitTestGitRepo(t, repoDir)
-	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"),
-		[]byte("[auto_design_review]\nenabled = true\n"), 0o644))
-	base := repo.HeadSHA()
-
-	// Add a real second commit so the range is non-degenerate. Using
-	// base..head where base == head would pass even if a future change
-	// specifically short-circuits empty ranges — we want a genuine
-	// base..head spanning at least one commit.
-	head := repo.CommitFile("a.txt", "hello\n", "feat: add a.txt")
-	require.NotEqual(t, base, head)
-
-	// base..head range ref — default review_type so the handler's
-	// auto-design gate would otherwise consider it.
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
-		RepoPath: repoDir,
-		GitRef:   base + ".." + head,
-		Agent:    "test",
-	}))
-	require.Equal(t, http.StatusCreated, w.Code)
-
-	dbRepo, err := db.GetOrCreateRepo(repoDir)
-	require.NoError(t, err)
-	var autoCount int
-	require.NoError(t, db.QueryRowContext(t.Context(), `
-		SELECT COUNT(*) FROM review_jobs WHERE repo_id = ? AND source = 'auto_design'
-	`, dbRepo.ID).Scan(&autoCount))
-	assert.Equal(t, 0, autoCount,
-		"range jobs must bypass auto-design (no auto_design row, including skipped)")
-	assert.EqualValues(t, 0, autoDesignMetrics.Snapshot().SkippedHeuristic,
-		"range jobs must not bump heuristic counters")
+func TestE2EAutoDesign_HTTP_ClassifierSubjects(t *testing.T) {
+	SetTestClassifierVerdict(true, "new package")
+	t.Cleanup(func() { SetTestClassifierVerdict(false, "") })
+	for _, kind := range []string{"dirty", "range"} {
+		t.Run(kind, func(t *testing.T) {
+			e := newAutoDesignE2E(t)
+			ref, diff := "dirty", strings.Repeat("+line\n", 30)
+			var files []string
+			if kind == "range" {
+				base := e.repo.HeadSHA()
+				ref = base + ".." + e.repo.CommitFile("helper.go", strings.Repeat("line\n", 30), "add helper")
+				diff = ""
+			} else {
+				files = []string{"helper.go"}
+			}
+			enqueueAutoDesignHTTP(t, e.srv, e.repo, ref, diff, files)
+			job := e.requireAutoDesign(ref)
+			require.Equal(t, storage.JobTypeClassify, job.JobType)
+			require.Equal(t, "review.started", e.runWorkersUntilEvent(ref).Type)
+			promoted, err := e.db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, kind, promoted.JobType)
+			got, err := e.db.GetJobDiffContent(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, diff, got)
+		})
+	}
 }
 
 func TestE2EAutoDesign_HTTP_SecurityReviewBypasses(t *testing.T) {

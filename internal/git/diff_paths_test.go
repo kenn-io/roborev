@@ -62,16 +62,24 @@ func TestDiffPathsCtxMatchesReviewDiffProducers(t *testing.T) {
 	}
 }
 
-func TestDiffPathsCtxRootAndMergeDivergeFromGetFilesChanged(t *testing.T) {
+func TestDiffPathsCtxUnicode(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.CommitFile("更新.sql", "select 1;", "migration")
+	for _, quote := range []string{"true", "false"} {
+		repo.Run("config", "core.quotePath", quote)
+		paths, err := DiffPathsCtx(t.Context(), repo.Dir, repo.HeadSHA(), nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"更新.sql"}, paths)
+	}
+}
+
+func TestDiffPathsCtxRootAndMerge(t *testing.T) {
 	repo := NewTestRepo(t)
 	repo.CommitFile("root.txt", "root", "root")
 	root := repo.HeadSHA()
 	rootPaths, err := DiffPathsCtx(t.Context(), repo.Dir, root, ReviewPathspecArgs())
 	require.NoError(t, err)
-	changed, err := GetFilesChanged(repo.Dir, root)
-	require.NoError(t, err)
-	assert.NotEmpty(t, rootPaths)
-	assert.Empty(t, changed)
+	assert.Equal(t, []string{"root.txt"}, rootPaths)
 
 	mainBranch := repo.Run("branch", "--show-current")
 	repo.Run("checkout", "-b", "coverage-side")
