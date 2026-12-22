@@ -1158,7 +1158,7 @@ func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest
 			_, err = a.conn.WriteTextFile(ctx, acp.WriteTextFileRequest{SessionId: request.SessionId, Path: file + ".txt", Content: "edit"})
 		}
 		if err == nil || !strings.Contains(err.Error(), "not permitted in read-only mode") {
-			return cancelled, fmt.Errorf("expected read-only refusal, got %v", err)
+			return cancelled, fmt.Errorf("expected read-only refusal, got %w", err)
 		}
 		return cancelled, nil
 	}
