@@ -76,6 +76,9 @@ type branchListResult struct {
 
 func (m model) loadJobsPage(params neturl.Values) (*jobsPageResult, error) {
 	apiParams := daemonclient.ListJobsRequestOptions{Query: listJobsQuery(params)}
+	if m.sharedCheckout(apiParams.Query.Repo) {
+		apiParams.Query.SharedHistory = new(true)
+	}
 	resp, err := m.api.ListJobsWithResponse(m.apiContext(), &apiParams)
 	if err != nil && resp == nil {
 		return nil, err
@@ -308,6 +311,9 @@ func (m model) fetchCost() tea.Cmd {
 	var query daemonclient.GetCostQuery
 	if len(m.activeRepoFilter) > 0 {
 		query.Repo = append([]string(nil), m.activeRepoFilter...)
+		if m.sharedCheckout(query.Repo) {
+			query.SharedHistory = new(true)
+		}
 	}
 	if m.activeBranchFilter == branchNone {
 		be := daemonclient.True

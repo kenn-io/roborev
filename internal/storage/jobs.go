@@ -2497,6 +2497,25 @@ const logicalCodeReviewJobSQL = `(j.job_type IN ('review','range','dirty','synth
  OR (COALESCE(j.job_type,'')='' AND (j.commit_id IS NOT NULL OR j.git_ref='dirty' OR instr(j.git_ref,'..')>0
  OR EXISTS (SELECT 1 FROM job_content legacy_content WHERE legacy_content.job_id=j.id AND legacy_content.diff_content IS NOT NULL))))`
 
+func (o listJobsOptions) appendHistoryFilter(conditions []string, args []any) ([]string, []any) {
+	if o.repoIDsSet {
+		clause, values := repoIDFilter(o.repoIDs)
+		conditions = append(conditions, clause)
+		args = append(args, values...)
+	}
+	if o.historyCheckout != 0 {
+		// A ref lookup must select the same job as ReviewByRef, even when
+		// a newer fix or classifier has inherited the same ref.
+		if o.gitRef != "" {
+			conditions = append(conditions, refReviewSQL)
+		}
+		conditions = append(conditions, `(j.repo_id = ? OR
+			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','compact','synthesis')))`)
+		args = append(args, o.historyCheckout)
+	}
+	return conditions, args
+}
+
 func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, enqueueOrder bool) (string, []any) {
 	var args []any
 	var conditions []string
@@ -2548,21 +2567,7 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 		conditions = append(conditions, "r.root_path LIKE ? || '/%' ESCAPE '!'")
 		args = append(args, o.repoPrefix)
 	}
-	if o.repoIDsSet {
-		clause, values := repoIDFilter(o.repoIDs)
-		conditions = append(conditions, clause)
-		args = append(args, values...)
-	}
-	if o.historyCheckout != 0 {
-		// A ref lookup must select the same job as ReviewByRef, even when
-		// a newer fix or classifier has inherited the same ref.
-		if o.gitRef != "" {
-			conditions = append(conditions, refReviewSQL)
-		}
-		conditions = append(conditions, `(j.repo_id = ? OR
-			(j.git_ref NOT IN ('','dirty') AND j.job_type IN ('review','range','compact','synthesis')))`)
-		args = append(args, o.historyCheckout)
-	}
+	conditions, args = o.appendHistoryFilter(conditions, args)
 
 	if o.gitRef != "" {
 		conditions = append(conditions, "j.git_ref = ?")

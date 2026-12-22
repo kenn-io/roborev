@@ -50,7 +50,8 @@ Examples:
 
 			ep := getDaemonEndpoint()
 
-			if !allRepos && repoPath == "" {
+			currentCheckout := !allRepos && repoPath == ""
+			if currentCheckout {
 				root, err := gitrepo.MainRoot(ctx, ".")
 				if err != nil {
 					return fmt.Errorf("not in a git repo; use --all for all repos or --repo to specify one")
@@ -64,6 +65,9 @@ Examples:
 
 			params := generated.GetCostQuery{}
 			if repoPath != "" {
+				if currentCheckout {
+					params.SharedHistory = new(true)
+				}
 				params.Repo = []string{repoPath}
 			}
 			if branch != "" {

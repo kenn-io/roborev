@@ -1771,14 +1771,11 @@ func (s *Server) humaListJobs(
 
 	var historyOpts []storage.ListJobsOption
 	if input.SharedHistory {
-		if remoteScoped(ctx) || repo == "" {
-			return nil, huma.Error400BadRequest("shared history requires one local checkout")
-		}
-		id, ids, err := s.checkoutHistory(ctx, repo)
+		history, err := s.resolveSharedHistory(ctx, repoPaths...)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("resolve repository history", err)
+			return nil, err
 		}
-		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(ids), storage.WithHistoryCheckout(id)}
+		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(history.RepoIDs), storage.WithHistoryCheckout(history.CheckoutID)}
 		repo = ""
 	}
 	// scope selects the population that both the listing and its stats describe.
@@ -2659,6 +2656,17 @@ func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, 
 	return resp, nil
 }
 
+func (s *Server) resolveSharedHistory(ctx context.Context, paths ...string) (*storage.CheckoutHistory, error) {
+	if remoteScoped(ctx) || len(paths) != 1 || paths[0] == "" {
+		return nil, huma.Error400BadRequest("shared history requires one local checkout")
+	}
+	id, ids, err := s.checkoutHistory(ctx, paths[0])
+	if err != nil {
+		return nil, huma.Error500InternalServerError("resolve repository history", err)
+	}
+	return &storage.CheckoutHistory{CheckoutID: id, RepoIDs: ids}, nil
+}
+
 func (s *Server) humaGetSummary(
 	ctx context.Context, input *GetSummaryInput,
 ) (*GetSummaryOutput, error) {
@@ -2684,6 +2692,14 @@ func (s *Server) humaGetSummary(
 		Findings:   input.Findings == "true",
 		GroupBy:    input.By,
 		MinSamples: input.MinSamples,
+	}
+
+	if input.SharedHistory {
+		history, err := s.resolveSharedHistory(ctx, input.Repo)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	summary, err := s.db.GetSummary(opts)
@@ -2725,6 +2741,14 @@ func (s *Server) humaGetCost(
 		return nil, huma.Error400BadRequest(
 			fmt.Sprintf("invalid since value: %s", input.Since),
 		)
+	}
+
+	if input.SharedHistory {
+		history, err := s.resolveSharedHistory(ctx, input.Repo...)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	cost, err := s.db.GetCostAggregate(opts)

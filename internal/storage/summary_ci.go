@@ -66,17 +66,18 @@ func summaryCI(q querier, opts SummaryOptions) (*CISummary, error) {
 	conditions := []string{"datetime(cp.created_at) >= datetime(?)"}
 	args := []any{opts.Since.UTC().Format("2006-01-02 15:04:05")}
 	if opts.RepoPath != "" {
-		conditions = append(conditions, "r.root_path = ?")
-		args = append(args, opts.RepoPath)
+		clause, values := opts.repoFilter()
+		conditions = append(conditions, clause)
+		args = append(args, values...)
 	}
 	if opts.Branch != "" {
-		conditions = append(conditions, "syn.branch = ?")
+		conditions = append(conditions, "j.branch = ?")
 		args = append(args, opts.Branch)
 	}
 	rows, err := q.Query(`WITH selected AS (
   SELECT cp.* FROM ci_pr_panels cp
-  LEFT JOIN review_jobs syn ON syn.id = cp.synthesis_job_id
-  LEFT JOIN repos r ON r.id = syn.repo_id
+  LEFT JOIN review_jobs j ON j.id = cp.synthesis_job_id
+  LEFT JOIN repos r ON r.id = j.repo_id
   WHERE `+strings.Join(conditions, " AND ")+`
  ), costs AS (
   SELECT j.panel_run_uuid,
