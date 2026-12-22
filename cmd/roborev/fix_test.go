@@ -1922,14 +1922,15 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			cmd.SetOut(&out)
 			tracker := &fixSessionTracker{base: ag, out: io.Discard}
 			result, err := runFixStep(t.Context(), cmd, tracker, fixOptions{}, ts.URL, false, fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			if outcome == "snapshot error" {
+				require.ErrorContains(t, err, "snapshot after fix:")
+				assert.Nil(t, result)
+				return
+			}
 			require.NoError(t, err)
 			assert := assert.New(t)
 			assert.False(result.NoChanges)
 			assert.False(result.CommitCreated)
-			if outcome == "snapshot error" {
-				assert.Contains(out.String(), "snapshot after fix:")
-				return
-			}
 			assert.Equal(outcome != "restored", strings.Contains(out.String(), "Changes were made but not committed"))
 			if hidden {
 				assert.Equal(2, calls)
@@ -4421,7 +4422,7 @@ func (a *resumableFixPrimary) WithSessionID(id string) agent.Agent {
 }
 
 func TestFixBackupAgent(t *testing.T) {
-	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "batch", "commit retry fails", "partial commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
+	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "batch", "commit retry fails", "partial retry", "partial commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
 		t.Run(mode, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			var queued []string
@@ -4448,7 +4449,7 @@ func TestFixBackupAgent(t *testing.T) {
 			defer cancel()
 			cmd.SetContext(ctx)
 			cmd.SetErr(out)
-			if mode == "primary committed" {
+			if mode == "primary committed" || mode == "partial retry" {
 				repo.WriteFiles(map[string]string{"notes.txt": "personal notes"})
 			}
 			var primary, backup []string
@@ -4464,10 +4465,15 @@ func TestFixBackupAgent(t *testing.T) {
 					repo.Run("commit", "--allow-empty", "-m", "Partial fix")
 					partial = repo.HeadSHA()
 					repo.WriteFiles(map[string]string{"unfinished": "primary edit"})
-				case "commit retry fails":
+				case "commit retry fails", "partial retry":
 					if len(primary) == 1 {
 						repo.WriteFiles(map[string]string{"pending": "edit"})
 						return "edited", nil
+					}
+					if mode == "partial retry" {
+						repo.Run("add", "pending")
+						repo.Run("commit", "-m", "Partial fix")
+						partial = repo.HeadSHA()
 					}
 				case "cancel":
 					cancel()
@@ -4494,8 +4500,8 @@ func TestFixBackupAgent(t *testing.T) {
 				if mode == "primary committed" {
 					return "already fixed", nil
 				}
-				if mode == "partial commit" && len(backup) == 1 {
-					repo.WriteFiles(map[string]string{"pending": "edit"})
+				if mode == "partial retry" || mode == "partial commit" && len(backup) == 1 {
+					repo.WriteFiles(map[string]string{"pending": "backup edit"})
 					return "edited", nil
 				}
 				repo.Run("add", "-A")
@@ -4550,6 +4556,11 @@ func TestFixBackupAgent(t *testing.T) {
 				if mode == "primary committed" {
 					require.Len(t, backup, 1)
 					assert.Equal(t, "?? notes.txt", repo.Run("status", "--porcelain"))
+				}
+				if mode == "partial retry" {
+					assert.Equal(t, []string{partial}, queued)
+					assert.Contains(t, out.String(), "Changes were made but not committed")
+					assert.Contains(t, repo.Run("status", "--porcelain"), "?? notes.txt")
 				}
 				if mode == "partial commit" {
 					assert.Empty(t, repo.Run("status", "--porcelain"))

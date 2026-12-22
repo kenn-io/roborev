@@ -527,22 +527,24 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 			}
 			return nil, "", fmt.Errorf("snapshot after fix: %w", err)
 		}
+		// Queue the failed agent's partial commit, but handle the backup's
+		// remaining edits as uncommitted on either attempt.
+		if committed && len(agentChangedFiles(before, after)) > 0 {
+			params.Enqueue(sha)
+			headBefore = sha
+			sha = ""
+		}
 		return after, sha, nil
 	}
 	after, sha, err := snapshotAfter()
 	if err != nil {
 		return nil, err
 	}
-	changed := agentChangedFiles(before, after)
 	if sha != "" {
-		if sha != switchHead || len(changed) == 0 {
-			return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
-		}
-		// The failed agent committed part of the fix and the backup left the rest.
-		params.Enqueue(sha)
-		headBefore = sha
+		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 
+	changed := agentChangedFiles(before, after)
 	if headBefore == "" || len(changed) == 0 {
 		return &fixJobResult{AgentOutput: agentOutput, NoChanges: maps.Equal(before, after)}, nil
 	}
