@@ -143,6 +143,16 @@ func TestExpandAndReadFilesGlobInLiteralDir(t *testing.T) {
 	}
 }
 
+func TestExpandAndReadFilesDanglingLiteralSymlink(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{"main.go": "package main"})
+	if err := os.Symlink("missing.go", filepath.Join(dir, "[id].go")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	_, err := expandAndReadFiles(dir, dir, []string{"[id].go", "main.go"})
+	require.ErrorContains(t, err, `stat "[id].go":`)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestExpandAndReadFilesLiteralSymlinkLoop(t *testing.T) {
 	dir := writeTestFiles(t, map[string]string{"i.go": "other"})
 	if err := os.Symlink("[id].go", filepath.Join(dir, "[id].go")); err != nil {

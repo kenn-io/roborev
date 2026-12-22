@@ -847,8 +847,7 @@ func matchPattern(workDir, pattern string) ([]string, error) {
 	// Shell-expanded paths can still contain glob characters like [id].
 	_, err := os.Lstat(absPattern)
 	if err == nil {
-		// A literal symlink must resolve; the caller skips a dangling one.
-		if _, err = os.Stat(absPattern); err == nil || errors.Is(err, fs.ErrNotExist) {
+		if _, err = os.Stat(absPattern); err == nil {
 			return []string{absPattern}, nil
 		}
 		return nil, fmt.Errorf("stat %q: %w", pattern, err)
