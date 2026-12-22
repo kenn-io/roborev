@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -60,6 +61,28 @@ func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 	panels := doc["panels"].([]any)
 	assert.Len(panels, 2)
 	assert.Equal(false, doc["truncated"])
+}
+
+func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
+			assert.Fail(t, "empty cursor reached the daemon")
+			writeCIMetricsTestPage(t, w, false, new("cursor-1"), []map[string]any{})
+		}},
+	})
+
+	for _, args := range [][]string{{"--cursor", ""}, {"--cursor="}} {
+		var out, diagnostics bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&diagnostics)
+
+		code := executeCLI(root, append([]string{"export", "ci-metrics"}, args...))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, diagnostics.String(), "invalid export cursor")
+		assert.Empty(t, out.String())
+	}
 }
 
 func TestExportCIMetricsCmdLegacyFlagSetsQueryParam(t *testing.T) {

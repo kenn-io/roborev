@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,9 @@ from before the database's first panel activity, grouped per
 an ongoing feed. Legacy cursors cannot be resumed against a non-legacy
 export, or vice versa.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
+				return errors.New("invalid export cursor: empty value")
+			}
 			limitSet := cmd.Flags().Changed("limit")
 			if err := validateExportCIMetricsOpts(opts, limitSet); err != nil {
 				return usageErr(cmd, err)

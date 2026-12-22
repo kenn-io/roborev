@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -195,6 +196,28 @@ func TestExportCICostCmdValidatesOptions(t *testing.T) {
 		cmd.SetArgs(args)
 		err := cmd.Execute()
 		require.Error(t, err, args)
+	}
+}
+
+func TestExportCICostCmdRejectsEmptyCursor(t *testing.T) {
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
+			assert.Fail(t, "empty cursor reached the daemon")
+			writeCICostTestPage(t, w, false, new("cursor-1"), []map[string]any{})
+		}},
+	})
+
+	for _, args := range [][]string{{"--cursor", ""}, {"--cursor="}} {
+		var out, diagnostics bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&diagnostics)
+
+		code := executeCLI(root, append([]string{"export", "ci-costs"}, args...))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, diagnostics.String(), "invalid export cursor")
+		assert.Empty(t, out.String())
 	}
 }
 
