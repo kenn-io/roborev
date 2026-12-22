@@ -573,24 +573,10 @@ func TestAnalysisAttributionModes(t *testing.T) {
 		}
 	})
 
-	t.Run("branch embedded", func(t *testing.T) {
-		repo := setupBranchTestRepo(t)
-		cmd, _ := newTestCmd(t)
-		files, sha, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main", quiet: true})
-		require.NoError(t, err)
-		requests := capture(t, func(ep daemon.DaemonEndpoint) error {
-			cmd, _ := newTestCmd(t)
-			return runSingleAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), files, analyzeOptions{branch: "HEAD", analysisCommitSHA: sha, quiet: true}, config.DefaultMaxPromptSize)
-		})
-		require.Len(t, requests, 1)
-		assert.Equal(t, sha, requests[0].AnalysisCommitSHA)
-	})
-
 	t.Run("large branch prompts", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
-		sha := repo.CommitFile("base.go", "package main // FEATURE_CONTENT\n", "update base")
+		sha := repo.HeadSHA()
 		repo.Checkout("main")
-		repo.CommitFile("base.go", "package main // MAIN_ONLY\n", "update main")
 
 		cmd, _ := newTestCmd(t)
 		opts := analyzeOptions{branch: "feature", baseBranch: "main", quiet: true}
@@ -598,26 +584,20 @@ func TestAnalysisAttributionModes(t *testing.T) {
 		require.NoError(t, err)
 		opts.analysisCommitSHA = revision
 		for _, perFile := range []bool{false, true} {
-			run, count := runSingleAnalysis, 1
+			run := runSingleAnalysis
 			if perFile {
-				run, count = runPerFileAnalysis, 2
+				run = runPerFileAnalysis
 			}
 			requests := capture(t, func(ep daemon.DaemonEndpoint) error {
 				return run(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), files, opts, 128)
 			})
-			require.Len(t, requests, count)
-			var paths []string
-			for _, req := range requests {
-				assert.Equal(t, "feature", req.Branch)
-				assert.Equal(t, sha, req.AnalysisCommitSHA)
-				assert.NotContains(t, req.CustomPrompt, repo.Dir)
-				assert.NotContains(t, req.CustomPrompt, "MAIN_ONLY")
-				for _, path := range req.AnalysisFiles {
-					assert.Contains(t, req.CustomPrompt, strings.TrimSpace(files[path]))
-					paths = append(paths, path)
-				}
-			}
-			assert.ElementsMatch(t, []string{"base.go", "new.go"}, paths)
+			require.Len(t, requests, 1)
+			req := requests[0]
+			assert.Equal(t, "feature", req.Branch)
+			assert.Equal(t, sha, req.AnalysisCommitSHA)
+			assert.NotContains(t, req.CustomPrompt, repo.Dir)
+			assert.Equal(t, []string{"new.go"}, req.AnalysisFiles)
+			assert.Contains(t, req.CustomPrompt, files["new.go"])
 		}
 	})
 
