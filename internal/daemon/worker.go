@@ -1366,7 +1366,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare checkout: %v", err))
 		return
 	}
-	if job.Agentic && job.WorktreePath != "" && job.WorktreePath != job.RepoPath && checkout.agentRepoPath == job.RepoPath {
+	writesCheckout := !job.IsFixJob() && (job.Agentic || (agent.AllowUnsafeAgents() && job.IsTaskJob()))
+	if writesCheckout && job.WorktreePath != "" && job.WorktreePath != job.RepoPath && checkout.agentRepoPath == job.RepoPath {
 		message := fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
 		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
 		return
