@@ -23,6 +23,15 @@ stages = ["pre-push"]
 always_run = true
 
 [[repos.hooks]]
+id = "frontmatter"
+name = "Markdown frontmatter"
+language = "system"
+entry = "make frontmatter"
+files = "(?i)\\.md$"
+pass_filenames = false
+stages = ["pre-commit"]
+
+[[repos.hooks]]
 id = "markdown-format"
 name = "markdown format"
 language = "system"

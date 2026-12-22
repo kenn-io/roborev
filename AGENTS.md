@@ -58,6 +58,7 @@ Keep changes minimal, rely on linters and hooks (`prek`, `make lint-ci`, `make m
 - **API, lint, docs, hooks**:
   - `make api-generate` / `make api-check` after daemon route or schema changes.
   - `make lint-ci` (use `make lint` only when you want auto-fixes).
+  - Follow [Kit’s OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md) for Markdown. Stage new files, then run `make frontmatter` to check changes against HEAD. Update `generated.by` and `generated.at` for meaningful edits.
   - `make markdown`, `make markdown-ci`, `make docs-check`, `make check-links`.
   - `prek` (`make install-hooks`): `prek run` (pre-commit) and `prek run --all-files --hook-stage pre-push` (`lint-ci`, `test-git-isolation`, `markdown-ci`, web checks).
 
