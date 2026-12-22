@@ -38,9 +38,7 @@ func TestSelectProfilesAutoDetectsExecutableOrConfigDirectory(t *testing.T) {
 		gemini += ".bat"
 	}
 	require.NoError(t, os.WriteFile(gemini, []byte("exit 0\n"), 0o755))
-	// pi is a kit profile roborev does not install; its config directory must
-	// not select it. PI_CODING_AGENT_DIR is unset (testenv), so omp is not
-	// detected here either.
+	// PI_CODING_AGENT_DIR is unset (testenv), so this directory is Pi's alone.
 	pi, err := kitagenthook.ConfigPath(kitagenthook.AgentPi)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(pi), 0o755))
@@ -52,6 +50,7 @@ func TestSelectProfilesAutoDetectsExecutableOrConfigDirectory(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []kitagenthook.Agent{
 		kitagenthook.AgentGemini,
+		kitagenthook.AgentPi,
 		kitagenthook.AgentQwen,
 	}, agents)
 }
@@ -104,6 +103,7 @@ func TestSelectProfilesAllUsesKitOrderThenGrok(t *testing.T) {
 		kitagenthook.AgentGemini,
 		kitagenthook.AgentHermes,
 		kitagenthook.AgentOmp,
+		kitagenthook.AgentPi,
 		kitagenthook.AgentQwen,
 		AgentGrok,
 		AgentZcode,
@@ -111,7 +111,7 @@ func TestSelectProfilesAllUsesKitOrderThenGrok(t *testing.T) {
 }
 
 func TestSelectProfilesRejectsUnsupportedAgent(t *testing.T) {
-	_, err := SelectProfiles("pi")
+	_, err := SelectProfiles("opencode")
 	require.ErrorContains(t, err, "unsupported agent hook profile")
 }
 
@@ -224,4 +224,64 @@ func TestRunInstallExplicitOmpHonoursPiAgentDir(t *testing.T) {
 
 	assert.FileExists(t, filepath.Join(agentDir, "extensions", "agenthook-omp.js"))
 	assert.FileExists(t, filepath.Join(agentDir, "mcp.json"))
+}
+
+// omp and Pi both read PI_CODING_AGENT_DIR and share the skills there. Installing
+// one must not make the next automatic install add the other's hooks.
+func TestSelectProfilesTellsPiFromOmpInASharedDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name, onPath, installed string
+		env                     map[string]string
+		want                    []kitagenthook.Agent
+	}{
+		{name: "neither"},
+		{name: "pi executable", onPath: "pi", want: []kitagenthook.Agent{kitagenthook.AgentPi}},
+		{name: "pi executable and hooks", onPath: "pi", installed: "pi", want: []kitagenthook.Agent{kitagenthook.AgentPi}},
+		{name: "pi hooks alone", installed: "pi", want: []kitagenthook.Agent{kitagenthook.AgentPi}},
+		{name: "omp hooks alone", installed: "omp", want: []kitagenthook.Agent{kitagenthook.AgentOmp}},
+		{name: "omp hooks with pi executable", onPath: "pi", installed: "omp", want: []kitagenthook.Agent{kitagenthook.AgentOmp, kitagenthook.AgentPi}},
+		{name: "omp profile session with pi executable", onPath: "pi", env: map[string]string{"OMP_PROFILE": "work"}, want: []kitagenthook.Agent{kitagenthook.AgentOmp}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HOME", root)
+			t.Setenv("USERPROFILE", root)
+			t.Setenv("LOCALAPPDATA", filepath.Join(root, "local-app-data"))
+			for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GEMINI_CLI_HOME", "HERMES_HOME", "QWEN_HOME", "GROK_HOME"} {
+				t.Setenv(name, filepath.Join(root, "agent-homes", name))
+			}
+			bin := filepath.Join(root, "bin")
+			require.NoError(t, os.MkdirAll(bin, 0o755))
+			t.Setenv("PATH", bin)
+			agentDir := filepath.Join(root, "agent")
+			t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			for _, agent := range []kitagenthook.Agent{kitagenthook.AgentOmp, kitagenthook.AgentPi} {
+				path, err := kitagenthook.ConfigPath(agent)
+				require.NoError(t, err)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			}
+			if tc.installed != "" {
+				require.NoError(t, RunInstall(InstallOptions{Agent: tc.installed, Executable: "/opt/bin/roborev"}, &bytes.Buffer{}))
+			}
+			if tc.onPath != "" {
+				name := tc.onPath
+				if runtime.GOOS == "windows" {
+					name += ".bat"
+				}
+				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("exit 0\n"), 0o755))
+			}
+
+			agents, err := SelectProfiles("")
+
+			if tc.want == nil {
+				require.ErrorContains(t, err, "no installed coding agents")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, agents)
+		})
+	}
 }

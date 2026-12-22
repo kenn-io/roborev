@@ -2078,7 +2078,7 @@ roborev agent setup --mcp               # Also register MCP
 roborev agent setup --check             # Check readiness
 roborev agent setup --print             # Print Claude and Codex MCP commands
 roborev agent hook install              # Install profiles for detected agents
-roborev agent hook install --agent all  # Install all eleven integrations
+roborev agent hook install --agent all  # Install all twelve integrations
 roborev agent hook install --agent hermes --config ~/.hermes/config.yaml
 roborev agent hook install --binary ~/.local/bin/roborev
 roborev agent hook check --agent codex  # Inspect hook registration and trust
@@ -2123,7 +2123,7 @@ modified new hook.
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `pi`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
 | `--dry-run` | Report whether each target needs changes without writing (`install` and `uninstall`) |
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |

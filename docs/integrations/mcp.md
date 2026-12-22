@@ -28,7 +28,7 @@ Run `roborev agent setup --mcp` to connect Claude Code and Codex with MCP, or
 
 `roborev mcp install` configures agents whose user configuration directories
 exist. Skills, Agent Hooks, and MCP installation support Claude Code, Codex,
-Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, and Qwen.
+Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, Pi, and Qwen.
 
 ```bash
 roborev mcp install
@@ -86,13 +86,14 @@ configuration or its managing tool, then run setup again with the same options.
 | Gemini | `~/.gemini/settings.json` |
 | Hermes | `~/.hermes/config.yaml` |
 | omp | `~/.omp/agent/mcp.json` |
+| Pi | `~/.pi/agent/mcp.json` |
 | Qwen | `~/.qwen/settings.json` |
 
 `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and
 `HERMES_HOME` overrides are honored. Gemini uses `$GEMINI_CLI_HOME/.gemini/`
 when `GEMINI_CLI_HOME` is set. With `CLAUDE_CONFIG_DIR`, Claude's file is
 `.claude.json` inside that directory. omp follows `OMP_PROFILE`, `PI_PROFILE`,
-`PI_CONFIG_DIR`, and `PI_CODING_AGENT_DIR`.
+`PI_CONFIG_DIR`, and `PI_CODING_AGENT_DIR`. Pi follows `PI_CODING_AGENT_DIR`.
 
 ## Opt into MCP skills and hooks
 

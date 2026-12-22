@@ -263,6 +263,7 @@ func agentsWithRequiredQuickstartSkills(statuses []skills.AgentStatus) []string 
 		skills.AgentCodex:  "Codex",
 		skills.AgentDroid:  "Factory Droid",
 		skills.AgentGrok:   "Grok Build",
+		skills.AgentPi:     "Pi",
 		skills.AgentZcode:  "ZCode",
 	}
 	var installedFor []string
