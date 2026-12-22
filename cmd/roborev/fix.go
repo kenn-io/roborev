@@ -2041,22 +2041,25 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 // This ensures fix commits get reviewed even if the post-commit hook
 // didn't fire (e.g., agent subprocesses may not trigger hooks reliably).
 func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) error {
-	// Check if a review job already exists for this commit (e.g., from the
-	// post-commit hook). If so, skip enqueuing to avoid duplicates.
-	// The post-commit hook normally completes before control returns here,
-	// but under heavy load it may take longer. Poll with short intervals
-	// up to a max wait to avoid both unnecessary delays and duplicates.
+	// Git waits for the installed hook. Retry failed lookups, but a
+	// successful empty lookup means we can enqueue immediately.
 	currentAddr := serverAddr
-	for range enqueueIfNeededProbeAttempts {
+	for attempt := 0; ; attempt++ {
 		if shouldStopFixDaemonRetry(ctx) {
 			return ctx.Err()
 		}
 		found, err := hasJobForSHAContext(ctx, currentAddr, sha)
-		if err == nil && found {
-			return nil
+		if err == nil {
+			if found {
+				return nil
+			}
+			break
 		}
 		if daemon.IsDaemonAccessError(err) {
 			return err
+		}
+		if attempt >= enqueueIfNeededProbeAttempts {
+			break
 		}
 		if isConnectionError(err) {
 			if refreshedAddr, refreshErr := refreshFixDaemonAddr(ctx); refreshErr == nil {
@@ -2073,14 +2076,6 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 	if shouldStopFixDaemonRetry(ctx) {
 		return ctx.Err()
 	}
-	found, err := hasJobForSHAContext(ctx, currentAddr, sha)
-	if err == nil && found {
-		return nil
-	}
-	if daemon.IsDaemonAccessError(err) {
-		return err
-	}
-
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
 
 	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
