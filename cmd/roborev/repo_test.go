@@ -481,6 +481,20 @@ func TestSearchRepoNameMatchesLocalPath(t *testing.T) {
 	}
 }
 
+func TestSearchPreservesAbsoluteRepoPath(t *testing.T) {
+	_, linked := setupWorktree(t)
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{
+			"/api/search": func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, linked, r.URL.Query().Get("repo"))
+				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
+			},
+		},
+	})
+	_, _, err := executeSearchCmd(t, "--repo", linked, "issues")
+	require.NoError(t, err)
+}
+
 func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 	repo, linked := setupWorktree(t)
 	src := filepath.Join(linked, "src")
@@ -500,7 +514,7 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 			},
 		},
 	})
-	for _, path := range []string{".", "./src", src} {
+	for _, path := range []string{".", "./src"} {
 		_, _, err := executeSearchCmd(t, "--repo", path, "issues")
 		require.NoError(t, err)
 	}

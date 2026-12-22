@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -147,7 +148,9 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	if err != nil {
 		return fmt.Errorf("create search client: %w", err)
 	}
-	opts.repo = resolveRepoPath(cmd.Context(), opts.repo, gitrepo.MainRoot, true)
+	if !filepath.IsAbs(opts.repo) {
+		opts.repo = resolveRepoPath(cmd.Context(), opts.repo, gitrepo.MainRoot, true)
+	}
 	params := searchRequestQuery(query, opts)
 	response, err := api.SearchReviewsWithResponse(cmd.Context(), &generated.SearchReviewsRequestOptions{
 		Query: &params,
