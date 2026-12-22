@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-21
+last_edited: 2026-12-22
 title: Command Cheat Sheet
 description: Quick reference for all roborev commands and flags
 ---
@@ -396,7 +396,9 @@ verdict.
 
 Local `job show HEAD` and `job wait HEAD` select the newest review job for that
 commit across checkouts of the
-[same repository](guides/repository-management.md#multiple-clones). Use `--job`
+[same repository](guides/repository-management.md#multiple-clones), ignoring
+decisions about whether to run an
+[automatic design review](/docs/configuration/#auto-design-review). Use `--job`
 to select a specific run.
 
 `roborev job list` includes committed reviews from those checkouts. Pass
