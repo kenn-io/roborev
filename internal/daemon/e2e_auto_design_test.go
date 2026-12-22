@@ -505,11 +505,39 @@ trigger_message_patterns = ["^refactor: split parser"]
 	head := repo.CommitFile("file.txt", body, "update")
 	tip := repo.CommitFile("c.txt", "c", "refactor: split\nparser")
 	patch := strings.Repeat("+line\n", 30)
+	t.Run("dirty", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		changes := []struct{ diff, file string }{
+			{patch, "file.txt"},
+			{patch + "+more\n", "other.txt"},
+		}
+		for _, change := range changes {
+			enqueueAutoDesignHTTP(t, server, repo, "dirty", change.diff, []string{change.file})
+		}
+
+		var ids [2]int64
+		var count int
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*), MIN(id), MAX(id) FROM review_jobs
+			WHERE source = 'auto_design' AND git_ref = 'dirty'`).Scan(&count, &ids[0], &ids[1]))
+		require.Equal(t, len(changes), count)
+		for i, change := range changes {
+			job, err := db.GetJobByID(ids[i])
+			require.NoError(t, err)
+			assert.Equal(t, "dirty", job.JobType)
+			assert.Equal(t, storage.JobStatusQueued, job.Status)
+			assert.Nil(t, job.CommitID)
+			diff, err := db.GetJobDiffContent(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, change.diff, diff)
+			files, err := db.GetJobDirtyFiles(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, []string{change.file}, files)
+		}
+	})
+
 	for _, tc := range []struct {
 		name, ref, diff, file, kind, status string
 	}{
-		{"dirty", "dirty", patch, "file.txt", "dirty", "queued"},
-		{"second dirty", "dirty", patch + "+more\n", "other.txt", "dirty", "queued"},
 		{"small dirty", "dirty", "+b\n", "b.txt", "dirty", "skipped"},
 		{"range", root + ".." + head, "", "", "range", "queued"},
 		{"message", head + ".." + tip, "", "", "range", "queued"},
