@@ -3000,8 +3000,10 @@ branches = ["main", "release/*"]
 type = "kata"    # Built-in: creates Kata issues for failures/findings
 ```
 
-The Beads and Kata hooks file issues only for the combined panel result.
-For a range such as `BASE..HEAD`, the Beads issue title shows the short SHA of `HEAD`.
+The Beads and Kata hooks open an issue when a review fails to run or reports
+findings. When a panel of several reviewers runs, they open at most one issue,
+for the combined result, instead of one per reviewer. When you review a range of
+commits, the Beads issue title names the last commit in the range.
 
 ### Hook Options
 
