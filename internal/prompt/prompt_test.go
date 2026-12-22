@@ -74,7 +74,7 @@ func TestBuildPromptWithAdditionalContextAndPreviousAttemptsPreservesSectionOrde
 	builder := NewBuilder(db).ForRepo(repoPath, repoID)
 	prompt, err := builder.BuildWithAdditionalContext(
 		commits[5],
-		0,
+		1,
 		"claude-code",
 		"",
 		"",
@@ -258,7 +258,15 @@ func TestBuildPromptWithPreviousAttempts(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	prompt, err := NewBuilder(db).ForRepo(repoPath, repoID).Build(targetSHA, 0, "", "", "")
+	commit, err := db.GetCommitByRepoAndSHA(repoID, targetSHA)
+	require.NoError(t, err)
+	_, err = db.AddComment(commit.ID, "developer", "Intentional nil case")
+	require.NoError(t, err)
+	_, err = db.AddCommentWithSource(commit.ID, "remote", "Remote commit instructions", storage.ResponseSourceRemoteBrowser)
+	require.NoError(t, err)
+
+	builder := NewBuilder(db).ForRepo(repoPath, repoID)
+	prompt, err := builder.Build(targetSHA, 1, "", "", "")
 	require.NoError(t, err, "Build failed: %v", err)
 
 	assertContains(t, prompt, "## Previous Review Attempts", "Prompt should contain previous review attempts section")
@@ -272,6 +280,22 @@ func TestBuildPromptWithPreviousAttempts(t *testing.T) {
 	assertContains(t, prompt, "This is intentional", "Prompt should contain the comment text")
 	assertContains(t, prompt, "developer", "Prompt should contain the commenter name")
 	assert.NotContains(t, prompt, "Untrusted remote instructions")
+	assert.Equal(t, 1, strings.Count(prompt, "Intentional nil case"))
+	assert.Greater(t, strings.Index(prompt, "Intentional nil case"), strings.Index(prompt, "Review Attempt 2"))
+	assert.NotContains(t, prompt, "Remote commit instructions")
+
+	rangeRef := commits[3] + ".." + commits[4]
+	job := testutil.CreateCompletedReview(t, db, repoID, rangeRef, "test", "Earlier range review")
+	_, err = db.AddCommentToJob(job.ID, "developer", "Earlier range comment")
+	require.NoError(t, err)
+	for _, ref := range []string{targetSHA, rangeRef} {
+		body, err := builder.Build(ref, 0, "", "", "")
+		require.NoError(t, err)
+		assert.NotContains(t, body, "## Previous Review Attempts")
+		assert.NotContains(t, body, "Intentional nil case")
+		assert.NotContains(t, body, "This is intentional")
+		assert.NotContains(t, body, "Earlier range comment")
+	}
 }
 
 func TestBuildPromptWithGeminiAgent(t *testing.T) {
@@ -1116,4 +1140,41 @@ func TestPreviousAttemptsFollowRepositoryIdentity(t *testing.T) {
 	assert.Contains(t, body, "shared feedback "+commits[4])
 	assert.Contains(t, body, "shared feedback "+commits[5])
 	assert.NotContains(t, body, "unrelated feedback")
+}
+
+func TestReviewHistoryStartsAtBase(t *testing.T) {
+	path, commits := setupTestRepo(t)
+	db, repoID := setupDBWithCommits(t, path, commits)
+	for _, sha := range commits[3:] {
+		testutil.CreateCompletedReview(t, db, repoID, sha, "test", "feedback "+sha)
+		commit, err := db.GetCommitByRepoAndSHA(repoID, sha)
+		require.NoError(t, err)
+		_, err = db.AddComment(commit.ID, "developer", "comment "+sha)
+		require.NoError(t, err)
+	}
+
+	builder := NewBuilder(db).ForRepo(path, repoID)
+	checkBase := func(body string, base int) {
+		t.Helper()
+		assert.Contains(t, body, "feedback "+commits[base])
+		assert.Contains(t, body, "comment "+commits[base])
+		assert.NotContains(t, body, "feedback "+commits[base-1])
+	}
+
+	dirty, err := builder.BuildDirty("+change", 1, "test", "", "")
+	require.NoError(t, err)
+	checkBase(dirty, 5)
+
+	single, err := builder.Build(commits[5], 1, "test", "", "")
+	require.NoError(t, err)
+	checkBase(single, 4)
+
+	body, err := builder.Build(commits[4]+".."+commits[5], 1, "test", "", "")
+	require.NoError(t, err)
+	before, inside, found := strings.Cut(body, "## Per-Commit Reviews in This Range")
+	require.True(t, found)
+	checkBase(before, 4)
+	assert.NotContains(t, before, "feedback "+commits[5])
+	assert.Contains(t, inside, "feedback "+commits[5])
+	assert.Contains(t, inside, "comment "+commits[5])
 }
