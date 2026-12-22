@@ -230,6 +230,78 @@ func parseLocation(location string) (file string, start, end int, ok bool) {
 	return file, start, end, true
 }
 
+// RequiredMemberFailures counts the failed or canceled members that do not set
+// allow_failure. Quota exhaustion, provider outages, and members CI canceled
+// to post early count as skips instead of failures. A member that reached its
+// own timeout is a failure. CI commit statuses and local synthesis verdicts
+// share this rule.
+func RequiredMemberFailures(results []ReviewResult) (failed, skipped int) {
+	for _, r := range results {
+		if r.AllowFailure || (r.Status != ResultFailed && r.Status != string(storage.JobStatusCanceled)) {
+			continue
+		}
+		if IsQuotaFailure(r) || IsTimeoutCancellation(r) || IsTransientFailure(r) {
+			skipped++
+		} else {
+			failed++
+		}
+	}
+	return failed, skipped
+}
+
+// ReviewerStatusLine names each voting member with what happened to it, so a
+// reviewer that never ran cannot read as a reviewer that found nothing. It
+// returns "" when every member produced a review.
+func ReviewerStatusLine(results []ReviewResult, labels []string, blocked bool) string {
+	parts := make([]string, len(results))
+	missing := false
+	for i, r := range results {
+		status := "completed"
+		switch {
+		case IsSubstantiveOutput(r):
+		case r.Skipped || r.Status == ResultSkipped:
+			status = "skipped"
+		case IsQuotaFailure(r):
+			status = "skipped (quota)"
+		case IsTimeoutCancellation(r):
+			status = "skipped (timeout)"
+		case IsTransientFailure(r):
+			status = "skipped (unavailable)"
+		case IsTooLargeFailure(r):
+			status = "failed (change too large to read)"
+		case r.Status == string(storage.JobStatusCanceled):
+			status = "canceled"
+		case r.Status == ResultDone:
+			status = "no usable review"
+		default:
+			status = "failed"
+		}
+		if status != "completed" {
+			missing = true
+			if r.AllowFailure {
+				status += ", allowed to fail"
+			}
+		}
+		parts[i] = labels[i] + " " + status
+	}
+	if !missing {
+		return ""
+	}
+	line := "**Reviewers:** " + strings.Join(parts, "; ") + "."
+	if blocked {
+		line += " A required reviewer failed, so this review does not pass."
+	}
+	return line
+}
+
+func writeCombinedHeader(b *strings.Builder, reviews []ReviewResult, headSHA string) {
+	fmt.Fprintf(b, "## roborev: Combined Review (`%s`)\n\n", gitrepo.ShortSHA(headSHA))
+	failed, _ := RequiredMemberFailures(reviews)
+	if line := ReviewerStatusLine(reviews, SynthesisSourceLabels(reviews), failed > 0); line != "" {
+		b.WriteString(line + "\n\n")
+	}
+}
+
 // FormatSynthesizedComment wraps synthesized output with header
 // and metadata.
 func FormatSynthesizedComment(
@@ -238,17 +310,19 @@ func FormatSynthesizedComment(
 	headSHA string,
 ) string {
 	var b strings.Builder
-	fmt.Fprintf(&b,
-		"## roborev: Combined Review (`%s`)\n\n",
-		gitrepo.ShortSHA(headSHA))
+	writeCombinedHeader(&b, reviews, headSHA)
 	b.WriteString(output)
 
-	fmt.Fprintf(&b,
-		"\n\n---\n*Synthesized from %d reviews*\n",
-		len(reviews))
-
-	if note := SkippedAgentNote(reviews); note != "" {
-		b.WriteString(note)
+	completed := 0
+	for _, r := range reviews {
+		if IsSubstantiveOutput(r) {
+			completed++
+		}
+	}
+	if completed == 1 {
+		b.WriteString("\n\n---\n*Synthesized from 1 review*\n")
+	} else {
+		fmt.Fprintf(&b, "\n\n---\n*Synthesized from %d reviews*\n", completed)
 	}
 
 	return b.String()
@@ -267,9 +341,7 @@ func FormatRawBatchComment(
 func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentConfig) string {
 	var b strings.Builder
 	var foldAt *CommentFold
-	fmt.Fprintf(&b,
-		"## roborev: Combined Review (`%s`)\n\n",
-		gitrepo.ShortSHA(headSHA))
+	writeCombinedHeader(&b, reviews, headSHA)
 	b.WriteString(
 		"> Synthesis unavailable. " +
 			"Showing individual review outputs.\n\n")

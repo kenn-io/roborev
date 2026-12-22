@@ -428,8 +428,8 @@ func TestFormatSingleResult_TruncationUTF8Safe(t *testing.T) {
 
 func TestFormatSynthesizedComment(t *testing.T) {
 	reviews := []ReviewResult{
-		{Agent: "codex", ReviewType: "security"},
-		{Agent: "gemini", ReviewType: "design"},
+		{Agent: "codex", ReviewType: "security", Status: ResultDone, Output: "No issues found."},
+		{Agent: "gemini", ReviewType: "design", Status: ResultDone, Output: "No issues found."},
 	}
 	comment := FormatSynthesizedComment(
 		"Combined findings here", reviews,
@@ -502,13 +502,15 @@ func TestFormatRawBatchComment(t *testing.T) {
 		"### Review 1 (done)",
 		"Found issue X",
 		"### Review 2 (failed)",
+		"gemini (security) failed",
+		"A required reviewer failed, so this review does not pass.",
 		"**Error:** Review failed. Check CI logs for details.",
 		"skipped (quota)",
 		"1 review skipped",
 		"quota exhausted",
 		"---",
 	})
-	for _, hidden := range []string{"codex", "gemini", "droid", "security", "crashed", "agent quota"} {
+	for _, hidden := range []string{"crashed", "agent quota"} {
 		assert.NotContains(t, comment, hidden)
 	}
 

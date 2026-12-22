@@ -67,7 +67,7 @@ func (wp *WorkerPool) processSynthesisJob(
 	// A required member that failed keeps a local panel from passing, as it
 	// fails a CI panel's commit status. CI keeps the findings verdict because
 	// its commit status already reports the failure.
-	failed, _ := requiredMemberFailures(results)
+	failed, _ := reviewpkg.RequiredMemberFailures(results)
 	outcome := panelOutcome{results: results, labels: panelMemberLabels(rows, results), blocked: failed > 0 && !ciPollerJob(job)}
 
 	switch {
@@ -336,66 +336,6 @@ func anyRetainedFindings(succeeded []reviewpkg.ReviewResult) bool {
 	return false
 }
 
-// requiredMemberFailures counts the failed or canceled members that do not set
-// allow_failure. Quota exhaustion, provider outages, and members CI canceled
-// to post early count as skips instead of failures. A member that reached its
-// own timeout is a failure. CI commit statuses and local synthesis verdicts
-// share this rule.
-func requiredMemberFailures(results []reviewpkg.ReviewResult) (failed, skipped int) {
-	for _, r := range results {
-		if r.AllowFailure || (r.Status != reviewpkg.ResultFailed && r.Status != string(storage.JobStatusCanceled)) {
-			continue
-		}
-		if reviewpkg.IsQuotaFailure(r) || reviewpkg.IsTimeoutCancellation(r) || reviewpkg.IsTransientFailure(r) {
-			skipped++
-		} else {
-			failed++
-		}
-	}
-	return failed, skipped
-}
-
-// reviewerStatusLine names each voting member with what happened to it, so a
-// reviewer that never ran cannot read as a reviewer that found nothing. It
-// returns "" when every member produced a review.
-func reviewerStatusLine(results []reviewpkg.ReviewResult, labels []string) string {
-	parts := make([]string, len(results))
-	missing := false
-	for i, r := range results {
-		status := "completed"
-		switch {
-		case reviewpkg.IsSubstantiveOutput(r):
-		case r.Skipped || r.Status == reviewpkg.ResultSkipped:
-			status = "skipped"
-		case reviewpkg.IsQuotaFailure(r):
-			status = "skipped (quota)"
-		case reviewpkg.IsTimeoutCancellation(r):
-			status = "skipped (timeout)"
-		case reviewpkg.IsTransientFailure(r):
-			status = "skipped (unavailable)"
-		case reviewpkg.IsTooLargeFailure(r):
-			status = "failed (change too large to read)"
-		case r.Status == string(storage.JobStatusCanceled):
-			status = "canceled"
-		case r.Status == reviewpkg.ResultDone:
-			status = "no usable review"
-		default:
-			status = "failed"
-		}
-		if status != "completed" {
-			missing = true
-			if r.AllowFailure {
-				status += ", allowed to fail"
-			}
-		}
-		parts[i] = labels[i] + " " + status
-	}
-	if !missing {
-		return ""
-	}
-	return "**Reviewers:** " + strings.Join(parts, "; ") + "."
-}
-
 // annotateLocalPanelOutcome adds the reviewer status line to a local panel's
 // synthesized document. CI panels are left alone: their PR comment footer
 // lists reviewer status and their commit status reports member failures.
@@ -403,12 +343,9 @@ func annotateLocalPanelOutcome(job *storage.ReviewJob, doc *structuredreview.Doc
 	if ciPollerJob(job) {
 		return
 	}
-	line := reviewerStatusLine(outcome.results, outcome.labels)
+	line := reviewpkg.ReviewerStatusLine(outcome.results, outcome.labels, outcome.blocked)
 	if line == "" {
 		return
-	}
-	if outcome.blocked {
-		line += " A required reviewer failed, so this review does not pass."
 	}
 	summary := strings.TrimSpace(doc.Summary)
 	if summary != "" {
