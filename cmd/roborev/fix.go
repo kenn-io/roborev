@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"unicode"
 
 	"github.com/spf13/cobra"
@@ -982,6 +983,19 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
+// analysisFileNames returns the files an analysis job covered. The output
+// prefix stands in for older jobs, which saved no names, and for names that
+// are not valid UTF-8, which the daemon's JSON cannot carry.
+func analysisFileNames(job storage.ReviewJob) []string {
+	lossy := slices.ContainsFunc(job.AnalysisFiles, func(name string) bool {
+		return strings.ContainsRune(name, utf8.RuneError)
+	})
+	if len(job.AnalysisFiles) > 0 && !lossy {
+		return job.AnalysisFiles
+	}
+	return analysisPrefixFiles(job.OutputPrefix)
+}
+
 // analysisPrefixFiles returns the file names listed in an analysis output prefix.
 func analysisPrefixFiles(prefix string) []string {
 	var files []string
@@ -1043,7 +1057,7 @@ func runFixList(
 		isAnalysis := isAnalyzeTaskJob(*job)
 		if isAnalysis {
 			cmd.Printf("  Analysis: %s\n", job.GitRef)
-			if files := analysisPrefixFiles(job.OutputPrefix); len(files) > 0 {
+			if files := analysisFileNames(*job); len(files) > 0 {
 				cmd.Printf("  Files:    %s\n", strings.Join(files, ", "))
 			}
 		} else {

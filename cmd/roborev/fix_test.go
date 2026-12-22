@@ -2585,6 +2585,39 @@ func TestRunFixList(t *testing.T) {
 		assert.Contains(t, out, "Summary:  Verified and consolidated 2 open reviews\n")
 	})
 
+	t.Run("prints analyzed file names exactly", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, file, sent, want string
+		}{
+			{"newline", "a\nb.go", "a\nb.go", "a\nb.go"},
+			// The daemon's JSON replaces invalid bytes; the header quotes them.
+			{"invalid UTF-8", "a\xff.go", "a\ufffd.go", `"a\xff.go"`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prefix := analyze.BuildOutputPrefix("refactor", []string{tc.file})
+				_ = newMockDaemonBuilder(t).
+					WithJobs([]storage.ReviewJob{{
+						ID:            45,
+						GitRef:        "refactor",
+						Agent:         "test",
+						Status:        storage.JobStatusDone,
+						JobType:       storage.JobTypeTask,
+						AnalysisFiles: []string{tc.sent},
+						OutputPrefix:  prefix,
+					}}).
+					WithReview(45, prefix+"Finding.").
+					Build()
+
+				out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+					return runFixList(cmd, "", true, false, false)
+				})
+				require.NoError(t, err)
+
+				assert.Contains(t, out, "Files:    "+tc.want+"\n")
+			})
+		}
+	})
+
 	t.Run("no open jobs", func(t *testing.T) {
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{}).
