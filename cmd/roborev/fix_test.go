@@ -316,7 +316,7 @@ func TestBuildGenericCommitPromptWithCommitMetadata(t *testing.T) {
 		CoAuthors: []string{"Reviewer One <one@example.com>"},
 	}
 
-	prompt := buildGenericCommitPromptWithMetadata(metadata, "")
+	prompt := buildGenericCommitPromptWithMetadata(metadata, "", "")
 
 	assert.Contains(t, prompt, "## Commit Metadata")
 	assert.Contains(t, prompt, "Use this commit author: `Fix Author <fix-author@example.com>`")
@@ -1822,13 +1822,99 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 	})
 }
 
+func TestFixJobDirect_LeavesExistingChanges(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"file": "base"})
+	repo.WriteFile("private-notes.py", "notes")
+	before := repo.HeadSHA()
+	calls := 0
+	ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		calls++
+		if calls == 2 {
+			repo.Run("add", "-A")
+			repo.Run("commit", "-m", "fix")
+		}
+		return "", nil
+	}}
+	result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+	assert.True(t, result.NoChanges)
+	assert.Equal(t, before, repo.HeadSHA())
+	assert.Equal(t, "?? private-notes.py", strings.TrimSpace(repo.Run("status", "--porcelain")))
+}
+
+func TestFixJobDirect_CommitScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, path      string
+		existing, retry bool
+	}{
+		{"new file", "new.txt", false, true},
+		{"shared file", "file", true, true},
+		{"staged fix", "file", true, true},
+		{"stage only", "file", true, false},
+		{"submodule", "sub", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"file": "base"})
+			repo.WriteFile("private-notes.py", "notes")
+			if tc.name == "submodule" {
+				sub := createTestRepo(t, map[string]string{"a": "base"})
+				sub.CommitFile("b", "more", "second")
+				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
+				repo.Run("commit", "-m", "add submodule")
+				repo.WriteFile("sub/notes", "notes")
+			} else if tc.existing {
+				repo.WriteFile(tc.path, "mine")
+			}
+			var prompts []string
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				prompts = append(prompts, prompt)
+				if len(prompts) == 1 {
+					switch tc.name {
+					case "submodule":
+						repo.Run("-C", "sub", "checkout", "HEAD^")
+					case "stage only":
+						repo.Run("add", tc.path)
+					case "staged fix":
+						repo.WriteFile(tc.path, "fix")
+						repo.Run("add", tc.path)
+						repo.WriteFile(tc.path, "mine")
+					default:
+						repo.WriteFile(tc.path, "fix")
+					}
+				}
+				return "", nil
+			}}
+			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			require.NoError(t, err)
+			assert.Equal(t, !tc.retry, result.NoChanges)
+			if !tc.retry {
+				require.Len(t, prompts, 1)
+				return
+			}
+			require.Len(t, prompts, 2)
+			assert.Contains(t, prompts[1], fmt.Sprintf("%q", tc.path))
+			assert.NotContains(t, prompts[1], "private-notes.py")
+			assert.Contains(t, prompts[1], "including staged changes")
+			assert.Equal(t, tc.existing, strings.Contains(prompts[1], "excluding earlier edits"))
+		})
+	}
+}
+
+type editingTestAgent struct{ *agent.TestAgent }
+
+func (a editingTestAgent) Review(ctx context.Context, root, sha, prompt string, out io.Writer) (string, error) {
+	if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("uncommitted"), 0o644); err != nil {
+		return "", err
+	}
+	return a.TestAgent.Review(ctx, root, sha, prompt, out)
+}
+
 func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.Run("commit", "--allow-empty", "-m", "base")
 	dir := repo.Dir
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("uncommitted"), 0o644))
-
-	tester := agent.NewTestAgent()
+	tester := editingTestAgent{agent.NewTestAgent()}
 	capture := agent.NewSessionCaptureWriter(io.Discard, nil, nil)
 
 	_, err := fixJobDirect(t.Context(), fixJobParams{

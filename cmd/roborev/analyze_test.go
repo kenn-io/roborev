@@ -333,7 +333,7 @@ func TestBuildCommitPrompt(t *testing.T) {
 		Description: "Find code duplication",
 	}
 
-	prompt := buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{})
+	prompt := buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{}, "")
 
 	// Should mention the analysis type
 	assert.Contains(t, prompt, "duplication", "prompt should reference the analysis type")
@@ -355,7 +355,7 @@ func TestBuildCommitPromptWithCommitMetadata(t *testing.T) {
 		CoAuthors: []string{"Reviewer One <one@example.com>"},
 	}
 
-	prompt := buildCommitPromptWithMetadata(analysisType, metadata)
+	prompt := buildCommitPromptWithMetadata(analysisType, metadata, "")
 
 	assert.Contains(t, prompt, "## Commit Metadata")
 	assert.Contains(t, prompt, "Use this commit author: `Fix Author <fix-author@example.com>`")

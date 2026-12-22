@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -1663,6 +1664,87 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 	}
 	slices.Sort(files)
 	return files, nil
+}
+
+// DirtyFile records the disk and index versions of an uncommitted path.
+type DirtyFile struct {
+	Disk, Index string
+	Unstaged    bool
+}
+
+// SnapshotDirtyFiles records uncommitted paths without modifying the index.
+func SnapshotDirtyFiles(repoPath string) (map[string]DirtyFile, error) {
+	root, err := GetRepoRoot(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := GetDirtyFilesChanged(root)
+	if err != nil || len(paths) == 0 {
+		return nil, err
+	}
+	files := make(map[string]DirtyFile, len(paths))
+	for _, path := range paths {
+		disk, err := diskFingerprint(filepath.Join(root, path))
+		if err != nil {
+			return nil, fmt.Errorf("snapshot %q: %w", path, err)
+		}
+		files[path] = DirtyFile{Disk: disk}
+	}
+	index, err := gitOutput(newGitCmd("-C", root, "ls-files", "-s", "-z"))
+	if err != nil {
+		return nil, err
+	}
+	for entry := range strings.SplitSeq(string(index), "\x00") {
+		info, path, ok := strings.Cut(entry, "\t")
+		if file, dirty := files[path]; ok && dirty {
+			file.Index += info + "\n"
+			files[path] = file
+		}
+	}
+	diff, err := gitOutput(newGitCmd("-C", root, "diff", "--name-only", "-z"))
+	if err != nil {
+		return nil, err
+	}
+	for path := range strings.SplitSeq(string(diff), "\x00") {
+		if file, ok := files[path]; ok {
+			file.Unstaged = true
+			files[path] = file
+		}
+	}
+	return files, nil
+}
+
+func diskFingerprint(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "missing", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case info.Mode().IsRegular():
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		hash := sha256.New()
+		if _, err := io.Copy(hash, f); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%o:%x", info.Mode(), hash.Sum(nil)), nil
+	case info.Mode()&os.ModeSymlink != 0:
+		target, err := os.Readlink(path)
+		return "link:" + target, err
+	case info.IsDir():
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			return ResolveSHA(path, "HEAD")
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return info.Mode().Type().String(), nil
 }
 
 // EmptyTreeSHA is the SHA of an empty tree in git, used for diffing against

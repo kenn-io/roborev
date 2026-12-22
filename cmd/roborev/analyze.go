@@ -614,6 +614,10 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	headBefore, headErr := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 	canVerifyCommits := headErr == nil
 
+	before, err := git.SnapshotDirtyFiles(repoRoot)
+	if err != nil {
+		return fmt.Errorf("snapshot before fix: %w", err)
+	}
 	// Run the fix agent locally in agentic mode
 	if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet); err != nil {
 		return fmt.Errorf("fix agent failed: %w", err)
@@ -629,14 +633,14 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 		// If no commit was created, check for uncommitted changes and retry with commit instructions
 		if !commitCreated {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
+			changed, err := agentChangedFiles(repoRoot, before)
+			if err == nil && len(changed) > 0 {
 				if !opts.quiet {
 					cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
 					cmd.Println()
 				}
 
-				commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata)
+				commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, formatCommitScope(before, changed))
 				if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
 					if !opts.quiet {
 						cmd.Printf("\nWarning: commit agent failed: %v\n", err)
@@ -658,8 +662,8 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		} else if commitCreated {
 			cmd.Println("\nChanges committed successfully.")
 		} else {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
+			changed, err := agentChangedFiles(repoRoot, before)
+			if err == nil && len(changed) > 0 {
 				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
 			} else if err == nil {
 				cmd.Println("\nNo changes were made by the fix agent.")
@@ -759,10 +763,12 @@ func buildFixPromptWithMetadata(
 func buildCommitPromptWithMetadata(
 	analysisType *analyze.AnalysisType,
 	metadata config.FixCommitMetadata,
+	scope string,
 ) string {
 	var sb strings.Builder
 	sb.WriteString("# Commit Request\n\n")
 	sb.WriteString("There are uncommitted changes from a previous fix operation.\n\n")
+	sb.WriteString(scope)
 	sb.WriteString("## Instructions\n\n")
 	sb.WriteString("1. Review the current uncommitted changes using `git status` and `git diff`\n")
 	sb.WriteString("2. Stage the appropriate files\n")
