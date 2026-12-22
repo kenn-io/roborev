@@ -276,6 +276,16 @@ func runShowCmd(t *testing.T, args ...string) string {
 	})
 }
 
+func runForStdout(t *testing.T, cmd *cobra.Command, args ...string) string {
+	t.Helper()
+	cmd.SetArgs(args)
+	var err error
+	out, stderr := captureStdoutStderr(t, func() { err = cmd.ExecuteContext(t.Context()) })
+	require.NoError(t, err)
+	assert.Empty(t, stderr)
+	return out
+}
+
 // newTestCmd creates a cobra.Command with output captured to the returned buffer.
 func newTestCmd(t *testing.T) (*cobra.Command, *bytes.Buffer) {
 	t.Helper()

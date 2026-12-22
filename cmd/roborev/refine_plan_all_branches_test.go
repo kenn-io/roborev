@@ -188,12 +188,10 @@ func TestRefineDiscoversReviewsAcrossClones(t *testing.T) {
 	fail(other.ID, "0123456789012345678901234567890123456789", "feature")
 	fail(other.ID, head, "missing")
 	fail(other.ID, head, "main")
-	for _, all := range []bool{false, true} {
-		cmd, out := newTestCmd(t)
-		cmd.SetContext(t.Context())
-		require.NoError(t, runRefineList(cmd, refineOptions{allBranches: all}))
-		assert.Contains(t, out.String(), fmt.Sprintf("Job #%d\n", want))
-		assert.Contains(t, out.String(), "Found 1 failed review")
+	for _, args := range [][]string{{"--list"}, {"--list", "--all-branches"}} {
+		out := runForStdout(t, refineCmd(), args...)
+		assert.Contains(t, out, fmt.Sprintf("Job #%d\n", want))
+		assert.Contains(t, out, "Found 1 failed review")
 	}
 
 	const name = "refine-shared-test"

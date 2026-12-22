@@ -817,12 +817,7 @@ func TestBuildCommitPromptWithCommitMetadata(t *testing.T) {
 }
 
 func TestListAnalysisTypes(t *testing.T) {
-	cmd, output := newTestCmd(t)
-
-	err := listAnalysisTypes(cmd)
-	require.NoError(t, err, "listAnalysisTypes failed: %v")
-
-	outputStr := output.String()
+	outputStr := runForStdout(t, analyzeCmd(), "--list")
 
 	assertContains(t, outputStr, "Available analysis types", "output should contain header")
 
@@ -844,12 +839,7 @@ func TestListAnalysisTypes(t *testing.T) {
 }
 
 func TestShowAnalysisPrompt(t *testing.T) {
-	cmd, output := newTestCmd(t)
-
-	err := showAnalysisPrompt(cmd, "test-fixtures")
-	require.NoError(t, err, "showAnalysisPrompt failed")
-
-	outputStr := output.String()
+	outputStr := runForStdout(t, analyzeCmd(), "--show-prompt", "test-fixtures")
 
 	assert.Contains(t, outputStr, "# test-fixtures", "output should contain type name header")
 	assert.Contains(t, outputStr, "Description:", "output should contain description")

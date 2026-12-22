@@ -92,7 +92,7 @@ Examples:
 				return json.MarshalEncode(enc, cost)
 			}
 
-			cmd.Println(formatCostLine(cost))
+			fmt.Fprintln(cmd.OutOrStdout(), formatCostLine(cost))
 			return nil
 		},
 	}

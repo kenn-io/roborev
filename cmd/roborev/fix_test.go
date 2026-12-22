@@ -2829,10 +2829,8 @@ func TestRunFixList(t *testing.T) {
 			Build()
 			// serverAddr is patched by daemonFromHandler called inside Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false, false)
-		})
-		require.NoError(t, err, "runFixList")
+		chdir(t, repo.Dir)
+		out := runForStdout(t, fixCmd(), "--list", "--all-branches")
 
 		// Check header
 		assert.Contains(t, out, "Found 1 open job(s):")
@@ -2943,12 +2941,9 @@ func TestRunFixList(t *testing.T) {
 			WithJobs([]storage.ReviewJob{}).
 			Build()
 
-		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false, false)
-		})
-		require.NoError(t, err, "runFixList")
-
-		assert.Contains(t, out, "No open jobs found")
+		chdir(t, repo.Dir)
+		out := runForStdout(t, fixCmd(), "--list", "--all-branches")
+		assert.Equal(t, "No open jobs found.\n", out)
 	})
 
 	t.Run("respects newest-first flag", func(t *testing.T) {
