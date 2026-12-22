@@ -375,7 +375,7 @@ The agent would need a tool to open the prompt file.
 
 If you see this error, the review didn't finish. The error names the refused
 command or edit. Pass `--agent <other>` to use another reviewer, or set
-[`default_backup_agent`](../configuration.md) so roborev switches for you.
+[`default_backup_agent`](/docs/configuration/#backup-agents) so roborev switches for you.
 
 ### "no Codex ACP wrapper command was found"
 
