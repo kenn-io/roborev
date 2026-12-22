@@ -1167,7 +1167,7 @@ func TestSetConfigKeyRepoFormats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), ".roborev.toml")
-			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0600))
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
 			require.NoError(t, setConfigKey(path, tc.key, tc.value, false))
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
