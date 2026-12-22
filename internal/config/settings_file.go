@@ -329,7 +329,7 @@ func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(RepoConfigPath(filepath.Dir(path)))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -352,24 +352,29 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 	}
 	var parser unstable.Parser
 	parser.KeepComments = true
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	parser.Reset(data)
 	var table []string
 	anchor, depth := 0, 0
 	for parser.NextExpression() {
 		expr := parser.Expression()
 		switch expr.Kind {
+		case unstable.Comment:
+			if len(table) == 0 && len(bytes.TrimSpace(data[anchor:expr.Raw.Offset])) == 0 {
+				anchor = settingsLineEnd(data, int(expr.Raw.Offset))
+			}
 		case unstable.Table, unstable.ArrayTable:
 			table = nodeKeys(expr)
-			if len(table) > depth && len(table) < len(parts) && slices.Equal(table, parts[:len(table)]) {
+			if len(table) > depth && len(table) < len(parts) && slices.EqualFunc(table, parts[:len(table)], strings.EqualFold) {
 				anchor = settingsLineEnd(data, settingsKeyEnd(expr))
 				depth = len(table)
 			}
 		case unstable.KeyValue:
-			path := append(slices.Clone(table), nodeKeys(expr)...)
-			if len(path) < len(parts) && slices.Equal(path, parts[:len(path)]) {
-				return nil, fmt.Errorf("would overwrite %s", strings.Join(path, "."))
+			expr, err = repoFieldAssignment(expr, table, parts)
+			if err != nil {
+				return nil, err
 			}
-			if !slices.Equal(path, parts) {
+			if expr == nil {
 				continue
 			}
 			start := settingsKeyEnd(expr)
@@ -386,6 +391,9 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 		return nil, err
 	}
 	if depth < len(parts)-1 {
+		for i := depth; i < len(parts)-1; i++ {
+			parts[i] = tomlOverrideKeySegment(parts[i])
+		}
 		encoded = append([]byte(strings.Join(parts[depth:len(parts)-1], ".")+"."), encoded...)
 	}
 	if len(data) == 0 {
@@ -399,5 +407,30 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 	if anchor > 0 && data[anchor-1] != '\n' {
 		encoded = append([]byte("\n"), encoded...)
 	}
+	if bytes.Contains(data, []byte("\r\n")) {
+		encoded = bytes.ReplaceAll(encoded, []byte("\n"), []byte("\r\n"))
+	}
 	return slices.Concat(data[:anchor], encoded, data[anchor:]), nil
+}
+
+func repoFieldAssignment(expr *unstable.Node, table, parts []string) (*unstable.Node, error) {
+	path := append(slices.Clone(table), nodeKeys(expr)...)
+	if len(path) > len(parts) || !slices.EqualFunc(path, parts[:len(path)], strings.EqualFold) {
+		return nil, nil
+	}
+	if len(path) == len(parts) {
+		return expr, nil
+	}
+	if expr.Value().Kind == unstable.InlineTable {
+		children := expr.Value().Children()
+		for children.Next() {
+			if child := children.Node(); child.Kind == unstable.KeyValue {
+				found, err := repoFieldAssignment(child, path, parts)
+				if found != nil || err != nil {
+					return found, err
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("would overwrite %s", strings.Join(path, "."))
 }

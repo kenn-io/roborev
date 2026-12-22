@@ -172,3 +172,16 @@ func TestUpdateGlobalFieldsGuidelinesEndingInComment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 30, cfg.PromptRetentionDays)
 }
+
+func TestUpdateRepoFieldInheritsWorktreeConfig(t *testing.T) {
+	const original = "# inherited\nagent = 'codex'\nfuture = 1\n"
+	main, wt := newIgnoredConfigWorktree(t, original)
+	path := filepath.Join(wt, ".roborev.toml")
+	require.NoError(t, UpdateRepoField(path, &RepoConfig{DisplayName: "worktree"}, "display_name"))
+	local, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "# inherited\ndisplay_name = 'worktree'\nagent = 'codex'\nfuture = 1\n", string(local))
+	source, err := os.ReadFile(filepath.Join(main, ".roborev.toml"))
+	require.NoError(t, err)
+	assert.Equal(t, original, string(source))
+}
