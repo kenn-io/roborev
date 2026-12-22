@@ -234,9 +234,10 @@ main() {
     echo
 
     # Check PATH
-    if [[ ":$PATH:" != *":$install_dir:"* ]]; then
+    local dir=${install_dir%/}
+    if [[ ":$PATH:" != *":$dir:"* && ":$PATH:" != *":$dir/:"* ]]; then
         warn "Add this to your shell profile:"
-        echo "  export PATH=\"\$PATH:$install_dir\""
+        printf '  export PATH="$PATH":%q\n' "$install_dir"
         echo
     fi
 

@@ -12,11 +12,12 @@ func TestInstallGoDirectory(t *testing.T) {
 	script := string(readShellScript(t, "install.sh"))
 	for _, tc := range []struct {
 		name, gobin, path, wantDir string
-		wantHint                   bool
+		wantHint                   string
 	}{
-		{"GOBIN overrides GOPATH", "/my tools/bin", "/other", "/my tools/bin", true},
-		{"first GOPATH entry", "", "/first/bin-tools", "/first/bin", true},
-		{"exact PATH entry", "", "/first/bin", "/first/bin", false},
+		{"GOBIN overrides GOPATH", "/my $tools/bin", "/other", "/my $tools/bin", `/my\ \$tools/bin`},
+		{"first GOPATH entry", "", "/first/bin-tools", "/first/bin", "/first/bin"},
+		{"exact PATH entry", "", "/first/bin", "/first/bin", ""},
+		{"trailing slash", "", "/first/bin/", "/first/bin", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "bash")
@@ -37,11 +38,25 @@ PATH=/before:` + shellQuote(tc.path) + `:/after:/usr/bin:/bin
 			out, err := cmd.CombinedOutput()
 			require.NoError(t, err, string(out))
 			require.Contains(t, string(out), "Install directory: "+tc.wantDir)
-			if tc.wantHint {
-				require.Contains(t, string(out), `export PATH="$PATH:`+tc.wantDir+`"`)
+			if tc.wantHint != "" {
+				require.Contains(t, string(out), `  export PATH="$PATH":`+tc.wantHint+"\n")
 			} else {
 				require.NotContains(t, string(out), "export PATH=")
 			}
 		})
 	}
+}
+
+func TestInstallReleasePathHint(t *testing.T) {
+	script := string(readShellScript(t, "install.sh"))
+	cmd := exec.CommandContext(t.Context(), "bash")
+	cmd.Stdin = strings.NewReader(strings.TrimSuffix(strings.TrimSpace(script), `main "$@"`) + `
+find_install_dir() { echo /home/test/.local/bin; }
+install_from_release() { return 0; }
+PATH=/home/test/.local/bin-tools:/usr/bin:/bin
+main
+`)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Contains(t, string(out), `  export PATH="$PATH":/home/test/.local/bin`+"\n")
 }
