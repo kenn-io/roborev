@@ -1126,3 +1126,33 @@ func TestConfigValidateAuthKeyFile(t *testing.T) {
 	cmd.SetArgs([]string{"--global"})
 	require.NoError(t, cmd.Execute())
 }
+
+func TestSetConfigKeyPreservesRepoTOML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	const rest = ` # keep
+[auto_design_review]
+enabled = true
+trigger_paths = []
+[future]
+custom = "keep"
+`
+	require.NoError(t, os.WriteFile(path, []byte("agent = 'codex'"+rest), 0644))
+	require.NoError(t, setConfigKey(path, "agent", "test", false))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "agent = 'test'"+rest, string(data))
+	require.NoError(t, setConfigKey(path, "auto_design_review.hook_enabled", "false", false))
+	raw := readTOML(t, path)
+	assert.Equal(t, false, getNestedValue(t, raw, "auto_design_review.hook_enabled"))
+	assert.False(t, config.IsKeyInTOMLFile(raw, "auto_design_review.trigger_message_patterns"))
+}
+
+func TestSetConfigKeyRefusesInlineRepoTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	const original = "auto_design_review = { enabled = true, future = 1 }\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0644))
+	require.ErrorContains(t, setConfigKey(path, "auto_design_review.enabled", "false", false), "would overwrite auto_design_review")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(data))
+}

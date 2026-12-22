@@ -3,9 +3,11 @@ package config
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -319,4 +321,83 @@ func settingsKeyEnd(expr *unstable.Node) int {
 		end = int(node.Raw.Offset + node.Raw.Length)
 	}
 	return end
+}
+
+// UpdateRepoField writes only the requested field and validates the resulting file.
+func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
+	field, err := FindFieldByTOMLKey(reflect.ValueOf(cfg).Elem(), key)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	edited, err := editRepoField(data, key, field.Interface())
+	if err != nil {
+		return fmt.Errorf("cannot set %s without losing existing TOML: %w", key, err)
+	}
+	if _, _, err := parseRepoConfig(edited); err != nil {
+		return fmt.Errorf("cannot set %s: %w", key, err)
+	}
+	return writeRepoFile(path, edited)
+}
+
+func editRepoField(data []byte, key string, value any) ([]byte, error) {
+	parts := strings.Split(key, ".")
+	leaf := parts[len(parts)-1]
+	encoded, err := tomlv2.Marshal(map[string]any{leaf: value})
+	if err != nil {
+		return nil, err
+	}
+	var parser unstable.Parser
+	parser.KeepComments = true
+	parser.Reset(data)
+	var table []string
+	anchor, depth := 0, 0
+	for parser.NextExpression() {
+		expr := parser.Expression()
+		switch expr.Kind {
+		case unstable.Table, unstable.ArrayTable:
+			table = nodeKeys(expr)
+			if len(table) > depth && len(table) < len(parts) && slices.Equal(table, parts[:len(table)]) {
+				anchor = settingsLineEnd(data, settingsKeyEnd(expr))
+				depth = len(table)
+			}
+		case unstable.KeyValue:
+			path := append(slices.Clone(table), nodeKeys(expr)...)
+			if len(path) < len(parts) && slices.Equal(path, parts[:len(path)]) {
+				return nil, fmt.Errorf("would overwrite %s", strings.Join(path, "."))
+			}
+			if !slices.Equal(path, parts) {
+				continue
+			}
+			start := settingsKeyEnd(expr)
+			end := int(expr.Raw.Offset + expr.Raw.Length)
+			start += bytes.IndexByte(data[start:end], '=') + 1
+			for start < end && (data[start] == ' ' || data[start] == '\t') {
+				start++
+			}
+			replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
+			return slices.Concat(data[:start], settingsValue(&parser, expr.Value(), replacement), data[end:]), nil
+		}
+	}
+	if err := parser.Error(); err != nil {
+		return nil, err
+	}
+	if depth < len(parts)-1 {
+		encoded = append([]byte(strings.Join(parts[depth:len(parts)-1], ".")+"."), encoded...)
+	}
+	if len(data) == 0 {
+		for f := range reflect.TypeFor[RepoConfig]().Fields() {
+			if getTOMLKey(f) == key && f.Tag.Get("comment") != "" {
+				encoded = append([]byte("# "+f.Tag.Get("comment")+"\n"), encoded...)
+				break
+			}
+		}
+	}
+	if anchor > 0 && data[anchor-1] != '\n' {
+		encoded = append([]byte("\n"), encoded...)
+	}
+	return slices.Concat(data[:anchor], encoded, data[anchor:]), nil
 }

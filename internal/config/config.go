@@ -2861,11 +2861,14 @@ func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys
 	}
 	data = filterUnintendedZeroRepoConfigKeys(data, cfg, raw, explicitKeys)
 
+	return writeRepoFile(path, data)
+}
+
+func writeRepoFile(path string, data []byte) error {
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode()
 	}
-
 	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-repo-config-*.toml")
 	if err != nil {
 		return err
