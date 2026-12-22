@@ -26,6 +26,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                 string
 		upsert, existing, prose, fallback, defaults, partial bool
+		foldedThreshold, foldedVerdict                       string
 		patchStatus                                          int
 		outcome, state                                       string
 		posts, patches                                       int
@@ -34,6 +35,9 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 		{name: "partial execution failure", partial: true, outcome: "review_suppressed", state: "failure"},
 		{name: "upsert missing", upsert: true, outcome: "review_suppressed", state: "success"},
 		{name: "upsert existing", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
+		{name: "folded without threshold", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
+		{name: "folded only", foldedThreshold: "low", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
+		{name: "folded at threshold", foldedThreshold: "medium", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "upsert deleted", upsert: true, existing: true, patchStatus: 404, outcome: "review_suppressed", state: "success", patches: 1},
 		{name: "upsert forbidden", upsert: true, existing: true, patchStatus: 403, outcome: "abandoned", state: "error", patches: 1},
 		{name: "upsert refused", upsert: true, existing: true, patchStatus: 422, outcome: "abandoned", state: "error", patches: 1},
@@ -66,7 +70,11 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 					patches++
 					var body struct{ Body string }
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-					assert.Contains(t, body.Body, "No findings at or above high severity.")
+					if tc.foldedVerdict != "" {
+						assert.Equal(t, ghpkg.CommentMarker+"\n## roborev: Combined Review (`head-a`)\n\n**Verdict:** "+tc.foldedVerdict+"\n\n---\n*Reviewers: test | Synthesis: test*\n", body.Body)
+					} else {
+						assert.Contains(t, body.Body, "No findings at or above high severity.")
+					}
 					w.WriteHeader(tc.patchStatus)
 					switch tc.patchStatus {
 					case 403:
@@ -100,11 +108,19 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 					_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, `{"schema_version":0,"legacy":{"markdown":"No issues found.","recorded_verdict":true}}`, synth.ID)
 					require.NoError(t, err)
 				} else {
-					_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ?, verdict_bool = 0 WHERE job_id = ?`, `{"schema_version":2,"summary":"Stored review.","verdict":"fail","findings":[{"severity":"low","problem":"Minor concern.","fix":"Fix it.","location":null}]}`, synth.ID)
+					document := `{"schema_version":2,"summary":"Stored review.","verdict":"fail","findings":[{"severity":"low","problem":"Minor concern.","fix":"Fix it.","location":null}]}`
+					if tc.foldedVerdict != "" {
+						document = `{"schema_version":4,"summary":"Stored review.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"Minor concern.","fix":"Fix it.","unlikely":true},{"severity":"medium","kind":"defect","confidence":0.9,"problem":"Another concern.","fix":"Fix it.","unlikely":true}]}`
+					}
+					_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ?, verdict_bool = 0 WHERE job_id = ?`, document, synth.ID)
 					require.NoError(t, err)
 				}
 			}
-			_, err := h.DB.ExecContext(t.Context(), `UPDATE review_jobs SET min_severity = 'high' WHERE id = ?`, synth.ID)
+			threshold := "high"
+			if tc.foldedVerdict != "" {
+				threshold = tc.foldedThreshold
+			}
+			_, err := h.DB.ExecContext(t.Context(), `UPDATE review_jobs SET min_severity = ? WHERE id = ?`, threshold, synth.ID)
 			require.NoError(t, err)
 			won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
 			require.NoError(t, err)

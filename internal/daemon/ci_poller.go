@@ -2939,7 +2939,7 @@ func (p *CIPoller) postPanelComment(row *storage.CIPanel, members []storage.Batc
 		return
 	}
 	outcome := storage.PanelOutcomeReviewPosted
-	if publication.clean && !publication.whenClean {
+	if publication.silent {
 		updated := false
 		if p.resolveUpsertComments(context.Background(), row.GithubRepo) {
 			updated, err = p.updateExistingPRComment(row.GithubRepo, row.PRNumber, publication.body)
@@ -3032,9 +3032,8 @@ func (p *CIPoller) panelCommentBody(row *storage.CIPanel, members []storage.Batc
 }
 
 type panelCommentPublication struct {
-	body      string
-	clean     bool
-	whenClean bool
+	body   string
+	silent bool
 }
 
 func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
@@ -3065,10 +3064,14 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	commentConfig.MinConfidence = minConfidence
 	commentConfig.FullReviewReference = fmt.Sprintf("roborev show --job %d", synth.ID)
 	prepared := preparePanelReviewComment(commentConfig, rev)
+	silent := !whenClean && prepared.IsClean()
+	if silent {
+		prepared = prepared.WithoutFoldedFindings()
+	}
 	body := formatPreparedPanelPRCommentWithHead(
 		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA,
 	)
-	return panelCommentPublication{body: body, clean: prepared.IsClean(), whenClean: whenClean}, nil
+	return panelCommentPublication{body: body, silent: silent}, nil
 }
 
 // handlePanelPostError abandons permanent failures and releases the claim for
