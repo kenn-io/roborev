@@ -3077,7 +3077,10 @@ hook_enabled = true  # still allow post-commit hook routing for this repo
 
 The router checks rules in fixed order: trigger paths, large diff, large file
 count, trigger message, then skip rules (trivial diff, all-files-skip, skip
-message). The first match wins; ambiguous commits go to the classifier.
+message). The first match wins; ambiguous changes go to the classifier.
+
+The message rules apply to a single commit or a range containing exactly one
+commit. They don't apply to longer ranges or uncommitted changes.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
