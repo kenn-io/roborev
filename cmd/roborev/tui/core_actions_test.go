@@ -226,6 +226,8 @@ func TestRerunShowsProblemDetail(t *testing.T) {
 	})
 	result := m.rerunJob(rerunSnapshot{jobID: 1})().(rerunResultMsg)
 	require.EqualError(t, result.err, "no local checkout")
+	updated, _ := m.Update(result)
+	assert.Equal(t, "no local checkout", updated.(model).flashMessage)
 }
 
 //nolint:paralleltest // telemetry environment variables
