@@ -481,6 +481,26 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 	}
 }
 
+func TestEnqueueAnalysisJobErrors(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			ts, _ := newMockServer(t, MockServerOpts{
+				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+					http.Error(w, "enqueue rejected", code)
+				},
+			})
+			_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), "/repo", "prompt", "", "refactor", nil, analyzeOptions{})
+			if code == http.StatusUnauthorized {
+				require.ErrorIs(t, err, daemon.ErrDaemonAccessDenied)
+				return
+			}
+			var status *daemon.StatusError
+			require.ErrorAs(t, err, &status)
+			assert.Equal(t, code, status.Code)
+		})
+	}
+}
+
 func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
 	var got daemon.EnqueueRequest
 	ts, _ := newMockServer(t, MockServerOpts{
@@ -874,15 +894,14 @@ func TestAnalyzeBranchFlagValidation(t *testing.T) {
 
 func TestAnalyzePartialSkip(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server, _ := newMockServer(t, MockServerOpts{OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprint(w, `{"id":42,"agent":"test"}`)
 			return
 		}
 		fmt.Fprint(w, `{"skipped":true,"reason":"branch excluded"}`)
-	}))
-	defer server.Close()
+	}})
 	files := map[string]string{"a.go": "package a", "b.go": "package a"}
 	cmd, out := newTestCmd(t)
 	var stderr strings.Builder

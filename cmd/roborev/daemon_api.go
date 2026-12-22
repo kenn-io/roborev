@@ -115,6 +115,9 @@ type enqueueResult struct {
 
 func decodeEnqueueResponse(resp *http.Response) (*enqueueResult, error) {
 	defer resp.Body.Close()
+	if err := checkDaemonResponse(resp, "enqueue failed", http.StatusOK, http.StatusCreated); err != nil {
+		return nil, err
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
