@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,13 +78,15 @@ func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 
 func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
-		"main.go":            "package main\n",
-		"util.go":            "package main\n// util\n",
-		"sub/helper.go":      "package sub\n",
-		"sub/helper_test.go": "package sub\n// test\n",
-		"data.json":          `{"key": "value"}`,
-		"README.md":          "# README\n",
-		".hidden/secret.go":  "package hidden\n",
+		"pages/[id]/index.tsx": "literal",
+		"pages/i/index.tsx":    "other",
+		"main.go":              "package main\n",
+		"util.go":              "package main\n// util\n",
+		"sub/helper.go":        "package sub\n",
+		"sub/helper_test.go":   "package sub\n// test\n",
+		"data.json":            `{"key": "value"}`,
+		"README.md":            "# README\n",
+		".hidden/secret.go":    "package hidden\n",
 	})
 
 	tests := []struct {
@@ -92,6 +95,16 @@ func TestExpandAndReadFiles(t *testing.T) {
 		wantKeys []string
 		wantErr  bool
 	}{
+		{
+			name:     "shell expanded pages",
+			patterns: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+		},
+		{
+			name:     "quoted pages glob",
+			patterns: []string{"pages/*/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+		},
 		{
 			name:     "single file",
 			patterns: []string{"main.go"},
@@ -146,6 +159,71 @@ func TestExpandAndReadFiles(t *testing.T) {
 			assertFilesExist(t, files, tt.wantKeys)
 		})
 	}
+}
+
+func TestExpandAndReadFilesGlobInBracketedDir(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		"[id]/index.tsx": "literal",
+		"i/index.tsx":    "other",
+	})
+	root := filepath.Join(dir, "[id]")
+	files, err := expandAndReadFiles(root, root, []string{"*.tsx"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"index.tsx": "literal"}, files)
+}
+
+func TestExpandAndReadFilesGlobInLiteralDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows forbids these directory names")
+	}
+	for name, workDir := range map[string]string{
+		"question":  "a?c",
+		"star":      "a*c",
+		"backslash": "a\\bc",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeTestFiles(t, map[string]string{
+				workDir + "/main.go": "literal",
+				"abc/other.go":       "other",
+			})
+			root := filepath.Join(dir, workDir)
+			files, err := expandAndReadFiles(root, root, []string{"*.go"})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"main.go": "literal"}, files)
+		})
+	}
+}
+
+func TestExpandAndReadFilesDanglingLiteralSymlink(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{"main.go": "package main"})
+	if err := os.Symlink("missing.go", filepath.Join(dir, "[id].go")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	_, err := expandAndReadFiles(dir, dir, []string{"[id].go", "main.go"})
+	require.ErrorContains(t, err, `stat "[id].go":`)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestExpandAndReadFilesLiteralSymlinkLoop(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{"i.go": "other"})
+	if err := os.Symlink("[id].go", filepath.Join(dir, "[id].go")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	files, err := expandAndReadFiles(dir, dir, []string{"[id].go"})
+	require.Error(t, err)
+	assert.NotContains(t, files, "i.go")
+}
+
+func TestExpandAndReadFilesHiddenRoot(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		".dotfiles/main.go":           "package main",
+		".dotfiles/.hidden/secret.go": "package hidden",
+	})
+	root := filepath.Join(dir, ".dotfiles")
+	files, err := expandAndReadFiles(root, root, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"main.go": "package main"}, files)
 }
 
 func TestExpandAndReadFilesRecursive(t *testing.T) {

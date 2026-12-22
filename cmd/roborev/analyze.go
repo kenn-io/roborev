@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -869,6 +871,48 @@ func analysisWalkDir(root, dir string) string {
 	return dir
 }
 
+// matchPattern returns the path named by pattern if it exists, else its glob
+// matches. Relative patterns resolve against workDir, as shell expansion does.
+func matchPattern(workDir, pattern string) ([]string, error) {
+	absPattern := pattern
+	if !filepath.IsAbs(pattern) {
+		absPattern = filepath.Join(workDir, pattern)
+	}
+
+	// Shell-expanded paths can still contain glob characters like [id].
+	_, err := os.Lstat(absPattern)
+	if err == nil {
+		if _, err = os.Stat(absPattern); err == nil {
+			return []string{absPattern}, nil
+		}
+		return nil, fmt.Errorf("stat %q: %w", pattern, err)
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return nil, fmt.Errorf("stat %q: %w", pattern, err)
+	}
+
+	if !filepath.IsAbs(pattern) {
+		absPattern = filepath.Join(escapeGlob(workDir), pattern)
+	}
+	matches, err := filepath.Glob(absPattern)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
+	}
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("no files match pattern %q", pattern)
+	}
+	return matches, nil
+}
+
+// escapeGlob makes filepath.Glob treat every character of path literally.
+func escapeGlob(path string) string {
+	pairs := []string{"[", "[[]", "?", "[?]", "*", "[*]"}
+	if runtime.GOOS != "windows" { // backslash is the separator on Windows
+		pairs = append(pairs, `\`, `\\`)
+	}
+	return strings.NewReplacer(pairs...).Replace(path)
+}
+
 // expandAndReadFiles expands glob patterns and reads file contents.
 // Returns a map of relative path -> content.
 func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string]string, error) {
@@ -885,7 +929,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 				if info.IsDir() {
 					// Skip hidden directories and common non-code directories
 					base := filepath.Base(path)
-					if strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor" {
+					if path != repoRoot && (strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor") {
 						return filepath.SkipDir
 					}
 					return nil
@@ -912,25 +956,9 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 			continue
 		}
 
-		// Make pattern absolute if relative (resolve against workDir where shell expansion happens)
-		absPattern := pattern
-		if !filepath.IsAbs(pattern) {
-			absPattern = filepath.Join(workDir, pattern)
-		}
-
-		// Expand glob pattern
-		matches, err := filepath.Glob(absPattern)
+		matches, err := matchPattern(workDir, pattern)
 		if err != nil {
-			return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
-		}
-
-		if len(matches) == 0 {
-			// Try as literal file
-			if _, err := os.Stat(absPattern); err == nil {
-				matches = []string{absPattern}
-			} else {
-				return nil, fmt.Errorf("no files match pattern %q", pattern)
-			}
+			return nil, err
 		}
 
 		for _, match := range matches {
