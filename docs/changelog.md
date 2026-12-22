@@ -375,8 +375,8 @@ server, and compare experiment arms with `roborev report experiment`.
     refuse to open the upgraded database, and releases before 0.72.0 do not
     check the schema version and may try to use it. Stop the daemon with
     `roborev daemon stop` and back up its data directory (`~/.roborev` or
-    `$ROBOREV_DATA_DIR`) first; to roll back, restore that backup before running
-    an older release.
+    `$ROBOREV_DATA_DIR`) plus any custom `--db` path first; to roll back,
+    restore that backup before running an older release.
 - Upgrade every machine that shares a PostgreSQL mirror before restarting any of
     them. This release advances the mirror schema from version 25 to 27 (adding
     repository identity sources and custom rubric digests), which older releases
@@ -565,8 +565,9 @@ wheels are now published on [PyPI](https://pypi.org/project/roborev/).
     (schema version 21). Releases 0.72.0 through 0.76.x refuse to open the
     upgraded database, and releases before 0.72.0 do not check the schema
     version and may try to use it. Stop the daemon with `roborev daemon stop`
-    and back up its data directory (`~/.roborev` or `$ROBOREV_DATA_DIR`) first;
-    to roll back, restore that backup before running an older release.
+    and back up its data directory (`~/.roborev` or `$ROBOREV_DATA_DIR`) plus
+    any custom `--db` path first; to roll back, restore that backup before
+    running an older release.
 - Upgrade `agy` to 1.1.8 or later if you run Gemini reviews through Antigravity
     (1.1.10 or later when configuring a model). Every review type on `agy` now
     uses `--json-schema`, so older `agy` versions fail with an upgrade message.
@@ -712,8 +713,8 @@ posting them.
     refuse to open the upgraded database, and releases before 0.72.0 do not
     check the schema version and may try to use it. Before the upgrade, stop the
     daemon with `roborev daemon stop` and back up its data directory
-    (`~/.roborev` or `$ROBOREV_DATA_DIR`). To roll back, restore that backup
-    before running an older version.
+    (`~/.roborev` or `$ROBOREV_DATA_DIR`) plus any custom `--db` path. To roll
+    back, restore that backup before running an older version.
 - Upgrade every machine that shares a PostgreSQL mirror before restarting any of
     them. This release advances the mirror schema from version 24 to 25, which
     older releases refuse. If a CI host on the mirror runs the findings checker,
