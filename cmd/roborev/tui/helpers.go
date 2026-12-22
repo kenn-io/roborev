@@ -2,7 +2,6 @@ package tui
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -699,11 +698,60 @@ func (p literalTagParser) Parse(parent ast.Node, block text.Reader, pc parser.Co
 	if !ok {
 		return nil
 	}
-	last := tag.Segments.Len() - 1
-	for i := range last {
-		parent.AppendChild(parent, ast.NewTextSegment(tag.Segments.At(i)))
+	return literalTagText(parent, tag.Segments, block.Source())
+}
+
+// Keep Glamour from decoding entities and Markdown escapes across each split.
+func literalTagText(parent ast.Node, segments *text.Segments, source []byte) ast.Node {
+	var part text.Segment
+	for i := range segments.Len() {
+		part = segments.At(i)
+		for j := part.Start; j < part.Stop; j++ {
+			if source[j] == '&' || source[j] == '\\' {
+				parent.AppendChild(parent, ast.NewTextSegment(part.WithStop(j+1)))
+				part.Start = j + 1
+			}
+		}
+		if i < segments.Len()-1 {
+			parent.AppendChild(parent, ast.NewTextSegment(part))
+		}
 	}
-	return ast.NewTextSegment(tag.Segments.At(last))
+	return ast.NewTextSegment(part)
+}
+
+type reviewAutoLinkParser struct{ parser.InlineParser }
+
+var namespacePrefix = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]*::`)
+
+func (p reviewAutoLinkParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
+	line, _ := block.PeekLine()
+	if namespacePrefix.Match(line) {
+		return nil // C++ namespaces such as <std::string>.
+	}
+	return p.InlineParser.Parse(parent, block, pc)
+}
+
+type literalHTMLBlocks struct{}
+
+func (literalHTMLBlocks) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
+	preserveHTMLBlocks(doc)
+}
+
+func preserveHTMLBlocks(parent ast.Node) {
+	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
+		block, ok := child.(*ast.HTMLBlock)
+		if !ok {
+			preserveHTMLBlocks(child)
+			continue
+		}
+		code := ast.NewCodeBlock()
+		code.SetLines(block.Lines())
+		if block.HasClosure() {
+			code.Lines().Append(block.ClosureLine)
+		}
+		parent.ReplaceChild(parent, block, code)
+		child = code
+	}
 }
 
 // renderMarkdownLines renders markdown text using glamour and splits into lines.
@@ -715,18 +763,18 @@ func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gans
 	// Truncate long lines before glamour so they don't get word-wrapped.
 	// Use maxWidth (terminal width) so content fills the available space.
 	text = truncateLongLines(text, maxWidth, tabWidth)
-	// Parse tags inline even at the start of a block so Glamour shows them as text.
-	blocks := slices.DeleteFunc(parser.DefaultBlockParsers(), func(p util.PrioritizedValue) bool {
-		return p.Value == parser.NewHTMLBlockParser()
-	})
 	inlines := parser.DefaultInlineParsers()
 	for i, p := range inlines {
-		if p.Value == parser.NewRawHTMLParser() {
+		switch p.Value {
+		case parser.NewRawHTMLParser():
 			inlines[i].Value = literalTagParser{parser.NewRawHTMLParser()}
+		case parser.NewAutoLinkParser():
+			inlines[i].Value = reviewAutoLinkParser{parser.NewAutoLinkParser()}
 		}
 	}
 	p := parser.NewParser(
-		parser.WithBlockParsers(blocks...),
+		parser.WithBlockParsers(parser.DefaultBlockParsers()...),
+		parser.WithASTTransformers(util.Prioritized(literalHTMLBlocks{}, 100)),
 		parser.WithInlineParsers(inlines...),
 		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
 		parser.WithAutoHeadingID(),

@@ -24,16 +24,32 @@ import (
 func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
 	t.Parallel()
 	const input = `Expected <input value="**literal**">`
-	text := "Expected Array<User>, got Promise<User>. Close <div> before `</main>`.\n\n" +
+	text := "Expected Array<User>, got Promise<User>. Close <div> before `</main>`.\n\nvector<std::string>\n\n" +
 		input + "\n\n" +
 		"<section>Details</section>\n\n```\nList<Item>\n```\n\n<https://example.org/types>"
 	lines := renderMarkdownLines(text, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
 	got := strings.Join(lines, "\n")
-	for _, want := range []string{"Array<User>", "Promise<User>", "<div>", "</main>", "<section>Details</section>", "List<Item>", "https://example.org/types"} {
+	for _, want := range []string{"Array<User>", "Promise<User>", "vector<std::string>", "<div>", "</main>", "<section>Details</section>", "List<Item>", "https://example.org/types"} {
 		assert.Contains(t, got, want)
 	}
 	assert.Contains(t, got, input)
 	assert.NotContains(t, got, "<https://")
+}
+
+func TestRenderMarkdownLinesLiteralHTML(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		"<pre>\n# build step\n</pre>",
+		"<div>\n__init__ runs first\n</div>",
+		`Expected <input value="&lt;admin&gt;">`,
+		`Expected <input value="a\*b">`,
+	} {
+		lines := renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
+		for i := range lines {
+			lines[i] = strings.TrimSpace(lines[i])
+		}
+		assert.Contains(t, strings.Join(lines, "\n"), input)
+	}
 }
 
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
