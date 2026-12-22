@@ -101,6 +101,9 @@ next_cursor value from a previous export to resume strictly after that position.
 still apply. Every non-empty export includes next_cursor; truncated means more
 matching rows are available immediately.
 
+An empty --since, --until, or --updated-since, or a --since later than --until,
+is an error.
+
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its review was rerun or removed. Discard it and backfill with
 --since. Other cursor errors exit 1.
@@ -128,6 +131,9 @@ unstructured Markdown reviews).`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
 				return errors.New("invalid export cursor: empty value")
+			}
+			if err := rejectEmptyExportBounds(cmd, "since", "until", "updated-since"); err != nil {
+				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
 			opts.schemaVersionSet = cmd.Flags().Changed("schema-version")
@@ -162,6 +168,18 @@ unstructured Markdown reviews).`),
 	cmd.Flags().StringVar(&opts.project, "project", "", "exact project display-name filter")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of top-level reviews to emit")
 	return cmd
+}
+
+// rejectEmptyExportBounds stops an explicit empty time bound, such as one read
+// from an unset shell variable, from widening the export.
+func rejectEmptyExportBounds(cmd *cobra.Command, names ...string) error {
+	for _, name := range names {
+		flag := cmd.Flags().Lookup(name)
+		if flag.Changed && strings.TrimSpace(flag.Value.String()) == "" {
+			return fmt.Errorf("invalid --%s: empty value", name)
+		}
+	}
+	return nil
 }
 
 func validateExportReviewsOpts(opts *exportReviewsOpts, limitSet bool) error {

@@ -165,3 +165,30 @@ func TestHumaExportCICostsCursorPreservesSince(t *testing.T) {
 	require.Len(t, resumed.Jobs, 1)
 	assert.Equal(t, *secondJob.UUID, resumed.Jobs[0].JobUUID)
 }
+
+func TestHumaExportRejectsSinceAfterUntil(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+
+	tests := []struct {
+		name, since, until string
+		code               int
+	}{
+		{"since day after until day", "2026-03-02", "2026-03-01", http.StatusBadRequest},
+		{"since instant after until instant", "2026-03-01T12:00:00Z", "2026-03-01T11:00:00Z", http.StatusBadRequest},
+		{"since instant after until day", "2026-03-02T00:00:01Z", "2026-03-01", http.StatusBadRequest},
+		{"same day", "2026-03-01", "2026-03-01", http.StatusOK},
+		{"since within until day", "2026-03-01T23:00:00Z", "2026-03-01", http.StatusOK},
+	}
+	for _, route := range []string{"reviews", "ci-metrics", "ci-costs"} {
+		for _, tt := range tests {
+			t.Run(route+"/"+tt.name, func(t *testing.T) {
+				query := url.Values{"since": {tt.since}, "until": {tt.until}}
+				rr := serveHuma(t, srv, http.MethodGet, "/api/export/"+route+"?"+query.Encode(), nil)
+				assert.Equal(t, tt.code, rr.Code, rr.Body.String())
+				if tt.code == http.StatusBadRequest {
+					assert.Contains(t, rr.Body.String(), "since is later than until")
+				}
+			})
+		}
+	}
+}
