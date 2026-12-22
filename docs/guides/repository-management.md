@@ -263,8 +263,7 @@ When running commands from a worktree:
     configuration points at a sibling checkout
 - `refine` correctly finds and addresses reviews for commits in any worktree
 - Auto-close of passing reviews, automatic design review, and
-    `roborev report insights` use that worktree's `.roborev.toml`. A worktree
-    without one uses the main checkout's file if Git doesn't track it. Review
+    `roborev report insights` use that worktree's `.roborev.toml`. Review
     guidelines still come from the default branch's committed `.roborev.toml`
     first
 - If the worktree is removed, settings not yet read come from the main checkout.
