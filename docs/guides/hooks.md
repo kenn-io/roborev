@@ -111,7 +111,7 @@ type = "beads"
 | Event | When it fires |
 |-------|--------------|
 | `review.started` | A review job starts processing |
-| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail) |
+| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail; empty for task jobs such as `roborev run`, `analyze`, and `insights`) |
 | `review.failed` | A review job fails after exhausting retries (agent error, timeout, etc.) |
 | `review.canceled` | A queued or running review is canceled |
 | `review.closed` | A review is marked closed |
@@ -197,7 +197,7 @@ command = 'echo "{error}"'
 | `{sha}` | Commit SHA or git ref | Always |
 | `{agent}` | Agent that ran the review (e.g., `codex`, `claude-code`) | Always |
 | `{rubric_sha256}` | Full SHA-256 digest of the rendered custom review rubric (empty for built-in types, supplied prompts, and synthesis) | Custom review types |
-| `{verdict}` | `P` (pass) or `F` (fail) | `review.completed` only |
+| `{verdict}` | `P` (pass) or `F` (fail); empty for task jobs | `review.completed` only |
 | `{findings}` | Full review output from the agent | `review.completed` only |
 | `{error}` | Error message describing why the job failed | `review.failed` only |
 
@@ -453,7 +453,7 @@ command = "test {verdict} = F && notify-send roborev 'Findings in {repo_name}'"
 # Run different scripts based on verdict
 [[hooks]]
 event = "review.completed"
-command = "test {verdict} = P && ~/hooks/on-pass.sh {job_id} || ~/hooks/on-fail.sh {job_id}"
+command = "case {verdict} in P) ~/hooks/on-pass.sh {job_id};; F) ~/hooks/on-fail.sh {job_id};; esac"
 ```
 
 ## Behavior
