@@ -3904,6 +3904,9 @@ func (s *Server) humaFixJob(
 	if parentJob.IsFixJob() {
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
 	}
+	if parentJob.GitRef == "dirty" && req.StaleJobID == 0 && strings.TrimSpace(req.GitRef) == "" {
+		return errorJSON(http.StatusBadRequest, fmt.Sprintf("For uncommitted changes, run roborev fix %d in your checkout", req.ParentJobID)), nil
+	}
 
 	fixPrompt := ""
 	var planReview *storage.Review
@@ -4032,9 +4035,6 @@ func (s *Server) humaFixJob(
 	// to. Reusing the reviewed commit would reproduce the same conflict.
 	fixGitRef := req.GitRef
 	if fixGitRef == "" && req.StaleJobID == 0 && !strings.Contains(parentJob.GitRef, "..") {
-		if parentJob.GitRef == "dirty" {
-			return errorJSON(http.StatusBadRequest, fmt.Sprintf("For uncommitted changes, run roborev fix %d", req.ParentJobID)), nil
-		}
 		fixGitRef = parentJob.GitRef
 	}
 	if fixGitRef == "" {
