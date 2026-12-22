@@ -1491,6 +1491,17 @@ func TestGetDirtyDiff(t *testing.T) {
 	})
 }
 
+func TestGetDirtyDiffSHA256NoCommits(t *testing.T) {
+	repo := &TestRepo{T: t, Dir: t.TempDir()}
+	repo.Run("init", "--object-format=sha256")
+	repo.WriteFile("new.txt", "staged content\n")
+	repo.Run("add", "new.txt")
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+staged content")
+}
+
 func TestGetDirtyDiffNoCommits(t *testing.T) {
 	repo := NewTestRepo(t)
 

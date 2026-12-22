@@ -1665,9 +1665,22 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 	return files, nil
 }
 
-// EmptyTreeSHA is the SHA of an empty tree in git, used for diffing against
-// the root commit or repos with no commits.
+// EmptyTreeSHA is the empty tree in SHA-1 repositories.
 const EmptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+// IsEmptyTree reports whether a stored range endpoint is Git's empty tree.
+func IsEmptyTree(ref string) bool {
+	return ref == EmptyTreeSHA || ref == "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+}
+
+// EmptyTree returns the empty tree ID in the repository's object format.
+func EmptyTree(ctx context.Context, repoPath string) (string, error) {
+	out, err := gitOutput(newGitCmdContext(ctx, "-C", repoPath, "hash-object", "-t", "tree", "--stdin"))
+	if err != nil {
+		return "", fmt.Errorf("hash empty tree: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
 
 // GetDirtyDiff returns a diff of all uncommitted changes including
 // untracked files. The diff includes both tracked file changes (via
@@ -1695,12 +1708,12 @@ func GetDirtyDiff(
 	out, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "HEAD"))
 	if err != nil {
 		// If HEAD doesn't exist (no commits yet), we need to combine:
-		// - git diff --cached <empty-tree>: shows staged files (index vs empty)
+		// - git diff --cached: Git defaults to the empty tree on an unborn branch
 		// - git diff: shows unstaged changes (working tree vs index)
 		// This covers the edge case where a file is staged but then removed from working tree
 
 		// Get staged changes vs empty tree
-		stagedOut, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached", EmptyTreeSHA))
+		stagedOut, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached"))
 		if err != nil {
 			return "", fmt.Errorf("git diff --cached: %w", err)
 		}

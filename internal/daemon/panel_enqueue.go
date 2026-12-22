@@ -271,8 +271,7 @@ func (s *Server) descriptorForRange(
 				case rootErr != nil:
 					err = rootErr
 				case isRoot:
-					startSHA = git.EmptyTreeSHA
-					err = nil
+					startSHA, err = git.EmptyTree(ctx, in.checkoutRoot)
 				default:
 					err = fmt.Errorf("the parent of %s is not in this clone; fetch more history (for example git fetch --deepen) and retry", git.ShortRef(first))
 				}

@@ -1452,6 +1452,25 @@ func TestHandleEnqueueWorktreeGitDirIsolation(t *testing.T) {
 func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	repoDir := t.TempDir()
 	testutil.InitTestGitRepo(t, repoDir)
+	checkRangeFromRootCommit(t, repoDir)
+}
+
+func TestHandleEnqueueRangeFromRootCommitSHA256(t *testing.T) {
+	repoDir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "--object-format=sha256"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+		{"commit", "--allow-empty", "-m", "root"},
+	} {
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", repoDir}, args...)...).CombinedOutput()
+		require.NoError(t, err, "%v: %s", args, out)
+	}
+	checkRangeFromRootCommit(t, repoDir)
+}
+
+func checkRangeFromRootCommit(t *testing.T, repoDir string) {
+	t.Helper()
 
 	// Get the root commit SHA
 	rootSHA, err := gitpkg.ResolveSHA(repoDir, "HEAD")
@@ -1489,7 +1508,9 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 	testutil.DecodeJSON(t, w, &job)
 
 	// The stored range should use the empty tree SHA as the start
-	expectedRef := gitpkg.EmptyTreeSHA + ".." + endSHA
+	tree, err := exec.CommandContext(t.Context(), "git", "-C", repoDir, "hash-object", "-t", "tree", "--stdin").Output()
+	require.NoError(t, err)
+	expectedRef := strings.TrimSpace(string(tree)) + ".." + endSHA
 	assert.Equal(t, expectedRef, job.GitRef)
 }
 

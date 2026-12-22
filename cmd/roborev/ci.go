@@ -655,7 +655,7 @@ func trustedCIRepoConfigRef(ctx context.Context, repoPath, gitRef string) (strin
 		return "", err
 	}
 	if len(parents) == 0 {
-		return git.EmptyTreeSHA, nil
+		return git.EmptyTree(ctx, repoPath)
 	}
 	return parents[0], nil
 }
