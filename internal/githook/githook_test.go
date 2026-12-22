@@ -1269,6 +1269,14 @@ func TestHookActive(t *testing.T) {
 		})
 	}
 
+	for _, command := range []string{`echo "roborev disabled"`, `printf '%s\n' 'run: roborev post-commit'`, "echo roborev disabled"} {
+		t.Run(command, func(t *testing.T) {
+			repo := testutil.NewGitRepo(t)
+			repo.WriteNamedHook(hookPostCommit, "#!/bin/sh\n"+command+"\n")
+			assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+		})
+	}
+
 	t.Run("roborev only in a comment", func(t *testing.T) {
 		repo := testutil.NewGitRepo(t)
 		repo.WriteNamedHook(hookPostCommit, "#!/bin/sh\ntrue;#roborev post-commit\nexit 0 # roborev disabled\n")

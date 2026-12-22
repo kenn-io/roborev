@@ -155,13 +155,15 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.Contains(stripComments(strings.ToLower(string(content))), "roborev")
+	return invokesRoborev(strings.ToLower(string(content)))
 }
 
-// stripComments removes each unquoted # that starts a shell word, along with
-// the rest of its line.
-func stripComments(script string) string {
+// Ignore comments and printed messages without discarding a call later
+// on the same line, e.g. echo "committed"; roborev post-commit.
+func invokesRoborev(script string) bool {
+	start := 0
 	var quote byte
+	script += "\n"
 	for i := 0; i < len(script); i++ {
 		switch c := script[i]; {
 		case c == '\\' && quote != '\'':
@@ -172,13 +174,20 @@ func stripComments(script string) string {
 			}
 		case c == '\'' || c == '"':
 			quote = c
-		case c == '#' && (i == 0 || strings.IndexByte(" \t\n;&|()<>", script[i-1]) >= 0):
-			end := i + strings.IndexByte(script[i:]+"\n", '\n')
-			script = script[:i] + script[end:]
-			i--
+		case strings.IndexByte("\n;&|", c) >= 0,
+			c == '#' && (i == 0 || strings.IndexByte(" \t\n;&|()<>", script[i-1]) >= 0):
+			cmd := strings.TrimSpace(script[start:i])
+			if strings.Contains(cmd, "roborev") &&
+				!hasCommandPrefix(cmd, "echo") && !hasCommandPrefix(cmd, "printf") && !strings.HasPrefix(cmd, "print(") {
+				return true
+			}
+			if c == '#' {
+				i += strings.IndexByte(script[i:], '\n')
+			}
+			start = i + 1
 		}
 	}
-	return script
+	return false
 }
 
 // Missing checks whether a repo has roborev installed
