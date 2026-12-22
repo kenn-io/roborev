@@ -332,35 +332,36 @@ func completedSyncedJob(t *testing.T, db *storage.DB) int64 {
 
 func TestRerunWithoutLocalCheckoutPreservesReview(t *testing.T) {
 	t.Parallel()
-	server, db, _ := newTestServer(t)
-	id := completedSyncedJob(t, db)
-	assertRerunPreservesReview(t, server, db, id)
-}
-
-func TestRerunAfterCheckoutDeletionPreservesReview(t *testing.T) {
-	t.Parallel()
-	server, db, _ := newTestServer(t)
-	path := t.TempDir()
-	repo, err := db.GetOrCreateRepo(path)
-	require.NoError(t, err)
-	job := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "test", "FAIL: issues found")
-	require.NoError(t, os.Remove(path))
-	assertRerunPreservesReview(t, server, db, job.ID)
-}
-
-func assertRerunPreservesReview(t *testing.T, server *Server, db *storage.DB, id int64) {
-	t.Helper()
-	before, err := db.GetReviewByJobID(id)
-	require.NoError(t, err)
-	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: id}))
-	assertHandlerStatus(t, w, http.StatusBadRequest)
-	assert.Contains(t, w.Body.String(), noLocalCheckout)
-	job, err := db.GetJobByID(id)
-	require.NoError(t, err)
-	assert.Equal(t, storage.JobStatusDone, job.Status)
-	review, err := db.GetReviewByJobID(id)
-	require.NoError(t, err)
-	assert.Equal(t, before.Output, review.Output)
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *storage.DB) int64
+	}{
+		{"synced repository", completedSyncedJob},
+		{"deleted directory", func(t *testing.T, db *storage.DB) int64 {
+			path := t.TempDir()
+			repo, err := db.GetOrCreateRepo(path)
+			require.NoError(t, err)
+			job := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "test", "FAIL: issues found")
+			require.NoError(t, os.Remove(path))
+			return job.ID
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
+			id := tc.setup(t, db)
+			before, err := db.GetReviewByJobID(id)
+			require.NoError(t, err)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: id}))
+			assertHandlerStatus(t, w, http.StatusBadRequest)
+			assert.Contains(t, w.Body.String(), noLocalCheckout)
+			job, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusDone, job.Status)
+			review, err := db.GetReviewByJobID(id)
+			require.NoError(t, err)
+			assert.Equal(t, before.Output, review.Output)
+		})
+	}
 }
 
 func TestHandleRerunJob(t *testing.T) {
