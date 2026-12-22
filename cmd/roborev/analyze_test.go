@@ -586,6 +586,44 @@ func TestAnalysisAttributionModes(t *testing.T) {
 		assert.Equal(t, sha, requests[0].AnalysisCommitSHA)
 	})
 
+	t.Run("large branch prompts", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.SetHeadBranch("main")
+		repo.CommitFile("existing.go", "package main // MAIN_ONLY\n", "base")
+		repo.CheckoutNewBranch("feature")
+		repo.CommitFile("existing.go", "package main // FEATURE_CONTENT\n", "update existing")
+		sha := repo.CommitFile("extra.go", "package main // FEATURE_ONLY\n", "add extra")
+		repo.Checkout("main")
+
+		cmd, _ := newTestCmd(t)
+		opts := analyzeOptions{branch: "feature", baseBranch: "main", quiet: true}
+		files, revision, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
+		require.NoError(t, err)
+		opts.analysisCommitSHA = revision
+		for _, perFile := range []bool{false, true} {
+			run, count := runSingleAnalysis, 1
+			if perFile {
+				run, count = runPerFileAnalysis, 2
+			}
+			requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+				return run(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), files, opts, 128)
+			})
+			require.Len(t, requests, count)
+			var paths []string
+			for _, req := range requests {
+				assert.Equal(t, "feature", req.Branch)
+				assert.Equal(t, sha, req.AnalysisCommitSHA)
+				assert.NotContains(t, req.CustomPrompt, repo.Dir)
+				assert.NotContains(t, req.CustomPrompt, "MAIN_ONLY")
+				for _, path := range req.AnalysisFiles {
+					assert.Contains(t, req.CustomPrompt, strings.TrimSpace(files[path]))
+					paths = append(paths, path)
+				}
+			}
+			assert.ElementsMatch(t, []string{"existing.go", "extra.go"}, paths)
+		}
+	})
+
 	t.Run("dirty and path-only inputs leave SHA empty", func(t *testing.T) {
 		repo := newTestGitRepo(t)
 		sha := repo.CommitFile("a.go", "package a\n", "add a")
