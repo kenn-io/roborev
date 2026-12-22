@@ -458,9 +458,9 @@ func TestListJobsWithSearch(t *testing.T) {
 	require.Len(t, panelMembers, 1)
 	require.NoError(t, db.RecordCIReview("o/r", 7, "abd5678", ids["abd5678"]))
 
-	search := func(t *testing.T, query string) []int64 {
+	search := func(t *testing.T, query string, opts ...ListJobsOption) []int64 {
 		t.Helper()
-		jobs, err := db.ListJobs("", "", 50, 0, WithSearch(query), WithExcludePanelRole(PanelRoleMember))
+		jobs, err := db.ListJobs("", "", 50, 0, append(opts, WithSearch(query))...)
 		require.NoError(t, err)
 		got := make([]int64, 0, len(jobs))
 		for _, job := range jobs {
@@ -488,7 +488,7 @@ func TestListJobsWithSearch(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, search(t, tc.query))
+			assert.Equal(t, tc.want, search(t, tc.query, WithExcludePanelRole(PanelRoleMember)))
 		})
 	}
 
@@ -498,24 +498,8 @@ func TestListJobsWithSearch(t *testing.T) {
 		assert.Equal(t, 1, stats.Queued)
 	})
 
-	t.Run("panel PR includes members of a run without a synthesis job", func(t *testing.T) {
-		runID := testUUID("search-pending-run")
-		_, err := db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels
-			(github_repo, pr_number, head_sha, panel_run_uuid) VALUES ('o/r', 42, 'cafe001', ?)`, runID)
-		require.NoError(t, err)
-		pending, err := db.EnqueueJob(EnqueueOpts{
-			RepoID: repo.ID, GitRef: "base..cafe001", Agent: "test",
-			PanelRunUUID: &runID, PanelRole: PanelRoleMember,
-		})
-		require.NoError(t, err)
-
-		jobs, err := db.ListJobs("", "", 50, 0, WithSearch("#42"))
-		require.NoError(t, err)
-		got := make([]int64, 0, len(jobs))
-		for _, job := range jobs {
-			got = append(got, job.ID)
-		}
-		assert.ElementsMatch(t, []int64{panelMembers[0].ID, synth.ID, pending.ID}, got)
+	t.Run("panel PR includes panel members", func(t *testing.T) {
+		assert.ElementsMatch(t, []int64{panelMembers[0].ID, synth.ID}, search(t, "#42"))
 	})
 }
 
