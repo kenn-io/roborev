@@ -11,6 +11,8 @@ import (
 
 func tuiCmd() *cobra.Command {
 	var addr string
+	var repoFilter string
+	var branchFilter string
 	var controlSocket string
 	var noQuit bool
 
@@ -60,7 +62,7 @@ to the current branch. Use = syntax for explicit values:
 				return fmt.Errorf("remote TUI is unavailable; use list and show --job")
 			}
 
-			repo, branch, err := resolveTUIFilters(cmd)
+			repo, branch, err := resolveTUIFilters(cmd, repoFilter, branchFilter)
 			if err != nil {
 				return err
 			}
@@ -79,13 +81,13 @@ to the current branch. Use = syntax for explicit values:
 		&addr, "addr", "",
 		"daemon address (default: auto-detect)",
 	)
-	cmd.Flags().String(
-		"repo", "",
+	cmd.Flags().StringVar(
+		&repoFilter, "repo", "",
 		"lock filter to a repo (default: current repo)",
 	)
 	cmd.Flag("repo").NoOptDefVal = "."
-	cmd.Flags().String(
-		"branch", "",
+	cmd.Flags().StringVar(
+		&branchFilter, "branch", "",
 		"lock filter to a branch (default: current branch)",
 	)
 	cmd.Flag("branch").NoOptDefVal = "HEAD"
@@ -101,24 +103,18 @@ to the current branch. Use = syntax for explicit values:
 	return cmd
 }
 
-func resolveTUIFilters(cmd *cobra.Command) (string, string, error) {
+func resolveTUIFilters(cmd *cobra.Command, repoFilter, branchFilter string) (string, string, error) {
 	flags := cmd.Flags()
 	var repo, branch string
 	var err error
-	branchRepo := "."
 	if flags.Changed("repo") {
-		path := flags.Lookup("repo").Value.String()
-		repo, err = resolveRepoFlag(cmd.Context(), path)
+		repo, err = resolveRepoFlag(cmd.Context(), repoFilter)
 		if err != nil {
 			return "", "", fmt.Errorf("--repo: %w", err)
 		}
-		// Only an explicit path should move branch detection out of the current worktree.
-		if path != "." && path != "" {
-			branchRepo = repo
-		}
 	}
 	if flags.Changed("branch") {
-		branch, err = resolveBranchFlag(cmd.Context(), flags.Lookup("branch").Value.String(), branchRepo)
+		branch, err = resolveBranchFlag(cmd.Context(), branchFilter, repoFilter)
 		if err != nil {
 			return "", "", fmt.Errorf("--branch: %w", err)
 		}
