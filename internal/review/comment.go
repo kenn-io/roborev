@@ -150,6 +150,14 @@ func (comment PreparedComment) IsClean() bool {
 	return !comment.legacy && comment.verbatim == nil && len(comment.findings) == 0
 }
 
+// WithoutFoldedFindings returns the visible portion for a silent comment update.
+func (comment PreparedComment) WithoutFoldedFindings() PreparedComment {
+	comment.nits = nil
+	comment.unlikely = nil
+	comment.omitted = 0
+	return comment
+}
+
 // CommentFold records the start of a generated fold.
 type CommentFold struct {
 	Start               int

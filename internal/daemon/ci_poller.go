@@ -3062,6 +3062,9 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	commentConfig.MinConfidence = minConfidence
 	commentConfig.FullReviewReference = fmt.Sprintf("roborev show --job %d", synth.ID)
 	prepared := preparePanelReviewComment(commentConfig, rev)
+	if !whenClean && prepared.IsClean() {
+		prepared = prepared.WithoutFoldedFindings()
+	}
 	body := formatPreparedPanelPRCommentWithHead(
 		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA,
 	)

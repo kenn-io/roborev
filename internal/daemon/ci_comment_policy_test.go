@@ -408,3 +408,53 @@ func TestCIPanelCommentTruncationDropsFold(t *testing.T) {
 	assert.Contains(t, got, "Reviewers:")
 	assert.LessOrEqual(t, len(got), reviewpkg.MaxCommentLen)
 }
+
+func TestCIPanelSilentUpdateAfterHighFinding(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	t.Setenv("GH_TOKEN", "test-token")
+	h.Cfg.CI.CommentWhenClean = new(false)
+	h.Cfg.CI.UpsertComments = true
+	h.CaptureCommitStatuses()
+	var posted, patched string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = fmt.Fprint(w, "[]")
+			return
+		}
+		var payload struct{ Body string }
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		if r.Method == http.MethodPost {
+			posted = payload.Body
+			w.WriteHeader(http.StatusCreated)
+		} else {
+			assert.Equal(t, http.MethodPatch, r.Method)
+			assert.True(t, strings.HasSuffix(r.URL.Path, "/issues/comments/42"))
+			patched = payload.Body
+		}
+		_, _ = fmt.Fprint(w, `{"id":42}`)
+	}))
+	defer api.Close()
+	h.Poller.githubAPIURL = api.URL
+	h.Poller.postPRCommentFn = nil
+
+	publish := func(head string, finding reviewpkg.StructuredFinding) {
+		t.Helper()
+		panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, head, "base.."+head, []jobSpec{{Agent: "test", Status: "done", Output: finding.Problem}})
+		h.completeSynthesisWithReview(t, synth.ID, finding.Problem)
+		raw, err := json.Marshal(reviewpkg.StructuredReview{SchemaVersion: 4, Summary: "Notes.", Verdict: "fail", Findings: []reviewpkg.StructuredFinding{finding}})
+		require.NoError(t, err)
+		_, err = h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ?, verdict_bool = 0 WHERE job_id = ?`, string(raw), synth.ID)
+		require.NoError(t, err)
+		members, err := h.DB.GetPanelMemberReviews(panel.PanelRunUUID)
+		require.NoError(t, err)
+		won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
+		require.NoError(t, err)
+		require.True(t, won)
+		h.Poller.postPanelComment(panel, members)
+	}
+	publish("head-a", reviewpkg.StructuredFinding{Severity: "high", Kind: "defect", Confidence: 0.9, Problem: "Data loss.", Fix: "Persist it."})
+	require.Contains(t, posted, "Data loss.")
+	publish("head-b", reviewpkg.StructuredFinding{Severity: "low", Kind: "improvement", Confidence: 0.9, Nit: true, Problem: "Naming issue.", Fix: "Rename it."})
+	assert.Equal(t, ghpkg.CommentMarker+"\n## roborev: Combined Review (`head-b`)\n\n**Verdict:** No issues found.\n\n---\n*Reviewers: test | Synthesis: test*\n", patched)
+}
