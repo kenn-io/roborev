@@ -28,21 +28,20 @@ func TestFixGoalReviewClosure(t *testing.T) {
 		name       string
 		mode       string
 		args       []string
-		wantClosed []int64
 		wantCalls  []string
 		wantErr    string
 		startDirty bool
 		wantDirty  bool
 	}{
-		{name: "completed", mode: "complete", args: []string{"1"}, wantClosed: []int64{1}, wantCalls: []string{"thread/start"}},
+		{name: "completed", mode: "complete", args: []string{"1"}, wantCalls: []string{"thread/start"}},
 		{name: "already passing", mode: "complete", args: []string{"2"}},
 		{
 			name: "completed mixed batch", mode: "complete", args: []string{"--batch", "1", "2", "3"},
-			wantClosed: []int64{1, 3}, wantCalls: []string{"thread/start"},
+			wantCalls: []string{"thread/start"},
 		},
 		{
 			name: "resumed fix uses the fix objective", mode: "resume", args: []string{"--resume", "1", "3"},
-			wantClosed: []int64{1, 3}, wantCalls: []string{"thread/start", "thread/resume"},
+			wantCalls: []string{"thread/start", "thread/resume"},
 		},
 		{
 			name: "failed turn", mode: "failed", args: []string{"1"},
@@ -145,7 +144,7 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			for id := range closed {
 				closedJobs = append(closedJobs, id)
 			}
-			assert.Equal(tc.wantClosed, closedJobs)
+			assert.Empty(closedJobs)
 			calls, err := os.ReadFile(logPath)
 			require.NoError(t, err)
 			assert.Equal(strings.Join(tc.wantCalls, "\n"), strings.TrimSpace(string(calls)))

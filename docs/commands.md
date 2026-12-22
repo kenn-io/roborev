@@ -102,8 +102,8 @@ roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-`fix` runs a foreground agent that can edit and commit code and closes completed
-jobs automatically. Re-review the resulting commit for fresh verification.
+`fix` runs a foreground agent that can edit and commit code and closes jobs
+when it makes changes. Re-review the resulting commit for fresh verification.
 `fix --list` previews work, and `refine` automates repeated review and fix
 cycles.
 
@@ -1018,6 +1018,9 @@ If the daemon stays unreachable for 10 minutes, refine stops, including with
 See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 
 ## Fixing Reviews
+
+If the agent makes no changes, reviews stay open unless it reports that all
+findings fall below the configured severity threshold.
 
 ```bash
 roborev fix                        # Fix all open reviews on this branch
