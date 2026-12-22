@@ -170,7 +170,8 @@ func repoShowCmd() *cobra.Command {
 		Long: `Show detailed information about a repository including stats.
 
 The argument can be either the repository path or its display name.
-When given a path inside a repository, it resolves to the repo root.
+"." means the current repository's main checkout, even from a linked worktree.
+Any other path inside a checkout means that checkout's root.
 
 Examples:
   roborev repo show my-project
@@ -244,8 +245,10 @@ When to use rename vs move vs merge:
     (e.g., after renaming a directory, you'll have both old and new entries)
 
 The first argument can be either:
-  - The repository path (absolute or relative, resolves to repo root)
+  - The repository path (absolute or relative)
   - The current database name
+"." means the current repository's main checkout, even from a linked worktree.
+Any other path inside a checkout means that checkout's root.
 
 Examples:
   # Give a friendlier name to the current directory's repo
@@ -313,9 +316,14 @@ When to use move vs rename vs merge:
 The first argument can be either:
   - The current database name
   - The current (or stale) repository path
-The second argument is the repository's new directory, which must already
-exist: this command does not move files. If you pass a subdirectory or a linked
-worktree, roborev uses the repository's main checkout.
+The second argument is the new path. It must be an existing directory inside a
+Git checkout: this command does not move files. roborev stores the main
+checkout's root, even if you pass a subdirectory or a linked worktree. If Git
+can't find the main checkout from there, the command fails; pass the main
+checkout's path instead. A worktree of a bare repository has no main checkout,
+so roborev stores that worktree's root.
+
+For either argument, "." means the current repository's main checkout.
 
 Examples:
   # After 'mv old-project new-project', update the database from inside the new directory
@@ -403,7 +411,8 @@ By default, this only removes the repository entry. Use --cascade to also
 delete all associated jobs, reviews, and responses.
 
 The argument can be either the repository path or its display name.
-When given a path inside a repository, it resolves to the repo root.
+"." means the current repository's main checkout, even from a linked worktree.
+Any other path inside a checkout means that checkout's root.
 
 Examples:
   roborev repo delete old-project
@@ -494,7 +503,8 @@ When to use merge vs rename:
   - Use RENAME when you have ONE repo entry and just want a different name
 
 Arguments can be either repository paths or database names.
-When given a path inside a repository, it resolves to the repo root.
+"." means the current repository's main checkout, even from a linked worktree.
+Any other path inside a checkout means that checkout's root.
 Use 'roborev repo list' to see all tracked repositories.
 
 Examples:
