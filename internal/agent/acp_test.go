@@ -1236,7 +1236,9 @@ func TestACPReviewRefusal(t *testing.T) {
 				classification, _ := LimitClassificationFromError(err)
 				assert.NotEqual(t, LimitKindPermanent, classification.Kind)
 			} else {
-				require.EqualError(t, err, "agent did not complete processing: cancelled")
+				require.Error(t, err)
+				reason, _, _ := strings.Cut(err.Error(), "\nstderr: ")
+				assert.Equal(t, "agent did not complete processing: cancelled", reason)
 			}
 			data, err := os.ReadFile(file)
 			require.NoError(t, err)
