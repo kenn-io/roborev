@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -614,6 +615,10 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	headBefore, headErr := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 	canVerifyCommits := headErr == nil
 
+	before, err := git.SnapshotDirtyFiles(ctx, repoRoot)
+	if err != nil {
+		return fmt.Errorf("snapshot before fix: %w", err)
+	}
 	// Run the fix agent locally in agentic mode
 	if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet); err != nil {
 		return fmt.Errorf("fix agent failed: %w", err)
@@ -621,6 +626,8 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 	// Check if a commit was created (only if we could get HEAD before)
 	var commitCreated bool
+	var after map[string]string
+	var snapshotErr error
 	if canVerifyCommits {
 		headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 		if err == nil && headBefore != headAfter {
@@ -629,14 +636,14 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 		// If no commit was created, check for uncommitted changes and retry with commit instructions
 		if !commitCreated {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
+			after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
+			if changed := agentChangedFiles(before, after); snapshotErr == nil && len(changed) > 0 {
 				if !opts.quiet {
 					cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
 					cmd.Println()
 				}
 
-				commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata)
+				commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, formatCommitScope(before, changed))
 				if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
 					if !opts.quiet {
 						cmd.Printf("\nWarning: commit agent failed: %v\n", err)
@@ -647,6 +654,8 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 				headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 				if err == nil && headFinal != headAfter {
 					commitCreated = true
+				} else if !opts.quiet {
+					after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
 				}
 			}
 		}
@@ -657,13 +666,14 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			// Couldn't verify commits, don't report on commit status
 		} else if commitCreated {
 			cmd.Println("\nChanges committed successfully.")
+		} else if snapshotErr != nil {
+			cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)
+		} else if maps.Equal(before, after) {
+			cmd.Println("\nNo changes were made by the fix agent.")
+		} else if len(after) == 0 {
+			cmd.Println("\nThe working tree is clean.")
 		} else {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
-				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
-			} else if err == nil {
-				cmd.Println("\nNo changes were made by the fix agent.")
-			}
+			cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
 		}
 	}
 
@@ -759,10 +769,12 @@ func buildFixPromptWithMetadata(
 func buildCommitPromptWithMetadata(
 	analysisType *analyze.AnalysisType,
 	metadata config.FixCommitMetadata,
+	scope string,
 ) string {
 	var sb strings.Builder
 	sb.WriteString("# Commit Request\n\n")
 	sb.WriteString("There are uncommitted changes from a previous fix operation.\n\n")
+	sb.WriteString(scope)
 	sb.WriteString("## Instructions\n\n")
 	sb.WriteString("1. Review the current uncommitted changes using `git status` and `git diff`\n")
 	sb.WriteString("2. Stage the appropriate files\n")

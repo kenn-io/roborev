@@ -119,9 +119,9 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
-			committed := outcome != "no change"
+			committed := outcome == "commit" || outcome == "quiet commit"
 			quiet := outcome == "quiet commit"
 			resetCLIUse(t)
 			cliOutputIsTerminal = func(w io.Writer) bool {
@@ -129,6 +129,13 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			}
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			if outcome == "restored" {
+				repo.WriteFile("main.go", "edited")
+			}
+			if outcome == "no change" || outcome == "retry" {
+				repo.WriteFile("private-notes.py", "notes")
+			}
+			calls := 0
 			before := repo.HeadSHA()
 			ts, state := newMockServer(t, MockServerOpts{
 				JobIDStart:     99,
@@ -150,7 +157,22 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			ep := mustParseEndpoint(t, ts.URL)
 			cliUseEndpoint.Store(&ep)
 			name := "analyze-fix-commit-test"
-			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				calls++
+				if outcome == "retry" {
+					if calls == 1 {
+						repo.WriteFile("main.go", "package main\n// fixed\n")
+					} else {
+						assert.Contains(t, prompt, `- "main.go"`)
+						assert.NotContains(t, prompt, "private-notes.py")
+					}
+				}
+				if outcome == "restored" {
+					repo.Run("restore", "main.go")
+				}
+				if outcome == "snapshot error" {
+					repo.WriteFile(".git/index", "invalid")
+				}
 				if committed {
 					repo.CommitFile("main.go", "package main\n// fixed\n", "Fix duplicate code")
 				}
@@ -163,7 +185,22 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				err = runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts)
 			})
 			require.NoError(t, err)
-			if committed {
+			if outcome == "retry" {
+				require.Equal(t, 2, calls)
+			} else {
+				require.Equal(t, 1, calls)
+			}
+			if outcome == "restored" {
+				assert.Contains(t, confirmation, "working tree is clean")
+				assert.NotContains(t, confirmation, "not committed")
+				assert.NotContains(t, confirmation, "No changes")
+			}
+			if outcome == "snapshot error" {
+				assert.Contains(t, confirmation, "snapshot after fix:")
+			}
+			if !committed {
+				assert.Equal(t, before, repo.HeadSHA())
+			} else {
 				assert.NotEqual(t, before, repo.HeadSHA())
 			}
 			assert.GreaterOrEqual(t, atomic.LoadInt32(&state.JobsCount), int32(2))

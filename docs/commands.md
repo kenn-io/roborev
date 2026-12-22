@@ -1027,7 +1027,7 @@ changes nothing, the review stays open with a comment containing the agent's
 report, unless the agent reports that every finding is below the minimum
 severity. A commit, a change to a tracked file (even one with uncommitted
 edits), or adding or removing an untracked file that Git doesn't ignore counts
-as a change. Further edits to files that were already untracked go undetected.
+as a change. Edits to existing untracked files count, too.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including

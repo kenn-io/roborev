@@ -317,7 +317,7 @@ func TestBuildGenericCommitPromptWithCommitMetadata(t *testing.T) {
 		CoAuthors: []string{"Reviewer One <one@example.com>"},
 	}
 
-	prompt := buildGenericCommitPromptWithMetadata(metadata, "")
+	prompt := buildGenericCommitPromptWithMetadata(metadata, "", "")
 
 	assert.Contains(t, prompt, "## Commit Metadata")
 	assert.Contains(t, prompt, "Use this commit author: `Fix Author <fix-author@example.com>`")
@@ -1883,9 +1883,123 @@ func TestFixJobDirectExistingEdits(t *testing.T) {
 	}
 }
 
-type editingSessionAgent struct{ *agent.TestAgent }
+func TestRunFixStep_UncommittedChanges(t *testing.T) {
+	for _, outcome := range []string{"restored", "snapshot error", "other edits remain", "hidden untracked"} {
+		t.Run(outcome, func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"file": "base"})
+			hidden := outcome == "hidden untracked"
+			if hidden {
+				repo.Run("config", "status.showUntrackedFiles", "no")
+			} else {
+				repo.WriteFile("file", "mine")
+			}
+			if outcome == "other edits remain" {
+				repo.WriteFile("notes", "mine")
+			}
+			calls := 0
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				calls++
+				if calls == 1 {
+					if outcome == "snapshot error" {
+						repo.WriteFile(".git/index", "invalid")
+					} else if hidden {
+						repo.WriteFile("new.txt", "fix")
+					} else {
+						repo.Run("restore", "file")
+					}
+				}
+				return "", nil
+			}}
+			ts, _ := newMockServer(t, MockServerOpts{})
+			patchServerAddr(t, ts.URL)
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&out)
+			tracker := &fixSessionTracker{base: ag, out: io.Discard}
+			result, err := runFixStep(t.Context(), cmd, tracker, fixOptions{}, ts.URL, false, fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			require.NoError(t, err)
+			assert := assert.New(t)
+			assert.False(result.NoChanges)
+			assert.False(result.CommitCreated)
+			if outcome == "snapshot error" {
+				assert.Contains(out.String(), "snapshot after fix:")
+				return
+			}
+			assert.Equal(outcome != "restored", strings.Contains(out.String(), "Changes were made but not committed"))
+			if hidden {
+				assert.Equal(2, calls)
+			} else {
+				assert.Equal(1, calls)
+				if outcome == "restored" {
+					assert.NotContains(buildFixOutcomeResponse(result, "fix", "guidelines"), "left uncommitted")
+				}
+			}
+		})
+	}
+}
 
-func (a editingSessionAgent) Review(ctx context.Context, root, sha, prompt string, out io.Writer) (string, error) {
+func TestFixJobDirect_CommitScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, path      string
+		existing, retry bool
+	}{
+		{"new file", "new.txt", false, true},
+		{"shared file", "file", true, true},
+		{"submodule edit", "sub", true, true},
+		{"stage only", "file", true, false},
+		{"stage nested repo", "nested", true, false},
+		{"submodule", "sub", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"file": "base"})
+			repo.WriteFile("private-notes.py", "notes")
+			if tc.name == "stage nested repo" {
+				sub := createTestRepo(t, map[string]string{"a": "base"})
+				repo.Run("clone", sub.Dir, tc.path)
+			} else if tc.path == "sub" {
+				sub := createTestRepo(t, map[string]string{"a": "base"})
+				sub.CommitFile("b", "more", "second")
+				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
+				repo.Run("commit", "-m", "add submodule")
+				repo.WriteFile("sub/notes", "notes")
+			} else if tc.existing {
+				repo.WriteFile(tc.path, "mine")
+			}
+			var prompts []string
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				prompts = append(prompts, prompt)
+				if len(prompts) == 1 {
+					switch tc.name {
+					case "submodule":
+						repo.Run("-C", "sub", "checkout", "HEAD^")
+					case "stage only", "stage nested repo":
+						repo.Run("add", tc.path)
+					case "submodule edit":
+						repo.WriteFile("sub/notes", "edited")
+					default:
+						repo.WriteFile(tc.path, "fix")
+					}
+				}
+				return "", nil
+			}}
+			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			require.NoError(t, err)
+			assert.Equal(t, !tc.retry, result.NoChanges)
+			if !tc.retry {
+				require.Len(t, prompts, 1)
+				return
+			}
+			require.Len(t, prompts, 2)
+			assert.Contains(t, prompts[1], fmt.Sprintf("%q", tc.path))
+			assert.NotContains(t, prompts[1], "private-notes.py")
+			assert.Equal(t, tc.existing, strings.Contains(prompts[1], "leave the earlier ones uncommitted"))
+		})
+	}
+}
+
+type editingTestAgent struct{ *agent.TestAgent }
+
+func (a editingTestAgent) Review(ctx context.Context, root, sha, prompt string, out io.Writer) (string, error) {
 	if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("uncommitted"), 0o644); err != nil {
 		return "", err
 	}
@@ -1896,8 +2010,7 @@ func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.Run("commit", "--allow-empty", "-m", "base")
 	dir := repo.Dir
-
-	tester := editingSessionAgent{agent.NewTestAgent()}
+	tester := editingTestAgent{agent.NewTestAgent()}
 	capture := agent.NewSessionCaptureWriter(io.Discard, nil, nil)
 
 	_, err := fixJobDirect(t.Context(), fixJobParams{
