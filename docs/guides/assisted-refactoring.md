@@ -313,10 +313,10 @@ In `--per-file` mode, each job includes a `file` field:
 
 ## Large File Handling
 
-When the prompt exceeds the size limit (default 200 KB), roborev gives the
-agent paths to the files you named. With `--branch`, it saves the prompt
-to a file so the agent reads the selected commit's code even if you have
-another branch checked out.
+When the prompt exceeds the size limit (default 200 KB), roborev gives the agent
+paths to the files you named. With `--branch`, it saves the prompt to a file so
+the agent reads the selected commit's code even if you have another branch
+checked out.
 
 Configure the limit in `config.toml`:
 
