@@ -540,3 +540,32 @@ func isolateCLIErrorGlobals(t *testing.T) {
 		verbose, fromSkill = oldVerbose, oldFromSkill
 	})
 }
+
+func TestCLIReportRejectsPositionalArgs(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	for _, name := range []string{"summary", "insights"} {
+		t.Run(name, func(t *testing.T) {
+			root := newRootCmd()
+			cmd, _, err := root.Find([]string{"report", name})
+			require.NoError(t, err)
+			cmd.RunE = func(*cobra.Command, []string) error {
+				t.Fatal("report ran with a positional argument")
+				return nil
+			}
+			var stderr strings.Builder
+			root.SetErr(&stderr)
+			require.Equal(t, 2, executeCLI(root, []string{"report", name, "project", "--json"}))
+			var envelope struct {
+				Error struct {
+					Code     string `json:"code"`
+					ExitCode int    `json:"exit_code"`
+					Hint     string `json:"hint"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stderr.String()), &envelope))
+			assert.Equal(t, "usage", envelope.Error.Code)
+			assert.Equal(t, 2, envelope.Error.ExitCode)
+			assert.Contains(t, envelope.Error.Hint, "--repo")
+		})
+	}
+}

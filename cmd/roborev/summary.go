@@ -33,6 +33,7 @@ func summaryCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "summary",
+		Args:  reportNoArgs,
 		Short: "Show aggregate review statistics",
 		Long: `Show aggregate review statistics from existing data.
 
@@ -675,4 +676,15 @@ func printMemberFindingSummary(cmd *cobra.Command, stats *storage.MemberStats) {
 	_ = w.Flush()
 	cmd.Println("  Cited/Agreed count synthesis citations (volume, not confirmed outcomes); multi-member findings count under each citing member.")
 	cmd.Println()
+}
+
+func reportNoArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	return &exitError{
+		code: 2, kind: "usage",
+		cause: fmt.Errorf("%s takes no positional arguments", cmd.CommandPath()),
+		hint:  "use --repo <path> to select a repository",
+	}
 }
