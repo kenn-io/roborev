@@ -498,8 +498,8 @@ func TestRepoNestedStoredPath(t *testing.T) {
 			command.SetArgs([]string{"rename", nested, "retired"})
 			err := command.Execute()
 			if tc.want == "" {
-				require.ErrorContains(t, err, nested)
-				assert.True(t, strings.HasSuffix(err.Error(), "at "+root), err.Error())
+				require.ErrorContains(t, err, fmt.Sprintf("temporarily rename %s on disk", nested))
+				assert.True(t, strings.HasSuffix(err.Error(), "pass "+root), err.Error())
 			} else {
 				require.NoError(t, err)
 			}

@@ -74,7 +74,12 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 		return nil, err
 	}
 	if exact.Repo.ID != enclosing.Repo.ID {
-		return nil, fmt.Errorf("stored repository %q at %s conflicts with enclosing Git repository %q at %s", exact.Repo.Name, exact.Repo.RootPath, enclosing.Repo.Name, enclosing.Repo.RootPath)
+		return nil, fmt.Errorf("%s is stored as repository %q, but Git now resolves it to repository %q at %s\n"+
+			"To select %q, temporarily rename %s on disk and retry with the same path.\n"+
+			"To select %q, pass %s",
+			exact.Repo.RootPath, exact.Repo.Name, enclosing.Repo.Name, enclosing.Repo.RootPath,
+			exact.Repo.Name, exact.Repo.RootPath,
+			enclosing.Repo.Name, enclosing.Repo.RootPath)
 	}
 	return exact, nil
 }
@@ -208,6 +213,7 @@ func repoShowCmd() *cobra.Command {
 
 The argument can be either the repository path or its display name.
 When given a path inside a repository, it resolves to the repo root.
+If an absolute path is stored as a different repository, the command stops.
 
 Examples:
   roborev repo show my-project
@@ -277,7 +283,8 @@ When to use rename vs move vs merge:
     (e.g., after renaming a directory, you'll have both old and new entries)
 
 The first argument can be either:
-  - The repository path (absolute or relative, resolves to repo root)
+  - The repository path (absolute or relative, resolves to repo root).
+    If an absolute path is stored as a different repository, the command stops.
   - The current database name
 
 Examples:
@@ -435,6 +442,7 @@ delete all associated jobs, reviews, and responses.
 
 The argument can be either the repository path or its display name.
 When given a path inside a repository, it resolves to the repo root.
+If an absolute path is stored as a different repository, the command stops.
 
 Examples:
   roborev repo delete old-project
@@ -522,6 +530,7 @@ When to use merge vs rename:
 
 Arguments can be either repository paths or database names.
 When given a path inside a repository, it resolves to the repo root.
+If an absolute path is stored as a different repository, the command stops.
 Use 'roborev repo list' to see all tracked repositories.
 
 Examples:
