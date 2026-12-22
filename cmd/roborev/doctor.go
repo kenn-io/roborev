@@ -139,16 +139,24 @@ Examples:
 }
 
 // doctorRepoRoot resolves the git root for --repo or the working directory,
-// returning "" outside a git repository.
+// returning "" only when the working directory is outside a git repository.
 func doctorRepoRoot(cmd *cobra.Command) (string, error) {
 	path, err := cmd.Flags().GetString("repo")
 	if err != nil {
 		return "", err
 	}
-	if path == "" {
-		if path, err = os.Getwd(); err != nil {
-			return "", err
+	if cmd.Flags().Changed("repo") {
+		if _, err := os.Stat(path); err != nil {
+			return "", validationErr(cmd, err)
 		}
+		root, err := findRepoRootFrom(path)
+		if err != nil {
+			return "", validationErr(cmd, fmt.Errorf("%s: %w", path, err))
+		}
+		return root, nil
+	}
+	if path, err = os.Getwd(); err != nil {
+		return "", err
 	}
 	root, err := findRepoRootFrom(path)
 	if err != nil {

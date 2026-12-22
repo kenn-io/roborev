@@ -40,6 +40,9 @@ Examples:
   roborev cost --since 30d         # Last 30 days
   roborev cost --json              # Structured output for scripting`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("repo") && repoPath == "" {
+				return validationErr(cmd, fmt.Errorf("--repo cannot be empty"))
+			}
 			ctx := cmd.Context()
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
@@ -53,10 +56,6 @@ Examples:
 					return fmt.Errorf("not in a git repo; use --all for all repos or --repo to specify one")
 				}
 				repoPath = root
-			} else if repoPath != "" {
-				if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-					repoPath = root
-				}
 			}
 
 			params := generated.GetCostQuery{}
@@ -71,13 +70,29 @@ Examples:
 			}
 
 			client := ep.APIClient(10 * time.Second)
-			resp, err := client.GetCostRaw(cmd.Context(), &generated.GetCostRequestOptions{Query: &params})
-			if err != nil {
-				return fmt.Errorf("failed to connect to daemon: %w", err)
+			fetch := func() (storage.CostAggregate, error) {
+				resp, err := client.GetCostRaw(cmd.Context(), &generated.GetCostRequestOptions{Query: &params})
+				if err != nil {
+					return storage.CostAggregate{}, fmt.Errorf("failed to connect to daemon: %w", err)
+				}
+				return decodeDaemonResponse[storage.CostAggregate](resp, "fetch cost")
 			}
-			cost, err := decodeDaemonResponse[storage.CostAggregate](resp, "fetch cost")
+			cost, err := fetch()
 			if err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("repo") && cost.JobsTotal == 0 {
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
+				}
+				if root != repoPath {
+					params.Repo = []string{root}
+					cost, err = fetch()
+					if err != nil {
+						return err
+					}
+				}
 			}
 
 			if jsonOutput {

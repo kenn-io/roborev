@@ -45,6 +45,17 @@ func (b *HTTPBackend) Status(ctx context.Context) (*storage.DaemonStatus, error)
 	return &status, nil
 }
 
+func (b *HTTPBackend) GetRepo(ctx context.Context, path string) (*storage.Repo, error) {
+	params := url.Values{"identifier": {path}, "by_path": {"true"}}
+	var body storage.RepoStats
+	if err := b.getJSON(func(api *roborevclient.Client) (*http.Response, error) {
+		return api.GetRepoRaw(ctx, nil, roborevclient.WithQuery(params))
+	}, &body); err != nil {
+		return nil, err
+	}
+	return body.Repo, nil
+}
+
 func (b *HTTPBackend) ListRepos(ctx context.Context, q ReposQuery) ([]storage.RepoWithCount, error) {
 	params := url.Values{}
 	if q.Prefix != "" {

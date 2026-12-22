@@ -21,6 +21,7 @@ type Backend interface {
 	Snooze(context.Context, SnoozeInput) (SnoozeOutput, error)
 	CompleteFix(context.Context, uuid.UUID) error
 	Status(context.Context) (*storage.DaemonStatus, error)
+	GetRepo(context.Context, string) (*storage.Repo, error)
 	ListRepos(context.Context, ReposQuery) ([]storage.RepoWithCount, error)
 	ListBranches(ctx context.Context, repoPath string) ([]storage.BranchWithCount, error)
 	ListJobs(context.Context, JobsQuery) (JobsPage, error)

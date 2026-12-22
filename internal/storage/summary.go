@@ -132,7 +132,7 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 		opts.AsOf = time.Now()
 	}
 	if opts.RepoPath != "" {
-		opts.RepoPath = normalizeRepoPathBestEffort(opts.RepoPath)
+		opts.RepoPath = normalizeStoredRepoPath(opts.RepoPath)
 	}
 
 	// This storage API has no caller context yet.

@@ -565,7 +565,8 @@ func TestDoctorCommandJSONFailsOnBrokenConfig(t *testing.T) {
 	cmd.SilenceUsage = true // the root command sets this in production
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--json", "--repo", t.TempDir()})
+	t.Chdir(t.TempDir())
+	cmd.SetArgs([]string{"--json"})
 	err = cmd.Execute()
 
 	exitErr, ok := errors.AsType[*exitError](err)
@@ -859,4 +860,29 @@ func TestDoctorGlobalConfigAuthKeySource(t *testing.T) {
 	require.NotEmpty(t, checks)
 	assert.Equal(t, doctorFail, checks[0].Status)
 	assert.Contains(t, strings.Join(checks[0].Details, " "), "ROBOREV_AUTH_KEY")
+}
+
+func TestDoctorExplicitRepo(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	outside := t.TempDir()
+	for _, path := range []string{"", outside, filepath.Join(repo.Root, "missing")} {
+		root := newRootCmd()
+		var stderr, stdout bytes.Buffer
+		root.SetErr(&stderr)
+		root.SetOut(&stdout)
+		require.Equal(t, 4, executeCLI(root, []string{"doctor", "--json", "--repo", path}), stderr.String())
+		assert.Empty(t, stdout.String())
+		var failure struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(stderr.Bytes(), &failure))
+		assert.Contains(t, failure.Error.Message, path)
+	}
+	cmd := doctorCmd()
+	require.NoError(t, cmd.Flags().Set("repo", repo.Root))
+	path, err := doctorRepoRoot(cmd)
+	require.NoError(t, err)
+	assert.Equal(t, repo.Root, path)
 }

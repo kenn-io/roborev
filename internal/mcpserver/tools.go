@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -67,13 +69,13 @@ type listBranchesOutput struct {
 }
 
 type listJobsInput struct {
-	RepoPath string `json:"repo_path,omitempty" jsonschema:"repository root_path from roborev_list_repos"`
-	Branch   string `json:"branch,omitempty" jsonschema:"branch name at enqueue time"`
-	Status   string `json:"status,omitempty" jsonschema:"queued, running, done, failed, canceled, applied, rebased, or skipped"`
-	JobType  string `json:"job_type,omitempty" jsonschema:"review, range, dirty, task, compact, or fix"`
-	Closed   *bool  `json:"closed,omitempty" jsonschema:"true for addressed reviews, false for open reviews"`
-	Limit    int    `json:"limit,omitempty" jsonschema:"maximum rows to return; default 50, max 500"`
-	Cursor   string `json:"cursor,omitempty" jsonschema:"next_cursor from a previous page"`
+	RepoPath *string `json:"repo_path,omitempty" jsonschema:"registered repository root or an absolute path inside its checkout or linked worktree"`
+	Branch   string  `json:"branch,omitempty" jsonschema:"branch name at enqueue time"`
+	Status   string  `json:"status,omitempty" jsonschema:"queued, running, done, failed, canceled, applied, rebased, or skipped"`
+	JobType  string  `json:"job_type,omitempty" jsonschema:"review, range, dirty, task, compact, or fix"`
+	Closed   *bool   `json:"closed,omitempty" jsonschema:"true for addressed reviews, false for open reviews"`
+	Limit    int     `json:"limit,omitempty" jsonschema:"maximum rows to return; default 50, max 500"`
+	Cursor   string  `json:"cursor,omitempty" jsonschema:"next_cursor from a previous page"`
 }
 
 type jobRow struct {
@@ -375,10 +377,33 @@ func (s *Server) listRepos(ctx context.Context, in listReposInput) (listReposOut
 	return listReposOutput{Repos: repos}, nil
 }
 
+func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, error) {
+	absolute := filepath.IsAbs(path) || storage.IsWindowsAbsPath(path)
+	repo, err := s.backend.GetRepo(ctx, path)
+	if absolute && errorCode(err) == ErrorCodeNotFound {
+		if root, gitErr := gitrepo.MainRoot(ctx, path); gitErr == nil && root != path {
+			repo, err = s.backend.GetRepo(ctx, root)
+		}
+	}
+	// The daemon reads a relative path against its own directory, not the
+	// caller's, so only a stored root such as a synced identity may be relative.
+	if !absolute && (errorCode(err) == ErrorCodeNotFound || err == nil && repo.RootPath != path) {
+		return "", NewError(ErrorCodeInvalidArgument, "repo_path must be an absolute path")
+	}
+	if err != nil {
+		return "", err
+	}
+	return repo.RootPath, nil
+}
+
 func (s *Server) listBranches(ctx context.Context, in listBranchesInput) (listBranchesOutput, error) {
 	repoPath := strings.TrimSpace(in.RepoPath)
 	if repoPath == "" {
 		return listBranchesOutput{}, NewError(ErrorCodeInvalidArgument, "repo_path is required")
+	}
+	repoPath, err := s.resolveRepoPath(ctx, repoPath)
+	if err != nil {
+		return listBranchesOutput{}, err
 	}
 	branches, err := s.backend.ListBranches(ctx, repoPath)
 	if err != nil {
@@ -398,17 +423,37 @@ func (s *Server) listJobs(ctx context.Context, in listJobsInput) (listJobsOutput
 	case limit > maxJobLimit:
 		limit = maxJobLimit
 	}
-	page, err := s.backend.ListJobs(ctx, JobsQuery{
-		RepoPath: strings.TrimSpace(in.RepoPath),
+	var path string
+	if in.RepoPath != nil {
+		if path = strings.TrimSpace(*in.RepoPath); path == "" {
+			return listJobsOutput{}, NewError(ErrorCodeInvalidArgument, "repo_path must not be empty; omit it to list every repository")
+		}
+	}
+	query := JobsQuery{
+		RepoPath: path,
 		Branch:   strings.TrimSpace(in.Branch),
 		Status:   strings.TrimSpace(in.Status),
 		JobType:  strings.TrimSpace(in.JobType),
 		Closed:   in.Closed,
 		Limit:    limit,
 		Cursor:   strings.TrimSpace(in.Cursor),
-	})
+	}
+	page, err := s.backend.ListJobs(ctx, query)
 	if err != nil {
 		return listJobsOutput{}, err
+	}
+	if path != "" && len(page.Jobs) == 0 {
+		root, err := s.resolveRepoPath(ctx, path)
+		if err != nil {
+			return listJobsOutput{}, err
+		}
+		if root != path {
+			query.RepoPath = root
+			page, err = s.backend.ListJobs(ctx, query)
+			if err != nil {
+				return listJobsOutput{}, err
+			}
+		}
 	}
 	out := listJobsOutput{
 		Jobs:       make([]jobRow, 0, len(page.Jobs)),

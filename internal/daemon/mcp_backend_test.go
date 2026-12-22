@@ -665,3 +665,102 @@ func TestMCPSearchReportsAmbiguousRepoPathsThroughBothBackends(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPJobRepoPaths(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	sub := filepath.Join(repo.Root, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	nested := filepath.Join(repo.Root, "nested")
+	require.NoError(t, os.Mkdir(nested, 0o755))
+	const synced = "github.com/org/synced"
+	wt := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "--detach", wt)
+	// The daemon runs inside a registered repository that relative paths must not reach.
+	t.Chdir(repo.Root)
+	for _, transport := range []string{"http", "stdio-backend"} {
+		t.Run(transport, func(t *testing.T) {
+			server, db := newMCPTestServer(t, true)
+			job := seedCompletedReview(t, db, repo.Root)
+			nestedRepo, err := db.GetOrCreateRepo(nested)
+			require.NoError(t, err)
+			syncedID, err := db.GetOrCreateRepoByIdentity(synced, "")
+			require.NoError(t, err)
+			want := map[string]int64{sub: job.ID, wt: job.ID}
+			for path, id := range map[string]int64{nested: nestedRepo.ID, synced: syncedID} {
+				seed, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: id, GitRef: "HEAD", Branch: "stored", Agent: "test"})
+				require.NoError(t, err)
+				want[path] = seed.ID
+			}
+			api := httptest.NewServer(server.httpServer.Handler)
+			t.Cleanup(api.Close)
+			endpoint := api.URL + mcpserver.HTTPPath
+			if transport == "stdio-backend" {
+				bridge := mcpserver.New(mcpserver.NewHTTPBackend(api.URL, api.Client()), "test", nil)
+				httpBridge := httptest.NewServer(bridge.HTTPHandler())
+				t.Cleanup(httpBridge.Close)
+				endpoint = httpBridge.URL + mcpserver.HTTPPath
+			}
+			client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+			session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: endpoint, DisableStandaloneSSE: true}, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = session.Close() })
+
+			list := func(tool, path string) *mcp.CallToolResult {
+				t.Helper()
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"repo_path": path}})
+				require.NoError(t, err)
+				return result
+			}
+			for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
+				failure := list(tool, filepath.Join(repo.Root, "missing"))
+				require.True(t, failure.IsError)
+				assert.Contains(t, failure.Content[0].(*mcp.TextContent).Text, mcpserver.ErrorCodeNotFound)
+			}
+			if transport == "http" {
+				for _, tool := range []string{"roborev_list_jobs", "roborev_list_branches"} {
+					paths := []string{".", "sub"}
+					if tool == "roborev_list_jobs" {
+						paths = append(paths, "   ")
+					}
+					for _, path := range paths {
+						failure := list(tool, path)
+						if !assert.True(t, failure.IsError, "%s %q", tool, path) {
+							continue
+						}
+						assert.Contains(t, failure.Content[0].(*mcp.TextContent).Text, mcpserver.ErrorCodeInvalidArgument)
+					}
+				}
+				padded := list("roborev_list_branches", " "+repo.Root+"\n")
+				assert.False(t, padded.IsError, padded.Content)
+				all, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "roborev_list_jobs"})
+				require.NoError(t, err)
+				require.False(t, all.IsError, all.Content)
+				var every struct {
+					Jobs []storage.ReviewJob `json:"jobs"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(all.Content[0].(*mcp.TextContent).Text), &every))
+				assert.Len(t, every.Jobs, 3)
+			}
+			for path, id := range want {
+				if transport == "stdio-backend" && path != sub {
+					continue
+				}
+				branches := list("roborev_list_branches", path)
+				require.False(t, branches.IsError, branches.Content)
+				branch := "main"
+				if id != job.ID {
+					branch = "stored"
+				}
+				assert.Contains(t, branches.Content[0].(*mcp.TextContent).Text, branch)
+				result := list("roborev_list_jobs", path)
+				require.False(t, result.IsError, result.Content)
+				var out struct {
+					Jobs []storage.ReviewJob `json:"jobs"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &out))
+				require.Len(t, out.Jobs, 1)
+				assert.Equal(t, id, out.Jobs[0].ID)
+			}
+		})
+	}
+}

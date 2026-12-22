@@ -53,6 +53,9 @@ Examples:
   roborev list --limit 5              # Show at most 5 jobs`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("repo") && repoPath == "" {
+				return validationErr(cmd, fmt.Errorf("--repo cannot be empty"))
+			}
 			if branch != "" && allBranches {
 				return usageErr(cmd, fmt.Errorf("--branch and --all-branches are mutually exclusive"))
 			}
@@ -86,12 +89,6 @@ Examples:
 			}
 			if repoPath == "" && !ep.IsRemote() {
 				if root, err := gitrepo.MainRoot(ctx, "."); err == nil {
-					repoPath = root
-				}
-			} else if repoPath != "" {
-				// Normalize explicit --repo to main repo root so worktree
-				// paths match the daemon's stored repo path.
-				if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
 					repoPath = root
 				}
 			}
@@ -146,16 +143,33 @@ Examples:
 			params.Limit = new(int64(limit))
 
 			client := ep.APIClient(5 * time.Second)
-			resp, err := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &params})
-			if err != nil {
-				return fmt.Errorf("failed to connect to daemon (is it running?)")
-			}
-			jobsResp, err := decodeDaemonResponse[struct {
+			type jobsPage struct {
 				Jobs    []storage.ReviewJob `json:"jobs"`
 				HasMore bool                `json:"has_more"`
-			}](resp, "list jobs")
+			}
+			fetch := func() (jobsPage, error) {
+				resp, err := client.ListJobsRaw(cmd.Context(), &generated.ListJobsRequestOptions{Query: &params})
+				if err != nil {
+					return jobsPage{}, fmt.Errorf("failed to connect to daemon (is it running?)")
+				}
+				return decodeDaemonResponse[jobsPage](resp, "list jobs")
+			}
+			jobsResp, err := fetch()
 			if err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("repo") && len(jobsResp.Jobs) == 0 {
+				root, err := resolveKnownRepo(cmd, ep, repoPath)
+				if err != nil {
+					return err
+				}
+				if root != repoPath {
+					params.Repo = []string{root}
+					jobsResp, err = fetch()
+					if err != nil {
+						return err
+					}
+				}
 			}
 
 			if jsonOutput {

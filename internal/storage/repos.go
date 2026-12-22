@@ -20,7 +20,7 @@ func invalidateJobIdentitySourceBackfill(tx *sql.Tx) error {
 }
 
 func normalizeRepoPath(rootPath string) (string, error) {
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return normalizeStoredRepoPath(rootPath), nil
 	}
 
@@ -32,7 +32,7 @@ func normalizeRepoPath(rootPath string) (string, error) {
 }
 
 func normalizeStoredRepoPath(rootPath string) string {
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return strings.ReplaceAll(rootPath, `\`, "/")
 	}
 	return rootPath
@@ -43,7 +43,7 @@ func normalizeRepoPathBestEffort(rootPath string) string {
 	if err == nil {
 		return normalized
 	}
-	if isWindowsAbsPath(rootPath) {
+	if IsWindowsAbsPath(rootPath) {
 		return strings.ReplaceAll(rootPath, `\`, "/")
 	}
 	return filepath.ToSlash(rootPath)
@@ -56,7 +56,8 @@ func normalizeRepoPathPrefix(prefix string) string {
 	return strings.TrimRight(normalizeRepoPathBestEffort(prefix), "/")
 }
 
-func isWindowsAbsPath(p string) bool {
+// IsWindowsAbsPath recognizes absolute drive paths even on non-Windows hosts.
+func IsWindowsAbsPath(p string) bool {
 	return len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
@@ -165,12 +166,18 @@ func (db *DB) GetOrCreateRepo(rootPath string, identity ...string) (*Repo, error
 
 // GetRepoByPath returns a repo by its path
 func (db *DB) GetRepoByPath(rootPath string) (*Repo, error) {
+	// Synced repositories can have an identity instead of an absolute path.
+	const query = "SELECT " + repoColumns + " FROM repos WHERE root_path = ?"
+	repo, err := scanRepo(db.QueryRow(query, rootPath))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return repo, err
+	}
 	absPath, err := normalizeRepoPath(rootPath)
 	if err != nil {
 		return nil, err
 	}
 
-	return scanRepo(db.QueryRow("SELECT "+repoColumns+" FROM repos WHERE root_path = ?", absPath))
+	return scanRepo(db.QueryRow(query, absPath))
 }
 
 // RepoWithCount represents a repo with its total job count

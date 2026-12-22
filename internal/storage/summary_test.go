@@ -201,21 +201,32 @@ func TestGetSummary_RepoFilter(t *testing.T) {
 	assert.Equal(t, 2, s.Overview.Total)
 }
 
-func TestGetSummary_RepoFilterNormalizesWindowsSeparators(t *testing.T) {
+func TestGetSummary_RepoFilterPaths(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 
-	repo := createRepo(t, db, `C:\Users\dev\Projects\repo`)
+	const windows = `C:\Users\dev\Projects\repo`
+	repo := createRepo(t, db, windows)
 	commit := createCommit(t, db, repo.ID, "aaa111")
 	enqueueJob(t, db, repo.ID, commit.ID, "aaa111")
 
-	s, err := db.GetSummary(SummaryOptions{
-		RepoPath: `C:\Users\dev\Projects\repo`,
-		Since:    time.Now().Add(-1 * time.Hour),
-	})
+	const identity = "github.com/org/synced"
+	repoID, err := db.GetOrCreateRepoByIdentity(identity, "")
 	require.NoError(t, err)
-	assert.Equal(t, "C:/Users/dev/Projects/repo", s.RepoPath)
-	assert.Equal(t, 1, s.Overview.Total)
+	_, err = db.EnqueueJob(EnqueueOpts{RepoID: repoID, GitRef: "HEAD", Agent: "test"})
+	require.NoError(t, err)
+
+	for _, tc := range []struct{ name, path, want string }{
+		{"windows", windows, "C:/Users/dev/Projects/repo"},
+		{"synced", identity, identity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := db.GetSummary(SummaryOptions{RepoPath: tc.path, Since: time.Now().Add(-time.Hour)})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, s.RepoPath)
+			assert.Equal(t, 1, s.Overview.Total)
+		})
+	}
 }
 
 func TestGetSummary_BranchFilter(t *testing.T) {
