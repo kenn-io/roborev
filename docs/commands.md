@@ -1854,7 +1854,8 @@ roborev analyze security ./...                     # Security-focused analysis
 roborev analyze --list                             # List analysis types
 ```
 
-With `--fix`, the analysis job closes when roborev detects changes and stays open otherwise.
+With `--fix`, the analysis job closes when roborev detects changes and stays
+open otherwise.
 
 | Flag | Description |
 |------|-------------|
