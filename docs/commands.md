@@ -1033,10 +1033,13 @@ With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
 ones whose findings the agent skipped.
 
-If roborev can't queue a review of the fix commit, it leaves the original
-reviews open and comments on each with the commit ID. If the fix commit is
-excluded from reviews, or reviews are paused for the repository, no review is
-queued and the original reviews still close.
+Without the roborev commit hook, if `fix` can't queue a review of the fix commit,
+it leaves the original reviews open and comments on each with the commit ID.
+With the hook, `fix` closes the original reviews. If the hook can't queue the
+review, it prints a warning and retries on the next commit or push, except on a
+detached HEAD, where it can't retry. If the fix commit is excluded from reviews,
+or reviews are paused for the repository, no review is queued and the original
+reviews still close.
 
 ```bash
 roborev fix                        # Fix all open reviews on this branch
