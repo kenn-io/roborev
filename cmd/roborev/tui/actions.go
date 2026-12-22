@@ -477,7 +477,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 	if len(dirty) > 0 {
 		return applyPatchResultMsg{
 			jobID: jobID,
-			err:   fmt.Errorf("uncommitted changes in patch files: %s — stash or commit first", strings.Join(dirty, ", ")),
+			err:   fmt.Errorf("local changes in patch files: %s — commit or `git stash -a -- <files>` first", strings.Join(dirty, ", ")),
 		}
 	}
 
@@ -624,25 +624,23 @@ func gitPaths(ctx context.Context, repoPath string, args ...string) ([]string, e
 
 // dirtyPatchFiles returns the subset of files that have uncommitted changes.
 func dirtyPatchFiles(ctx context.Context, repoPath string, files []string) ([]string, error) {
-	// Use raw paths so Git's quoting doesn't hide matches with patchFiles.
-	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "diff", "--name-only", "-z", "HEAD", "--")
+	if len(files) == 0 {
+		return nil, nil
+	}
+	args := []string{"-C", repoPath, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--"}
+	cmd := procutil.CommandContext(ctx, "git", append(args, files...)...)
+	cmd.Env = append(cmd.Environ(), "GIT_LITERAL_PATHSPECS=1")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git diff: %w", procutil.WithStderr(err))
+		return nil, fmt.Errorf("git status: %w", procutil.WithStderr(err))
 	}
-	dirty := map[string]bool{}
-	for path := range strings.SplitSeq(string(out), "\x00") {
-		if path != "" {
-			dirty[path] = true
+	var dirty []string
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		if len(entry) > 3 {
+			dirty = append(dirty, entry[3:]) // Skip the XY status and space.
 		}
 	}
-	var overlap []string
-	for _, f := range files {
-		if dirty[f] {
-			overlap = append(overlap, f)
-		}
-	}
-	return overlap, nil
+	return dirty, nil
 }
 
 // patchFiles extracts the list of file paths touched by a unified diff.
