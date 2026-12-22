@@ -1457,15 +1457,10 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 
 func TestHandleEnqueueRangeFromRootCommitSHA256(t *testing.T) {
 	repoDir := t.TempDir()
-	for _, args := range [][]string{
-		{"init", "--object-format=sha256"},
-		{"config", "user.name", "Test"},
-		{"config", "user.email", "test@example.com"},
-		{"commit", "--allow-empty", "-m", "root"},
-	} {
-		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", repoDir}, args...)...).CombinedOutput()
-		require.NoError(t, err, "%v: %s", args, out)
-	}
+	runGit(t, repoDir, "init", "--object-format=sha256")
+	runGit(t, repoDir, "config", "user.name", "Test")
+	runGit(t, repoDir, "config", "user.email", "test@example.com")
+	runGit(t, repoDir, "commit", "--allow-empty", "-m", "root")
 	checkRangeFromRootCommit(t, repoDir)
 }
 
@@ -1479,14 +1474,8 @@ func checkRangeFromRootCommit(t *testing.T, repoDir string) {
 	// Add a second commit so we have a range
 	testFile := filepath.Join(repoDir, "second.txt")
 	require.NoError(t, os.WriteFile(testFile, []byte("second"), 0o644))
-	for _, args := range [][]string{
-		{"git", "-C", repoDir, "add", "."},
-		{"git", "-C", repoDir, "commit", "-m", "second"},
-	} {
-		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%v: %s", args, out)
-	}
+	runGit(t, repoDir, "add", ".")
+	runGit(t, repoDir, "commit", "-m", "second")
 	endSHA, err := gitpkg.ResolveSHA(repoDir, "HEAD")
 	require.NoError(t, err, "resolve end SHA")
 
@@ -1508,9 +1497,8 @@ func checkRangeFromRootCommit(t *testing.T, repoDir string) {
 	testutil.DecodeJSON(t, w, &job)
 
 	// The stored range should use the empty tree SHA as the start
-	tree, err := exec.CommandContext(t.Context(), "git", "-C", repoDir, "hash-object", "-t", "tree", "--stdin").Output()
-	require.NoError(t, err)
-	expectedRef := strings.TrimSpace(string(tree)) + ".." + endSHA
+	tree := runGit(t, repoDir, "hash-object", "-t", "tree", "--stdin")
+	expectedRef := strings.TrimSpace(tree) + ".." + endSHA
 	assert.Equal(t, expectedRef, job.GitRef)
 }
 

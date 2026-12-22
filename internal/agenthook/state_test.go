@@ -446,6 +446,17 @@ func TestFindOpenFailedReviewJobsBatchesDistinctRanges(t *testing.T) {
 	assert.LessOrEqual(t, gitCalls(), 10, "three data commands plus cold Git trust setup must stay independent of the number of ranges")
 }
 
+func TestFindOpenFailedReviewJobsSHA256RootRange(t *testing.T) {
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "-b", "main", "--object-format=sha256"}, ConfigureUser: true})
+	root := repo.CommitFile("root.txt", "first", "root")
+	tree := repo.Run("hash-object", "-t", "tree", "--stdin")
+	job := failedReviewJob(42, tree+".."+root)
+	job.Branch = "main"
+	got, ok := findOpenFailedReviewJobs(t.Context(), reviewSourceWithJobs(job), repo.Root, "main", root, map[string]bool{root: true})
+	require.True(t, ok)
+	require.Len(t, got, 1)
+}
+
 func TestFindOpenFailedReviewJobsRangeSemantics(t *testing.T) {
 	repo := gittest.NewRepoWithCommit(t)
 	base := repo.Head()

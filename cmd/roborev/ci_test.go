@@ -706,6 +706,17 @@ func TestDetectGitRefForForge_UsesForgeSpecificEnv(t *testing.T) {
 	assert.Equal(t, "glbase..glhead", glRef)
 }
 
+func TestTrustedCIRepoConfigRefSHA256Root(t *testing.T) {
+	dir := t.TempDir()
+	runGitForCommit(t, dir, "init", "--object-format=sha256")
+	runGitForCommit(t, dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "root")
+	tree := runGitForCommit(t, dir, "rev-parse", "HEAD^{tree}")
+
+	got, err := trustedCIRepoConfigRef(t.Context(), dir, "HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, tree, got)
+}
+
 func TestTrustedCIRepoConfigRefUsesPreReviewCommit(t *testing.T) {
 	repo := testutil.NewTestRepoWithCommit(t)
 	base := repo.HeadSHA()
