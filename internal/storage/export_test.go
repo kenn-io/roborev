@@ -880,25 +880,33 @@ func FuzzExportSubagentNonVoting(f *testing.F) {
 
 func TestExportReviewsSingleCommitPanelCommitSHA(t *testing.T) {
 	t.Parallel()
-	db := openTestDB(t)
-	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
 	sha := "cccccccccccccccccccccccccccccccccccccccc"
-	commit := createCommit(t, db, repo.ID, sha)
-	_, synthesis, err := db.EnqueuePanelRun(
-		[]EnqueueOpts{{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: "test"}},
-		EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: "test", PanelRunUUID: new(testUUID("single-commit-panel"))},
-	)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET claim_blocked = 0 WHERE id = ?`, synthesis.ID)
-	require.NoError(t, err)
-	markExportJobRunning(t, db, synthesis.ID)
-	require.NoError(t, completeReviewFixture(db, synthesis.ID, "test", "prompt", "No issues found."))
+	for _, tc := range []struct{ name, gitRef, want string }{
+		{"single commit", sha, sha},
+		{"uncommitted changes", "dirty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t)
+			repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+			commit := createCommit(t, db, repo.ID, sha)
+			_, synthesis, err := db.EnqueuePanelRun(
+				[]EnqueueOpts{{RepoID: repo.ID, CommitID: commit.ID, GitRef: tc.gitRef, Agent: "test"}},
+				EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: tc.gitRef, Agent: "test", PanelRunUUID: new(testUUID("single-commit-panel"))},
+			)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET claim_blocked = 0 WHERE id = ?`, synthesis.ID)
+			require.NoError(t, err)
+			markExportJobRunning(t, db, synthesis.ID)
+			require.NoError(t, completeReviewFixture(db, synthesis.ID, "test", "prompt", "No issues found."))
 
-	for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
-		page, err := db.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 10})
-		require.NoError(t, err)
-		require.Len(t, page.Reviews, 1)
-		assert.Equal(t, sha, derefString(page.Reviews[0].CommitSHA), profile)
+			for _, profile := range []ExportProfile{ExportProfileContent, ExportProfileMetadata} {
+				page, err := db.ExportReviews(ExportReviewsOptions{Profile: profile, Limit: 10})
+				require.NoError(t, err)
+				require.Len(t, page.Reviews, 1)
+				assert.Equal(t, tc.want, derefString(page.Reviews[0].CommitSHA), profile)
+			}
+		})
 	}
 }
 
