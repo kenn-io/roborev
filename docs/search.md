@@ -130,8 +130,9 @@ PostgreSQL sync refresh only the changed reviews right away.
 
 Changes that span multiple jobs, such as commit-level comments, repository
 remaps, and repository merges, refresh the jobs recorded in that log right away,
-without a full scan. The periodic sweep also picks up missed events. Job updates do not postpone that sweep. Synced reviews can import
-vectors from another machine; see
+without a full scan. The periodic sweep also picks up missed events. Job
+updates do not postpone that sweep. Synced reviews can import vectors from
+another machine; see
 [Shared vectors across synced machines](#shared-vectors-across-synced-machines).
 
 Lexical rows become available as mirror pages commit. A first embedding
