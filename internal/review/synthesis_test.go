@@ -655,7 +655,6 @@ func TestFormatAllFailedComment(t *testing.T) {
 		// The transient member is still labelled as a skip, the genuine one as failed.
 		assert.Contains(comment, "skipped (provider unavailable)")
 		assert.Contains(comment, "gemini: failed")
-
 	})
 }
 
