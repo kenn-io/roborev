@@ -43,6 +43,12 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 			Summary: "post-commit hook is not installed; commits are not reviewed automatically",
 			Fix:     "roborev init",
 		})
+	} else if warning := githook.IgnoredHooksWarning(env.ctx, env.repoPath); warning != "" {
+		lines := strings.Split(strings.TrimPrefix(warning, "Warning: "), "\n")
+		out = append(out, doctorCheck{
+			ID: "repo.hooks", Category: "repo", Status: doctorWarn,
+			Summary: lines[0], Details: lines[1:],
+		})
 	} else {
 		binary := ""
 		if res, err := githook.ResolveRoborevPath(""); err == nil {

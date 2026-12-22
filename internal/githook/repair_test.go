@@ -254,7 +254,7 @@ func TestIgnoredHooksWarning(t *testing.T) {
 		{"local absolute", "local", "", false, false},
 		{"tracked relative", "local", "", true, false},
 		{"global relative", "global", "", true, true},
-		{"global invokes roborev", "global", "roborev review HEAD", false, false},
+		{"global invokes roborev", "global", "roborev post-commit", false, true},
 		{"global comment", "global", "# roborev disabled", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,7 +290,7 @@ func TestIgnoredHooksWarning(t *testing.T) {
 			require.NoError(t, os.Chmod(hook, 0o755))
 			warning := IgnoredHooksWarning(t.Context(), root)
 			if tc.warn {
-				assert.Contains(t, warning, "Git won't run")
+				assert.Contains(t, warning, "Reviews may not run")
 			} else {
 				assert.Empty(t, warning)
 			}

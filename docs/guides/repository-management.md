@@ -281,19 +281,26 @@ checkout. Bare-backed worktrees keep separate records and review histories.
 ### Git Hook Maintenance
 
 A global or system `core.hooksPath` can point Git to a directory other than the
-one roborev installs into. Git then never runs roborev's hooks, and commits go
-unreviewed. `roborev init`, `roborev hook install`,
-`roborev hook install repair`, and `roborev daemon status` warn when the
-`post-commit` hook Git runs doesn't mention roborev. To get reviews, do one of
-these:
+one roborev installs into. When the directories differ, `roborev init`,
+`roborev hook install`, `roborev hook install repair`, `roborev daemon status`,
+`roborev doctor`, and `roborev quickstart` warn that reviews may not run.
+Ignore the warning if the other directory's hooks already run roborev or
+forward to this repository's hooks. Otherwise, choose one of these options:
 
 - **Use this repository's own hooks.** Run the
     `git config --local core.hooksPath` command from the warning. Hooks in the
     other directory, such as a secret scan, then stop running in this
     repository.
-- **Keep the other directory's hooks.** Add `roborev post-commit` to its
-    `post-commit` hook. The call runs in every repository that uses that
-    directory.
+- **Keep the other directory's hooks.** Add these commands to the matching
+    hooks. They run in every repository that uses that directory.
+
+    - `post-commit`: `roborev post-commit`
+    - `post-rewrite`: `roborev remap --quiet`
+    - `pre-push`: `roborev post-commit --flush-push || true`
+
+    Don't pass Git's arguments to these commands. For `post-rewrite` and
+    `pre-push`, give roborev the full standard input from Git. If another
+    command also reads it, save the input first and replay it for each command.
 
 If the other directory's hook already runs this repository's hooks, reviews work
 and you can ignore the warning.

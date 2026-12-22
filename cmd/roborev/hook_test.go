@@ -848,12 +848,26 @@ func TestInitIgnoredHooks(t *testing.T) {
 	output := run()
 	assert.Contains(t, output, global)
 	assert.Contains(t, output, fmt.Sprintf("git config --local core.hooksPath \"%s\"", repo.HooksDir))
-	assert.Contains(t, output, "Not reviewing yet: Git")
+	assert.Contains(t, output, "Reviews may not run: Git")
 	assert.NotContains(t, output, "Ready!")
 	repo.RunGit("config", "--local", "core.hooksPath", repo.HooksDir)
 	output = run()
 	assert.Contains(t, output, "Ready!")
-	assert.NotContains(t, output, "Git won't run")
+	assert.NotContains(t, output, "Reviews may not run")
+}
+
+func TestDiagnosticsIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev post-commit\n")
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Contains(t, check.Summary, global)
+	assert.Empty(t, check.Fix)
+	quick := checkPostCommitHook(t.Context(), repo.Root, true)
+	assert.Equal(t, statusUnknown, quick.Status)
+	assert.Contains(t, quick.Details, global)
+	assert.Empty(t, quick.FixCommand)
 }
 
 func TestInstallIgnoredHooks(t *testing.T) {
@@ -864,7 +878,7 @@ func TestInstallIgnoredHooks(t *testing.T) {
 			cmd.SetArgs(args)
 			require.NoError(t, cmd.Execute())
 		})
-		assert.Contains(t, output, "Git won't run")
+		assert.Contains(t, output, "Reviews may not run")
 		assert.Contains(t, output, global)
 		assert.Contains(t, output, repo.HooksDir)
 	}

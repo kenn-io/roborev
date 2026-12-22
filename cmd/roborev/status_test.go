@@ -564,7 +564,7 @@ func TestStatusIgnoredHooks(t *testing.T) {
 	run := func() string {
 		return captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	}
-	assert.NotContains(t, run(), "Git won't run")
+	assert.NotContains(t, run(), "Reviews may not run")
 	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
 	assert.Contains(t, run(), global)
 }

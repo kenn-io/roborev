@@ -113,6 +113,11 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 		c.FixCommand = "roborev install-hook"
 		return c
 	}
+	if warning := githook.IgnoredHooksWarning(ctx, repoRoot); warning != "" {
+		c.Status = statusUnknown
+		c.Details = warning
+		return c
+	}
 	c.Status = statusOK
 	c.Details = "every commit is auto-reviewed"
 	return c

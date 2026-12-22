@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -19,30 +20,22 @@ import (
 var runner = gitcmd.New()
 
 // IgnoredHooksWarning explains how to select the installed hooks when
-// Git uses another directory that doesn't appear to invoke roborev.
+// Git uses another directory.
 func IgnoredHooksWarning(ctx context.Context, root string) string {
 	installed, err := gitrepo.HooksPath(ctx, root)
-	if err != nil || !HookActiveInDir(installed, "post-commit") {
+	if err != nil || !hookActiveInDir(installed, "post-commit") {
 		return ""
 	}
 	effective, err := git.EffectiveHooksPath(ctx, root)
 	if err != nil || canonicalizePath(installed) == canonicalizePath(effective) {
 		return ""
 	}
-	if HookActiveInDir(effective, "post-commit") {
-		content, err := os.ReadFile(filepath.Join(effective, "post-commit"))
-		if err != nil {
-			return ""
-		}
-		for line := range strings.Lines(strings.ToLower(string(content))) {
-			code, _, _ := strings.Cut(line, "#")
-			if strings.Contains(code, "roborev") {
-				return ""
-			}
-		}
+	quoted := installed
+	if runtime.GOOS != "windows" {
+		quoted = strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"").Replace(installed)
 	}
-	quoted := strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"").Replace(installed)
-	return fmt.Sprintf("Warning: Git won't run roborev's hooks in %s. core.hooksPath points Git to %s, so commits here aren't reviewed unless a hook there runs roborev's.\n"+
+	return fmt.Sprintf("Warning: Reviews may not run. roborev installed hooks in %s, but core.hooksPath points Git to %s.\n"+
+		"Ignore this warning if the hooks there already run roborev or this repo's hooks.\n"+
 		"To use this repo's own hooks, run: git config --local core.hooksPath \"%s\"\n"+
 		"Hooks in %s will then stop running in this repo.", installed, effective, quoted, effective)
 }

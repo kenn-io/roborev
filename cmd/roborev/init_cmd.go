@@ -147,7 +147,7 @@ func initCmd() *cobra.Command {
 				fmt.Println("Setup incomplete: repo was not registered with the daemon.")
 				fmt.Println("Start the daemon and run 'roborev init' again, or register manually.")
 			} else if warning != "" {
-				fmt.Println("Not reviewing yet: Git won't run roborev's hooks in this repo. See the warning above.")
+				fmt.Println("Reviews may not run: Git uses another hooks directory. See the warning above.")
 			} else if registered.ReviewAgentProblem != "" && registered.ReviewAgent != "" {
 				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", registered.ReviewAgent)
 				fmt.Println("Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.")
