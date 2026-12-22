@@ -1262,3 +1262,13 @@ func TestCoreActionRefineCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRefineContextInvalidUTF8Branch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows converts arguments to UTF-16")
+	}
+	repo := testutil.InitTestRepo(t)
+	repo.CheckoutNewBranch("bad\xff")
+	_, _, _, _, err := validateRefineContext(t.Context(), repo.Root, "HEAD", "")
+	require.ErrorContains(t, err, "invalid UTF-8")
+}

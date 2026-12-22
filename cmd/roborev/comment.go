@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -51,6 +52,9 @@ Examples:
 				return usageErr(cmd, err)
 			}
 			ref := args[0]
+			if !utf8.ValidString(ref) {
+				return fmt.Errorf("encode comment request: invalid UTF-8 in Git ref")
+			}
 
 			// Check if ref is a job ID (numeric) or SHA
 			var jobID int64
@@ -162,14 +166,20 @@ Examples:
 				}
 			}
 
+			message = strings.ToValidUTF8(message, "\uFFFD")
+			commenter = strings.ToValidUTF8(commenter, "\uFFFD")
 			if rebuttalOpts.enabled {
+				rebuttalOpts.finding = strings.ToValidUTF8(rebuttalOpts.finding, "\uFFFD")
 				return runCommentRebuttal(cmd, jobID, commenter, message, rebuttalOpts)
 			}
 
-			reqBody, _ := json.Marshal(daemon.AddCommentRequest{
+			reqBody, err := json.Marshal(daemon.AddCommentRequest{
 				JobID: jobID, SHA: sha, Commenter: commenter, Comment: message,
 				ExpectedReviewUUID: expectedReviewUUID,
 			})
+			if err != nil {
+				return fmt.Errorf("encode comment request: %w", err)
+			}
 			resp, err := ep.APIClient(5*time.Second).AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)

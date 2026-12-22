@@ -47,6 +47,11 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 					}
 					w.WriteHeader(http.StatusAccepted)
 				case "/api/rebuttal":
+					var request map[string]any
+					assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+					assert.Equal(t, "Missing guard.�", request["finding"])
+					assert.Equal(t, "The caller checks it.�", request["comment"])
+					assert.Equal(t, "Ren�", request["commenter"])
 					actions = append(actions, "rebuttal")
 					w.WriteHeader(http.StatusCreated)
 					j := storage.ReviewJob{ID: 8, UUID: new(uuid.New()), RepoPath: t.TempDir(), Agent: "test"}
@@ -81,7 +86,7 @@ func TestCommentRebuttalRecordsBeforeClose(t *testing.T) {
 				}
 			}))
 			cmd := newRootCmd()
-			cmd.SetArgs([]string{"comment", "42", "-m", "The caller checks it.", "--rebuttal", "--finding", "Missing guard.", "--close"})
+			cmd.SetArgs([]string{"comment", "42", "-m", "The caller checks it.\xff", "--commenter", "Ren\xe9", "--rebuttal", "--finding", "Missing guard.\xff", "--close"})
 			var err error
 			captureStdoutStderr(t, func() {
 				cliOutputIsTerminal = func(out io.Writer) bool { return out == os.Stderr }

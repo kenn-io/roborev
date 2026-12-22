@@ -3,6 +3,9 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"uuid"
 
@@ -166,6 +169,46 @@ func TestCommentJobFlag(t *testing.T) {
 				require.Equal(t, tt.wantJobID, receivedJobID, "expected job_id %d, got %d", tt.wantJobID, receivedJobID)
 
 			}
+		})
+	}
+}
+
+func TestCommentInvalidUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"positional", []string{"42", "fixed caf\xe9"}},
+		{"flag", []string{"42", "-m", "fixed caf\xe9"}},
+		{"editor", []string{"42"}},
+		{"ref", []string{"bad\xffref", "ok"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "editor" {
+				if runtime.GOOS == "windows" {
+					t.Skip("requires a shell editor")
+				}
+				editor := filepath.Join(t.TempDir(), "editor")
+				require.NoError(t, os.WriteFile(editor, []byte("#!/bin/sh\nprintf 'fixed caf\\351' > \"$1\"\n"), 0o755))
+				t.Setenv("EDITOR", editor)
+			}
+			var got map[string]any
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				w.WriteHeader(http.StatusCreated)
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs(append(tc.args, "--commenter", "Ren\xe9"))
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			err := cmd.Execute()
+			if tc.name == "ref" {
+				require.ErrorContains(t, err, "encode comment request")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "fixed caf�", got["comment"])
+			assert.Equal(t, "Ren�", got["commenter"])
 		})
 	}
 }

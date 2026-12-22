@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -269,6 +270,9 @@ func validateRefineContext(
 	}
 
 	currentBranch = gitrepo.CurrentBranch(ctx, repoPath)
+	if !utf8.ValidString(repoPath) || !utf8.ValidString(currentBranch) || !utf8.ValidString(since) {
+		return "", "", "", "", fmt.Errorf("invalid UTF-8 in repository path, branch, or Git ref")
+	}
 
 	// --branch: validate the user is on the expected branch
 	if branchFlag != "" && currentBranch != branchFlag {
@@ -1110,6 +1114,9 @@ func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.Re
 // A branch recorded by a review may be absent or point to unrelated work
 // here. Preview and branch discovery must agree before attempting checkout.
 func queryRefineBranchFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
+	if !utf8.ValidString(root) || !utf8.ValidString(branch) {
+		return nil, fmt.Errorf("invalid UTF-8 in repository path or branch")
+	}
 	jobs, err := queryRefineFailures(ctx, root, branch)
 	if err != nil {
 		return nil, err
