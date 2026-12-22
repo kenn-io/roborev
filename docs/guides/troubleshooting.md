@@ -38,12 +38,13 @@ zsh, use `~/.zshrc` or `~/.zprofile`; for bash, use `~/.bash_profile`, or
 `~/.profile` when `~/.bash_profile` doesn't exist; for fish, use
 `~/.config/fish/config.fish`. The daemon runs your interactive login shell
 (`-l -i`), using `SHELL` or your account's shell when `SHELL` is unset or
-unusable. On Windows, Check again also picks up folders added to your user
-`PATH`. Check again also applies the login shell's directory order, but keeps
-directories already in the daemon's `PATH` if the shell no longer lists them. To
-remove those directories, or when using only the CLI, run
-`roborev daemon restart` from a shell where the agent works. You can also set
-the agent's `*_cmd` config key to an absolute path.
+unusable. On Windows, command lookups and Check again refresh `PATH` from both
+user and system entries so newly installed Git, review agents, and hook tools
+work without restarting the daemon. Check again also applies the login shell's
+directory order, but keeps directories already in the daemon's `PATH` if the
+shell no longer lists them. To remove those directories, or when using only the
+CLI, run `roborev daemon restart` from a shell where the agent works. You can
+also set the agent's `*_cmd` config key to an absolute path.
 
 See [Diagnosing Setup](/docs/commands/#diagnosing-setup) for the full list of
 checks.
@@ -53,12 +54,21 @@ checks.
 If an installed review agent CLI is not signed in, roborev fails the review
 immediately (or moves to a configured backup agent) and prints the login command
 (`codex login`, `claude auth login`, `agy login`, or generic CLI guidance).
-`roborev doctor` marks the agent `sign-in needed`, and `roborev daemon status`
-degrades the `agents` health component when no usable backup can take over.
+Roborev also probes Codex, Claude Code (excluding `<model>@<base_url>` proxy
+routes), and Gemini (`agy`) sign-in before review during setup, in
+`roborev doctor` (marking affected agents, panel members, and synthesis agents
+`sign-in needed`), and in the browser UI (**Sign-in needed**).
+`roborev daemon status` degrades the `agents` health component when no usable
+backup can take over.
 
 Run the printed login command—or switch to another configured agent—and rerun
-the failed review. Rerunning an ordinary sign-in failure uses the repository's
-current agent (or backup).
+the failed review. In a local browser session, when Codex or Claude Code is
+signed out and the other is installed and usable (with no per-level review agent
+override pinning the signed-out agent), the setup step and sign-in-failed
+default or exhaustive commit, range, and dirty reviews offer a one-click switch
+that makes the other agent your default review agent, clears review model
+overrides, and rechecks or reruns. Rerunning an ordinary sign-in failure uses
+the repository's current agent (or backup).
 
 ## Missing or unstructured reviews after upgrade
 
@@ -205,8 +215,10 @@ the daemon log. The next successful poll clears the current failure and
 preserves error history; discovery continues to use previously known
 repositories when available.
 
-A failed lookup retries after 15 minutes, then 30, then hourly, so a token or
-access fix appears on the first poll after that window.
+A failed lookup retries with exponential backoff starting at the lesser of
+`repo_refresh_interval` and `15m` (default `5m`, then `10m`, `20m`, `40m`) up to
+`max(repo_refresh_interval, 1h)`, so a token or access fix appears on the first
+poll after that window.
 
 Check the operation and category before changing configuration. For HTTP 401 or
 403, check the CI credential and its repository permissions. For rate limits,
