@@ -240,6 +240,34 @@ func TestExpandAndReadFilesGlobbedLinks(t *testing.T) {
 	assert.Equal(t, map[string]string{"app.go": "app"}, files)
 }
 
+func TestExpandAndReadFilesDirectoryCase(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("src/app.go", "app", "add app")
+	want := "app"
+	if _, err := os.Stat(filepath.Join(repo.Dir, "SRC")); os.IsNotExist(err) {
+		repo.WriteFile("SRC/app.go", "other")
+		want = "other"
+	} else {
+		require.NoError(t, err)
+	}
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"SRC"})
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	for _, content := range files {
+		assert.Equal(t, want, content)
+	}
+}
+
+func TestExpandAndReadFilesExcludedPermissions(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{"app.go": "app", "vendor/lib.go": "lib"})
+	locked := filepath.Join(dir, "vendor")
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"app.go": "app"}, files)
+}
+
 func TestExpandAndReadFilesPlainLinks(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "data")

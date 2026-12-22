@@ -972,13 +972,15 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 		}
 		if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) {
 			root = resolved
+		} else if rel != "." {
+			resolved = analysisDirSpelling(root, rel)
 		}
 		targets, err := resolveMatches(base, resolved, matches)
 		if err != nil {
 			return nil, err
 		}
 		var list []string
-		err = readAnalysisDir(ctx, root, targets, func(name string) error {
+		err = readAnalysisDir(ctx, root, analysisSelection{targets, recursive}, func(name string) error {
 			list = append(list, name)
 			return nil
 		})
@@ -1002,7 +1004,7 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 				if !ok {
 					break
 				}
-				if !isSourceFile(child) || recursive && inCommonDir(filepath.ToSlash(child)) {
+				if !isSourceFile(child) {
 					continue
 				}
 				if err := read(filepath.Join(match, child)); err != nil {
@@ -1012,6 +1014,32 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 		}
 	}
 	return files, nil
+}
+
+// analysisDirSpelling uses the directory names Git and WalkDir will list.
+// A case-insensitive match alone could select a different directory.
+func analysisDirSpelling(root, rel string) string {
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		path := filepath.Join(root, part)
+		// Keep the supplied spelling if the parent isn't readable.
+		entries, _ := os.ReadDir(root)
+		for _, entry := range entries {
+			if entry.Name() == part {
+				break
+			}
+			if !entry.IsDir() || !strings.EqualFold(entry.Name(), part) {
+				continue
+			}
+			actual, err := entry.Info()
+			selected, statErr := os.Stat(path)
+			if err == nil && statErr == nil && os.SameFile(actual, selected) {
+				path = filepath.Join(root, entry.Name())
+				break
+			}
+		}
+		root = path
+	}
+	return root
 }
 
 // resolveMatches places each match found under base at the same spot under resolved.
@@ -1027,9 +1055,14 @@ func resolveMatches(base, resolved string, matches []string) ([]string, error) {
 	return targets, nil
 }
 
+type analysisSelection struct {
+	targets   []string
+	recursive bool
+}
+
 // reachesTargets reports whether path is inside a target or is a parent of one.
-func reachesTargets(path string, targets []string) bool {
-	return slices.ContainsFunc(targets, func(target string) bool {
+func (s analysisSelection) reachesTargets(path string) bool {
+	return slices.ContainsFunc(s.targets, func(target string) bool {
 		return isWithin(path, target) || isWithin(target, path)
 	})
 }
@@ -1039,14 +1072,14 @@ func isWithin(path, dir string) bool {
 	return ok && (rest == "" || os.IsPathSeparator(rest[0]))
 }
 
-func readAnalysisDir(ctx context.Context, dir string, targets []string, read func(string) error) error {
+func readAnalysisDir(ctx context.Context, dir string, selection analysisSelection, read func(string) error) error {
 	runner := git.UserConfigRunner()
 	dir = filepath.Clean(dir)
 	runner.Env = append(runner.Env, "LC_ALL=C")
 	out, err := runner.Output(ctx, dir, "rev-parse", "--is-inside-work-tree")
 	var gitErr *gitcmd.GitError
 	if ctx.Err() == nil && errors.As(err, &gitErr) && strings.Contains(err.Error(), "not a git repository (or any") {
-		return walkAnalysisDir(ctx, dir, targets, read)
+		return walkAnalysisDir(ctx, dir, selection, read)
 	}
 	if err != nil || strings.TrimSpace(string(out)) != "true" {
 		return err
@@ -1061,17 +1094,17 @@ func readAnalysisDir(ctx context.Context, dir string, targets []string, read fun
 			continue
 		}
 		path := filepath.Join(dir, filepath.FromSlash(name))
-		if !reachesTargets(path, targets) {
+		if !selection.reachesTargets(path) || selection.recursive && inCommonDir(name) {
 			continue
 		}
-		if err := readAnalysisEntry(ctx, dir, path, targets, read); err != nil {
+		if err := readAnalysisEntry(ctx, dir, path, selection, read); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func readAnalysisEntry(ctx context.Context, dir, path string, targets []string, read func(string) error) error {
+func readAnalysisEntry(ctx context.Context, dir, path string, selection analysisSelection, read func(string) error) error {
 	linked, err := underSymlink(dir, path)
 	if err != nil || linked {
 		return err
@@ -1083,7 +1116,10 @@ func readAnalysisEntry(ctx context.Context, dir, path string, targets []string, 
 	case err != nil:
 		return err
 	case info.IsDir():
-		return readAnalysisDir(ctx, path, targets, read)
+		if selection.recursive && isCommonDir(info.Name()) {
+			return nil
+		}
+		return readAnalysisDir(ctx, path, selection, read)
 	case info.Mode().IsRegular():
 		return read(path)
 	}
@@ -1109,38 +1145,33 @@ func isMissing(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-func walkAnalysisDir(ctx context.Context, dir string, targets []string, read func(string) error) error {
-	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if !reachesTargets(path, targets) {
-			return skipEntry(info)
+func walkAnalysisDir(ctx context.Context, dir string, selection analysisSelection, read func(string) error) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if !selection.reachesTargets(path) {
+			if entry != nil && entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return visitAnalysisPath(ctx, dir, path, info, targets, read)
-	})
-}
-
-// skipEntry leaves out a walked entry, with everything under it if it is a folder.
-func skipEntry(info os.FileInfo) error {
-	if info != nil && info.IsDir() {
-		return filepath.SkipDir
-	}
-	return nil
-}
-
-// visitAnalysisPath lists a repository found under dir by its own Git rules.
-func visitAnalysisPath(ctx context.Context, dir, path string, info os.FileInfo, targets []string, read func(string) error) error {
-	switch {
-	case info.IsDir() && path != dir && opensAsRepo(ctx, path):
-		if err := readAnalysisDir(ctx, path, targets, read); err != nil {
-			return err
+		if entry.IsDir() && path != dir {
+			if selection.recursive && isCommonDir(entry.Name()) {
+				return filepath.SkipDir
+			}
+			if opensAsRepo(ctx, path) {
+				if err := readAnalysisDir(ctx, path, selection, read); err != nil {
+					return err
+				}
+				return filepath.SkipDir
+			}
 		}
-		return filepath.SkipDir
-	case info.Mode().IsRegular():
-		return read(path)
-	}
-	return nil
+		if entry.Type().IsRegular() {
+			return read(path)
+		}
+		return nil
+	})
 }
 
 // opensAsRepo reports whether Git opens dir as a repository of its own.
