@@ -1616,6 +1616,9 @@ func TestPostCommitDoesNotEnqueueDuringRebase(t *testing.T) {
 }
 
 func TestPostCommitLogsInvalidUTF8Branch(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS rejects invalid UTF-8 in Git ref filenames")
+	}
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows converts command arguments to UTF-16")
 	}
