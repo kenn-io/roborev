@@ -1300,6 +1300,9 @@ excluded_commit_patterns = ["[skip review]", "wip:", "fixup!"]
 When reviewing a range, the range is skipped only if every commit in the range
 matches. Manually triggered reviews with `roborev review` are not affected.
 
+Like `roborev review`, `roborev refine` reviews excluded branches and commits
+because you asked for it.
+
 ### Exclude Patterns
 
 Common lockfiles and generated files are excluded from review diffs by default:
