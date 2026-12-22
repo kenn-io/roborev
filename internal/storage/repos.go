@@ -860,10 +860,25 @@ func (db *DB) MergeRepos(sourceRepoID, targetRepoID int64) (int64, error) {
 		return 0, err
 	}
 
-	// Move all commits from source to target
-	// Note: commits.sha is UNIQUE, so this will fail if both repos have
-	// commits with the same SHA (which shouldn't happen for the same git repo)
-	// Commit-based responses (legacy) are tied to commit_id which remains valid
+	// Keep the target's commit for shared SHAs. Legacy comments reference
+	// commits directly, while job comments follow their existing job IDs.
+	for _, table := range []string{"review_jobs", "responses"} {
+		_, err = conn.ExecContext(ctx, `
+			UPDATE `+table+` SET commit_id = dst.id
+			FROM commits AS src JOIN commits AS dst ON dst.sha = src.sha
+			WHERE src.repo_id = ? AND dst.repo_id = ? AND commit_id = src.id`, sourceRepoID, targetRepoID)
+		if err != nil {
+			return 0, err
+		}
+	}
+	_, err = conn.ExecContext(ctx, `
+		DELETE FROM commits WHERE repo_id = ?
+		AND sha IN (SELECT sha FROM commits WHERE repo_id = ?)`, sourceRepoID, targetRepoID)
+	if err != nil {
+		return 0, err
+	}
+
+	// Source-only commits keep their IDs.
 	_, err = conn.ExecContext(ctx, `UPDATE commits SET repo_id = ? WHERE repo_id = ?`, targetRepoID, sourceRepoID)
 	if err != nil {
 		return 0, err
