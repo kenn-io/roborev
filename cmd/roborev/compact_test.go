@@ -349,12 +349,14 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 
 func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		failEnqueue bool
-		skipFirst   bool
-		wait        bool
+		name         string
+		failEnqueue  bool
+		excluded     string
+		wantBranches []string
+		wait         bool
 	}{
-		{name: "wait after excluded branch", skipFirst: true, wait: true},
+		{name: "excluded branch does not count toward limit", excluded: `["alpha"]`, wantBranches: []string{"beta"}},
+		{name: "all branches excluded", excluded: `["alpha", "beta"]`},
 		{name: "wait after job failure", wait: true},
 		{name: "quiet partial enqueue", failEnqueue: true},
 		{name: "wait after partial enqueue", failEnqueue: true, wait: true},
@@ -405,10 +407,6 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 					var req daemon.EnqueueRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					enqueued = append(enqueued, req.Branch)
-					if tc.skipFirst && len(enqueued) == 1 {
-						writeJSON(w, daemon.EnqueueSkippedResponse{Skipped: true, Reason: "excluded"})
-						return
-					}
 					if tc.failEnqueue && len(enqueued) == 2 {
 						http.Error(w, "synthetic enqueue failure", http.StatusServiceUnavailable)
 						return
@@ -422,15 +420,18 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 				}).Build()
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})
-			err := runCompact(cmd, compactOptions{allBranches: true, limit: 2, quiet: true, agentName: "test", wait: tc.wait})
-			assert.Equal(t, []string{"alpha", "beta"}, enqueued)
-			if tc.skipFirst {
-				require.NoError(t, err)
-				assert.Equal(t, []string{"102"}, observed)
-				assert.Equal(t, []string{"102"}, completed)
+			if tc.excluded != "" {
+				repo.CommitFile(".roborev.toml", "excluded_branches = "+tc.excluded, "exclude branches")
+				var output bytes.Buffer
+				cmd.SetOut(&output)
+				require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, limit: 1, agentName: "test"}))
+				assert.Equal(t, tc.wantBranches, enqueued)
+				assert.Contains(t, output.String(), `branch "alpha" is excluded`)
 				return
 			}
+			err := runCompact(cmd, compactOptions{allBranches: true, limit: 2, quiet: true, agentName: "test", wait: tc.wait})
 			require.Error(t, err)
+			assert.Equal(t, []string{"alpha", "beta"}, enqueued)
 			assert.Contains(t, err.Error(), "101")
 			if tc.failEnqueue {
 				assert.Contains(t, err.Error(), "synthetic enqueue failure")

@@ -439,6 +439,7 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 		},
 		{name: "analysis from excluded checkout", analysisType: "refactor", currentBranch: "wip-feature", targetBranch: "feature-ok"},
 		{name: "analysis targets excluded branch", analysisType: "refactor", currentBranch: "feature-ok", targetBranch: "wip-feature", wantSkipped: true},
+		{name: "branchless compact from excluded checkout", jobType: storage.JobTypeCompact, currentBranch: "wip-feature"},
 		{name: "compact from excluded checkout", jobType: storage.JobTypeCompact, currentBranch: "wip-feature", targetBranch: "feature-ok"},
 		{name: "compact targets excluded branch", jobType: storage.JobTypeCompact, currentBranch: "feature-ok", targetBranch: "wip-feature", wantSkipped: true},
 	}

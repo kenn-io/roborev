@@ -3215,10 +3215,10 @@ func (s *Server) humaEnqueue(
 
 	currentBranch := metadata.CurrentBranch()
 	// A hook, analysis, or compact can target a different branch than
-	// the checkout. Insights can also explicitly target all branches.
+	// the checkout. Compact and insights jobs can also have no branch.
 	branchToCheck := currentBranch
-	if req.JobType == storage.JobTypeInsights ||
-		(req.Branch != "" && (req.Source == storage.JobSourcePostCommit || req.AnalysisType != "" || req.JobType == storage.JobTypeCompact)) {
+	if req.JobType == storage.JobTypeInsights || req.JobType == storage.JobTypeCompact ||
+		(req.Branch != "" && (req.Source == storage.JobSourcePostCommit || req.AnalysisType != "")) {
 		branchToCheck = req.Branch
 	}
 	if exclusionsApply(req) && branchToCheck != "" &&

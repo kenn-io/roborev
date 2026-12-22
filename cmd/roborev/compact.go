@@ -377,6 +377,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	}
 	var groups []compactGroup
 	groupIndex := map[string]int{}
+	skippedExcluded := false
 	count := 0
 	for i := 0; i < len(jobIDs) && (opts.limit <= 0 || count < opts.limit); {
 		batchSize := maxBatchFetch
@@ -400,6 +401,13 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 			lineage := branchFilter
 			if opts.allBranches {
 				lineage = jr.job.Branch
+				if lineage != "" && config.IsBranchExcluded(roots.worktreeRoot, lineage) {
+					skippedExcluded = true
+					if !opts.quiet {
+						cmd.Printf("Skipping job %d: branch %q is excluded\n", jr.jobID, lineage)
+					}
+					continue
+				}
 			}
 			idx, ok := groupIndex[lineage]
 			if !ok {
@@ -419,15 +427,15 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		}
 	}
 	if count == 0 {
+		if skippedExcluded {
+			return nil
+		}
 		return fmt.Errorf("no source reviews could be compacted")
 	}
 	if !opts.quiet {
 		cmd.Printf("Found %d review(s) with usable findings for %d compact job(s)\n", count, len(groups))
 	}
 	ids, enqueueErr := enqueueCompactGroups(ctx, cmd, roots.worktreeRoot, groups, opts)
-	if len(ids) == 0 && enqueueErr == nil {
-		return nil
-	}
 	return finishCompact(ctx, cmd, ids, enqueueErr, opts)
 }
 
@@ -437,20 +445,12 @@ type compactGroup struct {
 	findings int
 }
 
-var errCompactSkipped = errors.New("compact skipped")
-
 // enqueueCompactGroups submits groups in order and stops at the first
 // failure, returning the IDs of the jobs the daemon already accepted.
 func enqueueCompactGroups(ctx context.Context, cmd *cobra.Command, repoRoot string, groups []compactGroup, opts compactOptions) ([]int64, error) {
 	var ids []int64
 	for _, g := range groups {
 		id, err := enqueueConsolidation(ctx, cmd, repoRoot, g.manifest, g.branch, opts)
-		if opts.allBranches && errors.Is(err, errCompactSkipped) {
-			if !opts.quiet {
-				cmd.Println(err)
-			}
-			continue
-		}
 		if err != nil {
 			return ids, err
 		}
@@ -578,16 +578,6 @@ func enqueueCompactJob(ctx context.Context, repoRoot, prompt, outputPrefix, labe
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("connect to daemon: %w", err)
-	}
-	if resp.StatusCode == http.StatusOK {
-		skip, err := decodeDaemonResponse[daemon.EnqueueSkippedResponse](resp, "enqueue failed", http.StatusOK)
-		if err != nil {
-			return nil, err
-		}
-		if !skip.Skipped {
-			return nil, errors.New("unexpected compact enqueue response")
-		}
-		return nil, fmt.Errorf("%w: %s", errCompactSkipped, skip.Reason)
 	}
 	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
 	if err != nil {
