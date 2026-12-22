@@ -778,6 +778,20 @@ func TestGetBranchFiles(t *testing.T) {
 		assert.Equal(t, repo.HeadSHA(), commitSHA, "branch analysis should record the selected target SHA")
 	})
 
+	t.Run("includes JavaScript modules and skips documentation", func(t *testing.T) {
+		repo := setupBranchTestRepo(t)
+		repo.CheckoutNewBranch("modules", "main")
+		repo.CommitFile("index.mjs", "export default 1", "add ES module")
+		repo.CommitFile("index.cjs", "module.exports = 1", "add CommonJS module")
+		repo.CommitFile("README.md", "# Modules", "add docs")
+
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
+		require.NoError(t, err)
+		assert.Len(t, files, 2)
+		assert.Contains(t, files, "index.mjs")
+		assert.Contains(t, files, "index.cjs")
+	})
+
 	t.Run("reads from git not working tree", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		// Modify working tree — should NOT affect branch analysis
