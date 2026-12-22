@@ -237,6 +237,25 @@ func TestWait_Scenarios(t *testing.T) {
 	}
 }
 
+func TestWaitFinishedFix(t *testing.T) {
+	setupFastPolling(t)
+	for _, status := range []storage.JobStatus{storage.JobStatusApplied, storage.JobStatusRebased} {
+		t.Run(string(status), func(t *testing.T) {
+			polls := 0
+			newWaitEnv(t, newWaitMockHandler(mockConfig{
+				Jobs:        []storage.ReviewJob{{ID: 7, Status: status}},
+				Review:      &storage.Review{JobID: 7, Agent: "test", Output: "No issues found.", VerdictBool: new(1)},
+				OnJobsQuery: func(*http.Request) { polls++ },
+			}))
+
+			stdout, err := runWait(t, "--job", "7")
+			require.NoError(t, err)
+			assert.Contains(t, stdout, "No issues found.")
+			assert.Equal(t, 1, polls)
+		})
+	}
+}
+
 func TestWaitJobIDPollingNon200Response(t *testing.T) {
 	setupFastPolling(t)
 	newWaitEnv(t, newWaitMockHandler(mockConfig{
