@@ -931,3 +931,27 @@ func TestDoctorIgnoredHooks(t *testing.T) {
 	assert.Equal(t, "Git uses another hooks directory; reviews may not run", check.Summary)
 	assert.Contains(t, strings.Join(check.Details, "\n"), global)
 }
+
+func setupHuskyHooks(t *testing.T) (*testutil.TestRepo, string) {
+	t.Helper()
+	repo := initNoDaemonSetup(t)
+	dir := filepath.Join(repo.Root, ".husky", "_")
+	repo.Run("config", "core.hooksPath", dir)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n. \"${0%/*}/h\"\n"), 0o644))
+	}
+	return repo, dir
+}
+
+func TestHuskyPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bit")
+	}
+	repo, dir := setupHuskyHooks(t)
+	setupMockServer(t, okHandler)
+	output := captureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
+	path := filepath.Join(dir, "post-commit")
+	assert.Contains(t, output, path)
+	assert.Contains(t, checkPostCommitHook(t.Context(), repo.Root, true).FixCommand, path)
+}

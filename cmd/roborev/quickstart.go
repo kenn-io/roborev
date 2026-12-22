@@ -10,6 +10,7 @@ import (
 	"time"
 
 	kitagenthook "go.kenn.io/kit/agenthook"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
@@ -122,7 +123,7 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 			}
 		} else if runtime.GOOS == "windows" {
 			c.FixCommand = "make the post-commit hook readable"
-		} else if dir, err := githook.HooksDir(ctx, repoRoot); err == nil {
+		} else if dir, err := gitrepo.HooksPath(ctx, repoRoot); err == nil {
 			command, _ := kitagenthook.BuildCommand("chmod", "+rx", filepath.Join(dir, "post-commit"))
 			c.FixCommand = command.POSIX
 		}
