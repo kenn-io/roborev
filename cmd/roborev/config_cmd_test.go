@@ -794,7 +794,6 @@ func TestSetConfigKeyWritesComments(t *testing.T) {
 			want: []string{
 				"# Default agent when no workflow-specific agent is set.\n",
 				"default_agent = 'codex'",
-				"# Hide closed reviews by default in the TUI queue.\n",
 			},
 		},
 	} {
@@ -1174,4 +1173,24 @@ func TestSetConfigKeyRepoFormats(t *testing.T) {
 			assert.Equal(t, tc.want, string(data))
 		})
 	}
+}
+
+func TestSetConfigKeyPreservesGlobalTOML(t *testing.T) {
+	path := setupConfigFile(t)
+	const original = "# my settings\ndefault_agent = 'codex' # review\n[team_defaults]\nowner = 'team'\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	require.NoError(t, setConfigKey(path, "default_agent", "gemini", true))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(original, "codex", "gemini", 1), string(got))
+}
+
+func TestSetConfigKeyRejectsGlobalInlineOverwrite(t *testing.T) {
+	path := setupConfigFile(t)
+	const original = "ci = { future = 'keep' }\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	require.ErrorContains(t, setConfigKey(path, "ci.poll_interval", "10m", true), "would overwrite ci")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(got))
 }

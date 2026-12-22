@@ -189,7 +189,7 @@ func TestUpdateRepoFieldInheritsWorktreeConfig(t *testing.T) {
 func TestEditRepoFieldACPNames(t *testing.T) {
 	const first = "[acp.Bot]\ncommand = 'first'\n[acp.bot]\n"
 	for _, existing := range []string{"command = 'second'\n", ""} {
-		data, err := editRepoField([]byte(first+existing), "acp.bot.command", "changed")
+		data, err := editField[RepoConfig]([]byte(first+existing), "acp.bot.command", "changed")
 		require.NoError(t, err)
 		assert.Equal(t, first+"command = 'changed'\n", string(data))
 	}
@@ -208,7 +208,7 @@ func TestUpdateRepoFieldAmbiguousAgent(t *testing.T) {
 }
 
 func TestEditRepoFieldClearAuthor(t *testing.T) {
-	data, err := editRepoField([]byte("FIX_COMMIT_AUTHOR = 'Local <local@example.com>'\n"), "fix_commit_author", "")
+	data, err := editField[RepoConfig]([]byte("FIX_COMMIT_AUTHOR = 'Local <local@example.com>'\n"), "fix_commit_author", "")
 	require.NoError(t, err)
 	cfg, raw, err := parseRepoConfig(data)
 	require.NoError(t, err)
@@ -225,13 +225,13 @@ func TestEditRepoFieldLeadingComments(t *testing.T) {
 		{"", "# first\n# second\nfuture = true\n"},
 		{"# file\n# policy\n", ""},
 	} {
-		data, err := editRepoField([]byte(tc.header+tc.rest), "agent", "test")
+		data, err := editField[RepoConfig]([]byte(tc.header+tc.rest), "agent", "test")
 		require.NoError(t, err)
 		assert.Equal(t, tc.header+"agent = 'test'\n"+tc.rest, string(data))
 	}
 
 	const rest = "# about future table\n[future]\n"
-	data, err := editRepoField([]byte("[acp.bot]\n"+rest), "acp.bot.command", "test")
+	data, err := editField[RepoConfig]([]byte("[acp.bot]\n"+rest), "acp.bot.command", "test")
 	require.NoError(t, err)
 	assert.Equal(t, "[acp.bot]\ncommand = 'test'\n"+rest, string(data))
 }

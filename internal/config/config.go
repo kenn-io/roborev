@@ -2680,9 +2680,6 @@ func SaveGlobalTo(path string, cfg *Config) error {
 	if err := normalizeGlobalConfig(cfg); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 
 	data, err := tomlv2.Marshal(cfg)
 	if err != nil {
@@ -2692,6 +2689,13 @@ func SaveGlobalTo(path string, cfg *Config) error {
 		return err
 	}
 
+	return writeGlobalFile(path, data, false)
+}
+
+func writeGlobalFile(path string, data []byte, validate bool) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-config-*.toml")
 	if err != nil {
 		return err
@@ -2708,6 +2712,11 @@ func SaveGlobalTo(path string, cfg *Config) error {
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return err
+	}
+	if validate {
+		if _, err := LoadGlobalFrom(tmpPath); err != nil {
+			return err
+		}
 	}
 	return atomicfile.Replace(tmpPath, path)
 }

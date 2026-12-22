@@ -323,6 +323,32 @@ func settingsKeyEnd(expr *unstable.Node) int {
 	return end
 }
 
+// UpdateGlobalField validates the edited file before replacing the original.
+func UpdateGlobalField(path string, cfg *Config, key string) error {
+	field, err := FindFieldByTOMLKey(reflect.ValueOf(cfg).Elem(), key)
+	if err != nil {
+		return err
+	}
+	value := field.Interface()
+	if name, ok := strings.CutPrefix(key, "budget.agent_costs."); ok {
+		if _, exists := cfg.Budget.AgentCosts[name]; !exists {
+			value = nil
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	edited, err := editField[Config](data, key, value)
+	if err != nil {
+		return fmt.Errorf("cannot set %s without losing existing TOML: %w", key, err)
+	}
+	if err := writeGlobalFile(path, edited, true); err != nil {
+		return fmt.Errorf("cannot set %s: %w", key, err)
+	}
+	return nil
+}
+
 // UpdateRepoField writes only the requested field and validates the resulting file.
 func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
 	field, err := FindFieldByTOMLKey(reflect.ValueOf(cfg).Elem(), key)
@@ -333,7 +359,7 @@ func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	edited, err := editRepoField(data, key, field.Interface())
+	edited, err := editField[RepoConfig](data, key, field.Interface())
 	if err != nil {
 		return fmt.Errorf("cannot set %s without losing existing TOML: %w", key, err)
 	}
@@ -344,7 +370,7 @@ func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
 }
 
 // Leave comments attached to the setting or table immediately below them.
-func repoHeaderEnd(data []byte) int {
+func headerEnd(data []byte) int {
 	end := 0
 	for line := range bytes.Lines(data) {
 		trimmed := bytes.TrimSpace(line)
@@ -359,26 +385,30 @@ func repoHeaderEnd(data []byte) int {
 	return end
 }
 
-func editRepoField(data []byte, key string, value any) ([]byte, error) {
-	parts := strings.Split(key, ".")
+func editField[T any](data []byte, key string, value any) ([]byte, error) {
+	parts := settingsKeyParts(key)
 	leaf := parts[len(parts)-1]
-	encoded, err := tomlv2.Marshal(map[string]any{leaf: value})
-	if err != nil {
-		return nil, err
+	var encoded []byte
+	if value != nil {
+		var err error
+		encoded, err = tomlv2.Marshal(map[string]any{"value": value})
+		if err != nil {
+			return nil, err
+		}
 	}
 	var parser unstable.Parser
 	parser.KeepComments = true
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	parser.Reset(data)
 	var table []string
-	var match repoFieldMatch
-	anchor, depth := repoHeaderEnd(data), 0
+	var match fieldMatch
+	anchor, depth := headerEnd(data), 0
 	for parser.NextExpression() {
 		expr := parser.Expression()
 		switch expr.Kind {
 		case unstable.Table, unstable.ArrayTable:
 			table = nodeKeys(expr)
-			if len(table) > depth && len(table) < len(parts) && repoFieldPrefix(table, parts) {
+			if len(table) > depth && len(table) < len(parts) && fieldPrefix(table, parts) {
 				anchor = settingsLineEnd(data, settingsKeyEnd(expr))
 				depth = len(table)
 			}
@@ -394,6 +424,10 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 	if match.edited != nil {
 		return match.edited, nil
 	}
+	if value == nil {
+		return data, nil
+	}
+	encoded = append([]byte(tomlOverrideKeySegment(leaf)), encoded[len("value"):]...)
 	if depth < len(parts)-1 {
 		for i := depth; i < len(parts)-1; i++ {
 			parts[i] = tomlOverrideKeySegment(parts[i])
@@ -401,7 +435,7 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 		encoded = append([]byte(strings.Join(parts[depth:len(parts)-1], ".")+"."), encoded...)
 	}
 	if len(data) == 0 {
-		for f := range reflect.TypeFor[RepoConfig]().Fields() {
+		for f := range reflect.TypeFor[T]().Fields() {
 			if getTOMLKey(f) == key && f.Tag.Get("comment") != "" {
 				encoded = append([]byte("# "+f.Tag.Get("comment")+"\n"), encoded...)
 				break
@@ -417,8 +451,11 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 	return slices.Concat(data[:anchor], encoded, data[anchor:]), nil
 }
 
-func repoFieldPrefix(path, parts []string) bool {
+func fieldPrefix(path, parts []string) bool {
 	if len(path) > len(parts) {
+		return false
+	}
+	if len(path) == 3 && parts[0] == "budget" && parts[1] == "agent_costs" && path[2] != parts[2] {
 		return false
 	}
 	if len(path) > 1 && strings.EqualFold(parts[0], "acp") && path[1] != parts[1] {
@@ -427,20 +464,20 @@ func repoFieldPrefix(path, parts []string) bool {
 	return slices.EqualFunc(path, parts[:len(path)], strings.EqualFold)
 }
 
-type repoFieldMatch struct {
+type fieldMatch struct {
 	name   string
 	edited []byte
 }
 
-func (m *repoFieldMatch) find(parser *unstable.Parser, expr *unstable.Node, table, parts []string, data, encoded []byte) error {
+func (m *fieldMatch) find(parser *unstable.Parser, expr *unstable.Node, table, parts []string, data, encoded []byte) error {
 	path := append(slices.Clone(table), nodeKeys(expr)...)
-	if !repoFieldPrefix(path, parts) {
+	if !fieldPrefix(path, parts) {
 		return nil
 	}
 	if len(path) == len(parts) {
 		return m.replace(parser, expr, strings.Join(path, "."), data, encoded)
 	}
-	if expr.Value().Kind == unstable.InlineTable {
+	if encoded != nil && expr.Value().Kind == unstable.InlineTable {
 		if err := m.scanInline(parser, expr, path, parts, data, encoded); err != nil {
 			return err
 		}
@@ -451,7 +488,7 @@ func (m *repoFieldMatch) find(parser *unstable.Parser, expr *unstable.Node, tabl
 	return fmt.Errorf("would overwrite %s", strings.Join(path, "."))
 }
 
-func (m *repoFieldMatch) scanInline(parser *unstable.Parser, expr *unstable.Node, path, parts []string, data, encoded []byte) error {
+func (m *fieldMatch) scanInline(parser *unstable.Parser, expr *unstable.Node, path, parts []string, data, encoded []byte) error {
 	children := expr.Value().Children()
 	for children.Next() {
 		if child := children.Node(); child.Kind == unstable.KeyValue {
@@ -463,18 +500,22 @@ func (m *repoFieldMatch) scanInline(parser *unstable.Parser, expr *unstable.Node
 	return nil
 }
 
-func (m *repoFieldMatch) replace(parser *unstable.Parser, expr *unstable.Node, name string, data, encoded []byte) error {
+func (m *fieldMatch) replace(parser *unstable.Parser, expr *unstable.Node, name string, data, encoded []byte) error {
 	if m.edited != nil {
 		return fmt.Errorf("ambiguous assignments %s and %s", m.name, name)
 	}
-	start := settingsKeyEnd(expr)
+	m.name = name
 	end := int(expr.Raw.Offset + expr.Raw.Length)
+	if encoded == nil {
+		m.edited = slices.Concat(data[:expr.Raw.Offset], data[end:])
+		return nil
+	}
+	start := settingsKeyEnd(expr)
 	start += bytes.IndexByte(data[start:end], '=') + 1
 	for start < end && (data[start] == ' ' || data[start] == '\t') {
 		start++
 	}
 	replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
-	m.name = name
 	m.edited = slices.Concat(data[:start], settingsValue(parser, expr.Value(), replacement), data[end:])
 	return nil
 }
