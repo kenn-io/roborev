@@ -45,3 +45,20 @@ new file mode 100644
 `
 	assert.Equal(t, 4, CountChangedLines(diff))
 }
+
+func TestCountChangedLinesAcrossCombinedFiles(t *testing.T) {
+	diff := `diff --cc x
+--- a/x
++++ b/x
+@@@ -1,1 -1,1 +1,1 @@@
+--old
+++new
+diff --cc y
+--- a/y
++++ b/y
+@@@ -1,1 -1,1 +1,1 @@@
+--before
+++after
+`
+	assert.Equal(t, 4, CountChangedLines(diff))
+}

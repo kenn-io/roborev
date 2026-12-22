@@ -9,7 +9,7 @@ func CountChangedLines(diff string) int {
 	n, inHunk := 0, false
 	for line := range strings.SplitSeq(diff, "\n") {
 		switch {
-		case strings.HasPrefix(line, "diff --git "):
+		case strings.HasPrefix(line, "diff "):
 			inHunk = false
 		case strings.HasPrefix(line, "@@"):
 			inHunk = true
