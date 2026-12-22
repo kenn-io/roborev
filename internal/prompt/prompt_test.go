@@ -992,22 +992,12 @@ func TestBuildExcludesGlobalPatterns(t *testing.T) {
 
 func TestBuildTrailingSlashExcludesOnlyDirectories(t *testing.T) {
 	r := newTestRepo(t)
-	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("base"), 0o644))
-	r.git("add", "-A")
-	r.git("commit", "-m", "initial")
-
-	for name, content := range map[string]string{
+	r.fastCommitFile("base.txt", "base", "initial")
+	sha := r.fastCommitFiles(map[string]string{
 		"bin/build":        "BUILD_ENTRYPOINT\n",
 		"build/output.txt": "GENERATED_OUTPUT\n",
 		"src/input.txt":    "SOURCE_INPUT\n",
-	} {
-		path := filepath.Join(r.dir, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, []byte(content), 0o755))
-	}
-	r.git("add", "-A")
-	r.git("commit", "-m", "build")
-	sha := r.git("rev-parse", "HEAD")
+	}, "build")
 	excludes := []string{"build/"}
 
 	p, err := NewBuilderWithConfig(nil, &config.Config{ExcludePatterns: excludes}).

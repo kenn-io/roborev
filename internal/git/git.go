@@ -1842,9 +1842,11 @@ var excludedPathPatterns = []string{
 // appending after "--". Plain names without path separators get both
 // **/name (file match) and **/name/** (directory subtree) so they work
 // whether the name is a file or directory. A trailing slash means
-// directory only, so it gets just the subtree form. Leading-slash
-// patterns (/vendor) are root-anchored — no **/ prefix. Patterns
-// containing "/" are not prefixed with **/.
+// directory only, so it gets the subtree form plus name/, which matches
+// a submodule at that path from the repo root but never a file. A nested
+// submodule needs its full path. Leading-slash patterns (/vendor) are
+// root-anchored — no **/ prefix. Patterns containing "/" are not
+// prefixed with **/.
 func FormatExcludeArgs(patterns []string) []string {
 	if len(patterns) == 0 {
 		return nil
@@ -1863,10 +1865,14 @@ func FormatExcludeArgs(patterns []string) []string {
 			continue
 		}
 
+		path := p
 		if !rooted && !strings.Contains(p, "/") {
 			p = "**/" + p
 		}
-		if !dirOnly {
+		if dirOnly {
+			// A submodule is a single entry, so p/** can't match it.
+			args = append(args, ":(exclude,glob)"+path+"/")
+		} else {
 			args = append(args, ":(exclude,glob)"+p)
 		}
 		args = append(args, ":(exclude,glob)"+p+"/**")
