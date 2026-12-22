@@ -3395,3 +3395,32 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 	assert.Contains(t, string(stdout), "username=synthetic-user")
 	assert.Contains(t, string(stdout), "password=synthetic-password")
 }
+
+func TestSignedCommitsWithShowSignature(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("SSH signing requires ssh-keygen")
+	}
+	repo := NewTestRepoWithCommit(t)
+	key := filepath.Join(t.TempDir(), "signing")
+	out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	pub, err := os.ReadFile(key + ".pub")
+	require.NoError(t, err)
+	signers := key + ".allowed"
+	require.NoError(t, os.WriteFile(signers, append([]byte("test@example.com "), pub...), 0600))
+	repo.Run("config", "gpg.format", "ssh")
+	repo.Run("config", "user.signingKey", key)
+	repo.Run("config", "gpg.ssh.allowedSignersFile", signers)
+	repo.Run("config", "log.showSignature", "true")
+	repo.Run("commit", "--allow-empty", "-S", "-m", "first")
+	first := repo.HeadSHA()
+	repo.Run("commit", "--allow-empty", "-S", "-m", "second")
+	second := repo.HeadSHA()
+
+	commits, err := GetRangeCommitsCtx(t.Context(), repo.Dir, "HEAD~2..HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, []string{first, second}, commits)
+	parents, err := GetCommitParents(repo.Dir, second)
+	require.NoError(t, err)
+	assert.Equal(t, []string{first}, parents)
+}

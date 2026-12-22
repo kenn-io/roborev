@@ -247,7 +247,7 @@ func attributeContentUsesGitLFS(content string) bool {
 }
 
 func gitOutput(ctx context.Context, repoPath string, args ...string) ([]byte, error) {
-	return gitcmd.New().Output(ctx, repoPath, args...)
+	return gitcmd.New().WithConfig("log.showSignature", "false").Output(ctx, repoPath, args...)
 }
 
 func isGitExitCode(err error, code int) bool {
