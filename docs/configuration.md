@@ -66,18 +66,9 @@ roborev config get sync.enabled               # nested keys use dot notation
 ```
 
 Without `--global` or `--local`, `get` prints the merged value, the same one
-`config list` shows. It uses the first of these that sets the key:
-
-1. The repo's `.roborev.toml`
-2. The matching [project table](#project-defaults-by-git-remote) in the global
-    config
-3. The rest of the global config
-4. The built-in default
-
-For a review model, RoboRev tries the repo's level-specific setting (such as
-`review_model_high`), then `review_model`, then `model` before project or global
-defaults. `get acp` and `get budget.agent_costs` print the whole table;
-`list` shows individual entries.
+`config list` shows, resolved in the order at the top of this page. `get acp`
+and `get budget.agent_costs` print the whole table; `list` shows individual
+entries.
 
 Most empty values in `.roborev.toml` count as unset. `exclude_patterns`,
 `review_guidelines`, `hooks`, `experiments`, `review.types`, `review.subagents`,
@@ -144,7 +135,7 @@ default       max_workers       4
     Commit and range reviews can differ: they read `exclude_patterns` and
     `review_guidelines` from the default branch's `.roborev.toml`, or the
     checked-out one if that branch has none, and `REVIEW.md` from the default
-    branch. Security reviews ignore the repo's `exclude_patterns`.
+    branch.
 
 Sensitive values (API keys, database URLs) are automatically masked in list
 output, showing only the last 4 characters.

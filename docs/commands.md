@@ -1920,12 +1920,6 @@ roborev config validate --local      # Validate repo config only
 | `--local` | Use repo config (`.roborev.toml`) |
 | `--show-origin` | Show where each value comes from (`local`, `project`, `global`, `default`, or `local+global`) in list output |
 
-Merged values come from the repo config, then the matching project table in the
-global config, then the rest of the global config, then the default. Some
-settings, such as `exclude_patterns`, combine the repo and global values. These
-reads use the checked-out `.roborev.toml`; commit reviews take some settings
-from the default branch.
-
 See: [The `config` command](/docs/configuration/#the-config-command)
 
 ## Repository Management
