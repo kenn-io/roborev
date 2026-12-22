@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/autofix"
@@ -838,40 +839,25 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 // Returns a map of relative path -> content.
 func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string]string, error) {
 	files := make(map[string]string)
-	seen := make(map[string]bool)
+	read := func(path string) error {
+		name, err := filepath.Rel(repoRoot, path)
+		if err != nil {
+			name = path
+		}
+		if _, ok := files[name]; ok {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", name, err)
+		}
+		files[name] = string(content)
+		return nil
+	}
 
 	for _, pattern := range patterns {
-		// Handle ./... pattern (all files recursively)
 		if pattern == "./..." || pattern == "..." {
-			if err := filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
-				if err != nil {
-					return err
-				}
-				if info.IsDir() {
-					// Skip hidden directories and common non-code directories
-					base := filepath.Base(path)
-					if strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor" {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				// Only include source files
-				if isSourceFile(path) {
-					relPath, err := filepath.Rel(repoRoot, path)
-					if err != nil {
-						relPath = path // Use absolute path as fallback
-					}
-					if !seen[relPath] {
-						seen[relPath] = true
-						content, err := os.ReadFile(path)
-						if err != nil {
-							return fmt.Errorf("read %s: %w", relPath, err)
-						}
-						files[relPath] = string(content)
-					}
-				}
-				return nil
-			}); err != nil {
+			if err := readAnalysisDir(repoRoot, true, read); err != nil {
 				return nil, err
 			}
 			continue
@@ -905,50 +891,73 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 			}
 
 			if info.IsDir() {
-				// If directory, include all source files in it
-				if err := filepath.Walk(match, func(path string, info os.FileInfo, err error) error {
-					if err != nil {
-						return err
-					}
-					if info.IsDir() {
-						return nil
-					}
-					if isSourceFile(path) {
-						relPath, err := filepath.Rel(repoRoot, path)
-						if err != nil {
-							relPath = path // Use absolute path as fallback
-						}
-						if !seen[relPath] {
-							seen[relPath] = true
-							content, err := os.ReadFile(path)
-							if err != nil {
-								return fmt.Errorf("read %s: %w", relPath, err)
-							}
-							files[relPath] = string(content)
-						}
-					}
-					return nil
-				}); err != nil {
-					return nil, err
-				}
+				err = readAnalysisDir(match, false, read)
 			} else {
-				relPath, err := filepath.Rel(repoRoot, match)
-				if err != nil {
-					relPath = match // Use absolute path as fallback
-				}
-				if !seen[relPath] {
-					seen[relPath] = true
-					content, err := os.ReadFile(match)
-					if err != nil {
-						return nil, fmt.Errorf("read %s: %w", relPath, err)
-					}
-					files[relPath] = string(content)
-				}
+				err = read(match)
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
 
 	return files, nil
+}
+
+func readAnalysisDir(dir string, skipCommonDirs bool, read func(string) error) error {
+	skip := func(base string) bool {
+		return skipCommonDirs && (strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor")
+	}
+	ctx := context.Background()
+	out, err := gitcmd.New().Output(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
+	var gitErr *gitcmd.GitError
+	if errors.As(err, &gitErr) && strings.Contains(gitErr.Stderr, "not a git repository") {
+		// Analysis also works outside Git repositories.
+		return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				if skip(info.Name()) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if isSourceFile(path) {
+				return read(path)
+			}
+			return nil
+		})
+	}
+
+	if err != nil {
+		return fmt.Errorf("list analysis files in %s: %w", dir, err)
+	}
+files:
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if !isSourceFile(name) {
+			continue
+		}
+		parents := name[:strings.LastIndexByte(name, '/')+1]
+		for part := range strings.SplitSeq(parents, "/") {
+			if skip(part) {
+				continue files
+			}
+		}
+		path := filepath.Join(dir, name)
+		// The index also lists deleted files and submodules.
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) || (err == nil && info.IsDir()) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := read(path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func normalizeAnalysisFiles(files map[string]string) []string {

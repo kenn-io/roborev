@@ -23,6 +23,29 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+func TestExpandAndReadFilesGitIgnore(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("svc/app.go", "tracked", "add app")
+	repo.WriteFile(".gitignore", "app.go\n*.json\nlocal/\n")
+	repo.WriteFile("svc/app.go", "edited")
+	repo.WriteFile("svc/new.go", "new")
+	repo.WriteFile("svc/config.json", "private")
+	repo.WriteFile("svc/local/notes.md", "notes")
+
+	for _, pattern := range []string{"svc", "./...", "..."} {
+		files, err := expandAndReadFiles(repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{
+			filepath.Join("svc", "app.go"): "edited",
+			filepath.Join("svc", "new.go"): "new",
+		}, files, pattern)
+	}
+	path := filepath.Join("svc", "config.json")
+	files, err := expandAndReadFiles(repo.Dir, repo.Dir, []string{"svc", path})
+	require.NoError(t, err)
+	assert.Equal(t, "private", files[path])
+}
+
 func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
 		"main.go":            "package main\n",
