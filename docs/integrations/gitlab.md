@@ -9,6 +9,7 @@ the synthesized result as a merge request note. This is the same daemon-free
 [`roborev ci review`](/docs/commands/#ci-review): the review matrix runs in the
 CI job, results are synthesized into one comment, and nothing is stored between
 runs.
+If a required reviewer fails, `ci review` exits with a nonzero status after posting the comment.
 
 !!! note
 

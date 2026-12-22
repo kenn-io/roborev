@@ -77,12 +77,7 @@ func Synthesize(
 	opts.MinSeverity = ResolveSynthesisMinSeverity(results, opts.MinSeverity)
 	commentConfig := CommentConfig{MinSeverity: opts.MinSeverity, ShowAll: opts.ShowAll}
 
-	successCount := 0
-	for _, r := range results {
-		if IsSubstantiveOutput(r) {
-			successCount++
-		}
-	}
+	successCount := countResults(results, IsSubstantiveOutput)
 
 	// All failed
 	if successCount == 0 {
@@ -198,7 +193,10 @@ func runSynthesis(
 		return SynthesisResult{}, fmt.Errorf("synthesis review: %w", err)
 	}
 
-	body, foldAt := FormatCommentWithFold(PrepareComment(commentConfig, ReviewResult{Structured: &doc}))
+	comment := PrepareComment(commentConfig, ReviewResult{Structured: &doc})
+	failed, _ := RequiredMemberFailures(results)
+	comment.requiredReviewerFailed = failed > 0
+	body, foldAt := FormatCommentWithFold(comment)
 	if foldAt != nil {
 		wrapperLen := len(FormatSynthesizedComment("", results, opts.HeadSHA))
 		body = TruncateCommentTo(body, foldAt, MaxCommentLen-len(CommentMarker)-1-wrapperLen, CommentTruncSuffix)

@@ -506,10 +506,10 @@ func TestFormatRawBatchComment(t *testing.T) {
 		"A required reviewer failed, so this review does not pass.",
 		"**Error:** Review failed. Check CI logs for details.",
 		"skipped (quota)",
-		"1 review skipped",
-		"quota exhausted",
+
 		"---",
 	})
+	assert.Equal(t, 1, strings.Count(comment, "quota"))
 	for _, hidden := range []string{"crashed", "agent quota"} {
 		assert.NotContains(t, comment, hidden)
 	}
@@ -526,7 +526,7 @@ func TestFormatCommentsNameTooLargeFailures(t *testing.T) {
 	assert.NotContains(t, raw, "Check CI logs")
 
 	allFailed := FormatAllFailedComment([]ReviewResult{tooLarge}, "def456789012")
-	assert.Contains(t, allFailed, "- Review 1: failed (change too large to read)")
+	assert.Contains(t, allFailed, "- review 1: failed (change too large to read)")
 }
 
 func TestRawBatchCommentTruncationClosesFold(t *testing.T) {
@@ -549,11 +549,11 @@ func TestFormatAllFailedComment(t *testing.T) {
 		assertContainsAll(t, comment, []string{
 			"## roborev: Review Failed (`aaa1112`)",
 			"All review jobs in this batch failed",
-			"Review 1: failed",
-			"Review 2: failed",
+			"codex (security): failed",
+			"gemini: failed",
 			"Check CI logs for error details.",
 		})
-		for _, hidden := range []string{"codex", "gemini", "security", "crashed"} {
+		for _, hidden := range []string{"crashed", "api error"} {
 			assert.NotContains(t, comment, hidden)
 		}
 	})
@@ -574,7 +574,7 @@ func TestFormatAllFailedComment(t *testing.T) {
 		assertContainsAll(t, comment, []string{
 			"## roborev: Review Skipped (`bbb2223`)",
 			"quota exhaustion",
-			"Review 1: skipped (quota)",
+			"codex (security): skipped (quota)",
 		})
 		assert.NotContains(t, comment, "Check CI logs", "all-quota should not mention CI logs")
 	})
@@ -644,51 +644,8 @@ func TestFormatAllFailedComment(t *testing.T) {
 		assert.Contains(comment, "Check CI logs")
 		// The transient member is still labelled as a skip, the genuine one as failed.
 		assert.Contains(comment, "skipped (provider unavailable)")
-		assert.Contains(comment, "Review 2: failed")
-		assert.NotContains(comment, "**gemini** (default): failed")
-	})
-}
+		assert.Contains(comment, "gemini: failed")
 
-func TestSkippedAgentNote(t *testing.T) {
-	t.Run("no skips", func(t *testing.T) {
-		reviews := []ReviewResult{
-			{Status: "done"},
-		}
-		assert.Empty(t, SkippedAgentNote(reviews))
-	})
-
-	t.Run("one skip", func(t *testing.T) {
-		reviews := []ReviewResult{
-			{
-				Agent:  "gemini",
-				Status: "failed",
-				Error: QuotaErrorPrefix +
-					"exhausted",
-			},
-		}
-		note := SkippedAgentNote(reviews)
-		assertContainsAll(t, note, []string{"1 review skipped", "quota exhausted"})
-		assert.NotContains(t, note, "gemini")
-		assert.NotContains(t, note, "agent quota")
-	})
-
-	t.Run("multiple skips", func(t *testing.T) {
-		reviews := []ReviewResult{
-			{
-				Agent:  "codex",
-				Status: "failed",
-				Error:  QuotaErrorPrefix + "x",
-			},
-			{
-				Agent:  "gemini",
-				Status: "failed",
-				Error:  QuotaErrorPrefix + "y",
-			},
-		}
-		note := SkippedAgentNote(reviews)
-		assertContainsAll(t, note, []string{"2 reviews skipped", "quota exhausted"})
-		assert.NotContains(t, note, "codex")
-		assert.NotContains(t, note, "gemini")
 	})
 }
 
@@ -763,5 +720,18 @@ func TestParseLocation(t *testing.T) {
 			assert.Equal(t, tt.start, start)
 			assert.Equal(t, tt.end, end)
 		})
+	}
+}
+
+func TestRequiredFailureKeepsFindings(t *testing.T) {
+	doc := StructuredReview{Verdict: "pass", Findings: []StructuredFinding{{Severity: "low", Kind: "improvement", Confidence: .9, Nit: true, Problem: "Unclear name", Fix: "Rename it"}}}
+	reviews := []ReviewResult{{Status: ResultDone, Output: doc.Markdown(""), Structured: &doc}, {Status: ResultFailed}}
+	for _, showAll := range []bool{true, false} {
+		comment := FormatRawBatchComment(CommentConfig{MinSeverity: "high", ShowAll: showAll}, reviews, "abc1234")
+		assert.Contains(t, comment, "**Verdict:** Not passed; a required reviewer failed.")
+		assert.NotContains(t, comment, "**Verdict:** No ")
+		if showAll {
+			assert.Contains(t, comment, "Unclear name")
+		}
 	}
 }

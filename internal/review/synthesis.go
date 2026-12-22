@@ -313,12 +313,7 @@ func FormatSynthesizedComment(
 	writeCombinedHeader(&b, reviews, headSHA)
 	b.WriteString(output)
 
-	completed := 0
-	for _, r := range reviews {
-		if IsSubstantiveOutput(r) {
-			completed++
-		}
-	}
+	completed := countResults(reviews, IsSubstantiveOutput)
 	if completed == 1 {
 		b.WriteString("\n\n---\n*Synthesized from 1 review*\n")
 	} else {
@@ -346,14 +341,18 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 		"> Synthesis unavailable. " +
 			"Showing individual review outputs.\n\n")
 
+	failed, _ := RequiredMemberFailures(reviews)
+	wroteReview := false
 	for i, r := range reviews {
-		if i > 0 {
+		if IsQuotaFailure(r) {
+			continue
+		}
+		if wroteReview {
 			b.WriteString("---\n\n")
 		}
+		wroteReview = true
 		status := r.Status
-		if IsQuotaFailure(r) {
-			status = "skipped (quota)"
-		} else if IsTransientFailure(r) {
+		if IsTransientFailure(r) {
 			status = "skipped (provider unavailable)"
 		} else if r.Skipped || r.Status == ResultSkipped {
 			status = "skipped"
@@ -367,9 +366,6 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 				reason = "no reason recorded"
 			}
 			b.WriteString("Review skipped: " + reason + "\n\n")
-		} else if IsQuotaFailure(r) {
-			b.WriteString(
-				"Review skipped: quota exhausted.\n\n")
 		} else if IsTransientFailure(r) {
 			b.WriteString(
 				"Review skipped — provider temporarily unavailable.\n\n")
@@ -383,7 +379,9 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 					"Check CI logs for details.\n\n")
 		} else if r.Output != "" {
 			if cfg != nil {
-				output, fold := FormatCommentWithFold(PrepareComment(*cfg, r))
+				comment := PrepareComment(*cfg, r)
+				comment.requiredReviewerFailed = failed > 0
+				output, fold := FormatCommentWithFold(comment)
 				if rawFoldCrossesLimit(b.Len(), output, fold) {
 					foldAt = fold.Shift(b.Len())
 				}
@@ -395,10 +393,6 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 		} else {
 			b.WriteString("(no output)\n\n")
 		}
-	}
-
-	if note := SkippedAgentNote(reviews); note != "" {
-		b.WriteString(note)
 	}
 
 	if foldAt != nil {
@@ -457,40 +451,37 @@ func FormatAllFailedComment(
 			"All review jobs in this batch failed.\n\n")
 	}
 
+	labels := SynthesisSourceLabels(reviews)
 	for i, r := range reviews {
 		if IsQuotaFailure(r) {
 			fmt.Fprintf(&b,
-				"- Review %d: skipped (quota)\n",
-				i+1)
+				"- %s: skipped (quota)\n",
+				labels[i])
 		} else if IsTimeoutCancellation(r) {
 			fmt.Fprintf(&b,
-				"- Review %d: skipped (timeout)\n",
-				i+1)
+				"- %s: skipped (timeout)\n",
+				labels[i])
 		} else if IsTransientFailure(r) {
 			fmt.Fprintf(&b,
-				"- Review %d: skipped (provider unavailable)\n",
-				i+1)
+				"- %s: skipped (provider unavailable)\n",
+				labels[i])
 		} else if r.Status == ResultDone && !IsSubstantiveOutput(r) {
 			fmt.Fprintf(&b,
-				"- Review %d: skipped (no output)\n",
-				i+1)
+				"- %s: skipped (no output)\n",
+				labels[i])
 		} else if IsTooLargeFailure(r) {
 			fmt.Fprintf(&b,
-				"- Review %d: failed (change too large to read)\n",
-				i+1)
+				"- %s: failed (change too large to read)\n",
+				labels[i])
 		} else {
 			fmt.Fprintf(&b,
-				"- Review %d: failed\n",
-				i+1)
+				"- %s: failed\n",
+				labels[i])
 		}
 	}
 
 	if !allSkipped {
 		b.WriteString("\nCheck CI logs for error details.")
-	}
-
-	if note := SkippedAgentNote(reviews); note != "" {
-		b.WriteString(note)
 	}
 
 	return b.String()
@@ -520,24 +511,6 @@ func IsTimeoutCancellation(r ReviewResult) bool {
 // were canceled due to batch timeout.
 func CountTimeoutCancellations(reviews []ReviewResult) int {
 	return countResults(reviews, IsTimeoutCancellation)
-}
-
-// SkippedAgentNote returns a neutral markdown note counting reviews skipped due
-// to quota exhaustion. Returns "" if none.
-func SkippedAgentNote(reviews []ReviewResult) string {
-	skips := CountQuotaFailures(reviews)
-	if skips == 0 {
-		return ""
-	}
-	if skips == 1 {
-		return fmt.Sprintf(
-			"\n*Note: 1 review skipped " +
-				"(quota exhausted)*\n")
-	}
-	return fmt.Sprintf(
-		"\n*Note: %d reviews skipped "+
-			"(quota exhausted)*\n",
-		skips)
 }
 
 // NeedsNeutralSynthesis reports whether any voting input uses a custom

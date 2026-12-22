@@ -30,17 +30,18 @@ type CommentConfig struct {
 // PreparedComment is a publication-only copy of a review. Its fields are private
 // so formatting receives only findings selected by PrepareComment.
 type PreparedComment struct {
-	minSeverity         string
-	passed              bool
-	confidenceFiltered  bool
-	legacy              bool
-	structured          bool
-	verbatim            *string
-	findings            []commentFinding
-	nits                []commentFinding
-	unlikely            []commentFinding
-	omitted             int
-	fullReviewReference string
+	requiredReviewerFailed bool
+	minSeverity            string
+	passed                 bool
+	confidenceFiltered     bool
+	legacy                 bool
+	structured             bool
+	verbatim               *string
+	findings               []commentFinding
+	nits                   []commentFinding
+	unlikely               []commentFinding
+	omitted                int
+	fullReviewReference    string
 }
 
 type commentFinding struct {
@@ -164,12 +165,17 @@ func (f *CommentFold) Shift(prefix int) *CommentFold {
 	return &CommentFold{Start: f.Start + prefix, FullReviewReference: f.FullReviewReference}
 }
 
+const failedReviewerVerdict = "**Verdict:** Not passed; a required reviewer failed."
+
 // FormatCommentWithFold also returns the start of the generated fold.
 func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 	if comment.verbatim != nil {
 		return *comment.verbatim, nil
 	}
 	if len(comment.findings) == 0 && len(comment.nits)+len(comment.unlikely) == 0 {
+		if comment.requiredReviewerFailed {
+			return failedReviewerVerdict + "\n", nil
+		}
 		if comment.confidenceFiltered {
 			return "**Verdict:** No findings match the comment filters.\n", nil
 		}
@@ -186,7 +192,9 @@ func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 		return strings.Join(blocks, "\n\n---\n\n"), nil
 	}
 	var out strings.Builder
-	if comment.passed {
+	if comment.passed && comment.requiredReviewerFailed {
+		out.WriteString(failedReviewerVerdict)
+	} else if comment.passed {
 		out.WriteString("**Verdict:** No fixes needed before merge.")
 	} else {
 		out.WriteString("**Verdict:** Changes require fixes before merge.")
