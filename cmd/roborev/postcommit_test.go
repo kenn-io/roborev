@@ -1614,3 +1614,26 @@ func TestPostCommitDoesNotEnqueueDuringRebase(t *testing.T) {
 		})
 	}
 }
+
+func TestPostCommitLogsInvalidUTF8Branch(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS rejects invalid UTF-8 in Git ref filenames")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows converts command arguments to UTF-16")
+	}
+	repo, mux := setupTestEnvironment(t)
+	var sent atomic.Bool
+	mux.HandleFunc("/api/enqueue", func(http.ResponseWriter, *http.Request) {
+		sent.Store(true)
+	})
+	logFile := patchHookLog(t)
+	repo.CommitFile("file.txt", "content", "initial")
+	repo.Run("checkout", "-b", "caf\xe9")
+	runPostCommit(t, "--repo", repo.Dir)
+	assert.False(t, sent.Load())
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"outcome":"fail"`)
+	assert.Contains(t, string(data), "encode enqueue request")
+}

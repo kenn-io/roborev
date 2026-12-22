@@ -1993,6 +1993,7 @@ func recordAndCloseFixJob(
 
 // addJobResponse adds a response/comment to a job
 func addJobResponse(ctx context.Context, serverAddr string, jobID int64, commenter, response string) error {
+	response = strings.ToValidUTF8(response, "\uFFFD")
 	reqBody, _ := json.Marshal(map[string]any{
 		"job_id":    jobID,
 		"commenter": commenter,
@@ -2083,11 +2084,14 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
 
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath: repoPath,
 		GitRef:   sha,
 		Branch:   branchName,
 	})
+	if err != nil {
+		return err
+	}
 
 	for attempt := 0; ; attempt++ {
 		resp, err := newDaemonAPI(currentAddr, getDaemonHTTPClientForURL(currentAddr, 30*time.Second)).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
