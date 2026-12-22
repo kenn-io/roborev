@@ -120,7 +120,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "existing changes", "retry", "restored", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "existing changes", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
 			committed := outcome == "commit" || outcome == "quiet commit"
 			quiet := outcome == "quiet commit"
@@ -172,6 +172,9 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				if outcome == "restored" {
 					repo.Run("restore", "main.go")
 				}
+				if outcome == "snapshot error" {
+					repo.WriteFile(".git/index", "invalid")
+				}
 				if outcome == "no change" {
 					gitCalls = testutil.CountGitProcesses(t)
 				}
@@ -193,8 +196,12 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				require.Equal(t, 1, calls)
 			}
 			if outcome == "restored" {
-				assert.Contains(t, confirmation, "Changes were made but not committed")
+				assert.Contains(t, confirmation, "working tree is clean")
+				assert.NotContains(t, confirmation, "not committed")
 				assert.NotContains(t, confirmation, "No changes")
+			}
+			if outcome == "snapshot error" {
+				assert.Contains(t, confirmation, "snapshot after fix:")
 			}
 			if gitCalls != nil {
 				assert.LessOrEqual(t, gitCalls(), 5, "resolve HEAD and take one snapshot")

@@ -1844,7 +1844,7 @@ func TestFixJobDirect_LeavesExistingChanges(t *testing.T) {
 }
 
 func TestRunFixStep_UncommittedChanges(t *testing.T) {
-	for _, outcome := range []string{"restored", "other edits remain", "hidden untracked"} {
+	for _, outcome := range []string{"restored", "snapshot error", "other edits remain", "hidden untracked"} {
 		t.Run(outcome, func(t *testing.T) {
 			repo := createTestRepo(t, map[string]string{"file": "base"})
 			hidden := outcome == "hidden untracked"
@@ -1860,7 +1860,9 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				calls++
 				if calls == 1 {
-					if hidden {
+					if outcome == "snapshot error" {
+						repo.WriteFile(".git/index", "invalid")
+					} else if hidden {
 						repo.WriteFile("new.txt", "fix")
 					} else {
 						repo.Run("restore", "file")
@@ -1879,12 +1881,18 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			assert := assert.New(t)
 			assert.False(result.NoChanges)
 			assert.False(result.CommitCreated)
+			if outcome == "snapshot error" {
+				assert.Contains(out.String(), "snapshot after fix:")
+				return
+			}
 			assert.Equal(outcome != "restored", strings.Contains(out.String(), "Changes were made but not committed"))
 			if hidden {
 				assert.Equal(2, calls)
 			} else {
 				assert.Equal(1, calls)
-				assert.Contains(buildFixOutcomeResponse(result, "fix", "guidelines"), "Changes left uncommitted via fix")
+				if outcome == "restored" {
+					assert.NotContains(buildFixOutcomeResponse(result, "fix", "guidelines"), "left uncommitted")
+				}
 			}
 		})
 	}

@@ -666,12 +666,14 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			// Couldn't verify commits, don't report on commit status
 		} else if commitCreated {
 			cmd.Println("\nChanges committed successfully.")
-		} else if snapshotErr == nil {
-			if !maps.Equal(before, after) {
-				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
-			} else {
-				cmd.Println("\nNo changes were made by the fix agent.")
-			}
+		} else if snapshotErr != nil {
+			cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)
+		} else if maps.Equal(before, after) {
+			cmd.Println("\nNo changes were made by the fix agent.")
+		} else if len(after) == 0 {
+			cmd.Println("\nThe working tree is clean.")
+		} else {
+			cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
 		}
 	}
 

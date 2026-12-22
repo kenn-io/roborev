@@ -481,6 +481,13 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	if err != nil {
 		return nil, fmt.Errorf("snapshot before fix: %w", err)
 	}
+	snapshotAfter := func() (map[string]string, error) {
+		after, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot)
+		if err != nil {
+			fmt.Fprintf(out, "\nWarning: snapshot after fix: %v\n", err)
+		}
+		return after, err
+	}
 	headBefore, err := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD")
 	if err != nil {
 		// Only proceed if this is specifically an unborn HEAD (empty repo).
@@ -498,11 +505,8 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 			return &fixJobResult{CommitCreated: true, NewCommitSHA: headAfter, AgentOutput: agentOutput}, nil
 		}
 		// Still no commit - check working tree
-		after, hcErr := git.SnapshotDirtyFiles(ctx, params.RepoRoot)
-		if hcErr != nil {
-			return nil, fmt.Errorf("failed to check working tree state: %w", hcErr)
-		}
-		return &fixJobResult{AgentOutput: agentOutput, NoChanges: maps.Equal(before, after)}, nil
+		after, err := snapshotAfter()
+		return &fixJobResult{AgentOutput: agentOutput, NoChanges: err == nil && maps.Equal(before, after)}, nil
 	}
 
 	agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
@@ -515,7 +519,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	// No commit - retry if there are uncommitted changes
-	after, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot)
+	after, err := snapshotAfter()
 	changed := agentChangedFiles(before, after)
 	if err != nil || len(changed) == 0 {
 		return &fixJobResult{AgentOutput: agentOutput, NoChanges: err == nil && maps.Equal(before, after)}, nil
@@ -568,7 +572,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	// Still no commit - report whether changes remain
-	after, err = git.SnapshotDirtyFiles(ctx, params.RepoRoot)
+	after, err = snapshotAfter()
 	return &fixJobResult{AgentOutput: agentOutput, NoChanges: err == nil && maps.Equal(before, after)}, nil
 }
 
@@ -1968,7 +1972,7 @@ func buildFixOutcomeResponse(
 		case result.NoChanges:
 			status = "No changes applied"
 		default:
-			status = "Changes left uncommitted"
+			status = "No commit created"
 		}
 	}
 
