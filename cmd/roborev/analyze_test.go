@@ -732,16 +732,20 @@ func TestGetBranchFilesNonUTF8Path(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows cannot pass a non-UTF-8 path to git")
 	}
-	repo := setupBranchTestRepo(t)
-	blob := strings.TrimSpace(repo.Run("rev-parse", "HEAD:new.go"))
-	repo.Run("update-index", "--add", "--cacheinfo", "100644", blob, "zz\xff.go")
-	repo.Run("commit", "-m", "add non-UTF-8 name")
-	cmd, _ := newTestCmd(t)
+	for _, ext := range []string{".go", ".md"} {
+		t.Run(ext, func(t *testing.T) {
+			repo := setupBranchTestRepo(t)
+			blob := strings.TrimSpace(repo.Run("rev-parse", "HEAD:new.go"))
+			repo.Run("update-index", "--add", "--cacheinfo", "100644", blob, "zz\xff"+ext)
+			repo.Run("commit", "-m", "add non-UTF-8 name")
+			cmd, _ := newTestCmd(t)
 
-	files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
-	require.ErrorContains(t, err, "UTF-8")
-	require.ErrorContains(t, err, `zz\xff.go`)
-	assert.Empty(t, files)
+			files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
+			require.ErrorContains(t, err, "UTF-8")
+			require.ErrorContains(t, err, `zz\xff`+ext)
+			assert.Empty(t, files)
+		})
+	}
 }
 
 func TestGetBranchFiles(t *testing.T) {

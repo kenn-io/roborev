@@ -1131,11 +1131,11 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 func codeFilePaths(paths []string) ([]string, error) {
 	var codeFiles []string
 	for _, f := range paths {
-		if !analyze.IsCodeFile(f) {
-			continue
-		}
 		if !utf8.ValidString(f) {
 			return nil, fmt.Errorf("cannot analyze %q: path is not valid UTF-8", f)
+		}
+		if !analyze.IsCodeFile(f) {
+			continue
 		}
 		codeFiles = append(codeFiles, f)
 	}
