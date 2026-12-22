@@ -154,8 +154,16 @@ func findJobForCommit(ctx context.Context, repoPath, sha string) (*storage.Revie
 }
 
 // findJobForCommitMatching finds the newest job for the given commit SHA in
-// the specified repo that satisfies match.
-func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
+// the specified repo that satisfies accept.
+func findJobForCommitMatching(ctx context.Context, repoPath, sha string, accept func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
+	match := func(job storage.ReviewJob) bool {
+		// Auto-design routing decisions share the commit ref with the review.
+		if job.Source == storage.JobSourceAutoDesign && (job.JobType == storage.JobTypeClassify || job.Status == storage.JobStatusSkipped) {
+			return false
+		}
+		return accept(job)
+	}
+
 	ep := getDaemonEndpoint()
 	addr := ep.BaseURL()
 	client := ep.HTTPClient(5 * time.Second)

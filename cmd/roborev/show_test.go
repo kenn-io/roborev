@@ -800,6 +800,7 @@ func TestShowSkippedCommit(t *testing.T) {
 		{
 			name: "jobs the commit lookup ignores",
 			jobs: []storage.ReviewJob{
+				{ID: 5, JobType: storage.JobTypeReview, Source: storage.JobSourceAutoDesign, Status: storage.JobStatusSkipped, SkipReason: "no design review needed"},
 				{ID: 4, JobType: storage.JobTypeFix, Status: storage.JobStatusDone},
 				{ID: 3, JobType: storage.JobTypeClassify, Status: storage.JobStatusSkipped, SkipReason: "no design review needed"},
 				{ID: 2, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, Status: storage.JobStatusSkipped, SkipReason: "member skipped"},
