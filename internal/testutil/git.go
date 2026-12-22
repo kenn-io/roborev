@@ -208,6 +208,27 @@ func NewTestRepoWithCommit(t *testing.T) *TestRepo {
 	})
 }
 
+// NewRepoWithShowSignature configures SSH signing for git commit -S and displays signatures in logs.
+func NewRepoWithShowSignature(t *testing.T) *TestRepo {
+	t.Helper()
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("SSH signing requires ssh-keygen")
+	}
+	repo := NewTestRepoWithCommit(t)
+	key := filepath.Join(t.TempDir(), "signing")
+	out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	pub, err := os.ReadFile(key + ".pub")
+	require.NoError(t, err)
+	signers := key + ".allowed"
+	require.NoError(t, os.WriteFile(signers, append([]byte("test@example.com "), pub...), 0600))
+	repo.Run("config", "gpg.format", "ssh")
+	repo.Run("config", "user.signingKey", key)
+	repo.Run("config", "gpg.ssh.allowedSignersFile", signers)
+	repo.Run("config", "log.showSignature", "true")
+	return repo
+}
+
 // InitTestRepo creates a standard test repository with an initial commit on the main branch.
 func InitTestRepo(t *testing.T) *TestRepo {
 	t.Helper()
