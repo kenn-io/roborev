@@ -269,16 +269,22 @@ func TestAnalyzeFixQueuedBranch(t *testing.T) {
 }
 
 func TestAnalyzeFixUncommitted(t *testing.T) {
-	for _, mode := range []string{"single", "quiet per-file"} {
+	for _, mode := range []string{"single", "quiet per-file", "unborn HEAD", "status failure"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			if mode == "unborn HEAD" {
+				repo.RunGit("checkout", "--orphan", "empty")
+			}
 			t.Chdir(repo.Dir)
 			ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
 			daemonFromHandler(t, ts.Config.Handler)
 			calls := 0
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "edit-only", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				calls++
+				if mode == "status failure" && calls == 2 {
+					require.NoError(t, os.WriteFile(".git/index", []byte("invalid"), 0600))
+				}
 				repo.WriteFiles(map[string]string{"main.go": "package main\n// fixed\n"})
 				return "Done", nil
 			}})
@@ -290,7 +296,11 @@ func TestAnalyzeFixUncommitted(t *testing.T) {
 			cmd.SetArgs(args)
 			err := cmd.ExecuteContext(t.Context())
 			require.Error(t, err)
-			assert.Regexp(t, `no fix commit was created; review the uncommitted changes \(analysis job \d+ stays open\)$`, err.Error())
+			if mode == "status failure" {
+				assert.ErrorContains(t, err, "check for uncommitted changes")
+			} else {
+				assert.Regexp(t, `no fix commit was created; review the uncommitted changes \(analysis job \d+ stays open\)$`, err.Error())
+			}
 			assert.Equal(t, 2, calls)
 			assert.Zero(t, state.Closes())
 		})

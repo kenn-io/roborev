@@ -609,69 +609,50 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
 	}
 
-	// Get HEAD before running fix agent (errors are non-fatal, just skip verification)
-	headBefore, headErr := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-	canVerifyCommits := headErr == nil
+	headBefore, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
+	if err != nil && !gitrepo.IsUnbornHead(ctx, repoRoot) {
+		return fmt.Errorf("resolve HEAD: %w", err)
+	}
 
 	// Run the fix agent locally in agentic mode
 	if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet); err != nil {
 		return fmt.Errorf("fix agent failed: %w", err)
 	}
 
-	// Check if a commit was created (only if we could get HEAD before)
-	var commitCreated bool
-	if canVerifyCommits {
-		headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-		if err == nil && headBefore != headAfter {
-			commitCreated = true
-		}
-
-		// If no commit was created, check for uncommitted changes and retry with commit instructions
-		if !commitCreated {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
-				if !opts.quiet {
-					cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
-					cmd.Println()
-				}
-
-				commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata)
-				if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
-					if !opts.quiet {
-						cmd.Printf("\nWarning: commit agent failed: %v\n", err)
-					}
-				}
-
-				// Check again if commit was created
-				headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-				if err == nil && headFinal != headBefore {
-					commitCreated = true
-				}
-			}
-		}
-	}
-
-	if canVerifyCommits && !commitCreated {
+	head, commitCreated := detectNewCommit(ctx, repoRoot, headBefore)
+	for retried := false; !commitCreated; retried = true {
 		hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-		if err == nil && hasChanges {
+		if err != nil {
+			return fmt.Errorf("check for uncommitted changes: %w", err)
+		}
+		if !hasChanges {
+			break
+		}
+		if retried {
 			return fmt.Errorf("no fix commit was created; review the uncommitted changes (analysis job %d stays open)", jobID)
 		}
-		if err == nil && !opts.quiet {
-			cmd.Println("\nNo changes were made by the fix agent.")
+
+		if !opts.quiet {
+			cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
+			cmd.Println()
 		}
+		commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata)
+		if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil && !opts.quiet {
+			cmd.Printf("\nWarning: commit agent failed: %v\n", err)
+		}
+		head, commitCreated = detectNewCommit(ctx, repoRoot, headBefore)
 	}
 
-	// Ensure the fix commit gets a review enqueued
 	if commitCreated {
 		if !opts.quiet {
 			cmd.Println("\nChanges committed successfully.")
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD"); err == nil {
-			if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, head); err != nil && !opts.quiet {
-				cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", err)
-			}
+		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, head); err != nil && !opts.quiet {
+			cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", err)
 		}
+	} else if !opts.quiet {
+		cmd.Println("\nNo changes were made by the fix agent.")
 	}
 
 	// Close the analysis job
