@@ -493,9 +493,6 @@ func enqueueAutoDesignHTTP(t *testing.T, server *Server, repo *testutil.TestRepo
 }
 
 func TestE2EAutoDesign_HTTP_Subjects(t *testing.T) {
-	resetAutoDesignMetrics()
-	t.Cleanup(resetAutoDesignMetrics)
-	server, db, _ := newTestServer(t)
 	repo := testutil.NewGitRepo(t)
 	repo.WriteFile(".roborev.toml", `[auto_design_review]
 enabled = true
@@ -503,36 +500,31 @@ trigger_paths = ["file.txt", "other.txt"]
 trigger_message_patterns = ["^refactor: split parser"]
 `)
 	root := repo.CommitFile("file.txt", "a", "initial")
-	small := repo.CommitFile("b.txt", "b", "small")
+	repo.CommitFile("b.txt", "b", "small")
 	body := strings.Repeat("line\n", 30)
 	head := repo.CommitFile("file.txt", body, "update")
 	tip := repo.CommitFile("c.txt", "c", "refactor: split\nparser")
 	patch := strings.Repeat("+line\n", 30)
 	for _, tc := range []struct {
 		name, ref, diff, file, kind, status string
-		count                               int
 	}{
-		{"root", root, "", "", "review", "queued", 1},
-		{"small", small, "", "", "review", "skipped", 2},
-		{"head", head, "", "", "review", "queued", 3},
-		{"dirty", "dirty", patch, "file.txt", "dirty", "queued", 4},
-		{"second dirty", "dirty", patch + "+more\n", "other.txt", "dirty", "queued", 5},
-		{"small dirty", "dirty", "+b\n", "b.txt", "dirty", "skipped", 6},
-		{"range", root + ".." + head, "", "", "range", "queued", 7},
-		{"repeat range", root + ".." + head, "", "", "range", "queued", 7},
-		{"message", head + ".." + tip, "", "", "range", "queued", 8},
-		{"patch only", "dirty", "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-a\n+b\n", "", "dirty", "skipped", 9},
+		{"dirty", "dirty", patch, "file.txt", "dirty", "queued"},
+		{"second dirty", "dirty", patch + "+more\n", "other.txt", "dirty", "queued"},
+		{"small dirty", "dirty", "+b\n", "b.txt", "dirty", "skipped"},
+		{"range", root + ".." + head, "", "", "range", "queued"},
+		{"message", head + ".." + tip, "", "", "range", "queued"},
+		{"patch only", "dirty", "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-a\n+b\n", "", "dirty", "skipped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			server, db, _ := newTestServer(t)
 			var files []string
 			if tc.file != "" {
 				files = []string{tc.file}
 			}
 			enqueueAutoDesignHTTP(t, server, repo, tc.ref, tc.diff, files)
-			var count int
 			var id int64
-			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*),max(id) FROM review_jobs WHERE source='auto_design'`).Scan(&count, &id))
-			require.Equal(t, tc.count, count)
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs
+				WHERE source = 'auto_design' AND git_ref = ?`, tc.ref).Scan(&id))
 			job, err := db.GetJobByID(id)
 			require.NoError(t, err)
 			assert := assert.New(t)

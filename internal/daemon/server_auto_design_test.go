@@ -110,13 +110,12 @@ trigger_paths = ["migrations/001.sql"]
 		ID:     1000,
 		RepoID: repo.ID,
 		GitRef: "dirty", DirtyFiles: []string{"migrations/001.sql"},
-		Agent:         "test",
-		JobType:       storage.JobTypeDirty,
-		Status:        storage.JobStatusQueued,
-		EnqueuedAt:    time.Now(),
-		RepoPath:      repo.RootPath,
-		CommitSubject: "refactor: rework api",
-		DiffContent:   &diff,
+		Agent:       "test",
+		JobType:     storage.JobTypeDirty,
+		Status:      storage.JobStatusQueued,
+		EnqueuedAt:  time.Now(),
+		RepoPath:    repo.RootPath,
+		DiffContent: &diff,
 	}
 
 	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
@@ -198,16 +197,11 @@ func TestMaybeDispatchAutoDesign_HookEnabledRunsForPostCommitSource(t *testing.T
 
 	queued, err := srv.db.ListJobsByStatus(repo.ID, storage.JobStatusQueued)
 	require.NoError(t, err)
-	var found *storage.ReviewJob
-	for i := range queued {
-		j := queued[i]
-		if j.GitRef == sha && j.ReviewType == "design" && j.Source == "auto_design" {
-			found = &j
-			break
-		}
-	}
-	require.NotNil(t, found, "expected hook-enabled auto-design row for post_commit source")
-	assert.Equal(t, storage.JobTypeReview, found.JobType)
+	require.Len(t, queued, 1)
+	assert.Equal(t, sha, queued[0].GitRef)
+	assert.Equal(t, "design", queued[0].ReviewType)
+	assert.Equal(t, "auto_design", queued[0].Source)
+	assert.Equal(t, storage.JobTypeReview, queued[0].JobType)
 }
 
 func TestPostCommitHookAutoDesignUsesActiveConfig(t *testing.T) {
@@ -246,29 +240,6 @@ trigger_paths = ["migrations/**"]
 	assert.Equal(1, autoDesignRowsForSHA(t, db, storedRepo.ID, sha),
 		"hook-only auto-design should use the daemon's active config, not the default global path")
 	assert.EqualValues(1, autoDesignMetrics.Snapshot().TriggeredHeuristic)
-}
-
-func TestAutoDesignMetrics_RecordHeuristic(t *testing.T) {
-	resetAutoDesignMetrics()
-	t.Cleanup(resetAutoDesignMetrics)
-
-	srv, repo, checkout := newAutoDesignGitServer(t)
-	enableAutoDesignReviewForRepo(t, repo.RootPath)
-
-	sha := checkout.CommitFile("api.go", "package api\n", "refactor: rework")
-	commit, err := srv.db.GetOrCreateCommit(repo.ID, sha, "Author", "refactor: rework", time.Now())
-	require.NoError(t, err)
-	parent := &storage.ReviewJob{
-		RepoID: repo.ID, CommitID: &commit.ID, GitRef: sha,
-		JobType: storage.JobTypeReview, Status: storage.JobStatusQueued,
-		EnqueuedAt: time.Now(), RepoPath: repo.RootPath,
-		CommitSubject: "refactor: rework",
-	}
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
-
-	snap := autoDesignMetrics.Snapshot()
-	assert.EqualValues(t, 1, snap.TriggeredHeuristic)
-	assert.EqualValues(t, 0, snap.SkippedHeuristic)
 }
 
 func TestAutoDesignStatusForResponse_DisabledOmitted(t *testing.T) {

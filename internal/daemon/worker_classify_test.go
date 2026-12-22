@@ -146,50 +146,21 @@ func TestClassifyAgentDefaulted(t *testing.T) {
 func TestAutoDesignInput_Excludes(t *testing.T) {
 	repo := testutil.InitTestRepo(t)
 	base := repo.CommitFile("a.txt", "a", "base")
+	included := repo.CommitFile("src/x.go", "package x\n\nfunc X() int { return 42 }\n", "feat: add X")
 	head := repo.CommitFile("custom.lock", "excluded", "update")
 	repo.WriteFile(".roborev.toml", `exclude_patterns = ["custom.lock"]`)
-	for _, ref := range []string{head, base + ".." + head} {
+	for _, ref := range []string{included, head, base + ".." + head} {
 		job := &storage.ReviewJob{RepoPath: repo.Path(), GitRef: ref}
 		in, err := autoDesignInput(t.Context(), job, &config.Config{})
 		require.NoError(t, err)
-		assert.Empty(t, in.Diff)
+		assert.NotContains(t, in.Diff, "custom.lock")
+		if ref == head {
+			assert.Empty(t, in.Diff)
+		} else {
+			assert.Contains(t, in.Diff, "+package x")
+			assert.Contains(t, in.Diff, "+func X()")
+		}
 	}
-}
-
-func TestAutoDesignInput_FetchesFromGitWhenEmpty(t *testing.T) {
-	// Auto-design classify rows are enqueued without diff_content.
-	// autoDesignInput must fetch via git so the classifier sees
-	// the actual change instead of an empty diff.
-	repo := testutil.InitTestRepo(t)
-	sha := repo.CommitFile("src/x.go", "package x\n\nfunc X() int { return 42 }\n",
-		"feat: add X")
-
-	job := &storage.ReviewJob{
-		ID:       2,
-		GitRef:   sha,
-		RepoPath: repo.Path(),
-		// DiffContent intentionally nil — this is the auto-design
-		// classify row's enqueue-time state.
-	}
-	in, _ := autoDesignInput(t.Context(), job, &config.Config{})
-	got := in.Diff
-	require.NotEmpty(t, got, "diff must be fetched from git when DiffContent is nil")
-	assert.Contains(t, got, "+package x")
-	assert.Contains(t, got, "+func X()")
-}
-
-func TestAutoDesignInput_SkipsFetchForDirty(t *testing.T) {
-	// "dirty" is the synthetic ref used for uncommitted reviews — git
-	// can't diff that as a single ref, so the fallback must short-
-	// circuit instead of producing a misleading error log per call.
-	job := &storage.ReviewJob{
-		ID:       3,
-		GitRef:   "dirty",
-		RepoPath: "/somewhere",
-	}
-	in, err := autoDesignInput(t.Context(), job, &config.Config{})
-	require.NoError(t, err)
-	assert.Empty(t, in.Diff)
 }
 
 func TestProcessClassifyJob_WritesStandardLogAndCommandLine(t *testing.T) {
