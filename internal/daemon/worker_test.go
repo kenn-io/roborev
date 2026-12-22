@@ -2410,6 +2410,7 @@ func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	})
 
 	tc := newWorkerTestContext(t, 1)
+	_, eventCh := tc.Broadcaster.Subscribe("")
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: tc.Repo.ID, GitRef: "run:free-form", Agent: agentName,
 		Prompt: "Do the task", JobType: storage.JobTypeTask,
@@ -2424,6 +2425,14 @@ func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	reviewRow, err := tc.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Task completed successfully.", reviewRow.Output)
+
+	_, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok, "expected review.started event")
+	completed, ok := waitForEvent(t, eventCh, time.Second)
+	require.True(t, ok)
+	require.Equal(t, "review.completed", completed.Type)
+	assert.Empty(t, completed.Verdict)
+	assert.Equal(t, reviewRow.Output, completed.Findings)
 
 	var verdict sql.NullInt64
 	require.NoError(t, tc.DB.QueryRowContext(t.Context(),
