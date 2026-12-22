@@ -36,12 +36,11 @@ func TestFixGoalReviewClosure(t *testing.T) {
 		wantDirty  bool
 		wantClosed []int64
 	}{
-		{name: "committed", mode: "commit", args: []string{"1"}, wantCalls: []string{"thread/start"}, wantClosed: []int64{1}},
-		{name: "completed", mode: "complete", args: []string{"1"}, wantCalls: []string{"thread/start"}},
+		{name: "completed", mode: "commit", args: []string{"1"}, wantCalls: []string{"thread/start"}, wantClosed: []int64{1}},
 		{name: "already passing", mode: "complete", args: []string{"2"}},
 		{
-			name: "completed mixed batch", mode: "complete", args: []string{"--batch", "1", "2", "3"},
-			wantCalls: []string{"thread/start"},
+			name: "completed mixed batch", mode: "commit", args: []string{"--batch", "1", "2", "3"},
+			wantClosed: []int64{1, 3}, wantCalls: []string{"thread/start"},
 		},
 		{
 			name: "resumed fix uses the fix objective", mode: "resume", args: []string{"--resume", "1", "3"},

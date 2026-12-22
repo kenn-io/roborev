@@ -3395,3 +3395,80 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 	assert.Contains(t, string(stdout), "username=synthetic-user")
 	assert.Contains(t, string(stdout), "password=synthetic-password")
 }
+
+func TestWorkingTreeHash(t *testing.T) {
+	hash := func(t *testing.T, repo *TestRepo) string {
+		t.Helper()
+		h, err := WorkingTreeHash(t.Context(), repo.Dir)
+		require.NoError(t, err)
+		return h
+	}
+	t.Run("scratch files stay out of the snapshot", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		repo.CommitFile("file.txt", "original", "base")
+		repo.WriteFile("file.txt", "existing")
+		before := hash(t, repo)
+		tmp := filepath.Join(repo.Dir, "tmp")
+		require.NoError(t, os.Mkdir(tmp, 0o755))
+		for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+			t.Setenv(name, tmp)
+		}
+		assert.Equal(t, before, hash(t, repo))
+	})
+	t.Run("failed clean filter", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		repo.CommitFile("file.txt", "original", "base")
+		repo.Run("config", "filter.broken.clean", "false")
+		repo.Run("config", "filter.broken.required", "true")
+		repo.WriteFile(".git/info/attributes", "file.txt filter=broken\n")
+		repo.WriteFile("file.txt", "edited")
+		_, err := WorkingTreeHash(t.Context(), repo.Dir)
+		require.ErrorContains(t, err, "git add")
+	})
+	t.Run("preserves index and object store", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		repo.CommitFile("file.txt", "original", "base")
+		repo.WriteFile("file.txt", "private edit")
+		before := repo.Run("count-objects", "-v")
+		hash(t, repo)
+		assert.Equal(t, before, repo.Run("count-objects", "-v"))
+		assert.Empty(t, repo.Run("diff", "--cached", "--name-only"))
+	})
+	t.Run("empty nested repository", func(t *testing.T) {
+		repo := NewTestRepoWithCommit(t)
+		before := hash(t, repo)
+		repo.Run("init", "nested")
+		assert.Equal(t, before, hash(t, repo))
+	})
+	t.Run("stage only", func(t *testing.T) {
+		repo := NewTestRepoWithCommit(t)
+		repo.WriteFile("new.txt", "before")
+		before := hash(t, repo)
+		repo.Run("add", "new.txt")
+		assert.NotEqual(t, before, hash(t, repo))
+	})
+	t.Run("edit forced file", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		repo.CommitFile(".gitignore", "ignored.txt\n", "base")
+		repo.WriteFile("ignored.txt", "before")
+		repo.Run("add", "-f", "ignored.txt")
+		before := hash(t, repo)
+		repo.WriteFile("ignored.txt", "after")
+		assert.NotEqual(t, before, hash(t, repo))
+	})
+	t.Run("dirty excluded file", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		repo.CommitFile("go.sum", "original", "base")
+		repo.WriteFile("go.sum", "dirty")
+		before := hash(t, repo)
+		repo.WriteFile("go.sum", "updated")
+		assert.NotEqual(t, before, hash(t, repo))
+	})
+	t.Run("untracked binary", func(t *testing.T) {
+		repo := NewTestRepoWithCommit(t)
+		repo.WriteFile("data.bin", "\x00before")
+		before := hash(t, repo)
+		repo.WriteFile("data.bin", "\x00after")
+		assert.NotEqual(t, before, hash(t, repo))
+	})
+}
