@@ -1850,34 +1850,54 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 
 func TestFixJobDirectExistingEdits(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		unborn, edit bool
-		wantCalls    int
+		name, path, initial, update string
+		unborn, tracked             bool
+		wantCalls                   int
 	}{
-		{"existing edit", false, false, 1},
-		{"before first commit", true, false, 1},
-		{"new excluded file", false, true, 2},
+		{"existing edit", "", "", "", false, false, 1},
+		{"before first commit", "", "", "", true, false, 1},
+		{"new excluded file", "go.sum", "", "updated", false, false, 2},
+		{"dirty excluded file", "go.sum", "dirty", "updated", false, true, 2},
+		{"untracked binary", "data.bin", "\x00before", "\x00after", false, false, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newTestGitRepo(t)
 			if !tc.unborn {
 				repo.CommitFile("file.txt", "original", "base")
 			}
+			if tc.tracked {
+				repo.CommitFile(tc.path, "original", "track file")
+			}
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "file.txt"), []byte("existing"), 0o644))
+			if tc.initial != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, tc.path), []byte(tc.initial), 0o644))
+			}
 			calls := 0
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, root, _, _ string, _ io.Writer) (string, error) {
 				calls++
-				if tc.edit {
-					return "edited", os.WriteFile(filepath.Join(root, "go.sum"), []byte("updated"), 0o644)
+				if tc.update != "" {
+					return "edited", os.WriteFile(filepath.Join(root, tc.path), []byte(tc.update), 0o644)
 				}
 				return "skipped", nil
 			}}
 			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
 			require.NoError(t, err)
-			assert.Equal(t, !tc.edit, result.NoChanges)
+			assert.Equal(t, tc.update == "", result.NoChanges)
 			assert.Equal(t, tc.wantCalls, calls)
+			assert.Empty(t, repo.Run("diff", "--cached", "--name-only"))
 		})
 	}
+}
+
+func TestFixJobDirectUntrackedSymlink(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "original", "base")
+	if err := os.Symlink(".", filepath.Join(repo.Dir, "link")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: agent.NewTestAgent()}, "fix")
+	require.NoError(t, err)
+	assert.True(t, result.NoChanges)
 }
 
 type editingSessionAgent struct{ *agent.TestAgent }

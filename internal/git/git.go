@@ -1629,27 +1629,48 @@ func GetRangeDiffCtx(
 	return string(out), nil
 }
 
-// DirtyStatus returns the raw porcelain status, including untracked paths.
-func DirtyStatus(ctx context.Context, repoPath string) (string, error) {
-	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
-	cmd.Dir = repoPath
-	out, err := gitOutput(cmd)
+// WorkingTreeHash snapshots working tree content without touching the user's index.
+// Pass an empty head for a repository without commits.
+func WorkingTreeHash(ctx context.Context, repoPath, head string) (string, error) {
+	dir, err := os.MkdirTemp("", "roborev-tree-")
 	if err != nil {
-		return "", fmt.Errorf("git status: %w", err)
+		return "", err
 	}
-	return string(out), nil
+	defer os.RemoveAll(dir)
+	run := func(args ...string) (string, error) {
+		cmd := newGitCmdContext(ctx, args...)
+		cmd.Dir = repoPath
+		cmd.Env = append(cmd.Environ(), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
+		out, err := gitOutput(cmd)
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w", args[0], err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if head != "" {
+		if _, err := run("read-tree", head); err != nil {
+			return "", err
+		}
+	}
+	if _, err := run("add", "-A"); err != nil {
+		return "", err
+	}
+	return run("write-tree")
 }
 
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
-	out, err := DirtyStatus(context.Background(), repoPath)
+	cmd := newGitCmd("status", "--porcelain=v1", "-z", "-uall")
+	cmd.Dir = repoPath
+
+	out, err := gitOutput(cmd)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("git status: %w", err)
 	}
 
 	seen := make(map[string]struct{})
-	entries := strings.Split(out, "\x00")
+	entries := strings.Split(string(out), "\x00")
 	for i := 0; i < len(entries); i++ {
 		entry := entries[i]
 		if len(entry) < 4 {
