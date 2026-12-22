@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -211,10 +212,8 @@ Examples:
 				reviewType = canonical[0]
 			}
 
-			for _, arg := range args {
-				if arg == "" {
-					return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
-				}
+			if slices.Contains(args, "") {
+				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
 			}
 			gitRef := sha
 			switch len(args) {

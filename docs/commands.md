@@ -322,8 +322,8 @@ exits with a usage error, without starting a review, when you pass:
 - an empty commit argument
 - a range that selects no commits
 - a commit together with `--dirty`, `--branch`, or `--since`
-- an empty `--since=` or `--branch=`, for example from an unset shell
-    variable. For the current branch, use `--branch` alone.
+- an empty `--since=` or `--branch=`, for example from an unset shell variable.
+    For the current branch, use `--branch` alone.
 
 In a shallow clone, `roborev review <start> <end>` fails when the parent of
 `<start>` was not fetched. Fetch more history, or pass a `<start>` whose parent
