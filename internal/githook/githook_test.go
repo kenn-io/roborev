@@ -1382,7 +1382,9 @@ func TestHuskyWrapperSelection(t *testing.T) {
 	require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "${0%/*}/h"`), 0o755))
 	hooks, err := HooksDir(t.Context(), repo.Root)
 	require.NoError(t, err)
-	assert.Equal(t, dir, hooks)
+	want, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	assert.Equal(t, want, hooks)
 
 	if runtime.GOOS != "windows" {
 		repo.Run("config", "core.hooksPath", ".husky")
