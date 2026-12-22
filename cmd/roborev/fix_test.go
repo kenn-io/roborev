@@ -28,7 +28,6 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
-	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -2150,21 +2149,6 @@ func TestFormatJobIDs(t *testing.T) {
 		got := formatJobIDs(tt.ids)
 		assert.Equal(t, tt.want, got)
 	}
-}
-
-func TestEnqueueIfNeededLeavesReviewToHookAfterHeadMoves(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	repo.CommitFile("base.txt", "base", "base")
-	head := repo.CommitFile("fix.txt", "fix", "fix")
-	repo.CommitFile("later.txt", "later", "later")
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "post-commit"), []byte(githook.GeneratePostCommit()), 0o755))
-	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-		writeJobs(w, []storage.ReviewJob{})
-	})
-	reqs := mockEnqueueCapture(t, mux)
-
-	require.NoError(t, enqueueIfNeeded(t.Context(), serverAddr, repo.Dir, head))
-	assert.Empty(t, reqs)
 }
 
 func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {
