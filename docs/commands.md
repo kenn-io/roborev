@@ -1854,6 +1854,8 @@ roborev analyze security ./...                     # Security-focused analysis
 roborev analyze --list                             # List analysis types
 ```
 
+With `--fix`, the analysis job stays open if the fix agent makes no changes.
+
 | Flag | Description |
 |------|-------------|
 | `--agent <name>` | Use specific agent |

@@ -116,7 +116,7 @@ Branch mode (--branch):
 
 Fix mode (--fix):
   Runs analysis, then invokes an agentic agent to apply the suggested changes.
-  The analysis is saved to the database and marked as closed when complete.
+  The analysis is saved and stays open if the fix agent makes no changes.
 
   roborev analyze refactor --fix ./...
   roborev analyze duplication --fix --fix-agent claude-code *.go
@@ -376,7 +376,7 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 		cmd.Printf("Enqueued analysis job %d (agent: %s)\n", job.ID, job.Agent)
 	}
 
-	// If --fix, we need to wait for analysis, run fixer, then mark closed
+	// Wait for the analysis before running the fix agent.
 	if opts.fix {
 		return runAnalyzeAndFix(cmd, ep, repoRoot, job.ID, analysisType, opts)
 	}
@@ -559,7 +559,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	return &job, nil
 }
 
-// runAnalyzeAndFix waits for analysis to complete, runs a fixer agent, then marks closed
+// runAnalyzeAndFix waits for the analysis and runs the fix agent locally.
 func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot string, jobID int64, analysisType *analyze.AnalysisType, opts analyzeOptions) error {
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -654,11 +654,19 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 				headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 				if err == nil && headFinal != headAfter {
 					commitCreated = true
-				} else if !opts.quiet {
+				} else {
 					after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
 				}
 			}
 		}
+	}
+
+	if canVerifyCommits && !commitCreated && snapshotErr == nil && maps.Equal(before, after) {
+		if !opts.quiet {
+			cmd.Println("\nNo changes were made by the fix agent.")
+			cmd.Printf("Analysis job %d left open\n", jobID)
+		}
+		return nil
 	}
 
 	if !opts.quiet {
@@ -668,8 +676,6 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			cmd.Println("\nChanges committed successfully.")
 		} else if snapshotErr != nil {
 			cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)
-		} else if maps.Equal(before, after) {
-			cmd.Println("\nNo changes were made by the fix agent.")
 		} else if len(after) == 0 {
 			cmd.Println("\nThe working tree is clean.")
 		} else {

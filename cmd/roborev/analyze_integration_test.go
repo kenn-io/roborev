@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,10 +118,11 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "quiet no change", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
 			committed := outcome == "commit" || outcome == "quiet commit"
-			quiet := outcome == "quiet commit"
+			noChange := outcome == "no change" || outcome == "quiet no change"
+			quiet := outcome == "quiet commit" || outcome == "quiet no change"
 			resetCLIUse(t)
 			cliOutputIsTerminal = func(w io.Writer) bool {
 				return w == os.Stderr
@@ -132,7 +132,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			if outcome == "restored" {
 				repo.WriteFile("main.go", "edited")
 			}
-			if outcome == "no change" || outcome == "retry" {
+			if noChange || outcome == "retry" {
 				repo.WriteFile("private-notes.py", "notes")
 			}
 			calls := 0
@@ -205,13 +205,21 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			}
 			assert.GreaterOrEqual(t, atomic.LoadInt32(&state.JobsCount), int32(2))
 			assert.NotZero(t, atomic.LoadInt32(&state.ReviewCount))
-			assert.Equal(t, int32(1), atomic.LoadInt32(&state.CloseCount))
+			if noChange {
+				assert.Zero(t, atomic.LoadInt32(&state.CloseCount))
+			} else {
+				assert.Equal(t, int32(1), atomic.LoadInt32(&state.CloseCount))
+			}
 			if quiet {
 				assert.Empty(t, output)
 				assert.Empty(t, confirmation)
 			} else {
 				assert.Contains(t, confirmation, "CODE SMELLS")
-				assert.Regexp(t, regexp.MustCompile(`Analysis job \d+ closed`), confirmation)
+				if noChange {
+					assert.Contains(t, confirmation, "No changes were made by the fix agent.\nAnalysis job 99 left open")
+				} else {
+					assert.Contains(t, confirmation, "Analysis job 99 closed")
+				}
 			}
 			if outcome == "commit" {
 				// The action report crosses the mock daemon socket.
