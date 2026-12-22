@@ -1136,7 +1136,7 @@ func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest
 			return cancelled, err
 		}
 	}
-	title := "git show HEAD"
+	title := `git grep "not logged in"`
 	response, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
 		SessionId: request.SessionId,
 		ToolCall:  acp.ToolCallUpdate{Title: &title, Kind: toolKindPtr("execute"), ToolCallId: "git"},
@@ -1165,7 +1165,7 @@ func TestACPReviewRefusal(t *testing.T) {
 		attempts              int
 		wantReview, permanent bool
 	}{
-		{"retry", "inline diff", 2, true, false},
+		{"retry", "Read main.go and review its contents.", 2, true, false},
 		{"twice", "inline diff", 2, false, true},
 		{"cancel", "inline diff", 1, false, false},
 		{"finish", "inline diff", 1, true, false},
@@ -1179,12 +1179,15 @@ func TestACPReviewRefusal(t *testing.T) {
 			agent := NewACPAgent(exe)
 			agent.Mode = ""
 			agent.Timeout = 10 * time.Second
-			review, err := agent.Review(t.Context(), repo, "HEAD", tc.prompt, io.Discard)
+			var live bytes.Buffer
+			review, err := agent.Review(t.Context(), repo, "HEAD", tc.prompt, &live)
 			if tc.wantReview {
 				require.NoError(t, err)
 				assert.Equal(t, "final review", review)
 			} else if tc.permanent {
-				require.ErrorContains(t, err, "git show HEAD")
+				require.ErrorContains(t, err, "job log")
+				assert.NotContains(t, err.Error(), "git grep")
+				assert.False(t, IsSignInError(err.Error()))
 				assert.ErrorContains(t, err, "--agent")
 				assert.Equal(t, tc.attempts == 2, strings.Contains(err.Error(), "second attempt"))
 				classification, ok := LimitClassificationFromError(err)
@@ -1200,7 +1203,9 @@ func TestACPReviewRefusal(t *testing.T) {
 			require.Len(t, prompts, tc.attempts)
 			assert.Contains(t, prompts[0], tc.prompt)
 			if tc.attempts == 2 {
-				assert.Equal(t, prompts[0]+"\n\n"+noToolsReviewNotice, prompts[1])
+				assert.Contains(t, live.String(), "partial review\nRetrying without commands or edits.\n")
+				assert.True(t, strings.HasPrefix(prompts[1], prompts[0]+"\n\n"))
+				assert.Contains(t, prompts[1], "Do not run commands or edit files. If you can't read something the task needs, say so.")
 			}
 		})
 	}

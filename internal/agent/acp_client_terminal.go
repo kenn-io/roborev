@@ -71,7 +71,7 @@ type acpClient struct {
 	output              io.Writer
 	result              *bytes.Buffer
 	resultMutex         sync.Mutex
-	refusedTool         string
+	refusedTool         bool
 	resultNeedNL        bool   // true when a tool call followed the last agent text
 	resultMessageID     string // message ID of the last agent text, if the agent sent one
 	liveLogNeedNL       bool   // true when the last live-log write did not end a line

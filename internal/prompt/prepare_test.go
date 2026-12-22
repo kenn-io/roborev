@@ -32,6 +32,7 @@ func TestPrepareSanitizesUTF8BeforeSizing(t *testing.T) {
 			prepared, err := builder.Prepare(text, SnapshotTarget{})
 			require.NoError(t, err)
 			assert.True(utf8.ValidString(prepared.Prompt))
+			assert.Equal(tc.file, IsFileHandoff(prepared.Prompt))
 			if tc.file {
 				require.NotNil(t, prepared.Cleanup)
 				t.Cleanup(prepared.Cleanup)

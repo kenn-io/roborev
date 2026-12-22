@@ -368,12 +368,12 @@ ACP agents run as subprocesses with the following guardrails:
 
 Read-only jobs can't run commands or edit files. Some agents, including Codex,
 can end the whole turn when roborev refuses one. roborev then asks the agent once
-more, telling it to use only the text in the prompt.
+more, telling it to avoid commands and edits and to say if it can’t read a file it needs.
 
 roborev skips this second attempt when the prompt was too large to send inline.
-The agent would need a tool to open the prompt file.
+Agents that read files by running commands can’t open the prompt file on retry.
 
-If you see this error, the review didn't finish. The error names the refused
+If you see this error, the review didn't finish. Check the job log for the refused
 command or edit. Pass `--agent <other>` to use another reviewer, or set
 [`default_backup_agent`](/docs/configuration/#backup-agents) so roborev switches for you.
 

@@ -69,7 +69,7 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 	if effectiveMode == c.agent.ReadOnlyMode {
 		if isDestructive {
 			c.resultMutex.Lock()
-			c.refusedTool = acpToolTitle(params.ToolCall.Title, params.ToolCall.ToolCallId)
+			c.refusedTool = true
 			c.resultMutex.Unlock()
 			return acp.RequestPermissionResponse{
 				Outcome: selectPermissionOutcome(params.Options, false),
@@ -177,18 +177,17 @@ func formatACPToolCall(tc *acp.SessionUpdateToolCall) string {
 	return formatACPToolLine(title, string(tc.Status), path)
 }
 
-func acpToolTitle(title *string, id acp.ToolCallId) string {
-	if title != nil && strings.TrimSpace(*title) != "" {
-		return strings.TrimSpace(*title)
-	}
-	return string(id)
-}
-
 func formatACPToolCallUpdate(tu *acp.SessionToolCallUpdate) string {
 	if tu == nil {
 		return ""
 	}
-	title := acpToolTitle(tu.Title, tu.ToolCallId)
+	title := ""
+	if tu.Title != nil {
+		title = strings.TrimSpace(*tu.Title)
+	}
+	if title == "" {
+		title = string(tu.ToolCallId)
+	}
 	status := ""
 	if tu.Status != nil {
 		status = string(*tu.Status)
