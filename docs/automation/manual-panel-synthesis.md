@@ -105,7 +105,8 @@ discussion context the agent needs. All supplied members vote in synthesis.
 
 Each member can also set `model`, `provider`, `reasoning`, `review_type`, and
 `min_severity`. Synthesis accepts `model`, `provider`, `reasoning`,
-`instructions`, `tools`, `backup_agent`, and `backup_model`. Omitted execution
+`instructions`, `tools`, `backup_agent`, `backup_model`, `min_severity`, and
+`check`. Omitted execution
 choices resolve from the daemon's review configuration at enqueue time: members
 use their `review_type`, and synthesis uses the default review type's model and
 reasoning, not `synthesis_model` or `synthesis_reasoning`. Send explicit values
@@ -120,6 +121,36 @@ policy even if `.roborev.toml` changes or becomes invalid. It does not select
 local panel defaults, experiments, automatic design reviews, reusable sessions,
 or repository hooks. Global daemon hooks still run. Invalid member or synthesis
 settings reject the request before any jobs are queued.
+
+### Check the combined findings
+
+Add `check` to `synthesis` to try the combined findings in a disposable copy of
+the reviewed head and drop the ones that do not hold up:
+
+```json
+"synthesis": {
+  "agent": "codex",
+  "min_severity": "medium",
+  "check": {
+    "model": "gpt-6.1-sol",
+    "reasoning": "high",
+    "rewrite": true,
+    "pull_request": { "title": "Export files", "description": "Saves every file." }
+  }
+}
+```
+
+This is the CI poller's checker, with the same
+[host requirements and failure behavior](../integrations/github.md#checking-findings-before-posting).
+It runs only when a finding reaches the synthesis `min_severity`, or the members'
+least restrictive `min_severity` when synthesis sets none. If the checker cannot
+run, the review keeps its original findings, and its `check` record says so.
+
+`rewrite` restates the kept findings in
+[plain words](../integrations/github.md#rewriting-checked-findings).
+`pull_request` gives the rewrite the title and description as context. The
+request alone turns checking on: `[ci] check`, `check_model`, `check_reasoning`,
+and `rewrite` do not apply to supplied panels.
 
 To retry a submission after a lost response, include a nonzero UUID in
 `request_id`. Save the ID and exact request body bytes before submitting, then
@@ -159,7 +190,8 @@ retained findings completes without a synthesis call.
 Member and synthesis calls appear in
 [invocation history](supplied-review-prompts.md#reading-invocation-history). Use
 each member's job ID for its calls and the panel's returned `id` for synthesis
-calls. Retries and backup agents keep separate records with their outputs,
+calls. The check and each of its two rewrite calls add their own Codex records
+to the synthesis job, without a session ID. Retries and backup agents keep separate records with their outputs,
 errors, and available usage. Whole-panel reruns create new jobs; the original
 jobs keep their history. Passthrough, clean-panel completion, and failures
 before an agent runs create no synthesis invocation. The final combined review

@@ -167,7 +167,9 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 	if current.CommandLine == "" {
 		wp.markAgentInvoked(job.WorkerID, job, a)
 	}
-	raw, err := a.ReviewWithSchema(ctx, run.Repo, job.GitRef, fmt.Sprintf(ciCheckPrompt, base), ciCheckSchema, out)
+	raw, err := wp.runCheckerCall(ctx, job, cfg, out, func(out io.Writer) (jsontext.Value, error) {
+		return a.ReviewWithSchema(ctx, run.Repo, job.GitRef, fmt.Sprintf(ciCheckPrompt, base), ciCheckSchema, out)
+	})
 	if err != nil {
 		return structuredreview.Document{}, fmt.Errorf("run CI checker: %w", err)
 	}
@@ -202,7 +204,9 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 			}
 			phase++
 			fmt.Fprintf(out, "CI rewrite phase %d\n", phase)
-			return rewriteAgent.ReviewWithSchema(rewriteCtx, repo, job.GitRef, text, schema, out)
+			return wp.runCheckerCall(rewriteCtx, job, cfg, out, func(out io.Writer) (jsontext.Value, error) {
+				return rewriteAgent.ReviewWithSchema(rewriteCtx, repo, job.GitRef, text, schema, out)
+			})
 		})
 		if closeErr := rewriteScope.Close(); closeErr != nil {
 			log.Printf("CI rewrite for job %d: %v", job.ID, closeErr)
@@ -217,6 +221,39 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 		}
 	}
 	return checked, nil
+}
+
+// runCheckerCall makes one check or rewrite call. A supplied panel reports
+// every model call its jobs make, so the call gets its own invocation record,
+// even when it fails and the review keeps its earlier findings.
+func (wp *WorkerPool) runCheckerCall(ctx context.Context, job *storage.ReviewJob, cfg ciCheckConfig, out io.Writer,
+	call func(io.Writer) (jsontext.Value, error),
+) (jsontext.Value, error) {
+	if !hasSuppliedReviewSettings(job) {
+		return call(out)
+	}
+	checkerJob := *job
+	checkerJob.Model, checkerJob.Provider, checkerJob.Reasoning = cfg.Model, "", cfg.Reasoning
+	var record storage.ReviewInvocation
+	var err error
+	skipped := wp.runAttemptTransition(job.WorkerID, job, func() {
+		record, err = wp.db.BeginReviewInvocation(ctx, &checkerJob, "codex")
+	})
+	if err != nil {
+		return nil, fmt.Errorf("record checker invocation: %w", err)
+	}
+	if skipped || record.ID == 0 {
+		// The attempt already ended, so the call must not start.
+		return nil, context.Canceled
+	}
+	var emitted invocationOutput
+	raw, err := call(io.MultiWriter(&emitted, out))
+	// The checker's session lives in a disposable CODEX_HOME, so none is kept.
+	result := reviewpkg.ReviewResult{Output: string(raw), RawOutput: string(raw)}
+	if recordErr := wp.finishReviewInvocation(ctx, record, result, err, "", emitted.String()); recordErr != nil {
+		return nil, fmt.Errorf("record checker invocation outcome: %w", recordErr)
+	}
+	return raw, err
 }
 
 type ciCheckRun struct {

@@ -273,6 +273,8 @@ echo 'OK rewrite read-only'
 	tc.Pool.cfgGetter.Config().CI.CheckLogDir = logDir
 	job.GitRef = sha + ".." + sha
 	job.MinSeverity = "medium"
+	// Supplied panels report each model call; CI panels report only the job.
+	job.Source, job.PanelMemberConfigJSON = storage.JobSourceReviewPrompt, `{"supplied":{}}`
 	tc.Pool.ciCheckUpstream = server.URL
 	raw, err := json.Marshal(doc)
 	require.NoError(t, err)
@@ -323,6 +325,19 @@ echo 'OK rewrite read-only'
 	assert.Equal(t, []structuredreview.CheckVerdict{{Keep: new(false), Evidence: "go build succeeded", Reason: "Build claim refuted"}}, refuted.Verdicts)
 	assert.Equal(t, structuredreview.CheckKept, checked.Check.Findings[1].Outcome)
 	assert.Equal(t, "data loss", checked.Check.Findings[1].Finding.Problem)
+
+	reports, err := tc.DB.ListReviewInvocations(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Len(t, reports, 3, "the check and both rewrite calls")
+	for i, inputTokens := range []int64{11, 46, 82} {
+		assert.Equal(t, "succeeded", reports[i].Status)
+		assert.Equal(t, "codex", reports[i].Agent)
+		assert.Equal(t, "test-model", reports[i].Model)
+		assert.Equal(t, "high", reports[i].Reasoning)
+		require.NotNil(t, reports[i].Usage)
+		assert.Equal(t, inputTokens, reports[i].Usage.InputTokens)
+	}
+	job.Source, job.PanelMemberConfigJSON = "", ""
 
 	calls.Store(0)
 	kept, err := tc.Pool.runCICheck(t.Context(), job, ciCheckConfig{Model: "test-model", Reasoning: "high"}, doc, nil, io.Discard)

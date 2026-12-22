@@ -5473,6 +5473,31 @@ func (s Summary) Validate() error {
 	return errors
 }
 
+type SuppliedPanelCheck struct {
+	// Model Codex model for the check and rewrite calls
+	Model       *string                   `json:"model,omitempty"`
+	PullRequest *SuppliedPanelPullRequest `json:"pull_request,omitempty"`
+	Reasoning   *string                   `json:"reasoning,omitempty"`
+
+	// Rewrite Restate the kept findings in plain words
+	Rewrite *bool `json:"rewrite,omitempty"`
+}
+
+func (s SuppliedPanelCheck) Validate() error {
+	var errors runtime.ValidationErrors
+	if s.PullRequest != nil {
+		if v, ok := any(s.PullRequest).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PullRequest", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type SuppliedPanelMember struct {
 	Agent          string                 `json:"agent" validate:"required,min=1"`
 	MinSeverity    *string                `json:"min_severity,omitempty"`
@@ -5507,21 +5532,35 @@ func (s SuppliedPanelMember) Validate() error {
 	return errors
 }
 
+type SuppliedPanelPullRequest struct {
+	Description *string `json:"description,omitempty"`
+	Title       *string `json:"title,omitempty"`
+}
+
 type SuppliedPanelSynthesis struct {
-	Agent        string            `json:"agent" validate:"required,min=1"`
-	BackupAgent  *string           `json:"backup_agent,omitempty"`
-	BackupModel  *string           `json:"backup_model,omitempty"`
-	Instructions *string           `json:"instructions,omitempty"`
-	Model        *string           `json:"model,omitempty"`
-	Provider     *string           `json:"provider,omitempty"`
-	Reasoning    *string           `json:"reasoning,omitempty"`
-	Tools        *ReviewToolPolicy `json:"tools,omitempty"`
+	Agent        string              `json:"agent" validate:"required,min=1"`
+	BackupAgent  *string             `json:"backup_agent,omitempty"`
+	BackupModel  *string             `json:"backup_model,omitempty"`
+	Check        *SuppliedPanelCheck `json:"check,omitempty"`
+	Instructions *string             `json:"instructions,omitempty"`
+	MinSeverity  *string             `json:"min_severity,omitempty"`
+	Model        *string             `json:"model,omitempty"`
+	Provider     *string             `json:"provider,omitempty"`
+	Reasoning    *string             `json:"reasoning,omitempty"`
+	Tools        *ReviewToolPolicy   `json:"tools,omitempty"`
 }
 
 func (s SuppliedPanelSynthesis) Validate() error {
 	var errors runtime.ValidationErrors
 	if err := typesValidator.Var(s.Agent, "required,min=1"); err != nil {
 		errors = errors.Append("Agent", err)
+	}
+	if s.Check != nil {
+		if v, ok := any(s.Check).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Check", err)
+			}
+		}
 	}
 	if s.Tools != nil {
 		if v, ok := any(s.Tools).(runtime.Validator); ok {
