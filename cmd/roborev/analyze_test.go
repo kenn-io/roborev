@@ -587,13 +587,10 @@ func TestAnalysisAttributionModes(t *testing.T) {
 	})
 
 	t.Run("large branch prompts", func(t *testing.T) {
-		repo := newTestGitRepo(t)
-		repo.SetHeadBranch("main")
-		repo.CommitFile("existing.go", "package main // MAIN_ONLY\n", "base")
-		repo.CheckoutNewBranch("feature")
-		repo.CommitFile("existing.go", "package main // FEATURE_CONTENT\n", "update existing")
-		sha := repo.CommitFile("extra.go", "package main // FEATURE_ONLY\n", "add extra")
+		repo := setupBranchTestRepo(t)
+		sha := repo.CommitFile("base.go", "package main // FEATURE_CONTENT\n", "update base")
 		repo.Checkout("main")
+		repo.CommitFile("base.go", "package main // MAIN_ONLY\n", "update main")
 
 		cmd, _ := newTestCmd(t)
 		opts := analyzeOptions{branch: "feature", baseBranch: "main", quiet: true}
@@ -620,7 +617,7 @@ func TestAnalysisAttributionModes(t *testing.T) {
 					paths = append(paths, path)
 				}
 			}
-			assert.ElementsMatch(t, []string{"existing.go", "extra.go"}, paths)
+			assert.ElementsMatch(t, []string{"base.go", "new.go"}, paths)
 		}
 	})
 
