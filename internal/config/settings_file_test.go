@@ -185,3 +185,24 @@ func TestUpdateRepoFieldInheritsWorktreeConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, original, string(source))
 }
+
+func TestEditRepoFieldACPNames(t *testing.T) {
+	const first = "[acp.Bot]\ncommand = 'first'\n[acp.bot]\n"
+	for _, existing := range []string{"command = 'second'\n", ""} {
+		data, err := editRepoField([]byte(first+existing), "acp.bot.command", "changed")
+		require.NoError(t, err)
+		assert.Equal(t, first+"command = 'changed'\n", string(data))
+	}
+}
+
+func TestUpdateRepoFieldAmbiguousAgent(t *testing.T) {
+	const original = "AGENT = 'codex'\nagent = 'claude-code'\n"
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	err := UpdateRepoField(path, &RepoConfig{Agent: "test"}, "agent")
+	assert.ErrorContains(t, err, "AGENT")
+	assert.ErrorContains(t, err, "agent")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(data))
+}

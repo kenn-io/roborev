@@ -355,6 +355,7 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	parser.Reset(data)
 	var table []string
+	var match repoFieldMatch
 	anchor, depth := 0, 0
 	for parser.NextExpression() {
 		expr := parser.Expression()
@@ -365,30 +366,21 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 			}
 		case unstable.Table, unstable.ArrayTable:
 			table = nodeKeys(expr)
-			if len(table) > depth && len(table) < len(parts) && slices.EqualFunc(table, parts[:len(table)], strings.EqualFold) {
+			if len(table) > depth && len(table) < len(parts) && repoFieldPrefix(table, parts) {
 				anchor = settingsLineEnd(data, settingsKeyEnd(expr))
 				depth = len(table)
 			}
 		case unstable.KeyValue:
-			expr, err = repoFieldAssignment(expr, table, parts)
-			if err != nil {
+			if err := match.find(&parser, expr, table, parts, data, encoded); err != nil {
 				return nil, err
 			}
-			if expr == nil {
-				continue
-			}
-			start := settingsKeyEnd(expr)
-			end := int(expr.Raw.Offset + expr.Raw.Length)
-			start += bytes.IndexByte(data[start:end], '=') + 1
-			for start < end && (data[start] == ' ' || data[start] == '\t') {
-				start++
-			}
-			replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
-			return slices.Concat(data[:start], settingsValue(&parser, expr.Value(), replacement), data[end:]), nil
 		}
 	}
 	if err := parser.Error(); err != nil {
 		return nil, err
+	}
+	if match.edited != nil {
+		return match.edited, nil
 	}
 	if depth < len(parts)-1 {
 		for i := depth; i < len(parts)-1; i++ {
@@ -413,24 +405,64 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 	return slices.Concat(data[:anchor], encoded, data[anchor:]), nil
 }
 
-func repoFieldAssignment(expr *unstable.Node, table, parts []string) (*unstable.Node, error) {
+func repoFieldPrefix(path, parts []string) bool {
+	if len(path) > len(parts) {
+		return false
+	}
+	if len(path) > 1 && strings.EqualFold(parts[0], "acp") && path[1] != parts[1] {
+		return false
+	}
+	return slices.EqualFunc(path, parts[:len(path)], strings.EqualFold)
+}
+
+type repoFieldMatch struct {
+	name   string
+	edited []byte
+}
+
+func (m *repoFieldMatch) find(parser *unstable.Parser, expr *unstable.Node, table, parts []string, data, encoded []byte) error {
 	path := append(slices.Clone(table), nodeKeys(expr)...)
-	if len(path) > len(parts) || !slices.EqualFunc(path, parts[:len(path)], strings.EqualFold) {
-		return nil, nil
+	if !repoFieldPrefix(path, parts) {
+		return nil
 	}
 	if len(path) == len(parts) {
-		return expr, nil
+		return m.replace(parser, expr, strings.Join(path, "."), data, encoded)
 	}
 	if expr.Value().Kind == unstable.InlineTable {
-		children := expr.Value().Children()
-		for children.Next() {
-			if child := children.Node(); child.Kind == unstable.KeyValue {
-				found, err := repoFieldAssignment(child, path, parts)
-				if found != nil || err != nil {
-					return found, err
-				}
+		if err := m.scanInline(parser, expr, path, parts, data, encoded); err != nil {
+			return err
+		}
+		if m.edited != nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("would overwrite %s", strings.Join(path, "."))
+}
+
+func (m *repoFieldMatch) scanInline(parser *unstable.Parser, expr *unstable.Node, path, parts []string, data, encoded []byte) error {
+	children := expr.Value().Children()
+	for children.Next() {
+		if child := children.Node(); child.Kind == unstable.KeyValue {
+			if err := m.find(parser, child, path, parts, data, encoded); err != nil {
+				return err
 			}
 		}
 	}
-	return nil, fmt.Errorf("would overwrite %s", strings.Join(path, "."))
+	return nil
+}
+
+func (m *repoFieldMatch) replace(parser *unstable.Parser, expr *unstable.Node, name string, data, encoded []byte) error {
+	if m.edited != nil {
+		return fmt.Errorf("ambiguous assignments %s and %s", m.name, name)
+	}
+	start := settingsKeyEnd(expr)
+	end := int(expr.Raw.Offset + expr.Raw.Length)
+	start += bytes.IndexByte(data[start:end], '=') + 1
+	for start < end && (data[start] == ' ' || data[start] == '\t') {
+		start++
+	}
+	replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
+	m.name = name
+	m.edited = slices.Concat(data[:start], settingsValue(parser, expr.Value(), replacement), data[end:])
+	return nil
 }
