@@ -11,13 +11,33 @@ Request a code review for all commits on the current branch and present the resu
 ## Usage
 
 ```
-/roborev-review-branch [--base <branch>] [--type security|design] [--panel <name>|none]
+/roborev-review-branch [--base <branch>] [--type <type>] [--panel <name>|none]
 ```
+
+Use `--type` for a built-in review such as `security` or `design`, or a custom
+type configured in the repository or global config. For `--type goal`, use the
+separate goal review workflow without a commit, branch, or panel.
+
+After configuring [the setup skill’s `facts` rubric](../roborev-setup-review/SKILL.md#turn-answers-into-configuration),
+use `--panel none` to run it alone even when `default_panel` is set.
+
+- Personal install — `/roborev-review-branch --type facts --panel none`
+- Plugin install — `/roborev:roborev-review-branch --type facts --panel none`
+
+If [providers are restricted](../roborev-setup-review/SKILL.md#confidential-material),
+check that every agent and backup this review can reach is approved, as that
+section describes. If budget routing is also on, show the user a one-member panel
+whose member has the requested `review_type` before submitting, or stop and ask
+if there is none.
+
+When these restrictions require a panel and the user explicitly requests
+`--panel none`, stop before submitting. Ask for approval for a revised invocation
+with `--panel <name>`. Wait for the user's explicit approval before proceeding.
 
 ## Explicit invocation only
 
-Invocation must be explicit: literal personal `/roborev-review-branch`, or structured
-Claude Code skill selection.
+Invocation must be explicit: literal personal `/roborev-review-branch`, plugin
+`/roborev:roborev-review-branch`, or structured Claude Code skill selection.
 Requests such as “review this branch” without one of these explicit mechanisms must use
 native behavior and must not run roborev.
 
@@ -44,7 +64,7 @@ CLAUDE.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `/roborev-review-branch [--base <branch>] [--type security|design] [--panel <name>|none]`:
+When the user invokes `/roborev-review-branch [--base <branch>] [--type <type>] [--panel <name>|none]`:
 
 ### 1. Validate inputs
 

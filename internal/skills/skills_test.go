@@ -1071,6 +1071,42 @@ func loadReviewBranchIssueArtifact(t *testing.T) reviewBranchIssueArtifact {
 	return artifact
 }
 
+// The review skills link to setup sections by anchor. Only Codex and Claude Code
+// install roborev as a plugin, so no other agent may see a plugin invocation.
+func TestReviewSkillsCustomTypes(t *testing.T) {
+	for _, agent := range Agents() {
+		dir := t.TempDir()
+		_, err := InstallToPath(agent, dir, new(false))
+		require.NoError(t, err)
+		setup, err := os.ReadFile(filepath.Join(dir, "roborev-setup-review", "SKILL.md"))
+		require.NoError(t, err)
+		for _, name := range []string{"roborev-review", "roborev-review-branch"} {
+			t.Run(string(agent)+"/"+name, func(t *testing.T) {
+				review, err := os.ReadFile(filepath.Join(dir, name, "SKILL.md"))
+				require.NoError(t, err)
+				checkSetupLinks(t, string(review), string(setup))
+				hasPlugin := agent == AgentCodex || agent == AgentClaude
+				assert.Equal(t, hasPlugin, strings.Contains(string(review), "roborev:"+name))
+			})
+		}
+	}
+}
+
+func checkSetupLinks(t *testing.T, review, setup string) {
+	t.Helper()
+	var linked []string
+	for _, section := range strings.Split(setup, "\n## ")[1:] {
+		heading, body, _ := strings.Cut(section, "\n")
+		anchor := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(heading)), " ", "-")
+		if strings.Contains(review, "](../roborev-setup-review/SKILL.md#"+anchor+")") {
+			linked = append(linked, body)
+		}
+	}
+	destinations := strings.Join(linked, "\n")
+	assert.Contains(t, destinations, "[review.types.facts]")
+	assert.Contains(t, destinations, "budget.enabled")
+}
+
 func TestReviewBranchSkillsShareOneRefValidationSnippet(t *testing.T) {
 	wantCounts := map[Agent]int{
 		AgentClaude: 2,
@@ -1463,7 +1499,8 @@ func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
 
 	omp := render(AgentOmp)
 	assert.Contains(t, omp, "/skill:roborev-fix")
-	assert.NotRegexp(t, `(^|[^:])/roborev-`, omp)
+	// Relative links to sibling skills (../roborev-*) are not invocations.
+	assert.NotRegexp(t, `(^|[^:.])/roborev-`, omp)
 	assert.Equal(t, omp, render(AgentPi), "Pi and omp can share a skills directory")
 	assert.Contains(t, render(AgentQwen), "/roborev-fix")
 }

@@ -793,6 +793,9 @@ func renderAgentSkill(spec agentSpec, dirName string, content []byte) []byte {
 	text := string(content)
 	name, _ := parseFrontmatter(content)
 	text = strings.ReplaceAll(text, ", plugin\n`$roborev:"+name+"`, or structured Codex skill selection", ", or explicit skill selection")
+	for _, r := range dropPluginExamples {
+		text = strings.ReplaceAll(text, r.Old, r.New)
+	}
 	invocation := "/roborev"
 	if spec.agent == AgentOmp || spec.agent == AgentPi {
 		// omp and Pi invoke skills as /skill:<name>.
