@@ -358,14 +358,13 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 					http.Error(w, "review rejected", status)
 				},
 			})
-			comments := make(chan string, 1)
+			var comment atomic.Pointer[daemon.AddCommentRequest]
 			handler := ts.Config.Handler
 			ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/comment" {
-					body, _ := io.ReadAll(r.Body)
-					comments <- string(body)
-					w.WriteHeader(http.StatusCreated)
-					return
+					var req daemon.AddCommentRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					comment.Store(&req)
 				}
 				handler.ServeHTTP(w, r)
 			})
@@ -374,14 +373,13 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 				repo.CommitFile("main.go", "package main\n// fixed\n", "Apply fix")
 				return "Done", nil
 			}})
-			cmd := &cobra.Command{}
-			var output strings.Builder
-			cmd.SetOut(&output)
-			cmd.SetErr(&output)
+			cmd, output := newTestCmd(t)
+			cmd.SetErr(output)
 			opts := analyzeOptions{fixAgent: "commit-fix", quiet: true, reasoning: "fast"}
 			require.NoError(t, runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts))
 			if status == http.StatusOK {
 				assert.EqualValues(t, 1, state.Closes())
+				assert.Zero(t, state.Comments())
 				assert.Empty(t, output.String())
 				return
 			}
@@ -389,8 +387,11 @@ func TestAnalyzeFixReviewEnqueue(t *testing.T) {
 			assert.Zero(t, state.Closes())
 			assert.Contains(t, output.String(), sha)
 			assert.Contains(t, output.String(), "job 99 left open")
-			require.Len(t, comments, 1)
-			assert.Contains(t, <-comments, sha)
+			require.EqualValues(t, 1, state.Comments())
+			req := comment.Load()
+			require.NotNil(t, req)
+			assert.EqualValues(t, 99, req.JobID)
+			assert.Contains(t, req.Comment, sha)
 		})
 	}
 }
