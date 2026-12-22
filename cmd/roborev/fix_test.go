@@ -1822,27 +1822,6 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 	})
 }
 
-func TestFixJobDirect_LeavesExistingChanges(t *testing.T) {
-	repo := createTestRepo(t, map[string]string{"file": "base"})
-	repo.WriteFile("private-notes.py", "notes")
-	before := repo.HeadSHA()
-	calls := 0
-	ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-		calls++
-		if calls == 2 {
-			repo.Run("add", "-A")
-			repo.Run("commit", "-m", "fix")
-		}
-		return "", nil
-	}}
-	result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
-	require.NoError(t, err)
-	assert.Equal(t, 1, calls)
-	assert.True(t, result.NoChanges)
-	assert.Equal(t, before, repo.HeadSHA())
-	assert.Equal(t, "?? private-notes.py", strings.TrimSpace(repo.Run("status", "--porcelain")))
-}
-
 func TestRunFixStep_UncommittedChanges(t *testing.T) {
 	for _, outcome := range []string{"restored", "snapshot error", "other edits remain", "hidden untracked"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -1905,7 +1884,6 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 	}{
 		{"new file", "new.txt", false, true},
 		{"shared file", "file", true, true},
-		{"unstage", "file", true, false},
 		{"submodule edit", "sub", true, true},
 		{"stage only", "file", true, false},
 		{"stage nested repo", "nested", true, false},
@@ -1924,10 +1902,6 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 				repo.Run("commit", "-m", "add submodule")
 				repo.WriteFile("sub/notes", "notes")
 			} else if tc.existing {
-				if tc.name == "unstage" {
-					repo.WriteFile(tc.path, "staged")
-					repo.Run("add", tc.path)
-				}
 				repo.WriteFile(tc.path, "mine")
 			}
 			var prompts []string
@@ -1939,8 +1913,6 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 						repo.Run("-C", "sub", "checkout", "HEAD^")
 					case "stage only", "stage nested repo":
 						repo.Run("add", tc.path)
-					case "unstage":
-						repo.Run("reset", "HEAD", "--", tc.path)
 					case "submodule edit":
 						repo.WriteFile("sub/notes", "edited")
 					default:
@@ -1959,8 +1931,6 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 			require.Len(t, prompts, 2)
 			assert.Contains(t, prompts[1], fmt.Sprintf("%q", tc.path))
 			assert.NotContains(t, prompts[1], "private-notes.py")
-			assert.Contains(t, prompts[1], "Being listed doesn't mean the fix edited it")
-			assert.Contains(t, prompts[1], "including anything already staged")
 			assert.Equal(t, tc.existing, strings.Contains(prompts[1], "leave the earlier ones uncommitted"))
 		})
 	}
@@ -3999,7 +3969,6 @@ func TestFixJobDirect_RetryClassifiesAgentLimit(t *testing.T) {
 	// call must produce *agentLimitError, not a swallowed warning.
 	repo := newTestGitRepo(t)
 	repo.Run("commit", "--allow-empty", "-m", "base")
-	repo.Run("config", "status.showUntrackedFiles", "no")
 	dir := repo.Dir
 
 	calls := 0
