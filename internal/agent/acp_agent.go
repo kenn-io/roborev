@@ -189,7 +189,36 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	if planningReadOnly(ctx) {
 		a = a.withPlanningMode()
 	}
-	return a.runPrompt(ctx, repoPath, commitSHA, prompt, output)
+	review, err := a.runPrompt(ctx, repoPath, commitSHA, prompt, output)
+	var cancelled *acpCancelledError
+	if !errors.As(err, &cancelled) || cancelled.refusedTool == "" {
+		return review, err
+	}
+
+	message := fmt.Sprintf("%s stopped because roborev refused `%s`: reviews are read-only and can't run commands.", a.Name(), cancelled.refusedTool)
+	// A file handoff contains no review material without tools.
+	if !strings.HasPrefix(prompt, "Read the complete task prompt from ") {
+		review, err = a.runPrompt(ctx, repoPath, commitSHA, prompt+"\n\n"+noToolsReviewNotice, output)
+		if err == nil {
+			return review, nil
+		}
+		message += " A second attempt without tools also failed."
+	}
+	err = fmt.Errorf("%s Pass --agent <other> to use another reviewer, or set default_backup_agent: %w", message, err)
+	if errors.As(err, &cancelled) {
+		err = WithLimitClassification(err, LimitClassification{Kind: LimitKindPermanent, Agent: a.Name(), Message: err.Error()})
+	}
+	return "", err
+}
+
+const noToolsReviewNotice = "A previous attempt stopped because a command or edit was refused. Do not run commands, edit files, or use any other tools. Answer using only the text in this prompt."
+
+type acpCancelledError struct {
+	refusedTool string
+}
+
+func (*acpCancelledError) Error() string {
+	return "agent did not complete processing: cancelled"
 }
 
 const readOnlyReviewNotice = "This review is read-only: read files directly. Shell commands such as git and edits may be refused."
@@ -408,6 +437,11 @@ func (a *ACPAgent) runPrompt(
 	}
 
 	// Wait for the agent to finish processing
+	if promptResponse.StopReason == acp.StopReasonCancelled {
+		client.resultMutex.Lock()
+		defer client.resultMutex.Unlock()
+		return "", &acpCancelledError{refusedTool: client.refusedTool}
+	}
 	if promptResponse.StopReason != acp.StopReasonEndTurn {
 		return "", fmt.Errorf("agent did not complete processing: %s", promptResponse.StopReason)
 	}
