@@ -465,8 +465,8 @@ command = "test {verdict} = P && ~/hooks/on-pass.sh {job_id} || ~/hooks/on-fail.
 
 ## Behavior
 
-- Hooks run **asynchronously** without dropping review bursts and never block the
-    review pipeline
+- Hooks run **asynchronously** without dropping review bursts and never block
+    the review pipeline
 - Hooks run concurrently, so they may start and finish in any order
 - Hook errors are **logged** to the daemon log but never cause a review to fail
 - Each hook's working directory is set to the **repo path**, so repo-relative
