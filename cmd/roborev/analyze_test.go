@@ -74,6 +74,19 @@ func TestExpandAndReadFilesNestedRepos(t *testing.T) {
 	assert.Equal(t, map[string]string{filepath.Join("nested", "app.go"): "new"}, files)
 }
 
+func TestExpandAndReadFilesSubmoduleWithoutGit(t *testing.T) {
+	repo := newTestGitRepo(t)
+	source := newTestGitRepo(t)
+	source.CommitFile("app.go", "tracked", "add app")
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
+	require.NoError(t, os.Remove(filepath.Join(repo.Dir, "sub", ".git")))
+	for _, pattern := range []string{"sub/*", "*/*"} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err, pattern)
+		assert.NotContains(t, files, filepath.Join("sub", "app.go"), pattern)
+	}
+}
+
 func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.WriteFile(".gitignore", "clone/\n")

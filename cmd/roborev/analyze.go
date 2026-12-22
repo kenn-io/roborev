@@ -965,16 +965,29 @@ func ignoredByGit(ctx context.Context, path string) (bool, error) {
 	runner := git.UserConfigRunner()
 	runner.Env = append(runner.Env, "LC_ALL=C")
 	_, err := runner.Output(ctx, parent, "check-ignore", "-q", "--", "./"+filepath.Base(path))
-	var gitErr *gitcmd.GitError
-	if ctx.Err() == nil && errors.As(err, &gitErr) {
-		code, ok := gitErr.ExitCode()
-		// Leftover .git files and .git folders have no work tree to ignore anything.
-		if ok && code == 1 || strings.Contains(err.Error(), "not a git repository") ||
-			strings.Contains(err.Error(), "must be run in a work tree") {
-			return false, nil
-		}
+	if ctx.Err() == nil && err != nil {
+		return ignoredAfterError(err)
 	}
 	return err == nil, err
+}
+
+// ignoredAfterError reads a failed check-ignore as ignored, not ignored, or a real error.
+func ignoredAfterError(err error) (bool, error) {
+	var gitErr *gitcmd.GitError
+	if !errors.As(err, &gitErr) {
+		return false, err
+	}
+	// A submodule folder that lost its .git contributes nothing.
+	if strings.Contains(err.Error(), "is in submodule") {
+		return true, nil
+	}
+	code, ok := gitErr.ExitCode()
+	// Leftover .git files and .git folders have no work tree to ignore anything.
+	if ok && code == 1 || strings.Contains(err.Error(), "not a git repository") ||
+		strings.Contains(err.Error(), "must be run in a work tree") {
+		return false, nil
+	}
+	return false, err
 }
 
 func readAnalysisDir(ctx context.Context, dir string, skipCommonDirs bool, read func(string) error) error {
