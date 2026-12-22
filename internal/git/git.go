@@ -1372,12 +1372,9 @@ func linkedWorktreeRoot(path string) (string, bool, error) {
 	}
 }
 
-// SharesWorktreeRepo checks for a checkout root sharing repoPath's Git metadata,
-// including sibling worktrees of a bare repository.
+// SharesWorktreeRepo reports whether worktreePath shares repoPath's Git
+// metadata, including sibling worktrees of a bare repository.
 func SharesWorktreeRepo(worktreePath, repoPath string) bool {
-	if !isCheckoutRoot(worktreePath) {
-		return false
-	}
 	common, err := ResolveGitCommonDir(worktreePath)
 	if err != nil {
 		return false
@@ -1386,18 +1383,18 @@ func SharesWorktreeRepo(worktreePath, repoPath string) bool {
 	return err == nil && cleanEvalPath(common) == cleanEvalPath(repoCommon)
 }
 
-func isCheckoutRoot(path string) bool {
-	toplevel, err := GetRepoRoot(path)
-	return err == nil && cleanEvalPath(toplevel) == cleanEvalPath(path)
-}
-
 // ValidateWorktreeForRepo checks that worktreePath is a git checkout
 // whose main repository root matches repoRoot. Returns true if the
 // worktree is valid for the given repo. Returns false (without error)
 // if the path doesn't exist, isn't a git repo, or belongs to a
 // different repository.
 func ValidateWorktreeForRepo(worktreePath, repoRoot string) bool {
-	if !isCheckoutRoot(worktreePath) {
+	// Verify the path is itself a checkout root (not a subdirectory).
+	toplevel, err := GetRepoRoot(worktreePath)
+	if err != nil {
+		return false
+	}
+	if cleanEvalPath(toplevel) != cleanEvalPath(worktreePath) {
 		return false
 	}
 	// Verify the checkout belongs to the same main repository.
