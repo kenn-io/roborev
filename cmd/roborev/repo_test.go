@@ -617,6 +617,12 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
 			},
 			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("identifier") == src {
+					w.Header().Set("Content-Type", "application/problem+json")
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
+					return
+				}
 				assert.Equal(t, repo.Dir, r.URL.Query().Get("identifier"))
 				assert.Equal(t, "true", r.URL.Query().Get("by_path"))
 				fmt.Fprint(w, `{"repo":{"id":1,"name":"project"},"review_counts":true}`)
@@ -633,6 +639,29 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 	cmd := repoCmd()
 	cmd.SetArgs([]string{"show", src})
 	require.NoError(t, cmd.Execute())
+}
+
+func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
+	repo, linked := setupWorktree(t)
+	nested := filepath.Join(linked, "component")
+	require.NoError(t, os.Mkdir(nested, 0o755))
+	t.Chdir(nested)
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Query().Get("identifier")
+			id := map[string]int{repo.Dir: 1, nested: 2}[path]
+			assert.NotZero(t, id)
+			fmt.Fprintf(w, `{"repo":{"id":%d,"root_path":%q},"review_counts":true}`, id, path)
+		},
+		"/api/repos/delete": func(w http.ResponseWriter, r *http.Request) {
+			t.Error("unexpected delete")
+		},
+	}})
+	for _, args := range [][]string{{"delete", "--cascade", "--yes", "."}, {"show", nested}} {
+		cmd := repoCmd()
+		cmd.SetArgs(args)
+		assert.ErrorContains(t, cmd.Execute(), "temporarily rename "+nested+" on disk")
+	}
 }
 
 func TestRepoNestedStoredPath(t *testing.T) {

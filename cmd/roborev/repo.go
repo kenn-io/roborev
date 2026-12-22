@@ -45,8 +45,9 @@ func resolveRepoIdentifier(ctx context.Context, arg string, showHistory bool) (r
 		if err != nil {
 			return repoIdentifier{}, fmt.Errorf("resolve main checkout: %w", err)
 		}
-		if main != root {
-			return repoIdentifier{main, main}, nil
+		id.root = main
+		if main != root && path == root {
+			id.arg = main
 		}
 	}
 	return id, nil
