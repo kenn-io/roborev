@@ -522,7 +522,7 @@ func TestReviewSinceFlag(t *testing.T) {
 }
 
 func TestReviewBranchFlag(t *testing.T) {
-	t.Run("explicit base prefers a branch over a tag", func(t *testing.T) {
+	t.Run("default and explicit bases prefer a branch over a tag", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)
 		reqCh := mockEnqueue(t, mux)
 		initial := repo.CommitFile("file.txt", "initial", "initial")
@@ -530,6 +530,10 @@ func TestReviewBranchFlag(t *testing.T) {
 		base := repo.CommitFile("file.txt", "common", "common")
 		repo.CheckoutNewBranch("release")
 		tip := repo.CommitFile("file.txt", "tip", "tip")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=release", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, base+".."+tip, (<-reqCh).GitRef)
 
 		for ref, want := range map[string]string{"main": base, "refs/tags/main": initial, initial: initial} {
 			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=release", "--base", ref, "--quiet")

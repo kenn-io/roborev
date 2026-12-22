@@ -274,7 +274,7 @@ Examples:
 				}
 
 				// Get merge-base
-				mergeBase, err := branchMergeBase(ctx, root, base, targetTip, baseBranch != "")
+				mergeBase, err := branchMergeBase(ctx, root, base, targetTip)
 				if err != nil {
 					return fmt.Errorf("cannot find merge-base with %s: %w", base, err)
 				}
@@ -684,17 +684,12 @@ func findChildGitRepos(dir string) []string {
 	return repos
 }
 
-// Resolve explicit --base names like --branch. Inferred bases may already
-// identify a remote tracking branch, even when a local branch shares its name.
-func branchMergeBase(ctx context.Context, root, base, tip string, explicit bool) (string, error) {
-	if explicit {
-		_, sha, err := git.ResolveBranchTarget(ctx, root, base)
-		if err != nil {
-			return "", err
-		}
-		base = sha
+func branchMergeBase(ctx context.Context, root, base, tip string) (string, error) {
+	_, sha, err := git.ResolveBranchTarget(ctx, root, base)
+	if err != nil {
+		return "", err
 	}
-	return git.GetMergeBase(root, base, tip)
+	return git.GetMergeBase(root, sha, tip)
 }
 
 // tryBranchReviewForRef checks the repo config for
@@ -741,7 +736,7 @@ func tryBranchReviewForRef(
 		return "", false
 	}
 
-	mergeBase, err := branchMergeBase(ctx, root, base, headRef, baseBranchOverride != "")
+	mergeBase, err := branchMergeBase(ctx, root, base, headRef)
 	if err != nil {
 		return "", false
 	}
