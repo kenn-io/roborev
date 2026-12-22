@@ -585,3 +585,16 @@ design_backup_model = "linked-backup"
 	assert.Equal(t, "test", pool.resolveBackupAgent(job))
 	assert.Equal(t, "linked-backup", pool.resolveBackupModel(job))
 }
+
+func TestAutoDesignLinkedWorktreeACPAgent(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`[acp.reviewer]
+command = "git"
+`), 0o644))
+	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "acp.reviewer"}
+	configured, err := resolveReviewJobAgent(job, config.DefaultConfig())
+	require.NoError(t, err)
+	assert.Equal(t, "acp.reviewer", configured.Name())
+}
