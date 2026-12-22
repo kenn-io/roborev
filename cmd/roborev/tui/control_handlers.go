@@ -261,20 +261,20 @@ func (m model) handleCtrlSetFilter(
 func (m model) handleCtrlClearFilter(
 	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
-	var params struct {
-		Repo   *bool `json:"repo"`
-		Branch *bool `json:"branch"`
-	}
+	var params map[string]any
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &params); err != nil {
-			return m, controlResponse{
-				Error: "invalid params: " + err.Error(),
-			}, nil
+			return m, controlResponse{Error: "invalid params: " + err.Error()}, nil
 		}
 	}
-	clearAll := params.Repo == nil && params.Branch == nil
-	clearRepo := clearAll || (params.Repo != nil && *params.Repo)
-	clearBranch := clearAll || (params.Branch != nil && *params.Branch)
+
+	for _, key := range []string{"repo", "branch"} {
+		if _, ok := params[key].(bool); !ok && params[key] != nil {
+			return m, controlResponse{Error: "invalid params: " + key + " must be a boolean"}, nil
+		}
+	}
+	clearRepo := len(params) == 0 || params["repo"] == true
+	clearBranch := len(params) == 0 || params["branch"] == true
 
 	// Validate all lock constraints before mutating any state.
 	if clearRepo && m.lockedRepoFilter {

@@ -384,6 +384,8 @@ func TestHandleCtrlClearFilter_Defaults(t *testing.T) {
 		{"omitted", "", nil, ""},
 		{"empty", "{}", nil, ""},
 		{"null", "null", nil, ""},
+		{"unknown selector", `{"reop":true}`, []string{"/repo"}, "main"},
+		{"null selector", `{"repo":null}`, []string{"/repo"}, "main"},
 		{"extra field", `{"repo":true,"trace":"cli"}`, nil, "main"},
 		{"repo only", `{"repo":true}`, nil, "main"},
 		{"branch only", `{"branch":true}`, []string{"/repo"}, ""},
@@ -401,6 +403,17 @@ func TestHandleCtrlClearFilter_Defaults(t *testing.T) {
 	}
 }
 
+func TestHandleCtrlClearFilter_InvalidSelector(t *testing.T) {
+	t.Parallel()
+	for _, params := range []string{`{"repo":"true"}`, `{"branch":1}`} {
+		m := newModel(testEndpoint, withExternalIODisabled())
+		_, resp, cmd := m.handleCtrlClearFilter([]byte(params))
+		assert.False(t, resp.OK)
+		assert.Contains(t, resp.Error, "invalid params")
+		assert.Nil(t, cmd)
+	}
+}
+
 func TestHandleCtrlClearFilter_LockedBranchNoRepoMutation(t *testing.T) {
 	t.Parallel()
 	m := newModel(testEndpoint, withExternalIODisabled())
@@ -409,18 +422,18 @@ func TestHandleCtrlClearFilter_LockedBranchNoRepoMutation(t *testing.T) {
 	m.activeBranchFilter = "main"
 	m.filterStack = []string{"repo", "branch"}
 
-	params, _ := json.Marshal(map[string]bool{
-		"repo": true, "branch": true,
-	})
-	updated, resp, cmd := m.handleCtrlClearFilter(params)
-	require.False(t, resp.OK, "expected error for locked branch")
-	assert.Equal(t, []string{"/repo"}, updated.activeRepoFilter,
-		"repo filter should not be mutated on error")
-	assert.Equal(t, "main", updated.activeBranchFilter,
-		"branch filter should not be mutated on error")
-	assert.Equal(t, []string{"repo", "branch"}, updated.filterStack,
-		"filter stack should not be mutated on error")
-	assert.Nil(t, cmd, "no cmd should be returned on error")
+	for _, params := range []string{"", "{}", `{"repo":true,"branch":true}`} {
+		updated, resp, cmd := m.handleCtrlClearFilter([]byte(params))
+		require.False(t, resp.OK, "expected error for locked branch")
+		assert.Contains(t, resp.Error, "branch filter is locked")
+		assert.Equal(t, []string{"/repo"}, updated.activeRepoFilter,
+			"repo filter should not be mutated on error")
+		assert.Equal(t, "main", updated.activeBranchFilter,
+			"branch filter should not be mutated on error")
+		assert.Equal(t, []string{"repo", "branch"}, updated.filterStack,
+			"filter stack should not be mutated on error")
+		assert.Nil(t, cmd, "no cmd should be returned on error")
+	}
 }
 
 func TestHandleCtrlSetHideClosed(t *testing.T) {
