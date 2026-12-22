@@ -58,6 +58,9 @@ roborev analyze api-design 'pkg/api/*.go'
 roborev analyze architecture internal/storage/
 ```
 
+In a Git repository, passing a directory, a quoted glob, or `./...` skips files
+that Git ignores, unless you also name the file itself.
+
 Results appear in the TUI as jobs labeled with their analysis type (e.g.
 `test-fixtures`, `duplication`). Use `roborev job show <job_id>` or the TUI to
 read findings. You can then run `roborev fix` to address open findings, or pass
