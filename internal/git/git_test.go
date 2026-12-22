@@ -1557,6 +1557,36 @@ func TestGetDirtyDiffSkipsUnreadable(t *testing.T) {
 }
 
 func TestGetDirtyDiffTemporaryIndex(t *testing.T) {
+	t.Run("no index hook", func(t *testing.T) {
+		repo := NewTestRepoWithCommit(t)
+		repo.Run("config", "core.hooksPath", ".git/hooks")
+		require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git/hooks/post-index-change"), []byte("#!/bin/sh\ntouch hook-ran\n"), 0755))
+		repo.WriteFile("new", "visible\n")
+		_, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		assert.NoFileExists(t, filepath.Join(repo.Dir, "hook-ran"))
+	})
+	t.Run("NTFS alias", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("NTFS reserves this path")
+		}
+		repo := NewTestRepoWithCommit(t)
+		repo.Run("config", "core.protectNTFS", "true")
+		repo.WriteFile("git~1", "visible\n")
+		diff, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		assert.Contains(t, diff, "+visible")
+	})
+	t.Run("no shared index writes", func(t *testing.T) {
+		repo := NewTestRepoWithCommit(t)
+		repo.Run("config", "core.splitIndex", "true")
+		repo.WriteFile("new", "visible\n")
+		_, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		files, err := filepath.Glob(filepath.Join(repo.Dir, ".git/sharedindex.*"))
+		require.NoError(t, err)
+		assert.Empty(t, files)
+	})
 	t.Run("absent index and nested repository", func(t *testing.T) {
 		repo := NewTestRepo(t)
 		repo.Run("init", "nested")
@@ -1611,6 +1641,7 @@ func TestGetDirtyDiffStagedThenDeleted(t *testing.T) {
 
 	err := os.Remove(filepath.Join(repo.Dir, "staged.txt"))
 	require.NoError(t, err, "failed to remove staged.txt")
+	repo.WriteFile("staged.txt/b", "replacement\n")
 
 	diff, err := GetDirtyDiff(repo.Dir)
 	require.NoError(t, err, "GetDirtyDiff failed: %v", err)

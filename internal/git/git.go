@@ -1742,7 +1742,9 @@ func GetDirtyDiff(
 			return "", fmt.Errorf("copy git index: %w", err)
 		}
 		env = []string{"GIT_INDEX_FILE=" + index}
-		add := newGitCmd("--literal-pathspecs", "add", "-N", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul")
+		add := newGitCmd("-c", "core.hooksPath="+os.DevNull, "-c", "core.splitIndex=false",
+			"-c", "core.protectNTFS=false", "-c", "core.protectHFS=false",
+			"--literal-pathspecs", "add", "-N", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul")
 		add.Dir = repoPath
 		add.Env = append(add.Environ(), env...)
 		add.Stdin = &paths
@@ -1759,7 +1761,7 @@ func GetDirtyDiff(
 
 	// Without HEAD, show both sides of the index so staged files
 	// deleted from the working tree still appear.
-	staged, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached", EmptyTreeSHA), env...)
+	staged, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached", EmptyTreeSHA))
 	if err != nil {
 		return "", fmt.Errorf("git diff --cached: %w", err)
 	}
@@ -2035,6 +2037,9 @@ func runReviewDiff(args []string, run func(args []string) error) error {
 
 func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {
 	err = runReviewDiff(args, func(args []string) error {
+		if len(env) > 0 {
+			args = append([]string{"-c", "core.splitIndex=false"}, args...)
+		}
 		cmd := newGitCmdContext(ctx, args...)
 		cmd.Dir = repoPath
 		cmd.Env = append(cmd.Environ(), env...)
