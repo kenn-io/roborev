@@ -1487,34 +1487,106 @@ func TestGetDirtyDiff(t *testing.T) {
 		diff, err := GetDirtyDiff(repo.Dir)
 		require.NoError(t, err, "GetDirtyDiff failed: %v", err)
 		assert.Contains(t, diff, "binary.bin", "expected dirty diff to include binary.bin")
-		assert.Contains(t, diff, "Binary file", "expected dirty diff to include binary file marker")
+		assert.Contains(t, diff, "Binary files /dev/null and b/binary.bin differ", "expected dirty diff to include binary file marker")
 	})
 }
 
 func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires Unix filenames and executable permissions")
-	}
-	for _, name := range []string{" script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b"} {
+	for _, name := range []string{" script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b", "bad\xff", ":(glob)*"} {
 		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && name != " script" && name != "café" {
+				t.Skip("invalid Windows filename")
+			}
 			repo := NewTestRepoWithCommit(t)
+			repo.CommitFile("script", "unchanged spelling\n", "track script")
 			repo.WriteFile(name, "exact")
-			require.NoError(t, os.Chmod(filepath.Join(repo.Dir, name), 0o755))
 			for _, paired := range []bool{false, true} {
 				if paired {
-					repo.WriteFile("script", "ordinary\n")
+					repo.WriteFile("ordinary", "ordinary\n")
 				}
 				diff, err := GetDirtyDiff(repo.Dir)
 				require.NoError(t, err)
-				assert.Contains(t, diff, "new file mode 100755\n")
+				assert.NotContains(t, diff, "unchanged spelling")
 				assert.Contains(t, diff, "+exact\n\\ No newline at end of file\n")
 				assert.Equal(t, 1, strings.Count(diff, "\\ No newline at end of file"))
-				if paired {
-					assert.Equal(t, 1, strings.Count(diff, "+ordinary\n"))
-				}
+				assert.Empty(t, repo.Run("diff", "--cached"))
+				repo.Run("add", "-A")
+				assert.Equal(t, repo.Run("diff", "--cached"), strings.TrimSpace(diff))
+				repo.Run("reset", "--quiet")
 			}
 		})
 	}
+}
+
+func TestGetDirtyDiffModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix modes and symlinks")
+	}
+	for _, mode := range []string{"true", "false"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := NewTestRepoWithCommit(t)
+			repo.Run("config", "core.filemode", mode)
+			repo.WriteFile("script", "run\n")
+			require.NoError(t, os.Chmod(filepath.Join(repo.Dir, "script"), 0o755))
+			require.NoError(t, os.Symlink("script", filepath.Join(repo.Dir, "link")))
+			diff, err := GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", "-A")
+			assert.Equal(t, repo.Run("diff", "--cached"), strings.TrimSpace(diff))
+		})
+	}
+}
+
+func TestGetDirtyDiffSkipsUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix permissions")
+	}
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("blocked", "hidden")
+	path := filepath.Join(repo.Dir, "blocked")
+	require.NoError(t, os.Chmod(path, 0))
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		t.Skip("can read files without permission")
+	}
+	repo.WriteFile("visible", "visible\n")
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.NotContains(t, diff, "blocked")
+	assert.Contains(t, diff, "+visible")
+}
+
+func TestGetDirtyDiffTemporaryIndex(t *testing.T) {
+	t.Run("absent index and nested repository", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		repo.Run("init", "nested")
+		repo.WriteFile("new", "visible\n")
+		diff, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		assert.Contains(t, diff, "+visible")
+		assert.NotContains(t, diff, "nested")
+		assert.NoFileExists(t, filepath.Join(repo.Dir, ".git", "index"))
+	})
+	t.Run("sparse checkout", func(t *testing.T) {
+		repo := NewTestRepoWithCommit(t)
+		repo.CommitFile("outside/old", "old", "outside cone")
+		repo.Run("sparse-checkout", "set", "--cone", "inside")
+		repo.WriteFile("outside/new", "visible\n")
+		diff, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		assert.Contains(t, diff, "+visible")
+		assert.NotContains(t, diff, "outside/old")
+	})
+	t.Run("split index", func(t *testing.T) {
+		repo := NewTestRepoWithCommit(t)
+		repo.Run("update-index", "--split-index")
+		repo.WriteFile("initial.txt", "changed\n")
+		repo.WriteFile("new", "visible\n")
+		diff, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		assert.Contains(t, diff, "+changed")
+		assert.Contains(t, diff, "+visible")
+	})
 }
 
 func TestGetDirtyDiffNoCommits(t *testing.T) {

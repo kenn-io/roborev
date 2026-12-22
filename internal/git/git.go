@@ -1677,8 +1677,6 @@ const EmptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 func GetDirtyDiff(
 	repoPath string, extraExcludes ...string,
 ) (string, error) {
-	var result strings.Builder
-
 	extra := FormatExcludeArgs(extraExcludes)
 
 	// Build diff args with exclusions
@@ -1690,39 +1688,7 @@ func GetDirtyDiff(
 		return args
 	}
 
-	// 1. Get diff of tracked files (staged + unstaged)
-	ctx := context.Background()
-	out, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "HEAD"))
-	if err != nil {
-		// If HEAD doesn't exist (no commits yet), we need to combine:
-		// - git diff --cached <empty-tree>: shows staged files (index vs empty)
-		// - git diff: shows unstaged changes (working tree vs index)
-		// This covers the edge case where a file is staged but then removed from working tree
-
-		// Get staged changes vs empty tree
-		stagedOut, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached", EmptyTreeSHA))
-		if err != nil {
-			return "", fmt.Errorf("git diff --cached: %w", err)
-		}
-		if len(stagedOut) > 0 {
-			result.Write(stagedOut)
-		}
-
-		// Get unstaged changes (working tree vs index)
-		unstagedOut, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff"))
-		if err != nil {
-			return "", fmt.Errorf("git diff: %w", err)
-		}
-		if len(unstagedOut) > 0 {
-			result.Write(unstagedOut)
-		}
-	} else {
-		if len(out) > 0 {
-			result.Write(out)
-		}
-	}
-
-	// 2. Get list of untracked files, applying the same pathspec
+	// Get list of untracked files, applying the same pathspec
 	// excludes so filtering is consistent with the tracked diff.
 	lsArgs := []string{"ls-files", "-z", "--others", "--exclude-standard", "--"}
 	lsArgs = append(lsArgs, ".")
@@ -1741,62 +1707,107 @@ func GetDirtyDiff(
 		return "", fmt.Errorf("git ls-files: %w", err)
 	}
 
-	// 3. For each untracked file, create a diff-style "new file" entry
-	untrackedFiles := strings.SplitSeq(string(untrackedOut), "\x00")
-	for file := range untrackedFiles {
+	var paths bytes.Buffer
+	for file := range strings.SplitSeq(string(untrackedOut), "\x00") {
 		if file == "" {
 			continue
 		}
-
-		// Read file content
-		filePath := filepath.Join(repoPath, file)
-		content, err := os.ReadFile(filePath)
+		path := filepath.Join(repoPath, file)
+		info, err := os.Lstat(path)
 		if err != nil {
-			// Skip files we can't read (permissions, etc.)
 			continue
 		}
-
-		mode := "100644"
-		if info, err := os.Stat(filePath); err == nil && info.Mode()&0o100 != 0 {
-			mode = "100755"
-		}
-		oldPath, newPath := "a/"+file, "b/"+file
-		if strings.ContainsAny(file, "\n\r\t\"\\") {
-			oldPath, newPath = strconv.Quote(oldPath), strconv.Quote(newPath)
-		}
-		fmt.Fprintf(&result, "diff --git %s %s\nnew file mode %s\n", oldPath, newPath, mode)
-		if isBinaryContent(content) {
-			result.WriteString("Binary file (not shown)\n")
-			continue
-		}
-
-		result.WriteString("--- /dev/null\n")
-		fmt.Fprintf(&result, "+++ %s\n", newPath)
-
-		lines := strings.Split(string(content), "\n")
-		// Add line count header
-		lineCount := len(lines)
-		if lineCount > 0 && lines[lineCount-1] == "" {
-			lineCount-- // Don't count trailing empty line from split
-		}
-		fmt.Fprintf(&result, "@@ -0,0 +1,%d @@\n", lineCount)
-
-		// Add each line with + prefix
-		for i, line := range lines {
-			if i == len(lines)-1 && line == "" {
-				// Skip trailing empty line from split
+		if info.Mode().IsRegular() {
+			f, err := os.Open(path)
+			if err != nil {
 				continue
 			}
-			result.WriteString("+")
-			result.WriteString(line)
-			result.WriteString("\n")
+			f.Close()
+		} else if info.Mode()&os.ModeSymlink == 0 {
+			continue
 		}
-		if len(content) > 0 && content[len(content)-1] != '\n' {
-			result.WriteString("\\ No newline at end of file\n")
+		paths.WriteString(file)
+		paths.WriteByte(0)
+	}
+
+	var env []string
+	if paths.Len() > 0 {
+		dir, err := os.MkdirTemp("", "roborev-index-*")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(dir)
+		index := filepath.Join(dir, "index")
+		if err := copyDirtyIndex(repoPath, index); err != nil {
+			return "", fmt.Errorf("copy git index: %w", err)
+		}
+		env = []string{"GIT_INDEX_FILE=" + index}
+		add := newGitCmd("--literal-pathspecs", "add", "-N", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul")
+		add.Dir = repoPath
+		add.Env = append(add.Environ(), env...)
+		add.Stdin = &paths
+		if _, err := gitOutput(add); err != nil {
+			return "", fmt.Errorf("git add -N: %w", err)
 		}
 	}
 
-	return result.String(), nil
+	ctx := context.Background()
+	out, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "HEAD"), env...)
+	if err == nil {
+		return string(out), nil
+	}
+
+	// Without HEAD, show both sides of the index so staged files
+	// deleted from the working tree still appear.
+	staged, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached", EmptyTreeSHA), env...)
+	if err != nil {
+		return "", fmt.Errorf("git diff --cached: %w", err)
+	}
+	unstaged, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff"), env...)
+	if err != nil {
+		return "", fmt.Errorf("git diff: %w", err)
+	}
+	return string(staged) + string(unstaged), nil
+}
+
+func copyDirtyIndex(repoPath, dst string) error {
+	cmd := newGitCmd("rev-parse", "--git-path", "index")
+	cmd.Dir = repoPath
+	out, err := gitOutput(cmd)
+	if err != nil {
+		return err
+	}
+	path := strings.TrimSuffix(string(out), "\n")
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(repoPath, path)
+	}
+	src, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, src)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	// Git uses the index timestamp to detect same-size edits made
+	// within the filesystem's timestamp resolution.
+	return os.Chtimes(dst, info.ModTime(), info.ModTime())
 }
 
 // excludedPathPatterns contains pathspec patterns for generated or mechanical
@@ -2022,26 +2033,15 @@ func runReviewDiff(args []string, run func(args []string) error) error {
 	return err
 }
 
-func reviewDiffOutput(ctx context.Context, repoPath string, args []string) (out []byte, err error) {
+func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {
 	err = runReviewDiff(args, func(args []string) error {
 		cmd := newGitCmdContext(ctx, args...)
 		cmd.Dir = repoPath
+		cmd.Env = append(cmd.Environ(), env...)
 		out, err = gitOutput(cmd)
 		return err
 	})
 	return out, err
-}
-
-// isBinaryContent checks if content appears to be binary (contains null bytes in first 8KB)
-func isBinaryContent(content []byte) bool {
-	// Check first 8KB for null bytes
-	checkLen := min(len(content), 8192)
-	for i := range checkLen {
-		if content[i] == 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // GetRangeFilesChangedCtx returns the files changed in a range (e.g.
