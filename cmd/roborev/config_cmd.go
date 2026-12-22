@@ -630,35 +630,30 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 
 func checkReviewReference(global *config.Config, repo *config.RepoConfig, key, value string) error {
 	switch key {
-	case "ci.review_types", "ci.panel", "review.default_panel":
+	case "ci.review_types", "ci.panel", "review.default_panel", "review.hook_review_panel":
 	default:
 		return nil
 	}
+	var err error
 	if repo != nil {
-		var err error
 		global, err = config.LoadGlobalClientFrom(config.GlobalConfigPath())
 		if err != nil {
 			return err
 		}
-		repo = &config.RepoConfig{Review: reviewDefinitions(repo.Review)}
 	}
-	global = &config.Config{Review: reviewDefinitions(global.Review)}
-	var target any = global
-	if repo != nil {
-		target = repo
+	if key == "ci.review_types" {
+		types := global.CI.ReviewTypes
+		if repo != nil {
+			types = repo.CI.ReviewTypes
+		}
+		_, err = config.ValidateReviewTypesFromConfig(types, repo, global)
+	} else if value != "" {
+		_, _, err = config.ResolveCIPanel(value, repo, global)
 	}
-	if err := config.SetConfigValue(target, key, value); err != nil {
-		return err
-	}
-	if err := config.ValidateEffectiveReviewConfig(global, repo); err != nil {
+	if err != nil {
 		return invalidValue(fmt.Errorf("%s: %w", key, err))
 	}
 	return nil
-}
-
-// reviewDefinitions keeps what review references point at, without the references.
-func reviewDefinitions(review config.ReviewConfig) config.ReviewConfig {
-	return config.ReviewConfig{Types: review.Types, Subagents: review.Subagents, Panels: review.Panels}
 }
 
 // validateKeyForScope validates a key against the appropriate config scope.

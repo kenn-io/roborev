@@ -728,7 +728,7 @@ members = ["critic"]
 `, "agent = 'test'\n")
 	repoPath := config.RepoConfigPath(env.RepoDir)
 	for _, path := range []string{config.GlobalConfigPath(), repoPath} {
-		for _, key := range []string{"ci.review_types", "ci.panel", "review.default_panel"} {
+		for _, key := range []string{"ci.review_types", "ci.panel", "review.default_panel", "review.hook_review_panel"} {
 			t.Run(filepath.Base(path)+"/"+key, func(t *testing.T) {
 				before, err := os.ReadFile(path)
 				require.NoError(t, err)
@@ -748,6 +748,8 @@ func TestSetConfigKeyIgnoresUnassignedBrokenReferences(t *testing.T) {
 [ci]
 panel = "gone"
 review_types = ["nosuch"]
+[review.panels.broken]
+members = ["missing"]
 `
 	env := setupConfigEnv(t, broken, "agent = 'test'\n")
 	repoPath := config.RepoConfigPath(env.RepoDir)
@@ -759,6 +761,7 @@ review_types = ["nosuch"]
 		setConfigKey(config.GlobalConfigPath(), "review.default_panel", "missing", true), "missing")
 	require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "ci.panel", "missing", true), "missing")
 	require.ErrorContains(t, setConfigKey(repoPath, "ci.panel", "missing", false), "missing")
+	require.NoError(t, setConfigKey(repoPath, "ci.review_types", "security", false))
 }
 
 func TestSetConfigKeyRepoWithMalformedGlobal(t *testing.T) {
