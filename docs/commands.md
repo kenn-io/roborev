@@ -966,8 +966,8 @@ of a fix that changes only documentation and tests. See
 
 `refine`, `--list`, `--plan-only`, and `--all-branches` share committed reviews
 across clones of the same repository. Branch discovery checks that the local
-branch contains the reviewed commit or range endpoint. Uncommitted reviews stay
-with their checkout.
+branch contains the reviewed commit or range endpoint. `roborev fix` skips
+uncommitted and compacted reviews from other checkouts.
 
 `--plan-only` snapshots completed failed reviews in the selected branch or
 `--since` range, including range reviews. Single-branch selection uses commit
@@ -1205,11 +1205,11 @@ selected reviews:
 - From a detached HEAD, a default run creates one branchless compact job.
 
 A branchless compact job, made only by `--all-branches` or a detached HEAD,
-belongs to the whole repository. `roborev fix` finds it from any branch or
-detached HEAD, including a branch that lacks its original commits, but not with
-`fix --branch`. Compact prints every job it creates; with `--wait` it waits for
-each in turn and prints how to fix it. If one fails, compact keeps waiting for
-the rest and reports every failure at the end.
+appears in shared history. In its own clone, `roborev fix` finds it from any
+branch or detached HEAD, including a branch that lacks its original commits, but
+not with `fix --branch`. Compact prints every job it creates; with `--wait` it
+waits for each in turn and prints how to fix it. If one fails, compact keeps
+waiting for the rest and reports every failure at the end.
 
 Each compact review replaces its sources. They close in the same database
 transaction that saves it, so a failed or canceled compact closes nothing.
