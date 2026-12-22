@@ -82,7 +82,9 @@ roborev config set ci.repos "org/repo1,org/repo2" --global
 Without `--global` or `--local`, `set` defaults to writing the repo config
 (`.roborev.toml`). You must be inside a git repository for local writes.
 
-Global writes change only the requested key and preserve comments and unknown settings. If the edit would overwrite another setting, the command leaves the file unchanged.
+Global writes change only the requested key and preserve comments and unknown
+settings. If the edit would overwrite another setting, the command leaves the
+file unchanged.
 
 Values are automatically coerced to the correct type:
 

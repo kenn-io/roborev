@@ -243,7 +243,7 @@ func TestUpdateGlobalFieldSecretChildren(t *testing.T) {
 	for _, original := range []string{"[search.embeddings.api_key]\nenv = 'OLD'\n", "[search.embeddings]\napi_key.env = 'OLD'\n"} {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
-		assert.ErrorContains(t, UpdateGlobalField(path, cfg, key), "would overwrite "+key)
+		require.ErrorContains(t, UpdateGlobalField(path, cfg, key), "would overwrite "+key)
 		got, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Equal(t, original, string(got))
