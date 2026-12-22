@@ -562,6 +562,16 @@ func TestLocalReviewCheckoutRetryAfterCallerRemoval(t *testing.T) {
 	assert.Equal(t, repo.Path(), disabled.agentRepoPath)
 	assert.Nil(t, disabled.cleanup)
 	assert.Empty(t, disabled.eventWorktreePath)
+
+	previous := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+	agent.SetAllowUnsafeAgents(true)
+	isolated, err := pool.prepareJobCheckout(t.Context(), testWorkerID, job, cfg)
+	require.NoError(t, err)
+	require.NotNil(t, isolated.cleanup)
+	t.Cleanup(isolated.cleanup)
+	assert.NotEqual(t, repo.Path(), isolated.agentRepoPath)
+	assert.DirExists(t, isolated.agentRepoPath)
 }
 
 func TestIsolatedReviewPromptBuildSurvivesCallerRemoval(t *testing.T) {

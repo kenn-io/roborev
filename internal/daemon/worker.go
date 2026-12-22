@@ -774,6 +774,14 @@ func (wp *WorkerPool) ownsJob(workerID string, jobID int64) bool {
 	return ownedJobID == workerClaimingJobID || ownedJobID == jobID || pendingRequeue
 }
 
+func unsafeWorktreeFallback(job *storage.ReviewJob, agentRepoPath string) string {
+	if (job.Agentic || agent.AllowUnsafeAgents()) && !job.IsFixJob() &&
+		job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(agentRepoPath, job.RepoPath) {
+		return fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
+	}
+	return ""
+}
+
 // resolveEffectiveRepoPath returns the non-CI checkout a job should run
 // against: its worktree when set and still a valid checkout of the same repo,
 // otherwise the main repo path.
@@ -869,7 +877,7 @@ func (wp *WorkerPool) prepareJobCheckout(
 		if err != nil {
 			return preparedJobCheckout{}, err
 		}
-		if !exact {
+		if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
 			return checkout, nil
 		}
 		checkout.isolatedLocalReview = true
@@ -1366,11 +1374,6 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare checkout: %v", err))
 		return
 	}
-	if job.Agentic && !job.IsFixJob() && job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(checkout.agentRepoPath, job.RepoPath) {
-		message := fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
-		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
-		return
-	}
 	// Session resume can retain the old checkout cwd. Clear both persisted and
 	// in-memory metadata before capturing a fresh session for this attempt.
 	if checkout.isolatedLocalReview {
@@ -1418,6 +1421,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
 			return
 		}
+	}
+	if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
+		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+		return
 	}
 	var reviewPrompt string
 	var rubricDigest *string

@@ -2399,12 +2399,18 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 	assert.Equal(t, 0, updated.RetryCount)
 }
 
-func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
-	t.Run("missing", func(t *testing.T) { testAgenticTaskRemovedWorktree(t, false) })
-	t.Run("symlink to main", func(t *testing.T) { testAgenticTaskRemovedWorktree(t, true) })
+func TestProcessJob_TaskRemovedWorktree(t *testing.T) {
+	t.Run("agentic missing", func(t *testing.T) { testTaskRemovedWorktree(t, true, false) })
+	t.Run("agentic symlink to main", func(t *testing.T) { testTaskRemovedWorktree(t, true, true) })
+	t.Run("non-agentic with unsafe agents allowed", func(t *testing.T) {
+		previous := agent.AllowUnsafeAgents()
+		t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+		agent.SetAllowUnsafeAgents(true)
+		testTaskRemovedWorktree(t, false, false)
+	})
 }
 
-func testAgenticTaskRemovedWorktree(t *testing.T, symlink bool) {
+func testTaskRemovedWorktree(t *testing.T, agentic, symlink bool) {
 	tc := newWorkerTestContext(t, 1)
 	caller := filepath.Join(t.TempDir(), "caller")
 	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
@@ -2419,7 +2425,7 @@ func testAgenticTaskRemovedWorktree(t *testing.T, symlink bool) {
 	})
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: tc.Repo.ID, GitRef: "run:task", Agent: agentName,
-		Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: true, WorktreePath: caller,
+		Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: agentic, WorktreePath: caller,
 	})
 	require.NoError(t, err)
 	tc.GitRepo.Run("worktree", "remove", caller)
@@ -2435,6 +2441,7 @@ func testAgenticTaskRemovedWorktree(t *testing.T, symlink bool) {
 	tc.Pool.processJob(testWorkerID, claimed)
 	assert.False(t, ran)
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Zero(t, updated.RetryCount)
 	assert.Contains(t, updated.Error, caller)
 	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
 }
