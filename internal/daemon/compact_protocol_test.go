@@ -193,8 +193,8 @@ func TestCompactWorkerRejectsUnavailableLinkedCheckout(t *testing.T) {
 }
 
 func TestCompactWorkerChecksNamedBranch(t *testing.T) {
-	for _, linked := range []bool{false, true} {
-		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+	for _, state := range []string{"unlinked", "linked", "replaced"} {
+		t.Run(state, func(t *testing.T) {
 			setupTestEnv(t)
 			tc := newWorkerTestContext(t, 1)
 			tc.GitRepo.Run("branch", "-M", "main")
@@ -204,11 +204,16 @@ func TestCompactWorkerChecksNamedBranch(t *testing.T) {
 			_, manifest := compactProtocolSource(t, tc)
 			tc.GitRepo.Run("checkout", "main")
 			want := "unchecked"
-			if linked {
+			if state != "unlinked" {
 				path := filepath.Join(t.TempDir(), "feature")
 				tc.GitRepo.Run("worktree", "add", path, "feature")
-				want = "pending guard"
-				require.NoError(t, os.WriteFile(filepath.Join(path, "guard.txt"), []byte(want), 0o600))
+				if state == "replaced" {
+					require.NoError(t, os.Rename(path, path+"-moved"))
+					tc.GitRepo.Run("clone", "--branch", "main", ".", path)
+				} else {
+					want = "pending guard"
+					require.NoError(t, os.WriteFile(filepath.Join(path, "guard.txt"), []byte(want), 0o600))
+				}
 			}
 
 			const name = "compact-branch-fixture"
@@ -245,7 +250,7 @@ func TestCompactWorkerChecksNamedBranch(t *testing.T) {
 			require.Len(t, doc.Check.Findings, 2)
 			for _, finding := range doc.Check.Findings {
 				require.Len(t, finding.Verdicts, 1)
-				if linked {
+				if state == "linked" {
 					assert.Equal(t, "fixed: checked", finding.Verdicts[0].Reason)
 				} else {
 					assert.Equal(t, "valid: checked", finding.Verdicts[0].Reason)
