@@ -226,6 +226,17 @@ type AnalyzeJobInfo struct {
 	File  string `json:"file,omitempty"` // Only set in per-file mode
 }
 
+func (result AnalyzeResult) writeJSON(cmd *cobra.Command) error {
+	for i, path := range result.Files {
+		result.Files[i] = strings.ToValidUTF8(path, "\uFFFD")
+	}
+	for i, job := range result.Jobs {
+		result.Jobs[i].File = strings.ToValidUTF8(job.File, "\uFFFD")
+	}
+	enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.AllowInvalidUTF8(true))
+	return json.MarshalEncode(enc, result)
+}
+
 func listAnalysisTypes(cmd *cobra.Command) error {
 	cmd.Println("Available analysis types:")
 	cmd.Println()
@@ -367,8 +378,7 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 			AnalysisType: analysisType.Name,
 			Files:        relPaths,
 		}
-		enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.AllowInvalidUTF8(true))
-		return json.MarshalEncode(enc, result)
+		return result.writeJSON(cmd)
 	}
 
 	if !opts.quiet {
@@ -460,8 +470,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			AnalysisType: analysisType.Name,
 			Files:        fileNames,
 		}
-		enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.AllowInvalidUTF8(true))
-		return json.MarshalEncode(enc, result)
+		return result.writeJSON(cmd)
 	}
 
 	if !opts.quiet {

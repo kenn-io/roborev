@@ -117,10 +117,7 @@ func (t AnalysisType) BuildPrompt(files map[string]string) (string, error) {
 	sb.WriteString("## Analysis Request\n\n")
 	fmt.Fprintf(&sb, "**Type:** %s\n", t.Name)
 	fmt.Fprintf(&sb, "**Description:** %s\n", t.Description)
-	displayNames := make([]string, len(fileNames))
-	for i, name := range fileNames {
-		displayNames[i] = displayPath(name)
-	}
+	displayNames := displayPaths(fileNames)
 	fmt.Fprintf(&sb, "**Files:** %s\n\n", strings.Join(displayNames, ", "))
 
 	// Write file contents in sorted order
@@ -168,7 +165,7 @@ func (t AnalysisType) BuildPromptWithPaths(repoRoot string, filePaths []string) 
 	fmt.Fprintf(&sb, "**Type:** %s\n", t.Name)
 	fmt.Fprintf(&sb, "**Description:** %s\n", t.Description)
 	fmt.Fprintf(&sb, "**Repository:** %s\n", repoRoot)
-	fmt.Fprintf(&sb, "**Files:** %s\n\n", strings.Join(filePaths, ", "))
+	fmt.Fprintf(&sb, "**Files:** %s\n\n", strings.Join(displayPaths(filePaths), ", "))
 
 	// List file paths for the agent to read
 	sb.WriteString("## Files to Analyze\n\n")
@@ -183,6 +180,14 @@ func (t AnalysisType) BuildPromptWithPaths(repoRoot string, filePaths []string) 
 	sb.WriteString(template)
 
 	return sb.String(), nil
+}
+
+func displayPaths(fileNames []string) []string {
+	displayNames := make([]string, len(fileNames))
+	for i, name := range fileNames {
+		displayNames[i] = displayPath(name)
+	}
+	return displayNames
 }
 
 func displayPath(path string) string {

@@ -869,7 +869,7 @@ func TestAnalyzeJSONOutput(t *testing.T) {
 	t.Run("invalid UTF-8 filename", func(t *testing.T) {
 		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
 		ep := mustParseEndpoint(t, ts.URL)
-		files := map[string]string{"b\xe9.go": "package b"}
+		files := map[string]string{"b\xff\xfe.go": "package b"}
 		for _, perFile := range []bool{false, true} {
 			run := runSingleAnalysis
 			if perFile {
@@ -880,6 +880,10 @@ func TestAnalyzeJSONOutput(t *testing.T) {
 			var result AnalyzeResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 			assert.Equal(t, []string{"b�.go"}, result.Files)
+			if perFile {
+				require.Len(t, result.Jobs, 1)
+				assert.Equal(t, "b�.go", result.Jobs[0].File)
+			}
 		}
 	})
 
