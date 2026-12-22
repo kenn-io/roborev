@@ -245,6 +245,47 @@ func TestWorkerIsolatedReviewSurvivesWorktreeRemoval(t *testing.T) {
 	}
 }
 
+func TestCompactSiblingCheckout(t *testing.T) {
+	for _, state := range []string{"redirected", "bare"} {
+		t.Run(state, func(t *testing.T) {
+			setupTestEnv(t)
+			repo := testutil.NewGitRepo(t)
+			repo.CommitFile("guard.txt", "main", "base")
+			repo.Run("branch", "feature")
+			root := repo.Path()
+			dir := t.TempDir()
+			if state == "bare" {
+				bare := filepath.Join(dir, "repo.git")
+				repo.Run("clone", "--bare", ".", bare)
+				root = filepath.Join(dir, "caller")
+				repo.Run("-C", bare, "worktree", "add", "--detach", root, "HEAD")
+			}
+			path := filepath.Join(dir, "feature")
+			repo.Run("-C", root, "worktree", "add", path, "feature")
+			want := "pending"
+			if state == "redirected" {
+				require.NoError(t, os.Rename(path, path+"-moved"))
+				if err := os.Symlink(root, path); err != nil {
+					t.Skipf("cannot create symlink: %v", err)
+				}
+				want = "main"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(path, "guard.txt"), []byte("pending"), 0o600))
+			cfg := config.DefaultConfig()
+			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+			job := &storage.ReviewJob{RepoPath: root, GitRef: "compact", Branch: "feature", JobType: storage.JobTypeCompact}
+			checkout, err := pool.prepareJobCheckout(t.Context(), testWorkerID, job, cfg)
+			require.NoError(t, err)
+			if checkout.cleanup != nil {
+				t.Cleanup(checkout.cleanup)
+			}
+			data, err := os.ReadFile(filepath.Join(checkout.agentRepoPath, "guard.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, want, string(data))
+		})
+	}
+}
+
 func TestPrepareLocalReviewCheckout(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	repo := testutil.NewGitRepo(t)

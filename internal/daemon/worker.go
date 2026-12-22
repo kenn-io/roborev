@@ -872,7 +872,7 @@ func (wp *WorkerPool) prepareJobCheckout(
 			if err != nil {
 				return preparedJobCheckout{}, fmt.Errorf("find checkout for branch %q; reviews stay open: %w", job.Branch, err)
 			}
-			if found && gitpkg.ValidateWorktreeForRepo(path, job.RepoPath) {
+			if found && gitpkg.SharesWorktreeRepo(path, job.RepoPath) && gitpkg.GetCurrentBranchCtx(ctx, path) == job.Branch {
 				checkout.promptRepoPath = path
 				checkout.agentRepoPath = path
 				return checkout, nil
