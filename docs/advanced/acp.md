@@ -366,15 +366,16 @@ ACP agents run as subprocesses with the following guardrails:
 
 ### "stopped because roborev refused"
 
-Read-only jobs can't run commands or edit files. Some agents, including Codex,
-can end the whole turn when roborev refuses one. roborev then asks the agent once
-more, telling it to avoid commands and edits and to say if it can’t read a file it needs.
+Read-only jobs can't run commands or edit files. When roborev refuses one, some
+agents, including Codex, may end the whole turn. roborev then asks the agent once
+more, telling it not to run commands or edit files, and to say so if it can't read
+something it needs.
 
-roborev skips this second attempt when the prompt was too large to send inline.
-Agents that read files by running commands can’t open the prompt file on retry.
+roborev skips the second attempt when the prompt was too large to send inline and
+went to the agent as a file. Some agents can only open that file by running a command.
 
-If you see this error, the review didn't finish. Check the job log for the refused
-command or edit. Pass `--agent <other>` to use another reviewer, or set
+If you see this error, the review didn't finish. The job log may show which command
+or edit was refused. Pass `--agent <other>` to use another reviewer, or set
 [`default_backup_agent`](/docs/configuration/#backup-agents) so roborev switches for you.
 
 ### "no Codex ACP wrapper command was found"

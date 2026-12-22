@@ -196,17 +196,17 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, task string,
 		return review, err
 	}
 
-	message := fmt.Sprintf("%s stopped because roborev refused a command or edit in this read-only job. See the job log for details.", a.Name())
-	// Agents that read files through commands can't open the prompt file on retry.
+	message := fmt.Sprintf("%s stopped because roborev refused a command or edit. This job is read-only. The job log may show what was refused.", a.Name())
+	// Some agents can only open the prompt file by running a command.
 	if !prompt.IsFileHandoff(task) {
 		if output != nil {
-			fmt.Fprintln(output, "\nRetrying without commands or edits.")
+			fmt.Fprintln(output, "\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.")
 		}
 		review, err = a.runPrompt(ctx, repoPath, commitSHA, task+"\n\n"+retryReviewNotice, output)
 		if err == nil {
 			return review, nil
 		}
-		message += " A second attempt without commands also failed."
+		message += " A second attempt also failed."
 	}
 	err = fmt.Errorf("%s Pass --agent <other> to use another reviewer, or set default_backup_agent: %w", message, err)
 	if errors.As(err, &cancelled) {
@@ -215,7 +215,7 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, task string,
 	return "", err
 }
 
-const retryReviewNotice = "Your previous attempt stopped because roborev refused a command or edit. Do not run commands or edit files. If you can't read something the task needs, say so."
+const retryReviewNotice = "Your previous attempt ended when roborev refused a command or edit. This job is read-only. Do not run commands or edit files. If you can't read something the task needs, say so."
 
 type acpCancelledError struct {
 	refusedTool bool

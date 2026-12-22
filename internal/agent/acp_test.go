@@ -1203,7 +1203,7 @@ func TestACPReviewRefusal(t *testing.T) {
 			require.Len(t, prompts, tc.attempts)
 			assert.Contains(t, prompts[0], tc.prompt)
 			if tc.attempts == 2 {
-				assert.Contains(t, live.String(), "partial review\nRetrying without commands or edits.\n")
+				assert.Contains(t, live.String(), "partial review\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.\n")
 				assert.True(t, strings.HasPrefix(prompts[1], prompts[0]+"\n\n"))
 				assert.Contains(t, prompts[1], "Do not run commands or edit files. If you can't read something the task needs, say so.")
 			}
