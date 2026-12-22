@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,11 +121,11 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "quiet no change", "unborn no change", "first commit", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "quiet no change", "unborn no change", "transient HEAD failure", "first commit", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
 			unborn := outcome == "unborn no change" || outcome == "first commit"
 			committed := outcome == "first commit" || outcome == "commit" || outcome == "quiet commit"
-			noChange := outcome == "unborn no change" || outcome == "no change" || outcome == "quiet no change"
+			noChange := outcome == "unborn no change" || outcome == "no change" || outcome == "quiet no change" || outcome == "transient HEAD failure"
 			quiet := outcome == "quiet commit" || outcome == "quiet no change"
 			resetCLIUse(t)
 			cliOutputIsTerminal = func(w io.Writer) bool {
@@ -139,6 +142,24 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			}
 			if noChange || outcome == "retry" {
 				repo.WriteFile("private-notes.py", "notes")
+			}
+			if outcome == "transient HEAD failure" {
+				if runtime.GOOS == "windows" {
+					t.Skip("requires a POSIX shell wrapper")
+				}
+				realGit, err := exec.LookPath("git")
+				require.NoError(t, err)
+				bin := t.TempDir()
+				require.NoError(t, os.Symlink(realGit, filepath.Join(bin, "git.real")))
+				t.Setenv("HEAD_FAILED", filepath.Join(bin, "git.failed"))
+				require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+if [ "$*" = "rev-parse HEAD" ] && [ ! -f "$0.failed" ]; then
+  : > "$0.failed"
+  exit 128
+fi
+exec "$0.real" "$@"
+`), 0o755))
+				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			}
 			calls := 0
 			ts, state := newMockServer(t, MockServerOpts{
@@ -163,6 +184,9 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			name := "analyze-fix-commit-test"
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 				calls++
+				if outcome == "transient HEAD failure" {
+					assert.FileExists(t, os.Getenv("HEAD_FAILED"))
+				}
 				if outcome == "retry" {
 					if calls == 1 {
 						repo.WriteFile("main.go", "package main\n// fixed\n")
@@ -220,6 +244,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			} else {
 				assert.Contains(t, confirmation, "CODE SMELLS")
 				if noChange {
+					assert.NotContains(t, confirmation, "Changes committed successfully.")
 					assert.Contains(t, confirmation, "No changes were made by the fix agent.\nAnalysis job 99 left open")
 				} else if outcome == "snapshot error" {
 					assert.Contains(t, confirmation, "Analysis job 99 left open")
