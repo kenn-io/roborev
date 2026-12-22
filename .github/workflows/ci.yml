@@ -16,6 +16,9 @@ env:
   # Module-relative source paths keep build cache entries independent of the checkout path.
   GOFLAGS: -trimpath
 
+# Pull requests run test-fast, lint, and the API checks. The suites that need
+# race detection, other platforms, real daemons, or PostgreSQL run on main and in
+# the merge queue, and on a pull request only when it changes files they cover.
 jobs:
   go-changes:
     runs-on: namespace-profile-linux-1cpu
@@ -28,7 +31,9 @@ jobs:
       lint: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.lint == 'true' }}
       web: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.web == 'true' }}
       release-commands: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.release-commands == 'true' }}
-      image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.image == 'true' }}
+      image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs[github.event_name == 'pull_request' && 'image-build' || 'image'] == 'true' }}
+      full: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.platform == 'true') }}
+      postgres: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.postgres == 'true') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -52,8 +57,18 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
               - 'docs/screenshots/prepare-demo-db.sh'
+              - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
+            platform:
+              - '**/*_{windows,darwin,linux,unix}.go'
+              - '**/*_{windows,darwin,linux,unix}_*.go'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            postgres:
+              - 'internal/storage/**'
+              - 'internal/daemon/*sync*.go'
+              - '.github/workflows/ci.yml'
             lint:
               - '*.go'
               - '**/*.go'
@@ -92,6 +107,10 @@ jobs:
               - '.github/workflows/release-commands.yml'
               - '.github/workflows/ci.yml'
               - '.github/workflows/actions.lock'
+            image-build:
+              - '.dockerignore'
+              - 'docker-bake.hcl'
+              - 'docker/release/**'
             image:
               - '.dockerignore'
               - 'docker-bake.hcl'
@@ -331,9 +350,47 @@ jobs:
           rr repo list | grep -F fixture
           docker exec "$container" test -s /data/reviews.db
 
+  # Runs on main too, only to save the small cache that pull requests restore.
+  test-fast:
+    needs: go-changes
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true'
+    name: test (fast)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: fast-Linux
+
+      # prepare-demo-db.sh tests run the uv pinned in mise.lock.
+      - uses: jdx/mise-action@v5.2.5
+
+      - name: Test
+        run: ./scripts/ci-test-fast.sh gotestsum
+
+      - name: Upload test JSON
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fast-test-json
+          path: gotestsum/*.json
+          if-no-files-found: ignore
+
+      - name: Save Go caches
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/go-cache-save
+
   test:
     needs: go-changes
-    if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.changed == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.full == 'true'
     name: test (${{ matrix.shard || matrix.os }})
     strategy:
       fail-fast: false
@@ -535,7 +592,7 @@ jobs:
 
   daemon-race:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: needs.go-changes.outputs.full == 'true'
     name: daemon race (${{ matrix.shard.name }})
     strategy:
       fail-fast: false
@@ -592,7 +649,7 @@ jobs:
 
   coverage:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: needs.go-changes.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -647,7 +704,7 @@ jobs:
 
   integration:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: needs.go-changes.outputs.postgres == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 14
     steps:

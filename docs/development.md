@@ -256,6 +256,28 @@ go test ./internal/agent/  # Test specific package
 Ordinary unit tests are deterministic and offline. They do not authenticate to
 Codex, contact a model, or run the live skill conformance evaluation.
 
+### CI on pull requests and on main
+
+A pull request runs the logic tests once on Linux, plus lint, the API checks,
+and the web checks when web files change. These suites run on every push to main
+and in the merge queue instead:
+
+- race detection and coverage
+- Windows and macOS tests
+- tests behind the `integration` build tag, which start real daemons and services
+- PostgreSQL tests
+
+CodeQL runs on main and weekly.
+
+A pull request still runs those test suites when it changes platform-specific Go
+files, `ci.yml`, or the cache actions, and runs the PostgreSQL tests when it
+changes `internal/storage`. To run them for any other branch, start the CI
+workflow by hand: `gh workflow run ci.yml --ref <branch>`.
+
+Put a test behind the `integration` tag when it builds the roborev binary or
+starts a daemon, service, or container. Run the pull request tests locally with
+`./scripts/ci-test-fast.sh <report-dir>`.
+
 ### CI runners
 
 CI uses GitHub-hosted `ubuntu-latest`, `macos-latest`, and `windows-2025`
