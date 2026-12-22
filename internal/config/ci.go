@@ -960,8 +960,8 @@ func ResolveCIWorkflowAgents(
 	repoCfg *RepoConfig,
 	globalCfg *Config,
 ) []string {
-	if explicit != "" {
-		return splitTrimmedCSV(explicit)
+	if agents := splitTrimmedCSV(explicit); len(agents) > 0 {
+		return agents
 	}
 	var repoCIAgents []string
 	var repoAgent []string
