@@ -454,3 +454,56 @@ func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	_, output := captureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })
 	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath))
 }
+
+func TestRepoNestedStoredPath(t *testing.T) {
+	root, err := filepath.EvalSymlinks(newTestGitRepo(t).Dir)
+	require.NoError(t, err)
+	nested := filepath.Join(root, "component")
+	require.NoError(t, os.Mkdir(nested, 0755))
+	for _, tc := range []struct {
+		name, missing, want string
+	}{
+		{"conflict", "", ""},
+		{"subdirectory", nested, root},
+		{"untracked parent", root, nested},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var renamed string
+			NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+					path := r.URL.Query().Get("identifier")
+					assert.Equal(t, "true", r.URL.Query().Get("by_path"))
+					if path == tc.missing {
+						w.Header().Set("Content-Type", "application/problem+json")
+						w.WriteHeader(http.StatusNotFound)
+						fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
+						return
+					}
+					id := 1
+					if path == nested {
+						id = 2
+					}
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": id, "name": filepath.Base(path), "root_path": path, "created_at": "2026-01-01T00:00:00Z"}})
+				},
+				"/api/repos/rename": func(w http.ResponseWriter, r *http.Request) {
+					var body struct{ Identifier string }
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					renamed = body.Identifier
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{}`)
+				},
+			}})
+			command := repoCmd()
+			command.SetArgs([]string{"rename", nested, "retired"})
+			err := command.Execute()
+			if tc.want == "" {
+				require.ErrorContains(t, err, nested)
+				assert.True(t, strings.HasSuffix(err.Error(), "at "+root), err.Error())
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.want, renamed)
+		})
+	}
+}

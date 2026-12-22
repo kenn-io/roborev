@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,46 @@ func resolveRepoIdentifier(ctx context.Context, identifier string) string {
 	}
 
 	return identifier
+}
+
+func getManagedRepo(ctx context.Context, api *roborevclient.Client, arg string) (*generated.GetRepoResponse, error) {
+	return lookupRepo(ctx, api, arg, resolveRepoIdentifier(ctx, arg))
+}
+
+// A retired checkout can become an ordinary subdirectory of another repository.
+func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
+	get := func(identifier string) (*generated.GetRepoResponse, error) {
+		return api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+			Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
+		})
+	}
+	if !filepath.IsAbs(arg) || filepath.Clean(arg) == root {
+		return get(root)
+	}
+
+	exact, err := get(filepath.Clean(arg))
+	if repoNotFound(err) {
+		return get(root)
+	}
+	if err != nil {
+		return nil, err
+	}
+	enclosing, err := get(root)
+	if repoNotFound(err) {
+		return exact, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if exact.Repo.ID != enclosing.Repo.ID {
+		return nil, fmt.Errorf("stored repository %q at %s conflicts with enclosing Git repository %q at %s", exact.Repo.Name, exact.Repo.RootPath, enclosing.Repo.Name, enclosing.Repo.RootPath)
+	}
+	return exact, nil
+}
+
+func repoNotFound(err error) bool {
+	var status interface{ StatusCode() int }
+	return errors.As(err, &status) && status.StatusCode() == http.StatusNotFound
 }
 
 // resolvePathToGitRoot resolves a filesystem path to its git repository root.
@@ -175,16 +216,12 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
-
 			api, err := repoAPIClient()
 			if err != nil {
 				return err
 			}
 
-			stats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
-			})
+			stats, err := getManagedRepo(cmd.Context(), api, args[0])
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -255,7 +292,6 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
 			newName := args[1]
 
 			if newName == "" {
@@ -267,6 +303,14 @@ Examples:
 				return err
 			}
 
+			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
+			if filepath.IsAbs(args[0]) && filepath.Clean(args[0]) != identifier {
+				stats, err := lookupRepo(cmd.Context(), api, args[0], identifier)
+				if err != nil {
+					return daemonRequestError("get repository", err)
+				}
+				identifier = stats.Repo.RootPath
+			}
 			result, err := api.RenameRepo(cmd.Context(), &generated.RenameRepoRequestOptions{
 				Body: &generated.RenameRepoBody{Identifier: identifier, Name: newName, ByPath: filepath.IsAbs(identifier)},
 			})
@@ -324,7 +368,6 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
 			newPathArg := args[1]
 
 			newPath, err := resolveMoveTargetPath(cmd.Context(), newPathArg)
@@ -337,9 +380,7 @@ Examples:
 				return err
 			}
 
-			stats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
-			})
+			stats, err := getManagedRepo(cmd.Context(), api, args[0])
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -402,16 +443,12 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
-
 			api, err := repoAPIClient()
 			if err != nil {
 				return err
 			}
 
-			stats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
-			})
+			stats, err := getManagedRepo(cmd.Context(), api, args[0])
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -499,23 +536,16 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sourceIdent := resolveRepoIdentifier(cmd.Context(), args[0])
-			targetIdent := resolveRepoIdentifier(cmd.Context(), args[1])
-
 			api, err := repoAPIClient()
 			if err != nil {
 				return err
 			}
 
-			sourceStats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: sourceIdent, ByPath: new(filepath.IsAbs(sourceIdent))},
-			})
+			sourceStats, err := getManagedRepo(cmd.Context(), api, args[0])
 			if err != nil {
 				return daemonRequestError("get source repository", err)
 			}
-			targetStats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: targetIdent, ByPath: new(filepath.IsAbs(targetIdent))},
-			})
+			targetStats, err := getManagedRepo(cmd.Context(), api, args[1])
 			if err != nil {
 				return daemonRequestError("get target repository", err)
 			}
