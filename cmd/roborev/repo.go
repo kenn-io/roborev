@@ -43,7 +43,7 @@ func resolveRepoIdentifier(ctx context.Context, identifier string) string {
 	return identifier
 }
 
-// resolvePathToGitRoot resolves a filesystem path to the main checkout.
+// resolvePathToGitRoot resolves explicit paths to their checkout and "." to the main checkout.
 // If not in a git repo, returns the absolute path.
 func resolvePathToGitRoot(ctx context.Context, path string) string {
 	absPath, err := filepath.Abs(path)
@@ -51,16 +51,16 @@ func resolvePathToGitRoot(ctx context.Context, path string) string {
 		return path
 	}
 
-	root := gitrepo.Root
-	if path == "." {
-		root = mainCheckoutRoot
-	}
-	repoRoot, err := root(ctx, absPath)
+	repoRoot, err := gitrepo.Root(ctx, absPath)
 	if err != nil {
-		// Not a git repo or git error, fall back to absolute path
 		return absPath
 	}
-
+	if path == "." {
+		repoRoot, err = gitrepo.MainRoot(ctx, repoRoot)
+		if err != nil {
+			return path
+		}
+	}
 	return repoRoot
 }
 

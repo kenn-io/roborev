@@ -54,12 +54,15 @@ func TestRepoMoveRejectsEmptyPath(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRepoMoveRejectsInvalidMainCheckout(t *testing.T) {
+func TestRepoRejectsInvalidMainCheckout(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
 	repo.CommitFile("file.txt", "content", "initial")
 	worktree := filepath.Join(t.TempDir(), "linked")
 	repo.Run("worktree", "add", "--detach", worktree)
+	chdir(t, worktree)
+	assert.Equal(t, ".", resolveRepoIdentifier(t.Context(), "."))
+
 	main := filepath.Join(t.TempDir(), "missing")
 	repo.Run("config", "core.worktree", main)
 
