@@ -1842,11 +1842,12 @@ var excludedPathPatterns = []string{
 // appending after "--". Plain names without path separators get both
 // **/name (file match) and **/name/** (directory subtree) so they work
 // whether the name is a file or directory. A trailing slash means
-// directory only, so it gets the subtree form plus name/, which matches
-// a submodule at that path from the repo root but never a file. A nested
-// submodule needs its full path. Leading-slash patterns (/vendor) are
-// root-anchored — no **/ prefix. Patterns containing "/" are not
-// prefixed with **/.
+// directory only, so it gets the subtree form plus name/, which never
+// matches a file. That form excludes a submodule only when the pattern
+// spells its literal path from the repo root (vendor/dep/), not through
+// a wildcard or a nested folder name alone. Leading-slash patterns
+// (/vendor) are root-anchored — no **/ prefix. Patterns containing "/"
+// are not prefixed with **/.
 func FormatExcludeArgs(patterns []string) []string {
 	if len(patterns) == 0 {
 		return nil
