@@ -454,7 +454,7 @@ func (m model) checkApplyCommitPatch(ctx context.Context, jobID int64, jobDetail
 	if len(dirty) > 0 {
 		return applyPatchResultMsg{
 			jobID: jobID,
-			err:   fmt.Errorf("uncommitted changes in patch files: %s — stash or commit first", strings.Join(dirty, ", ")),
+			err:   fmt.Errorf("local changes in patch files: %s — commit or `git stash -a -- <files>` first", strings.Join(dirty, ", ")),
 		}
 	}
 
