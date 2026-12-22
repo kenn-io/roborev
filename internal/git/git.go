@@ -1837,14 +1837,18 @@ var excludedPathPatterns = []string{
 	":(exclude,glob)**/.cache/**",
 }
 
-// FormatExcludeArgs converts user-provided exclude patterns (filenames
-// or globs) into git pathspec arguments. Plain names without path
-// separators get both **/name (file match) and **/name/** (directory
-// subtree) so they work whether the name is a file or directory.
-// Leading-slash patterns (/vendor) are root-anchored — no **/
-// prefix. Patterns containing "/" are passed through as-is.
-// FormatExcludeArgs converts user-provided exclude patterns into git
-// pathspec arguments suitable for appending after "--".
+// FormatExcludeArgs converts user-provided exclude patterns (filenames,
+// directory names, or globs) into git pathspec arguments suitable for
+// appending after "--". Plain names without path separators get both
+// **/name (file match) and **/name/** (directory subtree) so they work
+// whether the name is a file or directory. A trailing slash means
+// directory only, so it gets the subtree form plus name/, which never
+// matches a file. A pattern matching a parent folder (vendor/, v*/)
+// also excludes submodules inside it. A pattern naming the submodule
+// itself must be its literal path from the repo root (vendor/dep/), not
+// a wildcard or bare folder name. Leading-slash patterns (/vendor) are
+// root-anchored — no **/ prefix. Patterns containing "/" are not
+// prefixed with **/.
 func FormatExcludeArgs(patterns []string) []string {
 	if len(patterns) == 0 {
 		return nil
@@ -1852,10 +1856,8 @@ func FormatExcludeArgs(patterns []string) []string {
 	args := make([]string, 0, len(patterns))
 	for _, raw := range patterns {
 		p := strings.TrimSpace(raw)
+		dirOnly := strings.HasSuffix(p, "/")
 		p = strings.TrimRight(p, "/")
-		if p == "" {
-			continue
-		}
 
 		// Leading slash = root-anchored. Strip the slash for
 		// pathspec but don't add **/ prefix.
@@ -1865,17 +1867,17 @@ func FormatExcludeArgs(patterns []string) []string {
 			continue
 		}
 
-		if rooted || strings.Contains(p, "/") {
-			args = append(args,
-				":(exclude,glob)"+p,
-				":(exclude,glob)"+p+"/**",
-			)
-		} else {
-			args = append(args,
-				":(exclude,glob)**/"+p,
-				":(exclude,glob)**/"+p+"/**",
-			)
+		path := p
+		if !rooted && !strings.Contains(p, "/") {
+			p = "**/" + p
 		}
+		if dirOnly {
+			// A submodule is a single entry, so p/** can't match it.
+			args = append(args, ":(exclude,glob)"+path+"/")
+		} else {
+			args = append(args, ":(exclude,glob)"+p)
+		}
+		args = append(args, ":(exclude,glob)"+p+"/**")
 	}
 	return args
 }

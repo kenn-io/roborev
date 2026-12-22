@@ -1618,6 +1618,37 @@ func TestFormatExcludeArgs(t *testing.T) {
 		},
 		FormatExcludeArgs([]string{"/vendor"}),
 	)
+
+	// Trailing slash = directory only, so no exact-name form
+	assert.Equal(t,
+		[]string{
+			":(exclude,glob)build/",
+			":(exclude,glob)**/build/**",
+			":(exclude,glob)vendor/",
+			":(exclude,glob)vendor/**",
+			":(exclude,glob)vendor/dist/",
+			":(exclude,glob)vendor/dist/**",
+		},
+		FormatExcludeArgs([]string{"build/", "/vendor/", "vendor/dist/"}),
+	)
+}
+
+func TestTrailingSlashExcludesSubmodule(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	first := repo.HeadSHA()
+	repo.Run("update-index", "--add", "--cacheinfo", "160000,"+first+",vendor/dep")
+	repo.Run("commit", "-m", "add submodule")
+	second := repo.HeadSHA()
+	repo.Run("update-index", "--cacheinfo", "160000,"+second+",vendor/dep")
+	repo.WriteFile("x", "x\n")
+	repo.Run("add", "x")
+	repo.Run("commit", "-m", "bump submodule")
+
+	for _, pattern := range []string{"vendor/dep/", "/vendor/dep/", "vendor/"} {
+		paths, err := DiffPathsCtx(t.Context(), repo.Dir, repo.HeadSHA(), ReviewPathspecArgs(pattern))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"x"}, paths, "pattern %q", pattern)
+	}
 }
 
 func TestGetDiffExcludes(t *testing.T) {
