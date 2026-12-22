@@ -1513,6 +1513,43 @@ func TestGetUpstream(t *testing.T) {
 	})
 }
 
+func collectReviewDiffs(t *testing.T, repo *TestRepo, base string) map[string]string {
+	t.Helper()
+	ctx := t.Context()
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+
+	repo.CommitAll("change notes")
+	head := repo.HeadSHA()
+
+	commit, err := GetDiffCtx(ctx, repo.Dir, head)
+	require.NoError(t, err)
+	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	require.NoError(t, err)
+
+	return map[string]string{
+		"dirty":  dirty,
+		"commit": commit,
+		"range":  rangeDiff,
+	}
+}
+
+func TestReviewDiffsIgnoreUserDiffConfig(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.Run("config", "diff.external", "echo external")
+	repo.Run("config", "color.diff", "always")
+	repo.Run("config", "diff.noprefix", "true")
+	repo.WriteFile("notes.txt", "old note\n")
+	repo.CommitAll("base")
+	repo.WriteFile("notes.txt", "new note\n")
+
+	for name, diff := range collectReviewDiffs(t, repo, repo.HeadSHA()) {
+		assert.Contains(t, diff, "--- a/notes.txt\n+++ b/notes.txt\n", name)
+		assert.Contains(t, diff, "-old note\n+new note\n", name)
+		assert.NotContains(t, diff, "\x1b", name)
+	}
+}
+
 func TestGetDirtyDiff(t *testing.T) {
 	t.Run("includes tracked file changes", func(t *testing.T) {
 		repo := NewTestRepoWithCommit(t)

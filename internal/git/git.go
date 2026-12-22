@@ -2222,6 +2222,7 @@ func runReviewDiff(args []string, run func(args []string) error) error {
 }
 
 func reviewDiffOutput(ctx context.Context, repoPath string, args []string) (out []byte, err error) {
+	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
 	err = runReviewDiff(args, func(args []string) error {
 		cmd := newGitCmdContext(ctx, args...)
 		cmd.Dir = repoPath
