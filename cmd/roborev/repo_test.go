@@ -455,11 +455,15 @@ func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath))
 }
 
+func TestHistoryRepoNameMatchesFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile("widgets", nil, 0o600))
+	assert.Equal(t, "widgets", resolveHistoryRepo(t.Context(), "widgets"))
+	assertPath(t, resolveHistoryRepo(t.Context(), "./widgets"), resolveRepoIdentifier(t.Context(), "widgets"))
+}
+
 func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
-	repo := newTestGitRepo(t)
-	repo.CommitFile("file.txt", "content", "initial")
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "-b", "topic", linked)
+	repo, linked := setupWorktree(t)
 	src := filepath.Join(linked, "src")
 	require.NoError(t, os.Mkdir(src, 0o755))
 	t.Chdir(linked)

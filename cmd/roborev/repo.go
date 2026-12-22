@@ -22,19 +22,19 @@ import (
 // resolve it to the git repository root. This allows display names like "org/project"
 // to be treated as names rather than paths.
 func resolveRepoIdentifier(ctx context.Context, identifier string) string {
-	return resolveRepoPath(ctx, identifier, gitrepo.Root)
+	return resolveRepoPath(ctx, identifier, gitrepo.Root, false)
 }
 
 // Reviews are stored under the main checkout, except for bare-backed worktrees.
 func resolveHistoryRepo(ctx context.Context, identifier string) string {
-	return resolveRepoPath(ctx, identifier, gitrepo.MainRoot)
+	return resolveRepoPath(ctx, identifier, gitrepo.MainRoot, true)
 }
 
-func resolveRepoPath(ctx context.Context, path string, root func(context.Context, string) (string, error)) string {
+func resolveRepoPath(ctx context.Context, path string, root func(context.Context, string) (string, error), requireDirForName bool) string {
 	// A display name like "org/project" is only a path if it exists locally.
 	if !filepath.IsAbs(path) && path != "." && path != ".." &&
 		!strings.HasPrefix(path, "./") && !strings.HasPrefix(path, "../") {
-		if _, err := os.Stat(path); err != nil {
+		if info, err := os.Stat(path); err != nil || (requireDirForName && !info.IsDir()) {
 			return path
 		}
 	}
