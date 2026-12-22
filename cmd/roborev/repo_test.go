@@ -454,3 +454,37 @@ func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	_, output := captureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })
 	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath))
 }
+
+func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial")
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "-b", "topic", linked)
+	src := filepath.Join(linked, "src")
+	require.NoError(t, os.Mkdir(src, 0o755))
+	t.Chdir(linked)
+
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{
+			"/api/search": func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, repo.Dir, r.URL.Query().Get("repo"))
+				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
+			},
+			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, repo.Dir, r.URL.Query().Get("identifier"))
+				assert.Equal(t, "true", r.URL.Query().Get("by_path"))
+				fmt.Fprint(w, `{"repo":{"id":1,"name":"project"},"review_counts":true}`)
+			},
+		},
+	})
+	for _, path := range []string{".", "./src", "src"} {
+		_, _, err := executeSearchCmd(t, "--repo", path, "issues")
+		require.NoError(t, err)
+	}
+	t.Chdir(src)
+	_, _, err := executeSearchCmd(t, "--repo", "..", "issues")
+	require.NoError(t, err)
+	cmd := repoCmd()
+	cmd.SetArgs([]string{"show", src})
+	require.NoError(t, cmd.Execute())
+}

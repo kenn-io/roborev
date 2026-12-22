@@ -146,6 +146,9 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	if err != nil {
 		return fmt.Errorf("create search client: %w", err)
 	}
+	if opts.repo != "" {
+		opts.repo = resolveHistoryRepo(cmd.Context(), opts.repo)
+	}
 	params := searchRequestQuery(query, opts)
 	response, err := api.SearchReviewsWithResponse(cmd.Context(), &generated.SearchReviewsRequestOptions{
 		Query: &params,
