@@ -1126,7 +1126,7 @@ func TestShowCommitAfterDesignSkip(t *testing.T) {
 
 	for _, args := range [][]string{{"show", "HEAD"}, {"job", "show", "HEAD"}} {
 		run := runCLI(t, args...)
-		assert.NoError(t, run.err, args)
+		require.NoError(t, run.err, args)
 		assert.Contains(t, run.stdout, "Code review result", args)
 	}
 }
