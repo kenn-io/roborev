@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -605,8 +607,8 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 		if err := config.SetConfigValue(cfg, key, value); err != nil {
 			return err
 		}
-		if err := config.ValidateReviewReferences(cfg, nil); err != nil {
-			return invalidValue(err)
+		if err := checkGlobalAssignment(path, cfg, key, value); err != nil {
+			return err
 		}
 		return config.SaveGlobalTo(path, cfg)
 	}
@@ -622,14 +624,116 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
 		return err
 	}
-	globalCfg, err := config.LoadGlobalClientFrom(config.GlobalConfigPath())
+	if err := checkRepoAssignment(repoDir, repoCfg, key, value); err != nil {
+		return err
+	}
+	return config.SaveRepoConfigToWithExplicitKeys(path, repoCfg, key)
+}
+
+// checkGlobalAssignment rejects problems that assigning key adds to the global
+// config at path. Problems already in the file don't block the write.
+func checkGlobalAssignment(path string, after *config.Config, key, value string) error {
+	before, err := config.LoadGlobalClientFrom(path)
 	if err != nil {
 		return err
 	}
-	if err := config.ValidateReviewReferences(globalCfg, repoCfg); err != nil {
-		return invalidValue(err)
+	defs := &config.Config{Review: reviewDefinitions(after.Review)}
+	assigned := &config.Config{Review: reviewDefinitions(after.Review)}
+	if err := config.SetConfigValue(assigned, key, value); err != nil {
+		return err
 	}
-	return config.SaveRepoConfigToWithExplicitKeys(path, repoCfg, key)
+	err = errors.Join(
+		addedProblems(
+			config.ValidateReviewReferences(defs, nil),
+			config.ValidateReviewReferences(assigned, nil),
+		),
+		addedProblems(
+			agent.ValidateStructuredReviewConfig(nil, before, nil),
+			agent.ValidateStructuredReviewConfig(nil, after, nil),
+		),
+	)
+	if err != nil {
+		return invalidValue(fmt.Errorf("%s: %w", key, err))
+	}
+	return nil
+}
+
+// checkRepoAssignment is checkGlobalAssignment for a repo config. A global file
+// that doesn't load fails only assignments that need it.
+func checkRepoAssignment(repoDir string, after *config.RepoConfig, key, value string) error {
+	before, raw, err := config.LoadRepoConfigWithRaw(repoDir)
+	if err != nil {
+		return err
+	}
+	globalCfg, globalErr := config.LoadGlobalClientFrom(config.GlobalConfigPath())
+	var globalReview config.ReviewConfig
+	if globalCfg != nil {
+		globalReview = reviewDefinitions(globalCfg.Review)
+	}
+	globalDefs := &config.Config{Review: globalReview}
+	defs := &config.RepoConfig{Review: reviewDefinitions(after.Review)}
+	assigned := &config.RepoConfig{Review: reviewDefinitions(after.Review)}
+	if err := config.SetConfigValue(assigned, key, value); err != nil {
+		return err
+	}
+	err = errors.Join(
+		addedProblems(
+			config.ValidateReviewReferences(globalDefs, defs),
+			config.ValidateReviewReferences(globalDefs, assigned),
+		),
+		addedProblems(
+			agent.ValidateStructuredReviewConfig(before, globalCfg, raw),
+			agent.ValidateStructuredReviewConfig(after, globalCfg, withRawKey(raw, key)),
+		),
+	)
+	if err == nil {
+		return nil
+	}
+	if globalErr != nil {
+		return globalErr
+	}
+	return invalidValue(fmt.Errorf("%s: %w", key, err))
+}
+
+// reviewDefinitions keeps what review references point at, without the references.
+func reviewDefinitions(review config.ReviewConfig) config.ReviewConfig {
+	return config.ReviewConfig{Types: review.Types, Subagents: review.Subagents, Panels: review.Panels}
+}
+
+// withRawKey marks key as written in a repo file, which decides whether its CI
+// matrix settings override the global ones.
+func withRawKey(raw map[string]any, key string) map[string]any {
+	section, name, ok := strings.Cut(key, ".")
+	if !ok {
+		return raw
+	}
+	out := map[string]any{}
+	maps.Copy(out, raw)
+	table := map[string]any{}
+	if old, ok := out[section].(map[string]any); ok {
+		maps.Copy(table, old)
+	}
+	table[name] = true
+	out[section] = table
+	return out
+}
+
+// addedProblems returns the lines of after's message that before's doesn't have.
+func addedProblems(before, after error) error {
+	if after == nil {
+		return nil
+	}
+	var old []string
+	if before != nil {
+		old = strings.Split(before.Error(), "\n")
+	}
+	var added []error
+	for line := range strings.SplitSeq(after.Error(), "\n") {
+		if !slices.Contains(old, line) {
+			added = append(added, errors.New(line))
+		}
+	}
+	return errors.Join(added...)
 }
 
 // validateKeyForScope validates a key against the appropriate config scope.

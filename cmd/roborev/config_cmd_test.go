@@ -743,6 +743,101 @@ members = ["critic"]
 	require.NoError(t, setConfigKey(repoPath, "review.default_panel", "shared", false))
 }
 
+func TestSetConfigKeyIgnoresUnassignedBrokenReferences(t *testing.T) {
+	const broken = `
+[ci]
+panel = "gone"
+review_types = ["nosuch"]
+
+[review.panels.bad]
+members = ["nobody"]
+`
+	env := setupConfigEnv(t, broken, "agent = 'test'\n")
+	repoPath := config.RepoConfigPath(env.RepoDir)
+
+	require.NoError(t, setConfigKey(config.GlobalConfigPath(), "default_agent", "codex", true))
+	require.NoError(t, setConfigKey(repoPath, "agent", "codex", false))
+	require.NoError(t, setConfigKey(repoPath, "post_commit_quiet_period", "5m", false))
+	require.ErrorContains(t,
+		setConfigKey(config.GlobalConfigPath(), "review.default_panel", "missing", true), "missing")
+}
+
+func TestSetConfigKeyRepoWithMalformedGlobal(t *testing.T) {
+	env := setupConfigEnv(t, "not toml [", "agent = 'test'\n")
+	repoPath := config.RepoConfigPath(env.RepoDir)
+
+	require.NoError(t, setConfigKey(repoPath, "agent", "codex", false))
+	raw, err := config.LoadRawTOML(repoPath)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", raw["agent"])
+	require.ErrorContains(t,
+		setConfigKey(repoPath, "review.default_panel", "shared", false), "config.toml")
+}
+
+func TestSetConfigKeyRejectsAgentWithoutSchemaSupport(t *testing.T) {
+	const custom = `
+default_agent = "codex"
+
+[ci]
+review_types = ["ux"]
+
+[review.types.ux]
+template = "ux.md"
+`
+	for _, tc := range []struct {
+		key    string
+		global bool
+	}{
+		{"default_agent", true},
+		{"default_backup_agent", true},
+		{"backup_agent", false},
+		{"ci.agents", false},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			env := setupConfigEnv(t, custom, "post_commit_quiet_period = '1m'\n")
+			path := config.RepoConfigPath(env.RepoDir)
+			if tc.global {
+				path = config.GlobalConfigPath()
+			}
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+
+			err = setConfigKey(path, tc.key, "kilo", tc.global)
+			require.ErrorContains(t, err, tc.key)
+			require.ErrorContains(t, err, "kilo")
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+
+	t.Run("already bad setting", func(t *testing.T) {
+		env := setupConfigEnv(t, "default_backup_agent = 'kilo'\n"+custom, "agent = 'test'\n")
+
+		require.NoError(t, setConfigKey(config.GlobalConfigPath(), "post_commit_quiet_period", "5m", true))
+		require.NoError(t, setConfigKey(config.RepoConfigPath(env.RepoDir), "post_commit_quiet_period", "5m", false))
+	})
+}
+
+func TestSetConfigKeyNamesRejectedKey(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "nonexistent")
+	for _, tc := range []struct{ key, value string }{
+		{"auth_key_file", missing},
+		{"schedule.types", "nonsense"},
+		{"schedule.paths", "["},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			setupConfigEnv(t, "default_agent = 'test'\n", "")
+			path := config.GlobalConfigPath()
+
+			require.ErrorContains(t, setConfigKey(path, tc.key, tc.value, true), tc.key)
+			raw, err := config.LoadRawTOML(path)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"default_agent": "test"}, raw)
+		})
+	}
+}
+
 func TestSetConfigKeyInvalidKey(t *testing.T) {
 	path := setupConfigFile(t)
 

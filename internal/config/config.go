@@ -842,6 +842,11 @@ func (c *Config) ValidateValues() error {
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
+	if c.AuthKey != "" || c.AuthKeyFile != "" {
+		if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
+			return err
+		}
+	}
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
