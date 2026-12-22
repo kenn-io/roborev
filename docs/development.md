@@ -259,8 +259,7 @@ Codex, contact a model, or run the live skill conformance evaluation.
 ### CI on pull requests and on main
 
 A pull request runs the logic tests once on Linux, plus lint, the API checks,
-and the web checks when web files change. These suites run on every push to main
-and in the merge queue instead:
+and the web checks when web files change. Every push to main also runs:
 
 - race detection and coverage
 - Windows and macOS tests
@@ -268,11 +267,15 @@ and in the merge queue instead:
     services
 - PostgreSQL tests
 
+The merge queue runs the Linux race tests except `internal/daemon`, coverage,
+and the PostgreSQL tests. Windows, macOS, and daemon race failures can first
+show up on main.
+
 CodeQL runs on main and weekly.
 
 A pull request adds a suite only when it changes files that suite covers:
 
-- Windows or macOS Go files: the Linux race, Windows, and macOS tests
+- Windows or macOS Go files: the Windows and macOS tests
 - files with the `integration` tag: those tests, on Linux
 - `internal/storage` or daemon sync files: the PostgreSQL tests
 
