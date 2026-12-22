@@ -919,17 +919,32 @@ func TestAnalysisAttributionModes(t *testing.T) {
 		}
 	})
 
-	t.Run("branch embedded", func(t *testing.T) {
+	t.Run("large branch prompts", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
+		sha := repo.HeadSHA()
+		repo.Checkout("main")
+
 		cmd, _ := newTestCmd(t)
-		files, sha, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main", quiet: true})
+		opts := analyzeOptions{branch: "feature", baseBranch: "main", quiet: true}
+		files, revision, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
 		require.NoError(t, err)
-		requests := capture(t, func(ep daemon.DaemonEndpoint) error {
-			cmd, _ := newTestCmd(t)
-			return runSingleAnalysis(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), files, analyzeOptions{branch: "HEAD", analysisCommitSHA: sha, quiet: true}, config.DefaultMaxPromptSize)
-		})
-		require.Len(t, requests, 1)
-		assert.Equal(t, sha, requests[0].AnalysisCommitSHA)
+		opts.analysisCommitSHA = revision
+		for _, perFile := range []bool{false, true} {
+			run := runSingleAnalysis
+			if perFile {
+				run = runPerFileAnalysis
+			}
+			requests := capture(t, func(ep daemon.DaemonEndpoint) error {
+				return run(t.Context(), cmd, ep, repo.Dir, analyze.GetType("refactor"), files, opts, 128)
+			})
+			require.Len(t, requests, 1)
+			req := requests[0]
+			assert.Equal(t, "feature", req.Branch)
+			assert.Equal(t, sha, req.AnalysisCommitSHA)
+			assert.NotContains(t, req.CustomPrompt, repo.Dir)
+			assert.Equal(t, []string{"new.go"}, req.AnalysisFiles)
+			assert.Contains(t, req.CustomPrompt, files["new.go"])
+		}
 	})
 
 	t.Run("dirty and path-only inputs leave SHA empty", func(t *testing.T) {

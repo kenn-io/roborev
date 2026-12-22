@@ -77,9 +77,9 @@ This command provides predefined analysis prompts for common code review
 tasks like finding duplication, suggesting refactorings, or identifying
 test fixture opportunities.
 
-Analysis runs in agentic mode, allowing the agent to read files when the
-prompt content exceeds the configured size limit (default_max_prompt_size
-in config.toml or max_prompt_size in .roborev.toml, default 200KB).
+When the prompt exceeds the size limit (default 200 KB), roborev gives the
+agent paths to the files you named. With --branch, the agent reads a prompt
+file containing the selected commit's code.
 
 The output is formatted for easy copy-paste into agent sessions, with
 a header showing the analysis type and files analyzed.
@@ -342,8 +342,8 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 	}
 	outputPrefix := analyze.BuildOutputPrefix(analysisType.Name, relPaths)
 
-	// If prompt is too large, fall back to file paths only
-	if len(fullPrompt) > maxPromptSize {
+	// Checkout paths may not match the selected branch.
+	if opts.branch == "" && len(fullPrompt) > maxPromptSize {
 		if !opts.quiet && !opts.jsonOutput {
 			cmd.Printf("Files too large to embed (%dKB), using file paths...\n", len(fullPrompt)/1024)
 		}
@@ -423,10 +423,8 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		// Build output prefix for this file
 		outputPrefix := analyze.BuildOutputPrefix(analysisType.Name, []string{fileName})
 
-		// If single file is too large, fall back to file path only
-		pathOnly := false
-		if len(fullPrompt) > maxPromptSize {
-			pathOnly = true
+		pathOnly := opts.branch == "" && len(fullPrompt) > maxPromptSize
+		if pathOnly {
 			if !opts.quiet && !opts.jsonOutput {
 				cmd.Printf("  %s too large (%dKB), using file path...\n", fileName, len(fullPrompt)/1024)
 			}
