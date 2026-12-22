@@ -2253,6 +2253,11 @@ retrying.
     when registering repos. Otherwise, `roborev init` auto-starts a background
     daemon that the service must stop before it can start.
 
+Before you run a snippet below that writes a service file, check that
+`command -v roborev` prints an absolute path, one that starts with `/`. Spaces
+in the path are fine, but special characters such as `&`, `<`, `%`, `"`, and `\`
+can break the service file.
+
 **macOS (launchd):**
 
 ```bash
@@ -2260,7 +2265,7 @@ retrying.
 ROBOREV_BIN="$(command -v roborev)"
 BREW_PREFIX="$(brew --prefix 2>/dev/null || echo /usr/local)"
 
-mkdir -p ~/Library/Logs/roborev
+mkdir -p ~/Library/Logs/roborev ~/Library/LaunchAgents
 cat > ~/Library/LaunchAgents/com.roborev.daemon.plist << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2421,7 +2426,7 @@ Description=roborev daemon
 After=network.target
 
 [Service]
-ExecStart=${ROBOREV_BIN} daemon run
+ExecStart="${ROBOREV_BIN}" daemon run
 Restart=on-failure
 
 [Install]
