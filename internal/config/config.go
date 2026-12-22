@@ -2447,21 +2447,20 @@ func messageMatchesPatterns(
 // GetDisplayName returns the display name for a repo, or empty if not set
 func GetDisplayName(repoPath string, globalCfg *Config) string {
 	repoCfg, _ := LoadRepoConfig(repoPath)
-	if name := DisplayNameFromConfig(repoCfg, nil); name != "" {
-		return name
-	}
-	return DisplayNameFromConfig(nil, globalCfg.ForRepo(repoPath))
+	return DisplayNameFromConfig(repoCfg, globalCfg, repoPath).Value
 }
 
-// DisplayNameFromConfig uses the global config already scoped to this repo.
-func DisplayNameFromConfig(repoCfg *RepoConfig, cfg *Config) string {
+// DisplayNameFromConfig scopes cfg to repoPath only when no local name is set.
+// Pass an empty repoPath if cfg is already scoped.
+func DisplayNameFromConfig(repoCfg *RepoConfig, cfg *Config, repoPath string) KeyValueOrigin {
 	if repoCfg != nil && strings.TrimSpace(repoCfg.DisplayName) != "" {
-		return repoCfg.DisplayName
+		return KeyValueOrigin{Key: "display_name", Value: repoCfg.DisplayName, Origin: "local"}
 	}
-	if cfg != nil {
-		return strings.TrimSpace(cfg.project.DisplayName)
+	row := KeyValueOrigin{Key: "display_name", Origin: "project"}
+	if cfg = cfg.ForRepo(repoPath); cfg != nil {
+		row.Value = strings.TrimSpace(cfg.project.DisplayName)
 	}
-	return ""
+	return row
 }
 
 // ResolveModelFromConfig resolves the model from the passed repoCfg and

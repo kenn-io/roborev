@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -385,13 +386,6 @@ func localValue(global *Config, repo *RepoConfig, key, value string) (string, st
 // rawGlobal and rawRepo are raw TOML maps for detecting explicit presence of
 // false/0 values. Pass nil if not available.
 func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any) []KeyValueOrigin {
-	if rawGlobal == nil {
-		rawGlobal = make(map[string]any)
-	}
-	if rawRepo == nil {
-		rawRepo = make(map[string]any)
-	}
-
 	defaultMap := kvMap(DefaultConfig())
 	repoValMap := make(map[string]string)
 	if repo != nil {
@@ -401,8 +395,10 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 	globalKVs := listAllFields(reflect.ValueOf(global).Elem(), "")
 
 	var result []KeyValueOrigin
+	globalKeySet := make(map[string]bool)
 	for _, kv := range globalKVs {
 		key, value := kv.Key, kv.Value
+		globalKeySet[key] = true
 		origin, show := determineOrigin(key, value, defaultMap[key], rawGlobal)
 		project := projectValue(global.project, key)
 		agent := localWorkflowAgent(repo, key)
@@ -461,25 +457,16 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 	}
 
 	// Add repo-only keys not in global (e.g., "agent", "review_guidelines")
-	globalKeySet := make(map[string]bool)
-	for _, kv := range globalKVs {
-		globalKeySet[kv.Key] = true
-	}
 	if global.PanelReasoningOverride() != "" {
 		if reasoning, err := ResolveCIReasoning("", repo, global); err == nil {
 			result = append(result, KeyValueOrigin{Key: "ci.reasoning", Value: reasoning, Origin: "project"})
 			globalKeySet["ci.reasoning"] = true
 		}
 	}
-	var repoOnlyKeys []string
-	for key := range repoValMap {
+	for _, key := range slices.Sorted(maps.Keys(repoValMap)) {
 		if !globalKeySet[key] && IsKeyInTOMLFile(rawRepo, key) {
-			repoOnlyKeys = append(repoOnlyKeys, key)
+			result = append(result, KeyValueOrigin{Key: key, Value: repoValMap[key], Origin: "local"})
 		}
-	}
-	sort.Strings(repoOnlyKeys)
-	for _, key := range repoOnlyKeys {
-		result = append(result, KeyValueOrigin{Key: key, Value: repoValMap[key], Origin: "local"})
 	}
 
 	return result

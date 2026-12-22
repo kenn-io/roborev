@@ -556,12 +556,8 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 				rows = append(rows, config.KeyValueOrigin{Key: "review_guidelines", Value: guidelines, Origin: origin})
 			}
 		}
-		if name := config.DisplayNameFromConfig(repoCfg, cfg); name != "" {
-			origin := "project"
-			if repoCfg != nil && strings.TrimSpace(repoCfg.DisplayName) != "" {
-				origin = "local"
-			}
-			rows = append(rows, config.KeyValueOrigin{Key: "display_name", Value: name, Origin: origin})
+		if row := config.DisplayNameFromConfig(repoCfg, cfg, ""); row.Value != "" {
+			rows = append(rows, row)
 		}
 	}
 	return rows, rawRepo, nil
