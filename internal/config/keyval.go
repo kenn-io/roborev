@@ -465,6 +465,12 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 	for _, kv := range globalKVs {
 		globalKeySet[kv.Key] = true
 	}
+	if global.PanelReasoningOverride() != "" {
+		if reasoning, err := ResolveCIReasoning("", repo, global); err == nil {
+			result = append(result, KeyValueOrigin{Key: "ci.reasoning", Value: reasoning, Origin: "project"})
+			globalKeySet["ci.reasoning"] = true
+		}
+	}
 	var repoOnlyKeys []string
 	for key := range repoValMap {
 		if !globalKeySet[key] && IsKeyInTOMLFile(rawRepo, key) {

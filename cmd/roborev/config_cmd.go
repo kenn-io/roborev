@@ -544,15 +544,17 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 		rows = slices.DeleteFunc(rows, func(row config.KeyValueOrigin) bool {
 			return row.Key == "review_guidelines" || row.Key == "display_name"
 		})
-		if guidelines, local := prompt.LocalGuidelinesFromConfig(repoPath, repoCfg, cfg); guidelines != "" {
-			origin := "local+global"
-			switch local {
-			case guidelines:
-				origin = "local"
-			case "":
-				origin = "global"
+		if key == "" || key == "review_guidelines" {
+			if guidelines, local := prompt.LocalGuidelinesFromConfig(repoPath, repoCfg, cfg); guidelines != "" {
+				origin := "local+global"
+				switch local {
+				case guidelines:
+					origin = "local"
+				case "":
+					origin = "global"
+				}
+				rows = append(rows, config.KeyValueOrigin{Key: "review_guidelines", Value: guidelines, Origin: origin})
 			}
-			rows = append(rows, config.KeyValueOrigin{Key: "review_guidelines", Value: guidelines, Origin: origin})
 		}
 		if name := config.DisplayNameFromConfig(repoCfg, cfg); name != "" {
 			origin := "project"

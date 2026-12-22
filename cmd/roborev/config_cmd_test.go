@@ -1162,6 +1162,7 @@ exclude_patterns = ["file.txt"]
 [projects."example.invalid/team/repo"]
 review_model = "project-model"
 review_reasoning = "high"
+override_panel_reasoning = true
 display_name = "Example"
 `, "")
 	repo := testutil.NewGitRepo(t)
@@ -1182,7 +1183,10 @@ display_name = "Example"
 	check("review_model_high", "project-model", "project")
 	require.NoError(t, setConfigKey(filepath.Join(repo.Root, ".roborev.toml"), "review_context_count", "2", false))
 	check("review_model", "project-model", "project")
-	repo.WriteFile(".roborev.toml", `model = "generic"`)
+	repo.WriteFile(".roborev.toml", `model = "generic"
+[ci]
+reasoning = "low"`)
+	check("ci.reasoning", "high", "project")
 	check("review_model", "generic", "local")
 	check("review_model_high", "generic", "local")
 	check("review_reasoning", "high", "project")
@@ -1205,6 +1209,11 @@ exclude_patterns = ["other.txt"]`)
 	check("tui.filter_repo", "true", "default")
 	check("tui.filter_branch", "true", "default")
 	repo.WriteFile("REVIEW.md", "Local rules")
+	rows, _, err := loadMergedConfig(t.Context(), env.Resolver, "review_model")
+	require.NoError(t, err)
+	for _, row := range rows {
+		assert.NotEqual(t, "review_guidelines", row.Key)
+	}
 	check("review_guidelines", "Local rules", "local")
 	require.NoError(t, os.WriteFile(filepath.Join(env.DataDir, "config.toml"), []byte(`review_guidelines = "Global rules"
 [tui]
