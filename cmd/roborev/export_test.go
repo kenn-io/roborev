@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"testing"
 
@@ -655,17 +654,16 @@ func TestExportReviewsCmdRejectsEmptyCursor(t *testing.T) {
 		}},
 	})
 
-	for _, args := range [][]string{{"reviews", "--cursor", ""}, {"reviews", "--cursor="}} {
-		var out bytes.Buffer
-		cmd := exportCmd()
-		cmd.SetOut(&out)
-		cmd.SetErr(io.Discard)
-		cmd.SetArgs(args)
-		executed, err := cmd.ExecuteC()
+	for _, args := range [][]string{{"--cursor", ""}, {"--cursor="}} {
+		var out, diagnostics bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&diagnostics)
 
-		require.ErrorContains(t, err, "invalid export cursor")
-		assert.Equal(t, 1, commandExitCode(err))
-		assert.True(t, executed.SilenceUsage)
+		code := executeCLI(root, append([]string{"export", "reviews"}, args...))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, diagnostics.String(), "invalid export cursor")
 		assert.Empty(t, out.String())
 	}
 }

@@ -127,8 +127,7 @@ in document version 3 without unlikely or nit (and version 0 for historical
 unstructured Markdown reviews).`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
-				cmd.SilenceUsage = true
-				return commandError(cmd, errors.New("invalid export cursor: empty value"), 1, "validation")
+				return errors.New("invalid export cursor: empty value")
 			}
 			limitSet := cmd.Flags().Changed("limit")
 			opts.schemaVersionSet = cmd.Flags().Changed("schema-version")
