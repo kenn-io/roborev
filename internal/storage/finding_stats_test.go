@@ -912,6 +912,7 @@ func TestFindingReviewsQueryUsesAnalyticsIndex(t *testing.T) {
 			require.NoError(t, rows.Err())
 			plan := strings.Join(details, "\n")
 			assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_analytics")
+			assert.Equal(t, 2, strings.Count(plan, "SEARCH a USING COVERING INDEX sqlite_autoindex_sync_target_acks_1 (target=? AND record_type=? AND record_uuid=?)"))
 		})
 	}
 }

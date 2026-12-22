@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -121,5 +122,85 @@ func TestSyncStatusDisabled(t *testing.T) {
 	command.SetOut(&out)
 	command.SetArgs([]string{})
 	require.NoError(t, command.Execute())
-	assert.Equal(t, "Sync: disabled\n\nEnable in ~/.roborev/config.toml:\n  [sync]\n  enabled = true\n  postgres_url = \"postgres://...\"\n", out.String())
+	assert.Equal(t, "Sync: disabled\n\nEnable in ~/.roborev/config.toml: set enabled = true under [sync], then use either postgres_url or [sync.targets.NAME] tables, not both. Restart the daemon.\n", out.String())
+}
+
+func TestNamedSyncStatus(t *testing.T) {
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		response := daemon.SyncStatusOutput{}
+		response.Body.Enabled = true
+		response.Body.Interval = "1h"
+		response.Body.PendingLimit = 1000
+		response.Body.DormantPending = 3
+		response.Body.Targets = []daemon.SyncTargetStatus{
+			{Name: "one", Connected: true, Message: "connected", PendingPush: daemon.SyncPendingCounts{Jobs: 1000}},
+			{Name: "two", Paused: true, Message: "confirm database", PendingIncomplete: true},
+		}
+		assert.NoError(t, json.MarshalWrite(w, response.Body))
+	}))
+	var out bytes.Buffer
+	cmd := syncStatusCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "Sync: enabled\nInterval: 1h\n\nDormant pending: 3\n\nTarget one\n  Pending push: >=1000 jobs, 0 reviews, 0 comments\n  PostgreSQL: connected\n\nTarget two\n  Warning: pending counts may be incomplete\n  Pending push: 0 jobs, 0 reviews, 0 comments\n  PostgreSQL: paused\n  confirm database\n", out.String())
+}
+
+func TestNamedSyncNow(t *testing.T) {
+	for _, tc := range []struct{ name, end, wantError string }{
+		{"failure", `{"type":"error","error":"one: offline; incomplete: two (run sync now again or wait for background sync)"}`, "one: offline; incomplete: two (run sync now again or wait for background sync)"},
+		{"success", `{"type":"complete","targets":[{"name":"one","message":"Sync completed","pushed":{"jobs":2}},{"name":"two","message":"Sync completed","pushed":{"reviews":1}}]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, name := range []string{"one", "two"} {
+					_, err := fmt.Fprintf(w, "{\"type\":\"progress\",\"phase\":\"push\",\"target\":%q,\"batch\":1}\n", name)
+					assert.NoError(t, err)
+				}
+				_, err := fmt.Fprintln(w, tc.end)
+				assert.NoError(t, err)
+			}))
+			var err error
+			out := captureStdout(t, func() { err = syncNowCmd().Execute() })
+			a := assert.New(t)
+			a.Contains(out, "[one] Pushing: batch 1")
+			a.Contains(out, "[two] Pushing: batch 1")
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+			} else {
+				require.NoError(t, err)
+				a.NotContains(out, "Pulled")
+				a.Contains(out, "Target one\nSync completed\nPushed: 2 jobs")
+				a.Contains(out, "Target two\nSync completed\nPushed: 0 jobs, 1 reviews")
+			}
+		})
+	}
+}
+
+func TestSyncNowTimeoutAndCancellation(t *testing.T) {
+	observed := make(chan bool, 1)
+	daemon.SetClientResponseObserver(func(_ daemon.DaemonEndpoint, req *http.Request, _ *http.Response) {
+		if req.URL.Path == "/api/sync/now" {
+			_, hasDeadline := req.Context().Deadline()
+			observed <- hasDeadline
+		}
+	})
+	t.Cleanup(func() { daemon.SetClientResponseObserver(nil) })
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	cmd := syncNowCmd()
+	cmd.SetContext(ctx)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Execute() }()
+	hasDeadline := <-observed
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	assert.False(t, hasDeadline, "sync request must not impose a total deadline")
 }

@@ -1347,6 +1347,7 @@ func applyDaemonSections(c *Config) []error {
 			)
 		}},
 		{"schedule", c.Schedule.Validate},
+		{"sync", c.Sync.ValidateTargets},
 		{"search", func() error { return validateSearchConfig(c.Search) }},
 		{"remote", func() error { return validateRemoteConfig(c.Remote) }},
 		{"web", func() error { return normalizeWebConfig(&c.Web, c.authKeyConfigured()) }},

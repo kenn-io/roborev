@@ -495,7 +495,7 @@ func TestSyncStatusReportsDaemonPendingWork(t *testing.T) {
 	server.configWatcher.cfgMu.Lock()
 	server.configWatcher.cfg = cfg
 	server.configWatcher.cfgMu.Unlock()
-	server.syncWorker = storage.NewSyncWorker(db, cfg.Sync)
+	server.SetSyncWorker(storage.NewSyncWorker(db, cfg.Sync))
 
 	repo, err := db.GetOrCreateRepo(filepath.Join(dir, "repo"))
 	require.NoError(t, err)
@@ -536,4 +536,75 @@ func TestMaintenanceAcceptsDatabaseAlias(t *testing.T) {
 	}
 	response := maintenanceRequest(t, server, "/api/maintenance/legacy/export", map[string]any{"db": alias})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}
+
+func namedSyncStatusFixture(t *testing.T) (*Server, *storage.DB) {
+	t.Helper()
+	server, db, dir := newTestServer(t)
+	cfg := config.SyncConfig{Enabled: true, Targets: map[string]config.SyncTarget{
+		"one": {PostgresURL: "url", Repos: []string{"one", "removed"}},
+		"two": {PostgresURL: "url", Repos: []string{"two"}},
+	}}
+	require.NoError(t, db.EnableSyncTargets(t.Context(), cfg))
+	server.configWatcher.cfgMu.Lock()
+	server.configWatcher.cfg.Sync = cfg
+	server.configWatcher.cfgMu.Unlock()
+	for _, name := range []string{"one", "removed", "other"} {
+		repo, err := db.GetOrCreateRepo(filepath.Join(dir, name), name)
+		require.NoError(t, err)
+		job := testutil.CreateCompletedReview(t, db, repo.ID, name, "test", "No issues found.")
+		if name == "removed" {
+			require.NoError(t, db.SetRepoIdentity(repo.ID, "different"))
+		}
+		require.NoError(t, db.SaveJobPrompt(job.ID, "retain until pushed"))
+	}
+	for _, name := range []string{"one", "two"} {
+		server.SetSyncWorker(storage.NewTargetSyncWorker(db, cfg, name))
+	}
+	server.syncEnabledAtStart = true
+	return server, db
+}
+
+func TestNamedSyncRetentionSkipsHealthGate(t *testing.T) {
+	server, db := namedSyncStatusFixture(t)
+	server.prunePrompts(t.Context(), time.Now().Add(time.Hour), 1)
+	var prompts int
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM job_content WHERE prompt IS NOT NULL").Scan(&prompts))
+	assert.Equal(t, 2, prompts)
+}
+
+func TestNamedSyncStatus(t *testing.T) {
+	server, _ := namedSyncStatusFixture(t)
+	a := assert.New(t)
+	status, err := server.humaSyncStatus(t.Context(), nil)
+	require.NoError(t, err)
+	require.Len(t, status.Body.Targets, 2)
+	a.Equal(2, status.Body.DormantPending)
+	a.Equal("1h", status.Body.Interval)
+	a.Equal("one", status.Body.Targets[0].Name)
+	a.Equal(1, status.Body.Targets[0].PendingPush.Jobs)
+	a.Equal(0, status.Body.Targets[1].PendingPush.Jobs)
+	a.False(status.Body.Targets[0].Connected)
+}
+
+func TestNamedSyncManualFailure(t *testing.T) {
+	server, _ := namedSyncStatusFixture(t)
+	a := assert.New(t)
+	for _, stream := range []bool{true, false} {
+		path := "/api/sync/now"
+		if stream {
+			path += "?stream=1"
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil)
+		recorder := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(recorder, req)
+		want := "one: sync worker not running; two: sync worker not running"
+		if stream {
+			require.Equal(t, http.StatusOK, recorder.Code)
+			a.JSONEq(`{"type":"error","error":"`+want+`"}`, recorder.Body.String())
+		} else {
+			a.Equal(http.StatusInternalServerError, recorder.Code)
+			a.Equal(want+"\n", recorder.Body.String())
+		}
+	}
 }
