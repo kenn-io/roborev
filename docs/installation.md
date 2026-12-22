@@ -29,7 +29,9 @@ The install script downloads the latest release binary for your platform:
     curl -fsSL https://roborev.io/install.sh | bash
     ```
 
-    This installs to `~/.local/bin` by default.
+    This installs to `/usr/local/bin` if you can write to it, otherwise to
+    `~/.local/bin`. If the release download fails and Go is installed, the script
+    falls back to [`go install`](#go-install). It prints the folder it used.
 
 === "Windows"
 
@@ -120,11 +122,17 @@ If you have Go installed:
 go install go.kenn.io/roborev/cmd/roborev@latest
 ```
 
-Ensure `$GOPATH/bin` is in your PATH:
+Go installs to `GOBIN` if it is set, otherwise to `bin` in the first `GOPATH`
+folder. Ensure that folder is in your PATH. On macOS or Linux:
 
 ```bash
-export PATH="$PATH:$(go env GOPATH)/bin"
+gobin="$(go env GOBIN)"
+export PATH="$PATH:${gobin:-$(go env GOPATH | cut -d: -f1)/bin}"
 ```
+
+On Windows, add the folder to your user PATH under **Edit environment variables
+for your account**. It is `%USERPROFILE%\go\bin` unless you changed `GOBIN` or
+`GOPATH`.
 
 Go module source archives contain a compilation stub rather than generated web
 assets, so `go install ...@latest` installs the CLI and terminal UI but leaves
@@ -363,6 +371,65 @@ Check the rows that apply to your installation:
 | An obsolete Agent Hook registration | Remove the command named by the error from your agent configuration, then reinstall. See [Agent Hook runtime](/docs/agent-hook/#runtime-model). |
 | Git hooks in a working tree or external directory | Update them explicitly; automatic maintenance leaves them unchanged, including through symlinks. See [hook maintenance](/docs/guides/repository-management/#git-hook-maintenance). |
 | The Nix flake | Roborev no longer ships it. Choose one of the installation methods above. |
+
+## Uninstall
+
+1. Remove the Git hooks. `roborev repo list` shows the repositories roborev
+    tracks; run this in each one that has them:
+
+    ```bash
+    roborev hook uninstall
+    ```
+
+    The list can miss a repository where you ran `roborev hook install` but never
+    had a review. Run the command there too.
+
+1. Remove the [agent hooks](/docs/agent-hook/#check-and-remove-registrations):
+
+    ```bash
+    roborev agent hook uninstall --agent all
+    ```
+
+1. Stop the daemon:
+
+    ```bash
+    roborev daemon stop
+    ```
+
+    If a service runs it, disable the service instead:
+
+    ```bash
+    # Homebrew service
+    brew services stop roborev
+
+    # Linux, units from the DEB or RPM package
+    systemctl --user disable --now roborev.service roborev.socket
+
+    # macOS, LaunchAgent from the configuration guide
+    launchctl unload -w ~/Library/LaunchAgents/com.roborev.daemon.plist
+    ```
+
+1. Remove the program the way you installed it:
+
+    | Installed with | Remove with |
+    | --- | --- |
+    | Homebrew | `brew uninstall roborev` |
+    | `uv`, `pipx`, or `pip` | `uv tool uninstall roborev`, `pipx uninstall roborev`, or `pip uninstall roborev` |
+    | DEB or RPM package | `sudo apt remove roborev` or `sudo dnf remove roborev` |
+    | Install script (macOS, Linux, or Git Bash on Windows) | Delete `roborev` (`roborev.exe` on Windows) from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install`, use the next row |
+    | `go install` | Delete `roborev` (`roborev.exe` on Windows) from [Go's install folder](#go-install) |
+    | `make install` | Delete `~/.local/bin/roborev` |
+    | PowerShell install script (Windows) | Delete `roborev.exe` from `%USERPROFILE%\.roborev\bin`, or from your `ROBOREV_INSTALL_DIR`. Remove the folder from your user PATH only if the installer added it and nothing else uses it |
+
+These steps leave:
+
+- Reviews, settings, and logs in `~/.roborev` (or `$ROBOREV_DATA_DIR`). Delete
+    the folder to erase them.
+- `roborev-*` skill folders in each agent's
+    [skills directory](/docs/guides/agent-skills/), and `roborev` entries in
+    agent [MCP settings](/docs/integrations/mcp/#install-for-coding-agents).
+    Delete these by hand.
+- `.roborev.toml` files in your repositories.
 
 ## Agent Requirements
 
