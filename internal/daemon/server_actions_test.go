@@ -1415,11 +1415,11 @@ func TestHandleAddCommentSecondCheckout(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	assert.Equal(t, "After", comments[0].Response)
-	for _, other := range []string{"", filepath.Join(dir, "unknown")} {
-		w = post(other)
-		assert.Equal(t, http.StatusConflict, w.Code)
-		assert.Contains(t, w.Body.String(), "job comment --job")
-	}
+	w = post("")
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Contains(t, w.Body.String(), "job comment --job")
+	w = post(filepath.Join(dir, "unknown"))
+	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Empty(t, events)
 }
 
@@ -1459,4 +1459,26 @@ func TestHandleAddCommentRefFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleAddCommentRefErrors(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	path := filepath.Join(dir, "original")
+	createTestJob(t, db, path, "abc123", "test")
+	createTestJob(t, db, filepath.Join(dir, "fork"), "def456", "test")
+	_, events := server.broadcaster.Subscribe("")
+	post := func(sha string) *httptest.ResponseRecorder {
+		return serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+			"sha": sha, "repo_path": path, "commenter": "reviewer", "comment": "After",
+		}))
+	}
+	w := post("def456")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+
+	_, err := db.ExecContext(t.Context(), "ALTER TABLE reviews RENAME TO unavailable_reviews")
+	require.NoError(t, err)
+	w = post("abc123")
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Contains(t, w.Body.String(), "look up review")
+	assert.Empty(t, events)
 }

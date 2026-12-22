@@ -3162,6 +3162,8 @@ func (s *Server) humaAddComment(
 		}
 		if review, err := s.db.ReviewByRef(ctx, input.Body.SHA, ids); err == nil {
 			input.Body.JobID = review.JobID
+		} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, storage.ErrLegacyReviewMigration) {
+			return nil, huma.Error500InternalServerError("look up review", err)
 		}
 	}
 
@@ -3203,10 +3205,9 @@ func (s *Server) humaAddComment(
 	} else {
 		var commit *storage.Commit
 		var commitErr error
-		if repoID > 0 {
+		if input.Body.RepoPath != "" {
 			commit, commitErr = s.db.GetCommitByRepoAndSHA(repoID, input.Body.SHA)
-		}
-		if repoID <= 0 || errors.Is(commitErr, sql.ErrNoRows) {
+		} else {
 			commit, commitErr = s.db.GetCommitBySHA(input.Body.SHA)
 		}
 		if errors.Is(commitErr, storage.ErrAmbiguousCommit) {
