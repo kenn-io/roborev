@@ -221,7 +221,7 @@ func NewRepoWithShowSignature(t *testing.T) *TestRepo {
 	pub, err := os.ReadFile(key + ".pub")
 	require.NoError(t, err)
 	signers := key + ".allowed"
-	require.NoError(t, os.WriteFile(signers, append([]byte("test@example.com "), pub...), 0600))
+	require.NoError(t, os.WriteFile(signers, append([]byte("test@example.com "), pub...), 0o600))
 	repo.Run("config", "gpg.format", "ssh")
 	repo.Run("config", "user.signingKey", key)
 	repo.Run("config", "gpg.ssh.allowedSignersFile", signers)
