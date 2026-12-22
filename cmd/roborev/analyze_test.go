@@ -160,6 +160,20 @@ func TestExpandAndReadFilesLinks(t *testing.T) {
 	}
 }
 
+func TestExpandAndReadFilesGlobbedLinks(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.WriteFile(".gitignore", "private/\n")
+	repo.WriteFile("private/app.go", "secret")
+	repo.WriteFile("app.go", "app")
+	if err := os.Symlink(filepath.Join("private", "app.go"), filepath.Join(repo.Dir, "link.go")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.NoError(t, os.Symlink("private", filepath.Join(repo.Dir, "alias")))
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*.go", "al*"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"app.go": "app"}, files)
+}
+
 func TestExpandAndReadFilesPlainLinks(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "data")

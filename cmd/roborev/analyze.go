@@ -910,8 +910,8 @@ func hasAnalysisRepo(dir string) bool {
 }
 
 func readAnalysisMatch(ctx context.Context, repoRoot, match string, globbed bool, read func(string) error) error {
-	info, err := os.Stat(match)
-	if err != nil {
+	info, ok := statAnalysisMatch(match, globbed)
+	if !ok {
 		return nil
 	}
 	if globbed || info.IsDir() {
@@ -924,6 +924,16 @@ func readAnalysisMatch(ctx context.Context, repoRoot, match string, globbed bool
 		return readAnalysisDir(ctx, match, false, read)
 	}
 	return read(match)
+}
+
+// statAnalysisMatch rejects missing matches and, like directory runs, symlinks a glob found.
+func statAnalysisMatch(match string, globbed bool) (os.FileInfo, bool) {
+	stat := os.Stat
+	if globbed {
+		stat = os.Lstat
+	}
+	info, err := stat(match)
+	return info, err == nil && info.Mode()&os.ModeSymlink == 0
 }
 
 // ignoredAnalysisPath applies enclosing repositories' exclusions, up to repoRoot,
