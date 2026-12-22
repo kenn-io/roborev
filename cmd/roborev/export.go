@@ -126,6 +126,10 @@ ignore unknown fields. Export schema_version 2 emits structured document objects
 in document version 3 without unlikely or nit (and version 0 for historical
 unstructured Markdown reviews).`),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
+				cmd.SilenceUsage = true
+				return commandError(cmd, errors.New("invalid export cursor: empty value"), 1, "validation")
+			}
 			limitSet := cmd.Flags().Changed("limit")
 			opts.schemaVersionSet = cmd.Flags().Changed("schema-version")
 			if err := validateExportReviewsOpts(&opts, limitSet); err != nil {

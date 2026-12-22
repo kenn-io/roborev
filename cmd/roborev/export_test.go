@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"testing"
 
@@ -644,6 +645,29 @@ func TestExportReviewsCmdPreservesAdditiveFieldsAndNestedDocument(t *testing.T) 
 	sub, ok := subagents[0].(map[string]any)
 	require.True(t, ok)
 	assert.InDelta(t, 42, sub["extra_subagent_field"], 0)
+}
+
+func TestExportReviewsCmdRejectsEmptyCursor(t *testing.T) {
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
+			assert.Fail(t, "empty cursor reached the daemon")
+			writeExportTestPage(t, w, "", false, new("cursor-1"), nil)
+		}},
+	})
+
+	for _, args := range [][]string{{"reviews", "--cursor", ""}, {"reviews", "--cursor="}} {
+		var out bytes.Buffer
+		cmd := exportCmd()
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(args)
+		executed, err := cmd.ExecuteC()
+
+		require.ErrorContains(t, err, "invalid export cursor")
+		assert.Equal(t, 1, commandExitCode(err))
+		assert.True(t, executed.SilenceUsage)
+		assert.Empty(t, out.String())
+	}
 }
 
 func TestExportReviewsCmdPropagatesCursorErrors(t *testing.T) {
