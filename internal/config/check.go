@@ -43,6 +43,9 @@ func checkThresholds(section string, h AgentHookConfig) error {
 
 // CheckRepoSettings checks repository settings without changing review-time defaults.
 func CheckRepoSettings(cfg *RepoConfig) error {
+	if err := cfg.validateReasoningSettings(); err != nil {
+		return err
+	}
 	switch cfg.PostCommitReview {
 	case "", "commit", "branch":
 	default:

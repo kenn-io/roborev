@@ -719,6 +719,16 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if err := config.SetConfigValue(assignment, key, value); err != nil {
 		return err
 	}
+	if key == "snapshot_dir" {
+		root := filepath.Dir(path)
+		dir, err := assignment.ResolveSnapshotDir(root)
+		if err != nil {
+			return invalidValue(err)
+		}
+		if err := prompt.ValidateSnapshotRoot(root, dir); err != nil {
+			return invalidValue(fmt.Errorf("snapshot_dir: %w", err))
+		}
+	}
 	return config.UpdateRepoFieldChecked(path, assignment, key, func(old *config.RepoConfig, oldRaw map[string]any, next *config.RepoConfig, raw map[string]any) error {
 		global, err := config.LoadGlobalForEdit(config.GlobalConfigPath())
 		if err != nil {

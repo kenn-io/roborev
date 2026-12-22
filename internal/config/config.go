@@ -1165,6 +1165,20 @@ func (c *RepoConfig) validate(editing bool) (err error) {
 	if c.CI.CommentMaxFindings != nil && *c.CI.CommentMaxFindings < 0 {
 		return fmt.Errorf("ci.comment_max_findings must be non-negative")
 	}
+	if !editing {
+		if err := c.validateReasoningSettings(); err != nil {
+			return err
+		}
+	}
+	return validateMinSeverityValues(
+		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
+		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
+		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
+		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
+	)
+}
+
+func (c *RepoConfig) validateReasoningSettings() error {
 	reasoning := []namedConfigValue{
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
 		{key: "review_reasoning", value: c.ReviewReasoning},
@@ -1174,15 +1188,7 @@ func (c *RepoConfig) validate(editing bool) (err error) {
 		{key: "ci.reasoning", value: c.CI.Reasoning},
 	}
 	reasoning = append(reasoning, analyzeReasoningValues(c.Analyze)...)
-	if err := validateReasoningValues(reasoning...); err != nil {
-		return err
-	}
-	return validateMinSeverityValues(
-		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
-		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
-		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
-		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
-	)
+	return validateReasoningValues(reasoning...)
 }
 
 // UsesReviewMDFallback reports whether REVIEW.md may supply repo guidelines.
@@ -2679,13 +2685,19 @@ func clampKataMaxChars(n int) int {
 // ResolveSnapshotDir returns the absolute repo-local directory used for
 // temporary diff and prior-review snapshots.
 func ResolveSnapshotDir(repoPath string) (string, error) {
-	dir := DefaultSnapshotDir
-	if repoCfg, err := LoadRepoConfig(repoPath); err != nil {
+	cfg, err := LoadRepoConfig(repoPath)
+	if err != nil {
 		return "", err
-	} else if repoCfg != nil && strings.TrimSpace(repoCfg.SnapshotDir) != "" {
-		dir = repoCfg.SnapshotDir
 	}
-	dir = strings.TrimSpace(dir)
+	return cfg.ResolveSnapshotDir(repoPath)
+}
+
+// ResolveSnapshotDir resolves the configured path without rereading the repo file.
+func (c *RepoConfig) ResolveSnapshotDir(repoPath string) (string, error) {
+	dir := DefaultSnapshotDir
+	if c != nil && strings.TrimSpace(c.SnapshotDir) != "" {
+		dir = strings.TrimSpace(c.SnapshotDir)
+	}
 	if strings.ContainsFunc(dir, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return "", fmt.Errorf("snapshot_dir must not contain control characters: %q", dir)
 	}

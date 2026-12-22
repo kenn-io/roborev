@@ -454,7 +454,7 @@ func writeExternalSnapshot(repoPath, snapshotRoot, filename, content string) (st
 // createSnapshotDir creates a private, ignored snapshot directory under
 // snapshotRoot. Stale cleanup skips it until the returned cleanup runs.
 func createSnapshotDir(repoPath, snapshotRoot string) (string, func(), error) {
-	if err := validateSnapshotRoot(repoPath, snapshotRoot); err != nil {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return "", nil, err
 	}
 	if err := ensureSnapshotRootIgnored(repoPath, snapshotRoot); err != nil {
@@ -463,7 +463,7 @@ func createSnapshotDir(repoPath, snapshotRoot string) (string, func(), error) {
 	if err := os.MkdirAll(snapshotRoot, 0o755); err != nil {
 		return "", nil, fmt.Errorf("create snapshot root: %w", err)
 	}
-	if err := validateSnapshotRoot(repoPath, snapshotRoot); err != nil {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return "", nil, err
 	}
 	snapshotLifecycleMu.Lock()
@@ -523,9 +523,17 @@ func snapshotIsActive(dir string) bool {
 	return isActiveSnapshotLocked(dir)
 }
 
-func validateSnapshotRoot(repoPath, snapshotRoot string) error {
+// ValidateSnapshotRoot checks the snapshot location without creating it.
+func ValidateSnapshotRoot(repoPath, snapshotRoot string) error {
 	if err := git.ValidateRepoLocalPathNoSymlinks(repoPath, snapshotRoot); err != nil {
 		return fmt.Errorf("validate snapshot dir: %w", err)
+	}
+	if info, err := os.Stat(snapshotRoot); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("snapshot_dir is not a directory: %s", snapshotRoot)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err := git.EnsureNoTrackedFilesUnder(repoPath, snapshotRoot); err != nil {
 		return fmt.Errorf("validate snapshot dir: %w", err)
@@ -572,7 +580,7 @@ func (b *Builder) CleanupStaleSnapshots(olderThan time.Duration) error {
 	if err != nil {
 		return err
 	}
-	if err := validateSnapshotRoot(repoPath, snapshotRoot); err != nil {
+	if err := ValidateSnapshotRoot(repoPath, snapshotRoot); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(snapshotRoot)
@@ -810,7 +818,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 		if err == nil && len(contexts) > 0 {
 			ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 		}
-		ctx.optional.PreviousAttempts = previousAttemptViewsFromContexts(b.previousAttemptContexts(sha))
+		b.addPreviousAttempts(&ctx.optional, sha)
 	}
 	if files, err := git.DiffPathsCtx(b.context(), b.repoPath, sha, nil); err == nil {
 		ctx.optional.DependencyMetadata = buildDependencyMetadataSection(files)
@@ -878,7 +886,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 				ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 			}
 		}
-		ctx.optional.PreviousAttempts = previousAttemptViewsFromContexts(b.previousAttemptContexts(rangeRef))
+		b.addPreviousAttempts(&ctx.optional, rangeRef)
 	}
 
 	// Get commits in range
@@ -1228,14 +1236,19 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	return withReviewMD(fs, readReviewMD)
 }
 
-func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext {
+func (b *Builder) addPreviousAttempts(optional *ReviewOptionalContext, gitRef string) {
 	ids, err := b.db.HistoryRepoIDs(b.context(), storage.Repo{ID: b.repoID})
 	if err != nil {
-		return nil
+		return
+	}
+	var comments []storage.Response
+	if !git.IsRange(gitRef) {
+		comments = b.commitComments(ids, gitRef)
 	}
 	reviews, err := b.db.GetAllReviewsForGitRef(b.context(), gitRef, ids)
 	if err != nil || len(reviews) == 0 {
-		return nil
+		optional.CommitComments = reviewCommentViews(storage.PromptTrustedResponses(comments))
+		return
 	}
 
 	attempts := make([]reviewAttemptContext, 0, len(reviews))
@@ -1246,13 +1259,13 @@ func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext 
 		}
 		responses, _ := b.db.GetCommentsForJob(review.JobID)
 		// Show commit comments once, alongside the newest attempt.
-		if i == len(reviews)-1 && !git.IsRange(gitRef) {
-			responses = storage.MergeResponses(responses, b.commitComments(ids, gitRef))
+		if i == len(reviews)-1 && len(comments) > 0 {
+			responses = storage.MergeResponses(responses, comments)
 		}
 		attempt.Responses = storage.PromptTrustedResponses(responses)
 		attempts = append(attempts, attempt)
 	}
-	return attempts
+	optional.PreviousAttempts = previousAttemptViewsFromContexts(attempts)
 }
 
 func (b *Builder) commitComments(ids []int64, sha string) []storage.Response {

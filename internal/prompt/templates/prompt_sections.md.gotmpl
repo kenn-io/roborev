@@ -96,7 +96,11 @@ Optional historical context: this XML document contains reviews of earlier endpo
 </prior-range-reviews>
 
 {{end}}{{end}}
-{{define "previous_review_attempts"}}{{if .PreviousAttempts}}## Previous Review Attempts
+{{define "previous_review_attempts"}}{{with .CommitComments}}## Commit Comments
+
+{{range .}}- {{.Responder}}: {{printf "%q" .Response}}
+{{end}}
+{{end}}{{if .PreviousAttempts}}## Previous Review Attempts
 
 This commit has been reviewed before. The following are previous review results and any
 responses from developers. Use this context to:

@@ -1709,3 +1709,27 @@ func TestSetConfigKeyPreservesUnrelatedErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestSetConfigKeyRepairReasoning(t *testing.T) {
+	env := setupConfigEnv(t, "", "review_reasoning = 'urgent'\n")
+	path := config.RepoConfigPath(env.RepoDir)
+	require.NoError(t, setConfigKey(path, "agent", "test", false))
+	require.ErrorContains(t, setConfigKey(path, "review_reasoning", "urgent", false), "review_reasoning")
+	require.NoError(t, setConfigKey(path, "review_reasoning", "high", false))
+	cfg, err := config.LoadRepoConfig(env.RepoDir)
+	require.NoError(t, err)
+	assert.Equal(t, "high", cfg.ReviewReasoning)
+}
+
+func TestSetConfigKeySnapshotDir(t *testing.T) {
+	const original = "agent = 'test'\n"
+	env := setupConfigEnv(t, "", original)
+	path := config.RepoConfigPath(env.RepoDir)
+	for _, dir := range []string{"../outside", ".git/tmp", ".roborev.toml"} {
+		require.ErrorContains(t, setConfigKey(path, "snapshot_dir", dir, false), "snapshot_dir")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, original, string(data))
+	}
+	require.NoError(t, setConfigKey(path, "snapshot_dir", "local/snapshots", false))
+}

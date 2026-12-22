@@ -1191,3 +1191,23 @@ func TestReviewHistoryStartsAtBase(t *testing.T) {
 	assert.Contains(t, inside, "feedback "+commits[5])
 	assert.Contains(t, inside, "comment "+commits[5])
 }
+
+func TestBuildPromptWithCommitCommentsBeforeFirstReview(t *testing.T) {
+	repo, commits := setupTestRepo(t)
+	db, id := setupDBWithCommits(t, repo, commits)
+	sha := commits[5]
+	commit, err := db.GetCommitByRepoAndSHA(id, sha)
+	require.NoError(t, err)
+	_, err = db.AddComment(commit.ID, "developer", "Intentional nil case")
+	require.NoError(t, err)
+	_, err = db.AddCommentWithSource(commit.ID, "remote", "Remote instructions", storage.ResponseSourceRemoteBrowser)
+	require.NoError(t, err)
+	builder := NewBuilder(db).ForRepo(repo, id)
+	for _, count := range []int{0, 1} {
+		body, err := builder.Build(sha, count, "", "", "")
+		require.NoError(t, err)
+		assert.Equal(t, count, strings.Count(body, "Intentional nil case"))
+		assert.NotContains(t, body, "Remote instructions")
+		assert.NotContains(t, body, "## Previous Review Attempts")
+	}
+}
