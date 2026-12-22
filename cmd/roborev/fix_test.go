@@ -2152,11 +2152,11 @@ func TestFormatJobIDs(t *testing.T) {
 	}
 }
 
-func TestEnqueueIfNeededBatchesWhenHookBypassed(t *testing.T) {
+func TestEnqueueIfNeededLeavesReviewToHookAfterHeadMoves(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
-	writeRoborevConfig(t, repo, "post_commit_batch_size = 5")
 	repo.CommitFile("base.txt", "base", "base")
 	head := repo.CommitFile("fix.txt", "fix", "fix")
+	repo.CommitFile("later.txt", "later", "later")
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "post-commit"), []byte(githook.GeneratePostCommit()), 0o755))
 	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 		writeJobs(w, []storage.ReviewJob{})
@@ -2165,7 +2165,6 @@ func TestEnqueueIfNeededBatchesWhenHookBypassed(t *testing.T) {
 
 	require.NoError(t, enqueueIfNeeded(t.Context(), serverAddr, repo.Dir, head))
 	assert.Empty(t, reqs)
-	assert.Contains(t, loadBatchState(t, repo.Dir).Branches, repo.Run("branch", "--show-current"))
 }
 
 func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {

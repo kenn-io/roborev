@@ -2038,9 +2038,13 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 	}
 }
 
-// enqueueIfNeeded retries post-commit processing if the agent bypassed the
-// hook. Without a hook, queue an automatic review directly.
+// enqueueIfNeeded leaves fix commits to the post-commit hook when installed.
+// Otherwise it queues an automatic review directly.
 func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) error {
+	if githook.HookActive(ctx, repoPath, "post-commit") {
+		return nil
+	}
+
 	currentAddr := serverAddr
 	for attempt := 0; ; attempt++ {
 		if shouldStopFixDaemonRetry(ctx) {
@@ -2073,11 +2077,6 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 	}
 	if shouldStopFixDaemonRetry(ctx) {
 		return ctx.Err()
-	}
-	if githook.HookActive(ctx, repoPath, "post-commit") {
-		cmd := postCommitCmd()
-		cmd.SetArgs([]string{"--repo", repoPath})
-		return cmd.ExecuteContext(ctx)
 	}
 	branchName := gitrepo.CurrentBranch(ctx, repoPath)
 
