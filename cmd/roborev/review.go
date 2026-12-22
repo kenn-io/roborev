@@ -261,17 +261,18 @@ Examples:
 
 			var diffContent string
 			var dirtyFiles []string
+			branchName := gitrepo.CurrentBranch(ctx, root)
 
 			if branch != "" {
 				// Branch review - review all commits since diverging from base
 				targetRef := "HEAD"
-				targetLabel := gitrepo.CurrentBranch(ctx, root)
+				targetTip := targetRef
 				if branch != "HEAD" {
-					targetRef = branch
-					targetLabel = branch
-					if _, err := gitrepo.Resolve(ctx, root, targetRef); err != nil {
+					targetRef, targetTip, err = git.ResolveBranchTarget(ctx, root, branch)
+					if err != nil {
 						return fmt.Errorf("cannot resolve branch %q: %w", branch, err)
 					}
+					branchName = strings.TrimPrefix(targetRef, "refs/heads/")
 				}
 
 				base := baseBranch
@@ -313,21 +314,18 @@ Examples:
 				// With UpstreamIsTrunk gating, `base` is either the user's --base
 				// override, a trunk-shaped upstream, or GetDefaultBranch — never a
 				// self-counterpart, so this check fires only for true trunk cases.
-				if targetRef == "HEAD" {
-					currentBranch := gitrepo.CurrentBranch(ctx, root)
-					if git.IsOnBaseBranch(root, currentBranch, base) {
-						return fmt.Errorf("already on %s - create a feature branch first", currentBranch)
-					}
+				if targetRef == "HEAD" && git.IsOnBaseBranch(root, branchName, base) {
+					return fmt.Errorf("already on %s - create a feature branch first", branchName)
 				}
 
 				// Get merge-base
-				mergeBase, err := git.GetMergeBase(root, base, targetRef)
+				mergeBase, err := git.GetMergeBase(root, base, targetTip)
 				if err != nil {
 					return fmt.Errorf("cannot find merge-base with %s: %w", base, err)
 				}
 
 				// Validate has commits
-				rangeRef := mergeBase + ".." + targetRef
+				rangeRef := mergeBase + ".." + targetTip
 				commits, err := git.GetRangeCommitsCtx(ctx, root, rangeRef)
 				if err != nil {
 					return fmt.Errorf("cannot get commits: %w", err)
@@ -340,7 +338,7 @@ Examples:
 
 				if !quiet {
 					cmd.Printf("Reviewing branch %q: %d commits since %s\n",
-						targetLabel, len(commits), base)
+						branchName, len(commits), base)
 				}
 			} else if since != "" {
 				// Review commits since a specific commit (exclusive)
@@ -403,11 +401,12 @@ Examples:
 				gitRef = "dirty"
 			}
 
-			// Get branch name for tracking. When --branch=<name> targets
-			// a different branch, use that name instead of the checked-out branch.
-			branchName := gitrepo.CurrentBranch(ctx, root)
-			if branch != "" && branch != "HEAD" {
-				branchName = branch
+			// Only --dirty may send the daemon's working-tree sentinel.
+			if !dirty && gitRef == "dirty" {
+				gitRef, err = git.ResolveCommitCtx(ctx, root, gitRef)
+				if err != nil {
+					return fmt.Errorf("no such ref dirty: %w", err)
+				}
 			}
 
 			// Handle --local mode: run agent directly without daemon

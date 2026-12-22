@@ -161,7 +161,46 @@ func mockWaitableReview(
 	})
 }
 
+func TestReviewDirtyFileIsNotARef(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueue(t, mux)
+	repo.CommitFile("dirty", "contents", "initial")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+	require.ErrorContains(t, err, "no such ref")
+	assert.Empty(t, reqCh)
+}
+
+func TestReviewQualifiedBranchParent(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueue(t, mux)
+	base := repo.CommitFile("file.txt", "base", "initial")
+	repo.CheckoutNewBranch("clean")
+	parent := repo.CommitFile("file.txt", "parent", "parent")
+	repo.CommitFile("file.txt", "tip", "tip")
+	repo.Run("checkout", "main")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=refs/heads/clean~1", "--base", "main", "--quiet")
+	require.NoError(t, err)
+	assert.Equal(t, base+".."+parent, (<-reqCh).GitRef)
+}
+
 func TestEnqueueCmdPositionalArg(t *testing.T) {
+	t.Run("dirty names a commit", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		first := repo.CommitFile("file.txt", "first", "initial")
+		repo.Run("branch", "dirty")
+		second := repo.CommitFile("file.txt", "second", "advance HEAD")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, first, (<-reqCh).GitRef)
+
+		repo.Run("tag", "dirty")
+		_, _, err = executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, second, (<-reqCh).GitRef)
+	})
+
 	t.Run("positional arg overrides default HEAD", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)
 		reqCh := mockEnqueue(t, mux)
@@ -483,6 +522,75 @@ func TestReviewSinceFlag(t *testing.T) {
 }
 
 func TestReviewBranchFlag(t *testing.T) {
+	t.Run("short and qualified names select the local tip over a tag", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		repo.CommitFile("file.txt", "initial", "initial")
+		repo.CheckoutNewBranch("feature/parse")
+		base := repo.CommitFile("file.txt", "common", "common")
+		repo.Run("branch", "baseline")
+		repo.Run("tag", "feature/parse")
+		repo.SetBranchConfig("feature/parse", "base", "baseline")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+		repo.Run("checkout", "main")
+
+		for _, name := range []string{"feature/parse", "refs/heads/feature/parse", "heads/feature/parse"} {
+			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch="+name, "--quiet")
+			require.NoError(t, err)
+			req := <-reqCh
+			assert.Equal(t, base+".."+tip, req.GitRef)
+			assert.Equal(t, "feature/parse", req.Branch)
+		}
+	})
+
+	t.Run("local branch name begins with refs/heads", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		repo.CommitFile("file.txt", "initial", "initial")
+		repo.CheckoutNewBranch("refs/heads/topic")
+		base := repo.CommitFile("file.txt", "common", "common")
+		repo.Run("branch", "baseline")
+		repo.SetBranchConfig("refs/heads/topic", "base", "baseline")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+		repo.Run("checkout", "main")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=refs/heads/refs/heads/topic", "--quiet")
+		require.NoError(t, err)
+		req := <-reqCh
+		assert.Equal(t, base+".."+tip, req.GitRef)
+		assert.Equal(t, "refs/heads/topic", req.Branch)
+	})
+
+	t.Run("search revisions and remote refs with tracing", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		base := repo.CommitFile("file.txt", "base", "initial")
+		repo.CheckoutNewBranch("feature")
+		tip := repo.CommitFile("file.txt", "tip", "fix parser")
+		repo.SetRef("refs/remotes/origin/topic", tip)
+		repo.Run("config", "trace2.normalTarget", "2")
+
+		for _, name := range []string{":/fix parser", "origin/topic"} {
+			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch="+name, "--base", "main", "--quiet")
+			require.NoError(t, err)
+			assert.Equal(t, base+".."+tip, (<-reqCh).GitRef)
+		}
+	})
+
+	t.Run("ambiguous nonlocal name requires a full ref", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		base := repo.CommitFile("file.txt", "base", "initial")
+		repo.CheckoutNewBranch("feature")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+		repo.SetRef("refs/remotes/origin/topic", tip)
+		repo.SetRef("refs/tags/origin/topic", base)
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=origin/topic", "--base", "main", "--quiet")
+		require.ErrorContains(t, err, "specify a full ref")
+		assert.Empty(t, reqCh)
+	})
+
 	t.Run("branch on default branch fails", func(t *testing.T) {
 		repo, _ := setupTestEnvironment(t)
 
