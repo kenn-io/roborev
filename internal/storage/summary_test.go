@@ -583,10 +583,15 @@ func TestGetSummary_PanelVerdict(t *testing.T) {
 	setStatus(t, db, synth.ID, JobStatusRunning)
 	require.NoError(t, completeReviewFixture(db, synth.ID, "test", "p", "- High — Required member canceled"))
 
-	s, err := db.GetSummary(SummaryOptions{Since: time.Now().Add(-time.Hour)})
+	s, err := db.GetSummary(SummaryOptions{AllRepos: true, Since: time.Now().Add(-time.Hour)})
 	require.NoError(t, err)
 	assert.Equal(t, OverviewStats{Total: 3, Done: 2, Canceled: 1}, s.Overview)
 	assert.Equal(t, VerdictStats{Total: 1, Failed: 1}, s.Verdicts)
 	require.Len(t, s.Agents, 1)
 	assert.Equal(t, 1, s.Agents[0].Passed)
+	require.Len(t, s.Repos, 1)
+	assert.Equal(t, 3, s.Repos[0].Total)
+	assert.Equal(t, 0, s.Repos[0].Passed)
+	assert.Equal(t, 1, s.Repos[0].Failed)
+	assert.Equal(t, 0, s.Repos[0].Addressed)
 }
