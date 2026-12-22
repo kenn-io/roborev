@@ -390,11 +390,11 @@ func editField[T any](data []byte, key string, value any) ([]byte, error) {
 	leaf := parts[len(parts)-1]
 	var encoded []byte
 	if value != nil {
-		var err error
-		encoded, err = tomlv2.Marshal(map[string]any{"value": value})
-		if err != nil {
+		var buf bytes.Buffer
+		if err := tomlv2.NewEncoder(&buf).SetTablesInline(true).Encode(map[string]any{"value": value}); err != nil {
 			return nil, err
 		}
+		encoded = buf.Bytes()
 	}
 	var parser unstable.Parser
 	parser.KeepComments = true
@@ -421,7 +421,7 @@ func editField[T any](data []byte, key string, value any) ([]byte, error) {
 	if err := parser.Error(); err != nil {
 		return nil, err
 	}
-	if match.edited != nil {
+	if match.name != "" {
 		return match.edited, nil
 	}
 	if value == nil {

@@ -2715,6 +2715,9 @@ func writeGlobalFile(path string, data []byte, validate bool) error {
 	}
 	if validate {
 		if _, err := LoadGlobalFrom(tmpPath); err != nil {
+			if strings.Contains(err.Error(), tmpPath) {
+				return errors.New(strings.ReplaceAll(err.Error(), tmpPath, path))
+			}
 			return err
 		}
 	}
