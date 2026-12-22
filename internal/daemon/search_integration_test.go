@@ -444,6 +444,19 @@ func TestSearchIntegrationEveryWordHint(t *testing.T) {
 	}}, response.Hints)
 }
 
+func startLexicalSearch(t *testing.T, server *Server, cfg searchindex.ReconcilerConfig) {
+	t.Helper()
+	index, err := searchindex.Open(t.Context(), searchindex.PathFor(t.TempDir()+"/reviews.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, index.Close()) })
+	reconciler := searchindex.NewReconciler(server.db, index, nil, cfg)
+	server.searchReconciler = reconciler
+	server.search = searchindex.NewService(server.db, index, nil, reconciler)
+	cancel, done := runSearchReconciler(t, reconciler)
+	t.Cleanup(func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) })
+	waitForSearch(t, "lexical mirror", func() bool { return reconciler.Health().MirrorComplete })
+}
+
 func TestSearchSharedRepositoryHistory(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	const origin = "https://example.com/team/widgets.git"
@@ -456,15 +469,7 @@ func TestSearchSharedRepositoryHistory(t *testing.T) {
 	first, _ := completeSearchIntegrationReviewForRepo(t, db, a.ID, "aaaaaaaaaaaaaaaa")
 	second, _ := completeSearchIntegrationReviewForRepo(t, db, b.ID, "aaaaaaaaaaaaaaaa")
 	completeSearchIntegrationReviewForRepo(t, db, other.ID, "aaaaaaaaaaaaaaaa")
-	index, err := searchindex.Open(t.Context(), searchindex.PathFor(t.TempDir()+"/reviews.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-	reconciler := searchindex.NewReconciler(db, index, nil, searchindex.ReconcilerConfig{})
-	cancel, done := runSearchReconciler(t, reconciler)
-	t.Cleanup(func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) })
-	// The mirror runs against an external SQLite database.
-	waitForSearch(t, "lexical mirror", func() bool { return reconciler.Health().MirrorComplete })
-	server.search = searchindex.NewService(db, index, nil, reconciler)
+	startLexicalSearch(t, server, searchindex.ReconcilerConfig{})
 	for selector, want := range map[string][]int64{origin: {first.ID, second.ID}, a.Name: {first.ID, second.ID}, a.RootPath: {first.ID}} {
 		recorder := executeSearch(t.Context(), server, url.Values{"q": {"racewindow"}, "repo": {selector}})
 		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
@@ -490,15 +495,7 @@ func TestSearchAfterRepoMerge(t *testing.T) {
 	dest, err := db.GetRepoByID(target.RepoID)
 	require.NoError(t, err)
 
-	index, err := searchindex.Open(t.Context(), searchindex.PathFor(t.TempDir()+"/reviews.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-	reconciler := searchindex.NewReconciler(db, index, nil, searchindex.ReconcilerConfig{SweepInterval: time.Hour})
-	server.searchReconciler = reconciler
-	server.search = searchindex.NewService(db, index, nil, reconciler)
-	cancel, done := runSearchReconciler(t, reconciler)
-	t.Cleanup(func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) })
-	waitForSearch(t, "lexical mirror", func() bool { return reconciler.Health().MirrorComplete })
+	startLexicalSearch(t, server, searchindex.ReconcilerConfig{SweepInterval: time.Hour})
 
 	hits := func(path string) []storage.SearchHit {
 		recorder := executeSearch(t.Context(), server, url.Values{
