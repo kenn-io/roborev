@@ -2446,11 +2446,16 @@ func messageMatchesPatterns(
 
 // GetDisplayName returns the display name for a repo, or empty if not set
 func GetDisplayName(repoPath string, globalCfg *Config) string {
-	repoCfg, err := LoadRepoConfig(repoPath)
-	if err == nil && repoCfg != nil && strings.TrimSpace(repoCfg.DisplayName) != "" {
+	repoCfg, _ := LoadRepoConfig(repoPath)
+	return DisplayNameFromConfig(repoCfg, globalCfg.ForRepo(repoPath))
+}
+
+// DisplayNameFromConfig uses the global config already scoped to this repo.
+func DisplayNameFromConfig(repoCfg *RepoConfig, cfg *Config) string {
+	if repoCfg != nil && strings.TrimSpace(repoCfg.DisplayName) != "" {
 		return repoCfg.DisplayName
 	}
-	if cfg := globalCfg.ForRepo(repoPath); cfg != nil {
+	if cfg != nil {
 		return strings.TrimSpace(cfg.project.DisplayName)
 	}
 	return ""

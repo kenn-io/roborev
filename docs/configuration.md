@@ -74,6 +74,11 @@ Without `--global` or `--local`, `get` prints the merged value, the same one
 3. The rest of the global config
 4. The built-in default
 
+For a review model, RoboRev tries the repo's level-specific setting (such as
+`review_model_high`), then `review_model`, then `model` before project or global
+defaults. `get acp` and `get budget.agent_costs` print the whole table;
+`list` shows individual entries.
+
 Most empty values in `.roborev.toml` count as unset. `exclude_patterns`,
 `review_guidelines`, `hooks`, `experiments`, `review.types`, `review.subagents`,
 and `review.panels` combine the repo and global values.

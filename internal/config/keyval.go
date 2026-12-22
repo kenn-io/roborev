@@ -407,6 +407,17 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		project := projectValue(global.project, key)
 		acpKey, acp := acpAgentTableKey(key)
 		switch {
+		case key == "review_model" || strings.HasPrefix(key, "review_model_"):
+			level := strings.TrimPrefix(strings.TrimPrefix(key, "review_model"), "_")
+			if local := getWorkflowValue(repo, nil, "review", level, false); local != "" {
+				value, origin = local, "local"
+			} else if project != "" {
+				value, origin = project, "project"
+			} else if model := getWorkflowValue(nil, global, "review", level, false); model != "" {
+				value, origin = model, "global"
+			} else if !show {
+				continue
+			}
 		case key == "exclude_patterns":
 			var local []string
 			if repo != nil {
@@ -427,7 +438,7 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		case acp && IsKeyInTOMLFile(rawRepo, acpKey):
 			// Local ACP tables replace the whole agent, including omitted fields.
 			continue
-		case project != "" && (show || !strings.HasPrefix(key, "review_model_")):
+		case project != "":
 			value, origin = project, "project"
 		case (key == "tui.filter_repo" || key == "tui.filter_branch") && value == "":
 			value, origin = "true", "default"

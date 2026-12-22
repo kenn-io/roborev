@@ -210,7 +210,7 @@ func getValueForScope(ctx context.Context, resolver RepoResolver, key string, sc
 		if !config.IsValidKey(key) {
 			return "", fmt.Errorf("unknown config key: %q", key)
 		}
-		rows, rawRepo, err := loadMergedConfig(ctx, resolver)
+		rows, rawRepo, err := loadMergedConfig(ctx, resolver, key)
 		if err != nil {
 			return "", err
 		}
@@ -503,13 +503,7 @@ func listLocalConfig(resolver RepoResolver) error {
 	return nil
 }
 
-func loadMergedConfig(ctx context.Context, resolver RepoResolver) ([]config.KeyValueOrigin, map[string]any, error) {
-	cfg, err := loadClientConfig()
-	if err != nil {
-		return nil, nil, fmt.Errorf("load global config: %w", err)
-	}
-	rawGlobal, _ := config.LoadRawGlobal()
-
+func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([]config.KeyValueOrigin, map[string]any, error) {
 	var repoCfg *config.RepoConfig
 	var rawRepo map[string]any
 	repoPath, err := repoRoot(resolver)
@@ -527,15 +521,32 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver) ([]config.KeyV
 		}
 	}
 
+	cfg, err := loadClientConfig()
+	if err != nil {
+		if key != "" && repoCfg != nil && config.IsKeyInTOMLFile(rawRepo, key) {
+			if value, localErr := config.GetConfigValue(repoCfg, key); localErr == nil {
+				return []config.KeyValueOrigin{{Key: key, Value: value, Origin: "local"}}, rawRepo, nil
+			}
+		}
+		return nil, nil, fmt.Errorf("load global config: %w", err)
+	}
+	// List expands these maps into leaves, but get also accepts the whole map.
+	if key == "acp" || key == "budget.agent_costs" {
+		merged := *cfg
+		merged.ACP = config.ResolveACPAgentConfigsFromConfig(repoCfg, cfg)
+		value, err := config.GetConfigValue(&merged, key)
+		return []config.KeyValueOrigin{{Key: key, Value: value}}, rawRepo, err
+	}
+	rawGlobal, _ := config.LoadRawGlobal()
 	cfg = cfg.ForRepoCtx(ctx, repoPath)
 	rows := config.MergedConfigWithOrigin(cfg, repoCfg, rawGlobal, rawRepo)
 	if repoPath != "" {
 		rows = slices.DeleteFunc(rows, func(row config.KeyValueOrigin) bool {
 			return row.Key == "review_guidelines" || row.Key == "display_name"
 		})
-		if guidelines := prompt.LoadGuidelinesLocal(repoPath, cfg); guidelines != "" {
+		if guidelines, local := prompt.LocalGuidelinesFromConfig(repoPath, repoCfg, cfg); guidelines != "" {
 			origin := "local+global"
-			switch prompt.LoadGuidelinesLocal(repoPath, nil) {
+			switch local {
 			case guidelines:
 				origin = "local"
 			case "":
@@ -543,7 +554,7 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver) ([]config.KeyV
 			}
 			rows = append(rows, config.KeyValueOrigin{Key: "review_guidelines", Value: guidelines, Origin: origin})
 		}
-		if name := config.GetDisplayName(repoPath, cfg); name != "" {
+		if name := config.DisplayNameFromConfig(repoCfg, cfg); name != "" {
 			origin := "project"
 			if repoCfg != nil && strings.TrimSpace(repoCfg.DisplayName) != "" {
 				origin = "local"
@@ -555,7 +566,7 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver) ([]config.KeyV
 }
 
 func listMergedConfig(ctx context.Context, resolver RepoResolver, showOrigin bool) error {
-	kvos, _, err := loadMergedConfig(ctx, resolver)
+	kvos, _, err := loadMergedConfig(ctx, resolver, "")
 	if err != nil {
 		return err
 	}

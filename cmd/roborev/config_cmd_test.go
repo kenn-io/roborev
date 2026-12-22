@@ -1128,6 +1128,33 @@ func TestConfigValidateAuthKeyFile(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 }
 
+func TestMergedConfigAggregateKeys(t *testing.T) {
+	env := setupConfigEnv(t, `[budget.agent_costs]
+codex = 12
+[acp.goose]
+command = "global-goose"
+`, `[acp.other]
+command = "local-other"
+`)
+	costs, err := getValueForScope(t.Context(), env.Resolver, "budget.agent_costs", scopeMerged)
+	require.NoError(t, err)
+	assert.Contains(t, costs, "codex")
+	assert.Contains(t, costs, "12")
+	agents, err := getValueForScope(t.Context(), env.Resolver, "acp", scopeMerged)
+	require.NoError(t, err)
+	assert.Contains(t, agents, "global-goose")
+	assert.Contains(t, agents, "local-other")
+}
+
+func TestMergedConfigMalformedGlobal(t *testing.T) {
+	env := setupConfigEnv(t, "[", `review_agent = "gemini"`)
+	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
+	require.NoError(t, err)
+	assert.Equal(t, "gemini", got)
+	_, err = getValueForScope(t.Context(), env.Resolver, "default_agent", scopeMerged)
+	require.ErrorContains(t, err, "load global config")
+}
+
 func TestMergedConfigReads(t *testing.T) {
 	env := setupConfigEnv(t, `review_model = "base-model"
 review_reasoning = "low"
@@ -1152,6 +1179,12 @@ display_name = "Example"
 		assert.Contains(t, strings.Join(strings.Fields(out), " "), origin+" "+key+" "+strings.Join(strings.Fields(value), " "))
 	}
 	check("review_model", "project-model", "project")
+	check("review_model_high", "project-model", "project")
+	require.NoError(t, setConfigKey(filepath.Join(repo.Root, ".roborev.toml"), "review_context_count", "2", false))
+	check("review_model", "project-model", "project")
+	repo.WriteFile(".roborev.toml", `model = "generic"`)
+	check("review_model", "generic", "local")
+	check("review_model_high", "generic", "local")
 	check("review_reasoning", "high", "project")
 	check("display_name", "Example", "project")
 	got, err := getValueForScope(t.Context(), env.Resolver, "review_model", scopeGlobal)
@@ -1161,6 +1194,7 @@ display_name = "Example"
 review_reasoning = ""
 exclude_patterns = ["other.txt"]`)
 	check("review_model", "local-model", "local")
+	check("review_model_high", "local-model", "local")
 	check("review_reasoning", "high", "project")
 	check("exclude_patterns", "other.txt,file.txt", "local+global")
 	got, err = getValueForScope(t.Context(), env.Resolver, "review_reasoning", scopeLocal)
