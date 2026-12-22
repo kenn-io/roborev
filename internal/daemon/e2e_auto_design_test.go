@@ -104,7 +104,7 @@ func (e *autoDesignE2E) enqueueReviewFor(sha, subject string) *storage.ReviewJob
 
 	// Run the auto-design dispatch the way server.go does it after the
 	// primary job is enqueued.
-	require.NoError(e.t, e.srv.maybeDispatchAutoDesign(context.Background(), job))
+	require.NoError(e.t, e.srv.maybeDispatchAutoDesign(context.Background(), job, nil))
 	return job
 }
 
@@ -433,7 +433,7 @@ enabled = true
 	job.RepoPath = row.RootPath
 	job.CommitSubject = "feat: t table"
 
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), job))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), job, nil))
 
 	ag, model := e2eAutoDesignAgentCols(t, db, row.ID, sha)
 	assert := assert.New(t)
@@ -520,6 +520,7 @@ trigger_paths = ["file.txt", "other.txt"]
 		{"range", root + ".." + head, "", "", "range", "queued", 7},
 		{"repeat range", root + ".." + head, "", "", "range", "queued", 7},
 		{"message", head + ".." + tip, "", "", "range", "queued", 8},
+		{"patch only", "dirty", "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-a\n+b\n", "", "dirty", "queued", 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var files []string
@@ -638,7 +639,7 @@ func TestE2EAutoDesign_Disabled_NoOp(t *testing.T) {
 	job.RepoPath = row.RootPath
 	job.CommitSubject = "feat: add x table"
 
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), job))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), job, nil))
 
 	// Sweep every status — no auto_design rows must exist for this repo.
 	for _, st := range []storage.JobStatus{

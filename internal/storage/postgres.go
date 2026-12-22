@@ -517,22 +517,33 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 	`).Scan(&dupes); err != nil {
 		return fmt.Errorf("count auto-design duplicates: %w", err)
 	}
-	if _, err := p.pool.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
-		return fmt.Errorf("drop auto-design dedup ref index: %w", err)
+	var predicate string
+	if err := p.pool.QueryRow(ctx, `SELECT COALESCE((SELECT pg_get_expr(indpred, indrelid)
+ FROM pg_index WHERE indexrelid = to_regclass('idx_review_jobs_auto_design_dedup_ref')), '')`).Scan(&predicate); err != nil {
+		return fmt.Errorf("read auto-design ref index: %w", err)
 	}
-	if dupes == 0 {
-		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
-			ON review_jobs(repo_id, git_ref, review_type)
-			WHERE source = 'auto_design' AND git_ref <> 'dirty'`); err != nil {
-			return fmt.Errorf("ensure wider auto-design dedup ref index: %w", err)
+	narrow := dupes > 0
+	if !strings.Contains(predicate, "'dirty'") || strings.Contains(predicate, "commit_id IS NULL") != narrow {
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
 		}
-	} else {
-		log.Printf("auto-design (postgres): %d duplicate (repo, git_ref, review_type) groups exist; "+
-			"keeping narrow dedup_ref index until cleaned up", dupes)
-		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
-			ON review_jobs(repo_id, git_ref, review_type)
-			WHERE source = 'auto_design' AND git_ref <> 'dirty' AND commit_id IS NULL`); err != nil {
-			return fmt.Errorf("ensure narrow auto-design dedup ref index: %w", err)
+		defer tx.Rollback(ctx)
+		if _, err = tx.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
+			return fmt.Errorf("drop auto-design ref index: %w", err)
+		}
+		ddl := `CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref
+ ON review_jobs(repo_id, git_ref, review_type)
+ WHERE source = 'auto_design' AND git_ref <> 'dirty'`
+		if narrow {
+			log.Printf("auto-design (postgres): %d duplicate groups; keeping narrow ref index", dupes)
+			ddl += " AND commit_id IS NULL"
+		}
+		if _, err = tx.Exec(ctx, ddl); err != nil {
+			return fmt.Errorf("create auto-design ref index: %w", err)
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit auto-design ref index: %w", err)
 		}
 	}
 

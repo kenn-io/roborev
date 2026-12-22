@@ -143,18 +143,17 @@ func TestClassifyAgentDefaulted(t *testing.T) {
 	})
 }
 
-func TestAutoDesignInput_UsesDiffContentWhenSet(t *testing.T) {
-	prebuilt := "+already here\n"
-	job := &storage.ReviewJob{
-		ID:          1,
-		GitRef:      "abc",
-		RepoPath:    "/nonexistent",
-		DiffContent: &prebuilt,
+func TestAutoDesignInput_Excludes(t *testing.T) {
+	repo := testutil.InitTestRepo(t)
+	base := repo.CommitFile("a.txt", "a", "base")
+	head := repo.CommitFile("custom.lock", "excluded", "update")
+	repo.WriteFile(".roborev.toml", `exclude_patterns = ["custom.lock"]`)
+	for _, ref := range []string{head, base + ".." + head} {
+		job := &storage.ReviewJob{RepoPath: repo.Path(), GitRef: ref}
+		in, err := autoDesignInput(t.Context(), job, &config.Config{}, nil)
+		require.NoError(t, err)
+		assert.Empty(t, in.Diff)
 	}
-	in, _ := autoDesignInput(t.Context(), job)
-	got := in.Diff
-	assert.Equal(t, prebuilt, got,
-		"DiffContent must take precedence over the git fallback")
 }
 
 func TestAutoDesignInput_FetchesFromGitWhenEmpty(t *testing.T) {
@@ -172,7 +171,7 @@ func TestAutoDesignInput_FetchesFromGitWhenEmpty(t *testing.T) {
 		// DiffContent intentionally nil — this is the auto-design
 		// classify row's enqueue-time state.
 	}
-	in, _ := autoDesignInput(t.Context(), job)
+	in, _ := autoDesignInput(t.Context(), job, &config.Config{}, nil)
 	got := in.Diff
 	require.NotEmpty(t, got, "diff must be fetched from git when DiffContent is nil")
 	assert.Contains(t, got, "+package x")
@@ -188,18 +187,7 @@ func TestAutoDesignInput_SkipsFetchForDirty(t *testing.T) {
 		GitRef:   "dirty",
 		RepoPath: "/somewhere",
 	}
-	in, err := autoDesignInput(t.Context(), job)
-	require.NoError(t, err)
-	assert.Empty(t, in.Diff)
-}
-
-func TestAutoDesignInput_SkipsFetchForEmptyRef(t *testing.T) {
-	job := &storage.ReviewJob{
-		ID:       4,
-		GitRef:   "",
-		RepoPath: "/somewhere",
-	}
-	in, err := autoDesignInput(t.Context(), job)
+	in, err := autoDesignInput(t.Context(), job, &config.Config{}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, in.Diff)
 }

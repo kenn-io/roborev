@@ -103,6 +103,14 @@ func TestIntegration_AutoDesignDirtyIndexUpgrade(t *testing.T) { //nolint:parall
  CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id,git_ref,review_type) WHERE source='auto_design'`)
 	require.NoError(t, err)
 	require.NoError(t, env.Pool.EnsureSchema(ctx))
+	indexOID := func() uint32 {
+		var oid uint32
+		require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT 'idx_review_jobs_auto_design_dedup_ref'::regclass::oid`).Scan(&oid))
+		return oid
+	}
+	before := indexOID()
+	require.NoError(t, env.Pool.EnsureSchema(ctx))
+	assert.Equal(t, before, indexOID())
 	result, err := env.Pool.pool.Exec(ctx, `UPDATE review_jobs SET source='auto_design',review_type='design',git_ref='dirty',job_type='dirty' WHERE git_ref='main'`)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, result.RowsAffected())

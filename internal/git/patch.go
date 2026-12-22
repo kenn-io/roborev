@@ -42,3 +42,23 @@ func applyPatch(ctx context.Context, repoPath, patch string, checkOnly bool) err
 	}
 	return fmt.Errorf("git apply: %w", err)
 }
+
+// PatchPaths reads the supplied patch without applying it or inspecting local edits.
+func PatchPaths(ctx context.Context, repoPath, patch string) ([]string, error) {
+	out, _, err := gitRunner.Run(ctx, repoPath, strings.NewReader(patch), "apply", "--numstat", "-z", "-")
+	if err != nil {
+		return nil, fmt.Errorf("git apply --numstat: %w", err)
+	}
+	var paths []string
+	for record := range strings.SplitSeq(string(out), "\x00") {
+		if record == "" {
+			continue
+		}
+		fields := strings.SplitN(record, "\t", 3)
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("invalid patch statistics: %q", record)
+		}
+		paths = append(paths, fields[2])
+	}
+	return paths, nil
+}
