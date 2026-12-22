@@ -1335,3 +1335,33 @@ fi
 "$ROBOREV" enqueue --quiet 2>/dev/null &
 `
 )
+
+func TestHuskyReinstall(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	dir := filepath.Join(repo.Root, ".husky")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "_"), 0755))
+	wrapper := shebang + `. "$(dirname "$0")/h"` + "\n"
+	for name := range hookTemplates {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "_", name), []byte(wrapper), 0755))
+	}
+	path := filepath.Join(dir, "post-commit")
+	require.NoError(t, os.WriteFile(path, []byte("echo existing\n"), 0644))
+	hooks, err := HooksDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	require.NoError(t, InstallAllWithOptions(hooks, InstallOptions{}))
+	for name := range hookTemplates {
+		data, err := os.ReadFile(filepath.Join(dir, "_", name))
+		require.NoError(t, err)
+		assert.Equal(t, wrapper, string(data))
+		assert.True(t, HookActive(t.Context(), repo.Root, name))
+	}
+	assert.Empty(t, IgnoredHooksWarning(t.Context(), repo.Root))
+	inside, err := HooksInsideGitDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	assert.False(t, inside)
+	require.NoError(t, Uninstall(path))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "echo existing\n", string(data))
+}

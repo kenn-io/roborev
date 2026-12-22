@@ -28,7 +28,7 @@ func installHookCmd() *cobra.Command {
 			if err := gitrepo.EnsureAbsoluteHooksPath(ctx, root); err != nil {
 				return fmt.Errorf("normalize hooks path: %w", err)
 			}
-			hooksDir, err := gitrepo.HooksPath(ctx, root)
+			hooksDir, err := githook.HooksDir(ctx, root)
 			if err != nil {
 				return fmt.Errorf("get hooks path: %w", err)
 			}
@@ -73,7 +73,7 @@ func uninstallHookCmd() *cobra.Command {
 				return fmt.Errorf("not a git repository: %w", err)
 			}
 
-			hooksDir, err := gitrepo.HooksPath(ctx, root)
+			hooksDir, err := githook.HooksDir(ctx, root)
 			if err != nil {
 				return fmt.Errorf("get hooks path: %w", err)
 			}

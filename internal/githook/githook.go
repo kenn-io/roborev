@@ -103,7 +103,7 @@ var ReadFile = os.ReadFile
 // NeedsUpgrade checks whether a repo's named hook contains
 // roborev but is outdated (missing the given version marker).
 func NeedsUpgrade(ctx context.Context, repoPath, hookName, versionMarker string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -119,14 +119,14 @@ func NeedsUpgradeInDir(hooksDir, hookName, versionMarker string) bool {
 		return false
 	}
 	s := string(content)
-	return isShellHook(s) && strings.Contains(strings.ToLower(s), "roborev") &&
+	return shellHookInDir(hooksDir, s) && strings.Contains(strings.ToLower(s), "roborev") &&
 		!strings.Contains(s, versionMarker)
 }
 
 // NotInstalled checks whether the named hook file is absent
 // or does not contain any roborev content.
 func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -142,12 +142,16 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 // HookActive reports whether the named hook exists in repoPath's effective
 // hooks directory, is executable, and mentions roborev.
 func HookActive(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
 	hookPath := filepath.Join(hooksDir, hookName)
-	if !isExecutableFile(hookPath) {
+	if isHuskyDir(hooksDir) {
+		if !isExecutableFile(filepath.Join(hooksDir, "_", hookName)) {
+			return false
+		}
+	} else if !isExecutableFile(hookPath) {
 		return false
 	}
 	content, err := os.ReadFile(hookPath)
@@ -160,7 +164,7 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 // Missing checks whether a repo has roborev installed
 // (post-commit hook present) but is missing the named hook.
 func Missing(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
@@ -559,7 +563,7 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 		}
 		existingStr := string(existing)
 		mentionsRoborev := strings.Contains(strings.ToLower(existingStr), "roborev")
-		if !isShellHook(existingStr) {
+		if !shellHookInDir(hooksDir, existingStr) {
 			if mentionsRoborev {
 				return nil
 			}
@@ -771,12 +775,12 @@ func removeRoborevHookBlock(
 
 // NonShellHook reports whether an existing hook needs manual integration.
 func NonShellHook(ctx context.Context, repoPath, hookName string) bool {
-	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
 		return false
 	}
 	content, err := os.ReadFile(filepath.Join(hooksDir, hookName))
-	return err == nil && !isShellHook(string(content))
+	return err == nil && !shellHookInDir(hooksDir, string(content))
 }
 
 // isShellHook returns true if the hook content starts with a
@@ -874,4 +878,26 @@ func isRoborevSnippetLine(line string) bool {
 		strings.HasPrefix(trimmed, "_roborev_hook") ||
 		strings.HasPrefix(trimmed, "_roborev_remap") ||
 		strings.HasPrefix(trimmed, "_roborev_flush")
+}
+
+// HooksDir returns the user hooks that survive Husky regenerating its wrappers.
+func HooksDir(ctx context.Context, root string) (string, error) {
+	dir, err := gitrepo.HooksPath(ctx, root)
+	if err == nil && filepath.Base(dir) == "_" && isHuskyDir(filepath.Dir(dir)) {
+		return filepath.Dir(dir), nil
+	}
+	return dir, err
+}
+
+func isHuskyDir(dir string) bool {
+	if filepath.Base(dir) != ".husky" {
+		return false
+	}
+	wrapper, err := os.ReadFile(filepath.Join(dir, "_", "post-commit"))
+	return err == nil && strings.Contains(string(wrapper), `. "$(dirname "$0")/h"`)
+}
+
+func shellHookInDir(dir, content string) bool {
+	// Husky invokes user scripts with sh, even without a shebang.
+	return isShellHook(content) || (!strings.HasPrefix(content, "#!") && isHuskyDir(dir))
 }
