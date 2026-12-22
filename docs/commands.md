@@ -319,9 +319,9 @@ both, and passing the same commit twice reviews that commit. `roborev review`
 exits with a usage error, without starting a review, when you pass:
 
 - more than two commits
-- a range with the newer commit first
+- a range that selects no commits
 - a commit together with `--dirty`, `--branch`, or `--since`
-- an empty value, such as `--since=` or `--branch=` from an unset shell
+- an empty `--since=` or `--branch=`, for example from an unset shell
     variable. For the current branch, use `--branch` alone.
 
 In a shallow clone, `roborev review <start> <end>` fails when the parent of
