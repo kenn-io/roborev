@@ -14,9 +14,11 @@ import (
 	"github.com/muesli/termenv"
 	"github.com/rivo/uniseg"
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
+	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 
 	"go.kenn.io/roborev/internal/storage"
@@ -689,6 +691,21 @@ func stripTrailingPadding(line string, noColor bool) string {
 	return line + "\x1b[0m"
 }
 
+// Match whole tags so Markdown inside attributes stays literal.
+type literalTagParser struct{ parser.InlineParser }
+
+func (p literalTagParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
+	tag, ok := p.InlineParser.Parse(parent, block, pc).(*ast.RawHTML)
+	if !ok {
+		return nil
+	}
+	last := tag.Segments.Len() - 1
+	for i := range last {
+		parent.AppendChild(parent, ast.NewTextSegment(tag.Segments.At(i)))
+	}
+	return ast.NewTextSegment(tag.Segments.At(last))
+}
+
 // renderMarkdownLines renders markdown text using glamour and splits into lines.
 // wrapWidth controls glamour's word-wrap column (capped for readability).
 // maxWidth controls line truncation (actual terminal width).
@@ -698,14 +715,19 @@ func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gans
 	// Truncate long lines before glamour so they don't get word-wrapped.
 	// Use maxWidth (terminal width) so content fills the available space.
 	text = truncateLongLines(text, maxWidth, tabWidth)
-	// Use Glamour's Markdown setup without raw HTML parsing. In reviews,
-	// <User> in Promise<User> and literal tags are part of the message.
-	isHTML := func(p util.PrioritizedValue) bool {
-		return p.Value == parser.NewHTMLBlockParser() || p.Value == parser.NewRawHTMLParser()
+	// Parse tags inline even at the start of a block so Glamour shows them as text.
+	blocks := slices.DeleteFunc(parser.DefaultBlockParsers(), func(p util.PrioritizedValue) bool {
+		return p.Value == parser.NewHTMLBlockParser()
+	})
+	inlines := parser.DefaultInlineParsers()
+	for i, p := range inlines {
+		if p.Value == parser.NewRawHTMLParser() {
+			inlines[i].Value = literalTagParser{parser.NewRawHTMLParser()}
+		}
 	}
 	p := parser.NewParser(
-		parser.WithBlockParsers(slices.DeleteFunc(parser.DefaultBlockParsers(), isHTML)...),
-		parser.WithInlineParsers(slices.DeleteFunc(parser.DefaultInlineParsers(), isHTML)...),
+		parser.WithBlockParsers(blocks...),
+		parser.WithInlineParsers(inlines...),
 		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
 		parser.WithAutoHeadingID(),
 	)

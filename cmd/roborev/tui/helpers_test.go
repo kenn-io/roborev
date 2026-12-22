@@ -23,13 +23,16 @@ import (
 
 func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
 	t.Parallel()
+	const input = `Expected <input value="**literal**">`
 	text := "Expected Array<User>, got Promise<User>. Close <div> before `</main>`.\n\n" +
+		input + "\n\n" +
 		"<section>Details</section>\n\n```\nList<Item>\n```\n\n<https://example.org/types>"
 	lines := renderMarkdownLines(text, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
 	got := strings.Join(lines, "\n")
 	for _, want := range []string{"Array<User>", "Promise<User>", "<div>", "</main>", "<section>Details</section>", "List<Item>", "https://example.org/types"} {
 		assert.Contains(t, got, want)
 	}
+	assert.Contains(t, got, input)
 	assert.NotContains(t, got, "<https://")
 }
 
