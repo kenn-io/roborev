@@ -741,6 +741,9 @@ members = ["critic"]
 		}
 	}
 	require.NoError(t, setConfigKey(repoPath, "review.default_panel", "shared", false))
+	for _, value := range []string{" shared ", "  "} {
+		require.NoError(t, setConfigKey(repoPath, "ci.panel", value, false))
+	}
 }
 
 func TestSetConfigKeyIgnoresUnassignedBrokenReferences(t *testing.T) {
@@ -1257,6 +1260,7 @@ func TestConfigValidateAuthKeyFile(t *testing.T) {
 func TestSetConfigKeyDaemonValues(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"server_addr", "8.8.8.8:80"},
+		{"server_addr", "https://"},
 		{"auto_design_review.trigger_paths", "["},
 		{"auto_design_review.trigger_message_patterns", "("},
 	} {

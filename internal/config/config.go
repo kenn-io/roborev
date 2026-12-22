@@ -30,6 +30,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/requestsigning"
 	"go.kenn.io/roborev/internal/secretfile"
 )
 
@@ -869,10 +870,25 @@ func (c *Config) validateDaemonValues() error {
 	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
 }
 
-// validateServerAddr rejects a local address the daemon cannot listen on.
-// https:// addresses name a remote daemon and are bound to credentials.
+// validateServerAddr rejects an address that neither the daemon nor its
+// clients can use. https:// addresses name a remote daemon.
 func validateServerAddr(addr string) error {
-	if addr == "" || strings.HasPrefix(addr, "https://") {
+	if strings.HasPrefix(addr, "https://") {
+		return validateRemoteServerAddr(addr)
+	}
+	return validateLocalServerAddr(addr)
+}
+
+func validateRemoteServerAddr(addr string) error {
+	if _, err := requestsigning.ValidateBase(addr); err != nil {
+		return fmt.Errorf("server_addr: %w", err)
+	}
+	return nil
+}
+
+// validateLocalServerAddr rejects a local address the daemon cannot listen on.
+func validateLocalServerAddr(addr string) error {
+	if addr == "" {
 		return nil
 	}
 	_, err := kitdaemon.ParseEndpoint(addr, kitdaemon.ParseEndpointOptions{

@@ -647,13 +647,21 @@ func checkReviewReference(global *config.Config, repo *config.RepoConfig, key, v
 			types = repo.CI.ReviewTypes
 		}
 		_, err = config.ValidateReviewTypesFromConfig(types, repo, global)
-	} else if value != "" {
-		_, _, err = config.ResolveCIPanel(value, repo, global)
+	} else if panel := referencedPanel(key, value); panel != "" {
+		_, _, err = config.ResolveCIPanel(panel, repo, global)
 	}
 	if err != nil {
 		return invalidValue(fmt.Errorf("%s: %w", key, err))
 	}
 	return nil
+}
+
+// referencedPanel returns the panel name the daemon looks up for key.
+func referencedPanel(key, value string) string {
+	if key == "ci.panel" {
+		return strings.TrimSpace(value)
+	}
+	return value
 }
 
 // validateKeyForScope validates a key against the appropriate config scope.
