@@ -71,7 +71,7 @@ git rev-parse --verify --end-of-options "$commit^{commit}" || exit 1
 roborev review --from-skill "$commit" --wait [--type <type>] [--panel <name>|none]
 ```
 
-- If `--type` is specified, include it. It takes a built-in type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`) or a custom type from `[review.types]` in the repository or global config. If either config sets `default_panel`, that panel runs instead of the requested type unless `--panel none` is also given; tell the user before submitting.
+- If `--type` is specified, include it. It takes a built-in type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`) or a custom type from `[review.types]` in the repository or global config. If either config sets `default_panel` and `--panel none` is not given, that panel runs instead of the requested type; tell the user before submitting.
 - If `--panel <name>` is specified, include it (fans out to the named config panel); `--panel none` forces a single-agent review
 
 The `--wait` flag blocks until the review completes.
