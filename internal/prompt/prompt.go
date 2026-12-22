@@ -1223,10 +1223,6 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 }
 
 func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext {
-	if b.db == nil {
-		return nil
-	}
-
 	ids, err := b.db.HistoryRepoIDs(b.context(), storage.Repo{ID: b.repoID})
 	if err != nil {
 		return nil
@@ -1244,7 +1240,7 @@ func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext 
 		}
 		responses, _ := b.db.GetCommentsForJob(review.JobID)
 		// Show commit comments once, alongside the newest attempt.
-		if i == len(reviews)-1 {
+		if i == len(reviews)-1 && !git.IsRange(gitRef) {
 			responses = storage.MergeResponses(responses, b.commitComments(ids, gitRef))
 		}
 		attempt.Responses = storage.PromptTrustedResponses(responses)
@@ -1290,12 +1286,13 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 	}
 	var contexts []HistoricalReviewContext
 	for _, sha := range shas {
+		comments := storage.PromptTrustedResponses(b.commitComments(ids, sha))
 		review, err := b.db.ReviewByRef(b.context(), sha, ids)
 		if err != nil {
 			if skipMissing {
 				continue
 			}
-			contexts = append(contexts, HistoricalReviewContext{SHA: sha})
+			contexts = append(contexts, HistoricalReviewContext{SHA: sha, Responses: comments})
 			continue
 		}
 		ctx := HistoricalReviewContext{
@@ -1304,7 +1301,7 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 			KataDiscussion: b.lookupKataDiscussion(review),
 		}
 		responses, _ := b.db.GetCommentsForJob(review.JobID)
-		ctx.Responses = storage.PromptTrustedResponses(storage.MergeResponses(responses, b.commitComments(ids, sha)))
+		ctx.Responses = storage.MergeResponses(storage.PromptTrustedResponses(responses), comments)
 		contexts = append(contexts, ctx)
 	}
 	return contexts

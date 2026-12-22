@@ -159,6 +159,13 @@ func TestBuildPromptWithPreviousReviews(t *testing.T) {
 	})
 	testutil.CreateCompletedReview(t, db, repoID, commits[3], "test", reviewTexts[2])
 
+	commit, err := db.GetCommitByRepoAndSHA(repoID, commits[4])
+	require.NoError(t, err)
+	_, err = db.AddComment(commit.ID, "developer", "Unreviewed parent comment")
+	require.NoError(t, err)
+	_, err = db.AddCommentWithSource(commit.ID, "remote", "Untrusted parent comment", storage.ResponseSourceRemoteBrowser)
+	require.NoError(t, err)
+
 	// Build prompt for commit 6 with context from the previous 5 commits.
 	prompt, err := NewBuilder(db).ForRepo(repoPath, repoID).Build(commits[5], 5, "", "", "")
 	require.NoError(t, err, "Build failed: %v", err)
@@ -168,6 +175,8 @@ func TestBuildPromptWithPreviousReviews(t *testing.T) {
 		assertContains(t, prompt, reviewText, "Prompt should contain review text")
 	}
 	assertContains(t, prompt, "No review available", "Prompt should contain 'No review available' for commits without reviews")
+	assert.Contains(t, prompt, "Unreviewed parent comment")
+	assert.NotContains(t, prompt, "Untrusted parent comment")
 	assertContains(t, prompt, "--- Review for commit", "Prompt should contain review delimiters")
 
 	assertContains(t, prompt, "Comments on this review:", "Prompt should contain comments section for previous review")
@@ -285,9 +294,13 @@ func TestBuildPromptWithPreviousAttempts(t *testing.T) {
 	assert.NotContains(t, prompt, "Remote commit instructions")
 
 	rangeRef := commits[3] + ".." + commits[4]
-	job := testutil.CreateCompletedReview(t, db, repoID, rangeRef, "test", "Earlier range review")
-	_, err = db.AddCommentToJob(job.ID, "developer", "Earlier range comment")
+	jobID := createCompletedRangeReview(t, db, repoID, rangeRef, storage.JobTypeRange, "Earlier range review")
+	_, err = db.AddCommentToJob(jobID, "developer", "Earlier range comment")
 	require.NoError(t, err)
+	prompt, err = builder.Build(rangeRef, 1, "", "", "")
+	require.NoError(t, err)
+	assert.Contains(t, prompt, "Earlier range comment")
+
 	for _, ref := range []string{targetSHA, rangeRef} {
 		body, err := builder.Build(ref, 0, "", "", "")
 		require.NoError(t, err)
