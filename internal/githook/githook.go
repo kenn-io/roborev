@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"unicode"
 
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathenv"
@@ -156,20 +155,32 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
-	isSeparator := func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(";&|()<>", r)
-	}
 	for line := range strings.Lines(strings.ToLower(string(content))) {
-		for word := range strings.FieldsFuncSeq(line, isSeparator) {
-			if strings.HasPrefix(word, "#") {
-				break
-			}
-			if strings.Contains(word, "roborev") {
-				return true
-			}
+		if strings.Contains(stripComment(line), "roborev") {
+			return true
 		}
 	}
 	return false
+}
+
+// stripComment cuts line at the first unquoted # that starts a shell word.
+func stripComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '\\' && quote != '\'':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '#' && (i == 0 || strings.IndexByte(" \t;&|()<>", line[i-1]) >= 0):
+			return line[:i]
+		}
+	}
+	return line
 }
 
 // Missing checks whether a repo has roborev installed

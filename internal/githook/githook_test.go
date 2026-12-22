@@ -1261,7 +1261,7 @@ func TestHookActive(t *testing.T) {
 		assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
 	})
 
-	for _, command := range []string{"[ $# -eq 0 ] && roborev post-commit", "/opt/#tools/roborev post-commit"} {
+	for _, command := range []string{"[ $# -eq 0 ] && roborev post-commit", "/opt/#tools/roborev post-commit", `echo "fix #42"; roborev post-commit`} {
 		t.Run(command, func(t *testing.T) {
 			repo := testutil.NewGitRepo(t)
 			repo.WriteNamedHook(hookPostCommit, "#!/bin/sh\n"+command+"\n")
