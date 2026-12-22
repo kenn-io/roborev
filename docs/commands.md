@@ -1233,10 +1233,9 @@ handed over. Run `roborev compact` again instead.
 
 ## Review Statistics
 
-For the current repository, the TUI, `report summary`, and `report cost`
-include committed reviews from matching checkouts, even when
-reviews synced before you cloned the repository. Use `--repo` to limit results
-to one checkout.
+For the current repository, the TUI, `report summary`, and `report cost` include
+committed reviews from matching checkouts, even when reviews synced before you
+cloned the repository. Use `--repo` to limit results to one checkout.
 
 ```bash
 roborev report summary                     # Last 7 days, current repo
