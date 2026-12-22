@@ -235,8 +235,8 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 		{[]string{"review", "--wait", "--min-severity", "bogus"}, 4, "--min-severity"},
 		{[]string{"review", "--local", "--reasoning", "bogus"}, 4, "--reasoning"},
 		{[]string{"review", "--local", "--min-severity", "bogus"}, 4, "--min-severity"},
-		{[]string{"report", "experiment", "x-v1", "--since", "2026-01-01"}, 4, "--since must be an RFC3339 timestamp"},
-		{[]string{"report", "experiment", "x-v1", "--until="}, 4, "--until must be an RFC3339 timestamp"},
+		{[]string{"report", "experiment", "x-v1", "--since", "2026-01-01"}, 4, "--since must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"},
+		{[]string{"report", "experiment", "x-v1", "--until="}, 4, "--until must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"},
 		{[]string{"report", "experiment", "x-v1", "--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}, 4, "--since must not be after --until"},
 		{[]string{"report", "experiment", "x-v1", "--min-subjects", "0"}, 4, "--min-subjects must be a positive integer"},
 	} {

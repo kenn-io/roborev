@@ -33,7 +33,7 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			if cmd.Flags().Changed("since") {
 				parsed, err := time.Parse(time.RFC3339, since)
 				if err != nil {
-					return validationErr(cmd, fmt.Errorf("--since must be an RFC3339 timestamp"))
+					return validationErr(cmd, fmt.Errorf("--since must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"))
 				}
 				lower = parsed
 				query.Since = new(since)
@@ -41,7 +41,7 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			if cmd.Flags().Changed("until") {
 				upper, err := time.Parse(time.RFC3339, until)
 				if err != nil {
-					return validationErr(cmd, fmt.Errorf("--until must be an RFC3339 timestamp"))
+					return validationErr(cmd, fmt.Errorf("--until must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"))
 				}
 				if query.Since != nil && lower.After(upper) {
 					return validationErr(cmd, fmt.Errorf("--since must not be after --until"))
