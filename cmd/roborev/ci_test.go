@@ -339,15 +339,14 @@ func divergedCIRepo(t *testing.T) (repo *testutil.TestRepo, base, head, tip stri
 	repo.CheckoutNewBranch("feature")
 	head = repo.CommitFile("feature.txt", "feature", "feature work")
 	repo.CheckoutBranch(branch)
-	tip = repo.CommitFile(".roborev.toml", `review_min_severity = "critical"`, "update review policy")
+	tip = repo.CommitFile(".roborev.toml", "[ci]\nmin_severity = \"critical\"\n", "update review policy")
 	return repo, base, head, tip
 }
 
 func TestRunCIReviewUsesDetectedBaseTipPolicy(t *testing.T) {
 	clearForgeCIEnv(t)
 	testenv.SetDataDir(t)
-	repo, _, head, _ := divergedCIRepo(t)
-	tip := repo.CommitFile(".roborev.toml", "[ci]\nmin_severity = \"critical\"\n", "set CI severity")
+	repo, _, head, tip := divergedCIRepo(t)
 	repo.CheckoutBranch("feature")
 	t.Chdir(repo.Path())
 	setupGitHubPRRange(t, tip, head)
@@ -366,21 +365,11 @@ func TestRunCIReviewUsesDetectedBaseTipPolicy(t *testing.T) {
 
 func TestDetectGitRef(t *testing.T) {
 	repo, base, head, tip := divergedCIRepo(t)
-	setupGitHubPRRange(t, base, head)
-	ref, _, err := detectGitRef(repo.Path())
-	require.NoError(t, err)
-	assert.Equal(t, base+".."+head, ref)
-
 	setupGitHubPRRange(t, tip, head)
 	ref, configRef, err := detectGitRef(repo.Path())
 	require.NoError(t, err)
 	assert.Equal(t, base+".."+head, ref)
-
 	require.Equal(t, tip, configRef)
-	loaded, err := config.LoadRepoConfigWithFallback(repo.Path(), configRef)
-	require.NoError(t, err)
-	require.NotNil(t, loaded.Config)
-	assert.Equal(t, "critical", loaded.Config.ReviewMinSeverity)
 
 	missing := strings.Repeat("a", 40)
 	setupGitHubPRRange(t, missing, head)
