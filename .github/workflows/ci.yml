@@ -21,6 +21,10 @@ env:
   GOPROXY: https://proxy.golang.org|direct
   # Module-relative source paths keep build cache entries independent of the checkout path.
   GOFLAGS: -trimpath
+  # -race also turns on checkptr, which made SQLite tests several times slower
+  # because modernc.org/sqlite is C translated to Go. Race detection stays on for
+  # every package, and checkptr stays on outside modernc.org.
+  RACE_FLAGS: -race -gcflags=modernc.org/...=-d=checkptr=0
 
 # The merge queue runs a reduced set of jobs to catch PRs that pass alone but break
 # together. Jobs with `github.event_name != 'merge_group'` run on PRs and main only.
@@ -400,7 +404,7 @@ jobs:
             --jsonfile "gotestsum/$SUITE.json" \
             --rerun-fails=2 --rerun-fails-report "gotestsum/$SUITE-reruns.txt" \
             --packages "$packages" \
-            -- -timeout 15m -race -shuffle=on -tags integration
+            -- -timeout 15m $RACE_FLAGS -shuffle=on -tags integration
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
         if: matrix.os == 'ubuntu-latest'
@@ -415,7 +419,7 @@ jobs:
           go tool gotestsum --format pkgname-and-test-fails --format-icons text \
             --jsonfile gotestsum/kata-connection.json \
             --packages "./internal/kata" \
-            -- -timeout 15m -race -count=1 -tags kata -run '^Test(API|CLI)ClientE2E$'
+            -- -timeout 15m $RACE_FLAGS -count=1 -tags kata -run '^Test(API|CLI)ClientE2E$'
           for test in TestAPIClientE2E TestCLIClientE2E; do
             jq -ser --arg test "$test" '
               [ .[] | select(.Package == "go.kenn.io/roborev/internal/kata" and .Test == $test) | .Action ] |
@@ -596,7 +600,7 @@ jobs:
             --jsonfile "gotestsum/$SUITE.json" \
             --rerun-fails=2 --rerun-fails-report "gotestsum/$SUITE-reruns.txt" \
             --packages "./internal/daemon" \
-            -- -timeout 10m -race -shuffle=on -tags integration \
+            -- -timeout 10m $RACE_FLAGS -shuffle=on -tags integration \
             -run '${{ matrix.shard.pattern }}'
 
       - name: Upload test JSON
