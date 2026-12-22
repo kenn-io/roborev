@@ -2335,7 +2335,10 @@ func (wp *WorkerPool) autoClosePassingReview(
 func (wp *WorkerPool) broadcastReviewCompletion(job *storage.ReviewJob, event Event, closed bool) {
 	wp.broadcaster.Broadcast(event)
 	if closed {
-		wp.broadcaster.Broadcast(eventForJob(jobEventType(job, "closed"), job, job.ID))
+		closedEvent := eventForJob(jobEventType(job, "closed"), job, job.ID)
+		closedEvent.Agent = event.Agent
+		closedEvent.WorktreePath = event.WorktreePath
+		wp.broadcaster.Broadcast(closedEvent)
 	}
 }
 

@@ -3787,6 +3787,25 @@ func assertCompletionEvents(t *testing.T, events <-chan Event, jobID int64, clos
 	assert.Equal(t, want, got)
 }
 
+func TestAutoClosePreservesReviewContext(t *testing.T) {
+	t.Parallel()
+	tc := newWorkerTestContext(t, 1)
+	job := &storage.ReviewJob{ID: 1, Agent: "requested"}
+	event := eventForJob("review.completed", job, job.ID)
+	event.Agent = "fallback"
+	event.WorktreePath = t.TempDir()
+	_, events := tc.Broadcaster.Subscribe("")
+
+	tc.Pool.broadcastReviewCompletion(job, event, true)
+
+	require.Len(t, events, 2)
+	completed, closed := <-events, <-events
+	require.Equal(t, "review.completed", completed.Type)
+	require.Equal(t, "review.closed", closed.Type)
+	assert.Equal(t, completed.Agent, closed.Agent)
+	assert.Equal(t, completed.WorktreePath, closed.WorktreePath)
+}
+
 func TestAutoClosePassingReviews(t *testing.T) {
 	t.Parallel()
 	const passAgentName = "auto-close-pass-agent"
