@@ -687,7 +687,7 @@ func TestSetConfigKeyRejectsInvalidNamedACPWithoutChangingFile(t *testing.T) {
 	}
 }
 
-func TestSetConfigKeyValidatesOnlyAssignedValue(t *testing.T) {
+func TestSetConfigKeyValidatesAssignedValue(t *testing.T) {
 	for _, scope := range []struct {
 		fileName string
 		global   bool
@@ -697,7 +697,7 @@ func TestSetConfigKeyValidatesOnlyAssignedValue(t *testing.T) {
 	} {
 		t.Run(scope.fileName, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), scope.fileName)
-			const original = "review_reasoning = 'urgent'\npost_commit_quiet_period = '1m'\n"
+			const original = "review_reasoning = 'low'\npost_commit_quiet_period = '1m'\n"
 			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 
 			err := setConfigKey(path, "post_commit_quiet_period", "nonsense", scope.global)
@@ -711,11 +711,36 @@ func TestSetConfigKeyValidatesOnlyAssignedValue(t *testing.T) {
 			raw, err := config.LoadRawTOML(path)
 			require.NoError(t, err)
 			assert.Equal(t, "5m", raw["post_commit_quiet_period"])
-			assert.Equal(t, "urgent", raw["review_reasoning"])
+			assert.Equal(t, "low", raw["review_reasoning"])
 			require.ErrorContains(t, setConfigKey(path, "review_reasoning", "urgent", scope.global), "invalid reasoning")
 			require.NoError(t, setConfigKey(path, "review_reasoning", "high", scope.global))
 		})
 	}
+}
+
+func TestSetConfigKeyReviewReferences(t *testing.T) {
+	env := setupConfigEnv(t, `
+[review.subagents.critic]
+agent = "test"
+
+[review.panels.shared]
+members = ["critic"]
+`, "agent = 'test'\n")
+	repoPath := config.RepoConfigPath(env.RepoDir)
+	for _, path := range []string{config.GlobalConfigPath(), repoPath} {
+		for _, key := range []string{"ci.review_types", "ci.panel", "review.default_panel"} {
+			t.Run(filepath.Base(path)+"/"+key, func(t *testing.T) {
+				before, err := os.ReadFile(path)
+				require.NoError(t, err)
+				err = setConfigKey(path, key, "missing", path != repoPath)
+				require.ErrorContains(t, err, "missing")
+				after, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			})
+		}
+	}
+	require.NoError(t, setConfigKey(repoPath, "review.default_panel", "shared", false))
 }
 
 func TestSetConfigKeyInvalidKey(t *testing.T) {

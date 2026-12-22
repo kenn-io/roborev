@@ -172,6 +172,19 @@ func ValidateEffectiveReviewConfig(global *Config, effective *RepoConfig) error 
 	if err := effective.Validate(); err != nil {
 		return err
 	}
+	if _, err := ResolveReviewReasoningFromConfig("", effective, global); err != nil {
+		return fmt.Errorf("review_reasoning: %w", err)
+	}
+	if effective != nil {
+		if _, err := NormalizeReasoning(effective.CI.Reasoning); err != nil {
+			return fmt.Errorf("ci.reasoning: %w", err)
+		}
+	}
+	return ValidateReviewReferences(global, effective)
+}
+
+// ValidateReviewReferences checks review types and panels against their definitions.
+func ValidateReviewReferences(global *Config, effective *RepoConfig) error {
 	if global != nil {
 		if err := validateCIReviewTypes(
 			global.CI.ReviewTypes, global.CI.Reviews, nil, global,
@@ -184,14 +197,6 @@ func ValidateEffectiveReviewConfig(global *Config, effective *RepoConfig) error 
 			effective.CI.ReviewTypes, effective.CI.Reviews, effective, global,
 		); err != nil {
 			return err
-		}
-	}
-	if _, err := ResolveReviewReasoningFromConfig("", effective, global); err != nil {
-		return fmt.Errorf("review_reasoning: %w", err)
-	}
-	if effective != nil {
-		if _, err := NormalizeReasoning(effective.CI.Reasoning); err != nil {
-			return fmt.Errorf("ci.reasoning: %w", err)
 		}
 	}
 	if err := MergeReviewConfigFromConfig(effective, global).Validate(); err != nil {

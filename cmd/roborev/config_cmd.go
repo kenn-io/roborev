@@ -605,10 +605,31 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 		if err := config.SetConfigValue(cfg, key, value); err != nil {
 			return err
 		}
+		if err := config.ValidateReviewReferences(cfg, nil); err != nil {
+			return invalidValue(err)
+		}
 		return config.SaveGlobalTo(path, cfg)
 	}
 
-	return config.SetRepoConfigKey(path, key, value)
+	repoDir := filepath.Dir(path)
+	repoCfg, err := config.LoadRepoConfig(repoDir)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if repoCfg == nil {
+		repoCfg = &config.RepoConfig{}
+	}
+	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
+		return err
+	}
+	globalCfg, err := config.LoadGlobalClientFrom(config.GlobalConfigPath())
+	if err != nil {
+		return err
+	}
+	if err := config.ValidateReviewReferences(globalCfg, repoCfg); err != nil {
+		return invalidValue(err)
+	}
+	return config.SaveRepoConfigToWithExplicitKeys(path, repoCfg, key)
 }
 
 // validateKeyForScope validates a key against the appropriate config scope.
@@ -633,5 +654,5 @@ func validateKeyForScope(key, value string, isGlobal bool) error {
 		}
 		return err
 	}
-	return repoCfg.ValidateValues()
+	return nil
 }

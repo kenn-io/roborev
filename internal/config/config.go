@@ -1076,13 +1076,6 @@ func (c *RepoConfig) Validate() (err error) {
 	defer func() {
 		err = markConfigValidationError(err)
 	}()
-	if err := c.validateStructure(); err != nil {
-		return err
-	}
-	return c.ValidateValues()
-}
-
-func (c *RepoConfig) validateStructure() error {
 	if err := c.Schedule.Validate(); err != nil {
 		return err
 	}
@@ -1095,11 +1088,9 @@ func (c *RepoConfig) validateStructure() error {
 	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
-	return validateConfig(c, c.ACP)
-}
-
-// ValidateValues checks independent repository settings.
-func (c *RepoConfig) ValidateValues() error {
+	if err := validateConfig(c, c.ACP); err != nil {
+		return err
+	}
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
@@ -1755,17 +1746,6 @@ func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig
 // parseRepoConfig decodes and validates repository config file contents. It
 // depends on nothing but data, so equal bytes always give an equal result.
 func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
-	cfg, raw, err := decodeRepoConfig(data)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := cfg.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("config: %w", err)
-	}
-	return cfg, raw, nil
-}
-
-func decodeRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 	raw := make(map[string]any)
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return nil, nil, err
@@ -1788,6 +1768,10 @@ func decodeRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 	if err := validateExperimentEntries(cfg.Experiments, false); err != nil {
 		return nil, nil, fmt.Errorf("config: %w", markExperimentConfigError(err))
 	}
+	if err := cfg.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("config: %w", err)
+	}
+
 	return &cfg, raw, nil
 }
 
@@ -2868,30 +2852,6 @@ func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	return writeRepoConfigFile(path, cfg, explicitKeys...)
-}
-
-// SetRepoConfigKey applies a checked assignment while preserving unrelated
-// invalid values. Check references against the actual repo, including ACP agents.
-func SetRepoConfigKey(path, key, value string) error {
-	data, err := os.ReadFile(RepoConfigPath(filepath.Dir(path)))
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	cfg, _, err := decodeRepoConfig(data)
-	if err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
-	}
-	if err := SetConfigValue(cfg, key, value); err != nil {
-		return err
-	}
-	if err := cfg.validateStructure(); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	return writeRepoConfigFile(path, cfg, key)
-}
-
-func writeRepoConfigFile(path string, cfg *RepoConfig, explicitKeys ...string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
