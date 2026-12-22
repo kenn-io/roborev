@@ -287,7 +287,7 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	} else {
 		// File pattern mode
 		var err error
-		files, err = expandAndReadFiles(workDir, repoRoot, filePatterns)
+		files, err = expandAndReadFiles(ctx, workDir, repoRoot, filePatterns)
 		if err != nil {
 			return err
 		}
@@ -837,7 +837,7 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 
 // expandAndReadFiles expands glob patterns and reads file contents.
 // Returns a map of relative path -> content.
-func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string]string, error) {
+func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns []string) (map[string]string, error) {
 	files := make(map[string]string)
 	read := func(path string) error {
 		name, err := filepath.Rel(repoRoot, path)
@@ -857,7 +857,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 
 	for _, pattern := range patterns {
 		if pattern == "./..." || pattern == "..." {
-			if err := readAnalysisDir(repoRoot, true, read); err != nil {
+			if err := readAnalysisDir(ctx, repoRoot, true, read); err != nil {
 				return nil, err
 			}
 			continue
@@ -891,7 +891,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 			}
 
 			if info.IsDir() {
-				err = readAnalysisDir(match, false, read)
+				err = readAnalysisDir(ctx, match, false, read)
 			} else {
 				err = read(match)
 			}
@@ -904,60 +904,107 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 	return files, nil
 }
 
-func readAnalysisDir(dir string, skipCommonDirs bool, read func(string) error) error {
-	skip := func(base string) bool {
-		return skipCommonDirs && (strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor")
+func hasGitEntry(dir string) (bool, error) {
+	entry := filepath.Join(dir, ".git")
+	info, err := os.Lstat(entry)
+	if err == nil && info.IsDir() {
+		_, err = os.Lstat(filepath.Join(entry, "HEAD"))
 	}
-	ctx := context.Background()
-	out, err := gitcmd.New().Output(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
-	var gitErr *gitcmd.GitError
-	if errors.As(err, &gitErr) && strings.Contains(gitErr.Stderr, "not a git repository") {
-		// Analysis also works outside Git repositories.
-		return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if info.IsDir() {
-				if skip(info.Name()) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if isSourceFile(path) {
-				return read(path)
-			}
-			return nil
-		})
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
+	return err == nil, err
+}
 
-	if err != nil {
-		return fmt.Errorf("list analysis files in %s: %w", dir, err)
-	}
-files:
-	for name := range strings.SplitSeq(string(out), "\x00") {
-		if !isSourceFile(name) {
-			continue
-		}
-		parents := name[:strings.LastIndexByte(name, '/')+1]
-		for part := range strings.SplitSeq(parents, "/") {
-			if skip(part) {
-				continue files
-			}
-		}
-		path := filepath.Join(dir, name)
-		// The index also lists deleted files and submodules.
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) || (err == nil && info.IsDir()) {
-			continue
-		}
+func readAnalysisDir(ctx context.Context, dir string, skipCommonDirs bool, read func(string) error) error {
+	// A directory argument may start below the repository root.
+	var inRepo bool
+	for parent := dir; ; parent = filepath.Dir(parent) {
+		var err error
+		inRepo, err = hasGitEntry(parent)
 		if err != nil {
 			return err
 		}
-		if err := read(path); err != nil {
+		if inRepo || parent == filepath.Dir(parent) {
+			break
+		}
+	}
+
+	roots := map[string]string{dir: dir}
+	groups := make(map[string][]string)
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
 			return err
+		}
+		root := roots[filepath.Dir(path)]
+		if info.IsDir() {
+			base := info.Name()
+			if base == ".git" || skipCommonDirs && (strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor") {
+				return filepath.SkipDir
+			}
+			if path == dir {
+				return nil
+			}
+			nested, err := hasGitEntry(path)
+			if err != nil {
+				return err
+			}
+			if nested {
+				if root != dir || inRepo {
+					_, ignored, err := analysisIgnore(ctx, filepath.Dir(path), "", "-q", "--", base)
+					if err != nil {
+						return err
+					}
+					if ignored {
+						return filepath.SkipDir
+					}
+				}
+				root = path
+			}
+			roots[path] = root
+		} else if isSourceFile(path) {
+			name, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			groups[root] = append(groups[root], filepath.ToSlash(name))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for root, names := range groups {
+		ignored := make(map[string]bool)
+		if root != dir || inRepo {
+			out, _, err := analysisIgnore(ctx, root, strings.Join(names, "\x00")+"\x00", "--stdin", "-z")
+			if err != nil {
+				return err
+			}
+			for name := range strings.SplitSeq(string(out), "\x00") {
+				ignored[name] = true
+			}
+		}
+		for _, name := range names {
+			if !ignored[name] {
+				if err := read(filepath.Join(root, name)); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
+}
+
+func analysisIgnore(ctx context.Context, dir, input string, args ...string) ([]byte, bool, error) {
+	out, _, err := git.UserConfigRunner().Run(ctx, dir, strings.NewReader(input), append([]string{"check-ignore"}, args...)...)
+	var gitErr *gitcmd.GitError
+	if ctx.Err() == nil && errors.As(err, &gitErr) {
+		if code, ok := gitErr.ExitCode(); ok && code == 1 {
+			return nil, false, nil
+		}
+	}
+	return out, err == nil, err
 }
 
 func normalizeAnalysisFiles(files map[string]string) []string {

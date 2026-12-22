@@ -33,7 +33,7 @@ func TestExpandAndReadFilesGitIgnore(t *testing.T) {
 	repo.WriteFile("svc/local/notes.md", "notes")
 
 	for _, pattern := range []string{"svc", "./...", "..."} {
-		files, err := expandAndReadFiles(repo.Dir, repo.Dir, []string{pattern})
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{
 			filepath.Join("svc", "app.go"): "edited",
@@ -41,9 +41,31 @@ func TestExpandAndReadFilesGitIgnore(t *testing.T) {
 		}, files, pattern)
 	}
 	path := filepath.Join("svc", "config.json")
-	files, err := expandAndReadFiles(repo.Dir, repo.Dir, []string{"svc", path})
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"svc", path})
 	require.NoError(t, err)
 	assert.Equal(t, "private", files[path])
+}
+
+func TestExpandAndReadFilesNestedRepos(t *testing.T) {
+	repo := newTestGitRepo(t)
+	source := newTestGitRepo(t)
+	source.CommitFile("app.go", "tracked", "add app")
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
+	repo.WriteFile(".gitignore", "clone/\n")
+	for _, dir := range []string{"nested", "clone"} {
+		repo.Run("init", dir)
+		repo.WriteFile(dir+"/app.go", "new")
+	}
+	for _, dir := range []string{"sub", "nested", "clone"} {
+		repo.WriteFile(dir+"/.gitignore", "private.go\n")
+		repo.WriteFile(dir+"/private.go", "private")
+	}
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		filepath.Join("sub", "app.go"):    "tracked",
+		filepath.Join("nested", "app.go"): "new",
+	}, files)
 }
 
 func TestExpandAndReadFiles(t *testing.T) {
@@ -107,7 +129,7 @@ func TestExpandAndReadFiles(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files, err := expandAndReadFiles(tmpDir, tmpDir, tt.patterns)
+			files, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, tt.patterns)
 			if tt.wantErr {
 				require.Error(t, err, "expected error, got nil")
 				return
@@ -128,7 +150,7 @@ func TestExpandAndReadFilesRecursive(t *testing.T) {
 		".git/config":       "[core]",      // Should be skipped
 	})
 
-	result, err := expandAndReadFiles(tmpDir, tmpDir, []string{"./..."})
+	result, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, []string{"./..."})
 	require.NoError(t, err, "expandAndReadFiles error")
 
 	// Should include main.go, cmd/app/app.go, internal/util.go
@@ -157,7 +179,7 @@ func TestExpandAndReadFiles_ShellExpanded(t *testing.T) {
 	workDir := filepath.Join(tmpDir, "sub")
 
 	// Shell in sub/ expands *.go → ["helper.go", "helper_test.go"]
-	files, err := expandAndReadFiles(workDir, repoRoot, []string{"helper.go", "helper_test.go"})
+	files, err := expandAndReadFiles(t.Context(), workDir, repoRoot, []string{"helper.go", "helper_test.go"})
 	require.NoError(t, err)
 
 	// Keys should be relative to repoRoot
@@ -175,7 +197,7 @@ func TestExpandAndReadFiles_RecursiveFromSubdir(t *testing.T) {
 	repoRoot := tmpDir
 	workDir := filepath.Join(tmpDir, "sub")
 
-	files, err := expandAndReadFiles(workDir, repoRoot, []string{"./..."})
+	files, err := expandAndReadFiles(t.Context(), workDir, repoRoot, []string{"./..."})
 	require.NoError(t, err)
 
 	// Should find files across the entire repo, not just the subdirectory
@@ -459,7 +481,7 @@ func TestPerFileAnalysis(t *testing.T) {
 		"c.go": "package c\n",
 	})
 
-	files, err := expandAndReadFiles(tmpDir, tmpDir, []string{"*.go"})
+	files, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, []string{"*.go"})
 	require.NoError(t, err, "expandAndReadFiles")
 
 	cmd, output := newTestCmd(t)
