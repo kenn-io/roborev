@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json/jsontext"
@@ -565,8 +566,11 @@ func (row exportReviewRow) exportCommitSHA() string {
 	switch row.jobType {
 	case JobTypeReview:
 		return row.commitSHA.String
-	case JobTypeRange, JobTypeSynthesis:
+	case JobTypeRange:
 		return rangeEndSHA(row.gitRef)
+	case JobTypeSynthesis:
+		// A panel reviews either a range or a single commit.
+		return cmp.Or(rangeEndSHA(row.gitRef), row.commitSHA.String)
 	default:
 		return ""
 	}
