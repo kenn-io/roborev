@@ -58,9 +58,7 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 	// In read-only mode, only allow known non-destructive operations.
 	if effectiveMode == c.agent.ReadOnlyMode {
 		if !isKnownKind || isDestructive {
-			c.resultMutex.Lock()
-			c.refusedTool = true
-			c.resultMutex.Unlock()
+			c.recordToolRefusal()
 			return acp.RequestPermissionResponse{
 				Outcome: selectPermissionOutcome(params.Options, false),
 			}, nil
@@ -328,4 +326,10 @@ func (a *ACPAgent) effectivePermissionMode() string {
 		return a.AutoApproveMode
 	}
 	return a.ReadOnlyMode
+}
+
+func (c *acpClient) recordToolRefusal() {
+	c.resultMutex.Lock()
+	c.refusedTool = true
+	c.resultMutex.Unlock()
 }

@@ -1151,6 +1151,17 @@ func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest
 			return cancelled, err
 		}
 	}
+	if a.scenario == "terminal" || a.scenario == "write" {
+		if a.scenario == "terminal" {
+			_, err = a.conn.CreateTerminal(ctx, acp.CreateTerminalRequest{SessionId: request.SessionId, Command: "git"})
+		} else {
+			_, err = a.conn.WriteTextFile(ctx, acp.WriteTextFileRequest{SessionId: request.SessionId, Path: file + ".txt", Content: "edit"})
+		}
+		if err == nil || !strings.Contains(err.Error(), "not permitted in read-only mode") {
+			return cancelled, fmt.Errorf("expected read-only refusal, got %v", err)
+		}
+		return cancelled, nil
+	}
 	title := "git show HEAD"
 	response, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
 		SessionId: request.SessionId,
@@ -1183,6 +1194,8 @@ func TestACPReviewRefusal(t *testing.T) {
 		{"retry", "Read main.go and review its contents.", 2, true, false},
 		{"error", "inline diff", 2, false, false},
 		{"twice", "inline diff", 2, false, true},
+		{"terminal", "inline diff", 2, false, true},
+		{"write", "inline diff", 2, false, true},
 		{"cancel", "inline diff", 1, false, false},
 		{"finish", "inline diff", 1, true, false},
 		{"handoff", "final review", 2, true, false},
