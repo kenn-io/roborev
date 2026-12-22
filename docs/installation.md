@@ -123,12 +123,16 @@ go install go.kenn.io/roborev/cmd/roborev@latest
 ```
 
 Go installs to `GOBIN` if it is set, otherwise to `bin` in the first `GOPATH`
-folder. Ensure that folder is in your PATH:
+folder. Ensure that folder is in your PATH. On macOS or Linux:
 
 ```bash
 gobin="$(go env GOBIN)"
 export PATH="$PATH:${gobin:-$(go env GOPATH | cut -d: -f1)/bin}"
 ```
+
+On Windows, add the folder to your user PATH under **Edit environment variables
+for your account**. It is `%USERPROFILE%\go\bin` unless you changed `GOBIN` or
+`GOPATH`.
 
 Go module source archives contain a compilation stub rather than generated web
 assets, so `go install ...@latest` installs the CLI and terminal UI but leaves
@@ -376,16 +380,29 @@ Check the rows that apply to your installation:
     roborev hook uninstall
     ```
 
+    The list can miss a repository where you ran `roborev hook install` but never
+    had a review. Run the command there too.
+
 1. Remove the [agent hooks](/docs/agent-hook/#check-and-remove-registrations):
 
     ```bash
     roborev agent hook uninstall --agent all
     ```
 
-1. Stop the daemon. If launchd or systemd runs it, disable that service instead:
+1. Stop the daemon:
 
     ```bash
     roborev daemon stop
+    ```
+
+    If a service runs it, disable the service instead:
+
+    ```bash
+    # Linux, units from the DEB or RPM package
+    systemctl --user disable --now roborev.service roborev.socket
+
+    # macOS, LaunchAgent from the configuration guide
+    launchctl unload -w ~/Library/LaunchAgents/com.roborev.daemon.plist
     ```
 
 1. Remove the program the way you installed it:
@@ -393,10 +410,12 @@ Check the rows that apply to your installation:
     | Installed with | Remove with |
     | --- | --- |
     | Homebrew | `brew uninstall roborev` |
-    | `uv` or `pip` | `uv tool uninstall roborev` or `pip uninstall roborev` |
+    | `uv`, `pipx`, or `pip` | `uv tool uninstall roborev`, `pipx uninstall roborev`, or `pip uninstall roborev` |
     | DEB or RPM package | `sudo apt remove roborev` or `sudo dnf remove roborev` |
-    | Install script (macOS / Linux), Go, or source | Delete the file that `command -v roborev` prints |
-    | Install script (Windows) | Delete `%USERPROFILE%\.roborev\bin` (or `roborev.exe` in your `ROBOREV_INSTALL_DIR`) and remove that folder from your user PATH |
+    | Install script (macOS / Linux) | Delete `roborev` from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install`, use the next row |
+    | `go install` | Delete `roborev` (`roborev.exe` on Windows) from [Go's install folder](#go-install) |
+    | `make install` | Delete `~/.local/bin/roborev` |
+    | Install script (Windows) | Delete `roborev.exe` from `%USERPROFILE%\.roborev\bin`, or from your `ROBOREV_INSTALL_DIR`. Remove the folder from your user PATH only if the installer added it and nothing else uses it |
 
 These steps leave:
 
