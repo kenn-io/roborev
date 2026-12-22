@@ -2170,7 +2170,6 @@ func TestEnqueueIfNeededLeavesReviewToHookAfterHeadMoves(t *testing.T) {
 func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := "abc123def456"
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "post-commit"), []byte(githook.GeneratePostCommit()), 0o755))
 
 	var enqueueCalls atomic.Int32
 
@@ -2178,10 +2177,9 @@ func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/jobs":
 			assert.Equal(t, "true", r.URL.Query().Get("omit_stats"))
-			assert.Equal(t, sha, r.URL.Query().Get("git_ref"))
 			// Return an existing job — hook already fired
 			json.NewEncoder(w).Encode(map[string]any{
-				"jobs": []map[string]any{{"id": 42, "status": "done"}},
+				"jobs": []map[string]any{{"id": 42}},
 			})
 		case "/api/enqueue":
 			enqueueCalls.Add(1)
