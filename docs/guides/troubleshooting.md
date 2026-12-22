@@ -123,14 +123,6 @@ order.
 
 ### Check the hook is installed
 
-If a global or system `core.hooksPath` sends Git to a different directory,
-`roborev init`, `roborev hook install`, `roborev hook install repair`, and
-`roborev daemon status` warn when Git's post-commit hook appears to skip roborev.
-Run the printed `git config --local core.hooksPath` command to use the installed
-hooks. This stops **all** hooks in the other directory from running in this
-repository, including any secret scans. To keep them, have the existing
-post-commit hook call roborev instead.
-
 roborev uses a `post-commit` git hook to enqueue commits for review. Verify it
 exists:
 
@@ -150,6 +142,11 @@ roborev enqueue --quiet 2>/dev/null
 ```
 
 If the file is missing, run `roborev hook install` to create it.
+
+If that command warns that Git won't run roborev's hooks, a global or system
+`core.hooksPath` points Git to another directory. See
+[Git Hook Maintenance](/docs/guides/repository-management/#git-hook-maintenance)
+for the two ways to fix it.
 
 ### Check the daemon is running
 

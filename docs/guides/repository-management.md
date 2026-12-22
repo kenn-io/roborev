@@ -280,13 +280,23 @@ checkout. Bare-backed worktrees keep separate records and review histories.
 
 ### Git Hook Maintenance
 
-If a global or system `core.hooksPath` sends Git to a different directory,
-`roborev init`, `roborev hook install`, `roborev hook install repair`, and
-`roborev daemon status` warn when Git's post-commit hook appears to skip roborev.
-Run the printed `git config --local core.hooksPath` command to use the installed
-hooks. This stops **all** hooks in the other directory from running in this
-repository, including any secret scans. To keep them, have the existing
-post-commit hook call roborev instead.
+A global or system `core.hooksPath` can point Git to a directory other than the
+one roborev installs into. Git then never runs roborev's hooks, and commits go
+unreviewed. `roborev init`, `roborev hook install`,
+`roborev hook install repair`, and `roborev daemon status` warn when the
+`post-commit` hook Git runs doesn't mention roborev. To get reviews, do one of
+these:
+
+- **Use this repository's own hooks.** Run the
+    `git config --local core.hooksPath` command from the warning. Hooks in the
+    other directory, such as a secret scan, then stop running in this
+    repository.
+- **Keep the other directory's hooks.** Add `roborev post-commit` to its
+    `post-commit` hook. The call runs in every repository that uses that
+    directory.
+
+If the other directory's hook already runs this repository's hooks, reviews work
+and you can ignore the warning.
 
 If your repository uses `core.hooksPath` (common with Husky and other hook
 managers), roborev resolves a relative path against the main repository root and

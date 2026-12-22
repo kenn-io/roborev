@@ -42,7 +42,7 @@ func IgnoredHooksWarning(ctx context.Context, root string) string {
 		}
 	}
 	quoted := strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"").Replace(installed)
-	return fmt.Sprintf("Warning: Git won't run roborev's hooks in %s. core.hooksPath points Git to %s, so commits here aren't reviewed.\n"+
+	return fmt.Sprintf("Warning: Git won't run roborev's hooks in %s. core.hooksPath points Git to %s, so commits here aren't reviewed unless a hook there runs roborev's.\n"+
 		"To use this repo's own hooks, run: git config --local core.hooksPath \"%s\"\n"+
 		"Hooks in %s will then stop running in this repo.", installed, effective, quoted, effective)
 }
