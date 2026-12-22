@@ -3004,8 +3004,11 @@ func (p *CIPoller) recordDeferral(
 		log.Printf("CI poller: error deferring %s attempt for %s#%d@%s: %v",
 			errClass, row.GithubRepo, row.PRNumber, gitpkg.ShortSHA(row.HeadSHA), err)
 	}
-	if err := p.setPendingReviewStatus(row.GithubRepo, row.PRNumber, row.HeadSHA,
-		"Review pending — provider unavailable, retrying"); err != nil {
+	desc := "Review pending — provider unavailable, retrying"
+	if errClass == "genuine" {
+		desc = "Review failed, retrying; see the daemon log"
+	}
+	if err := p.setPendingReviewStatus(row.GithubRepo, row.PRNumber, row.HeadSHA, desc); err != nil {
 		log.Printf("CI poller: failed to set pending status for %s@%s: %v",
 			row.GithubRepo, gitpkg.ShortSHA(row.HeadSHA), err)
 	}
