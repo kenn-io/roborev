@@ -66,9 +66,12 @@ jobs:
             platforms:
               - '**/*_{windows,darwin,nonlinux,other}.go'
               - '**/*_{windows,darwin}_*.go'
-            # Files with the integration build tag.
+              - 'internal/procutil/loginpath_unix*.go'
+            # Files with the integration build tag. internal/storage uses the
+            # postgres tag for files with the same naming.
             integration:
-              - '**/*integration*.go'
+              - 'cmd/**/*integration*.go'
+              - 'internal/{agent,daemon,git,goalreview,sandbox,testutil}/*integration*.go'
               - 'cmd/roborev/list_test.go'
               - 'internal/agent/{kilo,opencode}_test.go'
               - 'internal/daemon/worker_snapshot_test.go'

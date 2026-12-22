@@ -17,12 +17,19 @@ if [[ ${1:-} == --shard ]]; then
   shift 6
   tests=$("$binary" -test.list '^(Test|Example|Fuzz)' | grep -E '^(Test|Example|Fuzz)' |
     awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|')
+  # Start the binary from this process, not from a pipeline's new subshell: a
+  # test needs a parent process that is older than itself.
+  exec 3> >("$test2json" -t -p "$package")
+  converter=$!
+  status=0
+  "$binary" -test.v=test2json -test.timeout=10m -test.shuffle=on \
+    "-test.run=^($tests)\$" ${1:+"$1"} >&3 2>&1 3>&- || status=$?
   # A binary can print PASS and still exit 1, so report a failed exit as FAIL.
   # test2json reads a result line only when it starts with a ^V byte.
-  { "$binary" -test.v=test2json -test.timeout=10m -test.shuffle=on \
-    "-test.run=^($tests)\$" ${1:+"$1"} 2>&1 || { printf '\n\026FAIL\n'; false; }; } |
-    "$test2json" -t -p "$package"
-  exit
+  if ((status != 0)); then printf '\n\026FAIL\n' >&3; fi
+  exec 3>&-
+  wait "$converter"
+  exit "$status"
 fi
 
 # Garbage collection took a quarter of the CPU time of these short processes.
