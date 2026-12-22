@@ -177,7 +177,7 @@ func (t AnalysisType) BuildPromptWithPaths(repoRoot string, filePaths []string) 
 	sb.WriteString("## Files to Analyze\n\n")
 	sb.WriteString("The following files are too large to embed. Please read them directly:\n\n")
 	for _, path := range filePaths {
-		fmt.Fprintf(&sb, "- `%s`\n", path)
+		fmt.Fprintf(&sb, "- `%s`\n", displayPath(path))
 	}
 	sb.WriteString("\n")
 
@@ -188,6 +188,13 @@ func (t AnalysisType) BuildPromptWithPaths(repoRoot string, filePaths []string) 
 	return sb.String(), nil
 }
 
+func displayPath(path string) string {
+	if !utf8.ValidString(path) {
+		return strconv.QuoteToASCII(path)
+	}
+	return path
+}
+
 // BuildOutputPrefix identifies the analyzed files in the output.
 func BuildOutputPrefix(analysisType string, filePaths []string) string {
 	sort.Strings(filePaths)
@@ -195,10 +202,7 @@ func BuildOutputPrefix(analysisType string, filePaths []string) string {
 	fmt.Fprintf(&sb, "## %s Analysis\n\n", analysisType)
 	sb.WriteString("**Files:**\n")
 	for _, path := range filePaths {
-		if !utf8.ValidString(path) {
-			path = strconv.QuoteToASCII(path)
-		}
-		fmt.Fprintf(&sb, "- %s\n", path)
+		fmt.Fprintf(&sb, "- %s\n", displayPath(path))
 	}
 	sb.WriteString("\n---\n\n")
 	return sb.String()
