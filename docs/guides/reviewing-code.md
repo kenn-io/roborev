@@ -64,6 +64,11 @@ roborev review --branch=feature-xyz --base develop
 Note: use `--branch=name` (with `=`), not `--branch name`. The space-separated
 form treats `name` as a positional commit argument.
 
+`--branch=release` selects the local branch even if a tag has the same name.
+`--branch=refs/heads/release` records the same branch in review history.
+To review a commit named `dirty`, use `roborev review dirty`; use
+`roborev review --dirty` for uncommitted changes.
+
 ### How It Works
 
 1. roborev detects the merge-base between the target branch and the base branch

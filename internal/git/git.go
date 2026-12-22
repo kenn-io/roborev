@@ -953,6 +953,37 @@ func ResolveSHA(repoPath, ref string) (string, error) {
 	return ResolveSHACtx(context.Background(), repoPath, ref)
 }
 
+// ResolveBranchTarget prefers an exact local branch and returns its short
+// name for branch configuration and history, plus the commit to review.
+func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, string, error) {
+	ref := name
+	if !strings.HasPrefix(name, "refs/") {
+		ref = "refs/heads/" + name
+		_, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--quiet", ref)
+		if gitcmd.IsExitCode(err, 1) {
+			ref = name
+		} else if err != nil {
+			return "", "", err
+		}
+	}
+	if branch, local := strings.CutPrefix(ref, "refs/heads/"); local {
+		out, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--hash", ref)
+		return branch, strings.TrimSpace(string(out)), err
+	}
+
+	// Preserve other revisions, but don't accept Git's choice when it
+	// warns about competing refs and still exits successfully.
+	out, stderr, err := gitRunner.Run(ctx, repoPath, nil, "-c", "core.warnAmbiguousRefs=true",
+		"rev-parse", "--verify", "--end-of-options", name+"^{commit}")
+	if err != nil {
+		return "", "", err
+	}
+	if len(stderr) != 0 {
+		return "", "", fmt.Errorf("%s; specify a full ref such as refs/remotes/origin/main or a commit SHA", bytes.TrimSpace(stderr))
+	}
+	return name, strings.TrimSpace(string(out)), nil
+}
+
 // ResolveSHACtx is ResolveSHA with a cancellable context.
 func ResolveSHACtx(ctx context.Context, repoPath, ref string) (string, error) {
 	cmd := newGitCmdContext(ctx, "rev-parse", ref)

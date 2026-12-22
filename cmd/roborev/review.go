@@ -216,17 +216,18 @@ Examples:
 			var gitRef string
 			var diffContent string
 			var dirtyFiles []string
+			branchName := gitrepo.CurrentBranch(ctx, root)
 
 			if branch != "" {
 				// Branch review - review all commits since diverging from base
 				targetRef := "HEAD"
-				targetLabel := gitrepo.CurrentBranch(ctx, root)
+				targetTip := targetRef
 				if branch != "HEAD" {
-					targetRef = branch
-					targetLabel = branch
-					if _, err := gitrepo.Resolve(ctx, root, targetRef); err != nil {
+					branchName, targetTip, err = git.ResolveBranchTarget(ctx, root, branch)
+					if err != nil {
 						return fmt.Errorf("cannot resolve branch %q: %w", branch, err)
 					}
+					targetRef = branchName
 				}
 
 				base := baseBranch
@@ -276,13 +277,13 @@ Examples:
 				}
 
 				// Get merge-base
-				mergeBase, err := git.GetMergeBase(root, base, targetRef)
+				mergeBase, err := git.GetMergeBase(root, base, targetTip)
 				if err != nil {
 					return fmt.Errorf("cannot find merge-base with %s: %w", base, err)
 				}
 
 				// Validate has commits
-				rangeRef := mergeBase + ".." + targetRef
+				rangeRef := mergeBase + ".." + targetTip
 				commits, err := git.GetRangeCommitsCtx(ctx, root, rangeRef)
 				if err != nil {
 					return fmt.Errorf("cannot get commits: %w", err)
@@ -295,7 +296,7 @@ Examples:
 
 				if !quiet {
 					cmd.Printf("Reviewing branch %q: %d commits since %s\n",
-						targetLabel, len(commits), base)
+						branchName, len(commits), base)
 				}
 			} else if since != "" {
 				// Review commits since a specific commit (exclusive)
@@ -359,11 +360,12 @@ Examples:
 				gitRef = sha
 			}
 
-			// Get branch name for tracking. When --branch=<name> targets
-			// a different branch, use that name instead of the checked-out branch.
-			branchName := gitrepo.CurrentBranch(ctx, root)
-			if branch != "" && branch != "HEAD" {
-				branchName = branch
+			// Only --dirty may send the daemon's working-tree sentinel.
+			if !dirty && gitRef == "dirty" {
+				_, gitRef, err = git.ResolveBranchTarget(ctx, root, gitRef)
+				if err != nil {
+					return fmt.Errorf("cannot resolve ref dirty: %w", err)
+				}
 			}
 
 			// Handle --local mode: run agent directly without daemon

@@ -162,6 +162,18 @@ func mockWaitableReview(
 }
 
 func TestEnqueueCmdPositionalArg(t *testing.T) {
+	t.Run("dirty names a commit", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		first := repo.CommitFile("file.txt", "first", "initial")
+		repo.Run("branch", "dirty")
+		repo.CommitFile("file.txt", "second", "advance HEAD")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, first, (<-reqCh).GitRef)
+	})
+
 	t.Run("positional arg overrides default HEAD", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)
 		reqCh := mockEnqueue(t, mux)
@@ -483,6 +495,41 @@ func TestReviewSinceFlag(t *testing.T) {
 }
 
 func TestReviewBranchFlag(t *testing.T) {
+	t.Run("short and qualified names select the local tip over a tag", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		repo.CommitFile("file.txt", "initial", "initial")
+		repo.CheckoutNewBranch("feature/parse")
+		base := repo.CommitFile("file.txt", "common", "common")
+		repo.Run("branch", "baseline")
+		repo.Run("tag", "feature/parse")
+		repo.SetBranchConfig("feature/parse", "base", "baseline")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+		repo.Run("checkout", "main")
+
+		for _, name := range []string{"feature/parse", "refs/heads/feature/parse"} {
+			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch="+name, "--quiet")
+			require.NoError(t, err)
+			req := <-reqCh
+			assert.Equal(t, base+".."+tip, req.GitRef)
+			assert.Equal(t, "feature/parse", req.Branch)
+		}
+	})
+
+	t.Run("ambiguous nonlocal name requires a full ref", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		base := repo.CommitFile("file.txt", "base", "initial")
+		repo.CheckoutNewBranch("feature")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+		repo.SetRef("refs/remotes/origin/topic", tip)
+		repo.SetRef("refs/tags/origin/topic", base)
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=origin/topic", "--base", "main", "--quiet")
+		require.ErrorContains(t, err, "specify a full ref")
+		assert.Empty(t, reqCh)
+	})
+
 	t.Run("branch on default branch fails", func(t *testing.T) {
 		repo, _ := setupTestEnvironment(t)
 
