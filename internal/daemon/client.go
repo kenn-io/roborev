@@ -368,12 +368,11 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 
 	// Query by git_ref and repo to avoid matching jobs from different repos
 	resp, err := c.apiClient().ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
-		OmitStats:        new(generated.ListJobsQueryOmitStatsTrue),
-		GitRef:           &sha,
-		HideClassifyJobs: new(generated.ListJobsQueryHideClassifyJobsTrue),
-		Repo:             []string{normalizedRepo},
-		SharedHistory:    new(true),
-		Limit:            new(int64(1)),
+		OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
+		GitRef:        &sha,
+		Repo:          []string{normalizedRepo},
+		SharedHistory: new(true),
+		Limit:         new(int64(1)),
 	}})
 	if err != nil {
 		return nil, err

@@ -151,7 +151,7 @@ func TestFindJobForCommit(t *testing.T) {
 				return repoDir, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{{ID: 2, GitRef: "def456", RepoPath: repoDir}},
-						ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "0", "hide_classify_jobs": "true"},
+						ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "0"},
 					},
 				}
 			},
@@ -189,7 +189,7 @@ func TestFindJobForCommit(t *testing.T) {
 					},
 					{
 						Jobs:          []storage.ReviewJob{},
-						ExpectedQuery: map[string]string{"git_ref": "notfound", "limit": "100"},
+						ExpectedQuery: map[string]string{"git_ref": "notfound", "limit": "100", "hide_classify_jobs": "true"},
 					},
 				}
 			},
