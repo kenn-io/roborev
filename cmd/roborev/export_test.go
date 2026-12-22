@@ -890,7 +890,6 @@ func TestExportCmdsRejectEmptySince(t *testing.T) {
 
 			assert.Equal(t, 1, code, "%s %q", name, args)
 			assert.Contains(t, diagnostics.String(), "invalid --since: empty value")
-			assert.Contains(t, diagnostics.String(), "invalid --since: empty value")
 			assert.Empty(t, out.String())
 		}
 	}

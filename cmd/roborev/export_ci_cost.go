@@ -46,6 +46,8 @@ idempotent consumer to pick up late prices. Use --cursor with the next_cursor
 value from a previous export. The cursor retains the original time bounds and
 cannot be used with --since or --until.
 
+An empty --since, or one later than --until, is an error.
+
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its job was rerun or removed. Discard it and backfill with
 --since. Other cursor errors exit 1.
