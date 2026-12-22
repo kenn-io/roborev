@@ -1844,11 +1844,10 @@ func TestFixJobDirect_LeavesExistingChanges(t *testing.T) {
 }
 
 func TestRunFixStep_UncommittedChanges(t *testing.T) {
-	for _, outcome := range []string{"restored", "other edits remain", "retry commits", "hidden untracked"} {
+	for _, outcome := range []string{"restored", "other edits remain", "hidden untracked"} {
 		t.Run(outcome, func(t *testing.T) {
 			repo := createTestRepo(t, map[string]string{"file": "base"})
 			hidden := outcome == "hidden untracked"
-			retryCommit := outcome == "retry commits"
 			if hidden {
 				repo.Run("config", "status.showUntrackedFiles", "no")
 			} else {
@@ -1861,15 +1860,11 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				calls++
 				if calls == 1 {
-					if !hidden {
+					if hidden {
+						repo.WriteFile("new.txt", "fix")
+					} else {
 						repo.Run("restore", "file")
 					}
-					if hidden || retryCommit {
-						repo.WriteFile("new.txt", "fix")
-					}
-				} else if retryCommit {
-					repo.Run("add", "new.txt")
-					repo.Run("commit", "-m", "fix")
 				}
 				return "", nil
 			}}
@@ -1883,20 +1878,13 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 			require.NoError(t, err)
 			assert := assert.New(t)
 			assert.False(result.NoChanges)
-			assert.Equal(retryCommit, result.CommitCreated)
-			assert.Equal(hidden, strings.Contains(out.String(), "Changes were made but not committed"))
+			assert.False(result.CommitCreated)
+			assert.Equal(outcome != "restored", strings.Contains(out.String(), "Changes were made but not committed"))
 			if hidden {
-				assert.Equal(2, calls)
-				return
-			}
-			assert.Equal([]string{"file"}, result.GoneChanges)
-			assert.Contains(out.String(), `no longer lists earlier uncommitted changes to ["file"]`)
-			assert.Equal(!retryCommit, result.OnlyGone)
-			if retryCommit {
 				assert.Equal(2, calls)
 			} else {
 				assert.Equal(1, calls)
-				assert.Contains(buildFixOutcomeResponse(result, "fix", "guidelines"), "Earlier uncommitted changes no longer listed in git status after run via fix")
+				assert.Contains(buildFixOutcomeResponse(result, "fix", "guidelines"), "Changes left uncommitted via fix")
 			}
 		})
 	}
@@ -1912,12 +1900,16 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 		{"unstage", "file", true, false},
 		{"submodule edit", "sub", true, true},
 		{"stage only", "file", true, false},
+		{"stage nested repo", "nested", true, false},
 		{"submodule", "sub", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := createTestRepo(t, map[string]string{"file": "base"})
 			repo.WriteFile("private-notes.py", "notes")
-			if tc.path == "sub" {
+			if tc.name == "stage nested repo" {
+				sub := createTestRepo(t, map[string]string{"a": "base"})
+				repo.Run("clone", sub.Dir, tc.path)
+			} else if tc.path == "sub" {
 				sub := createTestRepo(t, map[string]string{"a": "base"})
 				sub.CommitFile("b", "more", "second")
 				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
@@ -1937,7 +1929,7 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 					switch tc.name {
 					case "submodule":
 						repo.Run("-C", "sub", "checkout", "HEAD^")
-					case "stage only":
+					case "stage only", "stage nested repo":
 						repo.Run("add", tc.path)
 					case "unstage":
 						repo.Run("reset", "HEAD", "--", tc.path)

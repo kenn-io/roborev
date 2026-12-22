@@ -1690,7 +1690,7 @@ func SnapshotDirtyFiles(ctx context.Context, repoPath string) (map[string]string
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %q: %w", path, err)
 		}
-		files[path] = disk
+		files[strings.TrimSuffix(path, "/")] = disk
 	}
 	return files, nil
 }

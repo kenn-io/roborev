@@ -120,7 +120,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "existing changes", "restored", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "existing changes", "retry", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
 			committed := outcome == "commit" || outcome == "quiet commit"
 			quiet := outcome == "quiet commit"
@@ -133,7 +133,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			if outcome == "restored" {
 				repo.WriteFile("main.go", "edited")
 			}
-			if outcome == "existing changes" {
+			if outcome == "existing changes" || outcome == "retry" {
 				repo.WriteFile("private-notes.py", "notes")
 			}
 			calls := 0
@@ -159,8 +159,16 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			cliUseEndpoint.Store(&ep)
 			var gitCalls func() int
 			name := "analyze-fix-commit-test"
-			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
 				calls++
+				if outcome == "retry" {
+					if calls == 1 {
+						repo.WriteFile("main.go", "package main\n// fixed\n")
+					} else {
+						assert.Contains(t, prompt, `- "main.go"`)
+						assert.NotContains(t, prompt, "private-notes.py")
+					}
+				}
 				if outcome == "restored" {
 					repo.Run("restore", "main.go")
 				}
@@ -179,9 +187,13 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				err = runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts)
 			})
 			require.NoError(t, err)
-			require.Equal(t, 1, calls)
+			if outcome == "retry" {
+				require.Equal(t, 2, calls)
+			} else {
+				require.Equal(t, 1, calls)
+			}
 			if outcome == "restored" {
-				assert.Contains(t, confirmation, `no longer lists earlier uncommitted changes to ["main.go"]`)
+				assert.Contains(t, confirmation, "Changes were made but not committed")
 				assert.NotContains(t, confirmation, "No changes")
 			}
 			if gitCalls != nil {

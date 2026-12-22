@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -625,7 +626,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 	// Check if a commit was created (only if we could get HEAD before)
 	var commitCreated bool
-	var changed, gone []string
+	var after map[string]string
 	var snapshotErr error
 	if canVerifyCommits {
 		headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
@@ -635,8 +636,8 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 		// If no commit was created, check for uncommitted changes and retry with commit instructions
 		if !commitCreated {
-			changed, gone, snapshotErr = agentChangedFiles(ctx, repoRoot, before)
-			if snapshotErr == nil && len(changed) > 0 {
+			after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
+			if changed := agentChangedFiles(before, after); snapshotErr == nil && len(changed) > 0 {
 				if !opts.quiet {
 					cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
 					cmd.Println()
@@ -654,22 +655,21 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 				if err == nil && headFinal != headAfter {
 					commitCreated = true
 				} else if !opts.quiet {
-					changed, gone, snapshotErr = agentChangedFiles(ctx, repoRoot, before)
+					after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
 				}
 			}
 		}
 	}
 
 	if !opts.quiet {
-		warnGoneChanges(cmd, gone)
 		if !canVerifyCommits {
 			// Couldn't verify commits, don't report on commit status
 		} else if commitCreated {
 			cmd.Println("\nChanges committed successfully.")
 		} else if snapshotErr == nil {
-			if len(changed) > 0 {
+			if !maps.Equal(before, after) {
 				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
-			} else if len(gone) == 0 {
+			} else {
 				cmd.Println("\nNo changes were made by the fix agent.")
 			}
 		}
