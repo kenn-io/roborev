@@ -751,6 +751,24 @@ func TestGetBranchFiles(t *testing.T) {
 		assert.Contains(t, content, "func New()", "expected committed content")
 	})
 
+	t.Run("uses exact paths surviving on the named branch", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.SetHeadBranch("main")
+		repo.CommitFile("rule.go", "package neighbor", "add unchanged neighbor")
+		repo.CommitFile("old.go", "package old", "add old file")
+		repo.CheckoutNewBranch("feature")
+		repo.Run("rm", "old.go")
+		repo.Run("commit", "-m", "remove old file")
+		repo.CommitFile(" rule.go", "package changed", "add spaced name")
+		repo.CommitFile("東京.go", "package tokyo", "add Unicode name")
+		repo.Run("checkout", "main")
+		repo.Run("config", "core.quotePath", "true")
+
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{" rule.go": "package changed", "東京.go": "package tokyo"}, files)
+	})
+
 	t.Run("named branch reads from that branch", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		// Switch back to main, analyze feature branch by name

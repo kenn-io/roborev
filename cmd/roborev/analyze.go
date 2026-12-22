@@ -1117,10 +1117,6 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	for _, f := range codeFiles {
 		content, readErr := git.ReadFile(ctx, repoRoot, targetSHA, f)
 		if readErr != nil {
-			// Files deleted in the target ref will fail to read — skip them
-			if strings.Contains(readErr.Error(), "does not exist") || strings.Contains(readErr.Error(), "bad object") {
-				continue
-			}
 			return nil, "", fmt.Errorf("read %s at %s: %w", f, targetRef, readErr)
 		}
 		files[f] = string(content)
