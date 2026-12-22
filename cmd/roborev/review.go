@@ -707,6 +707,9 @@ func runLocalReview(cmd *cobra.Command, repoPath, gitRef, diffContent string, di
 	if !quiet {
 		fmt.Fprintln(out) // Final newline
 	}
+	if !result.Passed() {
+		return silentExit(cmd, 1)
+	}
 	return nil
 }
 

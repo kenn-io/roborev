@@ -175,8 +175,8 @@ func TestLocalReviewRetainsLocationsForDirtyBranch(t *testing.T) {
 	cmd.SetErr(&out)
 	cmd.SetArgs([]string{"--local", "--repo", repo.Path(), "--agent", a.Name(), "dirty"})
 
-	require.NoError(t, cmd.Execute())
-
+	requireExitCode(t, cmd.Execute(), 1)
+	assert.NotContains(t, out.String(), "Error: exit code 1")
 	assert.Contains(t, out.String(), "**Location:** added.go:2")
 }
 
