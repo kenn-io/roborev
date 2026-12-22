@@ -305,6 +305,7 @@ exceptions do not apply to `--type goal`.
 Daemon-backed `review --wait` folds low-severity and unlikely findings unless
 you pass `--all`. The verdict and exit code include the hidden findings.
 `review --local` streams the full review without folding.
+Both modes exit with code 1 if the review fails and 0 if it passes.
 
 A commit or range review is skipped when its diff is empty after
 [file exclusions](/docs/configuration/#exclude-patterns), for example an empty
