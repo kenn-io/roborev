@@ -990,6 +990,39 @@ func TestBuildExcludesGlobalPatterns(t *testing.T) {
 	})
 }
 
+func TestBuildTrailingSlashExcludesOnlyDirectories(t *testing.T) {
+	r := newTestRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "base.txt"), []byte("base"), 0o644))
+	r.git("add", "-A")
+	r.git("commit", "-m", "initial")
+
+	for name, content := range map[string]string{
+		"bin/build":        "BUILD_ENTRYPOINT\n",
+		"build/output.txt": "GENERATED_OUTPUT\n",
+		"src/input.txt":    "SOURCE_INPUT\n",
+	} {
+		path := filepath.Join(r.dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o755))
+	}
+	r.git("add", "-A")
+	r.git("commit", "-m", "build")
+	sha := r.git("rev-parse", "HEAD")
+	excludes := []string{"build/"}
+
+	p, err := NewBuilderWithConfig(nil, &config.Config{ExcludePatterns: excludes}).
+		ForRepo(r.dir, 0).Build(sha, 0, "test", "", "")
+	require.NoError(t, err)
+	assertContains(t, p, "BUILD_ENTRYPOINT", "file named like the directory should be in prompt")
+	assertContains(t, p, "SOURCE_INPUT", "retained file should be in prompt")
+	assertNotContains(t, p, "GENERATED_OUTPUT", "excluded directory should not be in prompt")
+
+	census, err := TakeReviewPathCensus(t.Context(), r.dir, sha, excludes)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bin/build", "src/input.txt"}, census.Reviewed)
+	assert.Len(t, census.Total, 3)
+}
+
 func TestBuildAddressPromptRendersPreviousAttemptsAndOriginalDiff(t *testing.T) {
 	repoPath, sha := setupExcludePatternRepo(t)
 	b := NewBuilder(nil)

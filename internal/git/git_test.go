@@ -1618,6 +1618,16 @@ func TestFormatExcludeArgs(t *testing.T) {
 		},
 		FormatExcludeArgs([]string{"/vendor"}),
 	)
+
+	// Trailing slash = directory only, so no exact-name form
+	assert.Equal(t,
+		[]string{
+			":(exclude,glob)**/build/**",
+			":(exclude,glob)vendor/**",
+			":(exclude,glob)vendor/dist/**",
+		},
+		FormatExcludeArgs([]string{"build/", "/vendor/", "vendor/dist/"}),
+	)
 }
 
 func TestGetDiffExcludes(t *testing.T) {
