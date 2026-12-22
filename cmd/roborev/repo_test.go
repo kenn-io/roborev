@@ -20,6 +20,30 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 )
 
+func TestRepoLinkedWorktreePaths(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial")
+	worktree := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", worktree)
+	chdir(t, worktree)
+
+	assertPath(t, resolveRepoIdentifier(t.Context(), "."), repo.Dir)
+	target, err := resolveMoveTargetPath(t.Context(), ".")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.ToSlash(repo.Dir), target)
+}
+
+func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {
+	dir := t.TempDir()
+	_, err := resolveMoveTargetPath(t.Context(), filepath.Join(dir, "missing"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err = resolveMoveTargetPath(t.Context(), file)
+	require.ErrorContains(t, err, "not a directory")
+}
+
 func TestResolveRepoIdentifier(t *testing.T) {
 	// 1. Simple identifiers (no disk interaction or simple non-path)
 	t.Run("simple identifiers", func(t *testing.T) {
@@ -404,7 +428,7 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 	}{
 		{"show", []string{"show", "widgets"}},
 		{"rename", []string{"rename", "widgets", "friendly"}},
-		{"move", []string{"move", "widgets", "/new/checkout"}},
+		{"move", []string{"move", "widgets", t.TempDir()}},
 		{"delete", []string{"delete", "--yes", "--cascade", "widgets"}},
 		{"merge source", []string{"merge", "--yes", "widgets", "unique"}},
 		{"merge target", []string{"merge", "--yes", "unique", "widgets"}},

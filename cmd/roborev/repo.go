@@ -43,7 +43,7 @@ func resolveRepoIdentifier(ctx context.Context, identifier string) string {
 	return identifier
 }
 
-// resolvePathToGitRoot resolves a filesystem path to its git repository root.
+// resolvePathToGitRoot resolves a filesystem path to the main checkout.
 // If not in a git repo, returns the absolute path.
 func resolvePathToGitRoot(ctx context.Context, path string) string {
 	absPath, err := filepath.Abs(path)
@@ -51,7 +51,7 @@ func resolvePathToGitRoot(ctx context.Context, path string) string {
 		return path
 	}
 
-	repoRoot, err := gitrepo.Root(ctx, absPath)
+	repoRoot, err := gitrepo.MainRoot(ctx, absPath)
 	if err != nil {
 		// Not a git repo or git error, fall back to absolute path
 		return absPath
@@ -309,8 +309,8 @@ When to use move vs rename vs merge:
 The first argument can be either:
   - The current database name
   - The current (or stale) repository path
-The second argument is the new path. "." resolves to the current
-directory's git repository root.
+The second argument must be an existing directory. Inside a Git repository,
+it resolves to the main checkout, even from a linked worktree.
 
 Examples:
   # After 'mv old-project new-project', update the database from inside the new directory
@@ -368,16 +368,20 @@ Examples:
 //   - absolute paths
 //   - bare identifiers (treated as relative to cwd)
 //
-// If the resolved path is inside a git repository, the repo root is returned.
+// Inside a git repository, return the main checkout.
 func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", fmt.Errorf("resolve path: %w", err)
 	}
-	if root, err := gitrepo.Root(ctx, abs); err == nil && root != "" {
-		return filepath.ToSlash(root), nil
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve move target: %w", err)
 	}
-	return filepath.ToSlash(abs), nil
+	if !info.IsDir() {
+		return "", fmt.Errorf("move target %q is not a directory", abs)
+	}
+	return filepath.ToSlash(resolvePathToGitRoot(ctx, abs)), nil
 }
 
 func repoDeleteCmd() *cobra.Command {
