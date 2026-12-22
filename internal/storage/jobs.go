@@ -3392,13 +3392,13 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 	err = db.QueryRow(`
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, branch, agent, model, status, job_type,
-		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?
+		   review_type, source, uuid, source_machine_id, enqueued_at, updated_at, worktree_path)
+		SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'auto_design', ?, ?, ?, ?, ?
 		WHERE `+autoDesignSlotAvailable+`
 		RETURNING id
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		agentName, nullString(p.Model), jobType, p.ReviewType,
-		uuid.New(), machineID, now, now, p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
+		uuid.New(), machineID, now, now, nullString(p.WorktreePath), p.RepoID, p.ReviewType, nullableCommitID(p.CommitID), p.RepoID, p.ReviewType, p.GitRef).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

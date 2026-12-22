@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -152,7 +153,8 @@ func anyRepoEnablesAutoDesign(repos []storage.Repo) bool {
 // response.
 func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.ReviewJob) error {
 	cfg := s.autoDesignConfig()
-	if !autoDesignEnabledForSource(parent.RepoPath, parent.Source, cfg) {
+	configPath := cmp.Or(parent.WorktreePath, parent.RepoPath)
+	if !autoDesignEnabledForSource(configPath, parent.Source, cfg) {
 		return nil
 	}
 
@@ -165,9 +167,9 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		}
 	}
 
-	h := config.ResolveAutoDesignHeuristics(parent.RepoPath, cfg)
+	h := config.ResolveAutoDesignHeuristics(configPath, cfg)
 	if err := h.Validate(); err != nil {
-		log.Printf("auto-design: invalid heuristics config for %s, skipping dispatch: %v", parent.RepoPath, err)
+		log.Printf("auto-design: invalid heuristics config for %s, skipping dispatch: %v", configPath, err)
 		return nil
 	}
 
@@ -240,28 +242,30 @@ func autoDesignEnabledForSource(repoPath, source string, cfg *config.Config) boo
 
 func (s *Server) enqueueClassifyJob(parent *storage.ReviewJob) error {
 	_, err := s.db.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:     parent.RepoID,
-		CommitID:   parent.CommitIDValue(),
-		GitRef:     parent.GitRef,
-		Branch:     parent.Branch,
-		JobType:    storage.JobTypeClassify,
-		ReviewType: "design",
+		RepoID:       parent.RepoID,
+		CommitID:     parent.CommitIDValue(),
+		GitRef:       parent.GitRef,
+		Branch:       parent.Branch,
+		WorktreePath: parent.WorktreePath,
+		JobType:      storage.JobTypeClassify,
+		ReviewType:   "design",
 	})
 	return err
 }
 
 func (s *Server) enqueueDesignFollowUp(parent *storage.ReviewJob) error {
 	cfg := s.autoDesignConfig()
-	designAgent, designModel := resolveDesignAgent(parent.RepoPath, cfg)
+	designAgent, designModel := resolveDesignAgent(cmp.Or(parent.WorktreePath, parent.RepoPath), cfg)
 	_, err := s.db.EnqueueAutoDesignJob(storage.EnqueueOpts{
-		RepoID:     parent.RepoID,
-		CommitID:   parent.CommitIDValue(),
-		GitRef:     parent.GitRef,
-		Branch:     parent.Branch,
-		Agent:      designAgent,
-		Model:      designModel,
-		JobType:    storage.JobTypeReview,
-		ReviewType: "design",
+		RepoID:       parent.RepoID,
+		CommitID:     parent.CommitIDValue(),
+		GitRef:       parent.GitRef,
+		Branch:       parent.Branch,
+		WorktreePath: parent.WorktreePath,
+		Agent:        designAgent,
+		Model:        designModel,
+		JobType:      storage.JobTypeReview,
+		ReviewType:   "design",
 	})
 	return err
 }

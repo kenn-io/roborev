@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -530,5 +531,37 @@ func TestMaybeDispatchAutoDesign_InvalidConfig_NoRow(t *testing.T) {
 				"invalid config must not create an auto_design row (status=%s, reason=%q)",
 				s, j.SkipReason)
 		}
+	}
+}
+
+func TestAutoDesignLinkedWorktree(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked=%t", enabled), func(t *testing.T) {
+			srv, db, _ := newTestServer(t)
+			repo := testutil.InitTestRepo(t)
+			sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);", "add migration")
+			linked := filepath.Join(t.TempDir(), "linked")
+			repo.RunGit("worktree", "add", "-b", "feature", linked)
+			repo.WriteFile(".roborev.toml", fmt.Sprintf("[auto_design_review]\nenabled = %t", !enabled))
+			require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), fmt.Appendf(nil, `design_agent = "test"
+[auto_design_review]
+enabled = %t
+trigger_paths = ["migrations/**"]
+`, enabled), 0o644))
+
+			job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
+			count := autoDesignRowsForSHA(t, db, job.RepoID, sha)
+			if !enabled {
+				assert.Zero(t, count)
+				return
+			}
+			require.Equal(t, 1, count)
+			var name, path string
+			require.NoError(t, db.QueryRowContext(t.Context(),
+				"SELECT agent, worktree_path FROM review_jobs WHERE source = 'auto_design'").Scan(&name, &path))
+			assert.Equal(t, "test", name)
+			assert.DirExists(t, path)
+			assert.Equal(t, job.WorktreePath, path)
+		})
 	}
 }
