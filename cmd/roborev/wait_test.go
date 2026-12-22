@@ -148,6 +148,16 @@ func TestWaitArgValidationWithoutDaemon(t *testing.T) {
 	require.ErrorContains(t, err, "invalid git ref")
 }
 
+func TestWaitMissingLocalCommit(t *testing.T) {
+	const sha = "abcdef0123456789abcdef0123456789abcdef01"
+	newWaitEnv(t, newWaitMockHandler(mockConfig{}))
+	for _, args := range [][]string{{sha}, {"--sha", sha}} {
+		out, err := runWait(t, args...)
+		require.Error(t, err)
+		assert.Contains(t, out, "No job found for "+sha)
+	}
+}
+
 func TestWait_Scenarios(t *testing.T) {
 	setupFastPolling(t)
 
