@@ -158,7 +158,7 @@ When the background task completes, read the output.
 
 If the wait is interrupted, for example by a command time limit, the review job keeps going. Reconnect with `roborev job wait --from-skill --job <id>`, using the ID from the `Enqueued job <id>` line. Do not submit the review again.
 
-If the output says the job failed, was canceled or was skipped, report what it says; none of these is a passing review. If nothing was enqueued, report the output. For an error, suggest `roborev daemon status`, or `roborev init` if the repo is not initialized.
+If the output says the job failed, was canceled or was skipped, report that; none of these is a passing review. If nothing was enqueued, report the output. For a job or command error, suggest `roborev daemon status`, or `roborev init` if the repo is not initialized.
 
 Otherwise, present the review to the user:
 - Show the verdict prominently (Pass or Fail)
