@@ -229,7 +229,7 @@ main() {
     fi
 
     echo
-    info "Install directory: ${install_dir}"
+    echo "Install directory: ${install_dir}"
     info "Installation complete!"
     echo
 
