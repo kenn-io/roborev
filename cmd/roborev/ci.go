@@ -424,9 +424,12 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 		}
 	}
 
-	// Exit non-zero when all review jobs failed
+	// Publish the review before failing the CI job.
 	if synthErr != nil {
 		return synthErr
+	}
+	if failed, _ := review.RequiredMemberFailures(results); failed > 0 {
+		return errors.New("a required reviewer failed")
 	}
 
 	return nil

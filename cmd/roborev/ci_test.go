@@ -102,24 +102,16 @@ synthesis_reasoning = %q
 			} else {
 				args = append(args, "--gh-repo", "example/project-a", "--pr", "7", "--comment", "--upsert-comments=false")
 			}
-			posted := make(chan string, 1)
+			var posted <-chan githubPublication
 			if tt.host == "github.com" {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, "/api/v3/repos/example/project-a/issues/7/comments", r.URL.Path)
-					posted <- r.Header.Get("Authorization")
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusCreated)
-					_, _ = w.Write([]byte(`{"id":1}`))
-				}))
-				t.Cleanup(server.Close)
-				t.Setenv("GITHUB_API_URL", server.URL)
+				posted = captureGitHubPublication(t)
 			}
 			cmd := ciCmd()
 			cmd.SetArgs(args)
 			output := captureOutput(t, cmd.Execute)
 			if tt.host == "github.com" {
 				require.Len(t, posted, 1, "parent publishes after the agent completes")
-				assert.Equal(t, "Bearer publisher-sentinel", <-posted)
+				assert.Equal(t, "Bearer publisher-sentinel", (<-posted).authorization)
 			}
 			assert.Contains(t, output, "Combined test reviews")
 			assert.Contains(t, output, "Minor naming issue.", "stdout keeps below-threshold findings")
@@ -2051,4 +2043,65 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		assert.Nil(t, loadCIGlobalConfig(repo.Path()),
 			"an absolute path that resolves into the checkout is still the checkout")
 	})
+}
+
+type githubPublication struct {
+	authorization, body string
+}
+
+func captureGitHubPublication(t *testing.T) <-chan githubPublication {
+	t.Helper()
+	posted := make(chan githubPublication, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v3/repos/example/project-a/issues/7/comments", r.URL.Path)
+		var payload struct{ Body string }
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		posted <- githubPublication{r.Header.Get("Authorization"), payload.Body}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":1}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("GITHUB_API_URL", server.URL)
+	return posted
+}
+
+func TestCIReviewPostsBeforeFailing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status string
+	}{
+		{"required failure", fmt.Errorf("review crashed"), "failed"},
+		{"quota skip", agent.WithLimitClassification(fmt.Errorf("exhausted"), agent.LimitClassification{Kind: agent.LimitKindQuota}), "skipped (quota)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearForgeCIEnv(t)
+			testenv.SetDataDir(t)
+			repo := testutil.NewTestRepoWithCommit(t)
+			t.Chdir(repo.Path())
+			t.Setenv("GH_TOKEN", "test-token")
+			posted := captureGitHubPublication(t)
+			clean := &agent.FakeAgent{NameStr: "ci-clean", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+			}}
+			other := &agent.FakeAgent{NameStr: "ci-other", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { return "", tc.err }}
+			agent.RegisterForTest(t, clean)
+			agent.RegisterForTest(t, other)
+			cmd := ciCmd()
+			cmd.SetArgs([]string{"review", "--ref", "HEAD", "--agent", "ci-clean,ci-other", "--review-types", "default", "--synthesis-agent", clean.Name(), "--gh-repo", "example/project-a", "--pr", "7", "--comment", "--upsert-comments=false"})
+			err := cmd.Execute()
+			require.Len(t, posted, 1)
+			body := (<-posted).body
+			assert.Contains(t, body, "ci-clean completed")
+			assert.Contains(t, body, "ci-other "+tc.status)
+			if tc.status == "failed" {
+				require.ErrorContains(t, err, "a required reviewer failed")
+				assert.Contains(t, body, "**Verdict:** Not passed; a required reviewer failed.")
+				assert.NotContains(t, body, "**Verdict:** No ")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

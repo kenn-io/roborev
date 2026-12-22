@@ -1882,7 +1882,7 @@ func TestRequiredMemberFailuresMatchesCICommitStatus(t *testing.T) {
 		{Status: "canceled", Error: reviewpkg.TimeoutErrorPrefix + "batch timed out"},
 		{Status: reviewpkg.ResultFailed, Error: reviewpkg.OutageError("down")},
 	}
-	failed, skipped := requiredMemberFailures(results)
+	failed, skipped := reviewpkg.RequiredMemberFailures(results)
 	assert.Equal(2, failed)
 	assert.Equal(3, skipped)
 }

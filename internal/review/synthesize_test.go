@@ -187,6 +187,16 @@ func TestSynthesize_Formatting(t *testing.T) {
 			},
 		},
 		{
+			name: "OutageAndQuota",
+			results: []ReviewResult{
+				{Agent: "codex", Status: ResultFailed, Error: OutageErrorPrefix + "overloaded"},
+				{Agent: "gemini", Status: ResultFailed, Error: QuotaErrorPrefix + "exhausted"},
+			},
+			expectedTexts: []string{
+				"Review Skipped",
+			},
+		},
+		{
 			name: "PlaceholderAndFailure",
 			results: []ReviewResult{
 				{
@@ -658,4 +668,40 @@ func TestSynthesizedCommentKeepsFoldClosedAtTransportLimit(t *testing.T) {
 	assert.LessOrEqual(t, len(CommentMarker)+1+len(result.GitHubComment), MaxCommentLen)
 	assert.NotContains(t, result.GitHubComment, "<details>")
 	assert.Contains(t, result.GitHubComment, "Synthesized from 2 reviews")
+}
+
+func TestSynthesizeIncompleteReviewers(t *testing.T) {
+	doc := StructuredReview{Summary: "No issues found.", Verdict: "pass"}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	a := &structuredBatchAgent{name: "partial-synthesis", result: raw}
+	agent.RegisterForTest(t, a)
+	for _, tc := range []struct {
+		name    string
+		member  ReviewResult
+		status  string
+		blocked bool
+	}{
+		{"required", ReviewResult{Status: ResultFailed}, "failed", true},
+		{"optional", ReviewResult{Status: ResultFailed, AllowFailure: true}, "failed, allowed to fail", false},
+		{"quota", ReviewResult{Status: ResultFailed, Error: QuotaErrorPrefix + "exhausted"}, "skipped (quota)", false},
+		{"skipped", ReviewResult{Status: ResultSkipped, Skipped: true}, "skipped", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.member.Agent = "codex"
+			tc.member.ReviewType = "security"
+			results := []ReviewResult{{Agent: "codex", Status: ResultDone, Structured: &doc}, tc.member}
+			result, err := Synthesize(t.Context(), results, SynthesizeOpts{Agent: a.Name()})
+			require.NoError(t, err)
+			for _, output := range []string{result.Output, result.GitHubComment} {
+				assert.Contains(t, output, "codex (security) "+tc.status)
+				assert.Contains(t, output, "*Synthesized from 1 review*")
+				assert.Equal(t, tc.blocked, strings.Contains(output, "this review does not pass"))
+				assert.Equal(t, tc.blocked, strings.Contains(output, failedReviewerVerdict))
+				if tc.blocked {
+					assert.NotContains(t, output, "No issues found")
+				}
+			}
+		})
+	}
 }

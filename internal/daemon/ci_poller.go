@@ -3146,7 +3146,7 @@ const tooLargeStatus = "Change too large for reviewers to read"
 
 func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string) {
 	results := toReviewResults(members)
-	realFailures, skippedTotal := requiredMemberFailures(results)
+	realFailures, skippedTotal := reviewpkg.RequiredMemberFailures(results)
 
 	state = "success"
 	desc = "Review complete"
