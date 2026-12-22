@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +55,14 @@ Examples:
 			}
 
 			names := agent.AvailableNamesFromConfig(repoCfg, cfg)
+			names = slices.DeleteFunc(names, func(name string) bool { return name == "test" })
+			if cmd.Flags().Changed("agent") {
+				name := agent.CanonicalName(agentFilter)
+				if !slices.Contains(names, name) {
+					return &agent.UnknownAgentError{Name: agentFilter, Known: names}
+				}
+				names = []string{name}
+			}
 
 			timeout := time.Duration(timeoutSecs) * time.Second
 			smokePrompt := "Respond with exactly: OK"
@@ -67,13 +76,6 @@ Examples:
 			var passed, failed, skipped int
 
 			for _, name := range names {
-				if name == "test" {
-					continue
-				}
-				if agentFilter != "" && name != agentFilter {
-					continue
-				}
-
 				a, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, name, cfg)
 				if err != nil {
 					fmt.Printf("  - %-14s %s\n", name, err)
