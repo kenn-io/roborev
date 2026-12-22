@@ -659,17 +659,27 @@ func checkReviewReference(global *config.Config, repo *config.RepoConfig, key, v
 // validateKeyForScope validates a key against the appropriate config scope.
 func validateKeyForScope(key, value string, isGlobal bool) error {
 	if isGlobal {
-		cfg := config.DefaultConfig()
-		if err := config.SetConfigValue(cfg, key, value); err != nil {
-			repoCfg := &config.RepoConfig{}
-			if key != "kata_rubrics.mode" && config.SetConfigValue(repoCfg, key, value) == nil {
-				return fmt.Errorf("key %q is a per-repo setting (use without --global, or set in .roborev.toml)", key)
-			}
-			return err
-		}
-		return cfg.ValidateValues()
+		return validateGlobalKey(key, value)
 	}
+	return validateRepoKey(key, value)
+}
 
+func validateGlobalKey(key, value string) error {
+	cfg := config.DefaultConfig()
+	if err := config.SetConfigValue(cfg, key, value); err != nil {
+		repoCfg := &config.RepoConfig{}
+		if key != "kata_rubrics.mode" && config.SetConfigValue(repoCfg, key, value) == nil {
+			return fmt.Errorf("key %q is a per-repo setting (use without --global, or set in .roborev.toml)", key)
+		}
+		return err
+	}
+	if err := cfg.ValidateValues(); err != nil {
+		return err
+	}
+	return checkAutoDesignHeuristics(key, config.ResolveGlobalAutoDesignHeuristics(cfg))
+}
+
+func validateRepoKey(key, value string) error {
 	repoCfg := &config.RepoConfig{}
 	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
 		cfg := config.DefaultConfig()
@@ -677,6 +687,15 @@ func validateKeyForScope(key, value string, isGlobal bool) error {
 			return fmt.Errorf("key %q is a global setting (use --global to set in %s)", key, config.GlobalConfigPath())
 		}
 		return err
+	}
+	return checkAutoDesignHeuristics(key, config.AutoDesignHeuristicsFromConfig(repoCfg, nil))
+}
+
+// checkAutoDesignHeuristics validates heuristics built from defaults plus the
+// assignment, so any failure belongs to key.
+func checkAutoDesignHeuristics(key string, heuristics config.AutoDesignHeuristics) error {
+	if err := heuristics.Validate(); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
 	}
 	return nil
 }

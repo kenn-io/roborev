@@ -1253,3 +1253,16 @@ func TestConfigValidateAuthKeyFile(t *testing.T) {
 	cmd.SetArgs([]string{"--global"})
 	require.NoError(t, cmd.Execute())
 }
+
+func TestSetConfigKeyDaemonValues(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"server_addr", "8.8.8.8:80"},
+		{"auto_design_review.trigger_paths", "["},
+		{"auto_design_review.trigger_message_patterns", "("},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			setupConfigEnv(t, "[auto_design_review]\nenabled = true\n", "")
+			require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), tc.key, tc.value, true), tc.key)
+		})
+	}
+}

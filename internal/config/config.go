@@ -24,6 +24,7 @@ import (
 	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
+	kitdaemon "go.kenn.io/kit/daemon"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/secretref"
 
@@ -782,9 +783,6 @@ func (c *Config) Validate() (err error) {
 	defer func() {
 		err = markConfigValidationError(err)
 	}()
-	if err := validateCICheckLogDir(c.CI.CheckLogDir); err != nil {
-		return err
-	}
 	if err := c.Schedule.Validate(); err != nil {
 		return err
 	}
@@ -823,12 +821,6 @@ func (c *Config) Validate() (err error) {
 	if err := c.ValidateValues(); err != nil {
 		return err
 	}
-	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
-		return err
-	}
-	if err := validateCICommentMaxFindings(c.CI.CommentMaxFindings); err != nil {
-		return err
-	}
 	return ValidateEffectiveReviewConfig(c, nil)
 }
 
@@ -849,6 +841,51 @@ func (c *Config) ValidateValues() error {
 			return err
 		}
 	}
+	if err := c.validateDaemonValues(); err != nil {
+		return err
+	}
+	if err := c.validateReasoningSettings(); err != nil {
+		return err
+	}
+	return validateMinSeverityValues(
+		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
+		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
+		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
+		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
+	)
+}
+
+// validateDaemonValues checks settings the daemon rejects on their own.
+func (c *Config) validateDaemonValues() error {
+	if err := validateServerAddr(c.ServerAddr); err != nil {
+		return err
+	}
+	if err := validateCICheckLogDir(c.CI.CheckLogDir); err != nil {
+		return err
+	}
+	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
+		return err
+	}
+	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
+}
+
+// validateServerAddr rejects a local address the daemon cannot listen on.
+// https:// addresses name a remote daemon and are bound to credentials.
+func validateServerAddr(addr string) error {
+	if addr == "" || strings.HasPrefix(addr, "https://") {
+		return nil
+	}
+	_, err := kitdaemon.ParseEndpoint(addr, kitdaemon.ParseEndpointOptions{
+		DefaultUnixPath: kitdaemon.DefaultSocketPath("roborev"),
+		TCPPolicy:       kitdaemon.RequireLoopback,
+	})
+	if err != nil {
+		return fmt.Errorf("server_addr %q must be a loopback or unix socket address: %w", addr, err)
+	}
+	return nil
+}
+
+func (c *Config) validateReasoningSettings() error {
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
@@ -858,15 +895,7 @@ func (c *Config) ValidateValues() error {
 		{key: "classify_reasoning", value: c.ClassifyReasoning},
 	}
 	reasoning = append(reasoning, analyzeReasoningValues(c.Analyze)...)
-	if err := validateReasoningValues(reasoning...); err != nil {
-		return err
-	}
-	return validateMinSeverityValues(
-		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
-		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
-		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
-		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
-	)
+	return validateReasoningValues(reasoning...)
 }
 
 // RepoAgentHookConfig holds optional repository reminder settings.
