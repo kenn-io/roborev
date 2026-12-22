@@ -434,11 +434,15 @@ func (m *mockJobPoller) HandleJobs(
 }
 
 func TestReviewFlagValidation(t *testing.T) {
+	baseRequiresBranch := []string{"--base requires --branch", "use --branch --base <branch>"}
 	tests := []struct {
 		name string
 		args []string
 		want []string
 	}{
+		{"base without branch", []string{"--base", "main"}, baseRequiresBranch},
+		{"empty base without branch", []string{"--base="}, baseRequiresBranch},
+		{"since with base", []string{"--since", "HEAD", "--base", "main"}, baseRequiresBranch},
 		{
 			"since and branch exclusive",
 			[]string{"--since", "abc123", "--branch"},

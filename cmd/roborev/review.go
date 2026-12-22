@@ -159,6 +159,9 @@ Examples:
 			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
 				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
 			}
+			if cmd.Flags().Changed("base") && branch == "" {
+				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
+			}
 
 			// Skip during rebase to avoid reviewing every replayed commit
 			if git.IsRebaseInProgress(root) {
