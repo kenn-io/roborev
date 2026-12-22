@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	gittest "go.kenn.io/kit/git/test"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	gitpkg "go.kenn.io/roborev/internal/git"
@@ -1456,12 +1457,9 @@ func TestHandleEnqueueRangeFromRootCommit(t *testing.T) {
 }
 
 func TestHandleEnqueueRangeFromRootCommitSHA256(t *testing.T) {
-	repoDir := t.TempDir()
-	runGit(t, repoDir, "init", "--object-format=sha256")
-	runGit(t, repoDir, "config", "user.name", "Test")
-	runGit(t, repoDir, "config", "user.email", "test@example.com")
-	runGit(t, repoDir, "commit", "--allow-empty", "-m", "root")
-	checkRangeFromRootCommit(t, repoDir)
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "--object-format=sha256"}, ConfigureUser: true})
+	repo.Run("commit", "--allow-empty", "-m", "root")
+	checkRangeFromRootCommit(t, repo.Root)
 }
 
 func checkRangeFromRootCommit(t *testing.T, repoDir string) {

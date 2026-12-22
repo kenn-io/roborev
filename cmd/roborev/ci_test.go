@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	gittest "go.kenn.io/kit/git/test"
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	glpkg "go.kenn.io/roborev/internal/gitlab"
@@ -707,12 +708,11 @@ func TestDetectGitRefForForge_UsesForgeSpecificEnv(t *testing.T) {
 }
 
 func TestTrustedCIRepoConfigRefSHA256Root(t *testing.T) {
-	dir := t.TempDir()
-	runGitForCommit(t, dir, "init", "--object-format=sha256")
-	runGitForCommit(t, dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "root")
-	tree := runGitForCommit(t, dir, "rev-parse", "HEAD^{tree}")
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "--object-format=sha256"}, ConfigureUser: true})
+	repo.Run("commit", "--allow-empty", "-m", "root")
+	tree := repo.Run("rev-parse", "HEAD^{tree}")
 
-	got, err := trustedCIRepoConfigRef(t.Context(), dir, "HEAD")
+	got, err := trustedCIRepoConfigRef(t.Context(), repo.Root, "HEAD")
 	require.NoError(t, err)
 	assert.Equal(t, tree, got)
 }
