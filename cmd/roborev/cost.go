@@ -41,6 +41,9 @@ Examples:
   roborev cost --json              # Structured output for scripting`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			if err := validateReportSince(cmd, since); err != nil {
+				return err
+			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}

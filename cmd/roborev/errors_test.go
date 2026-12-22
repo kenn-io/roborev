@@ -369,6 +369,8 @@ func TestCLIInputErrorsJSON(t *testing.T) {
 		kind string
 	}{
 		{[]string{"job", "list", "--json", "--status", "cancelled"}, 4, "validation"},
+		{[]string{"report", "summary", "--json", "--findings", "--since", "106752d"}, 4, "validation"},
+		{[]string{"report", "cost", "--json", "--since", "999999d"}, 4, "validation"},
 		{[]string{"job", "list", "--json", "--status", "queued", "--status", "running"}, 2, "usage"},
 		{[]string{"job", "list", "--json", "queued"}, 2, "usage"},
 		{[]string{"report", "summary", "--json", "--by", "member"}, 2, "usage"},

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -1526,7 +1527,8 @@ func isValidGitRef(ref string) bool {
 	return true
 }
 
-func parseDuration(s string) (time.Duration, error) {
+// ParseReportDuration parses a positive report lookback in hours, days, or weeks.
+func ParseReportDuration(s string) (time.Duration, error) {
 	if len(s) < 2 {
 		return 0, fmt.Errorf("duration too short: %s", s)
 	}
@@ -1538,16 +1540,21 @@ func parseDuration(s string) (time.Duration, error) {
 	if val <= 0 {
 		return 0, fmt.Errorf("duration must be positive: %s", s)
 	}
+	var scale time.Duration
 	switch unit {
 	case 'h':
-		return time.Duration(val) * time.Hour, nil
+		scale = time.Hour
 	case 'd':
-		return time.Duration(val) * 24 * time.Hour, nil
+		scale = 24 * time.Hour
 	case 'w':
-		return time.Duration(val) * 7 * 24 * time.Hour, nil
+		scale = 7 * 24 * time.Hour
 	default:
 		return 0, fmt.Errorf("unknown duration unit: %c (use h, d, or w)", unit)
 	}
+	if time.Duration(val) > math.MaxInt64/scale {
+		return 0, fmt.Errorf("duration too large: %s", s)
+	}
+	return time.Duration(val) * scale, nil
 }
 
 // buildFixPromptWithInstructions constructs a fix prompt that includes the review
@@ -2660,7 +2667,7 @@ func (s *Server) humaGetSummary(
 	}
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	if input.Since != "" {
-		d, err := parseDuration(input.Since)
+		d, err := ParseReportDuration(input.Since)
 		if err != nil {
 			return nil, huma.Error400BadRequest(
 				fmt.Sprintf("invalid since value: %s", input.Since),
@@ -2701,7 +2708,7 @@ func costOptionsFromInput(input *GetCostInput) (storage.CostOptions, error) {
 		BranchEmpty: input.BranchEmpty == "true",
 	}
 	if input.Since != "" {
-		d, err := parseDuration(input.Since)
+		d, err := ParseReportDuration(input.Since)
 		if err != nil {
 			return storage.CostOptions{}, err
 		}
