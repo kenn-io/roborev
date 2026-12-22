@@ -845,8 +845,8 @@ func analysisFileRel(root, path string) (string, error) {
 	}
 	prefix := filepath.VolumeName(path)
 	rest := path[len(prefix):]
-	for i := 1; i < len(rest); i++ {
-		if !os.IsPathSeparator(rest[i]) {
+	for i := 1; i <= len(rest); i++ {
+		if i < len(rest) && !os.IsPathSeparator(rest[i]) {
 			continue
 		}
 		dir, resolveErr := pathresolve.EvalSymlinks(prefix + rest[:i])
@@ -854,10 +854,19 @@ func analysisFileRel(root, path string) (string, error) {
 			break
 		}
 		if base, err := filepath.Rel(root, dir); err == nil && filepath.IsLocal(base) {
-			return filepath.Join(base, rest[i+1:]), nil
+			return filepath.Join(base, rest[min(i+1, len(rest)):]), nil
 		}
 	}
 	return rel, err
+}
+
+// analysisWalkDir moves a checkout alias to its location in the checkout,
+// because filepath.Walk does not descend into a symlinked starting path.
+func analysisWalkDir(root, dir string) string {
+	if rel, err := analysisFileRel(root, dir); err == nil && filepath.IsLocal(rel) {
+		return filepath.Join(root, rel)
+	}
+	return dir
 }
 
 // expandAndReadFiles expands glob patterns and reads file contents.
@@ -932,7 +941,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 
 			if info.IsDir() {
 				// If directory, include all source files in it
-				if err := filepath.Walk(match, func(path string, info os.FileInfo, err error) error {
+				if err := filepath.Walk(analysisWalkDir(repoRoot, match), func(path string, info os.FileInfo, err error) error {
 					if err != nil {
 						return err
 					}

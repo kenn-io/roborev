@@ -48,6 +48,9 @@ func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a.go"}, normalizeAnalysisFiles(files))
 	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), repo.Dir, files))
+	files, err = expandAndReadFiles(link, root, []string{"."})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.go"}, normalizeAnalysisFiles(files))
 
 	repo.CommitFile("pkg/rule.go", "package pkg\n", "add rule")
 	require.NoError(t, os.Symlink("pkg", filepath.Join(root, "alias")))
@@ -65,6 +68,9 @@ func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 	sub := filepath.Join(t.TempDir(), "sub")
 	require.NoError(t, os.Symlink(filepath.Join(root, "pkg"), sub))
 	assert.Equal(t, "pkg/rule.go", normalizeListFile(root, filepath.Join(sub, "rule.go")))
+	files, err = expandAndReadFiles(sub, root, []string{"."})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pkg/rule.go"}, normalizeAnalysisFiles(files))
 	require.NoError(t, os.Rename(filepath.Join(root, "pkg"), filepath.Join(root, "old")))
 	assert.Equal(t, "pkg/rule.go", normalizeListFile(root, filepath.Join(link, "pkg/rule.go")))
 }
