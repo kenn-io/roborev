@@ -31,10 +31,9 @@ func TestEnqueueIfNeeded(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		hook bool
-		want int
 	}{
-		{name: "no hook queues one post-commit review", want: 1},
-		{name: "installed hook queues no extra review", hook: true},
+		{name: "no hook"},
+		{name: "installed hook without a job", hook: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := testutil.NewGitRepo(t)
@@ -62,8 +61,8 @@ func TestEnqueueIfNeeded(t *testing.T) {
 			patchServerAddr(t, ts.URL)
 
 			require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Path(), sha))
-			assert.EqualValues(t, tc.want, checks.Load())
-			assert.EqualValues(t, tc.want, enqueues.Load())
+			assert.EqualValues(t, 1, checks.Load())
+			assert.EqualValues(t, 1, enqueues.Load())
 		})
 	}
 }

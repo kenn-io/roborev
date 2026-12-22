@@ -21,7 +21,6 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -1016,7 +1015,8 @@ func TestRepoReviewAvailabilityCarriesSignIn(t *testing.T) {
 	signedOutRepo.CommitFile(".roborev.toml", `agent = "test"`, "use test")
 	missingRepo := testutil.NewGitRepo(t)
 	missingRepo.CommitFile(".roborev.toml", `agent = "codex"`, "use codex")
-	missingRepo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
+	require.NoError(t, os.WriteFile(filepath.Join(missingRepo.Path(), ".git", "hooks", "post-commit"),
+		[]byte("#!/bin/sh\n# roborev\n"), 0o755))
 	unhookedRepo := testutil.NewGitRepo(t)
 	unhookedRepo.CommitFile(".roborev.toml", `agent = "codex"`, "use codex")
 	agent.MarkSignInNeeded("test", "")

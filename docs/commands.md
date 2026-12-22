@@ -102,10 +102,9 @@ roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-`fix` runs a foreground agent that can edit and commit code, and closes the job
-if the agent changes anything. Re-review the resulting commit for fresh
-verification. `fix --list` previews work, and `refine` automates repeated review
-and fix cycles.
+`fix` runs a foreground agent that can edit and commit code and requests a
+review of the fix commit. `fix --list` previews work, and `refine` automates
+repeated review and fix cycles.
 
 ### IDs, repositories and servers
 
@@ -1019,8 +1018,9 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 
 ## Fixing Reviews
 
-Fix commits follow your post-commit review settings; without the hook,
-`roborev fix` queues an automatic review directly.
+`roborev fix` queues a review of the fix commit if it doesn't already have one.
+If your hook batches commits, waits for a quiet period, or reviews whole
+branches, the fix commit gets its own review in addition to the hook's review.
 
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
@@ -1033,11 +1033,8 @@ With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
 ones whose findings the agent skipped.
 
-Without the roborev commit hook, if `fix` can't queue a review of the fix
-commit, it leaves the original reviews open and comments on each with the commit
-ID. With the hook, `fix` closes the original reviews. If the hook can't queue
-the review, it prints a warning and retries on the next commit or push, except
-on a detached HEAD, where it can't retry. If the fix commit is excluded from
+If `fix` can't queue a review of the fix commit, it leaves the original reviews
+open and comments on each with the commit ID. If the fix commit is excluded from
 reviews, or reviews are paused for the repository, no review is queued and the
 original reviews still close.
 

@@ -27,7 +27,6 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/git"
-	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
@@ -2219,13 +2218,8 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 	}
 }
 
-// enqueueIfNeeded leaves fix commits to the post-commit hook when installed.
-// Otherwise it queues an automatic review directly.
+// enqueueIfNeeded queues an automatic review unless the fix commit already has a job.
 func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) error {
-	if githook.HookActive(ctx, repoPath, "post-commit") {
-		return nil
-	}
-
 	currentAddr := serverAddr
 	for attempt := 0; ; attempt++ {
 		if shouldStopFixDaemonRetry(ctx) {

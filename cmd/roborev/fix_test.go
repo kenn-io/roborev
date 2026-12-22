@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -918,9 +919,10 @@ func TestFixReviewOutcome(t *testing.T) {
 		name, report, minSeverity        string
 		batch, guidelines, closed, close bool
 		enqueueStatus                    int
-		quiet, commentFails              bool
+		quiet, commentFails, hook        bool
 	}{
 		{name: "enqueue rejected", enqueueStatus: http.StatusBadRequest},
+		{name: "enqueue rejected with hook", hook: true, enqueueStatus: http.StatusBadRequest},
 		{name: "batch enqueue rejected", batch: true, quiet: true, enqueueStatus: http.StatusBadRequest},
 		{name: "enqueue and comment rejected", guidelines: true, commentFails: true, enqueueStatus: http.StatusBadRequest},
 		{name: "review skipped", enqueueStatus: http.StatusOK, close: true},
@@ -977,6 +979,9 @@ func TestFixReviewOutcome(t *testing.T) {
 				ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
 					if tc.enqueueStatus != 0 {
 						repo.Run("commit", "--allow-empty", "-m", "fix")
+						if tc.hook {
+							repo.WriteHook(githook.GeneratePostCommit())
+						}
 					}
 					return tc.report, nil
 				},
