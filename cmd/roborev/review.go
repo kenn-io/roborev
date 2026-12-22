@@ -320,16 +320,12 @@ Examples:
 				}
 			} else if dirty {
 				// Dirty review - capture uncommitted changes
-				hasChanges, err := gitrepo.HasUncommittedChanges(ctx, root)
-				if err != nil {
-					return fmt.Errorf("check uncommitted changes: %w", err)
-				}
-				if !hasChanges {
-					return fmt.Errorf("no uncommitted changes to review")
-				}
 				dirtyFiles, err = git.GetDirtyFilesChanged(root)
 				if err != nil {
 					return fmt.Errorf("get dirty files: %w", err)
+				}
+				if len(dirtyFiles) == 0 {
+					return fmt.Errorf("no uncommitted changes to review")
 				}
 
 				// Generate dirty diff (includes untracked files).

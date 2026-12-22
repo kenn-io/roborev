@@ -1057,3 +1057,24 @@ func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 	assert.Contains(t, received, "+final finding line\n")
 	assert.Greater(t, len(received), 200*1024)
 }
+
+func TestReviewDirtyIncludesHiddenUntrackedFiles(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	repo.CommitFile("tracked.txt", "initial\n", "initial")
+	repo.Run("config", "status.showUntrackedFiles", "no")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "new.txt"), []byte("new content\n"), 0o600))
+
+	var received string
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DiffContent string `json:"diff_content"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		received = req.DiffContent
+		respondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 1, GitRef: "dirty", Agent: "test", Status: "queued"})
+	})
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--agent", "test")
+	require.NoError(t, err)
+	assert.Contains(t, received, "+++ b/new.txt")
+	assert.Contains(t, received, "+new content\n")
+}
