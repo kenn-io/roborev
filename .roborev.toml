@@ -215,5 +215,6 @@ as a defect; preserving complete requested data is the default.
 """
 
 [ci]
+# Defined only in the CI host's config, so `roborev config validate` and `roborev doctor` report it as undefined elsewhere.
 panel = "ci_astra"
 label = true
