@@ -351,6 +351,12 @@ func UpdateGlobalField(path string, cfg *Config, key string) error {
 
 // UpdateRepoField writes only the requested field and validates the resulting file.
 func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
+	return UpdateRepoFieldChecked(path, cfg, key, nil)
+}
+
+// UpdateRepoFieldChecked checks the exact edited TOML, including explicit zero values,
+// against the original before replacing the file.
+func UpdateRepoFieldChecked(path string, cfg *RepoConfig, key string, check func(*RepoConfig, map[string]any, *RepoConfig, map[string]any) error) error {
 	field, err := FindFieldByTOMLKey(reflect.ValueOf(cfg).Elem(), key)
 	if err != nil {
 		return err
@@ -363,8 +369,18 @@ func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
 	if err != nil {
 		return fmt.Errorf("cannot set %s without losing existing TOML: %w", key, err)
 	}
-	if _, _, err := parseRepoConfig(edited); err != nil {
+	next, raw, err := decodeRepoFile(edited, check != nil)
+	if err != nil {
 		return fmt.Errorf("cannot set %s: %w", key, err)
+	}
+	if check != nil {
+		prev, oldRaw, err := decodeRepoFile(data, true)
+		if err != nil {
+			return err
+		}
+		if err := check(prev, oldRaw, next, raw); err != nil {
+			return err
+		}
 	}
 	return writeRepoFile(path, edited)
 }
