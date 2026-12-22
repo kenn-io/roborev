@@ -37,6 +37,56 @@ func mockCommentHandler(t *testing.T, receivedJobID *int64) http.HandlerFunc {
 	}
 }
 
+func TestCommentEditor(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "editor tools")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	path := filepath.Join(dir, "editor")
+	script := `#!/bin/sh
+if [ "$#" -eq 1 ]; then
+    echo plain > "$1"
+else
+    echo "$1" > "$2"
+fi
+`
+	if runtime.GOOS == "windows" {
+		path += ".cmd"
+		script = `@echo off
+if "%~2"=="" (
+    >"%~1" echo plain
+) else (
+    >"%~2" echo %~1
+)
+`
+	}
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+	quoted := `"` + path + `"`
+	for _, tc := range []struct {
+		name, editor, visual, want string
+	}{
+		{"blank visual", quoted + " --wait", " \t ", "--wait"},
+		{"padded editor path", " " + path + " ", "", "plain"},
+		{"visual takes precedence", quoted + " --wait", " " + quoted + " --visual ", "--visual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("EDITOR", tc.editor)
+			t.Setenv("VISUAL", tc.visual)
+			var body struct {
+				Comment string `json:"comment"`
+			}
+			daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/comment" {
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					w.WriteHeader(http.StatusCreated)
+				}
+			}))
+			cmd := commentCmd()
+			cmd.SetArgs([]string{"--job", "42"})
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, tc.want, body.Comment)
+		})
+	}
+}
+
 func TestCommentClose(t *testing.T) {
 	reviewUUID := uuid.New()
 	for _, tc := range []struct {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"fmt"
@@ -125,10 +126,7 @@ Examples:
 
 			// If no message provided, open editor
 			if message == "" {
-				editor := os.Getenv("EDITOR")
-				if editor == "" {
-					editor = "vim"
-				}
+				editor := cmp.Or(strings.TrimSpace(os.Getenv("VISUAL")), strings.TrimSpace(os.Getenv("EDITOR")), "vim")
 
 				tmpfile, err := os.CreateTemp("", "roborev-comment-*.md")
 				if err != nil {
@@ -137,7 +135,13 @@ Examples:
 				tmpfile.Close()
 				defer os.Remove(tmpfile.Name())
 
-				editorCmd := exec.CommandContext(cmd.Context(), editor, tmpfile.Name())
+				var editorCmd *exec.Cmd
+				// Preserve unquoted executable paths containing spaces.
+				if resolved, lookupErr := exec.LookPath(editor); lookupErr == nil {
+					editorCmd = exec.CommandContext(ctx, resolved, tmpfile.Name())
+				} else {
+					editorCmd = editorCommand(ctx, editor, tmpfile.Name())
+				}
 				editorCmd.Stdin = os.Stdin
 				editorCmd.Stdout = os.Stdout
 				editorCmd.Stderr = os.Stderr
