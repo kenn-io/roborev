@@ -391,18 +391,15 @@ Examples:
 //
 // Inside a git repository, return the main checkout.
 func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return "", fmt.Errorf("resolve path: %w", err)
-	}
-	if err := checkMoveDirectory(abs); err != nil {
+	if err := checkMoveDirectory(p); err != nil {
 		return "", err
 	}
-	root, err := mainCheckoutRoot(ctx, abs)
+	root, err := mainCheckoutRoot(ctx, p)
 	if err != nil {
 		return "", err
 	}
-	return filepath.ToSlash(root), checkMoveDirectory(root)
+	_, err = gitrepo.Root(ctx, root)
+	return filepath.ToSlash(root), err
 }
 
 func checkMoveDirectory(path string) error {

@@ -48,16 +48,27 @@ func TestRepoSymlinkedSubdirectory(t *testing.T) {
 	assert.Equal(t, filepath.ToSlash(repo.Dir), target)
 }
 
-func TestRepoMoveRejectsMissingMainCheckout(t *testing.T) {
+func TestRepoMoveRejectsEmptyPath(t *testing.T) {
+	chdir(t, newTestGitRepo(t).Dir)
+	_, err := resolveMoveTargetPath(t.Context(), "")
+	require.Error(t, err)
+}
+
+func TestRepoMoveRejectsInvalidMainCheckout(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
 	repo.CommitFile("file.txt", "content", "initial")
 	worktree := filepath.Join(t.TempDir(), "linked")
 	repo.Run("worktree", "add", "--detach", worktree)
-	repo.Run("config", "core.worktree", filepath.Join(t.TempDir(), "missing"))
+	main := filepath.Join(t.TempDir(), "missing")
+	repo.Run("config", "core.worktree", main)
 
 	_, err := resolveMoveTargetPath(t.Context(), worktree)
 	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.NoError(t, os.Mkdir(main, 0o755))
+	_, err = resolveMoveTargetPath(t.Context(), worktree)
+	require.Error(t, err)
 }
 
 func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {
