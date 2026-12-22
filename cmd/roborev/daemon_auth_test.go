@@ -199,7 +199,7 @@ func TestAuthEnqueueStopsOnAccessErrors(t *testing.T) {
 		wantWaits  int
 	}{
 		{name: "first probe", denyAt: 1, wantProbes: 1},
-		{name: "final probe", denyAt: 2, wantProbes: 2, wantWaits: 1},
+		{name: "retry probe", denyAt: 2, wantProbes: 2, wantWaits: 1},
 		{name: "enqueue", wantProbes: 1, wantPosts: 1},
 		{name: "config", badConfig: true},
 	} {
