@@ -1749,7 +1749,7 @@ roborev ci review --comment                  # Post results as PR/MR comment
 
 | Flag | Description |
 |------|-------------|
-| `--ref <range>` | Git ref or range to review (default: auto-detect from `GITHUB_REF` or `CI_COMMIT_SHA`) |
+| `--ref <range>` | Git ref or range to review (default: in GitHub Actions, the PR's merge base to its head, from `GITHUB_EVENT_PATH`; in GitLab CI, the [detected range](/docs/integrations/gitlab/)) |
 | `--comment` | Post results as a PR comment (GitHub) or MR note (GitLab) |
 | `--gh-repo <owner/repo>` | GitHub repo (default: `GITHUB_REPOSITORY` env var) |
 | `--gl-repo <group/project>` | GitLab project path, subgroups allowed (default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
