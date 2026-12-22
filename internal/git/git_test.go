@@ -3395,3 +3395,19 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 	assert.Contains(t, string(stdout), "username=synthetic-user")
 	assert.Contains(t, string(stdout), "password=synthetic-password")
 }
+
+func TestUncommittedStateDirtySubmodule(t *testing.T) {
+	source := NewTestRepo(t)
+	source.CommitFile("file.txt", "original\n", "initial")
+	repo := NewTestRepoWithCommit(t)
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", source.Dir, "sub")
+	repo.Run("commit", "-m", "add submodule")
+
+	repo.WriteFile("sub/file.txt", "first edit\n")
+	before, err := UncommittedState(t.Context(), repo.Dir)
+	require.NoError(t, err)
+	repo.WriteFile("sub/file.txt", "second edit\n")
+	after, err := UncommittedState(t.Context(), repo.Dir)
+	require.NoError(t, err)
+	require.NotEqual(t, before, after)
+}

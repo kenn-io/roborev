@@ -1634,8 +1634,8 @@ func UncommittedState(ctx context.Context, repoPath string) (string, error) {
 	var state strings.Builder
 	for _, args := range [][]string{
 		{"status", "--porcelain", "--untracked-files=all"},
-		{"diff", "--no-ext-diff", "--no-textconv"},
-		{"diff", "--cached", "--no-ext-diff", "--no-textconv"},
+		{"diff", "--submodule=diff", "--no-ext-diff", "--no-textconv"},
+		{"diff", "--cached", "--submodule=diff", "--no-ext-diff", "--no-textconv"},
 	} {
 		cmd := newGitCmdContext(ctx, args...)
 		cmd.Dir = repoPath

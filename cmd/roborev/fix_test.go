@@ -931,11 +931,7 @@ func TestFixNoChanges(t *testing.T) {
 			var commentBody []byte
 			_ = newMockDaemonBuilder(t).
 				WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, Closed: &tc.closed}}).
-				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, storage.Review{
-						VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: 99, Output: "Finding",
-					})
-				}).
+				WithReview(99, "Finding").
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
 					writeJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).
@@ -1011,11 +1007,7 @@ func TestProcessFixBatchCommentFailure(t *testing.T) {
 			var closeCalls atomic.Int32
 			_ = newMockDaemonBuilder(t).
 				WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed}}).
-				WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) {
-					writeJSON(w, storage.Review{
-						VerdictBool: testutil.ReviewFixtureVerdict("Finding"), JobID: 99, Output: "Finding",
-					})
-				}).
+				WithReview(99, "Finding").
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
 					writeJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).
