@@ -176,6 +176,7 @@ func TestExtractRepoNameFromIdentity(t *testing.T) {
 		{`local://C:\work/repo`, "repo"},
 		{`local://C:\work\repo\`, "repo"},
 		{"local:///work/repo", "repo"},
+		{"/work/project/.", "project"},
 
 		// Edge cases
 		{"repo.git", "repo"},
