@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"mvdan.cc/sh/v3/syntax"
 
 	"go.kenn.io/roborev/internal/config"
 	roborevgit "go.kenn.io/roborev/internal/git"
@@ -2245,7 +2246,7 @@ func gitInvocation(fields []string, start int) ([]string, int) {
 
 // commandGitDir returns the working directory the commit-producing git invocation
 // in command operates on, honoring that invocation's -C options applied
-// cumulatively and relative to cwd, the way git does. In a chained Bash command it
+// cumulatively after shell directory changes. In a chained Bash command it
 // resolves the same invocation whose subcommand is commit/cherry-pick/revert, not
 // merely the first git token. A -C path is used only when it resolves to an
 // existing directory: shell expansions such as $(...) or ${VAR}, which the hook
@@ -2265,7 +2266,154 @@ func commandGitDir(cwd, command string) string {
 	if !ok {
 		return cwd
 	}
-	return resolveChdirs(cwd, chdirs)
+	return resolveChdirs(commitShellDir(cwd, command), chdirs)
+}
+
+// Use the shell tree only to locate the commit. A syntax error must never
+// prevent the hook from recognizing a command it already tracks.
+func commitShellDir(cwd, command string) string {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return cwd
+	}
+	dirs := shellDirs{dir: cwd}
+	for _, stmt := range file.Stmts {
+		if stmt.Background {
+			continue
+		}
+		var found, unknown, changed bool
+		syntax.Walk(stmt, func(node syntax.Node) bool {
+			if found || unknown {
+				return false
+			}
+			switch cmd := node.(type) {
+			case *syntax.Stmt:
+				return !exitsShell(cmd)
+			case *syntax.Subshell, *syntax.Redirect, nil:
+				return false
+			case *syntax.BinaryCmd:
+				if cmd.Op == syntax.Pipe || cmd.Op == syntax.PipeAll {
+					found = pipesCommit(command, cmd.X) || pipesCommit(command, cmd.Y)
+					return false
+				}
+				// A guard that exits leaves only the left side to reach what follows.
+				unknown = cmd.Op != syntax.AndStmt && (cmd.Op != syntax.OrStmt || !exitsShell(cmd.Y))
+				return !unknown
+			case *syntax.CallExpr:
+				if len(cmd.Args) == 0 {
+					return false
+				}
+				switch cmd.Args[0].Lit() {
+				case "cd", "pushd", "popd":
+					if dirs.change(command, cmd) {
+						changed = cmd.Pos() != stmt.Pos()
+						return false
+					}
+				default:
+					_, found = commitInvocationChdirs(shellFields(command[cmd.Pos().Offset():cmd.End().Offset()]))
+					return false
+				}
+			}
+			unknown = true
+			return false
+		})
+		if found {
+			return dirs.dir
+		}
+		// A conditional change may have been skipped before the next list.
+		if unknown || changed {
+			return cwd
+		}
+	}
+	return cwd
+}
+
+// shellDirs is a shell's working directory and pushd stack.
+type shellDirs struct {
+	dir   string
+	stack []string
+}
+
+// change applies a cd, pushd, or popd and reports whether it could follow it. A
+// directory change that fails in the shell leaves the directory and stack alone.
+func (d *shellDirs) change(command string, call *syntax.CallExpr) bool {
+	if call.Args[0].Lit() == "popd" {
+		if len(call.Args) != 1 || len(d.stack) == 0 {
+			return false
+		}
+		d.dir, d.stack = d.stack[len(d.stack)-1], d.stack[:len(d.stack)-1]
+		return true
+	}
+	if len(call.Args) != 2 {
+		return false
+	}
+	path, ok := literalShellPath(command, call.Args[1])
+	if !ok {
+		return false
+	}
+	next, entered := enterDir(d.dir, path)
+	if entered && call.Args[0].Lit() == "pushd" {
+		d.stack = append(d.stack, d.dir)
+	}
+	d.dir = next
+	return true
+}
+
+// exitsShell reports whether stmt ends the shell, like the guard in
+// `cd dir || exit 1`.
+func exitsShell(stmt *syntax.Stmt) bool {
+	if stmt.Background {
+		return false
+	}
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.Block:
+		return len(cmd.Stmts) > 0 && exitsShell(cmd.Stmts[len(cmd.Stmts)-1])
+	case *syntax.CallExpr:
+		return len(cmd.Args) > 0 && cmd.Args[0].Lit() == "exit"
+	}
+	return false
+}
+
+// pipesCommit reports whether a pipeline segment is itself a commit. It runs in
+// the directory established before the pipeline, while directory changes made by
+// other segments stay in their own subshells.
+func pipesCommit(command string, stmt *syntax.Stmt) bool {
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.BinaryCmd:
+		return (cmd.Op == syntax.Pipe || cmd.Op == syntax.PipeAll) &&
+			(pipesCommit(command, cmd.X) || pipesCommit(command, cmd.Y))
+	case *syntax.CallExpr:
+		_, found := commitInvocationChdirs(shellFields(command[cmd.Pos().Offset():cmd.End().Offset()]))
+		return found
+	}
+	return false
+}
+
+func literalShellPath(command string, word *syntax.Word) (string, bool) {
+	literal := true
+	syntax.Walk(word, func(node syntax.Node) bool {
+		switch node.(type) {
+		case nil, *syntax.Word, *syntax.Lit, *syntax.SglQuoted, *syntax.DblQuoted:
+		default:
+			literal = false
+		}
+		return literal
+	})
+	// Read the original spelling so Windows backslashes survive.
+	raw := command[word.Pos().Offset():word.End().Offset()]
+	paths := shellFields(raw)
+	if !literal || len(paths) != 1 || strings.HasPrefix(paths[0], "-") {
+		return "", false
+	}
+	path := paths[0]
+	if raw == "~" || strings.HasPrefix(raw, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+		path = filepath.Join(home, path[1:])
+	}
+	return path, true
 }
 
 // resolveChdirs folds -C path arguments into a working directory, each resolved
@@ -2281,17 +2429,23 @@ func resolveChdirs(cwd string, chdirs []string) string {
 // existingDir resolves path against base (absolute paths are used as-is) and
 // returns it only when it names an existing directory; otherwise it returns base.
 func existingDir(base, path string) string {
+	dir, _ := enterDir(base, path)
+	return dir
+}
+
+// enterDir is existingDir that also reports whether path named a directory.
+func enterDir(base, path string) (string, bool) {
 	if path == "" {
-		return base
+		return base, false
 	}
 	resolved := path
 	if !filepath.IsAbs(resolved) {
 		resolved = filepath.Join(base, resolved)
 	}
 	if info, err := os.Stat(resolved); err == nil && info.IsDir() {
-		return resolved
+		return resolved, true
 	}
-	return base
+	return base, false
 }
 
 func shellFields(command string) []string {
