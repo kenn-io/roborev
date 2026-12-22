@@ -2535,6 +2535,34 @@ func TestRunFixList(t *testing.T) {
 		assert.Contains(t, out, "roborev fix\n")
 	})
 
+	t.Run("names the type and files of analysis jobs", func(t *testing.T) {
+		files := []string{"a.go", "pkg/b.go"}
+		prefix := analyze.BuildOutputPrefix("refactor", files)
+		_ = newMockDaemonBuilder(t).
+			WithJobs([]storage.ReviewJob{{
+				ID:            43,
+				GitRef:        "refactor",
+				Agent:         "test",
+				Status:        storage.JobStatusDone,
+				JobType:       storage.JobTypeTask,
+				AnalysisType:  "refactor",
+				AnalysisFiles: files,
+				OutputPrefix:  prefix,
+			}}).
+			WithReview(43, prefix+"## Findings\n\nExtract the parsing helper.").
+			Build()
+
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", true, false, false)
+		})
+		require.NoError(t, err)
+
+		assert.Contains(t, out, "Analysis: refactor\n")
+		assert.Contains(t, out, "Files:    a.go, pkg/b.go\n")
+		assert.Contains(t, out, "Summary:  Extract the parsing helper.\n")
+		assert.NotContains(t, out, "Git Ref:")
+	})
+
 	t.Run("no open jobs", func(t *testing.T) {
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{}).

@@ -1052,7 +1052,7 @@ roborev fix --min-severity medium  # Skip low-severity findings
 | `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
 | `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |
 | `--resume-session <id>` | Start fixing in an existing agent session and reuse it across calls |
-| `--list` | List open reviews with details (job ID, ref, branch, agent, verdict) without running any fixes |
+| `--list` | List open reviews with details (job ID, ref or analysis type and files, branch, agent, verdict) without running any fixes |
 | `--newest-first` | Process jobs newest first instead of oldest first |
 | `--min-severity <level>` | Only fix findings at or above this severity (`low`/`medium`/`high`/`critical`) |
 

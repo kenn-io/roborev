@@ -1028,7 +1028,15 @@ func runFixList(
 
 		// Format the output with all available information
 		cmd.Printf("Job #%d\n", id)
-		cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
+		// An analysis job stores its type where a review stores its commit.
+		if job.AnalysisType != "" {
+			cmd.Printf("  Analysis: %s\n", job.AnalysisType)
+			if len(job.AnalysisFiles) > 0 {
+				cmd.Printf("  Files:    %s\n", strings.Join(job.AnalysisFiles, ", "))
+			}
+		} else {
+			cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
+		}
 		if job.Branch != "" {
 			cmd.Printf("  Branch:   %s\n", job.Branch)
 		}
@@ -1045,7 +1053,8 @@ func runFixList(
 		if job.Verdict != nil && *job.Verdict != "" {
 			cmd.Printf("  Verdict:  %s\n", *job.Verdict)
 		}
-		summary := firstLine(review.Output)
+		// The output prefix repeats the file list above.
+		summary := firstLine(strings.TrimPrefix(review.Output, job.OutputPrefix))
 		if summary != "" {
 			cmd.Printf("  Summary:  %s\n", summary)
 		}
