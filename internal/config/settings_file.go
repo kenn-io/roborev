@@ -343,6 +343,22 @@ func UpdateRepoField(path string, cfg *RepoConfig, key string) error {
 	return writeRepoFile(path, edited)
 }
 
+// Leave comments attached to the setting or table immediately below them.
+func repoHeaderEnd(data []byte) int {
+	end := 0
+	for line := range bytes.Lines(data) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 && end > 0 {
+			return end
+		}
+		if len(trimmed) > 0 && trimmed[0] != '#' {
+			return 0
+		}
+		end += len(line)
+	}
+	return end
+}
+
 func editRepoField(data []byte, key string, value any) ([]byte, error) {
 	parts := strings.Split(key, ".")
 	leaf := parts[len(parts)-1]
@@ -356,14 +372,10 @@ func editRepoField(data []byte, key string, value any) ([]byte, error) {
 	parser.Reset(data)
 	var table []string
 	var match repoFieldMatch
-	anchor, depth := 0, 0
+	anchor, depth := repoHeaderEnd(data), 0
 	for parser.NextExpression() {
 		expr := parser.Expression()
 		switch expr.Kind {
-		case unstable.Comment:
-			if len(table) == 0 && len(bytes.TrimSpace(data[anchor:expr.Raw.Offset])) == 0 {
-				anchor = settingsLineEnd(data, int(expr.Raw.Offset))
-			}
 		case unstable.Table, unstable.ArrayTable:
 			table = nodeKeys(expr)
 			if len(table) > depth && len(table) < len(parts) && repoFieldPrefix(table, parts) {

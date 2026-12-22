@@ -1162,7 +1162,7 @@ func TestSetConfigKeyRepoFormats(t *testing.T) {
 	for _, tc := range []struct{ name, original, key, value, want string }{
 		{"case and BOM", "\ufeffAGENT = 'codex'\n", "agent", "test", "AGENT = 'test'\n"},
 		{"table", "[AUTO_DESIGN_REVIEW]\nfuture = 1\n", "auto_design_review.enabled", "false", "[AUTO_DESIGN_REVIEW]\nenabled = false\nfuture = 1\n"},
-		{"header", "# project\r\nfuture = 1\r\n", "agent", "test", "# project\r\nagent = 'test'\r\nfuture = 1\r\n"},
+		{"header", "# project\r\n\r\nfuture = 1\r\n", "agent", "test", "# project\r\nagent = 'test'\r\n\r\nfuture = 1\r\n"},
 		{"ACP", "# project\n", "acp.team bot.command", "goose", "# project\nacp.\"team bot\".command = 'goose'\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

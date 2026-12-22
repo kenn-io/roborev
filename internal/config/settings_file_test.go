@@ -206,3 +206,32 @@ func TestUpdateRepoFieldAmbiguousAgent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, original, string(data))
 }
+
+func TestEditRepoFieldClearAuthor(t *testing.T) {
+	data, err := editRepoField([]byte("FIX_COMMIT_AUTHOR = 'Local <local@example.com>'\n"), "fix_commit_author", "")
+	require.NoError(t, err)
+	cfg, raw, err := parseRepoConfig(data)
+	require.NoError(t, err)
+	author, err := resolveFixCommitAuthor(cfg, &Config{FixCommitAuthor: "Global <global@example.com>"}, raw, nil)
+	require.NoError(t, err)
+	assert.Empty(t, author)
+	assert.True(t, IsKeyInTOMLFile(raw, "fix_commit_author"))
+}
+
+func TestEditRepoFieldLeadingComments(t *testing.T) {
+	for _, tc := range []struct{ header, rest string }{
+		{"", "# about future table\n[future]\n"},
+		{"# file\n", "\n# about future table\n[future]\n"},
+		{"", "# first\n# second\nfuture = true\n"},
+		{"# file\n# policy\n", ""},
+	} {
+		data, err := editRepoField([]byte(tc.header+tc.rest), "agent", "test")
+		require.NoError(t, err)
+		assert.Equal(t, tc.header+"agent = 'test'\n"+tc.rest, string(data))
+	}
+
+	const rest = "# about future table\n[future]\n"
+	data, err := editRepoField([]byte("[acp.bot]\n"+rest), "acp.bot.command", "test")
+	require.NoError(t, err)
+	assert.Equal(t, "[acp.bot]\ncommand = 'test'\n"+rest, string(data))
+}
