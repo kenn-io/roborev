@@ -245,8 +245,8 @@ func TestWorkerIsolatedReviewSurvivesWorktreeRemoval(t *testing.T) {
 	}
 }
 
-func TestCompactSiblingCheckout(t *testing.T) {
-	for _, state := range []string{"duplicate", "missing"} {
+func TestCompactBranchCheckout(t *testing.T) {
+	for _, state := range []string{"caller", "missing"} {
 		t.Run(state, func(t *testing.T) {
 			setupTestEnv(t)
 			repo := testutil.NewGitRepo(t)
@@ -258,10 +258,9 @@ func TestCompactSiblingCheckout(t *testing.T) {
 			var caller string
 			const want = "pending"
 			switch state {
-			case "duplicate":
-				repo.Checkout("feature")
+			case "caller":
 				caller = filepath.Join(t.TempDir(), "caller")
-				repo.Run("worktree", "add", "--force", caller, "feature")
+				repo.Run("worktree", "add", caller, "feature")
 				require.NoError(t, os.WriteFile(filepath.Join(caller, "guard.txt"), []byte(want), 0o644))
 			case "missing":
 				branch = "missing"
