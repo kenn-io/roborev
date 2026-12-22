@@ -52,15 +52,16 @@ func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:parallel
 			status := tc.status
 			_, a, b, sourceID, importedID := importedAttemptNodes(t)
 			startImportedAttempt(t, b, importedID, tc.prompt)
-			if status == JobStatusFailed {
+			switch status {
+			case JobStatusFailed:
 				changed, err := b.DB.FailJob(importedID, "attempt-worker", "Synthetic failure")
 				require.NoError(t, err)
 				require.True(t, changed)
-			} else if status == JobStatusSkipped {
+			case JobStatusSkipped:
 				changed, err := b.DB.SkipJob(t.Context(), importedID, "attempt-worker", "Synthetic skip")
 				require.NoError(t, err)
 				require.True(t, changed)
-			} else {
+			default:
 				require.NoError(t, b.DB.CancelJob(importedID))
 				changed, err := b.DB.ReleaseCanceledJob(importedID, "attempt-worker")
 				require.NoError(t, err)
@@ -75,7 +76,7 @@ func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:parallel
 			assert.Equal(t, status, local.Status)
 			assert.Equal(t, tc.prompt, local.Prompt)
 			_, err = b.DB.GetReviewByJobID(importedID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			require.ErrorIs(t, err, sql.ErrNoRows)
 
 			original, err := a.DB.GetJobByID(sourceID)
 			require.NoError(t, err)
