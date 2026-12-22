@@ -238,7 +238,7 @@ func fakeCodexFixGoal(mode string) error {
 				}
 			}
 			if mode == "commit" {
-				if err := exec.Command("git", "commit", "-am", "Correct calculator").Run(); err != nil {
+				if err := exec.CommandContext(context.Background(), "git", "commit", "-am", "Correct calculator").Run(); err != nil {
 					return err
 				}
 			}

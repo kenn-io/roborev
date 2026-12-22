@@ -457,7 +457,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		}
 		headBefore = ""
 	}
-	before, err := git.WorkingTreeHash(ctx, params.RepoRoot, headBefore)
+	before, err := git.WorkingTreeHash(ctx, params.RepoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check working tree state: %w", err)
 	}
@@ -472,7 +472,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	uncommittedResult := func() (*fixJobResult, error) {
-		after, err := git.WorkingTreeHash(ctx, params.RepoRoot, headBefore)
+		after, err := git.WorkingTreeHash(ctx, params.RepoRoot)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check working tree state: %w", err)
 		}
@@ -1916,7 +1916,7 @@ func buildGenericCommitPromptWithMetadata(metadata config.FixCommitMetadata, fix
 }
 
 func (r *fixJobResult) leaveOpen(minSev string) bool {
-	return r.NoChanges && !(minSev != "" && config.IsMarkerOnlyOutput(r.AgentOutput))
+	return r.NoChanges && (config.SeverityInstruction(minSev) == "" || !config.IsMarkerOnlyOutput(r.AgentOutput))
 }
 
 func buildFixOutcomeResponse(
