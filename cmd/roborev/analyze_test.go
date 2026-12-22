@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -66,6 +67,86 @@ func TestExpandAndReadFilesNestedRepos(t *testing.T) {
 		filepath.Join("sub", "app.go"):    "tracked",
 		filepath.Join("nested", "app.go"): "new",
 	}, files)
+
+	require.NoError(t, os.Remove(filepath.Join(repo.Dir, "sub", ".git")))
+	files, err = expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{filepath.Join("nested", "app.go"): "new"}, files)
+}
+
+func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.WriteFile(".gitignore", "clone/\n")
+	repo.Run("init", "clone")
+	repo.WriteFile("clone/app.go", "private")
+	for _, pattern := range []string{"clone", "*"} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err)
+		assert.NotContains(t, files, filepath.Join("clone", "app.go"), pattern)
+	}
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"clone/app.go"})
+	require.NoError(t, err)
+	assert.Equal(t, "private", files[filepath.Join("clone", "app.go")])
+}
+
+func TestExpandAndReadFilesLeftoverGitFile(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.WriteFile("old/.git", "gitdir: ../missing\n")
+	repo.WriteFile("old/app.go", "app")
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{filepath.Join("old", "app.go"): "app"}, files)
+}
+
+func TestExpandAndReadFilesColon(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("colon in filename")
+	}
+	repo := newTestGitRepo(t)
+	repo.WriteFile(".gitignore", "*.go\n")
+	repo.WriteFile(":private.go", "private")
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"."})
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
+func TestExpandAndReadFilesLinks(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("old/app.go", "app", "add app")
+	repo.WriteFile(".gitignore", "private/\n")
+	repo.WriteFile("private/app.go", "secret")
+	repo.WriteFile("src/app.go", "app")
+	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
+	if err := os.Symlink("src", filepath.Join(repo.Dir, "alias")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.NoError(t, os.Symlink("private", filepath.Join(repo.Dir, "old")))
+	require.NoError(t, os.Symlink(filepath.Join("private", "app.go"), filepath.Join(repo.Dir, "link.go")))
+	for _, pattern := range []string{".", "./...", "alias", "link.go"} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err)
+		switch pattern {
+		case "alias":
+			assert.Equal(t, map[string]string{filepath.Join("alias", "app.go"): "app"}, files)
+		case "link.go":
+			assert.Equal(t, map[string]string{"link.go": "secret"}, files)
+		default:
+			assert.Equal(t, map[string]string{filepath.Join("src", "app.go"): "app"}, files)
+		}
+	}
+}
+
+func TestExpandAndReadFilesPlainLinks(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "data")
+	require.NoError(t, os.WriteFile(target, []byte("secret"), 0600))
+	if err := os.Symlink(target, filepath.Join(dir, "link.go")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Empty(t, files)
 }
 
 func TestExpandAndReadFiles(t *testing.T) {
