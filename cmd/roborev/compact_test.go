@@ -352,10 +352,12 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 		name         string
 		failEnqueue  bool
 		excluded     string
+		unusable     bool
 		wantBranches []string
 		wait         bool
 	}{
 		{name: "excluded branch does not count toward limit", excluded: `["alpha"]`, wantBranches: []string{"beta"}},
+		{name: "unusable eligible review", excluded: `["alpha"]`, unusable: true},
 		{name: "all branches excluded", excluded: `["alpha", "beta"]`},
 		{name: "wait after job failure", wait: true},
 		{name: "quiet partial enqueue", failEnqueue: true},
@@ -370,6 +372,7 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 				{ID: 1, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "alpha", Verdict: &verdict},
 				{ID: 2, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "beta", Verdict: &verdict},
 			}
+			var fetched []int64
 			var enqueued []string
 			var observed []string
 			var completed []string
@@ -396,8 +399,13 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 						JobIDs []int64 `json:"job_ids"`
 					}
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					fetched = append(fetched, req.JobIDs...)
 					results := map[int64]storage.JobWithReview{}
 					for _, n := range req.JobIDs {
+						if tc.unusable && n == 2 {
+							results[n] = storage.JobWithReview{Job: jobs[n-1], Review: &storage.Review{}}
+							continue
+						}
 						id := uuid.New()
 						results[n] = storage.JobWithReview{Job: jobs[n-1], Review: &storage.Review{UUID: &id, StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "source", "verdict": "fail", "findings": []any{map[string]any{"severity": "low", "problem": "issue", "fix": "fix"}}}}}
 					}
@@ -424,7 +432,23 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 				repo.CommitFile(".roborev.toml", "excluded_branches = "+tc.excluded, "exclude branches")
 				var output bytes.Buffer
 				cmd.SetOut(&output)
-				require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, limit: 1, agentName: "test"}))
+				if len(tc.wantBranches) > 0 {
+					require.NoError(t, runCompact(cmd, compactOptions{allBranches: true, dryRun: true}))
+					assert.Contains(t, output.String(), "up to 1 open reviews")
+					output.Reset()
+				}
+				err := runCompact(cmd, compactOptions{allBranches: true, limit: 1, agentName: "test"})
+				if tc.unusable {
+					require.ErrorContains(t, err, "no source reviews could be compacted")
+				} else {
+					require.NoError(t, err)
+				}
+				if tc.unusable || len(tc.wantBranches) > 0 {
+					assert.Equal(t, []int64{2}, fetched)
+				} else {
+					assert.Empty(t, fetched)
+				}
+				assert.NotContains(t, output.String(), "No open jobs found")
 				assert.Equal(t, tc.wantBranches, enqueued)
 				assert.Contains(t, output.String(), `branch "alpha" is excluded`)
 				return

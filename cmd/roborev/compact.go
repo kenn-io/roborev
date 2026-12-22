@@ -354,6 +354,23 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		return nil
 	}
 
+	if opts.allBranches {
+		if cfg, err := config.LoadRepoConfig(roots.worktreeRoot); err == nil && cfg != nil {
+			jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
+				if job.Branch == "" || !slices.Contains(cfg.ExcludedBranches, job.Branch) {
+					return false
+				}
+				if !opts.quiet {
+					cmd.Printf("Skipping job %d: branch %q is excluded\n", job.ID, job.Branch)
+				}
+				return true
+			})
+			if len(jobs) == 0 {
+				return nil
+			}
+		}
+	}
+
 	if opts.limit > 50 && !opts.quiet {
 		cmd.Printf("Warning: --limit=%d may create a very large prompt\n\n", opts.limit)
 	}
@@ -377,7 +394,6 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	}
 	var groups []compactGroup
 	groupIndex := map[string]int{}
-	skippedExcluded := false
 	count := 0
 	for i := 0; i < len(jobIDs) && (opts.limit <= 0 || count < opts.limit); {
 		batchSize := maxBatchFetch
@@ -401,13 +417,6 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 			lineage := branchFilter
 			if opts.allBranches {
 				lineage = jr.job.Branch
-				if lineage != "" && config.IsBranchExcluded(roots.worktreeRoot, lineage) {
-					skippedExcluded = true
-					if !opts.quiet {
-						cmd.Printf("Skipping job %d: branch %q is excluded\n", jr.jobID, lineage)
-					}
-					continue
-				}
 			}
 			idx, ok := groupIndex[lineage]
 			if !ok {
@@ -427,9 +436,6 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		}
 	}
 	if count == 0 {
-		if skippedExcluded {
-			return nil
-		}
 		return fmt.Errorf("no source reviews could be compacted")
 	}
 	if !opts.quiet {
