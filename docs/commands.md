@@ -102,10 +102,10 @@ roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-`fix` runs a foreground agent that can edit and commit code and closes completed
-jobs automatically. Re-review the resulting commit for fresh verification.
-`fix --list` previews work, and `refine` automates repeated review and fix
-cycles.
+`fix` runs a foreground agent that can edit and commit code, and closes the job
+if the agent changes anything. Re-review the resulting commit for fresh
+verification. `fix --list` previews work, and `refine` automates repeated review
+and fix cycles.
 
 ### IDs, repositories and servers
 
@@ -1021,6 +1021,17 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 
 Fix commits follow your post-commit review settings; without the hook,
 `roborev fix` queues an automatic review directly.
+
+`roborev fix` closes a review after the agent makes changes for it. If the agent
+changes nothing, the review stays open with a comment containing the agent's
+report, unless the agent reports that every finding is below the minimum
+severity. A commit, a change to a tracked file (even one with uncommitted
+edits), or adding or removing an untracked file that Git doesn't ignore counts
+as a change. Further edits to files that were already untracked go undetected.
+
+With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
+the agent changes anything, roborev closes every review in that batch, including
+ones whose findings the agent skipped.
 
 ```bash
 roborev fix                        # Fix all open reviews on this branch

@@ -82,7 +82,9 @@ With --goal, Codex can continue across turns until its goal is complete.
 
 The agent runs synchronously in your terminal, streaming output as it
 works. The review output is printed first so you can see what needs
-fixing. When complete, the job is closed.
+fixing. When the agent makes changes, the job is closed. If it changes
+nothing, the job stays open with a comment containing the agent's report,
+unless the agent reports that every finding is below the minimum severity.
 
 With no arguments, discovers and fixes all open completed jobs on the
 current branch.
@@ -454,21 +456,11 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		if !gitrepo.IsUnbornHead(ctx, params.RepoRoot) {
 			return nil, fmt.Errorf("resolve HEAD: %w", err)
 		}
-		// Unborn HEAD (empty repo) - run agent and check outcome
-		agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
-		if agentErr != nil {
-			return nil, fmt.Errorf("fix agent failed: %w", agentErr)
-		}
-		// Check if the agent created the first commit
-		if headAfter, resolveErr := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD"); resolveErr == nil {
-			return &fixJobResult{CommitCreated: true, NewCommitSHA: headAfter, AgentOutput: agentOutput}, nil
-		}
-		// Still no commit - check working tree
-		hasChanges, hcErr := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
-		if hcErr != nil {
-			return nil, fmt.Errorf("failed to check working tree state: %w", hcErr)
-		}
-		return &fixJobResult{NoChanges: !hasChanges, AgentOutput: agentOutput}, nil
+		headBefore = ""
+	}
+	before, err := git.UncommittedState(ctx, params.RepoRoot)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check working tree state: %w", err)
 	}
 
 	agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
@@ -480,10 +472,16 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 
-	// No commit - retry if there are uncommitted changes
-	hasChanges, err := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
-	if err != nil || !hasChanges {
-		return &fixJobResult{NoChanges: (err == nil && !hasChanges), AgentOutput: agentOutput}, nil
+	uncommittedResult := func() (*fixJobResult, error) {
+		after, err := git.UncommittedState(ctx, params.RepoRoot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check working tree state: %w", err)
+		}
+		return &fixJobResult{NoChanges: after == before, AgentOutput: agentOutput}, nil
+	}
+	result, err := uncommittedResult()
+	if err != nil || result.NoChanges || headBefore == "" {
+		return result, err
 	}
 
 	fmt.Fprint(out, "\nNo commit was created. Re-running agent with commit instructions...\n\n")
@@ -532,9 +530,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 
-	// Still no commit - report whether changes remain
-	hasChanges, _ = gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
-	return &fixJobResult{NoChanges: !hasChanges, AgentOutput: agentOutput}, nil
+	return uncommittedResult()
 }
 
 // resolveFixModel determines the model for a fix operation, skipping
@@ -1245,7 +1241,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		result, "`roborev fix` command", fixCfg.FixGuidelines,
 	)
 	recordAndCloseFixJob(
-		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, opts.quiet,
+		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, result.keptState(minSev, job), opts.quiet,
 	)
 
 	return nil
@@ -1410,8 +1406,9 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 }
 
 // processFixBatch fetches reviews for the given job IDs, splits them into
-// batches by prompt size and count, runs each batch as a single agent
-// invocation, and marks the jobs closed when done.
+// batches by prompt size and count, and runs each batch as a single agent
+// invocation. It then closes the batch's jobs, or leaves them open if the
+// agent changed nothing, unless every finding was below the minimum severity.
 func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoRoots, jobIDs []int64, batchSize int, opts fixOptions, tracker *fixSessionTracker) error {
 	if len(jobIDs) == 0 {
 		if !opts.quiet {
@@ -1609,7 +1606,6 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			continue
 		}
 
-		// Mark all jobs in this batch as closed
 		flagLabel := "--batch"
 		if batchSize > 0 {
 			flagLabel = "--batch-size"
@@ -1620,7 +1616,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		for _, e := range batch {
 			recordAndCloseFixJob(
 				ctx, cmd, batchAddr, e.jobID, responseText,
-				cfg.FixGuidelines, opts.quiet,
+				cfg.FixGuidelines, result.keptState(minSev, e.job), opts.quiet,
 			)
 		}
 	}
@@ -1920,12 +1916,24 @@ func buildGenericCommitPromptWithMetadata(metadata config.FixCommitMetadata, fix
 	return autofix.AppendGuidelines(sb.String(), fixGuidelines)
 }
 
+// keptState returns "" if the run should close job. Otherwise it returns the
+// state the job keeps.
+func (r *fixJobResult) keptState(minSev string, job *storage.ReviewJob) string {
+	if !r.NoChanges || (config.SeverityInstruction(minSev) != "" && config.IsMarkerOnlyOutput(r.AgentOutput)) {
+		return ""
+	}
+	if job.Closed != nil && *job.Closed {
+		return "closed"
+	}
+	return "open"
+}
+
 func buildFixOutcomeResponse(
 	result *fixJobResult, commandLabel, fixGuidelines string,
 ) string {
-	policyAware := strings.TrimSpace(fixGuidelines) != ""
+	includeReport := result.NoChanges || strings.TrimSpace(fixGuidelines) != ""
 	status := "Fix applied"
-	if policyAware {
+	if includeReport {
 		switch {
 		case result.CommitCreated:
 			status = "Changes applied"
@@ -1940,7 +1948,7 @@ func buildFixOutcomeResponse(
 	if result.CommitCreated {
 		response += fmt.Sprintf(" (commit: %s)", gitrepo.ShortSHA(result.NewCommitSHA))
 	}
-	if policyAware {
+	if includeReport {
 		if report := strings.TrimSpace(result.AgentOutput); report != "" {
 			response += "\n\nAgent report:\n" + report
 		}
@@ -1951,7 +1959,7 @@ func buildFixOutcomeResponse(
 func buildBatchFixOutcomeResponse(
 	result *fixJobResult, commandLabel, fixGuidelines string,
 ) string {
-	if strings.TrimSpace(fixGuidelines) == "" {
+	if result.NoChanges || strings.TrimSpace(fixGuidelines) == "" {
 		return buildFixOutcomeResponse(result, commandLabel, fixGuidelines)
 	}
 
@@ -1972,7 +1980,7 @@ func recordAndCloseFixJob(
 	jobID int64,
 	responseText string,
 	fixGuidelines string,
-	quiet bool,
+	keptState string, quiet bool,
 ) {
 	if err := addJobResponse(ctx, serverAddr, jobID, "roborev-fix", responseText); err != nil {
 		if !quiet {
@@ -1981,6 +1989,13 @@ func recordAndCloseFixJob(
 		if strings.TrimSpace(fixGuidelines) != "" {
 			return
 		}
+	}
+
+	if keptState != "" {
+		if !quiet {
+			cmd.Printf("Job %d left %s\n", jobID, keptState)
+		}
+		return
 	}
 
 	if err := markJobClosed(ctx, serverAddr, jobID); err != nil {

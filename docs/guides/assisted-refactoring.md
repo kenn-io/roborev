@@ -138,11 +138,12 @@ review. This is a one-shot fix. For an iterative loop with re-review, see
 To require the fix agent to verify suggestions rather than apply them blindly,
 set global [`fix_guidelines`](/docs/configuration/#fix-guidelines). The policy
 reaches direct fixes, batch fixes, fix commit retries, and `refine`, including
-refine planning. It does not change the separate `analyze --fix` workflow. When
-the fix agent intentionally leaves a finding unchanged, the job records the
-no-change outcome and the agent's explanation before it closes. A policy-aware
-batch records a neutral batch outcome and preserves the agent's fixed or skipped
-disposition for every job ID.
+refine planning. It does not change the separate `analyze --fix` workflow. If
+`roborev fix` changes nothing because the agent declined the findings, the
+review stays open with the agent's explanation. If you agree, close it with
+`roborev job close <job_id>`. A policy-aware batch that makes changes records a
+neutral batch outcome and preserves the agent's fixed or skipped disposition for
+every job ID.
 
 Use `--batch` to concatenate multiple reviews into a single prompt so the agent
 sees all findings at once. This is faster and gives the agent more context to
@@ -205,7 +206,9 @@ Or batch them into a single agent prompt for faster, more coordinated fixes:
 roborev fix --batch 42 43 44
 ```
 
-When complete, the agent commits its changes and the jobs are closed.
+If the agent makes any changes, roborev closes every job in the batch, including
+jobs whose findings it skipped. If it changes nothing, they all stay open,
+unless the agent reports that every finding is below the minimum severity.
 
 ### Batch Analyze, Then Fix
 

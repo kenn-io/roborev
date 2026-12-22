@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,21 +30,21 @@ func TestFixGoalReviewClosure(t *testing.T) {
 		name       string
 		mode       string
 		args       []string
-		wantClosed []int64
 		wantCalls  []string
 		wantErr    string
 		startDirty bool
 		wantDirty  bool
+		wantClosed []int64
 	}{
-		{name: "completed", mode: "complete", args: []string{"1"}, wantClosed: []int64{1}, wantCalls: []string{"thread/start"}},
+		{name: "completed", mode: "commit", args: []string{"1"}, wantCalls: []string{"thread/start"}, wantClosed: []int64{1}},
 		{name: "already passing", mode: "complete", args: []string{"2"}},
 		{
-			name: "completed mixed batch", mode: "complete", args: []string{"--batch", "1", "2", "3"},
+			name: "completed mixed batch", mode: "commit", args: []string{"--batch", "1", "2", "3"},
 			wantClosed: []int64{1, 3}, wantCalls: []string{"thread/start"},
 		},
 		{
 			name: "resumed fix uses the fix objective", mode: "resume", args: []string{"--resume", "1", "3"},
-			wantClosed: []int64{1, 3}, wantCalls: []string{"thread/start", "thread/resume"},
+			wantCalls: []string{"thread/start", "thread/resume"},
 		},
 		{
 			name: "failed turn", mode: "failed", args: []string{"1"},
@@ -230,8 +232,13 @@ func fakeCodexFixGoal(mode string) error {
 			}
 			result = goal(req.Params.Status)
 		case "turn/start":
-			if mode == "edit-blocked" || (mode == "retry" || mode == "retry-limited") && !resuming {
+			if mode == "commit" || mode == "edit-blocked" || (mode == "retry" || mode == "retry-limited") && !resuming {
 				if err := os.WriteFile("calculator.txt", []byte("corrected\n"), 0o600); err != nil {
+					return err
+				}
+			}
+			if mode == "commit" {
+				if err := exec.CommandContext(context.Background(), "git", "commit", "-am", "Correct calculator").Run(); err != nil {
 					return err
 				}
 			}

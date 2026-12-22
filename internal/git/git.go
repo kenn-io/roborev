@@ -1629,6 +1629,25 @@ func GetRangeDiffCtx(
 	return string(out), nil
 }
 
+// UncommittedState returns Git's status and unstaged and staged diffs for comparison.
+func UncommittedState(ctx context.Context, repoPath string) (string, error) {
+	var state strings.Builder
+	for _, args := range [][]string{
+		{"status", "--porcelain", "--untracked-files=all"},
+		{"diff", "--submodule=diff", "--no-ext-diff", "--no-textconv"},
+		{"diff", "--cached", "--submodule=diff", "--no-ext-diff", "--no-textconv"},
+	} {
+		cmd := newGitCmdContext(ctx, args...)
+		cmd.Dir = repoPath
+		out, err := gitOutput(cmd)
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w", args[0], err)
+		}
+		state.Write(out)
+	}
+	return state.String(), nil
+}
+
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
