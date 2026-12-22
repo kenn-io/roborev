@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gittest "go.kenn.io/kit/git/test"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -737,6 +738,16 @@ func TestDetectGitRefForForge_UsesForgeSpecificEnv(t *testing.T) {
 	glRef, _, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, "glbase..glhead", glRef)
+}
+
+func TestTrustedCIRepoConfigRefSHA256Root(t *testing.T) {
+	repo := gittest.NewRepo(t, gittest.Options{InitArgs: []string{"init", "--object-format=sha256"}, ConfigureUser: true})
+	repo.Run("commit", "--allow-empty", "-m", "root")
+	tree := repo.Run("rev-parse", "HEAD^{tree}")
+
+	got, err := trustedCIRepoConfigRef(t.Context(), repo.Root, "HEAD")
+	require.NoError(t, err)
+	assert.Equal(t, tree, got)
 }
 
 func TestTrustedCIRepoConfigRefUsesPreReviewCommit(t *testing.T) {
