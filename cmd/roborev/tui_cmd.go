@@ -11,8 +11,6 @@ import (
 
 func tuiCmd() *cobra.Command {
 	var addr string
-	var repoFilter string
-	var branchFilter string
 	var controlSocket string
 	var noQuit bool
 
@@ -62,31 +60,15 @@ to the current branch. Use = syntax for explicit values:
 				return fmt.Errorf("remote TUI is unavailable; use list and show --job")
 			}
 
-			if cmd.Flags().Changed("repo") {
-				resolved, err := resolveRepoFlag(cmd.Context(), repoFilter)
-				if err != nil {
-					return fmt.Errorf("--repo: %w", err)
-				}
-				repoFilter = resolved
-			}
-			if cmd.Flags().Changed("branch") {
-				branchRepo := "."
-				if repoFilter != "" {
-					branchRepo = repoFilter
-				}
-				resolved, err := resolveBranchFlag(
-					cmd.Context(), branchFilter, branchRepo,
-				)
-				if err != nil {
-					return fmt.Errorf("--branch: %w", err)
-				}
-				branchFilter = resolved
+			repo, branch, err := resolveTUIFilters(cmd)
+			if err != nil {
+				return err
 			}
 
 			return tui.Run(cmd.Context(), tui.Config{
 				Endpoint:      ep,
-				RepoFilter:    repoFilter,
-				BranchFilter:  branchFilter,
+				RepoFilter:    repo,
+				BranchFilter:  branch,
 				ControlSocket: controlSocket,
 				NoQuit:        noQuit,
 			})
@@ -97,13 +79,13 @@ to the current branch. Use = syntax for explicit values:
 		&addr, "addr", "",
 		"daemon address (default: auto-detect)",
 	)
-	cmd.Flags().StringVar(
-		&repoFilter, "repo", "",
+	cmd.Flags().String(
+		"repo", "",
 		"lock filter to a repo (default: current repo)",
 	)
 	cmd.Flag("repo").NoOptDefVal = "."
-	cmd.Flags().StringVar(
-		&branchFilter, "branch", "",
+	cmd.Flags().String(
+		"branch", "",
 		"lock filter to a branch (default: current branch)",
 	)
 	cmd.Flag("branch").NoOptDefVal = "HEAD"
@@ -117,4 +99,29 @@ to the current branch. Use = syntax for explicit values:
 	)
 
 	return cmd
+}
+
+func resolveTUIFilters(cmd *cobra.Command) (string, string, error) {
+	flags := cmd.Flags()
+	var repo, branch string
+	var err error
+	branchRepo := "."
+	if flags.Changed("repo") {
+		path := flags.Lookup("repo").Value.String()
+		repo, err = resolveRepoFlag(cmd.Context(), path)
+		if err != nil {
+			return "", "", fmt.Errorf("--repo: %w", err)
+		}
+		// Only an explicit path should move branch detection out of the current worktree.
+		if path != "." && path != "" {
+			branchRepo = repo
+		}
+	}
+	if flags.Changed("branch") {
+		branch, err = resolveBranchFlag(cmd.Context(), flags.Lookup("branch").Value.String(), branchRepo)
+		if err != nil {
+			return "", "", fmt.Errorf("--branch: %w", err)
+		}
+	}
+	return repo, branch, nil
 }
