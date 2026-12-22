@@ -1222,12 +1222,12 @@ for that branch again until you close those reviews.
 A fixed or false-positive decision must cite a file, a line range and an exact
 quote. After the agent answers, roborev reads the file from the same code. A
 matching quote shows the agent read that code but does not prove its conclusion
-is right. The check ignores CRLF and LF line-ending differences, and evidence on any other decision
-is checked the same way. A decision with no reason, a missing or mismatched
-quote, an unknown outcome, a malformed entry, or more than one decision for the
-same finding leaves that finding unresolved; other decisions in the same
-response still apply. A rejected decision's evidence is discarded, so the
-summary and `check` never cite a reference that did not resolve.
+is right. The check ignores CRLF and LF line-ending differences, and evidence on
+any other decision is checked the same way. A decision with no reason, a missing
+or mismatched quote, an unknown outcome, a malformed entry, or more than one
+decision for the same finding leaves that finding unresolved; other decisions in
+the same response still apply. A rejected decision's evidence is discarded, so
+the summary and `check` never cite a reference that did not resolve.
 
 A duplicate must name a valid or unresolved original as its survivor; a
 duplicate of itself, of another duplicate, or of a dismissed finding stays
