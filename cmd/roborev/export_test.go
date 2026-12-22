@@ -646,6 +646,28 @@ func TestExportReviewsCmdPreservesAdditiveFieldsAndNestedDocument(t *testing.T) 
 	assert.InDelta(t, 42, sub["extra_subagent_field"], 0)
 }
 
+func TestExportReviewsCmdRejectsEmptyCursor(t *testing.T) {
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
+			assert.Fail(t, "empty cursor reached the daemon")
+			writeExportTestPage(t, w, "", false, new("cursor-1"), nil)
+		}},
+	})
+
+	for _, args := range [][]string{{"--cursor", ""}, {"--cursor="}} {
+		var out, diagnostics bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&diagnostics)
+
+		code := executeCLI(root, append([]string{"export", "reviews"}, args...))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, diagnostics.String(), "invalid export cursor")
+		assert.Empty(t, out.String())
+	}
+}
+
 func TestExportReviewsCmdPropagatesCursorErrors(t *testing.T) {
 	NewMockDaemon(t, MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/reviews": func(w http.ResponseWriter, r *http.Request) {
