@@ -18,6 +18,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -81,7 +82,7 @@ Examples:
 			} else {
 				// A numeric ref can also be a Git object.
 				if root, err := gitrepo.Root(ctx, "."); err == nil {
-					if resolved, err := gitrepo.Resolve(ctx, root, ref); err == nil {
+					if resolved, err := git.ResolveCommitCtx(ctx, root, ref); err == nil {
 						sha = resolved
 					}
 				}

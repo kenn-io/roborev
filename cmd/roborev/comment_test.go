@@ -242,3 +242,22 @@ func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	require.ErrorContains(t, cmd.Execute(), "invalid UTF-8")
 }
+
+func TestCommentAnnotatedTag(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("file.txt", "content", "first")
+	repo.Run("tag", "-a", "v1", "-m", "release")
+	chdir(t, repo.Dir)
+
+	var body struct{ SHA string }
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/comment", r.URL.Path)
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		w.WriteHeader(http.StatusCreated)
+		assert.NoError(t, json.NewEncoder(w).Encode(storage.Response{ID: 1}))
+	}))
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"v1", "msg"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, sha, body.SHA)
+}

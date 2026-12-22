@@ -148,6 +148,16 @@ func TestWaitArgValidationWithoutDaemon(t *testing.T) {
 	require.ErrorContains(t, err, "invalid git ref")
 }
 
+func TestWaitMissingLocalCommit(t *testing.T) {
+	const sha = "abcdef0123456789abcdef0123456789abcdef01"
+	newWaitEnv(t, newWaitMockHandler(mockConfig{}))
+	for _, args := range [][]string{{sha}, {"--sha", sha}} {
+		out, err := runWait(t, args...)
+		require.Error(t, err)
+		assert.Contains(t, out, "No job found for "+sha)
+	}
+}
+
 func TestWait_Scenarios(t *testing.T) {
 	setupFastPolling(t)
 
@@ -618,6 +628,34 @@ func TestWaitFoldedFindings(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, out, "nit problem")
 			assert.Contains(t, out, "rare problem")
+		})
+	}
+}
+
+func TestWaitAnnotatedTags(t *testing.T) {
+	for _, tags := range [][]string{{"v1"}, {"v1", "v2"}} {
+		t.Run(tags[len(tags)-1], func(t *testing.T) {
+			setupFastPolling(t)
+			var lookups []string
+			env := newWaitEnv(t, newWaitMockHandler(mockConfig{
+				Jobs:   []storage.ReviewJob{{ID: 1, Status: "done"}},
+				Review: &storage.Review{JobID: 1, VerdictBool: testutil.ReviewFixtureVerdict("No issues found.")},
+				OnJobsQuery: func(r *http.Request) {
+					if ref := r.URL.Query().Get("git_ref"); ref != "" {
+						lookups = append(lookups, ref)
+					}
+				},
+			}))
+			env.repo.Run("tag", "-a", "v1", "-m", "first")
+			want := []string{env.sha}
+			if len(tags) == 2 {
+				want = append(want, env.repo.CommitFile("second.txt", "second", "second"))
+				env.repo.Run("tag", "-a", "v2", "-m", "second")
+			}
+
+			_, err := runWait(t, tags...)
+			require.NoError(t, err)
+			assert.Equal(t, want, lookups)
 		})
 	}
 }

@@ -9,6 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+
+	"go.kenn.io/roborev/internal/git"
 )
 
 func waitCmd() *cobra.Command {
@@ -83,6 +85,7 @@ Examples:
 			// Resolve the target to a job ID (local validation first,
 			// daemon contact deferred until actually needed)
 			var jobID int64
+			var sha string
 			var ref string // git ref to resolve via findJobForCommit
 
 			if shaFlag != "" {
@@ -99,7 +102,8 @@ Examples:
 				} else {
 					// Try to resolve as git ref first (handles numeric SHAs like "123456")
 					if repoRoot, err := gitrepo.Root(ctx, "."); err == nil {
-						if _, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
+						if resolved, err := resolveWaitRef(ctx, repoRoot, arg); err == nil {
+							sha = resolved
 							ref = arg
 						}
 					}
@@ -117,10 +121,9 @@ Examples:
 			}
 
 			// Validate git ref before contacting daemon
-			var sha string
-			if ref != "" {
+			if ref != "" && sha == "" {
 				repoRoot, _ := gitrepo.Root(ctx, ".")
-				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
+				resolved, err := resolveWaitRef(ctx, repoRoot, ref)
 				if err != nil {
 					return withHint(invalidValue(fmt.Errorf("invalid git ref: %s", ref)), "check the ref and commit first if the repository has no commits, or pass a job ID: roborev wait --job 42")
 				}
@@ -178,6 +181,18 @@ Examples:
 	return cmd
 }
 
+func resolveWaitRef(ctx context.Context, root, ref string) (string, error) {
+	sha, err := gitrepo.Resolve(ctx, root, ref)
+	if err != nil {
+		return "", err
+	}
+	// Peel annotated tags, but keep full SHAs known only to the daemon.
+	if commit, err := git.ResolveCommitCtx(ctx, root, sha); err == nil {
+		return commit, nil
+	}
+	return sha, nil
+}
+
 // resolvedArg holds locally-validated arg data before daemon contact.
 type resolvedArg struct {
 	jobID int64  // set if arg is a numeric job ID
@@ -208,7 +223,7 @@ func waitMultiple(
 			// Try git ref first
 			var sha string
 			if repoRoot != "" {
-				if s, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
+				if s, err := resolveWaitRef(ctx, repoRoot, arg); err == nil {
 					sha = s
 				}
 			}
