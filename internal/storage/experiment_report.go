@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"go.kenn.io/roborev/internal/agentname"
@@ -28,6 +29,50 @@ type ExperimentReportOptions struct {
 	Since       *time.Time
 	Until       *time.Time
 	MinSubjects int
+}
+
+var (
+	ErrExperimentSince   = errors.New("since must be an RFC3339 timestamp")
+	ErrExperimentUntil   = errors.New("until must be an RFC3339 timestamp")
+	ErrExperimentBounds  = errors.New("since must not be after until")
+	ErrExperimentMinimum = errors.New("min_subjects must be a positive integer")
+)
+
+// ParseExperimentReportOptions treats nil as omitted and rejects explicit empty values.
+func ParseExperimentReportOptions(since, until, minimum *string) (ExperimentReportOptions, error) {
+	var opts ExperimentReportOptions
+	for _, bound := range []struct {
+		raw     *string
+		dest    **time.Time
+		invalid error
+	}{{since, &opts.Since, ErrExperimentSince}, {until, &opts.Until, ErrExperimentUntil}} {
+		if bound.raw != nil {
+			parsed, err := time.Parse(time.RFC3339, *bound.raw)
+			if err != nil {
+				return ExperimentReportOptions{}, bound.invalid
+			}
+			*bound.dest = new(parsed.UTC())
+		}
+	}
+	if minimum != nil {
+		n, err := strconv.Atoi(*minimum)
+		if err != nil || n <= 0 {
+			return ExperimentReportOptions{}, ErrExperimentMinimum
+		}
+		opts.MinSubjects = n
+	}
+	return opts, nil
+}
+
+// Validate checks the cohort bounds and allows zero for the default minimum.
+func (opts ExperimentReportOptions) Validate() error {
+	if opts.MinSubjects < 0 {
+		return ErrExperimentMinimum
+	}
+	if opts.Since != nil && opts.Until != nil && opts.Since.After(*opts.Until) {
+		return ErrExperimentBounds
+	}
+	return nil
 }
 
 type ExperimentReport struct {
@@ -208,7 +253,7 @@ type experimentReportPanelPlan struct {
 // GetExperimentReport reads attribution and current retained attempts in one
 // database snapshot. Retries can replace earlier status, timing and spend.
 func (db *DB) GetExperimentReport(ctx context.Context, id string, opts ExperimentReportOptions) (*ExperimentReport, error) {
-	if opts.MinSubjects < 0 || (opts.Since != nil && opts.Until != nil && opts.Since.After(*opts.Until)) {
+	if opts.Validate() != nil {
 		return nil, ErrInvalidExperimentReportOptions
 	}
 	if opts.MinSubjects == 0 {

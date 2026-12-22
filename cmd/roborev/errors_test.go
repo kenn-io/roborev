@@ -72,6 +72,11 @@ func TestCLIUsageRecovery(t *testing.T) {
 		{[]string{"config", "set", "foo"}, 2, "roborev config set --help"},
 		{[]string{"signing-init"}, 2, "roborev signing-init --help"},
 		{[]string{"snooze", "off", "--duration", "1h"}, 2, "roborev snooze --help"},
+		{[]string{"review", "--wait", "--reasoning", "bogus"}, 4, "--reasoning"},
+		{[]string{"review", "--wait", "--min-severity", "bogus"}, 4, "--min-severity"},
+		{[]string{"review", "--local", "--reasoning", "bogus"}, 4, "--reasoning"},
+		{[]string{"review", "--local", "--min-severity", "bogus"}, 4, "--min-severity"},
+		{[]string{"review", "--type", "goal", "--min-severity", "bogus"}, 2, "goal review does not support --min-severity"},
 		{[]string{"review", "--branch", "--dirty"}, 2, "roborev review --help"},
 		{[]string{"fix", "--list", "--batch"}, 2, "roborev fix --help"},
 		{[]string{"wait", "--sha", "HEAD", "42"}, 2, "roborev wait --help"},
@@ -191,6 +196,24 @@ func TestCLIJSONBuffersDiagnostics(t *testing.T) {
 	}
 }
 
+func TestQuietReviewOutsideRepo(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	testenv.SetDataDir(t)
+	dir := t.TempDir()
+	testutil.NonGitDir(t, dir)
+	t.Chdir(dir)
+	for _, flag := range []string{"--reasoning", "--min-severity"} {
+		t.Run(flag, func(t *testing.T) {
+			root := newRootCmd()
+			var output strings.Builder
+			root.SetOut(&output)
+			root.SetErr(&output)
+			assert.Equal(t, 0, executeCLI(root, []string{"review", "--quiet", flag, "bogus"}))
+			assert.Empty(t, output.String())
+		})
+	}
+}
+
 func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
@@ -231,6 +254,10 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 		{[]string{"export", "reviews", "--profile", "invalid"}, 4, "roborev export reviews --help"},
 		{[]string{"export", "reviews", "--cursor", "opaque", "--since", "2026-01-01"}, 2, "roborev export reviews --help"},
 		{[]string{"init", "--no-daemon"}, 4, "git init"},
+		{[]string{"report", "experiment", "x-v1", "--since", "2026-01-01"}, 4, "--since must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"},
+		{[]string{"report", "experiment", "x-v1", "--until="}, 4, "--until must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"},
+		{[]string{"report", "experiment", "x-v1", "--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}, 4, "--since must not be after --until"},
+		{[]string{"report", "experiment", "x-v1", "--min-subjects", "0"}, 4, "--min-subjects must be a positive integer"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			root := newRootCmd()
@@ -333,7 +360,7 @@ func TestCLIJSONErrorsAcrossCommands(t *testing.T) {
 	}
 }
 
-func TestCLIJobListStatusErrorsJSON(t *testing.T) {
+func TestCLIInputErrorsJSON(t *testing.T) {
 	isolateCLIErrorGlobals(t)
 	testenv.SetDataDir(t)
 	for _, tc := range []struct {
@@ -344,6 +371,11 @@ func TestCLIJobListStatusErrorsJSON(t *testing.T) {
 		{[]string{"job", "list", "--json", "--status", "cancelled"}, 4, "validation"},
 		{[]string{"job", "list", "--json", "--status", "queued", "--status", "running"}, 2, "usage"},
 		{[]string{"job", "list", "--json", "queued"}, 2, "usage"},
+		{[]string{"report", "summary", "--json", "--by", "member"}, 2, "usage"},
+		{[]string{"report", "summary", "--json", "--findings", "--by", "bogus"}, 4, "validation"},
+		{[]string{"report", "summary", "--json", "--findings", "--min-samples", "0"}, 4, "validation"},
+		{[]string{"report", "experiment", "x-v1", "--json", "--since", "2026-01-01"}, 4, "validation"},
+		{[]string{"report", "experiment", "x-v1", "--json", "--min-subjects", "0"}, 4, "validation"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			root := newRootCmd()
