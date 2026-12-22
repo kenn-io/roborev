@@ -17,8 +17,10 @@ if [[ ${1:-} == --shard ]]; then
   shift 6
   tests=$("$binary" -test.list '^(Test|Example|Fuzz)' | grep -E '^(Test|Example|Fuzz)' |
     awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|')
-  "$binary" -test.v=test2json -test.timeout=10m -test.shuffle=on \
-    "-test.run=^($tests)\$" ${1:+"$1"} 2>&1 | "$test2json" -t -p "$package"
+  # A binary can print PASS and still exit 1, so report a failed exit as FAIL.
+  { "$binary" -test.v=test2json -test.timeout=10m -test.shuffle=on \
+    "-test.run=^($tests)\$" ${1:+"$1"} 2>&1 || { echo FAIL; false; }; } |
+    "$test2json" -t -p "$package"
   exit
 fi
 

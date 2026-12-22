@@ -264,7 +264,8 @@ and in the merge queue instead:
 
 - race detection and coverage
 - Windows and macOS tests
-- tests behind the `integration` build tag, which start real daemons and services
+- tests behind the `integration` build tag, which start real daemons and
+    services
 - PostgreSQL tests
 
 CodeQL runs on main and weekly.
