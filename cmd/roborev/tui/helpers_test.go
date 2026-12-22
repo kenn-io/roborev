@@ -21,6 +21,18 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
+	t.Parallel()
+	text := "Expected Array<User>, got Promise<User>. Close <div> before `</main>`.\n\n" +
+		"<section>Details</section>\n\n```\nList<Item>\n```\n\n<https://example.org/types>"
+	lines := renderMarkdownLines(text, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
+	got := strings.Join(lines, "\n")
+	for _, want := range []string{"Array<User>", "Promise<User>", "<div>", "</main>", "<section>Details</section>", "List<Item>", "https://example.org/types"} {
+		assert.Contains(t, got, want)
+	}
+	assert.NotContains(t, got, "<https://")
+}
+
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
 	t.Parallel()
 	// Verify that single newlines in plain text are preserved (not collapsed into one paragraph)

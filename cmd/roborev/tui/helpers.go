@@ -2,17 +2,22 @@ package tui
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/glamour/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"github.com/muesli/termenv"
 	"github.com/rivo/uniseg"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
+	"github.com/yuin/goldmark/util"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
@@ -693,20 +698,29 @@ func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gans
 	// Truncate long lines before glamour so they don't get word-wrapped.
 	// Use maxWidth (terminal width) so content fills the available space.
 	text = truncateLongLines(text, maxWidth, tabWidth)
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(glamourStyle),
-		glamour.WithWordWrap(wrapWidth),
-		glamour.WithPreservedNewLines(),
-	)
-	if err != nil {
-		return sanitizeLines(wrapText(text, wrapWidth))
+	// Use Glamour's Markdown setup without raw HTML parsing. In reviews,
+	// <User> in Promise<User> and literal tags are part of the message.
+	isHTML := func(p util.PrioritizedValue) bool {
+		return p.Value == parser.NewHTMLBlockParser() || p.Value == parser.NewRawHTMLParser()
 	}
-	out, err := r.Render(text)
-	if err != nil {
+	p := parser.NewParser(
+		parser.WithBlockParsers(slices.DeleteFunc(parser.DefaultBlockParsers(), isHTML)...),
+		parser.WithInlineParsers(slices.DeleteFunc(parser.DefaultInlineParsers(), isHTML)...),
+		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
+		parser.WithAutoHeadingID(),
+	)
+	ansi := gansi.NewRenderer(gansi.Options{Styles: glamourStyle, WordWrap: wrapWidth, PreserveNewLines: true})
+	md := goldmark.New(
+		goldmark.WithParser(p),
+		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+		goldmark.WithRenderer(renderer.NewRenderer(renderer.WithNodeRenderers(util.Prioritized(ansi, 100)))),
+	)
+	var out strings.Builder
+	if err := md.Convert([]byte(text), &out); err != nil {
 		return sanitizeLines(wrapText(text, wrapWidth))
 	}
 	noColor := colorProfile == termenv.Ascii
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
 	for i, line := range lines {
 		line = stripTrailingPadding(line, noColor)
 		line = sanitizeEscapes(line)
