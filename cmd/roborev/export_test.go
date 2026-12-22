@@ -869,7 +869,7 @@ func TestExportCmdsRetryLaterPageCursorRejection(t *testing.T) {
 	}
 }
 
-func TestExportCmdsRejectEmptyLowerBounds(t *testing.T) {
+func TestExportCmdsRejectEmptyBounds(t *testing.T) {
 	var calls atomic.Int32
 	routes := map[string]http.HandlerFunc{}
 	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
@@ -881,9 +881,12 @@ func TestExportCmdsRejectEmptyLowerBounds(t *testing.T) {
 
 	for _, tc := range []struct{ name, flag string }{
 		{"reviews", "since"},
+		{"reviews", "until"},
 		{"reviews", "updated-since"},
 		{"ci-metrics", "since"},
+		{"ci-metrics", "until"},
 		{"ci-costs", "since"},
+		{"ci-costs", "until"},
 	} {
 		flag := "--" + tc.flag
 		for _, args := range [][]string{{flag, ""}, {flag + "="}, {flag, " "}} {

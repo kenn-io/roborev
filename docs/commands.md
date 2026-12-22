@@ -552,7 +552,7 @@ roborev export reviews --updated-since 2026-07-01T00:00:00Z
 | `--profile content\|metadata` | Export profile. `content` is the default |
 | `--schema-version <n>` | Export schema version to request (supported: `2`). Omit to use the connected daemon's current default (`2`); consumers requiring stability across upgrades should pass `--schema-version 2` explicitly |
 | `--since <time>` | Inclusive `completed_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
-| `--until <time>` | Exclusive `completed_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD` |
+| `--until <time>` | Exclusive `completed_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--closed-only` | Include only reviews you have marked resolved |
 | `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor`. Cannot be empty |
@@ -784,7 +784,7 @@ roborev export ci-metrics --legacy
 |------|-------------|
 | `--format json` | Output format. JSON is the only supported format and the default |
 | `--since <time>` | Inclusive `posted_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
-| `--until <time>` | Exclusive `posted_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD` |
+| `--until <time>` | Exclusive `posted_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--limit <n>` | Maximum panels to emit |
 | `--legacy` | Export the frozen pre-panel CI era as a one-time backfill instead of panel runs |
@@ -834,7 +834,7 @@ roborev export ci-costs --legacy
 |------|-------------|
 | `--format json` | Output format. JSON is the only supported format and the default |
 | `--since <time>` | Inclusive `finished_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
-| `--until <time>` | `finished_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day |
+| `--until <time>` | `finished_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--limit <n>` | Maximum jobs to emit |
 | `--legacy` | Export the frozen pre-panel CI era as a one-time backfill instead of panel jobs |

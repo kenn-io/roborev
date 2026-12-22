@@ -46,7 +46,7 @@ idempotent consumer to pick up late prices. Use --cursor with the next_cursor
 value from a previous export. The cursor retains the original time bounds and
 cannot be used with --since or --until.
 
-An empty --since, or one later than --until, is an error.
+An empty --since or --until, or a --since later than --until, is an error.
 
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its job was rerun or removed. Discard it and backfill with
@@ -59,7 +59,7 @@ Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
 				return err
 			}
-			if err := rejectEmptyExportBounds(cmd, "since"); err != nil {
+			if err := rejectEmptyExportBounds(cmd, "since", "until"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")

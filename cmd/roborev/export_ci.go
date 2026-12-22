@@ -45,7 +45,7 @@ next_cursor value from a previous export to resume strictly after that
 position. --cursor cannot be used with --since; --until and --limit still
 apply.
 
-An empty --since, or one later than --until, is an error.
+An empty --since or --until, or a --since later than --until, is an error.
 
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its panel was removed or changed. Discard it and backfill with
@@ -65,7 +65,7 @@ export, or vice versa.`),
 			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
 				return err
 			}
-			if err := rejectEmptyExportBounds(cmd, "since"); err != nil {
+			if err := rejectEmptyExportBounds(cmd, "since", "until"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
