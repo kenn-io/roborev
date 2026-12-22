@@ -60,7 +60,7 @@ func fetchManagedRepo(ctx context.Context, api *roborevclient.Client, identifier
 
 func storedRepoPath(arg string) (string, error) {
 	path, err := filepath.Abs(arg)
-	if err != nil || filepath.IsAbs(arg) {
+	if err != nil {
 		return path, err
 	}
 	parent, err := pathresolve.EvalSymlinksAllowMissing(filepath.Dir(path))

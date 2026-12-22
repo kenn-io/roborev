@@ -555,7 +555,13 @@ func TestRepoDeleteFromSymlinkedParent(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		},
 	}})
+	checkRepoDeleteRefused(t, "./component", nested)
+	checkRepoDeleteRefused(t, filepath.Join(link, "component"), nested)
+}
+
+func checkRepoDeleteRefused(t *testing.T, arg, nested string) {
+	t.Helper()
 	command := repoCmd()
-	command.SetArgs([]string{"delete", "--cascade", "--yes", "./component"})
+	command.SetArgs([]string{"delete", "--cascade", "--yes", arg})
 	require.ErrorContains(t, command.Execute(), "temporarily rename "+nested+" on disk")
 }
