@@ -3909,7 +3909,8 @@ func (s *Server) humaFixJob(
 	if parentJob.IsFixJob() {
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
 	}
-	if parentJob.GitRef == "dirty" && req.StaleJobID == 0 && strings.TrimSpace(req.GitRef) == "" {
+	req.GitRef = strings.TrimSpace(req.GitRef)
+	if parentJob.GitRef == "dirty" && req.StaleJobID == 0 && (req.GitRef == "" || req.GitRef == "dirty") {
 		return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
 	}
 
@@ -4031,7 +4032,6 @@ func (s *Server) humaFixJob(
 
 	model := resolution.ModelForSelectedAgent(agentName, "")
 
-	req.GitRef = strings.TrimSpace(req.GitRef)
 	if req.GitRef != "" && !isValidGitRef(req.GitRef) {
 		return errorJSON(http.StatusBadRequest, "invalid git_ref"), nil
 	}
