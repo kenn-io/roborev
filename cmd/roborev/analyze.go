@@ -834,6 +834,22 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 	return err
 }
 
+// Resolve checkout aliases only when the spelling falls outside the root.
+// Keep the file name itself, even when Git tracks it as a symlink.
+func analysisFileRel(root, path string) (string, error) {
+	rel, err := filepath.Rel(root, path)
+	if err == nil && filepath.IsLocal(rel) {
+		return rel, nil
+	}
+	dir, dirErr := filepath.EvalSymlinks(filepath.Dir(path))
+	if dirErr == nil {
+		if resolved, err := filepath.Rel(root, filepath.Join(dir, filepath.Base(path))); err == nil && filepath.IsLocal(resolved) {
+			return resolved, nil
+		}
+	}
+	return rel, err
+}
+
 // expandAndReadFiles expands glob patterns and reads file contents.
 // Returns a map of relative path -> content.
 func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string]string, error) {
@@ -914,7 +930,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 						return nil
 					}
 					if isSourceFile(path) {
-						relPath, err := filepath.Rel(repoRoot, path)
+						relPath, err := analysisFileRel(repoRoot, path)
 						if err != nil {
 							relPath = path // Use absolute path as fallback
 						}
@@ -932,7 +948,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 					return nil, err
 				}
 			} else {
-				relPath, err := filepath.Rel(repoRoot, match)
+				relPath, err := analysisFileRel(repoRoot, match)
 				if err != nil {
 					relPath = match // Use absolute path as fallback
 				}

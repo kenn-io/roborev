@@ -23,6 +23,21 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("a.go", "package a\n", "add a")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo.Dir, link); err != nil {
+		t.Skipf("cannot create checkout link: %v", err)
+	}
+	root, err := filepath.EvalSymlinks(repo.Dir)
+	require.NoError(t, err)
+	files, err := expandAndReadFiles(link, root, []string{"a.go"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.go"}, normalizeAnalysisFiles(files))
+	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), repo.Dir, files))
+}
+
 func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
 		"main.go":            "package main\n",
