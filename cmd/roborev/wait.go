@@ -68,7 +68,7 @@ Examples:
 			}
 
 			if getDaemonEndpoint().IsRemote() {
-				if !forceJobID || len(args) == 0 || shaSet {
+				if !forceJobID {
 					return usageErr(cmd, fmt.Errorf("remote wait requires --job with numeric job IDs"))
 				}
 				for _, arg := range args {
