@@ -1560,7 +1560,7 @@ func TestGetDirtyDiffTemporaryIndex(t *testing.T) {
 	t.Run("no index hook", func(t *testing.T) {
 		repo := NewTestRepoWithCommit(t)
 		repo.Run("config", "core.hooksPath", ".git/hooks")
-		require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git/hooks/post-index-change"), []byte("#!/bin/sh\ntouch hook-ran\n"), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git/hooks/post-index-change"), []byte("#!/bin/sh\ntouch hook-ran\n"), 0o755))
 		repo.WriteFile("new", "visible\n")
 		_, err := GetDirtyDiff(repo.Dir)
 		require.NoError(t, err)
