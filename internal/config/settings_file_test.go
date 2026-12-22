@@ -235,3 +235,34 @@ func TestEditRepoFieldLeadingComments(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "[acp.bot]\ncommand = 'test'\n"+rest, string(data))
 }
+
+func TestUpdateGlobalFieldSecretChildren(t *testing.T) {
+	const key = "search.embeddings.api_key"
+	cfg := &Config{}
+	require.NoError(t, SetConfigValue(cfg, key, `{ env = "NEW" }`))
+	for _, original := range []string{"[search.embeddings.api_key]\nenv = 'OLD'\n", "[search.embeddings]\napi_key.env = 'OLD'\n"} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+		assert.ErrorContains(t, UpdateGlobalField(path, cfg, key), "would overwrite "+key)
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, original, string(got))
+	}
+}
+
+func TestUpdateGlobalFieldClearInlineCost(t *testing.T) {
+	for _, tc := range []struct{ original, want string }{
+		{"[budget]\nagent_costs = { codex = 5, gemini = 3 } # keep\n", "[budget]\nagent_costs = { gemini = 3 } # keep\n"},
+		{"[budget]\nagent_costs = { gemini = 3, codex = 5 }\n", "[budget]\nagent_costs = { gemini = 3 }\n"},
+		{"budget = { enabled = false }\n", "budget = { enabled = false }\n"},
+	} {
+		t.Run(tc.original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
+			require.NoError(t, UpdateGlobalField(path, &Config{}, "budget.agent_costs.codex"))
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
+	}
+}

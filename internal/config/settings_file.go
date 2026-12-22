@@ -471,21 +471,19 @@ type fieldMatch struct {
 
 func (m *fieldMatch) find(parser *unstable.Parser, expr *unstable.Node, table, parts []string, data, encoded []byte) error {
 	path := append(slices.Clone(table), nodeKeys(expr)...)
-	if !fieldPrefix(path, parts) {
+	prefix := path[:min(len(path), len(parts))]
+	if !fieldPrefix(prefix, parts) {
 		return nil
 	}
 	if len(path) == len(parts) {
 		return m.replace(parser, expr, strings.Join(path, "."), data, encoded)
 	}
-	if encoded != nil && expr.Value().Kind == unstable.InlineTable {
-		if err := m.scanInline(parser, expr, path, parts, data, encoded); err != nil {
+	if len(path) < len(parts) && expr.Value().Kind == unstable.InlineTable {
+		if err := m.scanInline(parser, expr, path, parts, data, encoded); err != nil || m.edited != nil || encoded == nil {
 			return err
 		}
-		if m.edited != nil {
-			return nil
-		}
 	}
-	return fmt.Errorf("would overwrite %s", strings.Join(path, "."))
+	return fmt.Errorf("would overwrite %s", strings.Join(prefix, "."))
 }
 
 func (m *fieldMatch) scanInline(parser *unstable.Parser, expr *unstable.Node, path, parts []string, data, encoded []byte) error {
@@ -507,7 +505,7 @@ func (m *fieldMatch) replace(parser *unstable.Parser, expr *unstable.Node, name 
 	m.name = name
 	end := int(expr.Raw.Offset + expr.Raw.Length)
 	if encoded == nil {
-		m.edited = slices.Concat(data[:expr.Raw.Offset], data[end:])
+		m.edited = removeAssignment(data, int(expr.Raw.Offset), end)
 		return nil
 	}
 	start := settingsKeyEnd(expr)
@@ -518,4 +516,16 @@ func (m *fieldMatch) replace(parser *unstable.Parser, expr *unstable.Node, name 
 	replacement := bytes.TrimSpace(encoded[bytes.IndexByte(encoded, '=')+1:])
 	m.edited = slices.Concat(data[:start], settingsValue(parser, expr.Value(), replacement), data[end:])
 	return nil
+}
+
+func removeAssignment(data []byte, start, end int) []byte {
+	before := bytes.TrimRight(data[:start], " \t")
+	after := bytes.TrimLeft(data[end:], " \t")
+	if rest, ok := bytes.CutPrefix(after, []byte(",")); ok {
+		return slices.Concat(data[:start], bytes.TrimLeft(rest, " \t"))
+	}
+	if rest, ok := bytes.CutSuffix(before, []byte(",")); ok {
+		return slices.Concat(rest, data[end:])
+	}
+	return slices.Concat(data[:start], data[end:])
 }
