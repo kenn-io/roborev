@@ -47,17 +47,7 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 		} else if nonDestructiveKinds[toolKind] {
 			isDestructive = false
 			isKnownKind = true
-		} else {
-			// Unknown tool kind - explicitly deny
-			return acp.RequestPermissionResponse{
-				Outcome: selectPermissionOutcome(params.Options, false),
-			}, nil
 		}
-	} else {
-		// ToolCall.Kind is nil - invalid request
-		return acp.RequestPermissionResponse{
-			Outcome: selectPermissionOutcome(params.Options, false),
-		}, nil
 	}
 
 	// Apply permission logic based on effective permission mode.
@@ -65,9 +55,9 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 	// permission behavior in read-only mode by default.
 	effectiveMode := c.agent.effectivePermissionMode()
 
-	// In read-only mode, deny all destructive operations.
+	// In read-only mode, only allow known non-destructive operations.
 	if effectiveMode == c.agent.ReadOnlyMode {
-		if isDestructive {
+		if !isKnownKind || isDestructive {
 			c.resultMutex.Lock()
 			c.refusedTool = true
 			c.resultMutex.Unlock()
@@ -88,7 +78,7 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 		}, nil
 	}
 
-	// This should not be reached due to earlier checks, but default to deny
+	// Deny unknown or missing kinds even in auto-approve mode.
 	return acp.RequestPermissionResponse{
 		Outcome: selectPermissionOutcome(params.Options, false),
 	}, nil

@@ -1128,6 +1128,9 @@ func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest
 		return a.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: request.SessionId, Update: acp.UpdateAgentMessage(acp.TextBlock(text))})
 	}
 	done := acp.PromptResponse{StopReason: acp.StopReasonEndTurn}
+	if len(prompts) > 1 && a.scenario == "error" {
+		return acp.PromptResponse{}, fmt.Errorf("provider unavailable")
+	}
 	if len(prompts) > 1 && a.scenario == "retry" {
 		return done, send("final review")
 	}
@@ -1166,6 +1169,7 @@ func TestACPReviewRefusal(t *testing.T) {
 		wantReview, permanent bool
 	}{
 		{"retry", "Read main.go and review its contents.", 2, true, false},
+		{"error", "inline diff", 2, false, false},
 		{"twice", "inline diff", 2, false, true},
 		{"cancel", "inline diff", 1, false, false},
 		{"finish", "inline diff", 1, true, false},
@@ -1193,6 +1197,11 @@ func TestACPReviewRefusal(t *testing.T) {
 				classification, ok := LimitClassificationFromError(err)
 				require.True(t, ok)
 				assert.Equal(t, LimitKindPermanent, classification.Kind)
+			} else if tc.scenario == "error" {
+				require.ErrorContains(t, err, "provider unavailable")
+				assert.ErrorContains(t, err, "second attempt")
+				classification, _ := LimitClassificationFromError(err)
+				assert.NotEqual(t, LimitKindPermanent, classification.Kind)
 			} else {
 				assert.EqualError(t, err, "agent did not complete processing: cancelled")
 			}
