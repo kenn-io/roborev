@@ -47,8 +47,8 @@ func compactCmd() *cobra.Command {
 		Long: `Verify and consolidate open review findings.
 
 Discovers all completed review jobs still open, including earlier compact
-reviews, and asks an agent to check each of their findings against the current
-codebase. Every original finding gets one outcome: valid, fixed, false
+reviews, and asks an agent to check each of their findings against their
+branch's code. Every original finding gets one outcome: valid, fixed, false
 positive, duplicate of another finding, or unresolved. Each compact review
 keeps every valid and unresolved finding, so 'roborev fix' can still act on
 them, and its summary lists each outcome with its reason. The review's
@@ -251,7 +251,7 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 	}
 
 	if !opts.quiet {
-		cmd.Printf("\nRunning verification agent (%s) to check findings against current codebase...\n\n", agentName)
+		cmd.Printf("\nRunning verification agent (%s) to check findings against their branch's code...\n\n", agentName)
 	}
 
 	// Enqueue consolidated task job

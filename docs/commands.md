@@ -1179,7 +1179,7 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and
-asks an agent to check each of their findings against the current codebase. This
+asks an agent to check each of their findings against their branch's code. This
 adds a quality layer between `review` and `fix` to reduce false positives. Each
 original finding gets one outcome:
 
