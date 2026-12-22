@@ -219,7 +219,7 @@ Examples:
 				// Include the first commit by starting at its parent.
 				gitRef = args[0] + "^.." + args[1]
 			}
-			if len(args) > 0 && strings.Contains(gitRef, "..") {
+			if strings.Contains(gitRef, "..") {
 				// Leave unresolved ranges (such as a root commit's missing parent) to the review backend.
 				if frozen, err := freezeReviewRef(ctx, root, gitRef); err == nil {
 					commits, err := git.GetRangeCommitsCtx(ctx, root, frozen)
@@ -227,9 +227,8 @@ Examples:
 						return err
 					}
 					if len(commits) == 0 {
-						return usageErr(cmd, fmt.Errorf("no commits in range %s (pass the older commit first)", strings.Join(args, " to ")))
+						return usageErr(cmd, fmt.Errorf("no commits in range %s (pass the older commit first)", gitRef))
 					}
-					gitRef = frozen
 				}
 			}
 

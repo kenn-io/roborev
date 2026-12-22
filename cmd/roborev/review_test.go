@@ -697,18 +697,19 @@ func TestReviewFastFlag(t *testing.T) {
 func TestReviewInclusiveEndpoints(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	reqCh := mockEnqueue(t, mux)
-	first := repo.CommitFile("one", "one", "first")
-	second := repo.CommitFile("two", "two", "second")
-	third := repo.CommitFile("three", "three", "third")
+	repo.CommitFile("one", "one", "first")
+	repo.CommitFile("two", "two", "second")
+	repo.CommitFile("three", "three", "third")
 
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"HEAD~2", "HEAD"}, "HEAD~2^..HEAD"},
-		{[]string{"HEAD~1", "HEAD"}, first + ".." + third},
-		{[]string{"HEAD", "HEAD"}, second + ".." + third},
-		{[]string{"HEAD~1..HEAD"}, second + ".." + third},
+		{[]string{"HEAD~1", "HEAD"}, "HEAD~1^..HEAD"},
+		{[]string{"HEAD", "HEAD"}, "HEAD^..HEAD"},
+		{[]string{"HEAD~1..HEAD"}, "HEAD~1..HEAD"},
+		{[]string{"HEAD~1", ""}, "HEAD~1^.."},
 	} {
 		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir, "--quiet"}, tc.args...)...)
 		require.NoError(t, err)
@@ -739,7 +740,8 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		{[]string{"--since="}, "--since requires a commit"},
 		{[]string{"--branch="}, "--branch= requires a branch name"},
 		{[]string{"HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
-		{[]string{"HEAD", "HEAD~1"}, "no commits in range HEAD to HEAD~1"},
+		{[]string{"--sha=HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
+		{[]string{"HEAD", "HEAD~1"}, "no commits in range HEAD^..HEAD~1"},
 	} {
 		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, tc.args...)...)
 		require.ErrorContains(t, err, tc.want)
