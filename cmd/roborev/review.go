@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -386,13 +387,13 @@ Examples:
 				Provider:    provider,
 				Reasoning:   reasoning,
 				ReviewType:  reviewType,
-				DiffContent: strings.ToValidUTF8(diffContent, "\uFFFD"),
+				DiffContent: diffContent,
 				DirtyFiles:  dirtyFiles,
 				MinSeverity: minSeverity,
 				Panel:       panel,
 			}
 
-			reqBody, err := json.Marshal(reqFields)
+			reqBody, err := json.Marshal(reqFields, jsontext.AllowInvalidUTF8(true))
 			if err != nil {
 				return fmt.Errorf("encode review request: %w", err)
 			}

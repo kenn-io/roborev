@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -1039,30 +1041,34 @@ func TestFindChildGitReposHintPaths(t *testing.T) {
 }
 
 func TestReviewDirtyNormalizesLegacyText(t *testing.T) {
-	received := submitDirtyDiff(t, "old caf\xe9\n", "new caf\xe9 and café\n")
-	assert.Contains(t, received, "-old caf\uFFFD\n")
-	assert.Contains(t, received, "+new caf\uFFFD and café\n")
+	received := submitDirtyDiff(t, "legacy.txt", "old caf\xe9\n", "new caf\xe9 and café\n")
+	assert.Contains(t, received.DiffContent, "-old caf\uFFFD\n")
+	assert.Contains(t, received.DiffContent, "+new caf\uFFFD and café\n")
+}
+
+func TestReviewDirtyNormalizesLegacyFilename(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux filename byte handling")
+	}
+	received := submitDirtyDiff(t, "caf\xe9.txt", "old\n", "new\n")
+	assert.Equal(t, []string{"caf\uFFFD.txt"}, received.DirtyFiles)
 }
 
 func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 	content := strings.Repeat("added line\n", 40000) + "final finding line\n"
-	received := submitDirtyDiff(t, "initial\n", content)
-	assert.Contains(t, received, "+final finding line\n")
-	assert.Greater(t, len(received), 200*1024)
+	received := submitDirtyDiff(t, "large.txt", "initial\n", content)
+	assert.Contains(t, received.DiffContent, "+final finding line\n")
+	assert.Greater(t, len(received.DiffContent), 200*1024)
 }
 
-func submitDirtyDiff(t *testing.T, initial, content string) string {
+func submitDirtyDiff(t *testing.T, name, initial, content string) daemon.EnqueueRequest {
 	t.Helper()
 	repo, mux := setupTestEnvironment(t)
-	repo.CommitFile("large.txt", initial, "initial")
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "large.txt"), []byte(content), 0o600))
-	var received string
+	repo.CommitFile(name, initial, "initial")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, name), []byte(content), 0o600))
+	var received daemon.EnqueueRequest
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			DiffContent string `json:"diff_content"`
-		}
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		received = req.DiffContent
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&received))
 		respondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 1, GitRef: "dirty", Agent: "test", Status: "queued"})
 	})
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--agent", "test")
