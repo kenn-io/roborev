@@ -3000,6 +3000,9 @@ branches = ["main", "release/*"]
 type = "kata"    # Built-in: creates Kata issues for failures/findings
 ```
 
+The Beads and Kata hooks file issues only for the combined panel result.
+For a range such as `BASE..HEAD`, the Beads issue title shows the short SHA of `HEAD`.
+
 ### Hook Options
 
 | Option | Type | Description |
