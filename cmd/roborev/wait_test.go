@@ -612,3 +612,31 @@ func TestWaitFoldedFindings(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitAnnotatedTags(t *testing.T) {
+	for _, tags := range [][]string{{"v1"}, {"v1", "v2"}} {
+		t.Run(tags[len(tags)-1], func(t *testing.T) {
+			setupFastPolling(t)
+			var lookups []string
+			env := newWaitEnv(t, newWaitMockHandler(mockConfig{
+				Jobs:   []storage.ReviewJob{{ID: 1, Status: "done"}},
+				Review: &storage.Review{JobID: 1, VerdictBool: testutil.ReviewFixtureVerdict("No issues found.")},
+				OnJobsQuery: func(r *http.Request) {
+					if ref := r.URL.Query().Get("git_ref"); ref != "" {
+						lookups = append(lookups, ref)
+					}
+				},
+			}))
+			env.repo.Run("tag", "-a", "v1", "-m", "first")
+			want := []string{env.sha}
+			if len(tags) == 2 {
+				want = append(want, env.repo.CommitFile("second.txt", "second", "second"))
+				env.repo.Run("tag", "-a", "v2", "-m", "second")
+			}
+
+			_, err := runWait(t, tags...)
+			require.NoError(t, err)
+			assert.Equal(t, want, lookups)
+		})
+	}
+}
