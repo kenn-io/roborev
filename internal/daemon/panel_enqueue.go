@@ -25,7 +25,6 @@ import (
 // (Task 4) every panel member review identical input. Keep this exhaustive — a
 // missing field silently regresses one of the four enqueue paths.
 type targetDescriptor struct {
-	rangeMessage      *string // nil until range metadata has been read
 	repoID            int64
 	commitID          int64
 	gitRef            string // frozen SHA / <sha>..<sha> / "dirty"; "" for prompt
@@ -289,11 +288,8 @@ func (s *Server) descriptorForRange(
 	}
 
 	fullRef := startSHA + ".." + endSHA
-	var rangeMessage *string
 	if in.req.ReviewSettings == nil {
-		var skip *RawJSONOutput
-		rangeMessage, skip = s.rangeExclusionSkip(in.repoRoot, in.metadata, fullRef)
-		if skip != nil {
+		if skip := s.rangeExclusionSkip(in.repoRoot, in.metadata, fullRef); skip != nil {
 			return targetDescriptor{}, skip
 		}
 	}
@@ -301,7 +297,6 @@ func (s *Server) descriptorForRange(
 	return targetDescriptor{
 		repoID:            in.repo.ID,
 		gitRef:            fullRef,
-		rangeMessage:      rangeMessage,
 		branch:            in.req.Branch,
 		sessionSHA:        endSHA,
 		minSeverity:       in.normalizedMinSev,
@@ -316,34 +311,27 @@ func (s *Server) descriptorForRange(
 // when the range cannot be fully read or no commits match, so the review proceeds.
 func (s *Server) rangeExclusionSkip(
 	repoRoot string, metadata git.EnqueueMetadataReader, fullRef string,
-) (*string, *RawJSONOutput) {
+) *RawJSONOutput {
 	rangeCommits, rcErr := metadata.RangeCommits(fullRef)
 	if rcErr != nil || len(rangeCommits) == 0 {
-		return nil, nil
+		return nil
 	}
-	var message string
 	messages := make([]string, 0, len(rangeCommits))
 	for _, rc := range rangeCommits {
 		ci, ciErr := metadata.CommitInfo(rc)
 		if ciErr != nil {
-			return nil, nil
-		}
-		if len(rangeCommits) == 1 {
-			message = ci.Subject
-			if ci.Body != "" {
-				message += "\n\n" + ci.Body
-			}
+			return nil
 		}
 		messages = append(messages, ci.Subject+"\n"+ci.Body)
 	}
 	if !config.AllCommitMessagesExcluded(repoRoot, messages) {
-		return &message, nil
+		return nil
 	}
 	out, _ := rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 		Skipped: true,
 		Reason:  "all commits in range match excluded patterns",
 	})
-	return nil, out
+	return out
 }
 
 // descriptorForSingleCommit freezes a single-commit target: it resolves the SHA,
@@ -723,7 +711,7 @@ func (s *Server) maybeDispatchPanelAutoDesign(
 	parent := *memberJobs[0]
 	parent.RepoPath = in.repo.RootPath
 	parent.RepoName = in.repo.Name
-	if err := s.maybeDispatchAutoDesign(ctx, &parent, in.descriptor.rangeMessage); err != nil {
+	if err := s.maybeDispatchAutoDesign(ctx, &parent); err != nil {
 		log.Printf("auto-design dispatch failed: %v", err)
 	}
 }

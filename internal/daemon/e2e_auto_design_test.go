@@ -104,7 +104,7 @@ func (e *autoDesignE2E) enqueueReviewFor(sha, subject string) *storage.ReviewJob
 
 	// Run the auto-design dispatch the way server.go does it after the
 	// primary job is enqueued.
-	require.NoError(e.t, e.srv.maybeDispatchAutoDesign(context.Background(), job, nil))
+	require.NoError(e.t, e.srv.maybeDispatchAutoDesign(context.Background(), job))
 	return job
 }
 
@@ -433,7 +433,7 @@ enabled = true
 	job.RepoPath = row.RootPath
 	job.CommitSubject = "feat: t table"
 
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), job, nil))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), job))
 
 	ag, model := e2eAutoDesignAgentCols(t, db, row.ID, sha)
 	assert := assert.New(t)
@@ -500,12 +500,13 @@ func TestE2EAutoDesign_HTTP_Subjects(t *testing.T) {
 	repo.WriteFile(".roborev.toml", `[auto_design_review]
 enabled = true
 trigger_paths = ["file.txt", "other.txt"]
+trigger_message_patterns = ["^refactor: split parser"]
 `)
 	root := repo.CommitFile("file.txt", "a", "initial")
 	small := repo.CommitFile("b.txt", "b", "small")
 	body := strings.Repeat("line\n", 30)
 	head := repo.CommitFile("file.txt", body, "update")
-	tip := repo.CommitFile("c.txt", "c", "refactor: split parser")
+	tip := repo.CommitFile("c.txt", "c", "refactor: split\nparser")
 	patch := strings.Repeat("+line\n", 30)
 	for _, tc := range []struct {
 		name, ref, diff, file, kind, status string
@@ -520,7 +521,7 @@ trigger_paths = ["file.txt", "other.txt"]
 		{"range", root + ".." + head, "", "", "range", "queued", 7},
 		{"repeat range", root + ".." + head, "", "", "range", "queued", 7},
 		{"message", head + ".." + tip, "", "", "range", "queued", 8},
-		{"patch only", "dirty", "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-a\n+b\n", "", "dirty", "queued", 9},
+		{"patch only", "dirty", "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-a\n+b\n", "", "dirty", "skipped", 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var files []string
@@ -639,7 +640,7 @@ func TestE2EAutoDesign_Disabled_NoOp(t *testing.T) {
 	job.RepoPath = row.RootPath
 	job.CommitSubject = "feat: add x table"
 
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), job, nil))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), job))
 
 	// Sweep every status — no auto_design rows must exist for this repo.
 	for _, st := range []storage.JobStatus{

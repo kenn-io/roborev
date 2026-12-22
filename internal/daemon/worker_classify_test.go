@@ -150,7 +150,7 @@ func TestAutoDesignInput_Excludes(t *testing.T) {
 	repo.WriteFile(".roborev.toml", `exclude_patterns = ["custom.lock"]`)
 	for _, ref := range []string{head, base + ".." + head} {
 		job := &storage.ReviewJob{RepoPath: repo.Path(), GitRef: ref}
-		in, err := autoDesignInput(t.Context(), job, &config.Config{}, nil)
+		in, err := autoDesignInput(t.Context(), job, &config.Config{})
 		require.NoError(t, err)
 		assert.Empty(t, in.Diff)
 	}
@@ -171,7 +171,7 @@ func TestAutoDesignInput_FetchesFromGitWhenEmpty(t *testing.T) {
 		// DiffContent intentionally nil — this is the auto-design
 		// classify row's enqueue-time state.
 	}
-	in, _ := autoDesignInput(t.Context(), job, &config.Config{}, nil)
+	in, _ := autoDesignInput(t.Context(), job, &config.Config{})
 	got := in.Diff
 	require.NotEmpty(t, got, "diff must be fetched from git when DiffContent is nil")
 	assert.Contains(t, got, "+package x")
@@ -187,7 +187,7 @@ func TestAutoDesignInput_SkipsFetchForDirty(t *testing.T) {
 		GitRef:   "dirty",
 		RepoPath: "/somewhere",
 	}
-	in, err := autoDesignInput(t.Context(), job, &config.Config{}, nil)
+	in, err := autoDesignInput(t.Context(), job, &config.Config{})
 	require.NoError(t, err)
 	assert.Empty(t, in.Diff)
 }

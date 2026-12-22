@@ -119,7 +119,7 @@ trigger_paths = ["migrations/001.sql"]
 		DiffContent:   &diff,
 	}
 
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent, nil))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
 
 	queued, err := srv.db.ListJobsByStatus(repo.ID, storage.JobStatusQueued)
 	require.NoError(t, err)
@@ -161,7 +161,7 @@ func TestMaybeDispatchAutoDesign_HookEnabledRequiresPostCommitSource(t *testing.
 		DiffContent:   &diff,
 	}
 
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent, nil))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
 
 	for _, s := range []storage.JobStatus{storage.JobStatusQueued, storage.JobStatusSkipped} {
 		jobs, err := srv.db.ListJobsByStatus(repo.ID, s)
@@ -194,7 +194,7 @@ func TestMaybeDispatchAutoDesign_HookEnabledRunsForPostCommitSource(t *testing.T
 		Source:        "post_commit",
 	}
 
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent, nil))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
 
 	queued, err := srv.db.ListJobsByStatus(repo.ID, storage.JobStatusQueued)
 	require.NoError(t, err)
@@ -264,7 +264,7 @@ func TestAutoDesignMetrics_RecordHeuristic(t *testing.T) {
 		EnqueuedAt: time.Now(), RepoPath: repo.RootPath,
 		CommitSubject: "refactor: rework",
 	}
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent, nil))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
 
 	snap := autoDesignMetrics.Snapshot()
 	assert.EqualValues(t, 1, snap.TriggeredHeuristic)
@@ -522,7 +522,7 @@ func TestMaybeDispatchAutoDesign_InvalidConfig_NoRow(t *testing.T) {
 		CommitSubject: "feat: x", DiffContent: &d,
 	}
 
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent, nil))
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), parent))
 
 	for _, s := range []storage.JobStatus{storage.JobStatusQueued, storage.JobStatusSkipped} {
 		jobs, err := srv.db.ListJobsByStatus(repo.ID, s)

@@ -99,10 +99,14 @@ func TestIntegration_AutoDesignDirtyIndexUpgrade(t *testing.T) { //nolint:parall
 	env := newIntegrationEnv(t)
 	ctx := t.Context()
 	seedPullHistory(t, env.Pool, 2)
-	_, err := env.Pool.pool.Exec(ctx, `DROP INDEX idx_review_jobs_auto_design_dedup_ref;
+	_, err := env.Pool.pool.Exec(ctx, `DELETE FROM schema_version WHERE version > 27;
+ DROP INDEX idx_review_jobs_auto_design_dedup_ref;
  CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref ON review_jobs(repo_id,git_ref,review_type) WHERE source='auto_design'`)
 	require.NoError(t, err)
 	require.NoError(t, env.Pool.EnsureSchema(ctx))
+	var version int
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&version))
+	assert.GreaterOrEqual(t, version, 28)
 	indexOID := func() uint32 {
 		var oid uint32
 		require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT 'idx_review_jobs_auto_design_dedup_ref'::regclass::oid`).Scan(&oid))

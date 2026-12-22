@@ -3649,7 +3649,7 @@ func (s *Server) finishSingleEnqueue(
 ) {
 	if in.req.ReviewPrompt == "" && job.IsReviewJob() && !job.IsGoalReviewJob() &&
 		config.IsGeneralReviewType(in.req.ReviewType) {
-		if err := s.maybeDispatchAutoDesign(ctx, job, in.descriptor.rangeMessage); err != nil {
+		if err := s.maybeDispatchAutoDesign(ctx, job); err != nil {
 			log.Printf("auto-design dispatch failed: %v", err)
 		}
 	}

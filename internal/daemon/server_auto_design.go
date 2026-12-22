@@ -150,7 +150,7 @@ func anyRepoEnablesAutoDesign(repos []storage.Repo) bool {
 // review (or a classify job) for the just-enqueued primary review job.
 // Opportunistic: errors are logged but never bubble up to the caller's HTTP
 // response.
-func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.ReviewJob, rangeMessage *string) error {
+func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.ReviewJob) error {
 	cfg := s.autoDesignConfig()
 	if !autoDesignEnabledForSource(parent.RepoPath, parent.Source, cfg) {
 		return nil
@@ -171,7 +171,7 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		return nil
 	}
 
-	in, err := autoDesignInput(ctx, parent, cfg, rangeMessage)
+	in, err := autoDesignInput(ctx, parent, cfg)
 	if err != nil {
 		log.Printf("auto-design: incomplete inputs for %s, deferring to classifier: %v", parent.GitRef, err)
 		return s.enqueueClassifyJob(parent)
@@ -204,23 +204,18 @@ func autoDesignEnabledForSource(repoPath, source string, cfg *config.Config) boo
 }
 
 // Classifier jobs have their own job type, so resolve the subject by ref.
-func autoDesignInput(ctx context.Context, job *storage.ReviewJob, cfg *config.Config, rangeMessage *string) (autotype.Input, error) {
+func autoDesignInput(ctx context.Context, job *storage.ReviewJob, cfg *config.Config) (autotype.Input, error) {
 	in := autotype.Input{RepoPath: job.RepoPath, GitRef: job.GitRef}
-	var err error
 	if job.GitRef == "dirty" {
 		in.Diff = derefString(job.DiffContent)
 		in.ChangedFiles = job.DirtyFiles
-		if len(in.ChangedFiles) == 0 && in.Diff != "" {
-			in.ChangedFiles, err = git.PatchPaths(ctx, job.RepoPath, in.Diff)
-		}
-		return in, err
+		return in, nil
 	}
+	var err error
 	excludes := config.ResolveExcludePatterns(ctx, job.RepoPath, cfg, "design")
 	if git.IsRange(job.GitRef) {
 		in.Diff, err = git.GetRangeDiffCtx(ctx, job.RepoPath, job.GitRef, excludes...)
-		if rangeMessage != nil {
-			in.Message = *rangeMessage
-		} else if commits, e := git.GetRangeCommitsCtx(ctx, job.RepoPath, job.GitRef); e == nil && len(commits) == 1 {
+		if commits, e := git.GetRangeCommitsCtx(ctx, job.RepoPath, job.GitRef); e == nil && len(commits) == 1 {
 			in.Message = classifierCommitMessage(ctx, job.RepoPath, commits[0], "")
 		}
 	} else {
