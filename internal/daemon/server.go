@@ -1106,7 +1106,7 @@ func (s *Server) telemetryProperties(ctx context.Context, cfg *config.Config) ma
 // SetSyncWorker sets the sync worker for triggering manual syncs
 func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 	s.syncWorker = sw
-	sw.SetAfterPullWrite(s.afterSyncPullWrite)
+	sw.SetAfterPullWrite(s.wakeSearchChanges)
 	sw.SetOnSyncFailed(func(reason string) {
 		if s.telemetry == nil || !s.telemetry.Enabled() {
 			return
@@ -1119,7 +1119,7 @@ func (s *Server) SetSyncWorker(sw *storage.SyncWorker) {
 	sw.SetAfterPull(s.captureSetupFinishedTelemetry)
 }
 
-func (s *Server) afterSyncPullWrite() {
+func (s *Server) wakeSearchChanges() {
 	if s.searchReconciler != nil {
 		s.searchReconciler.WakeChanges()
 	}

@@ -477,3 +477,44 @@ func TestSearchSharedRepositoryHistory(t *testing.T) {
 		assert.ElementsMatch(t, want, got, selector)
 	}
 }
+
+func TestSearchAfterRepoMerge(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	target, _ := completeSearchIntegrationReview(t, db)
+	source, err := db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	job, _ := completeSearchIntegrationReviewForRepo(t, db, source.ID, "bbbbbbbbbbbbbbbb")
+	_, err = db.AddCommentToJob(job.ID, "human", "persistentmergenote")
+	require.NoError(t, err)
+	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+	dest, err := db.GetRepoByID(target.RepoID)
+	require.NoError(t, err)
+
+	index, err := searchindex.Open(t.Context(), searchindex.PathFor(t.TempDir()+"/reviews.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, index.Close()) })
+	reconciler := searchindex.NewReconciler(db, index, nil, searchindex.ReconcilerConfig{SweepInterval: time.Hour})
+	server.searchReconciler = reconciler
+	server.search = searchindex.NewService(db, index, nil, reconciler)
+	cancel, done := runSearchReconciler(t, reconciler)
+	t.Cleanup(func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) })
+	waitForSearch(t, "lexical mirror", func() bool { return reconciler.Health().MirrorComplete })
+
+	hits := func(path string) []storage.SearchHit {
+		recorder := executeSearch(t.Context(), server, url.Values{
+			"q": {"persistentmergenote"}, "repo": {path}, "mode": {"lexical"}, "state": {"closed"},
+		})
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		var response storage.SearchResponse
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+		return response.Hits
+	}
+	require.Len(t, hits(source.RootPath), 1)
+	require.Empty(t, hits(dest.RootPath))
+	merged := postRepoManagement(t, server, "merge", map[string]any{"source_id": source.ID, "target_id": dest.ID})
+	require.Equal(t, http.StatusOK, merged.Code, merged.Body.String())
+	waitForSearch(t, "moved review in destination", func() bool {
+		got := hits(dest.RootPath)
+		return len(got) == 1 && got[0].JobID == job.ID
+	})
+}

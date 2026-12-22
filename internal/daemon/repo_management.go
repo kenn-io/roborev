@@ -180,6 +180,7 @@ func (s *Server) humaMergeRepos(_ context.Context, input *MergeReposInput) (*Mer
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("merge repos: %v", err))
 	}
+	s.wakeSearchChanges()
 	output := &MergeReposOutput{}
 	output.Body.Moved = moved
 	return output, nil
