@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -668,19 +669,20 @@ func (b *Builder) BuildDirty(diff string, contextCount int, agentName, reviewTyp
 // dirty file names for dependency metadata summaries. The diff itself may have
 // review exclusions applied.
 func (b *Builder) BuildDirtyWithFiles(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity string) (string, error) {
-	result, err := b.BuildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity)
+	result, err := b.BuildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity, "")
 	return result.Prompt, err
 }
 
-// BuildDirtyResult retains the custom rubric used for a dirty review.
-func (b *Builder) BuildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity string) (BuildResult, error) {
+// BuildDirtyResult retains the custom rubric used for a dirty review. Earlier
+// reviews are listed from historyStart, or from HEAD when it is empty.
+func (b *Builder) BuildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity, historyStart string) (BuildResult, error) {
 	var result BuildResult
-	text, err := b.buildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity, &result)
+	text, err := b.buildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity, historyStart, &result)
 	result.Prompt = text
 	return result, err
 }
 
-func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity string, result *BuildResult) (string, error) {
+func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity, historyStart string, result *BuildResult) (string, error) {
 	if b.binaryEvidence {
 		return "", ErrBinaryEvidenceDirty
 	}
@@ -703,14 +705,11 @@ func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCo
 	}
 	ctx.optional.KataContext = kataView
 
-	// Get previous reviews for context (use HEAD as reference point)
+	// Get previous reviews for context
 	if contextCount > 0 && b.db != nil {
-		headSHA, err := gitrepo.Resolve(b.context(), b.repoPath, "HEAD")
-		if err == nil {
-			contexts, err := b.getPreviousReviewContexts(headSHA, contextCount)
-			if err == nil && len(contexts) > 0 {
-				ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
-			}
+		contexts, err := b.getPreviousReviewContexts(cmp.Or(historyStart, "HEAD"), contextCount, 0)
+		if err == nil && len(contexts) > 0 {
+			ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 		}
 	}
 
@@ -807,14 +806,12 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 
 	// Get previous reviews if requested
 	if contextCount > 0 && b.db != nil {
-		contexts, err := b.getPreviousReviewContexts(sha, contextCount)
+		contexts, err := b.getPreviousReviewContexts(sha, contextCount, 1)
 		if err == nil && len(contexts) > 0 {
 			ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 		}
+		ctx.optional.PreviousAttempts = previousAttemptViewsFromContexts(b.previousAttemptContexts(sha))
 	}
-
-	// Include previous review attempts for this same commit (for re-reviews)
-	ctx.optional.PreviousAttempts = previousAttemptViewsFromContexts(b.previousAttemptContexts(sha))
 	if files, err := git.DiffPathsCtx(b.context(), b.repoPath, sha, nil); err == nil {
 		ctx.optional.DependencyMetadata = buildDependencyMetadataSection(files)
 		ctx.optional.Toolchain = buildToolchainSection(b.repoPath, sha, files)
@@ -871,20 +868,18 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 	}
 
 	var rangeStart string
-	// Get previous reviews from before the range start
+	// Include the range base in previous reviews.
 	if contextCount > 0 && b.db != nil {
 		startSHA, err := git.GetRangeStartCtx(b.context(), b.repoPath, rangeRef)
 		if err == nil {
 			rangeStart = startSHA
-			contexts, err := b.getPreviousReviewContexts(startSHA, contextCount)
+			contexts, err := b.getPreviousReviewContexts(startSHA, contextCount, 0)
 			if err == nil && len(contexts) > 0 {
 				ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 			}
 		}
+		ctx.optional.PreviousAttempts = previousAttemptViewsFromContexts(b.previousAttemptContexts(rangeRef))
 	}
-
-	// Include previous review attempts for this same range (for re-reviews)
-	ctx.optional.PreviousAttempts = previousAttemptViewsFromContexts(b.previousAttemptContexts(rangeRef))
 
 	// Get commits in range
 	commits, err := git.GetRangeCommitsCtx(b.context(), b.repoPath, rangeRef)
@@ -1227,10 +1222,6 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 }
 
 func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext {
-	if b.db == nil {
-		return nil
-	}
-
 	ids, err := b.db.HistoryRepoIDs(b.context(), storage.Repo{ID: b.repoID})
 	if err != nil {
 		return nil
@@ -1241,26 +1232,40 @@ func (b *Builder) previousAttemptContexts(gitRef string) []reviewAttemptContext 
 	}
 
 	attempts := make([]reviewAttemptContext, 0, len(reviews))
-	for _, review := range reviews {
+	for i, review := range reviews {
 		attempt := reviewAttemptContext{
 			Review:         review,
 			KataDiscussion: b.lookupKataDiscussion(&review),
 		}
-		if review.JobID > 0 {
-			responses, err := b.db.GetCommentsForJob(review.JobID)
-			if err == nil {
-				attempt.Responses = storage.PromptTrustedResponses(responses)
-			}
+		responses, _ := b.db.GetCommentsForJob(review.JobID)
+		// Show commit comments once, alongside the newest attempt.
+		if i == len(reviews)-1 && !git.IsRange(gitRef) {
+			responses = storage.MergeResponses(responses, b.commitComments(ids, gitRef))
 		}
+		attempt.Responses = storage.PromptTrustedResponses(responses)
 		attempts = append(attempts, attempt)
 	}
 	return attempts
 }
 
-// getPreviousReviewContexts gets the N commits before the target and looks up their reviews and responses
-func (b *Builder) getPreviousReviewContexts(sha string, count int) ([]HistoricalReviewContext, error) {
+func (b *Builder) commitComments(ids []int64, sha string) []storage.Response {
+	var comments []storage.Response
+	for _, id := range ids {
+		commit, err := b.db.GetCommitByRepoAndSHA(id, sha)
+		if err != nil {
+			continue
+		}
+		responses, err := b.db.GetCommentsForCommit(commit.ID)
+		if err == nil {
+			comments = append(comments, responses...)
+		}
+	}
+	return comments
+}
+
+func (b *Builder) getPreviousReviewContexts(sha string, count, skip int) ([]HistoricalReviewContext, error) {
 	// Get parent commits from git
-	parentSHAs, err := git.GetParentCommitsCtx(b.context(), b.repoPath, sha, count)
+	parentSHAs, err := git.GetParentCommitsCtx(b.context(), b.repoPath, sha, count, skip)
 	if err != nil {
 		return nil, fmt.Errorf("get parent commits: %w", err)
 	}
@@ -1280,12 +1285,13 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 	}
 	var contexts []HistoricalReviewContext
 	for _, sha := range shas {
+		comments := storage.PromptTrustedResponses(b.commitComments(ids, sha))
 		review, err := b.db.ReviewByRef(b.context(), sha, ids)
 		if err != nil {
 			if skipMissing {
 				continue
 			}
-			contexts = append(contexts, HistoricalReviewContext{SHA: sha})
+			contexts = append(contexts, HistoricalReviewContext{SHA: sha, Responses: comments})
 			continue
 		}
 		ctx := HistoricalReviewContext{
@@ -1293,11 +1299,8 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 			Review:         review,
 			KataDiscussion: b.lookupKataDiscussion(review),
 		}
-		if review.JobID > 0 {
-			if responses, err := b.db.GetCommentsForJob(review.JobID); err == nil {
-				ctx.Responses = storage.PromptTrustedResponses(responses)
-			}
-		}
+		responses, _ := b.db.GetCommentsForJob(review.JobID)
+		ctx.Responses = storage.MergeResponses(storage.PromptTrustedResponses(responses), comments)
 		contexts = append(contexts, ctx)
 	}
 	return contexts
