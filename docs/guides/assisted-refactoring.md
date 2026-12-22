@@ -173,6 +173,9 @@ roborev analyze refactor --fix ./...
 roborev analyze duplication --fix --fix-agent claude-code src/
 ```
 
+If roborev can't queue a review of the fix commit, it prints a warning, leaves
+the analysis job open, and still exits zero.
+
 When combined with `--per-file`, files are analyzed and fixed sequentially:
 
 ```bash

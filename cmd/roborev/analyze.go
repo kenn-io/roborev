@@ -116,8 +116,9 @@ Branch mode (--branch):
 
 Fix mode (--fix):
   Runs analysis, then invokes an agentic agent to apply the suggested changes.
-  The analysis job is then closed, unless a review of the fix commit can't be
-  queued.
+  The analysis job closes after a successful fix. It stays open in some cases,
+  such as when changes are left uncommitted or a review of the fix commit can't
+  be queued.
 
   roborev analyze refactor --fix ./...
   roborev analyze duplication --fix --fix-agent claude-code *.go
