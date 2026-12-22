@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -760,6 +761,8 @@ members = ["nobody"]
 	require.NoError(t, setConfigKey(repoPath, "post_commit_quiet_period", "5m", false))
 	require.ErrorContains(t,
 		setConfigKey(config.GlobalConfigPath(), "review.default_panel", "missing", true), "missing")
+	require.ErrorContains(t, setConfigKey(config.GlobalConfigPath(), "ci.panel", "missing", true), "missing")
+	require.ErrorContains(t, setConfigKey(repoPath, "ci.panel", "missing", false), "missing")
 }
 
 func TestSetConfigKeyRepoWithMalformedGlobal(t *testing.T) {
@@ -834,6 +837,76 @@ func TestSetConfigKeyNamesRejectedKey(t *testing.T) {
 			raw, err := config.LoadRawTOML(path)
 			require.NoError(t, err)
 			assert.Equal(t, map[string]any{"default_agent": "test"}, raw)
+		})
+	}
+}
+
+func TestSetConfigKeyRejectsAgentForExperimentReviewType(t *testing.T) {
+	const global = `
+default_agent = "codex"
+
+[review.types.ux]
+template = "ux.md"
+
+[experiments.broken]
+ratio = 0.5
+workflows = ["review"]
+config = { ci = { panel = "gone" } }
+
+[experiments.ux]
+ratio = 0.5
+workflows = ["ci"]
+config = { ci = { review_types = ["ux"] } }
+`
+	for _, isGlobal := range []bool{true, false} {
+		t.Run(fmt.Sprintf("global=%t", isGlobal), func(t *testing.T) {
+			env := setupConfigEnv(t, global, "agent = 'test'\n")
+			path := config.RepoConfigPath(env.RepoDir)
+			if isGlobal {
+				path = config.GlobalConfigPath()
+			}
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+
+			err = setConfigKey(path, "ci.agents", "kilo", isGlobal)
+			require.ErrorContains(t, err, "ci.agents")
+			require.ErrorContains(t, err, `experiment "ux"`)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+			require.NoError(t, setConfigKey(path, "ci.agents", "codex", isGlobal))
+		})
+	}
+}
+
+func TestSetConfigKeyValidatesUncoveredAuthKeyFile(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "key")
+	require.NoError(t, os.WriteFile(keyFile, []byte("short"), 0o600))
+	original := fmt.Sprintf("auth_key = '%s'\nauth_key_file = '%s'\n", strings.Repeat("a", 64), keyFile)
+	setupConfigEnv(t, original, "")
+	path := config.GlobalConfigPath()
+
+	require.ErrorContains(t, setConfigKey(path, "auth_key", "", true), "auth_key_file")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(got))
+}
+
+func TestSetConfigKeyNamesUnparsableKey(t *testing.T) {
+	for _, tc := range []struct {
+		key    string
+		global bool
+	}{
+		{"max_workers", true},
+		{"sync.enabled", true},
+		{"review_context_count", false},
+		{"reuse_review_session", false},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+
+			require.ErrorContains(t, setConfigKey(path, tc.key, "nonsense", tc.global), tc.key+": invalid")
+			assert.NoFileExists(t, path)
 		})
 	}
 }

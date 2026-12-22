@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -141,29 +142,42 @@ func validateMaterializedExperimentConfigs(
 	global *Config, rawRepo map[string]any,
 	definitions map[string]ExperimentDefinition, check ExperimentConfigCheck,
 ) error {
+	var errs []error
+	// Each problem names its experiment, so two experiments' problems stay distinct.
+	fail := func(id string, err error) {
+		problems := []error{err}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			problems = joined.Unwrap()
+		}
+		for _, problem := range problems {
+			errs = append(errs, markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, problem)))
+		}
+	}
 	for _, id := range sortedMapKeys(definitions) {
 		effectiveRaw, err := applyExperimentOverlay(
 			global, rawRepo, definitions[id].Config,
 		)
 		if err != nil {
-			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
+			fail(id, err)
+			continue
 		}
 		effectiveCfg, err := decodeExperimentRepoConfig(effectiveRaw)
 		if err != nil {
-			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
+			fail(id, err)
+			continue
 		}
 		effectiveCfg.experimentOverlay = cloneExperimentMap(definitions[id].Config)
 		if err := ValidateEffectiveReviewConfig(global, effectiveCfg); err != nil {
-			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
+			fail(id, err)
 		}
 		if check == nil {
 			continue
 		}
 		if err := check(effectiveCfg, effectiveRaw); err != nil {
-			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
+			fail(id, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ValidateEffectiveReviewConfig validates review-time settings after merging
@@ -183,31 +197,29 @@ func ValidateEffectiveReviewConfig(global *Config, effective *RepoConfig) error 
 	return ValidateReviewReferences(global, effective)
 }
 
-// ValidateReviewReferences checks review types and panels against their definitions.
+// ValidateReviewReferences checks review types and panels against their
+// definitions, reporting every problem so one can't hide another.
 func ValidateReviewReferences(global *Config, effective *RepoConfig) error {
+	var errs []error
 	if global != nil {
-		if err := validateCIReviewTypes(
+		errs = append(errs, validateCIReviewTypes(
 			global.CI.ReviewTypes, global.CI.Reviews, nil, global,
-		); err != nil {
-			return err
-		}
+		))
 	}
 	if effective != nil {
-		if err := validateCIReviewTypes(
+		errs = append(errs, validateCIReviewTypes(
 			effective.CI.ReviewTypes, effective.CI.Reviews, effective, global,
-		); err != nil {
-			return err
-		}
+		))
 	}
 	if err := MergeReviewConfigFromConfig(effective, global).Validate(); err != nil {
-		return fmt.Errorf("review: %w", err)
+		errs = append(errs, fmt.Errorf("review: %w", err))
 	}
 	if panelName := ResolveCIPanelName(effective, global); panelName != "" {
 		if _, _, err := ResolveCIPanel(panelName, effective, global); err != nil {
-			return fmt.Errorf("ci.panel: %w", err)
+			errs = append(errs, fmt.Errorf("ci.panel: %w", err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 var reviewExperimentOverlayKeys = map[string]struct{}{

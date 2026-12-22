@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -624,7 +623,7 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
 		return err
 	}
-	if err := checkRepoAssignment(repoDir, repoCfg, key, value); err != nil {
+	if err := checkRepoAssignment(path, repoCfg, key, value); err != nil {
 		return err
 	}
 	return config.SaveRepoConfigToWithExplicitKeys(path, repoCfg, key)
@@ -647,9 +646,10 @@ func checkGlobalAssignment(path string, after *config.Config, key, value string)
 			config.ValidateReviewReferences(defs, nil),
 			config.ValidateReviewReferences(assigned, nil),
 		),
+		addedProblems(before.ValidateAuthKeySource(), after.ValidateAuthKeySource()),
 		addedProblems(
-			agent.ValidateStructuredReviewConfig(nil, before, nil),
-			agent.ValidateStructuredReviewConfig(nil, after, nil),
+			structuredReviewProblems(before, nil, nil),
+			structuredReviewProblems(after, nil, nil),
 		),
 	)
 	if err != nil {
@@ -660,8 +660,12 @@ func checkGlobalAssignment(path string, after *config.Config, key, value string)
 
 // checkRepoAssignment is checkGlobalAssignment for a repo config. A global file
 // that doesn't load fails only assignments that need it.
-func checkRepoAssignment(repoDir string, after *config.RepoConfig, key, value string) error {
-	before, raw, err := config.LoadRepoConfigWithRaw(repoDir)
+func checkRepoAssignment(path string, cfg *config.RepoConfig, key, value string) error {
+	before, raw, err := config.LoadRepoConfigWithRaw(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	after, afterRaw, err := config.PreviewRepoConfig(path, cfg, key)
 	if err != nil {
 		return err
 	}
@@ -682,8 +686,8 @@ func checkRepoAssignment(repoDir string, after *config.RepoConfig, key, value st
 			config.ValidateReviewReferences(globalDefs, assigned),
 		),
 		addedProblems(
-			agent.ValidateStructuredReviewConfig(before, globalCfg, raw),
-			agent.ValidateStructuredReviewConfig(after, globalCfg, withRawKey(raw, key)),
+			structuredReviewProblems(globalCfg, before, raw),
+			structuredReviewProblems(globalCfg, after, afterRaw),
 		),
 	)
 	if err == nil {
@@ -700,22 +704,13 @@ func reviewDefinitions(review config.ReviewConfig) config.ReviewConfig {
 	return config.ReviewConfig{Types: review.Types, Subagents: review.Subagents, Panels: review.Panels}
 }
 
-// withRawKey marks key as written in a repo file, which decides whether its CI
-// matrix settings override the global ones.
-func withRawKey(raw map[string]any, key string) map[string]any {
-	section, name, ok := strings.Cut(key, ".")
-	if !ok {
-		return raw
-	}
-	out := map[string]any{}
-	maps.Copy(out, raw)
-	table := map[string]any{}
-	if old, ok := out[section].(map[string]any); ok {
-		maps.Copy(table, old)
-	}
-	table[name] = true
-	out[section] = table
-	return out
+// structuredReviewProblems runs the agent check on the configured settings and
+// on each experiment's overlay of them.
+func structuredReviewProblems(global *config.Config, repo *config.RepoConfig, raw map[string]any) error {
+	return errors.Join(
+		agent.ValidateStructuredReviewConfig(repo, global, raw),
+		config.ValidateExperimentConfigs(global, repo, raw, structuredReviewExperimentCheck(global)),
+	)
 }
 
 // addedProblems returns the lines of after's message that before's doesn't have.

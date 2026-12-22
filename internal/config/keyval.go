@@ -239,7 +239,11 @@ func SetConfigValue(cfg any, key string, value string) error {
 		return fmt.Errorf("expected pointer to struct, got %s", v.Kind())
 	}
 
-	return setFieldByTOMLKey(v, key, value)
+	err := setFieldByTOMLKey(v, key, value)
+	if err != nil && !isUnknownConfigKeyError(err) {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	return err
 }
 
 // ListExplicitKeys returns key-value pairs only for keys explicitly present

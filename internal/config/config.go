@@ -842,10 +842,8 @@ func (c *Config) ValidateValues() error {
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
-	if c.AuthKey != "" || c.AuthKeyFile != "" {
-		if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
-			return err
-		}
+	if err := c.ValidateAuthKeySource(); err != nil {
+		return err
 	}
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
@@ -2839,6 +2837,38 @@ func WriteDefaultGlobalConfigTo(path string, cfg *Config) error {
 	return atomicfile.Replace(tmpPath, path)
 }
 
+// PreviewRepoConfig returns what loading path would give after saving cfg there.
+func PreviewRepoConfig(path string, cfg *RepoConfig, explicitKeys ...string) (*RepoConfig, map[string]any, error) {
+	data, err := encodeRepoConfig(path, cfg, explicitKeys)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parseRepoConfig(data)
+}
+
+// encodeRepoConfig returns the file contents that saving cfg to path writes.
+func encodeRepoConfig(path string, cfg *RepoConfig, explicitKeys []string) ([]byte, error) {
+	for _, key := range explicitKeys {
+		if key == "kata_rubrics.mode" {
+			if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, true); err != nil {
+				return nil, fmt.Errorf("config: %w", err)
+			}
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	raw, err := LoadRawRepo(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	data, err := tomlv2.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return filterUnintendedZeroRepoConfigKeys(data, cfg, raw, explicitKeys), nil
+}
+
 // SaveRepoConfigTo saves a per-repo configuration to a specific path.
 func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
 	return SaveRepoConfigToWithExplicitKeys(path, cfg)
@@ -2847,30 +2877,13 @@ func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
 // SaveRepoConfigToWithExplicitKeys saves a per-repo configuration while
 // preserving explicit zero-valued keys named in explicitKeys.
 func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys ...string) error {
-	for _, key := range explicitKeys {
-		if key == "kata_rubrics.mode" {
-			if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, true); err != nil {
-				return fmt.Errorf("config: %w", err)
-			}
-		}
-	}
-	if err := cfg.Validate(); err != nil {
-		return fmt.Errorf("config: %w", err)
+	data, err := encodeRepoConfig(path, cfg, explicitKeys)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-
-	repoPath := filepath.Dir(path)
-	raw, err := LoadRawRepo(repoPath)
-	if err != nil {
-		return err
-	}
-	data, err := tomlv2.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	data = filterUnintendedZeroRepoConfigKeys(data, cfg, raw, explicitKeys)
 
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
