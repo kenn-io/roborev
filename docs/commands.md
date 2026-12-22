@@ -1035,8 +1035,8 @@ ones whose findings the agent skipped.
 
 If roborev can't queue a review of the fix commit, it leaves the original
 reviews open and comments on each with the commit ID. If the fix commit is
-excluded from reviews, the original reviews still close. Pausing the repository
-doesn't stop `roborev fix` from queueing this review.
+excluded from reviews, or reviews are paused for the repository, no review is
+queued and the original reviews still close.
 
 ```bash
 roborev fix                        # Fix all open reviews on this branch
