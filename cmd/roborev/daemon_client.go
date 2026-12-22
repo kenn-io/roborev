@@ -202,7 +202,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match f
 	// Fetch jobs and filter client-side to avoid cross-repo mismatch
 	// Use high limit since we're filtering client-side; in practice same SHA
 	// across many repos is rare
-	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, HideClassifyJobs: new(generated.ListJobsQueryHideClassifyJobsTrue), Limit: new(int64(100))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}

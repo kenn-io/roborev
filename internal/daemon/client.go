@@ -422,7 +422,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 	// Fallback: if repo filter yielded no matching jobs, try git_ref only.
 	// This handles worktrees where daemon stores the main repo root path
 	// but the caller uses the worktree path.
-	fallbackResp, err := api.ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue)}})
+	fallbackResp, err := api.ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, HideClassifyJobs: new(generated.ListJobsQueryHideClassifyJobsTrue), Limit: new(int64(100)), OmitPrompt: new(generated.ListJobsQueryOmitPromptTrue)}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}

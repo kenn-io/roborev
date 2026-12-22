@@ -189,7 +189,7 @@ func TestFindJobForCommit(t *testing.T) {
 					},
 					{
 						Jobs:          []storage.ReviewJob{},
-						ExpectedQuery: map[string]string{"git_ref": "notfound", "limit": "100"},
+						ExpectedQuery: map[string]string{"git_ref": "notfound", "limit": "100", "hide_classify_jobs": "true"},
 					},
 				}
 			},

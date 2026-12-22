@@ -367,6 +367,9 @@ func TestFindJobForCommit(t *testing.T) {
 			handler := tc.setupMock(t)
 			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal("true", r.URL.Query().Get("omit_stats"))
+				if r.URL.Query().Get("repo") == "" {
+					assert.Equal("true", r.URL.Query().Get("hide_classify_jobs"))
+				}
 				handler(t, w, r)
 			})
 			job, err := client.FindJobForCommit(t.Context(), tc.queryRepo, sha)
