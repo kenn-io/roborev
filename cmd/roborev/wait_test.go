@@ -121,6 +121,8 @@ func TestWaitArgValidation(t *testing.T) {
 			wantErr: "not a valid git ref or job ID",
 		},
 		{name: "positional zero is invalid", args: []string{"0"}, wantErr: "not a valid git ref or job ID"},
+		{name: "empty sha", args: []string{"--sha", ""}, wantErr: "invalid git ref"},
+		{name: "empty sha conflicts with positional arg", args: []string{"--sha=", "HEAD"}, wantErr: "cannot use both"},
 		{name: "invalid sha ref", args: []string{"--sha", "not-a-valid-ref"}, wantErr: "invalid git ref"},
 		{name: "job flag rejects non-positive ID", args: []string{"--job", "0"}, wantErr: "invalid job ID"},
 	}
@@ -176,6 +178,12 @@ func TestWait_Scenarios(t *testing.T) {
 			expectErr:     true,
 			expectErrCode: 1,
 			expectOut:     "No job found",
+		},
+		{
+			name:          "Quiet mode rejects empty sha",
+			args:          []string{"--quiet", "--sha="},
+			expectErr:     true,
+			expectErrCode: 4,
 		},
 		{
 			name:          "Quiet mode suppresses output",
