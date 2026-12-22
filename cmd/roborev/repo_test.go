@@ -26,6 +26,107 @@ func TestExplicitRepoPathNativeSeparators(t *testing.T) {
 	}
 }
 
+func TestRepoLinkedWorktreePaths(t *testing.T) {
+	repo, worktree := setupWorktree(t)
+	chdir(t, worktree)
+
+	assertPath(t, mustRepoIdentifier(t, "."), repo.Dir)
+	assertPath(t, mustRepoIdentifier(t, worktree), worktree)
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, worktree, r.URL.Query().Get("identifier"))
+			fmt.Fprint(w, `{"repo":{"id":1,"name":"linked"},"review_counts":true}`)
+		},
+	}})
+	cmd := repoCmd()
+	cmd.SetArgs([]string{"show", worktree})
+	require.NoError(t, cmd.Execute())
+	target, err := resolveMoveTargetPath(t.Context(), ".")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.ToSlash(repo.Dir), target)
+}
+
+func TestRepoSymlinkedSubdirectory(t *testing.T) {
+	repo := newTestGitRepo(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo.Dir, link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	sub := filepath.Join(link, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	chdir(t, sub)
+	t.Setenv("PWD", sub)
+
+	assert.Equal(t, repo.Dir, mustRepoIdentifier(t, "."))
+	target, err := resolveMoveTargetPath(t.Context(), sub)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.ToSlash(repo.Dir), target)
+}
+
+func TestRepoMoveRejectsEmptyPath(t *testing.T) {
+	chdir(t, newTestGitRepo(t).Dir)
+	_, err := resolveMoveTargetPath(t.Context(), "")
+	require.Error(t, err)
+}
+
+func TestRepoRejectsInvalidMainCheckout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
+	repo.CommitFile("file.txt", "content", "initial")
+	worktree := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", worktree)
+	chdir(t, worktree)
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+			t.Error("unexpected repository lookup")
+			w.WriteHeader(http.StatusNotFound)
+		},
+	}})
+	for _, args := range [][]string{
+		{"show", "."},
+		{"rename", ".", "new"},
+		{"move", ".", repo.Dir},
+		{"delete", "--cascade", "--yes", "."},
+		{"merge", "--yes", "other", "."},
+	} {
+		cmd := repoCmd()
+		cmd.SetArgs(args)
+		require.ErrorContains(t, cmd.Execute(), "resolve main checkout")
+	}
+	assertPath(t, mustRepoIdentifier(t, worktree), worktree)
+
+	main := filepath.Join(t.TempDir(), "missing")
+	repo.Run("config", "core.worktree", main)
+
+	_, err := resolveMoveTargetPath(t.Context(), worktree)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.NoError(t, os.Mkdir(main, 0o755))
+	_, err = resolveMoveTargetPath(t.Context(), worktree)
+	require.Error(t, err)
+}
+
+func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {
+	dir := t.TempDir()
+	_, err := resolveMoveTargetPath(t.Context(), dir)
+	require.Error(t, err)
+
+	_, err = resolveMoveTargetPath(t.Context(), filepath.Join(dir, "missing"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err = resolveMoveTargetPath(t.Context(), file)
+	require.ErrorContains(t, err, "not a directory")
+}
+
+func mustRepoIdentifier(t *testing.T, arg string) string {
+	t.Helper()
+	id, err := resolveRepoIdentifier(t.Context(), arg, false)
+	require.NoError(t, err)
+	return id.root
+}
+
 func TestResolveRepoIdentifier(t *testing.T) {
 	// 1. Simple identifiers (no disk interaction or simple non-path)
 	t.Run("simple identifiers", func(t *testing.T) {
@@ -40,7 +141,7 @@ func TestResolveRepoIdentifier(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				assertPath(t, resolveRepoIdentifier(t.Context(), tt.input), tt.want)
+				assertPath(t, mustRepoIdentifier(t, tt.input), tt.want)
 			})
 		}
 	})
@@ -66,7 +167,7 @@ func TestResolveRepoIdentifier(t *testing.T) {
 
 		// The test expects "org/project" because it can't stat "org" to see if it's a repo,
 		// so it treats it as a name string.
-		assertPath(t, resolveRepoIdentifier(t.Context(), "org/project"), "org/project")
+		assertPath(t, mustRepoIdentifier(t, "org/project"), "org/project")
 	})
 
 	// 3. Git repo resolution
@@ -128,7 +229,7 @@ func TestResolveRepoIdentifier(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				chdir(t, tt.dir)
-				got := resolveRepoIdentifier(t.Context(), tt.input)
+				got := mustRepoIdentifier(t, tt.input)
 				assertPath(t, got, tt.want)
 			})
 		}
@@ -144,7 +245,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 	for _, action := range []string{"list", "show", "rename", "move", "delete", "merge"} {
 		t.Run(action, func(t *testing.T) {
 			root := filepath.ToSlash(t.TempDir())
-			newPath := filepath.ToSlash(t.TempDir())
+			newPath := repoCommandTarget(t, action)
 			source := map[string]any{"id": 11, "name": "source", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}
 			target := map[string]any{"id": 22, "name": "target", "root_path": newPath, "created_at": "2026-01-01T00:00:00Z"}
 			var calls []string
@@ -212,6 +313,14 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			}
 		})
 	}
+}
+
+func repoCommandTarget(t *testing.T, action string) string {
+	t.Helper()
+	if action == "move" {
+		return filepath.ToSlash(newTestGitRepo(t).Dir)
+	}
+	return "/target"
 }
 
 func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
@@ -410,7 +519,7 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 	}{
 		{"show", []string{"show", "widgets"}},
 		{"rename", []string{"rename", "widgets", "friendly"}},
-		{"move", []string{"move", "widgets", "/new/checkout"}},
+		{"move", []string{"move", "widgets", newTestGitRepo(t).Dir}},
 		{"delete", []string{"delete", "--yes", "--cascade", "widgets"}},
 		{"merge source", []string{"merge", "--yes", "widgets", "unique"}},
 		{"merge target", []string{"merge", "--yes", "unique", "widgets"}},

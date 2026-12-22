@@ -49,6 +49,14 @@ roborev repo rename /path/to/widgets "Widgets main"
 roborev repo merge /path/to/old-checkout /path/to/main-checkout
 ```
 
+In these commands, `.` means the current repository's main checkout, even when
+you run them from a linked worktree. Except for the new path in `repo move`, any
+other path inside a checkout means that checkout's root, so a linked worktree's
+path selects the worktree's own entry, if it has one. Worktrees of a bare
+repository have no main checkout, so `.` means the current worktree. For
+`repo show`, a subdirectory shows the main checkout's review history. Pass the
+linked worktree's root to see its own entry.
+
 Stored absolute paths work even after a checkout has been removed. If a path,
 absolute or relative, is stored as one repository but is now inside another
 tracked one, these commands stop and name both. To select the removed checkout,
@@ -94,8 +102,14 @@ roborev repo move /old/path /new/path
 ```
 
 The first argument can be the database name or the current (or stale) repository
-path. The second argument is the new path; `.` resolves to the current
-directory's git repository root.
+path. The second argument is the new path. It must be an existing directory
+inside a Git checkout, so move the files first. roborev stores the main
+checkout's root, even if you pass a subdirectory or a linked worktree. For
+example, `.` works from anywhere in the moved repository.
+
+If the new path is missing, is a file, or is outside a Git checkout, `repo move`
+fails and changes nothing. It also fails if Git can't find the main checkout
+from a linked worktree; pass the main checkout's path instead.
 
 For repos with a git remote, the repository identity stays stable, so the move
 is transparent to PostgreSQL sync. For local-only repos, the identity changes to
