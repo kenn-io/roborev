@@ -102,15 +102,6 @@ Examples:
 				defer func() { err = quietExit(cmd, err) }()
 			}
 
-			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
-			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
-			if _, err := config.NormalizeReasoning(reasoning); err != nil {
-				return validationErr(cmd, fmt.Errorf("--reasoning: %w", err))
-			}
-			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
-				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
-			}
-
 			// Default to current directory
 			if repoPath == "" {
 				repoPath = "."
@@ -136,6 +127,12 @@ Examples:
 				return withHint(invalidValue(fmt.Errorf("not a git repository: %w", err)), "change into a git repository, or pass --repo <path>; then run 'roborev init' for setup")
 			}
 
+			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
+			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
+			if _, err := config.NormalizeReasoning(reasoning); err != nil {
+				return validationErr(cmd, fmt.Errorf("--reasoning: %w", err))
+			}
+
 			if reviewType == config.ReviewTypeGoal {
 				if len(args) != 0 {
 					return usageErr(cmd, fmt.Errorf("goal review takes no commit arguments"))
@@ -156,6 +153,10 @@ Examples:
 			}
 			if cmd.Flags().Changed("spec") || cmd.Flags().Changed("plan") {
 				return usageErr(cmd, fmt.Errorf("--spec and --plan require --type goal"))
+			}
+
+			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
+				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
 			}
 
 			// Skip during rebase to avoid reviewing every replayed commit

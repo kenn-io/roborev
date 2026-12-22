@@ -29,27 +29,23 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 		Example: "  roborev report experiment review-session-v1",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := generated.GetExperimentReportQuery{MinSubjects: new(strconv.Itoa(minSubjects))}
-			var lower time.Time
 			if cmd.Flags().Changed("since") {
-				parsed, err := time.Parse(time.RFC3339, since)
-				if err != nil {
-					return validationErr(cmd, fmt.Errorf("--since must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"))
-				}
-				lower = parsed
 				query.Since = new(since)
 			}
 			if cmd.Flags().Changed("until") {
-				upper, err := time.Parse(time.RFC3339, until)
-				if err != nil {
-					return validationErr(cmd, fmt.Errorf("--until must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"))
-				}
-				if query.Since != nil && lower.After(upper) {
-					return validationErr(cmd, fmt.Errorf("--since must not be after --until"))
-				}
 				query.Until = new(until)
 			}
-			if minSubjects < 1 {
-				return validationErr(cmd, fmt.Errorf("--min-subjects must be a positive integer"))
+			if _, err := storage.ParseExperimentReportOptions(query.Since, query.Until, query.MinSubjects); err != nil {
+				switch err {
+				case storage.ErrExperimentSince, storage.ErrExperimentUntil:
+					return validationErr(cmd, fmt.Errorf("--%w, such as 2026-01-02T15:04:05Z", err))
+				case storage.ErrExperimentBounds:
+					return validationErr(cmd, fmt.Errorf("--since must not be after --until"))
+				case storage.ErrExperimentMinimum:
+					return validationErr(cmd, fmt.Errorf("--min-subjects must be a positive integer"))
+				default:
+					return validationErr(cmd, err)
+				}
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("daemon not running: %w", err)

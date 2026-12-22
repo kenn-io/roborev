@@ -48,6 +48,7 @@ func TestExperimentReportRoute(t *testing.T) {
 		{"malformed until", "/api/experiments/example-v1/report?until=2026-01-02", 400, 0, 0, ""},
 		{"empty since", "/api/experiments/example-v1/report?since=", 400, 0, 0, ""},
 		{"empty until", "/api/experiments/example-v1/report?until=", 400, 0, 0, ""},
+		{"equal bounds", "/api/experiments/example-v1/report?since=2026-01-02T00:00:00Z&until=2026-01-02T00:00:00Z", 200, 0, 4, ""},
 		{"reversed", "/api/experiments/example-v1/report?since=2026-01-03T00:00:00Z&until=2026-01-02T00:00:00Z", 400, 0, 0, ""},
 		{"zero minimum", "/api/experiments/example-v1/report?min_subjects=0", 400, 0, 0, ""},
 		{"negative minimum", "/api/experiments/example-v1/report?min_subjects=-1", 400, 0, 0, ""},
