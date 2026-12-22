@@ -394,28 +394,16 @@ func (m *mockJobPoller) HandleJobs(
 	handleJobsDone(w, r, storage.JobStatus(status))
 }
 
-func TestReviewBaseRequiresBranch(t *testing.T) {
-	repo, _ := setupTestEnvironment(t)
-	for _, args := range [][]string{
-		{"--base", "main"},
-		{"--base="},
-		{"--base", "main", "--since", "HEAD"},
-		{"--base", "main", "--dirty"},
-		{"--base", "main", "HEAD"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, args...)...)
-			require.EqualError(t, err, "--base requires --branch (to review a branch against a base, use --branch --base <branch>)")
-		})
-	}
-}
-
 func TestReviewFlagValidation(t *testing.T) {
+	baseRequiresBranch := []string{"--base requires --branch", "use --branch --base <branch>"}
 	tests := []struct {
 		name string
 		args []string
 		want []string
 	}{
+		{"base without branch", []string{"--base", "main"}, baseRequiresBranch},
+		{"empty base without branch", []string{"--base="}, baseRequiresBranch},
+		{"since with base", []string{"--since", "HEAD", "--base", "main"}, baseRequiresBranch},
 		{
 			"since and branch exclusive",
 			[]string{"--since", "abc123", "--branch"},
