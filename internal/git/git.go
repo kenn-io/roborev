@@ -1688,6 +1688,21 @@ func GetDirtyDiff(
 		return args
 	}
 
+	ctx := context.Background()
+	tracked, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "HEAD"))
+	if err != nil {
+		// Before the first commit, show both sides of the real index.
+		staged, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached", EmptyTreeSHA))
+		if err != nil {
+			return "", fmt.Errorf("git diff --cached: %w", err)
+		}
+		unstaged, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff"))
+		if err != nil {
+			return "", fmt.Errorf("git diff: %w", err)
+		}
+		tracked = append(staged, unstaged...)
+	}
+
 	// Get list of untracked files, applying the same pathspec
 	// excludes so filtering is consistent with the tracked diff.
 	lsArgs := []string{"ls-files", "-z", "--others", "--exclude-standard", "--"}
@@ -1730,86 +1745,31 @@ func GetDirtyDiff(
 		paths.WriteByte(0)
 	}
 
-	var env []string
-	if paths.Len() > 0 {
-		dir, err := os.MkdirTemp("", "roborev-index-*")
-		if err != nil {
-			return "", err
-		}
-		defer os.RemoveAll(dir)
-		index := filepath.Join(dir, "index")
-		if err := copyDirtyIndex(repoPath, index); err != nil {
-			return "", fmt.Errorf("copy git index: %w", err)
-		}
-		env = []string{"GIT_INDEX_FILE=" + index}
-		add := newGitCmd("-c", "core.hooksPath="+os.DevNull, "-c", "core.splitIndex=false",
-			"-c", "core.protectNTFS=false", "-c", "core.protectHFS=false",
-			"--literal-pathspecs", "add", "-N", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul")
-		add.Dir = repoPath
-		add.Env = append(add.Environ(), env...)
-		add.Stdin = &paths
-		if _, err := gitOutput(add); err != nil {
-			return "", fmt.Errorf("git add -N: %w", err)
-		}
+	if paths.Len() == 0 {
+		return string(tracked), nil
 	}
 
-	ctx := context.Background()
-	out, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "HEAD"), env...)
-	if err == nil {
-		return string(out), nil
-	}
-
-	// Without HEAD, show both sides of the index so staged files
-	// deleted from the working tree still appear.
-	staged, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff", "--cached", EmptyTreeSHA))
+	dir, err := os.MkdirTemp("", "roborev-index-*")
 	if err != nil {
-		return "", fmt.Errorf("git diff --cached: %w", err)
+		return "", err
 	}
-	unstaged, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff"), env...)
+	defer os.RemoveAll(dir)
+	index := filepath.Join(dir, "index")
+	env := "GIT_INDEX_FILE=" + index
+	add := newGitCmd("-c", "core.hooksPath="+os.DevNull, "-c", "core.splitIndex=false",
+		"-c", "core.protectNTFS=false", "-c", "core.protectHFS=false",
+		"--literal-pathspecs", "add", "-N", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul")
+	add.Dir = repoPath
+	add.Env = append(add.Environ(), env)
+	add.Stdin = &paths
+	if _, err := gitOutput(add); err != nil {
+		return "", fmt.Errorf("git add -N: %w", err)
+	}
+	untracked, err := reviewDiffOutput(ctx, repoPath, diffArgs("diff"), env)
 	if err != nil {
 		return "", fmt.Errorf("git diff: %w", err)
 	}
-	return string(staged) + string(unstaged), nil
-}
-
-func copyDirtyIndex(repoPath, dst string) error {
-	cmd := newGitCmd("rev-parse", "--git-path", "index")
-	cmd.Dir = repoPath
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return err
-	}
-	path := strings.TrimSuffix(string(out), "\n")
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(repoPath, path)
-	}
-	src, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	info, err := src.Stat()
-	if err != nil {
-		return err
-	}
-	f, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(f, src)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	// Git uses the index timestamp to detect same-size edits made
-	// within the filesystem's timestamp resolution.
-	return os.Chtimes(dst, info.ModTime(), info.ModTime())
+	return string(tracked) + string(untracked), nil
 }
 
 // excludedPathPatterns contains pathspec patterns for generated or mechanical

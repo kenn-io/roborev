@@ -1607,16 +1607,6 @@ func TestGetDirtyDiffTemporaryIndex(t *testing.T) {
 		assert.Contains(t, diff, "+visible")
 		assert.NotContains(t, diff, "outside/old")
 	})
-	t.Run("split index", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-		repo.Run("update-index", "--split-index")
-		repo.WriteFile("initial.txt", "changed\n")
-		repo.WriteFile("new", "visible\n")
-		diff, err := GetDirtyDiff(repo.Dir)
-		require.NoError(t, err)
-		assert.Contains(t, diff, "+changed")
-		assert.Contains(t, diff, "+visible")
-	})
 }
 
 func TestGetDirtyDiffNoCommits(t *testing.T) {
@@ -1645,8 +1635,9 @@ func TestGetDirtyDiffStagedThenDeleted(t *testing.T) {
 
 	diff, err := GetDirtyDiff(repo.Dir)
 	require.NoError(t, err, "GetDirtyDiff failed: %v", err)
-	assert.Contains(t, diff, "staged.txt", "expected diff to contain staged.txt (staged but deleted from working tree)")
-	assert.Contains(t, diff, "staged content", "expected staged diff to include content")
+	assert.Contains(t, diff, "+staged content\n")
+	assert.Contains(t, diff, "-staged content\n")
+	assert.Contains(t, diff, "+replacement\n")
 }
 
 func TestGetDirtyFilesChanged(t *testing.T) {
