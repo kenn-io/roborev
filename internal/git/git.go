@@ -1724,7 +1724,7 @@ func GetDirtyDiff(
 
 	// 2. Get list of untracked files, applying the same pathspec
 	// excludes so filtering is consistent with the tracked diff.
-	lsArgs := []string{"ls-files", "--others", "--exclude-standard", "--"}
+	lsArgs := []string{"ls-files", "-z", "--others", "--exclude-standard", "--"}
 	lsArgs = append(lsArgs, ".")
 	lsArgs = append(lsArgs, excludedPathPatterns...)
 	// Suppress a developer's UNTRACKED local kata override from dirty
@@ -1742,7 +1742,7 @@ func GetDirtyDiff(
 	}
 
 	// 3. For each untracked file, create a diff-style "new file" entry
-	untrackedFiles := strings.SplitSeq(strings.TrimSpace(string(untrackedOut)), "\n")
+	untrackedFiles := strings.SplitSeq(string(untrackedOut), "\x00")
 	for file := range untrackedFiles {
 		if file == "" {
 			continue
@@ -1756,19 +1756,22 @@ func GetDirtyDiff(
 			continue
 		}
 
-		// Check if file is binary
+		mode := "100644"
+		if info, err := os.Stat(filePath); err == nil && info.Mode()&0o100 != 0 {
+			mode = "100755"
+		}
+		oldPath, newPath := "a/"+file, "b/"+file
+		if strings.ContainsAny(file, "\n\r\t\"\\") {
+			oldPath, newPath = strconv.Quote(oldPath), strconv.Quote(newPath)
+		}
+		fmt.Fprintf(&result, "diff --git %s %s\nnew file mode %s\n", oldPath, newPath, mode)
 		if isBinaryContent(content) {
-			fmt.Fprintf(&result, "diff --git a/%s b/%s\n", file, file)
-			result.WriteString("new file mode 100644\n")
 			result.WriteString("Binary file (not shown)\n")
 			continue
 		}
 
-		// Format as diff "new file" entry
-		fmt.Fprintf(&result, "diff --git a/%s b/%s\n", file, file)
-		result.WriteString("new file mode 100644\n")
 		result.WriteString("--- /dev/null\n")
-		fmt.Fprintf(&result, "+++ b/%s\n", file)
+		fmt.Fprintf(&result, "+++ %s\n", newPath)
 
 		lines := strings.Split(string(content), "\n")
 		// Add line count header
@@ -1787,6 +1790,9 @@ func GetDirtyDiff(
 			result.WriteString("+")
 			result.WriteString(line)
 			result.WriteString("\n")
+		}
+		if len(content) > 0 && content[len(content)-1] != '\n' {
+			result.WriteString("\\ No newline at end of file\n")
 		}
 	}
 

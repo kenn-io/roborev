@@ -1491,6 +1491,32 @@ func TestGetDirtyDiff(t *testing.T) {
 	})
 }
 
+func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix filenames and executable permissions")
+	}
+	for _, name := range []string{" script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b"} {
+		t.Run(name, func(t *testing.T) {
+			repo := NewTestRepoWithCommit(t)
+			repo.WriteFile(name, "exact")
+			require.NoError(t, os.Chmod(filepath.Join(repo.Dir, name), 0o755))
+			for _, paired := range []bool{false, true} {
+				if paired {
+					repo.WriteFile("script", "ordinary\n")
+				}
+				diff, err := GetDirtyDiff(repo.Dir)
+				require.NoError(t, err)
+				assert.Contains(t, diff, "new file mode 100755\n")
+				assert.Contains(t, diff, "+exact\n\\ No newline at end of file\n")
+				assert.Equal(t, 1, strings.Count(diff, "\\ No newline at end of file"))
+				if paired {
+					assert.Equal(t, 1, strings.Count(diff, "+ordinary\n"))
+				}
+			}
+		})
+	}
+}
+
 func TestGetDirtyDiffNoCommits(t *testing.T) {
 	repo := NewTestRepo(t)
 
