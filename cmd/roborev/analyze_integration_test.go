@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestWaitForAnalysisJob(t *testing.T) {
@@ -153,9 +154,13 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			patchServerAddr(t, ts.URL)
 			ep := mustParseEndpoint(t, ts.URL)
 			cliUseEndpoint.Store(&ep)
+			var gitCalls func() int
 			name := "analyze-fix-commit-test"
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				calls++
+				if outcome == "no change" {
+					gitCalls = testutil.CountGitProcesses(t)
+				}
 				if committed {
 					repo.CommitFile("main.go", "package main\n// fixed\n", "Fix duplicate code")
 				}
@@ -169,6 +174,9 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, 1, calls)
+			if gitCalls != nil {
+				assert.LessOrEqual(t, gitCalls(), 5, "resolve HEAD and take one snapshot")
+			}
 			if !committed {
 				assert.Equal(t, before, repo.HeadSHA())
 			} else {

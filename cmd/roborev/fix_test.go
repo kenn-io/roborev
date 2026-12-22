@@ -1850,20 +1850,25 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 	}{
 		{"new file", "new.txt", false, true},
 		{"shared file", "file", true, true},
-		{"staged fix", "file", true, true},
+		{"unstage", "file", true, false},
+		{"submodule edit", "sub", true, true},
 		{"stage only", "file", true, false},
 		{"submodule", "sub", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := createTestRepo(t, map[string]string{"file": "base"})
 			repo.WriteFile("private-notes.py", "notes")
-			if tc.name == "submodule" {
+			if tc.path == "sub" {
 				sub := createTestRepo(t, map[string]string{"a": "base"})
 				sub.CommitFile("b", "more", "second")
 				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
 				repo.Run("commit", "-m", "add submodule")
 				repo.WriteFile("sub/notes", "notes")
 			} else if tc.existing {
+				if tc.name == "unstage" {
+					repo.WriteFile(tc.path, "staged")
+					repo.Run("add", tc.path)
+				}
 				repo.WriteFile(tc.path, "mine")
 			}
 			var prompts []string
@@ -1875,10 +1880,10 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 						repo.Run("-C", "sub", "checkout", "HEAD^")
 					case "stage only":
 						repo.Run("add", tc.path)
-					case "staged fix":
-						repo.WriteFile(tc.path, "fix")
-						repo.Run("add", tc.path)
-						repo.WriteFile(tc.path, "mine")
+					case "unstage":
+						repo.Run("reset", "HEAD", "--", tc.path)
+					case "submodule edit":
+						repo.WriteFile("sub/notes", "edited")
 					default:
 						repo.WriteFile(tc.path, "fix")
 					}

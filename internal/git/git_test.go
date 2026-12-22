@@ -3395,3 +3395,50 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 	assert.Contains(t, string(stdout), "username=synthetic-user")
 	assert.Contains(t, string(stdout), "password=synthetic-password")
 }
+
+func TestDiskFingerprint(t *testing.T) {
+	t.Run("replaced directory", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		got, err := diskFingerprint(filepath.Join(path, "child"))
+		require.NoError(t, err)
+		assert.Equal(t, "missing", got)
+	})
+	t.Run("unborn HEAD", func(t *testing.T) {
+		repo := NewTestRepo(t)
+		plain, err := diskFingerprint(t.TempDir())
+		require.NoError(t, err)
+		got, err := diskFingerprint(repo.Dir)
+		require.NoError(t, err)
+		assert.Equal(t, plain, got)
+	})
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix file permissions")
+	}
+	t.Run("owner execute bit", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		fingerprint := func(mode fs.FileMode) string {
+			require.NoError(t, os.Chmod(path, mode))
+			got, err := diskFingerprint(path)
+			require.NoError(t, err)
+			return got
+		}
+		base := fingerprint(0o600)
+		assert.Equal(t, base, fingerprint(0o655))
+		assert.NotEqual(t, base, fingerprint(0o700))
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read mode 000")
+		}
+		path := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(path, nil, 0))
+		got, err := diskFingerprint(path)
+		require.NoError(t, err)
+		require.NoError(t, os.Chmod(path, 0o100))
+		executable, err := diskFingerprint(path)
+		require.NoError(t, err)
+		assert.NotEqual(t, got, executable)
+	})
+}

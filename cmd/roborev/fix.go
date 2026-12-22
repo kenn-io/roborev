@@ -438,7 +438,7 @@ func detectNewCommit(ctx context.Context, repoRoot, headBefore string) (string, 
 	return "", false
 }
 
-func agentChangedFiles(root string, before map[string]git.DirtyFile) ([]string, error) {
+func agentChangedFiles(root string, before map[string]string) ([]string, error) {
 	after, err := git.SnapshotDirtyFiles(root)
 	if err != nil {
 		return nil, err
@@ -447,7 +447,7 @@ func agentChangedFiles(root string, before map[string]git.DirtyFile) ([]string, 
 	for path, file := range after {
 		old, ok := before[path]
 		// Staging an existing edit as-is doesn't make it part of the fix.
-		if !ok || old.Disk != file.Disk || (old.Index != file.Index && file.Unstaged) {
+		if !ok || old != file {
 			changed = append(changed, path)
 		}
 	}
@@ -455,7 +455,7 @@ func agentChangedFiles(root string, before map[string]git.DirtyFile) ([]string, 
 	return changed, nil
 }
 
-func formatCommitScope(before map[string]git.DirtyFile, changed []string) string {
+func formatCommitScope(before map[string]string, changed []string) string {
 	if len(before) == 0 {
 		return ""
 	}

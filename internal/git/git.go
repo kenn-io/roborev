@@ -1666,14 +1666,8 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 	return files, nil
 }
 
-// DirtyFile records the disk and index versions of an uncommitted path.
-type DirtyFile struct {
-	Disk, Index string
-	Unstaged    bool
-}
-
 // SnapshotDirtyFiles records uncommitted paths without modifying the index.
-func SnapshotDirtyFiles(repoPath string) (map[string]DirtyFile, error) {
+func SnapshotDirtyFiles(repoPath string) (map[string]string, error) {
 	root, err := GetRepoRoot(repoPath)
 	if err != nil {
 		return nil, err
@@ -1682,41 +1676,20 @@ func SnapshotDirtyFiles(repoPath string) (map[string]DirtyFile, error) {
 	if err != nil || len(paths) == 0 {
 		return nil, err
 	}
-	files := make(map[string]DirtyFile, len(paths))
+	files := make(map[string]string, len(paths))
 	for _, path := range paths {
 		disk, err := diskFingerprint(filepath.Join(root, path))
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %q: %w", path, err)
 		}
-		files[path] = DirtyFile{Disk: disk}
-	}
-	index, err := gitOutput(newGitCmd("-C", root, "ls-files", "-s", "-z"))
-	if err != nil {
-		return nil, err
-	}
-	for entry := range strings.SplitSeq(string(index), "\x00") {
-		info, path, ok := strings.Cut(entry, "\t")
-		if file, dirty := files[path]; ok && dirty {
-			file.Index += info + "\n"
-			files[path] = file
-		}
-	}
-	diff, err := gitOutput(newGitCmd("-C", root, "diff", "--name-only", "-z"))
-	if err != nil {
-		return nil, err
-	}
-	for path := range strings.SplitSeq(string(diff), "\x00") {
-		if file, ok := files[path]; ok {
-			file.Unstaged = true
-			files[path] = file
-		}
+		files[path] = disk
 	}
 	return files, nil
 }
 
 func diskFingerprint(path string) (string, error) {
 	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return "missing", nil
 	}
 	if err != nil {
@@ -1724,7 +1697,11 @@ func diskFingerprint(path string) (string, error) {
 	}
 	switch {
 	case info.Mode().IsRegular():
+		mode := info.Mode() & 0o100
 		f, err := os.Open(path)
+		if errors.Is(err, fs.ErrPermission) {
+			return fmt.Sprintf("unreadable:%o", mode), nil
+		}
 		if err != nil {
 			return "", err
 		}
@@ -1733,13 +1710,21 @@ func diskFingerprint(path string) (string, error) {
 		if _, err := io.Copy(hash, f); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%o:%x", info.Mode(), hash.Sum(nil)), nil
+		return fmt.Sprintf("%o:%x", mode, hash.Sum(nil)), nil
 	case info.Mode()&os.ModeSymlink != 0:
 		target, err := os.Readlink(path)
 		return "link:" + target, err
 	case info.IsDir():
 		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-			return ResolveSHA(path, "HEAD")
+			head, err := ResolveSHA(path, "HEAD")
+			if err != nil {
+				break
+			}
+			dirty, err := SnapshotDirtyFiles(path)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s:%q", head, dirty), nil
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
