@@ -2815,6 +2815,9 @@ func (s *Server) missingCheckout(repoID int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if repo.IsSyncPlaceholder() {
+		return true, nil
+	}
 	_, err = os.Stat(repo.RootPath)
 	if os.IsNotExist(err) {
 		return true, nil
