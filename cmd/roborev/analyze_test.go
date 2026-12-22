@@ -97,6 +97,18 @@ func TestExpandAndReadFiles(t *testing.T) {
 	}
 }
 
+func TestExpandAndReadFilesJavaScriptModules(t *testing.T) {
+	tmpDir := writeTestFiles(t, map[string]string{
+		"lib/index.mjs": "export default 1",
+		"lib/index.cjs": "module.exports = 1",
+	})
+	for _, pattern := range []string{"lib", "./..."} {
+		files, err := expandAndReadFiles(tmpDir, tmpDir, []string{pattern})
+		require.NoError(t, err)
+		assertFilesExist(t, files, []string{"lib/index.mjs", "lib/index.cjs"})
+	}
+}
+
 func TestExpandAndReadFilesRecursive(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
 		"main.go":           "package main",
@@ -779,13 +791,18 @@ func TestGetBranchFiles(t *testing.T) {
 	})
 
 	t.Run("includes JavaScript modules and skips documentation", func(t *testing.T) {
-		repo := setupBranchTestRepo(t)
-		repo.CheckoutNewBranch("modules", "main")
+		repo := newTestGitRepo(t)
+		repo.SetHeadBranch("main")
+		repo.CommitFile("old.mjs", "export default 0", "add old module")
+		repo.CheckoutNewBranch("modules")
+		repo.Run("rm", "old.mjs")
+		repo.Run("commit", "-m", "remove old module")
 		repo.CommitFile("index.mjs", "export default 1", "add ES module")
 		repo.CommitFile("index.cjs", "module.exports = 1", "add CommonJS module")
 		repo.CommitFile("README.md", "# Modules", "add docs")
+		repo.Run("checkout", "main")
 
-		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "modules", baseBranch: "main"})
 		require.NoError(t, err)
 		assert.Len(t, files, 2)
 		assert.Contains(t, files, "index.mjs")
