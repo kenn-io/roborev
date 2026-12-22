@@ -11,7 +11,7 @@ Request a code review for a commit and present the results.
 ## Usage
 
 ```
-/roborev-review [commit] [--type security|design] [--panel <name>|none]
+/roborev-review [commit] [--type <type>] [--panel <name>|none]
 ```
 
 ## Explicit invocation only
@@ -44,7 +44,7 @@ CLAUDE.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `/roborev-review [commit] [--type security|design] [--panel <name>|none]`:
+When the user invokes `/roborev-review [commit] [--type <type>] [--panel <name>|none]`:
 
 ### 1. Validate inputs
 
@@ -72,7 +72,7 @@ git rev-parse --verify --end-of-options "$commit^{commit}" || exit 1
 roborev review --from-skill "$commit" --wait [--type <type>] [--panel <name>|none]
 ```
 
-- If `--type` is specified, include it
+- If `--type` is specified, include it. It takes a built-in type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`) or a custom type from `[review.types]` in the repository or global config. If either config sets `default_panel` and `--panel none` is not given, that panel runs instead of the requested type; tell the user before submitting.
 - If `--panel <name>` is specified, include it (fans out to the named config panel); `--panel none` forces a single-agent review
 
 ### 3. Run the review in the background
