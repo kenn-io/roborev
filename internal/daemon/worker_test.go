@@ -2399,6 +2399,34 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 	assert.Equal(t, 0, updated.RetryCount)
 }
 
+func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	caller := filepath.Join(t.TempDir(), "caller")
+	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+	const agentName = "removed-worktree"
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(_ context.Context, dir, _, _ string, _ io.Writer) (string, error) {
+			t.Errorf("agent ran in %s", dir)
+			return "Done", nil
+		},
+	})
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: "run:task", Agent: agentName,
+		Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: true, WorktreePath: caller,
+	})
+	require.NoError(t, err)
+	tc.GitRepo.Run("worktree", "remove", caller)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	tc.Pool.processJob(testWorkerID, claimed)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Contains(t, updated.Error, caller)
+	assert.Contains(t, updated.Error, "removed or is no longer valid")
+}
+
 func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	t.Parallel()
 	const agentName = "task-free-form"

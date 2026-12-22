@@ -1366,6 +1366,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare checkout: %v", err))
 		return
 	}
+	if job.Agentic && job.WorktreePath != "" && job.WorktreePath != job.RepoPath && checkout.agentRepoPath == job.RepoPath {
+		message := fmt.Sprintf("Worktree %q was removed or is no longer valid. The agentic job cannot run in the main checkout.", job.WorktreePath)
+		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+		return
+	}
 	// Session resume can retain the old checkout cwd. Clear both persisted and
 	// in-memory metadata before capturing a fresh session for this attempt.
 	if checkout.isolatedLocalReview {
