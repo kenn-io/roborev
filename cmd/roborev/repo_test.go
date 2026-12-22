@@ -20,6 +20,12 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 )
 
+func TestExplicitRepoPathNativeSeparators(t *testing.T) {
+	for _, path := range []string{"./src", "../linked"} {
+		assert.True(t, isExplicitRepoPath(filepath.FromSlash(path)), path)
+	}
+}
+
 func TestResolveRepoIdentifier(t *testing.T) {
 	// 1. Simple identifiers (no disk interaction or simple non-path)
 	t.Run("simple identifiers", func(t *testing.T) {
@@ -453,4 +459,69 @@ func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	command.SetArgs([]string{"rename", "unique", "widgets"})
 	_, output := captureStdoutStderr(t, func() { require.NoError(t, command.Execute()) })
 	assert.Contains(t, output, fmt.Sprintf("roborev repo move %q <new-path>", stalePath))
+}
+
+func TestSearchRepoNameMatchesLocalPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile("widgets", nil, 0o600))
+	require.NoError(t, os.Mkdir("src", 0o755))
+	for _, name := range []string{"widgets", "src"} {
+		t.Run(name, func(t *testing.T) {
+			NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+				"/api/search": func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, name, r.URL.Query().Get("repo"))
+					writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
+				},
+			}})
+			_, _, err := executeSearchCmd(t, "--repo", name, "issues")
+			require.NoError(t, err)
+			assertPath(t, resolveHistoryRepo(t.Context(), name), filepath.Join(dir, name))
+		})
+	}
+}
+
+func TestSearchPreservesAbsoluteRepoPath(t *testing.T) {
+	_, linked := setupWorktree(t)
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{
+			"/api/search": func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, linked, r.URL.Query().Get("repo"))
+				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
+			},
+		},
+	})
+	_, _, err := executeSearchCmd(t, "--repo", linked, "issues")
+	require.NoError(t, err)
+}
+
+func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
+	repo, linked := setupWorktree(t)
+	src := filepath.Join(linked, "src")
+	require.NoError(t, os.Mkdir(src, 0o755))
+	t.Chdir(linked)
+
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{
+			"/api/search": func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, repo.Dir, r.URL.Query().Get("repo"))
+				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
+			},
+			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, repo.Dir, r.URL.Query().Get("identifier"))
+				assert.Equal(t, "true", r.URL.Query().Get("by_path"))
+				fmt.Fprint(w, `{"repo":{"id":1,"name":"project"},"review_counts":true}`)
+			},
+		},
+	})
+	for _, path := range []string{".", "./src"} {
+		_, _, err := executeSearchCmd(t, "--repo", path, "issues")
+		require.NoError(t, err)
+	}
+	t.Chdir(src)
+	_, _, err := executeSearchCmd(t, "--repo", "..", "issues")
+	require.NoError(t, err)
+	cmd := repoCmd()
+	cmd.SetArgs([]string{"show", src})
+	require.NoError(t, cmd.Execute())
 }

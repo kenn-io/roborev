@@ -22,36 +22,36 @@ import (
 // resolve it to the git repository root. This allows display names like "org/project"
 // to be treated as names rather than paths.
 func resolveRepoIdentifier(ctx context.Context, identifier string) string {
-	// Special cases that are always paths
-	if identifier == "." || identifier == ".." ||
-		strings.HasPrefix(identifier, "./") ||
-		strings.HasPrefix(identifier, "../") {
-		return resolvePathToGitRoot(ctx, identifier)
-	}
-
-	// Check if it's an absolute path (works on both Unix and Windows)
-	if filepath.IsAbs(identifier) {
-		return resolvePathToGitRoot(ctx, identifier)
-	}
-
-	// Existing relative paths take precedence over display names. Resolve them
-	// here so the daemon does not interpret them relative to its own directory.
-	if _, err := os.Stat(identifier); err == nil {
-		return resolvePathToGitRoot(ctx, identifier)
-	}
-
-	return identifier
+	return resolveRepoPath(ctx, identifier, gitrepo.Root, false)
 }
 
-// resolvePathToGitRoot resolves a filesystem path to its git repository root.
-// If not in a git repo, returns the absolute path.
-func resolvePathToGitRoot(ctx context.Context, path string) string {
+// Reviews are stored under the main checkout, except for bare-backed worktrees.
+func resolveHistoryRepo(ctx context.Context, identifier string) string {
+	return resolveRepoPath(ctx, identifier, gitrepo.MainRoot, false)
+}
+
+func isExplicitRepoPath(path string) bool {
+	path = filepath.ToSlash(path)
+	return filepath.IsAbs(path) || path == "." || path == ".." ||
+		strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../")
+}
+
+func resolveRepoPath(ctx context.Context, path string, root func(context.Context, string) (string, error), explicitOnly bool) string {
+	if !isExplicitRepoPath(path) {
+		if explicitOnly {
+			return path
+		}
+		if _, err := os.Stat(path); err != nil {
+			return path
+		}
+	}
+
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return path
 	}
 
-	repoRoot, err := gitrepo.Root(ctx, absPath)
+	repoRoot, err := root(ctx, absPath)
 	if err != nil {
 		// Not a git repo or git error, fall back to absolute path
 		return absPath
@@ -175,7 +175,7 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
+			identifier := resolveHistoryRepo(cmd.Context(), args[0])
 
 			api, err := repoAPIClient()
 			if err != nil {
