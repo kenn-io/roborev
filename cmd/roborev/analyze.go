@@ -116,7 +116,7 @@ Branch mode (--branch):
 
 Fix mode (--fix):
   Runs analysis, then invokes an agentic agent to apply the suggested changes.
-  The analysis is saved to the database and marked as closed when complete.
+  The analysis job stays open if roborev cannot queue a review of the fix commit.
 
   roborev analyze refactor --fix ./...
   roborev analyze duplication --fix --fix-agent claude-code *.go
@@ -180,7 +180,7 @@ To fix an existing analysis job, use: roborev fix <job_id>
 	cmd.Flags().StringVar(&model, "model", "", "model for analysis agent")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level: legacy presets fast, standard, thorough, maximum; exact tiers low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for job to complete and show result")
-	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress output (just enqueue)")
+	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress routine output")
 	cmd.Flags().BoolVar(&listTypes, "list", false, "list available analysis types")
 	cmd.Flags().BoolVar(&showPrompt, "show-prompt", false, "show the prompt template for an analysis type")
 	cmd.Flags().BoolVar(&fix, "fix", false, "after analysis, run an agentic agent to apply fixes")
@@ -649,8 +649,13 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			cmd.Println("\nChanges committed successfully.")
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, head); err != nil && !opts.quiet {
-			cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", err)
+		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, head); err != nil {
+			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open.\n", gitrepo.ShortSHA(head), err, jobID)
+			response := buildFixOutcomeResponse(&fixJobResult{CommitCreated: true, NewCommitSHA: head}, "`roborev analyze --fix`", "")
+			if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
+				cmd.Printf("Warning: could not add comment: %v\n", err)
+			}
+			return nil
 		}
 	} else if !opts.quiet {
 		cmd.Println("\nNo changes were made by the fix agent.")
