@@ -1443,6 +1443,27 @@ func TestGetUpstream(t *testing.T) {
 	})
 }
 
+func collectReviewDiffs(t *testing.T, repo *TestRepo, base string) map[string]string {
+	t.Helper()
+	ctx := t.Context()
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+
+	repo.CommitAll("change notes")
+	head := repo.HeadSHA()
+
+	commit, err := GetDiffCtx(ctx, repo.Dir, head)
+	require.NoError(t, err)
+	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	require.NoError(t, err)
+
+	return map[string]string{
+		"dirty":  dirty,
+		"commit": commit,
+		"range":  rangeDiff,
+	}
+}
+
 func TestReviewDiffsIgnoreUserDiffConfig(t *testing.T) {
 	repo := NewTestRepo(t)
 	repo.Run("config", "diff.external", "echo external")
@@ -1452,15 +1473,7 @@ func TestReviewDiffsIgnoreUserDiffConfig(t *testing.T) {
 	repo.CommitAll("base")
 	repo.WriteFile("notes.txt", "new note\n")
 
-	dirty, err := GetDirtyDiff(repo.Dir)
-	require.NoError(t, err)
-	repo.CommitAll("change notes")
-	commit, err := GetDiffCtx(t.Context(), repo.Dir, "HEAD")
-	require.NoError(t, err)
-	rangeDiff, err := GetRangeDiffCtx(t.Context(), repo.Dir, "HEAD~1..HEAD")
-	require.NoError(t, err)
-
-	for name, diff := range map[string]string{"dirty": dirty, "commit": commit, "range": rangeDiff} {
+	for name, diff := range collectReviewDiffs(t, repo, repo.HeadSHA()) {
 		assert.Contains(t, diff, "--- a/notes.txt\n+++ b/notes.txt\n", name)
 		assert.Contains(t, diff, "-old note\n+new note\n", name)
 		assert.NotContains(t, diff, "\x1b", name)
