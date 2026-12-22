@@ -318,6 +318,10 @@ func statusCmd() *cobra.Command {
 
 			// Check for outdated hooks in current repo
 			if root, err := gitrepo.Root(cmd.Context(), "."); err == nil {
+				if warning := githook.IgnoredHooksWarning(cmd.Context(), root); warning != "" {
+					fmt.Println()
+					fmt.Println(warning)
+				}
 				if githook.NeedsUpgrade(cmd.Context(), root, "post-commit", githook.PostCommitVersionMarker) {
 					fmt.Println()
 					fmt.Println("Warning: post-commit hook is outdated -- run 'roborev init' to upgrade")

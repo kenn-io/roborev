@@ -244,3 +244,56 @@ func TestHooksInsideGitDir(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+func TestIgnoredHooksWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope, script string
+		linked, warn        bool
+	}{
+		{"default", "", "", false, false},
+		{"local absolute", "local", "", false, false},
+		{"tracked relative", "local", "", true, false},
+		{"global relative", "global", "", true, true},
+		{"global invokes roborev", "global", "roborev review HEAD", false, false},
+		{"global comment", "global", "# roborev disabled", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+			repo := testutil.NewTestRepoWithCommit(t)
+			root := repo.Root
+			path := t.TempDir()
+			if tc.linked {
+				path = ".githooks"
+				repo.WriteFile(".githooks/post-commit", "#!/bin/sh\nexit 0\n")
+				repo.RunGit("add", ".githooks")
+				repo.RunGit("commit", "-m", "Track hook")
+				root = filepath.Join(t.TempDir(), "linked")
+				repo.RunGit("worktree", "add", "--detach", root)
+			}
+			installed := repo.HooksDir
+			switch tc.scope {
+			case "local":
+				repo.RunGit("config", "--local", "core.hooksPath", path)
+				installed = path
+				if tc.linked {
+					installed = filepath.Join(root, path)
+				}
+			case "global":
+				repo.RunGit("config", "--file", cfg, "core.hooksPath", path)
+				if tc.script != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(path, "post-commit"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755))
+				}
+			}
+			require.NoError(t, os.MkdirAll(installed, 0o755))
+			hook := filepath.Join(installed, "post-commit")
+			require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nroborev review HEAD\n"), 0o755))
+			require.NoError(t, os.Chmod(hook, 0o755))
+			warning := IgnoredHooksWarning(t.Context(), root)
+			if tc.warn {
+				assert.Contains(t, warning, "Git won't run")
+			} else {
+				assert.Empty(t, warning)
+			}
+		})
+	}
+}

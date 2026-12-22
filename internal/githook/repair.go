@@ -11,11 +11,41 @@ import (
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
+	"go.kenn.io/roborev/internal/git"
 )
 
 // runner shells out through kit's defensive git runner so inherited git
 // environment variables do not affect repository discovery.
 var runner = gitcmd.New()
+
+// IgnoredHooksWarning explains how to select the installed hooks when
+// Git uses another directory that doesn't appear to invoke roborev.
+func IgnoredHooksWarning(ctx context.Context, root string) string {
+	installed, err := gitrepo.HooksPath(ctx, root)
+	if err != nil || !HookActiveInDir(installed, "post-commit") {
+		return ""
+	}
+	effective, err := git.EffectiveHooksPath(ctx, root)
+	if err != nil || canonicalizePath(installed) == canonicalizePath(effective) {
+		return ""
+	}
+	if HookActiveInDir(effective, "post-commit") {
+		content, err := os.ReadFile(filepath.Join(effective, "post-commit"))
+		if err != nil {
+			return ""
+		}
+		for line := range strings.Lines(strings.ToLower(string(content))) {
+			code, _, _ := strings.Cut(line, "#")
+			if strings.Contains(code, "roborev") {
+				return ""
+			}
+		}
+	}
+	quoted := strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"").Replace(installed)
+	return fmt.Sprintf("Warning: Git won't run roborev's hooks in %s. core.hooksPath points Git to %s, so commits here aren't reviewed.\n"+
+		"To use this repo's own hooks, run: git config --local core.hooksPath \"%s\"\n"+
+		"Hooks in %s will then stop running in this repo.", installed, effective, quoted, effective)
+}
 
 // RepairRepoHooks rewrites roborev-managed hooks in repoPath so they invoke
 // binaryPath. Only hook files containing roborev marker comments are

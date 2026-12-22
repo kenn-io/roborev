@@ -2205,6 +2205,22 @@ func WorktreePathForBranch(repoPath, branch string) (string, bool, error) {
 	return repoPath, false, nil
 }
 
+// EffectiveHooksPath returns where Git runs hooks in this checkout,
+// including global and system configuration.
+func EffectiveHooksPath(ctx context.Context, root string) (string, error) {
+	cmd := newGitCmdContext(ctx, "rev-parse", "--git-path", "hooks")
+	cmd.Dir = root
+	out, err := gitOutput(cmd)
+	if err != nil {
+		return "", err
+	}
+	path := normalizeMSYSPath(string(out))
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	return path, nil
+}
+
 // GetHooksPath returns the path to the hooks directory,
 // respecting core.hooksPath. Relative paths are resolved
 // against the main repository root (not the worktree root)

@@ -147,6 +147,11 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
+	return HookActiveInDir(hooksDir, hookName)
+}
+
+// HookActiveInDir checks for an executable hook mentioning roborev.
+func HookActiveInDir(hooksDir, hookName string) bool {
 	hookPath := filepath.Join(hooksDir, hookName)
 	if !isExecutableFile(hookPath) {
 		return false

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -106,6 +107,11 @@ func initCmd() *cobra.Command {
 				fmt.Printf("  Warning: %v\n", err)
 			}
 
+			warning := githook.IgnoredHooksWarning(ctx, root)
+			if warning != "" {
+				fmt.Println("  " + strings.ReplaceAll(warning, "\n", "\n  "))
+			}
+
 			// 6. Start daemon (or just register if --no-daemon)
 			var initIncomplete bool
 			var registered daemon.RegisterRepoResponse
@@ -140,6 +146,8 @@ func initCmd() *cobra.Command {
 			if initIncomplete {
 				fmt.Println("Setup incomplete: repo was not registered with the daemon.")
 				fmt.Println("Start the daemon and run 'roborev init' again, or register manually.")
+			} else if warning != "" {
+				fmt.Println("Not reviewing yet: Git doesn't run the hooks installed in this repo. See the warning above.")
 			} else if registered.ReviewAgentProblem != "" && registered.ReviewAgent != "" {
 				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", registered.ReviewAgent)
 				fmt.Println("Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.")

@@ -44,10 +44,17 @@ func installHookCmd() *cobra.Command {
 			if binaryResolution.Notice != "" {
 				fmt.Println(binaryResolution.Notice)
 			}
-			return githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{
+			err = githook.InstallAllWithOptions(hooksDir, githook.InstallOptions{
 				Force:      force,
 				BinaryPath: binaryResolution.Path,
 			})
+			if err != nil {
+				return err
+			}
+			if warning := githook.IgnoredHooksWarning(ctx, root); warning != "" {
+				fmt.Println(warning)
+			}
+			return nil
 		},
 	}
 

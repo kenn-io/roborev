@@ -556,3 +556,15 @@ func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *MockDa
 		}},
 	})
 }
+
+func TestStatusIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	md := NewMockDaemon(t, MockRefineHooks{})
+	defer md.Close()
+	run := func() string {
+		return captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	}
+	assert.NotContains(t, run(), "Git won't run")
+	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
+	assert.Contains(t, run(), global)
+}

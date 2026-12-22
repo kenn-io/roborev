@@ -829,3 +829,43 @@ func TestUninstallHookFromLinkedWorktree(t *testing.T) {
 			"%s should be removed from shared hooks dir", name)
 	}
 }
+
+func setupIgnoredHooks(t *testing.T) (*testutil.TestRepo, string) {
+	t.Helper()
+	repo := initNoDaemonSetup(t)
+	cfg := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+	global := t.TempDir()
+	repo.RunGit("config", "--file", cfg, "core.hooksPath", global)
+	return repo, global
+}
+
+func TestInitIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	setupMockServer(t, okHandler)
+	run := func() string {
+		return captureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
+	}
+	output := run()
+	assert.Contains(t, output, global)
+	assert.Contains(t, output, fmt.Sprintf("git config --local core.hooksPath \"%s\"", repo.HooksDir))
+	assert.Contains(t, output, "Not reviewing yet: Git")
+	assert.NotContains(t, output, "Ready!")
+	repo.RunGit("config", "--local", "core.hooksPath", repo.HooksDir)
+	output = run()
+	assert.Contains(t, output, "Ready!")
+	assert.NotContains(t, output, "Git won't run")
+}
+
+func TestInstallIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	for _, args := range [][]string{{}, {"repair"}} {
+		output := captureStdout(t, func() {
+			cmd := installHookCmd()
+			cmd.SetArgs(args)
+			require.NoError(t, cmd.Execute())
+		})
+		assert.Contains(t, output, "Git won't run")
+		assert.Contains(t, output, global)
+		assert.Contains(t, output, repo.HooksDir)
+	}
+}
