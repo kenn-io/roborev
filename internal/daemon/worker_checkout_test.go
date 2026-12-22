@@ -313,6 +313,15 @@ func TestPrepareLocalReviewCheckout(t *testing.T) {
 			assert.NoDirExists(t, checkout.agentRepoPath)
 		})
 	}
+	t.Run("missing compact branch", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
+		_, err := pool.prepareJobCheckout(t.Context(), testWorkerID, &storage.ReviewJob{RepoPath: repo.Path(), GitRef: "compact", Branch: "missing", JobType: storage.JobTypeCompact}, cfg)
+		require.ErrorContains(t, err, "missing")
+		dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
+		require.NoError(t, err)
+		assert.Empty(t, dirs)
+	})
 	t.Run("invalid ref fails without fallback", func(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.IsolateReviews = true

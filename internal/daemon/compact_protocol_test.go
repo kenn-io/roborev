@@ -191,3 +191,66 @@ func TestCompactWorkerRejectsUnavailableLinkedCheckout(t *testing.T) {
 		})
 	}
 }
+
+func TestCompactWorkerChecksNamedBranch(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			setupTestEnv(t)
+			tc := newWorkerTestContext(t, 1)
+			tc.GitRepo.Run("branch", "-M", "main")
+			tc.GitRepo.CommitFile("guard.txt", "main guard", "add guard")
+			tc.GitRepo.Run("checkout", "-b", "feature")
+			tc.GitRepo.CommitFile("guard.txt", "unchecked", "remove guard")
+			_, manifest := compactProtocolSource(t, tc)
+			tc.GitRepo.Run("checkout", "main")
+			want := "unchecked"
+			if linked {
+				path := filepath.Join(t.TempDir(), "feature")
+				tc.GitRepo.Run("worktree", "add", path, "feature")
+				want = "pending guard"
+				require.NoError(t, os.WriteFile(filepath.Join(path, "guard.txt"), []byte(want), 0o600))
+			}
+
+			const name = "compact-branch-fixture"
+			a := &compactProtocolAgent{NameStr: name, ReviewFn: func(_ context.Context, repo, _, _ string, _ io.Writer) (string, error) {
+				data, err := os.ReadFile(filepath.Join(repo, "guard.txt"))
+				require.NoError(t, err)
+				assert.Equal(t, want, string(data))
+				status, evidence := "valid", "[]"
+				if string(data) != "unchecked" {
+					status = "fixed"
+					evidence = fmt.Sprintf(`[{"file":"guard.txt","start_line":1,"end_line":1,"quote":%q}]`, data)
+				}
+				decision := func(id string) string {
+					return fmt.Sprintf(`{"id":%q,"status":%q,"reason":"checked","target":"","evidence":%s}`, id, status, evidence)
+				}
+				return fmt.Sprintf(`{"version":1,"summary":"checked","decisions":[%s,%s]}`, decision("F1"), decision("F2")), nil
+			}}
+			agent.RegisterForTest(t, a)
+			prompt, err := review.BuildCompactPrompt(manifest, "")
+			require.NoError(t, err)
+			job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{RepoID: tc.Repo.ID, GitRef: "compact", Branch: "feature", Agent: name, JobType: storage.JobTypeCompact, Prompt: prompt})
+			require.NoError(t, err)
+			claimed, err := tc.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			tc.Pool.processJob(testWorkerID, claimed)
+			tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+			saved, err := tc.DB.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			raw, err := json.Marshal(saved.StructuredOutput)
+			require.NoError(t, err)
+			var doc structuredreview.Document
+			require.NoError(t, json.Unmarshal(raw, &doc))
+			require.NotNil(t, doc.Check)
+			require.Len(t, doc.Check.Findings, 2)
+			for _, finding := range doc.Check.Findings {
+				require.Len(t, finding.Verdicts, 1)
+				if linked {
+					assert.Equal(t, "fixed: checked", finding.Verdicts[0].Reason)
+				} else {
+					assert.Equal(t, "valid: checked", finding.Verdicts[0].Reason)
+				}
+			}
+		})
+	}
+}

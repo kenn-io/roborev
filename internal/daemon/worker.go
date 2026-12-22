@@ -867,19 +867,35 @@ func (wp *WorkerPool) prepareJobCheckout(
 		if job.WorktreePath != "" && repoPath == job.WorktreePath {
 			checkout.eventWorktreePath = job.WorktreePath
 		}
-		// Dirty panels have synthesis jobs with a "dirty" ref, even though
-		// IsDirtyJob only identifies the member jobs themselves.
-		committedReview := (job.IsReviewJob() || job.IsSynthesisJob()) &&
-			!job.IsDirtyJob() && job.GitRef != "dirty"
-		if !committedReview {
-			return checkout, nil
-		}
-		exact, err := needsExactCheckout(job, repoPath, cfg)
-		if err != nil {
-			return preparedJobCheckout{}, err
-		}
-		if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
-			return checkout, nil
+		if job.JobType == storage.JobTypeCompact && job.Branch != "" {
+			path, found, err := gitrepo.WorktreePathForBranch(ctx, repoPath, job.Branch)
+			if err != nil {
+				return preparedJobCheckout{}, fmt.Errorf("find checkout for branch %q; reviews stay open: %w", job.Branch, err)
+			}
+			if found {
+				checkout.promptRepoPath = path
+				checkout.agentRepoPath = path
+				return checkout, nil
+			}
+			// Compact's GitRef labels the job, not the code to verify.
+			branchJob := *job
+			branchJob.GitRef = "refs/heads/" + job.Branch
+			job = &branchJob
+		} else {
+			// Dirty panels have synthesis jobs with a "dirty" ref, even though
+			// IsDirtyJob only identifies the member jobs themselves.
+			committedReview := (job.IsReviewJob() || job.IsSynthesisJob()) &&
+				!job.IsDirtyJob() && job.GitRef != "dirty"
+			if !committedReview {
+				return checkout, nil
+			}
+			exact, err := needsExactCheckout(job, repoPath, cfg)
+			if err != nil {
+				return preparedJobCheckout{}, err
+			}
+			if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
+				return checkout, nil
+			}
 		}
 		checkout.isolatedLocalReview = true
 	}
@@ -892,6 +908,9 @@ func (wp *WorkerPool) prepareJobCheckout(
 	}
 	agentRepoPath, cleanup, err := wp.createExactCheckout(ctx, workerID, job, setupRunner)
 	if err != nil {
+		if job.JobType == storage.JobTypeCompact {
+			return preparedJobCheckout{}, fmt.Errorf("check out branch %q; reviews stay open: %w", job.Branch, err)
+		}
 		return preparedJobCheckout{}, err
 	}
 	checkout.agentRepoPath = agentRepoPath
