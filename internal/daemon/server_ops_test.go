@@ -426,6 +426,31 @@ func TestFixWithoutLocalCheckoutDoesNotQueueJob(t *testing.T) {
 	assert.Equal(t, id, jobs[0].ID)
 }
 
+func TestHandleFixJobDirtyReview(t *testing.T) {
+	fixture := setupFixJobFixture(t, "repo-dirty", "dirty")
+	fixture.server.configWatcher.Config().FixAgent = "missing-agent"
+	req := fixJobRequest{ParentJobID: fixture.reviewJob.ID, GitRef: " "}
+	w := serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	fixture.server.configWatcher.Config().FixAgent = "test"
+	req.GitRef = " dirty "
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	req.StaleJobID = -1
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	req.StaleJobID = 0
+	req.GitRef = "HEAD"
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusCreated)
+}
+
 func TestHandleFixJobStaleValidation(t *testing.T) {
 	fixture := setupFixJobFixture(t, "repo-fix-val", "fix-val-abc")
 	server := fixture.server

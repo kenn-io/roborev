@@ -3996,6 +3996,11 @@ func (s *Server) humaRemap(
 	}}, nil
 }
 
+// DirtyFixHint directs users to fix uncommitted changes in place.
+func DirtyFixHint(jobID int64) string {
+	return fmt.Sprintf("For uncommitted changes, run roborev fix %d in your checkout", jobID)
+}
+
 func (s *Server) humaFixJob(
 	ctx context.Context, input *FixJobInput,
 ) (*RawJSONOutput, error) {
@@ -4013,6 +4018,10 @@ func (s *Server) humaFixJob(
 	}
 	if parentJob.IsFixJob() {
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
+	}
+	req.GitRef = strings.TrimSpace(req.GitRef)
+	if parentJob.GitRef == "dirty" && req.StaleJobID <= 0 && (req.GitRef == "" || req.GitRef == "dirty") {
+		return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
 	}
 
 	missing, err := s.missingCheckout(parentJob.RepoID)
@@ -4144,7 +4153,6 @@ func (s *Server) humaFixJob(
 
 	model := resolution.ModelForSelectedAgent(agentName, "")
 
-	req.GitRef = strings.TrimSpace(req.GitRef)
 	if req.GitRef != "" && !isValidGitRef(req.GitRef) {
 		return errorJSON(http.StatusBadRequest, "invalid git_ref"), nil
 	}

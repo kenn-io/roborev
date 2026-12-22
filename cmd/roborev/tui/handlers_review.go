@@ -426,6 +426,10 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 		m.setFlash("Can only fix completed reviews", 2*time.Second, m.currentView)
 		return m, nil
 	}
+	if job.GitRef == "dirty" {
+		m.setFlash(daemon.DirtyFixHint(job.ID), 5*time.Second, m.currentView)
+		return m, nil
+	}
 
 	if job.IncompletePanel() || (m.currentView == viewReview && m.currentReview.IncompletePanel()) {
 		m.setFlash("No findings to fix. Rerun this panel with r in the queue", 2*time.Second, m.currentView)
