@@ -235,9 +235,7 @@ Embedded agent skills live under `internal/skills/`.
     (and both `codex/` and `claude/` for hand-maintained `roborev-review*`,
     `roborev-design-review*`, and `roborev-lookahead-review*` skills), then run
     `go generate ./internal/skills/` to regenerate the checked-in `claude/`
-    variants. The shared job follow-up section for the four review skills is
-    maintained in `internal/skills/review-job-followup.md` and synchronized by
-    the same command.
+    variants.
 
 ## Conventions
 

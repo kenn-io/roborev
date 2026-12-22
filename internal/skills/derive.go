@@ -148,26 +148,6 @@ func WriteDerivedSkillFiles(skillRoot string) error {
 		return err
 	}
 
-	shared, err := os.ReadFile(filepath.Join(skillRoot, "review-job-followup.md"))
-	if err != nil {
-		return fmt.Errorf("read review job follow-up: %w", err)
-	}
-	for _, agent := range []string{"codex", "claude"} {
-		for _, name := range []string{"roborev-review", "roborev-review-branch"} {
-			rel := filepath.Join(agent, name, "SKILL.md")
-			content, err := os.ReadFile(filepath.Join(skillRoot, rel))
-			if err != nil {
-				return err
-			}
-			start := strings.Index(string(content), "#### Follow a job to its result\n")
-			end := strings.Index(string(content), "When a review is available")
-			if start < 0 || end < start {
-				return fmt.Errorf("missing review follow-up section in %s", rel)
-			}
-			derived[rel] = append(append(append([]byte{}, content[:start]...), append(shared, '\n')...), content[end:]...)
-		}
-	}
-
 	for relPath, content := range derived {
 		dest := filepath.Join(skillRoot, filepath.FromSlash(relPath))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {

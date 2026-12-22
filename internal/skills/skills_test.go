@@ -856,24 +856,6 @@ func TestDerivedSkillFilesAreCurrent(t *testing.T) {
 	}
 }
 
-func TestReviewFollowupIsCurrentAndInstalled(t *testing.T) {
-	shared, err := os.ReadFile("review-job-followup.md")
-	require.NoError(t, err)
-	for _, agent := range []Agent{AgentCodex, AgentClaude} {
-		dir := t.TempDir()
-		_, err := InstallToPath(agent, dir, nil)
-		require.NoError(t, err)
-		for _, name := range []string{"roborev-review", "roborev-review-branch"} {
-			raw, err := os.ReadFile(filepath.Join(string(agent), name, "SKILL.md"))
-			require.NoError(t, err)
-			installed, err := os.ReadFile(filepath.Join(dir, name, "SKILL.md"))
-			require.NoError(t, err)
-			assert.Contains(t, string(raw), string(shared), "%s/%s is stale; run go generate ./internal/skills", agent, name)
-			assert.Contains(t, string(installed), string(shared))
-		}
-	}
-}
-
 func TestGrokSkillsCapabilityParityAndLinks(t *testing.T) {
 	// Capability set matches Droid (full derived surface), not the smaller
 	// Claude install set — so review/design/lookahead cross-links resolve.
