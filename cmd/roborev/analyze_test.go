@@ -200,6 +200,47 @@ func TestExpandAndReadFilesPlainLinks(t *testing.T) {
 	assert.Empty(t, files)
 }
 
+func TestExpandAndReadFilesUnrelatedPaths(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("locked/app.go", "locked", "add locked")
+	repo.WriteFile("svc/app.go", "app")
+	repo.Run("init", "broken")
+	repo.WriteFile("broken/.git/config", "[")
+	plain := writeTestFiles(t, map[string]string{"svc/app.go": "app", "locked/app.go": "locked"})
+	for _, dir := range []string{repo.Dir, plain} {
+		locked := filepath.Join(dir, "locked")
+		require.NoError(t, os.Chmod(locked, 0))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(locked, 0o700)) })
+		for _, pattern := range []string{"svc", "s*"} {
+			files, err := expandAndReadFiles(t.Context(), dir, dir, []string{pattern})
+			require.NoError(t, err, pattern)
+			assert.Equal(t, map[string]string{filepath.Join("svc", "app.go"): "app"}, files, pattern)
+		}
+	}
+}
+
+func TestExpandAndReadFilesFolderOfRepos(t *testing.T) {
+	repo := newTestGitRepo(t)
+	projects := writeTestFiles(t, map[string]string{
+		"app/.gitignore": "private.go\n",
+		"app/app.go":     "app",
+		"app/private.go": "private",
+		"old/.git":       "gitdir: ../missing\n",
+		"old/app.go":     "old",
+	})
+	repo.Run("init", filepath.Join(projects, "app"))
+	rel, err := filepath.Rel(repo.Dir, projects)
+	require.NoError(t, err)
+	for _, pattern := range []string{projects, filepath.Join(projects, "*", "*.go")} {
+		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
+		require.NoError(t, err, pattern)
+		assert.Equal(t, map[string]string{
+			filepath.Join(rel, "app", "app.go"): "app",
+			filepath.Join(rel, "old", "app.go"): "old",
+		}, files, pattern)
+	}
+}
+
 func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
 		"main.go":            "package main\n",

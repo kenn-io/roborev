@@ -857,7 +857,6 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 		return nil
 	}
 
-	lists := make(map[string][]string)
 	for _, pattern := range patterns {
 		recursive := pattern == "./..." || pattern == "..."
 		path := pattern
@@ -903,24 +902,21 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 		if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) {
 			root = resolved
 		}
-		list, ok := lists[root]
-		if !ok {
-			err := readAnalysisDir(ctx, root, func(name string) error {
-				list = append(list, name)
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			slices.Sort(list)
-			lists[root] = list
+		targets, err := resolveMatches(base, resolved, matches)
+		if err != nil {
+			return nil, err
 		}
-		for _, match := range matches {
-			rel, err := filepath.Rel(base, match)
-			if err != nil {
-				return nil, err
-			}
-			target := filepath.Join(resolved, rel)
+		var list []string
+		err = readAnalysisDir(ctx, root, targets, func(name string) error {
+			list = append(list, name)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		slices.Sort(list)
+		for i, match := range matches {
+			target := targets[i]
 			if _, found := slices.BinarySearch(list, target); found {
 				if err := read(match); err != nil {
 					return nil, err
@@ -947,14 +943,39 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 	return files, nil
 }
 
-func readAnalysisDir(ctx context.Context, dir string, read func(string) error) error {
+// resolveMatches places each match found under base at the same spot under resolved.
+func resolveMatches(base, resolved string, matches []string) ([]string, error) {
+	targets := make([]string, len(matches))
+	for i, match := range matches {
+		rel, err := filepath.Rel(base, match)
+		if err != nil {
+			return nil, err
+		}
+		targets[i] = filepath.Join(resolved, rel)
+	}
+	return targets, nil
+}
+
+// reachesTargets reports whether path is inside a target or is a parent of one.
+func reachesTargets(path string, targets []string) bool {
+	return slices.ContainsFunc(targets, func(target string) bool {
+		return isWithin(path, target) || isWithin(target, path)
+	})
+}
+
+func isWithin(path, dir string) bool {
+	rest, ok := strings.CutPrefix(path, strings.TrimSuffix(dir, string(filepath.Separator)))
+	return ok && (rest == "" || os.IsPathSeparator(rest[0]))
+}
+
+func readAnalysisDir(ctx context.Context, dir string, targets []string, read func(string) error) error {
 	runner := git.UserConfigRunner()
 	dir = filepath.Clean(dir)
 	runner.Env = append(runner.Env, "LC_ALL=C")
 	out, err := runner.Output(ctx, dir, "rev-parse", "--is-inside-work-tree")
 	var gitErr *gitcmd.GitError
 	if ctx.Err() == nil && errors.As(err, &gitErr) && strings.Contains(err.Error(), "not a git repository (or any") {
-		return walkAnalysisDir(dir, read)
+		return walkAnalysisDir(ctx, dir, targets, read)
 	}
 	if err != nil || strings.TrimSpace(string(out)) != "true" {
 		return err
@@ -969,27 +990,31 @@ func readAnalysisDir(ctx context.Context, dir string, read func(string) error) e
 			continue
 		}
 		path := filepath.Join(dir, filepath.FromSlash(name))
-		linked, err := underSymlink(dir, path)
-		if err != nil {
-			return err
-		}
-		if linked {
+		if !reachesTargets(path, targets) {
 			continue
 		}
-		info, err := os.Lstat(path)
-		switch {
-		case isMissing(err):
-		case err != nil:
+		if err := readAnalysisEntry(ctx, dir, path, targets, read); err != nil {
 			return err
-		case info.IsDir():
-			if err := readAnalysisDir(ctx, path, read); err != nil {
-				return err
-			}
-		case info.Mode().IsRegular():
-			if err := read(path); err != nil {
-				return err
-			}
 		}
+	}
+	return nil
+}
+
+func readAnalysisEntry(ctx context.Context, dir, path string, targets []string, read func(string) error) error {
+	linked, err := underSymlink(dir, path)
+	if err != nil || linked {
+		return err
+	}
+	info, err := os.Lstat(path)
+	switch {
+	case isMissing(err):
+		return nil
+	case err != nil:
+		return err
+	case info.IsDir():
+		return readAnalysisDir(ctx, path, targets, read)
+	case info.Mode().IsRegular():
+		return read(path)
 	}
 	return nil
 }
@@ -1013,16 +1038,47 @@ func isMissing(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-func walkAnalysisDir(dir string, read func(string) error) error {
+func walkAnalysisDir(ctx context.Context, dir string, targets []string, read func(string) error) error {
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if !reachesTargets(path, targets) {
+			return skipEntry(info)
+		}
 		if err != nil {
 			return err
 		}
-		if info.Mode().IsRegular() {
-			return read(path)
-		}
-		return nil
+		return visitAnalysisPath(ctx, dir, path, info, targets, read)
 	})
+}
+
+// skipEntry leaves out a walked entry, with everything under it if it is a folder.
+func skipEntry(info os.FileInfo) error {
+	if info != nil && info.IsDir() {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+// visitAnalysisPath lists a repository found under dir by its own Git rules.
+func visitAnalysisPath(ctx context.Context, dir, path string, info os.FileInfo, targets []string, read func(string) error) error {
+	switch {
+	case info.IsDir() && path != dir && opensAsRepo(ctx, path):
+		if err := readAnalysisDir(ctx, path, targets, read); err != nil {
+			return err
+		}
+		return filepath.SkipDir
+	case info.Mode().IsRegular():
+		return read(path)
+	}
+	return nil
+}
+
+// opensAsRepo reports whether Git opens dir as a repository of its own.
+func opensAsRepo(ctx context.Context, dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		return false
+	}
+	out, err := git.UserConfigRunner().Output(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
 func isCommonDir(base string) bool {
