@@ -1352,7 +1352,8 @@ func codeFilePaths(paths []string) ([]string, error) {
 func isSourceFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	sourceExts := map[string]bool{
-		".go": true, ".py": true, ".js": true, ".ts": true, ".tsx": true, ".jsx": true,
+		".go": true, ".py": true, ".js": true, ".mjs": true, ".cjs": true,
+		".ts": true, ".tsx": true, ".jsx": true,
 		".rs": true, ".c": true, ".h": true, ".cpp": true, ".hpp": true, ".cc": true,
 		".java": true, ".kt": true, ".scala": true, ".rb": true, ".php": true,
 		".swift": true, ".m": true, ".cs": true, ".fs": true, ".vb": true,

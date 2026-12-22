@@ -443,6 +443,18 @@ func TestExpandAndReadFilesHiddenRoot(t *testing.T) {
 	assert.Equal(t, map[string]string{"main.go": "package main"}, files)
 }
 
+func TestExpandAndReadFilesJavaScriptModules(t *testing.T) {
+	tmpDir := writeTestFiles(t, map[string]string{
+		"lib/index.mjs": "export default 1",
+		"lib/index.cjs": "module.exports = 1",
+	})
+	for _, pattern := range []string{"lib", "./..."} {
+		files, err := expandAndReadFiles(t.Context(), tmpDir, tmpDir, []string{pattern})
+		require.NoError(t, err)
+		assertFilesExist(t, files, []string{"lib/index.mjs", "lib/index.cjs"})
+	}
+}
+
 func TestExpandAndReadFilesRecursive(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
 		"main.go":           "package main",
@@ -1122,6 +1134,25 @@ func TestGetBranchFiles(t *testing.T) {
 		assert.Len(t, files, 1, "expected 1 code file")
 		assert.Contains(t, files, "new.go", "expected new.go in results")
 		assert.Equal(t, repo.HeadSHA(), commitSHA, "branch analysis should record the selected target SHA")
+	})
+
+	t.Run("includes JavaScript modules and skips documentation", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.SetHeadBranch("main")
+		repo.CommitFile("old.mjs", "export default 0", "add old module")
+		repo.CheckoutNewBranch("modules")
+		repo.Run("rm", "old.mjs")
+		repo.Run("commit", "-m", "remove old module")
+		repo.CommitFile("index.mjs", "export default 1", "add ES module")
+		repo.CommitFile("index.cjs", "module.exports = 1", "add CommonJS module")
+		repo.CommitFile("README.md", "# Modules", "add docs")
+		repo.Run("checkout", "main")
+
+		files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "modules", baseBranch: "main"})
+		require.NoError(t, err)
+		assert.Len(t, files, 2)
+		assert.Contains(t, files, "index.mjs")
+		assert.Contains(t, files, "index.cjs")
 	})
 
 	t.Run("reads from git not working tree", func(t *testing.T) {
