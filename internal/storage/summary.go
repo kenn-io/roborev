@@ -111,7 +111,10 @@ type FailureStats struct {
 // Task jobs produce freeform analysis and fix jobs produce code edits — neither
 // returns PASS/FAIL output, so ParseVerdict results are not meaningful.
 // NOTE: assumes review_jobs is aliased as "j" in the enclosing query.
-const verdictJobFilter = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
+const (
+	verdictJobFilter     = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
+	logicalVerdictFilter = verdictJobFilter + " AND COALESCE(j.panel_role, '') != 'member'"
+)
 
 // SummaryOptions configures the summary query.
 type SummaryOptions struct {
@@ -284,7 +287,7 @@ func summaryVerdicts(q querier, from, where string, args []any) (VerdictStats, e
 		JOIN reviews rv ON rv.job_id = j.id
 		` + where + ` AND j.status IN ('done', 'applied', 'rebased')
 			AND rv.verdict_bool IS NOT NULL
-			AND ` + verdictJobFilter
+			AND ` + logicalVerdictFilter
 
 	var v VerdictStats
 	err := q.QueryRow(query, args...).Scan(&v.Total, &v.Passed, &v.Failed, &v.Addressed)
@@ -467,11 +470,11 @@ func summaryRepos(q querier, from, where string, args []any) ([]RepoSummary, err
 			r.root_path,
 			COUNT(*) as total,
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 1
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0),
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN rv.verdict_bool = 0
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0),
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN rv.closed = 1 AND rv.verdict_bool = 0
-				AND ` + verdictJobFilter + ` THEN 1 ELSE 0 END), 0)
+				AND ` + logicalVerdictFilter + ` THEN 1 ELSE 0 END), 0)
 		` + from + `
 		LEFT JOIN reviews rv ON rv.job_id = j.id
 		` + where + `

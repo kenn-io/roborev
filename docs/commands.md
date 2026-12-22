@@ -1271,6 +1271,12 @@ The summary includes:
 - **Cost**: Approximate agent spend for eligible jobs in the same time window,
     with coverage when only some jobs reported cost
 
+A review panel counts once, by its combined verdict, in **Verdicts** and in the
+pass, fail, and addressed counts under **Repos**. **Agent breakdown** counts
+each job's own verdict, so its passes and failures can differ from those totals.
+For example, a panel whose combined verdict is fail adds one failure to
+**Verdicts**, while a member that passed still adds a pass for its agent.
+
 ### CI run health
 
 When the selected window contains CI panel runs, `summary` also shows a **CI Run
