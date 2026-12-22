@@ -795,7 +795,6 @@ func TestSetConfigKeyWritesComments(t *testing.T) {
 			want: []string{
 				"# Default agent when no workflow-specific agent is set.\n",
 				"default_agent = 'codex'",
-				"# Hide closed reviews by default in the TUI queue.\n",
 			},
 		},
 	} {
@@ -1269,4 +1268,53 @@ func TestSetConfigKeyRepoFormats(t *testing.T) {
 			assert.Equal(t, tc.want, string(data))
 		})
 	}
+}
+
+func TestSetConfigKeyGlobalSecretReference(t *testing.T) {
+	const key = "search.embeddings.api_key"
+	const ref = `{ env = "NEW" }`
+	const settings = `[search.embeddings]
+base_url = "https://example.test/v1"
+model = "embeddinggemma-2-text-r1"
+dims = 768
+`
+	for _, original := range []string{settings, settings + "api_key = { env = 'OLD' }\n"} {
+		path := setupConfigFile(t)
+		require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+		require.NoError(t, setConfigKey(path, key, ref, true))
+		cfg, err := config.LoadGlobalFrom(path)
+		require.NoError(t, err)
+		got, err := config.GetConfigValue(cfg, key)
+		require.NoError(t, err)
+		assert.Equal(t, ref, got)
+	}
+}
+
+func TestSetConfigKeyClearsOnlyGlobalSetting(t *testing.T) {
+	path := setupConfigFile(t)
+	require.NoError(t, os.WriteFile(path, []byte("budget.agent_costs.codex = 5"), 0o600))
+	require.NoError(t, setConfigKey(path, "budget.agent_costs.codex", "", true))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestSetConfigKeyPreservesGlobalTOML(t *testing.T) {
+	path := setupConfigFile(t)
+	const original = "# my settings\ndefault_agent = 'codex' # review\n[team_defaults]\nowner = 'team'\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	require.NoError(t, setConfigKey(path, "default_agent", "gemini", true))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(original, "codex", "gemini", 1), string(got))
+}
+
+func TestSetConfigKeyRejectsGlobalInlineOverwrite(t *testing.T) {
+	path := setupConfigFile(t)
+	const original = "ci = { future = 'keep' }\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	require.ErrorContains(t, setConfigKey(path, "ci.poll_interval", "10m", true), "would overwrite ci")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(got))
 }
