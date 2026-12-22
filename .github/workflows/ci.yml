@@ -2,11 +2,17 @@ name: CI
 
 on:
   workflow_call:
+    outputs:
+      jobs:
+        description: Result and outputs of every job, for the CI gate.
+        value: ${{ toJSON(jobs) }}
   workflow_dispatch:
   push:
     branches: [main]
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  # Each main push gets its own group. A push only tests the paths it changed, so
+  # a newer push cannot stand in for a cancelled run, and some jobs skip the queue.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.head_ref || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -16,6 +22,9 @@ env:
   # Module-relative source paths keep build cache entries independent of the checkout path.
   GOFLAGS: -trimpath
 
+# The merge queue runs a reduced set of jobs to catch PRs that pass alone but break
+# together. Jobs with `github.event_name != 'merge_group'` run on PRs and main only.
+# When adding or removing a job, update the expected jobs in ci-pr.yml's gate.
 jobs:
   go-changes:
     runs-on: namespace-profile-linux-1cpu
@@ -107,7 +116,7 @@ jobs:
 
   release-commands:
     needs: go-changes
-    if: needs.go-changes.outputs.release-commands == 'true'
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.release-commands == 'true'
     uses: ./.github/workflows/release-commands.yml
 
   api:
@@ -237,8 +246,8 @@ jobs:
   # ghcr.io/kenn-io/roborev, then run the native image. Publishes nothing.
   release-image:
     needs: go-changes
-    if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.image == 'true'
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    if: github.event_name == 'workflow_dispatch' || (github.event_name != 'merge_group' && needs.go-changes.outputs.image == 'true')
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       VERSION: v0.0.0-snapshot
@@ -250,12 +259,6 @@ jobs:
 
       - name: Configure Docker Hub mirror
         run: |
-          # A Namespace job cannot restart its Docker daemon. Only the BuildKit
-          # image then comes from Docker Hub; builds use the mirror set below.
-          if [ ! -d /run/systemd/system ]; then
-            echo 'No systemd: keeping the default Docker registry settings'
-            exit 0
-          fi
           config=$(mktemp)
           input=/dev/null
           if [ -f /etc/docker/daemon.json ]; then input=/etc/docker/daemon.json; fi
@@ -346,48 +349,15 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            runner: ubuntu-latest
-            queue-runner: namespace-profile-linux-4cpu
-          - os: macos-latest
-            runner: macos-latest
-            queue-runner: namespace-profile-mac-6cpu
-          - os: windows-latest
-            runner: windows-2025
-            queue-runner: namespace-profile-windows-4cpu
-            shard: windows-remaining
-          - os: windows-latest
-            runner: windows-2025
-            queue-runner: namespace-profile-windows-4cpu
-            shard: windows-daemon-a-f
-            package: ./internal/daemon
-            pattern: &daemon-a-f '^(Test([A-F]|[^A-Z]|$)|Example|Fuzz)'
-          - os: windows-latest
-            runner: windows-2025
-            queue-runner: namespace-profile-windows-4cpu
-            shard: windows-daemon-g-m-t-z
-            package: ./internal/daemon
-            pattern: &daemon-g-m-t-z '^Test[G-MT-Z]'
-          - os: windows-latest
-            runner: windows-2025
-            queue-runner: namespace-profile-windows-4cpu
-            shard: windows-daemon-n-s
-            package: ./internal/daemon
-            pattern: &daemon-n-s '^Test[N-S]'
-          - os: windows-latest
-            runner: windows-2025
-            queue-runner: namespace-profile-windows-4cpu
-            shard: windows-cli-other
-            package: ./cmd/roborev
-            skip: &cli-refine '^TestRefine'
-          - os: windows-latest
-            runner: windows-2025
-            queue-runner: namespace-profile-windows-4cpu
-            shard: windows-cli-refine
-            package: ./cmd/roborev
-            pattern: *cli-refine
-    runs-on: ${{ github.event_name == 'merge_group' && matrix.queue-runner || matrix.runner }}
+            runner: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+            shard: ubuntu-latest
+            # Only test-platforms sets these, but both jobs share the steps below.
+            package: ''
+            pattern: ''
+            skip: ''
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@v7.0.1
 
       - name: Configure Windows Go paths
@@ -547,9 +517,51 @@ jobs:
         if: ${{ !cancelled() && (runner.os != 'Windows' || matrix.shard == 'windows-remaining') }}
         uses: $/.github/actions/go-cache-save
 
+  test-platforms:
+    needs: go-changes
+    if: github.event_name == 'workflow_dispatch' || (github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true')
+    name: test (${{ matrix.shard || matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            runner: macos-latest
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-remaining
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-a-f
+            package: ./internal/daemon
+            pattern: &daemon-a-f '^(Test([A-F]|[^A-Z]|$)|Example|Fuzz)'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-g-m-t-z
+            package: ./internal/daemon
+            pattern: &daemon-g-m-t-z '^Test[G-MT-Z]'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-daemon-n-s
+            package: ./internal/daemon
+            pattern: &daemon-n-s '^Test[N-S]'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-cli-other
+            package: ./cmd/roborev
+            skip: &cli-refine '^TestRefine'
+          - os: windows-latest
+            runner: windows-2025
+            shard: windows-cli-refine
+            package: ./cmd/roborev
+            pattern: *cli-refine
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps: *test-steps
+
   daemon-race:
     needs: go-changes
-    if: needs.go-changes.outputs.changed == 'true'
+    if: github.event_name != 'merge_group' && needs.go-changes.outputs.changed == 'true'
     name: daemon race (${{ matrix.shard.name }})
     strategy:
       fail-fast: false
@@ -561,7 +573,7 @@ jobs:
             pattern: *daemon-g-m-t-z
           - name: n-s
             pattern: *daemon-n-s
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
@@ -604,6 +616,8 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # Also runs in the merge queue: it is the only queue job that runs every
+  # internal/daemon test, which the Linux test job leaves to daemon-race.
   coverage:
     needs: go-changes
     if: needs.go-changes.outputs.changed == 'true'

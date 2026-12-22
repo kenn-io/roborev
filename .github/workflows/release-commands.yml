@@ -10,8 +10,7 @@ permissions:
 
 jobs:
   release-commands:
-    # Called from ci.yml, this sees the caller's event name.
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1

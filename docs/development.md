@@ -273,13 +273,10 @@ approvals, token permissions, and secrets are separate controls.
 
 Merge queue runs also use Namespace, so that a shortage of GitHub-hosted runners
 cannot hold the queue past its time limit. When the event is `merge_group`,
-Linux jobs use `namespace-profile-linux-4cpu`, Windows test shards use
-`namespace-profile-windows-4cpu`, and macOS tests use
-`namespace-profile-mac-6cpu`. Give each new job that runs in the queue the same
-kind of `runs-on` expression. Pull request checks do not test that path.
+jobs use `namespace-profile-linux-4cpu`. Give each new job that runs in the
+queue the same `runs-on` expression. Pull request checks do not test that path.
 
-Runner selection lives in `.github/workflows/ci.yml`,
-`.github/workflows/release-commands.yml`, and
+Runner selection lives in `.github/workflows/ci.yml` and
 `.github/workflows/windows-migration.yml`. The PR dispatchers call the workflow
 files from the same commit, so workflow changes run before merging. Run
 `make check-actions` locally, then check the PR's jobs on GitHub. Changes to the
