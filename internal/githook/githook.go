@@ -136,11 +136,11 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return os.IsNotExist(err)
 	}
-	return !strings.Contains(strings.ToLower(string(content)), "roborev")
+	return !referencesRoborev(string(content))
 }
 
 // HookActive reports whether the named hook exists in repoPath's effective
-// hooks directory, is executable, and mentions roborev.
+// hooks directory, is executable, and references roborev outside comments.
 func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	hooksDir, err := HooksDir(ctx, repoPath)
 	if err != nil {
@@ -158,7 +158,7 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(content)), "roborev")
+	return referencesRoborev(string(content))
 }
 
 // Missing checks whether a repo has roborev installed
@@ -564,7 +564,7 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 		existingStr := string(existing)
 		mentionsRoborev := strings.Contains(strings.ToLower(existingStr), "roborev")
 		if !shellHookInDir(hooksDir, existingStr) {
-			if mentionsRoborev {
+			if referencesRoborev(existingStr) {
 				return nil
 			}
 			return fmt.Errorf(
@@ -900,4 +900,14 @@ func isHuskyDir(dir string) bool {
 func shellHookInDir(dir, content string) bool {
 	// Husky invokes user scripts with sh, even without a shebang.
 	return isShellHook(content) || (!strings.HasPrefix(content, "#!") && isHuskyDir(dir))
+}
+
+func referencesRoborev(content string) bool {
+	for line := range strings.Lines(content) {
+		code, _, _ := strings.Cut(line, "#")
+		if !strings.HasPrefix(strings.TrimSpace(code), "//") && strings.Contains(strings.ToLower(code), "roborev") {
+			return true
+		}
+	}
+	return false
 }

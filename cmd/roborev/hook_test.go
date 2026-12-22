@@ -512,7 +512,7 @@ func TestInitNoDaemon(t *testing.T) {
 				os.MkdirAll(repo.HooksDir, 0o755)
 				os.WriteFile(
 					filepath.Join(repo.HooksDir, "post-commit"),
-					[]byte("#!/usr/bin/env python3\nprint('hello')\n"),
+					[]byte("#!/usr/bin/env python3\n# TODO: run roborev post-commit\nprint('hello')\n"),
 					0o755,
 				)
 			},
@@ -905,4 +905,19 @@ func TestInstallIgnoredHooks(t *testing.T) {
 	run([]string{"repair"}, nil)
 	repo.WriteNamedHook("pre-push", "#!/usr/bin/env python3\n")
 	run([]string{}, githook.ErrNonShellHook)
+}
+
+func TestQuickstartIgnoredNonExecutableHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bit")
+	}
+	repo, global := setupIgnoredHooks(t)
+	repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
+	path := filepath.Join(repo.HooksDir, "post-commit")
+	require.NoError(t, os.Chmod(path, 0644))
+	check := checkPostCommitHook(t.Context(), repo.Root, true)
+	assert.Contains(t, check.FixCommand, path)
+	assert.NotContains(t, check.FixCommand, global)
+	assert.Contains(t, check.Details, "config --local core.hooksPath")
+	assert.Contains(t, check.Details, global)
 }

@@ -24,7 +24,7 @@ var runner = gitcmd.New()
 // IgnoredHooksWarning explains how to select the installed hooks when
 // Git uses another directory.
 func IgnoredHooksWarning(ctx context.Context, root string) string {
-	if !HookActive(ctx, root, "post-commit") {
+	if NotInstalled(ctx, root, "post-commit") {
 		return ""
 	}
 	installed, err := gitrepo.HooksPath(ctx, root)

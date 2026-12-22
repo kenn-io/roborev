@@ -725,7 +725,8 @@ func TestInstall(t *testing.T) {
 			expectExact:    "#!/usr/bin/env python3\nprint('hello')\n",
 		},
 		{
-			name:           "leaves non-shell hook mentioning roborev untouched",
+			name:           "warns without changing a non-shell hook mentioning roborev only in comments",
+			expectedError:  ErrNonShellHook,
 			hookName:       hookPostCommit,
 			initialContent: "#!/usr/bin/env python3\n# reviewed by roborev\nprint('hello')\n",
 			expectExact:    "#!/usr/bin/env python3\n# reviewed by roborev\nprint('hello')\n",
