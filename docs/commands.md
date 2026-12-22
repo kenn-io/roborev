@@ -920,7 +920,9 @@ the specified number of days (default: 7).
 
 ## Commenting on Reviews
 
-`roborev job comment HEAD "message"` comments on the review shown by `roborev job show HEAD`, even when another checkout ran the review. To choose a specific review, use `roborev job comment --job 42 "message"`.
+`roborev job comment HEAD "message"` comments on the review shown by
+`roborev job show HEAD`, even when another checkout ran the review. To choose a
+specific review, use `roborev job comment --job 42 "message"`.
 
 ```bash
 roborev job comment 42 "message"   # Add comment with message
