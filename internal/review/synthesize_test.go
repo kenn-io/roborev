@@ -197,6 +197,23 @@ func TestSynthesize_Formatting(t *testing.T) {
 			},
 		},
 		{
+			name: "SkippedAndOutage",
+			results: []ReviewResult{
+				{ReviewType: "review", Status: ResultSkipped, Skipped: true, SkipReason: "all files excluded"},
+				{ReviewType: "security", Status: ResultFailed, Error: OutageErrorPrefix + "overloaded"},
+			},
+			expectedTexts: []string{"Review Skipped", "skipped (provider unavailable)"},
+		},
+		{
+			name: "SkippedAndFailure",
+			results: []ReviewResult{
+				{ReviewType: "review", Status: ResultSkipped, Skipped: true},
+				{ReviewType: "security", Status: ResultFailed, Error: "agent crashed"},
+			},
+			expectedErr:   ErrAllFailed,
+			expectedTexts: []string{"Review Failed"},
+		},
+		{
 			name: "PlaceholderAndFailure",
 			results: []ReviewResult{
 				{

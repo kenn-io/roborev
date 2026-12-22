@@ -83,14 +83,10 @@ func Synthesize(
 	if successCount == 0 {
 		comment := FormatAllFailedComment(
 			results, opts.HeadSHA)
-		// Quota exhaustion, provider outages, and completed reviews without
-		// output are not actionable, so they skip the job without failing it.
-		nonActionable := CountQuotaFailures(results)
-		for _, r := range results {
-			if IsTransientFailure(r) || (r.Status == ResultDone && !IsSubstantiveOutput(r)) {
-				nonActionable++
-			}
-		}
+		nonActionable := countResults(results, func(r ReviewResult) bool {
+			return r.Skipped || r.Status == ResultSkipped || IsQuotaFailure(r) ||
+				IsTransientFailure(r) || (r.Status == ResultDone && !IsSubstantiveOutput(r))
+		})
 		if len(results) > 0 && nonActionable == len(results) {
 			return SynthesisResult{Output: comment, GitHubComment: comment}, nil
 		}
