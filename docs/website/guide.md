@@ -1,3 +1,10 @@
+---
+type: Guide
+title: The roborev guide
+description: Follow ten steps from installation through a shared automated review loop.
+generated: {by: unknown/claude-opus-5-5, at: '2026-12-14T13:10:11Z'}
+---
+
 # The roborev guide: a ten-step tour of the review loop
 
 Set up the review loop once, then let it run. Ten steps from your first

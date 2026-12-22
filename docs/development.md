@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Development
-description: Contributing to roborev
+description: Build, test, and contribute to roborev.
+generated: {by: human:cpcloud, at: '2026-12-16T13:06:07Z'}
 ---
 
 ## Getting Started

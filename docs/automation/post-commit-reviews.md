@@ -1,3 +1,10 @@
+---
+type: Guide
+title: 'Automation: hands-off reviews'
+description: Set up automatic reviews after commits and surface findings to agents.
+generated: {by: unknown/claude-opus-5-5, at: '2026-12-14T13:10:11Z'}
+---
+
 # Automation: hands-off reviews
 
 roborev is built to run hands-off. There are two automation layers - turn on

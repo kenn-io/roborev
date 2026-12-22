@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Subagent Review Panels
-description: Fan out one review target to multiple reviewers and synthesize one actionable result
+description: Fan out one review target to multiple reviewers and synthesize one actionable result.
+generated: {by: claude-code/claude-opus-5-5, at: '2026-12-14T17:26:12Z'}
 ---
 
 Subagent review panels let one daemon review target run through several named

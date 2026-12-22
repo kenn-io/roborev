@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Custom Tasks & Agentic Mode
-description: Run custom AI tasks and understand review vs agentic modes
+description: Run custom AI tasks and understand review vs agentic modes.
+generated: {by: human:cpcloud, at: '2026-08-14T11:29:07Z'}
 ---
 
 Use `roborev run` to execute custom tasks with AI agents. While automatic
