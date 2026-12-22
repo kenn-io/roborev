@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -45,14 +46,15 @@ func TestNewAgentHomeOverridesApplyToInstallAndStatus(t *testing.T) {
 		{AgentGemini, "GEMINI_CLI_HOME", ".gemini"},
 		{AgentHermes, "HERMES_HOME", ""},
 		{AgentOmp, "PI_CODING_AGENT_DIR", ""},
+		{AgentPi, "PI_CODING_AGENT_DIR", ""},
 		{AgentQwen, "QWEN_HOME", ""},
 	} {
 		t.Run(string(tc.agent), func(t *testing.T) {
 			setupTestEnv(t)
 			root := t.TempDir()
 			t.Setenv(tc.env, root)
-			if tc.agent == AgentOmp {
-				putOmpOnPath(t)
+			if tc.env == "PI_CODING_AGENT_DIR" {
+				putOnPath(t, string(tc.agent))
 			}
 			dir := filepath.Join(root, tc.subdir)
 			require.NoError(t, os.MkdirAll(dir, 0o755))
@@ -158,16 +160,15 @@ func TestInvalidOmpProfileIsIgnoredWhenOmpIsAbsent(t *testing.T) {
 	require.NoError(t, status.Err)
 	assert.False(t, status.Available)
 
-	putOmpOnPath(t)
+	putOnPath(t, "omp")
 	_, err = Install(nil)
 	require.ErrorContains(t, err, "Work")
 }
 
 // putOmpOnPath makes an omp executable the only thing on PATH.
-func putOmpOnPath(t *testing.T) {
+func putOnPath(t *testing.T, name string) {
 	t.Helper()
 	bin := t.TempDir()
-	name := "omp"
 	if runtime.GOOS == "windows" {
 		name += ".bat"
 	}
@@ -191,7 +192,7 @@ func TestInstallIgnoresOmpDirectoryFromPiAgentDirAlone(t *testing.T) {
 		}
 	}
 
-	putOmpOnPath(t)
+	putOnPath(t, "omp")
 	_, err = Install(nil)
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(root, "skills", "roborev-fix", "SKILL.md"))
@@ -292,4 +293,34 @@ func TestInstallRefreshesExistingOmpSkillsInPiAgentDirAlone(t *testing.T) {
 	content, err := os.ReadFile(stale)
 	require.NoError(t, err)
 	assert.NotEqual(t, "stale", string(content))
+}
+
+func TestInstallSkipsPiWhenOnlyItsDirectoryVariableIsSet(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile, onPath, reason string
+	}{
+		{name: "pi not on PATH", reason: "pi is not on PATH"},
+		{name: "omp profile session", profile: "work", onPath: "pi", reason: "selects an omp profile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestEnv(t)
+			root := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", root)
+			t.Setenv("OMP_PROFILE", tc.profile)
+			t.Setenv("PATH", t.TempDir())
+			if tc.onPath != "" {
+				putOnPath(t, tc.onPath)
+			}
+
+			results, err := Install(nil)
+
+			require.NoError(t, err)
+			i := slices.IndexFunc(results, func(r InstallResult) bool { return r.Agent == AgentPi })
+			require.GreaterOrEqual(t, i, 0)
+			assert.True(t, results[i].Skipped)
+			assert.Equal(t, root, results[i].ConfigDir)
+			assert.Contains(t, results[i].SkipReason, tc.reason)
+			assert.False(t, Detected(AgentPi))
+		})
+	}
 }

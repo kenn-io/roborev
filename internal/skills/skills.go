@@ -40,6 +40,7 @@ const (
 	AgentGemini  Agent = "gemini"
 	AgentHermes  Agent = "hermes"
 	AgentOmp     Agent = "omp"
+	AgentPi      Agent = "pi"
 	AgentQwen    Agent = "qwen"
 	AgentZcode   Agent = "zcode"
 )
@@ -70,6 +71,7 @@ var supportedAgents = []agentSpec{
 	{agent: AgentGemini, configDirName: ".gemini", configDirEnv: "GEMINI_CLI_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentHermes, configDirName: ".hermes", configDirEnv: "HERMES_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentOmp, configDirName: filepath.Join(".omp", "agent"), embedFS: codexSkills, embedDir: "codex"},
+	{agent: AgentPi, configDirName: filepath.Join(".pi", "agent"), embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentQwen, configDirName: ".qwen", configDirEnv: "QWEN_HOME", embedFS: codexSkills, embedDir: "codex"},
 	{agent: AgentZcode, configDirName: ".zcode", embedFS: codexSkills, embedDir: "codex"},
 }
@@ -107,13 +109,11 @@ func Install(mcp *bool, opts ...Option) ([]InstallResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("get home dir: %w", err)
 		}
-		if spec.agent == AgentOmp {
-			if detected, dir, reason := ompDetection(home, spec); !detected {
-				results = append(results, InstallResult{
-					Agent: spec.agent, ConfigDir: dir, Skipped: true, SkipReason: reason,
-				})
-				continue
-			}
+		if detected, dir, reason := agentDetection(home, spec); !detected {
+			results = append(results, InstallResult{
+				Agent: spec.agent, ConfigDir: dir, Skipped: true, SkipReason: reason,
+			})
+			continue
 		}
 		result, err := installAgent(spec, mcp, opts...)
 		if err == nil || len(result.Kept) > 0 {
@@ -167,15 +167,15 @@ func lookupAgent(agent Agent) (agentSpec, bool) {
 	return agentSpec{}, false
 }
 
-// agentConfigDir returns the agent's configuration directory. omp can fail:
-// an invalid OMP_PROFILE has no directory, and guessing ~/.omp/agent would
-// install into a directory omp never reads.
+// agentConfigDir returns the agent's configuration directory. omp and Pi can
+// fail: an invalid OMP_PROFILE has no directory, and guessing ~/.omp/agent
+// would install into a directory omp never reads.
 func agentConfigDir(home string, spec agentSpec) (string, error) {
-	if spec.agent == AgentOmp {
+	if spec.agent == AgentOmp || spec.agent == AgentPi {
 		// omp resolves its agent directory from PI_CONFIG_DIR, OMP_PROFILE,
-		// PI_PROFILE and PI_CODING_AGENT_DIR; kit owns that logic so hooks,
-		// skills and MCP agree.
-		path, err := kitagenthook.ConfigPath(kitagenthook.AgentOmp)
+		// PI_PROFILE and PI_CODING_AGENT_DIR, and Pi from the last of those;
+		// kit owns that logic so hooks, skills and MCP agree.
+		path, err := kitagenthook.ConfigPath(kitagenthook.Agent(spec.agent))
 		if err != nil {
 			return "", err
 		}
@@ -218,11 +218,45 @@ func ompDetection(home string, spec agentSpec) (detected bool, dir, reason strin
 	if os.Getenv("PI_CODING_AGENT_DIR") == "" || ompProfileSelected() {
 		return true, "", ""
 	}
+	if hookModuleExists(kitagenthook.AgentOmp) {
+		return true, "", ""
+	}
+	// Pi installs the same skills here, so they point to omp only when Pi is
+	// not in use. Otherwise omp hooks would be added to a Pi directory.
 	installed, err := installedSkillFilePaths(home, spec)
-	if err == nil && anyFileExists(installed) {
+	if err == nil && anyFileExists(installed) && !Detected(AgentPi) {
 		return true, "", ""
 	}
 	return false, dir, "the directory is set only by PI_CODING_AGENT_DIR and omp is not on PATH"
+}
+
+// piDetection reports whether auto-detection should treat Pi as in use, with
+// the same results as ompDetection. omp reads PI_CODING_AGENT_DIR too, and
+// exports it with a profile variable inside a profile session, so the
+// directory alone is not evidence of Pi.
+func piDetection(home string, spec agentSpec) (detected bool, dir, reason string) {
+	if os.Getenv("PI_CODING_AGENT_DIR") == "" {
+		return true, "", ""
+	}
+	dir, err := agentConfigDir(home, spec)
+	if err != nil {
+		return false, "", err.Error()
+	}
+	if ompProfileSelected() {
+		return false, dir, "OMP_PROFILE or PI_PROFILE selects an omp profile"
+	}
+	if _, err := pathenv.LookPath("pi"); err == nil || hookModuleExists(kitagenthook.AgentPi) {
+		return true, "", ""
+	}
+	return false, dir, "the directory is set only by PI_CODING_AGENT_DIR and pi is not on PATH"
+}
+
+// hookModuleExists reports whether the agent's kit hook module is installed.
+// omp and Pi use different file names, so it tells them apart in a shared
+// directory.
+func hookModuleExists(agent kitagenthook.Agent) bool {
+	path, err := kitagenthook.ConfigPath(agent)
+	return err == nil && fileExists(path)
 }
 
 // ompConfigRoot is omp's config root, ~/.omp unless PI_CONFIG_DIR renames it.
@@ -245,14 +279,16 @@ func ompProfileSelected() bool {
 	return name != "" && name != "default"
 }
 
-// agentDetected reports whether auto-detection should treat the agent as in
-// use. Only omp can be undetected; see ompDetection.
-func agentDetected(home string, spec agentSpec) bool {
-	if spec.agent != AgentOmp {
-		return true
+// agentDetection reports whether auto-detection should treat the agent as in
+// use. Only omp and Pi can be undetected; dir and reason then describe why.
+func agentDetection(home string, spec agentSpec) (detected bool, dir, reason string) {
+	switch spec.agent {
+	case AgentOmp:
+		return ompDetection(home, spec)
+	case AgentPi:
+		return piDetection(home, spec)
 	}
-	detected, _, _ := ompDetection(home, spec)
-	return detected
+	return true, "", ""
 }
 
 // Detected reports whether auto-detection should treat the agent as in use.
@@ -266,7 +302,8 @@ func Detected(agent Agent) bool {
 	if err != nil {
 		return false
 	}
-	return agentDetected(home, spec)
+	detected, _, _ := agentDetection(home, spec)
+	return detected
 }
 
 func agentSkillsDir(home string, spec agentSpec) (string, error) {
@@ -396,7 +433,7 @@ func Update(mcp *bool, opts ...Option) ([]InstallResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("get home dir: %w", err)
 		}
-		if !agentDetected(home, spec) {
+		if detected, _, _ := agentDetection(home, spec); !detected {
 			continue
 		}
 		installed, err := installedSkillFilePaths(home, spec)
@@ -641,7 +678,7 @@ func statusForAgent(spec agentSpec, home string, selected *bool) AgentStatus {
 		Skills: make(map[string]SkillState),
 	}
 
-	if !agentDetected(home, spec) {
+	if detected, _, _ := agentDetection(home, spec); !detected {
 		return status
 	}
 	configDir, err := agentConfigDir(home, spec)
@@ -757,8 +794,8 @@ func renderAgentSkill(spec agentSpec, dirName string, content []byte) []byte {
 	name, _ := parseFrontmatter(content)
 	text = strings.ReplaceAll(text, ", plugin\n`$roborev:"+name+"`, or structured Codex skill selection", ", or explicit skill selection")
 	invocation := "/roborev"
-	if spec.agent == AgentOmp {
-		// omp invokes skills as /skill:<name>.
+	if spec.agent == AgentOmp || spec.agent == AgentPi {
+		// omp and Pi invoke skills as /skill:<name>.
 		invocation = "/skill:roborev"
 	}
 	text = strings.ReplaceAll(text, "$roborev", invocation)

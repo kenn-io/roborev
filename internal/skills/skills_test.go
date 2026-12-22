@@ -765,13 +765,13 @@ func TestListSkillsReportsSupportedAgents(t *testing.T) {
 	}
 
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentPi, AgentQwen, AgentZcode},
 		skillsByDir["roborev-review"].SupportedAgents)
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentPi, AgentQwen, AgentZcode},
 		skillsByDir["roborev-lookahead-review"].SupportedAgents)
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentPi, AgentQwen, AgentZcode},
 		skillsByDir["roborev-lookahead-review-branch"].SupportedAgents)
 }
 
@@ -1464,6 +1464,7 @@ func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
 	omp := render(AgentOmp)
 	assert.Contains(t, omp, "/skill:roborev-fix")
 	assert.NotRegexp(t, `(^|[^:])/roborev-`, omp)
+	assert.Equal(t, omp, render(AgentPi), "Pi and omp can share a skills directory")
 	assert.Contains(t, render(AgentQwen), "/roborev-fix")
 }
 
