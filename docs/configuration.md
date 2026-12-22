@@ -1955,14 +1955,14 @@ clients refuse this newer schema.
     if that machine runs a version with this protection. That machine shows its
     own failed attempt until a later rerun succeeds. A failed rerun on the
     machine that produced the review still clears it. An older attempt that
-    finishes later cannot replace a newer attempt's output. Reruns also update
-    the agent and start time on other machines. A rerun sorts after its
-    predecessor even when this machine's clock is behind. If two machines rerun
-    the same job with identical enqueue times, the producing machine ID breaks
-    the tie so both machines keep the same attempt and review. If sync imports a
-    newer attempt while a local agent is running, the daemon cancels the old
-    agent and keeps its remaining writes and completion actions from changing
-    the imported result.
+    finishes later cannot replace a newer attempt's output. A rerun that
+    replaces the shared attempt also updates the agent and start time on other
+    machines. A rerun sorts after its predecessor even when this machine's clock
+    is behind. If two machines rerun the same job with identical enqueue times,
+    the producing machine ID breaks the tie so both machines keep the same
+    attempt and review. If sync imports a newer attempt while a local agent is
+    running, the daemon cancels the old agent and keeps its remaining writes and
+    completion actions from changing the imported result.
 - Historical review prompts remain available after upgrading the mirror. For
     completed review and range jobs, the current historical review supplies the
     prompt when it has one, because older clients could leave the job's prompt
