@@ -3769,20 +3769,20 @@ func TestFailOrRetryInner_RetryExhaustedPassesBackupModel(t *testing.T) {
 	assert.Equal(t, "backup-model", updated.Model, "model=%q, want backup-model", updated.Model)
 }
 
-func assertCompletionEvents(t *testing.T, events <-chan Event, jobID int64, closed bool) {
+func assertCompletionEvents(t *testing.T, events <-chan Event, jobID int64, prefix string, closed bool) {
 	t.Helper()
 	var got []string
 	for len(events) > 0 {
 		event := <-events
-		if event.Type == "review.completed" || event.Type == "review.closed" {
+		if event.Type == prefix+".completed" || event.Type == prefix+".closed" {
 			assert.Equal(t, jobID, event.JobID)
 			assert.False(t, event.SuppressHooks)
 			got = append(got, event.Type)
 		}
 	}
-	want := []string{"review.completed"}
+	want := []string{prefix + ".completed"}
 	if closed {
-		want = append(want, "review.closed")
+		want = append(want, prefix+".closed")
 	}
 	assert.Equal(t, want, got)
 }
@@ -3840,7 +3840,7 @@ func TestAutoClosePassingReviews(t *testing.T) {
 
 			_, events := tc.Broadcaster.Subscribe("")
 			tc.Pool.processJob(testWorkerID, job)
-			assertCompletionEvents(t, events, job.ID, tt.wantClosed)
+			assertCompletionEvents(t, events, job.ID, "review", tt.wantClosed)
 
 			tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 			review, err := tc.DB.GetReviewByJobID(job.ID)

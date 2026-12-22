@@ -1126,7 +1126,7 @@ func TestSynthesisAutoClosesPassingReview(t *testing.T) {
 			synth := releaseAndClaimSynthesis(t, tc, runUUID)
 			_, events := tc.Broadcaster.Subscribe("")
 			tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
-			assertCompletionEvents(t, events, synth.ID, tt.wantClosed)
+			assertCompletionEvents(t, events, synth.ID, "review", tt.wantClosed)
 
 			review, err := tc.DB.GetReviewByJobID(synth.ID)
 			require.NoError(t, err)
