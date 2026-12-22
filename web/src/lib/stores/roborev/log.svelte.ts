@@ -94,23 +94,11 @@ export function createLogStore(opts: LogStoreOptions) {
     // Copy the published array only on the first change in a frame.
     let draft: LogLine[] | undefined;
     let frame: number | undefined;
-    let timer: number | undefined;
     function flush() {
       if (!draft) return;
       if (frame !== undefined) cancelAnimationFrame(frame);
-      if (timer !== undefined) window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", flush);
       if (!signal.aborted && activeLogOwner === logOwner) lines = draft;
       draft = undefined;
-    }
-    function schedule() {
-      // Background tabs can suspend animation frames indefinitely.
-      if (document.hidden) {
-        timer = window.setTimeout(flush, 0);
-      } else {
-        frame = requestAnimationFrame(flush);
-        document.addEventListener("visibilitychange", flush);
-      }
     }
     try {
       for await (const payload of roborevJobOutputStream(opts.baseUrl, jobId, {
@@ -118,19 +106,19 @@ export function createLogStore(opts: LogStoreOptions) {
       })) {
         if (activeLogOwner !== logOwner || signal.aborted) return;
         const nextLine = logLineFromPayload(payload);
-        const replayed = (draft ?? lines)[replayIndex];
-        if (
-          replayed !== undefined &&
-          replayed.ts === nextLine.ts &&
-          replayed.text === nextLine.text &&
-          replayed.lineType === nextLine.lineType
-        ) {
-          replayIndex += 1;
-          continue;
-        }
         if (!draft) {
+          const replayed = lines[replayIndex];
+          if (
+            replayed !== undefined &&
+            replayed.ts === nextLine.ts &&
+            replayed.text === nextLine.text &&
+            replayed.lineType === nextLine.lineType
+          ) {
+            replayIndex += 1;
+            continue;
+          }
           draft = lines.slice(0, replayIndex);
-          schedule();
+          frame = requestAnimationFrame(flush);
         }
         draft.push(nextLine);
         replayIndex += 1;
