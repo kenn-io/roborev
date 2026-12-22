@@ -14,7 +14,6 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/procutil"
-	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -196,19 +195,15 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, task string,
 		return review, err
 	}
 
-	message := fmt.Sprintf("%s stopped because roborev refused a command or edit. This job is read-only. The job log may show what was refused.", a.Name())
-	// Some agents can only open the prompt file by running a command.
-	if !prompt.IsFileHandoff(task) {
-		if output != nil {
-			fmt.Fprintln(output, "\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.")
-		}
-		review, err = a.runPrompt(ctx, repoPath, commitSHA, task+"\n\n"+retryReviewNotice, output)
-		if err == nil {
-			return review, nil
-		}
-		message += " A second attempt also failed."
+	// Agents can read a saved prompt directly through ACP without running a command.
+	if output != nil {
+		fmt.Fprintln(output, "\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.")
 	}
-	err = fmt.Errorf("%s Pass --agent <other> to use another reviewer, or set default_backup_agent: %w", message, err)
+	review, err = a.runPrompt(ctx, repoPath, commitSHA, task+"\n\n"+retryReviewNotice, output)
+	if err == nil {
+		return review, nil
+	}
+	err = fmt.Errorf("%s stopped because roborev refused a command or edit. This job is read-only. The job log may show what was refused. A second attempt also failed. Pass --agent <other> to use another reviewer, or set default_backup_agent: %w", a.Name(), err)
 	if errors.As(err, &cancelled) {
 		err = WithLimitClassification(err, LimitClassification{Kind: LimitKindPermanent, Agent: a.Name(), Message: err.Error()})
 	}

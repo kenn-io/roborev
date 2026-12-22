@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestACPAgent(t *testing.T) {
@@ -1131,6 +1133,13 @@ func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest
 	if len(prompts) > 1 && a.scenario == "error" {
 		return acp.PromptResponse{}, fmt.Errorf("provider unavailable")
 	}
+	if len(prompts) > 1 && a.scenario == "handoff" {
+		saved, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{SessionId: request.SessionId, Path: os.Getenv("ROBOREV_TEST_ACP_SNAPSHOT")})
+		if err != nil {
+			return cancelled, err
+		}
+		return done, send(saved.Content)
+	}
 	if len(prompts) > 1 && a.scenario == "retry" {
 		return done, send("final review")
 	}
@@ -1173,10 +1182,20 @@ func TestACPReviewRefusal(t *testing.T) {
 		{"twice", "inline diff", 2, false, true},
 		{"cancel", "inline diff", 1, false, false},
 		{"finish", "inline diff", 1, true, false},
-		{"handoff", `Read the complete task prompt from "prompt.txt" and carry out its instructions.`, 1, false, true},
+		{"handoff", "final review", 2, true, false},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			repo := t.TempDir()
+			if tc.scenario == "handoff" {
+				repo = testutil.NewTestRepoWithCommit(t).Path()
+				builder := prompt.NewBuilderWithConfig(nil, &config.Config{DefaultMaxPromptSize: 1}).ForRepo(repo, 0)
+				saved, err := builder.Prepare(tc.prompt, prompt.SnapshotTarget{})
+				require.NoError(t, err)
+				require.NotEmpty(t, saved.FilePath)
+				t.Cleanup(saved.Cleanup)
+				t.Setenv("ROBOREV_TEST_ACP_SNAPSHOT", saved.FilePath)
+				tc.prompt = saved.Prompt
+			}
 			file := filepath.Join(repo, "prompts.json")
 			t.Setenv("ROBOREV_TEST_ACP_PROMPT", file)
 			t.Setenv("ROBOREV_TEST_ACP_REFUSAL", tc.scenario)
@@ -1193,12 +1212,14 @@ func TestACPReviewRefusal(t *testing.T) {
 				assert.NotContains(t, err.Error(), "git grep")
 				assert.False(t, IsSignInError(err.Error()))
 				assert.ErrorContains(t, err, "--agent")
-				assert.Equal(t, tc.attempts == 2, strings.Contains(err.Error(), "second attempt"))
+				assert.ErrorContains(t, err, "second attempt")
 				classification, ok := LimitClassificationFromError(err)
 				require.True(t, ok)
 				assert.Equal(t, LimitKindPermanent, classification.Kind)
 			} else if tc.scenario == "error" {
 				require.ErrorContains(t, err, "provider unavailable")
+				assert.ErrorContains(t, err, "refused a command or edit")
+				assert.ErrorContains(t, err, "--agent")
 				assert.ErrorContains(t, err, "second attempt")
 				classification, _ := LimitClassificationFromError(err)
 				assert.NotEqual(t, LimitKindPermanent, classification.Kind)

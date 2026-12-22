@@ -7,13 +7,6 @@ import (
 	"go.kenn.io/roborev/internal/config"
 )
 
-const fileHandoffPrefix = "Read the complete task prompt from "
-
-// IsFileHandoff reports whether Prepare sent a file reference instead of inline text.
-func IsFileHandoff(text string) bool {
-	return strings.HasPrefix(text, fileHandoffPrefix)
-}
-
 // Prepare measures the complete prompt once content assembly is finished.
 // The configured threshold selects inline text or a complete prompt file;
 // neither path drops instructions, discussion, diffs, or review results.
@@ -45,7 +38,7 @@ func (b *Builder) Prepare(text string, target SnapshotTarget) (SnapshotResult, e
 		return SnapshotResult{}, err
 	}
 	return SnapshotResult{
-		Prompt:   fmt.Sprintf(fileHandoffPrefix+"%q and carry out its instructions. Read the file in full before starting.\n", file),
+		Prompt:   fmt.Sprintf("Read the complete task prompt from %q and carry out its instructions. Read the file in full before starting.\n", file),
 		FilePath: file,
 		Cleanup:  cleanup,
 	}, nil
