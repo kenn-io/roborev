@@ -969,7 +969,7 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"show", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
+	args := []string{"show", "--root", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -978,36 +978,6 @@ func GetDiffCtx(
 	}
 
 	return string(out), nil
-}
-
-// GetFilesChanged returns the list of files changed in a commit
-func GetFilesChanged(
-	repoPath, sha string,
-) ([]string, error) {
-	return GetFilesChangedCtx(context.Background(), repoPath, sha)
-}
-
-// GetFilesChangedCtx is GetFilesChanged with a cancellable context.
-func GetFilesChangedCtx(
-	ctx context.Context, repoPath, sha string,
-) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
-	if err != nil {
-		return nil, fmt.Errorf("git diff-tree: %w", err)
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	var files []string
-	for _, line := range lines {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-
-	return files, nil
 }
 
 // ResolveSHA resolves a ref (like HEAD) to a full SHA
@@ -2124,7 +2094,7 @@ func DiffPathsCtx(ctx context.Context, repoPath, gitRef string, pathspec []strin
 	if IsRange(gitRef) {
 		args = []string{"diff", gitRef, "--name-only", "--no-renames", "-z", "--"}
 	} else {
-		args = []string{"show", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
+		args = []string{"show", "--root", gitRef, "--format=", "--name-only", "--no-renames", "-z", "--"}
 	}
 	args = append(args, pathspec...)
 	cmd := newGitCmdContext(ctx, args...)

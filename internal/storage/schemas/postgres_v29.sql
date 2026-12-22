@@ -1,4 +1,4 @@
--- PostgreSQL schema v28. Tracks dropped attempts for cost reporting.
+-- PostgreSQL schema v29. EnsureSchema excludes dirty reviews from ref deduplication.
 -- Note: Version is managed by EnsureSchema(), not this file.
 
 CREATE SCHEMA IF NOT EXISTS roborev;
@@ -182,7 +182,7 @@ CREATE INDEX IF NOT EXISTS idx_responses_id ON roborev.responses(id);
 -- idx_responses_inserted is created by EnsureSchema after migrations so
 -- upgrades from older schemas do not try to index a column before it exists.
 -- Partial unique indexes for auto-design dedup are created by EnsureSchema
--- (fresh-init block + v12 migration step) — placing them here would break
+-- (v12 and v29 migrations) — placing them here would break
 -- v1->v12 migrations where the source column doesn't yet exist when this
 -- schema is replayed.
 CREATE INDEX IF NOT EXISTS idx_experiment_assignments_subject

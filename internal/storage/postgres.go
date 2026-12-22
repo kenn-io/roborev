@@ -23,7 +23,7 @@ import (
 )
 
 // PostgreSQL schema version - increment when schema changes
-const pgSchemaVersion = 28
+const pgSchemaVersion = 29
 
 type pgSchemaTooNewError struct{ current int }
 
@@ -34,7 +34,7 @@ func (e *pgSchemaTooNewError) Error() string {
 // pgSchemaName is the PostgreSQL schema used to isolate roborev tables
 const pgSchemaName = "roborev"
 
-//go:embed schemas/postgres_v28.sql
+//go:embed schemas/postgres_v29.sql
 var pgSchemaSQL string
 
 // pgSchemaStatements returns the individual DDL statements for schema creation.
@@ -489,53 +489,12 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		return fmt.Errorf("ensure response inserted_at index: %w", err)
 	}
 
-	// Auto-design dedup indexes are created unconditionally (with IF
-	// NOT EXISTS) on every startup so a DB that was interrupted
-	// between the schema_version insert and a prior attempt to create
-	// these indexes still self-heals — otherwise currentVersion==12
-	// would skip both the fresh-init block and the v12 migration on
-	// the next run and the uniqueness guarantee would be permanently
-	// lost.
+	// Repair a missing commit index after an interrupted v12 migration.
 	if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup
 		ON review_jobs(repo_id, commit_id, review_type)
 		WHERE source = 'auto_design'`); err != nil {
 		return fmt.Errorf("ensure auto-design dedup index: %w", err)
 	}
-	// Widen the dedup_ref index to cover ALL auto_design rows (not
-	// just commitless). The narrow form lets a (NULL, ref) row coexist
-	// with a (resolved_id, ref) row for the same git_ref because
-	// SQL's NULL != NULL semantics defeat the (repo_id, commit_id,
-	// review_type) index. Widening enforces the cross-case dedup at
-	// the storage layer. If duplicates already exist, fall back to
-	// the narrow form so the daemon still starts.
-	var dupes int
-	if err := p.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM (
-			SELECT 1 FROM review_jobs WHERE source = 'auto_design'
-			GROUP BY repo_id, git_ref, review_type HAVING COUNT(*) > 1
-		) t
-	`).Scan(&dupes); err != nil {
-		return fmt.Errorf("count auto-design duplicates: %w", err)
-	}
-	if dupes == 0 {
-		if _, err := p.pool.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
-			return fmt.Errorf("drop narrow auto-design dedup ref index: %w", err)
-		}
-		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
-			ON review_jobs(repo_id, git_ref, review_type)
-			WHERE source = 'auto_design'`); err != nil {
-			return fmt.Errorf("ensure wider auto-design dedup ref index: %w", err)
-		}
-	} else {
-		log.Printf("auto-design (postgres): %d duplicate (repo, git_ref, review_type) groups exist; "+
-			"keeping narrow dedup_ref index until cleaned up", dupes)
-		if _, err := p.pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_auto_design_dedup_ref
-			ON review_jobs(repo_id, git_ref, review_type)
-			WHERE source = 'auto_design' AND commit_id IS NULL`); err != nil {
-			return fmt.Errorf("ensure narrow auto-design dedup ref index: %w", err)
-		}
-	}
-
 	// v24 needs the column during archive restoration, but records its version
 	// only after restoration and the one-time attempt backfill both succeed.
 	if currentVersion < 24 {
@@ -587,6 +546,43 @@ func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) erro
 		}
 		if _, err := p.pool.Exec(ctx, `INSERT INTO schema_version (version) VALUES (28) ON CONFLICT (version) DO NOTHING`); err != nil {
 			return fmt.Errorf("v28 schema version: %w", err)
+		}
+	}
+	if currentVersion < 29 {
+		// Dirty reviews share a ref but each has its own patch. Keep the
+		// narrower index if existing duplicates prevent widening it.
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var dupes int
+		if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FROM (
+			SELECT 1 FROM review_jobs WHERE source = 'auto_design' AND git_ref <> 'dirty'
+			GROUP BY repo_id, git_ref, review_type HAVING COUNT(*) > 1
+		) t
+	`).Scan(&dupes); err != nil {
+			return fmt.Errorf("count auto-design duplicates: %w", err)
+		}
+		if _, err = tx.Exec(ctx, `DROP INDEX IF EXISTS idx_review_jobs_auto_design_dedup_ref`); err != nil {
+			return fmt.Errorf("drop auto-design ref index: %w", err)
+		}
+		ddl := `CREATE UNIQUE INDEX idx_review_jobs_auto_design_dedup_ref
+ ON review_jobs(repo_id, git_ref, review_type)
+ WHERE source = 'auto_design' AND git_ref <> 'dirty'`
+		if dupes > 0 {
+			log.Printf("auto-design (postgres): %d duplicate groups; keeping narrow ref index", dupes)
+			ddl += " AND commit_id IS NULL"
+		}
+		if _, err = tx.Exec(ctx, ddl); err != nil {
+			return fmt.Errorf("create auto-design ref index: %w", err)
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO schema_version (version) VALUES (29) ON CONFLICT (version) DO NOTHING`); err != nil {
+			return fmt.Errorf("v29 schema version: %w", err)
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit auto-design ref index: %w", err)
 		}
 	}
 	return nil
