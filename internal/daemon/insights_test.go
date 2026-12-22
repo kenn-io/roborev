@@ -597,7 +597,9 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 func TestInsightsLinkedWorktreeGuidelines(t *testing.T) {
 	server, db, _ := newTestServer(t)
 	repo := testutil.InitTestRepo(t)
-	stored, err := db.GetOrCreateRepo(repo.Path())
+	mainRoot, err := gitpkg.GetMainRepoRoot(repo.Path())
+	require.NoError(t, err)
+	stored, err := db.GetOrCreateRepo(mainRoot)
 	require.NoError(t, err)
 	enqueueCompletedInsightsReviewJob(t, db, stored.ID, "failure", "main", storage.JobTypeReview, failingInsightsOutput("Bug"))
 	linked := filepath.Join(t.TempDir(), "linked")
