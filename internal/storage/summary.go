@@ -111,8 +111,10 @@ type FailureStats struct {
 // Task jobs produce freeform analysis and fix jobs produce code edits — neither
 // returns PASS/FAIL output, so ParseVerdict results are not meaningful.
 // NOTE: assumes review_jobs is aliased as "j" in the enclosing query.
-const verdictJobFilter = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
-const logicalVerdictFilter = verdictJobFilter + " AND COALESCE(j.panel_role, '') != 'member'"
+const (
+	verdictJobFilter     = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
+	logicalVerdictFilter = verdictJobFilter + " AND COALESCE(j.panel_role, '') != 'member'"
+)
 
 // SummaryOptions configures the summary query.
 type SummaryOptions struct {
