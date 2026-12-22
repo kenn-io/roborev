@@ -26,6 +26,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                 string
 		upsert, existing, prose, fallback, defaults, partial bool
+		foldedThreshold, foldedVerdict                       string
 		patchStatus                                          int
 		outcome, state                                       string
 		posts, patches                                       int
@@ -34,6 +35,8 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 		{name: "partial execution failure", partial: true, outcome: "review_suppressed", state: "failure"},
 		{name: "upsert missing", upsert: true, outcome: "review_suppressed", state: "success"},
 		{name: "upsert existing", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
+		{name: "folded only", foldedThreshold: "low", foldedVerdict: "No issues found.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
+		{name: "folded at threshold", foldedThreshold: "medium", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "upsert deleted", upsert: true, existing: true, patchStatus: 404, outcome: "review_suppressed", state: "success", patches: 1},
 		{name: "upsert forbidden", upsert: true, existing: true, patchStatus: 403, outcome: "abandoned", state: "error", patches: 1},
 		{name: "upsert refused", upsert: true, existing: true, patchStatus: 422, outcome: "abandoned", state: "error", patches: 1},
@@ -66,7 +69,11 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 					patches++
 					var body struct{ Body string }
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-					assert.Contains(t, body.Body, "No findings at or above high severity.")
+					if tc.foldedVerdict != "" {
+						assert.Equal(t, ghpkg.CommentMarker+"\n## roborev: Combined Review (`head-a`)\n\n**Verdict:** "+tc.foldedVerdict+"\n\n---\n*Reviewers: test | Synthesis: test*\n", body.Body)
+					} else {
+						assert.Contains(t, body.Body, "No findings at or above high severity.")
+					}
 					w.WriteHeader(tc.patchStatus)
 					switch tc.patchStatus {
 					case 403:
@@ -100,11 +107,19 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 					_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ? WHERE job_id = ?`, `{"schema_version":0,"legacy":{"markdown":"No issues found.","recorded_verdict":true}}`, synth.ID)
 					require.NoError(t, err)
 				} else {
-					_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ?, verdict_bool = 0 WHERE job_id = ?`, `{"schema_version":2,"summary":"Stored review.","verdict":"fail","findings":[{"severity":"low","problem":"Minor concern.","fix":"Fix it.","location":null}]}`, synth.ID)
+					document := `{"schema_version":2,"summary":"Stored review.","verdict":"fail","findings":[{"severity":"low","problem":"Minor concern.","fix":"Fix it.","location":null}]}`
+					if tc.foldedThreshold != "" {
+						document = `{"schema_version":4,"summary":"Stored review.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"Minor concern.","fix":"Fix it.","unlikely":true},{"severity":"medium","kind":"defect","confidence":0.9,"problem":"Another concern.","fix":"Fix it.","unlikely":true}]}`
+					}
+					_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ?, verdict_bool = 0 WHERE job_id = ?`, document, synth.ID)
 					require.NoError(t, err)
 				}
 			}
-			_, err := h.DB.ExecContext(t.Context(), `UPDATE review_jobs SET min_severity = 'high' WHERE id = ?`, synth.ID)
+			threshold := "high"
+			if tc.foldedThreshold != "" {
+				threshold = tc.foldedThreshold
+			}
+			_, err := h.DB.ExecContext(t.Context(), `UPDATE review_jobs SET min_severity = ? WHERE id = ?`, threshold, synth.ID)
 			require.NoError(t, err)
 			won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
 			require.NoError(t, err)
@@ -407,54 +422,4 @@ func TestCIPanelCommentTruncationDropsFold(t *testing.T) {
 	assert.Contains(t, got, panelCommentTruncSuffix)
 	assert.Contains(t, got, "Reviewers:")
 	assert.LessOrEqual(t, len(got), reviewpkg.MaxCommentLen)
-}
-
-func TestCIPanelSilentUpdateAfterHighFinding(t *testing.T) {
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	t.Setenv("GH_TOKEN", "test-token")
-	h.Cfg.CI.CommentWhenClean = new(false)
-	h.Cfg.CI.UpsertComments = true
-	h.CaptureCommitStatuses()
-	var posted, patched string
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			_, _ = fmt.Fprint(w, "[]")
-			return
-		}
-		var payload struct{ Body string }
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
-		if r.Method == http.MethodPost {
-			posted = payload.Body
-			w.WriteHeader(http.StatusCreated)
-		} else {
-			assert.Equal(t, http.MethodPatch, r.Method)
-			assert.True(t, strings.HasSuffix(r.URL.Path, "/issues/comments/42"))
-			patched = payload.Body
-		}
-		_, _ = fmt.Fprint(w, `{"id":42}`)
-	}))
-	defer api.Close()
-	h.Poller.githubAPIURL = api.URL
-	h.Poller.postPRCommentFn = nil
-
-	publish := func(head string, finding reviewpkg.StructuredFinding) {
-		t.Helper()
-		panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, head, "base.."+head, []jobSpec{{Agent: "test", Status: "done", Output: finding.Problem}})
-		h.completeSynthesisWithReview(t, synth.ID, finding.Problem)
-		raw, err := json.Marshal(reviewpkg.StructuredReview{SchemaVersion: 4, Summary: "Notes.", Verdict: "fail", Findings: []reviewpkg.StructuredFinding{finding}})
-		require.NoError(t, err)
-		_, err = h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ?, verdict_bool = 0 WHERE job_id = ?`, string(raw), synth.ID)
-		require.NoError(t, err)
-		members, err := h.DB.GetPanelMemberReviews(panel.PanelRunUUID)
-		require.NoError(t, err)
-		won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
-		require.NoError(t, err)
-		require.True(t, won)
-		h.Poller.postPanelComment(panel, members)
-	}
-	publish("head-a", reviewpkg.StructuredFinding{Severity: "high", Kind: "defect", Confidence: 0.9, Problem: "Data loss.", Fix: "Persist it."})
-	require.Contains(t, posted, "Data loss.")
-	publish("head-b", reviewpkg.StructuredFinding{Severity: "low", Kind: "improvement", Confidence: 0.9, Nit: true, Problem: "Naming issue.", Fix: "Rename it."})
-	assert.Equal(t, ghpkg.CommentMarker+"\n## roborev: Combined Review (`head-b`)\n\n**Verdict:** No issues found.\n\n---\n*Reviewers: test | Synthesis: test*\n", patched)
 }

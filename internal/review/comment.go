@@ -32,7 +32,7 @@ type CommentConfig struct {
 type PreparedComment struct {
 	minSeverity         string
 	passed              bool
-	confidenceFiltered  bool
+	filteredByPolicy    bool
 	legacy              bool
 	structured          bool
 	verbatim            *string
@@ -98,7 +98,7 @@ func PrepareComment(cfg CommentConfig, r ReviewResult) PreparedComment {
 			}
 			// Stored findings carry kind and confidence together.
 			if finding.Kind != "" && finding.Confidence < cfg.MinConfidence {
-				comment.confidenceFiltered = true
+				comment.filteredByPolicy = true
 				continue
 			}
 			nit, unlikely := finding.Folds()
@@ -152,6 +152,9 @@ func (comment PreparedComment) IsClean() bool {
 
 // WithoutFoldedFindings returns the visible portion for a silent comment update.
 func (comment PreparedComment) WithoutFoldedFindings() PreparedComment {
+	if len(comment.nits)+len(comment.unlikely) > 0 && config.SeverityRank(comment.minSeverity) > config.SeverityRank("low") {
+		comment.filteredByPolicy = true
+	}
 	comment.nits = nil
 	comment.unlikely = nil
 	comment.omitted = 0
@@ -178,7 +181,7 @@ func FormatCommentWithFold(comment PreparedComment) (string, *CommentFold) {
 		return *comment.verbatim, nil
 	}
 	if len(comment.findings) == 0 && len(comment.nits)+len(comment.unlikely) == 0 {
-		if comment.confidenceFiltered {
+		if comment.filteredByPolicy {
 			return "**Verdict:** No findings match the comment filters.\n", nil
 		}
 		if comment.minSeverity != "" && comment.minSeverity != "low" {
