@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,7 +33,9 @@ func TestFixGoalReviewClosure(t *testing.T) {
 		wantErr    string
 		startDirty bool
 		wantDirty  bool
+		wantClosed []int64
 	}{
+		{name: "committed", mode: "commit", args: []string{"1"}, wantCalls: []string{"thread/start"}, wantClosed: []int64{1}},
 		{name: "completed", mode: "complete", args: []string{"1"}, wantCalls: []string{"thread/start"}},
 		{name: "already passing", mode: "complete", args: []string{"2"}},
 		{
@@ -144,7 +147,7 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			for id := range closed {
 				closedJobs = append(closedJobs, id)
 			}
-			assert.Empty(closedJobs)
+			assert.Equal(tc.wantClosed, closedJobs)
 			calls, err := os.ReadFile(logPath)
 			require.NoError(t, err)
 			assert.Equal(strings.Join(tc.wantCalls, "\n"), strings.TrimSpace(string(calls)))
@@ -229,8 +232,13 @@ func fakeCodexFixGoal(mode string) error {
 			}
 			result = goal(req.Params.Status)
 		case "turn/start":
-			if mode == "edit-blocked" || (mode == "retry" || mode == "retry-limited") && !resuming {
+			if mode == "commit" || mode == "edit-blocked" || (mode == "retry" || mode == "retry-limited") && !resuming {
 				if err := os.WriteFile("calculator.txt", []byte("corrected\n"), 0o600); err != nil {
+					return err
+				}
+			}
+			if mode == "commit" {
+				if err := exec.Command("git", "commit", "-am", "Correct calculator").Run(); err != nil {
 					return err
 				}
 			}

@@ -440,6 +440,21 @@ func detectNewCommit(ctx context.Context, repoRoot, headBefore string) (string, 
 	return "", false
 }
 
+type fixTreeState struct {
+	status, diff string
+}
+
+func snapshotFixTree(ctx context.Context, root string) (fixTreeState, error) {
+	status, err := git.DirtyStatus(ctx, root)
+	if err != nil || status == "" {
+		return fixTreeState{}, err
+	}
+	// Status includes paths excluded from review diffs. The diff also
+	// detects further edits to files that were already dirty.
+	diff, err := git.GetDirtyDiff(root)
+	return fixTreeState{status, diff}, err
+}
+
 // fixJobDirect runs the agent directly on the repo and detects commits.
 // If the agent leaves uncommitted changes, it retries with a commit prompt.
 func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*fixJobResult, error) {
@@ -455,21 +470,11 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		if !gitrepo.IsUnbornHead(ctx, params.RepoRoot) {
 			return nil, fmt.Errorf("resolve HEAD: %w", err)
 		}
-		// Unborn HEAD (empty repo) - run agent and check outcome
-		agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
-		if agentErr != nil {
-			return nil, fmt.Errorf("fix agent failed: %w", agentErr)
-		}
-		// Check if the agent created the first commit
-		if headAfter, resolveErr := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD"); resolveErr == nil {
-			return &fixJobResult{CommitCreated: true, NewCommitSHA: headAfter, AgentOutput: agentOutput}, nil
-		}
-		// Still no commit - check working tree
-		hasChanges, hcErr := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
-		if hcErr != nil {
-			return nil, fmt.Errorf("failed to check working tree state: %w", hcErr)
-		}
-		return &fixJobResult{NoChanges: !hasChanges, AgentOutput: agentOutput}, nil
+		headBefore = ""
+	}
+	before, err := snapshotFixTree(ctx, params.RepoRoot)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check working tree state: %w", err)
 	}
 
 	agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
@@ -481,13 +486,16 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 
-	// No commit - retry if there are uncommitted changes
-	hasChanges, err := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check working tree state: %w", err)
+	uncommittedResult := func() (*fixJobResult, error) {
+		after, err := snapshotFixTree(ctx, params.RepoRoot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check working tree state: %w", err)
+		}
+		return &fixJobResult{NoChanges: after.status == "" || after == before, AgentOutput: agentOutput}, nil
 	}
-	if !hasChanges {
-		return &fixJobResult{NoChanges: true, AgentOutput: agentOutput}, nil
+	result, err := uncommittedResult()
+	if err != nil || result.NoChanges || headBefore == "" {
+		return result, err
 	}
 
 	fmt.Fprint(out, "\nNo commit was created. Re-running agent with commit instructions...\n\n")
@@ -536,9 +544,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
 
-	// Still no commit - report whether changes remain
-	hasChanges, _ = gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
-	return &fixJobResult{NoChanges: !hasChanges, AgentOutput: agentOutput}, nil
+	return uncommittedResult()
 }
 
 // resolveFixModel determines the model for a fix operation, skipping

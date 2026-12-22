@@ -1629,19 +1629,27 @@ func GetRangeDiffCtx(
 	return string(out), nil
 }
 
+// DirtyStatus returns the raw porcelain status, including untracked paths.
+func DirtyStatus(ctx context.Context, repoPath string) (string, error) {
+	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
+	cmd.Dir = repoPath
+	out, err := gitOutput(cmd)
+	if err != nil {
+		return "", fmt.Errorf("git status: %w", err)
+	}
+	return string(out), nil
+}
+
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
-	cmd := newGitCmd("status", "--porcelain=v1", "-z", "-uall")
-	cmd.Dir = repoPath
-
-	out, err := gitOutput(cmd)
+	out, err := DirtyStatus(context.Background(), repoPath)
 	if err != nil {
-		return nil, fmt.Errorf("git status: %w", err)
+		return nil, err
 	}
 
 	seen := make(map[string]struct{})
-	entries := strings.Split(string(out), "\x00")
+	entries := strings.Split(out, "\x00")
 	for i := 0; i < len(entries); i++ {
 		entry := entries[i]
 		if len(entry) < 4 {

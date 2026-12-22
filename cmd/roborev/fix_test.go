@@ -1848,13 +1848,53 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 	})
 }
 
+func TestFixJobDirectExistingEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name, path   string
+		unborn, edit bool
+	}{
+		{"existing edit", "file.txt", false, false},
+		{"before first commit", "file.txt", true, false},
+		{"further edit", "file.txt", false, true},
+		{"new excluded file", "go.sum", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			if !tc.unborn {
+				repo.CommitFile("file.txt", "original", "base")
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "file.txt"), []byte("existing"), 0o644))
+			calls := 0
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, root, _, _ string, _ io.Writer) (string, error) {
+				calls++
+				if tc.edit {
+					return "edited", os.WriteFile(filepath.Join(root, tc.path), []byte("updated"), 0o644)
+				}
+				return "skipped", nil
+			}}
+			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			require.NoError(t, err)
+			assert.Equal(t, !tc.edit, result.NoChanges)
+			assert.Equal(t, tc.edit, calls == 2)
+		})
+	}
+}
+
+type editingSessionAgent struct{ *agent.TestAgent }
+
+func (a editingSessionAgent) Review(ctx context.Context, root, sha, prompt string, out io.Writer) (string, error) {
+	if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("uncommitted"), 0o644); err != nil {
+		return "", err
+	}
+	return a.TestAgent.Review(ctx, root, sha, prompt, out)
+}
+
 func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.Run("commit", "--allow-empty", "-m", "base")
 	dir := repo.Dir
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("uncommitted"), 0o644))
 
-	tester := agent.NewTestAgent()
+	tester := editingSessionAgent{agent.NewTestAgent()}
 	capture := agent.NewSessionCaptureWriter(io.Discard, nil, nil)
 
 	_, err := fixJobDirect(t.Context(), fixJobParams{
