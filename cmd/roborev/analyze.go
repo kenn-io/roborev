@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -886,6 +887,12 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 		// Shell-expanded paths can still contain glob characters like [id].
 		matches := []string{absPattern}
 		if _, err := os.Stat(absPattern); err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				return nil, fmt.Errorf("stat %q: %w", pattern, err)
+			}
+			if !filepath.IsAbs(pattern) {
+				absPattern = filepath.Join(strings.ReplaceAll(workDir, "[", "[[]"), pattern)
+			}
 			matches, err = filepath.Glob(absPattern)
 			if err != nil {
 				return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)

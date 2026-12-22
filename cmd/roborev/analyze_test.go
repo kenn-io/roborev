@@ -43,11 +43,6 @@ func TestExpandAndReadFiles(t *testing.T) {
 		wantErr  bool
 	}{
 		{
-			name:     "literal brackets",
-			patterns: []string{"pages/[id]/index.tsx"},
-			wantKeys: []string{"pages/[id]/index.tsx"},
-		},
-		{
 			name:     "shell expanded pages",
 			patterns: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
 			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
@@ -111,6 +106,17 @@ func TestExpandAndReadFiles(t *testing.T) {
 			assertFilesExist(t, files, tt.wantKeys)
 		})
 	}
+}
+
+func TestExpandAndReadFilesGlobInBracketedDir(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		"[id]/index.tsx": "literal",
+		"i/index.tsx":    "other",
+	})
+	root := filepath.Join(dir, "[id]")
+	files, err := expandAndReadFiles(root, root, []string{"*.tsx"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"index.tsx": "literal"}, files)
 }
 
 func TestExpandAndReadFilesHiddenRoot(t *testing.T) {
