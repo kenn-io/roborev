@@ -460,15 +460,15 @@ func formatCommitScope(before map[string]string, changed []string) string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString("Other uncommitted changes were already here before the fix. Commit only the fix, which changed these files:\n\n")
+	sb.WriteString("Other uncommitted changes were already here before the fix run. These files changed during the run, by the fix or by the user working at the same time:\n\n")
 	for _, path := range changed {
 		fmt.Fprintf(&sb, "- %q", path)
 		if _, ok := before[path]; ok {
-			sb.WriteString(" (already had uncommitted changes before the fix; commit only the fix's edits and leave the earlier ones uncommitted)")
+			sb.WriteString(" (already had uncommitted changes before the run; commit only the fix's edits and leave the earlier ones uncommitted)")
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("\nLeave all other uncommitted work as it is and out of the commit, including anything already staged.\n\n")
+	sb.WriteString("\nCommit only the fix's changes. If you don't remember making them, read the diffs to tell them apart from the user's edits. Leave all other uncommitted work as it is and out of the commit, including anything already staged.\n\n")
 	return sb.String()
 }
 
