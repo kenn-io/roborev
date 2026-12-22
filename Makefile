@@ -120,7 +120,10 @@ install:
 		echo "Installed to ~/.local/bin/roborev"
 
 clean:
-	rm -rf bin/
+	rm -f roborev custom-gcl
+	rm -rf bin dist web/dist node_modules web/node_modules packages/*/node_modules
+	rm -rf docs/screenshots/node_modules docs/.venv .golangci-lint-cache
+	git clean -fdX -- internal/web/dist
 
 docs-install:
 	cd docs && uv sync --frozen --no-dev
