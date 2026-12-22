@@ -207,6 +207,7 @@ Check these items before updating from 0.76.x or earlier:
 
 | If you use... | Upgrade action |
 | --- | --- |
+| A local database | Stop the daemon and back up its data directory plus any custom `--db` path before updating. Version 0.77 adds one SQLite migration (schema version 21). Releases 0.72.0 through 0.76.x refuse to open the upgraded database. Releases before 0.72.0 do not check the schema version and may try to use it. To roll back, restore the pre-upgrade backup before running an older version. |
 | Gemini reviews through `agy` | Upgrade `agy` to 1.1.8 or later (1.1.10 or later if you configure a model). Every review type on `agy` now uses `--json-schema`, and older versions fail with an upgrade error. See [Gemini: Antigravity vs Legacy CLI](/docs/agents/#gemini-antigravity-vs-legacy-cli). |
 | Review exports from a synced machine | Run one full export after upgrading so synced reviews with unknown origins omit `source_machine_id` instead of being credited to the exporting machine. Rows already stamped with the local ID by earlier releases keep that ID. See [Exporting Reviews](/docs/commands/#exporting-reviews). |
 
@@ -223,7 +224,7 @@ conversion runs when the new daemon starts.
 
 | If you use... | Upgrade action |
 | --- | --- |
-| A local database | Stop the daemon and back up its data directory before updating. Version 0.76 adds five SQLite migrations (schema versions 15 through 19). Releases 0.72.0 through 0.75.x refuse to open the upgraded database. Releases before 0.72.0 do not check the schema version and may try to use it. To roll back, restore the pre-upgrade backup before running an older version. |
+| A local database | Stop the daemon and back up its data directory plus any custom `--db` path before updating. Version 0.76 adds six SQLite migrations (schema versions 15 through 20). Releases 0.72.0 through 0.75.x refuse to open the upgraded database. Releases before 0.72.0 do not check the schema version and may try to use it. To roll back, restore the pre-upgrade backup before running an older version. |
 | A shared PostgreSQL mirror | Upgrade every roborev machine that uses the mirror before restarting any of them, as described below. Version 0.76 advances the mirror schema to 25, which older releases refuse. To roll back, follow the rollback steps below. |
 
 To upgrade machines that share a PostgreSQL mirror:
