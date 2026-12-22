@@ -400,7 +400,7 @@ func (p fixJobParams) runAgent(ctx context.Context, a agent.Agent, objective, pr
 }
 
 func warnUncommittedFixChanges(ctx context.Context, repoRoot, warning string, out io.Writer) {
-	if hasChanges, _ := gitrepo.HasUncommittedChanges(ctx, repoRoot); hasChanges {
+	if paths, _ := git.GetDirtyFilesChangedCtx(ctx, repoRoot); len(paths) > 0 {
 		fmt.Fprintln(out, warning)
 	}
 }
@@ -423,6 +423,8 @@ type fixJobResult struct {
 	CommitCreated bool
 	NewCommitSHA  string
 	NoChanges     bool
+	GoneChanges   []string
+	OnlyGone      bool
 	AgentOutput   string
 }
 
@@ -438,12 +440,32 @@ func detectNewCommit(ctx context.Context, repoRoot, headBefore string) (string, 
 	return "", false
 }
 
-func agentChangedFiles(root string, before map[string]string) ([]string, error) {
-	after, err := git.SnapshotDirtyFiles(root)
-	if err != nil {
-		return nil, err
+func uncommittedFixResult(output string, changed, gone []string, err error) *fixJobResult {
+	return &fixJobResult{
+		AgentOutput: output,
+		GoneChanges: gone,
+		OnlyGone:    err == nil && len(changed) == 0 && len(gone) > 0,
+		NoChanges:   err == nil && len(changed) == 0 && len(gone) == 0,
 	}
-	var changed []string
+}
+
+func warnGoneChanges(cmd *cobra.Command, gone []string) {
+	if len(gone) > 0 {
+		cmd.Printf("\nWarning: git status no longer lists earlier uncommitted changes to %q. Check that they weren't lost.\n", gone)
+	}
+}
+
+func agentChangedFiles(ctx context.Context, root string, before map[string]string) (changed, gone []string, err error) {
+	after, err := git.SnapshotDirtyFiles(ctx, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	for path := range before {
+		if _, ok := after[path]; !ok {
+			gone = append(gone, path)
+		}
+	}
+	slices.Sort(gone)
 	for path, file := range after {
 		old, ok := before[path]
 		// Staging an existing edit as-is doesn't make it part of the fix.
@@ -452,7 +474,7 @@ func agentChangedFiles(root string, before map[string]string) ([]string, error) 
 		}
 	}
 	slices.Sort(changed)
-	return changed, nil
+	return changed, gone, nil
 }
 
 func formatCommitScope(before map[string]string, changed []string) string {
@@ -460,7 +482,7 @@ func formatCommitScope(before map[string]string, changed []string) string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString("Other uncommitted changes were already here before the fix run. These files changed during the run, by the fix or by the user working at the same time:\n\n")
+	sb.WriteString("Other uncommitted changes were already here before the fix run. Git status newly lists these files or they differ on disk from before the run. Being listed doesn't mean the fix edited them:\n\n")
 	for _, path := range changed {
 		fmt.Fprintf(&sb, "- %q", path)
 		if _, ok := before[path]; ok {
@@ -468,7 +490,7 @@ func formatCommitScope(before map[string]string, changed []string) string {
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("\nCommit only the fix's changes. If you don't remember making them, read the diffs to tell them apart from the user's edits. Leave all other uncommitted work as it is and out of the commit, including anything already staged.\n\n")
+	sb.WriteString("\nCommit only your own edits. Leave out any edits you aren't sure of. Leave all other uncommitted work as it is and out of the commit, including anything already staged.\n\n")
 	return sb.String()
 }
 
@@ -480,7 +502,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		out = io.Discard
 	}
 
-	before, err := git.SnapshotDirtyFiles(params.RepoRoot)
+	before, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot before fix: %w", err)
 	}
@@ -501,11 +523,11 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 			return &fixJobResult{CommitCreated: true, NewCommitSHA: headAfter, AgentOutput: agentOutput}, nil
 		}
 		// Still no commit - check working tree
-		changed, hcErr := agentChangedFiles(params.RepoRoot, before)
+		changed, gone, hcErr := agentChangedFiles(ctx, params.RepoRoot, before)
 		if hcErr != nil {
 			return nil, fmt.Errorf("failed to check working tree state: %w", hcErr)
 		}
-		return &fixJobResult{NoChanges: len(changed) == 0, AgentOutput: agentOutput}, nil
+		return uncommittedFixResult(agentOutput, changed, gone, nil), nil
 	}
 
 	agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
@@ -518,9 +540,9 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	// No commit - retry if there are uncommitted changes
-	changed, err := agentChangedFiles(params.RepoRoot, before)
+	changed, gone, err := agentChangedFiles(ctx, params.RepoRoot, before)
 	if err != nil || len(changed) == 0 {
-		return &fixJobResult{NoChanges: err == nil, AgentOutput: agentOutput}, nil
+		return uncommittedFixResult(agentOutput, changed, gone, err), nil
 	}
 
 	fmt.Fprint(out, "\nNo commit was created. Re-running agent with commit instructions...\n\n")
@@ -566,12 +588,12 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		fmt.Fprintf(out, "Warning: commit agent failed: %v\n", retryErr)
 	}
 	if sha, ok := detectNewCommit(ctx, params.RepoRoot, headBefore); ok {
-		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
+		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput, GoneChanges: gone}, nil
 	}
 
 	// Still no commit - report whether changes remain
-	changed, err = agentChangedFiles(params.RepoRoot, before)
-	return &fixJobResult{NoChanges: err == nil && len(changed) == 0, AgentOutput: agentOutput}, nil
+	changed, gone, err = agentChangedFiles(ctx, params.RepoRoot, before)
+	return uncommittedFixResult(agentOutput, changed, gone, err), nil
 }
 
 // resolveFixModel determines the model for a fix operation, skipping
@@ -1353,12 +1375,13 @@ func runFixStep(
 
 	if !opts.quiet {
 		fmt.Fprintln(cmd.OutOrStdout())
+		warnGoneChanges(cmd, result.GoneChanges)
 		if result.CommitCreated {
 			cmd.Println("\nChanges committed successfully.")
 		} else if result.NoChanges {
 			cmd.Println("\nNo changes were made by the fix agent.")
-		} else if hasChanges, err := gitrepo.HasUncommittedChanges(ctx, p.RepoRoot); err == nil && hasChanges {
-			cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
+		} else if !result.OnlyGone {
+			warnUncommittedFixChanges(ctx, p.RepoRoot, "\nWarning: Changes were made but not committed. Please review and commit manually.", cmd.OutOrStderr())
 		}
 	}
 
@@ -1967,6 +1990,8 @@ func buildFixOutcomeResponse(
 		switch {
 		case result.CommitCreated:
 			status = "Changes applied"
+		case result.OnlyGone:
+			status = "Earlier uncommitted changes no longer listed"
 		case result.NoChanges:
 			status = "No changes applied"
 		default:

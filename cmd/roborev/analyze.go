@@ -614,7 +614,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	headBefore, headErr := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 	canVerifyCommits := headErr == nil
 
-	before, err := git.SnapshotDirtyFiles(repoRoot)
+	before, err := git.SnapshotDirtyFiles(ctx, repoRoot)
 	if err != nil {
 		return fmt.Errorf("snapshot before fix: %w", err)
 	}
@@ -625,7 +625,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 	// Check if a commit was created (only if we could get HEAD before)
 	var commitCreated bool
-	var changed []string
+	var changed, gone []string
 	var snapshotErr error
 	if canVerifyCommits {
 		headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
@@ -635,7 +635,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 		// If no commit was created, check for uncommitted changes and retry with commit instructions
 		if !commitCreated {
-			changed, snapshotErr = agentChangedFiles(repoRoot, before)
+			changed, gone, snapshotErr = agentChangedFiles(ctx, repoRoot, before)
 			if snapshotErr == nil && len(changed) > 0 {
 				if !opts.quiet {
 					cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
@@ -654,13 +654,14 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 				if err == nil && headFinal != headAfter {
 					commitCreated = true
 				} else if !opts.quiet {
-					changed, snapshotErr = agentChangedFiles(repoRoot, before)
+					changed, gone, snapshotErr = agentChangedFiles(ctx, repoRoot, before)
 				}
 			}
 		}
 	}
 
 	if !opts.quiet {
+		warnGoneChanges(cmd, gone)
 		if !canVerifyCommits {
 			// Couldn't verify commits, don't report on commit status
 		} else if commitCreated {
@@ -668,7 +669,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		} else if snapshotErr == nil {
 			if len(changed) > 0 {
 				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
-			} else {
+			} else if len(gone) == 0 {
 				cmd.Println("\nNo changes were made by the fix agent.")
 			}
 		}

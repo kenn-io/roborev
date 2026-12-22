@@ -1633,7 +1633,12 @@ func GetRangeDiffCtx(
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and
 // untracked working-tree changes before review diff exclusions are applied.
 func GetDirtyFilesChanged(repoPath string) ([]string, error) {
-	cmd := newGitCmd("status", "--porcelain=v1", "-z", "-uall")
+	return GetDirtyFilesChangedCtx(context.Background(), repoPath)
+}
+
+// GetDirtyFilesChangedCtx lists uncommitted paths, including untracked files.
+func GetDirtyFilesChangedCtx(ctx context.Context, repoPath string) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "status", "--porcelain=v1", "-z", "-uall")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1667,18 +1672,21 @@ func GetDirtyFilesChanged(repoPath string) ([]string, error) {
 }
 
 // SnapshotDirtyFiles records uncommitted paths without modifying the index.
-func SnapshotDirtyFiles(repoPath string) (map[string]string, error) {
-	root, err := GetRepoRoot(repoPath)
+func SnapshotDirtyFiles(ctx context.Context, repoPath string) (map[string]string, error) {
+	root, err := GetRepoRootCtx(ctx, repoPath)
 	if err != nil {
 		return nil, err
 	}
-	paths, err := GetDirtyFilesChanged(root)
+	paths, err := GetDirtyFilesChangedCtx(ctx, root)
 	if err != nil || len(paths) == 0 {
 		return nil, err
 	}
 	files := make(map[string]string, len(paths))
 	for _, path := range paths {
-		disk, err := diskFingerprint(filepath.Join(root, path))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		disk, err := diskFingerprint(ctx, filepath.Join(root, path))
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %q: %w", path, err)
 		}
@@ -1687,7 +1695,7 @@ func SnapshotDirtyFiles(repoPath string) (map[string]string, error) {
 	return files, nil
 }
 
-func diskFingerprint(path string) (string, error) {
+func diskFingerprint(ctx context.Context, path string) (string, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return "missing", nil
@@ -1716,11 +1724,14 @@ func diskFingerprint(path string) (string, error) {
 		return "link:" + target, err
 	case info.IsDir():
 		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-			head, err := ResolveSHA(path, "HEAD")
+			head, err := ResolveSHACtx(ctx, path, "HEAD")
 			if err != nil {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
 				break
 			}
-			dirty, err := SnapshotDirtyFiles(path)
+			dirty, err := SnapshotDirtyFiles(ctx, path)
 			if err != nil {
 				return "", err
 			}

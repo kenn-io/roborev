@@ -88,6 +88,9 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			require.NoError(t, os.WriteFile(logPath, nil, 0o600))
 			repo := newTestGitRepo(t)
 			ref := repo.CommitFile("calculator.txt", "incorrect\n", "Add calculator fixture")
+			if tc.mode == "retry-limited" {
+				repo.Run("config", "status.showUntrackedFiles", "no")
+			}
 			if tc.startDirty {
 				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "calculator.txt"), []byte("existing edit\n"), 0o600))
 			}
@@ -151,7 +154,7 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			assert.Equal(strings.Join(tc.wantCalls, "\n"), strings.TrimSpace(string(calls)))
 			assert.Equal(tc.wantDirty, strings.Contains(out, "The working tree has uncommitted changes"))
 			assert.NotContains(out, "Changes were made but not committed")
-			assert.Equal(tc.wantDirty, repo.Run("status", "--porcelain") != "")
+			assert.Equal(tc.wantDirty, repo.Run("status", "--porcelain", "-uall") != "")
 		})
 	}
 }
@@ -231,7 +234,11 @@ func fakeCodexFixGoal(mode string) error {
 			result = goal(req.Params.Status)
 		case "turn/start":
 			if mode == "edit-blocked" || (mode == "retry" || mode == "retry-limited") && !resuming {
-				if err := os.WriteFile("calculator.txt", []byte("corrected\n"), 0o600); err != nil {
+				path := "calculator.txt"
+				if mode == "retry-limited" {
+					path = "new.txt"
+				}
+				if err := os.WriteFile(path, []byte("corrected\n"), 0o600); err != nil {
 					return err
 				}
 			}

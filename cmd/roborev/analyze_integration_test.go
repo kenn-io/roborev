@@ -120,7 +120,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "existing changes", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "existing changes", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
 			committed := outcome == "commit" || outcome == "quiet commit"
 			quiet := outcome == "quiet commit"
@@ -130,6 +130,9 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			}
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			if outcome == "restored" {
+				repo.WriteFile("main.go", "edited")
+			}
 			if outcome == "existing changes" {
 				repo.WriteFile("private-notes.py", "notes")
 			}
@@ -158,6 +161,9 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			name := "analyze-fix-commit-test"
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				calls++
+				if outcome == "restored" {
+					repo.Run("restore", "main.go")
+				}
 				if outcome == "no change" {
 					gitCalls = testutil.CountGitProcesses(t)
 				}
@@ -174,6 +180,10 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, 1, calls)
+			if outcome == "restored" {
+				assert.Contains(t, confirmation, `no longer lists earlier uncommitted changes to ["main.go"]`)
+				assert.NotContains(t, confirmation, "No changes")
+			}
 			if gitCalls != nil {
 				assert.LessOrEqual(t, gitCalls(), 5, "resolve HEAD and take one snapshot")
 			}

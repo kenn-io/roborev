@@ -1843,6 +1843,65 @@ func TestFixJobDirect_LeavesExistingChanges(t *testing.T) {
 	assert.Equal(t, "?? private-notes.py", strings.TrimSpace(repo.Run("status", "--porcelain")))
 }
 
+func TestRunFixStep_UncommittedChanges(t *testing.T) {
+	for _, outcome := range []string{"restored", "other edits remain", "retry commits", "hidden untracked"} {
+		t.Run(outcome, func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"file": "base"})
+			hidden := outcome == "hidden untracked"
+			retryCommit := outcome == "retry commits"
+			if hidden {
+				repo.Run("config", "status.showUntrackedFiles", "no")
+			} else {
+				repo.WriteFile("file", "mine")
+			}
+			if outcome == "other edits remain" {
+				repo.WriteFile("notes", "mine")
+			}
+			calls := 0
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				calls++
+				if calls == 1 {
+					if !hidden {
+						repo.Run("restore", "file")
+					}
+					if hidden || retryCommit {
+						repo.WriteFile("new.txt", "fix")
+					}
+				} else if retryCommit {
+					repo.Run("add", "new.txt")
+					repo.Run("commit", "-m", "fix")
+				}
+				return "", nil
+			}}
+			ts, _ := newMockServer(t, MockServerOpts{})
+			patchServerAddr(t, ts.URL)
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&out)
+			tracker := &fixSessionTracker{base: ag, out: io.Discard}
+			result, err := runFixStep(t.Context(), cmd, tracker, fixOptions{}, ts.URL, false, fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			require.NoError(t, err)
+			assert := assert.New(t)
+			assert.False(result.NoChanges)
+			assert.Equal(retryCommit, result.CommitCreated)
+			assert.Equal(hidden, strings.Contains(out.String(), "Changes were made but not committed"))
+			if hidden {
+				assert.Equal(2, calls)
+				return
+			}
+			assert.Equal([]string{"file"}, result.GoneChanges)
+			assert.Contains(out.String(), `no longer lists earlier uncommitted changes to ["file"]`)
+			assert.Equal(!retryCommit, result.OnlyGone)
+			if retryCommit {
+				assert.Equal(2, calls)
+			} else {
+				assert.Equal(1, calls)
+				assert.Contains(buildFixOutcomeResponse(result, "fix", "guidelines"), "Earlier uncommitted changes no longer listed")
+			}
+		})
+	}
+}
+
 func TestFixJobDirect_CommitScope(t *testing.T) {
 	for _, tc := range []struct {
 		name, path      string
@@ -1900,6 +1959,7 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 			require.Len(t, prompts, 2)
 			assert.Contains(t, prompts[1], fmt.Sprintf("%q", tc.path))
 			assert.NotContains(t, prompts[1], "private-notes.py")
+			assert.Contains(t, prompts[1], "Being listed doesn't mean the fix edited them")
 			assert.Contains(t, prompts[1], "including anything already staged")
 			assert.Equal(t, tc.existing, strings.Contains(prompts[1], "leave the earlier ones uncommitted"))
 		})
@@ -3939,6 +3999,7 @@ func TestFixJobDirect_RetryClassifiesAgentLimit(t *testing.T) {
 	// call must produce *agentLimitError, not a swallowed warning.
 	repo := newTestGitRepo(t)
 	repo.Run("commit", "--allow-empty", "-m", "base")
+	repo.Run("config", "status.showUntrackedFiles", "no")
 	dir := repo.Dir
 
 	calls := 0
