@@ -914,7 +914,7 @@ func TestQuickstartIgnoredNonExecutableHook(t *testing.T) {
 	repo, global := setupIgnoredHooks(t)
 	repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
 	path := filepath.Join(repo.HooksDir, "post-commit")
-	require.NoError(t, os.Chmod(path, 0644))
+	require.NoError(t, os.Chmod(path, 0o644))
 	check := checkPostCommitHook(t.Context(), repo.Root, true)
 	assert.Contains(t, check.FixCommand, path)
 	assert.NotContains(t, check.FixCommand, global)

@@ -1341,13 +1341,13 @@ func TestHuskyReinstall(t *testing.T) {
 	repo := testutil.NewTestRepo(t)
 	repo.Run("config", "core.hooksPath", ".husky/_")
 	dir := filepath.Join(repo.Root, ".husky")
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "_"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "_"), 0o755))
 	wrapper := shebang + `. "$(dirname "$0")/h"` + "\n"
 	for name := range hookTemplates {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "_", name), []byte(wrapper), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "_", name), []byte(wrapper), 0o755))
 	}
 	path := filepath.Join(dir, "post-commit")
-	require.NoError(t, os.WriteFile(path, []byte("echo existing\n"), 0644))
+	require.NoError(t, os.WriteFile(path, []byte("echo existing\n"), 0o644))
 	hooks, err := HooksDir(t.Context(), repo.Root)
 	require.NoError(t, err)
 	require.NoError(t, InstallAllWithOptions(hooks, InstallOptions{}))
