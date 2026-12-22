@@ -13,6 +13,7 @@ import (
 
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -146,9 +147,7 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	if err != nil {
 		return fmt.Errorf("create search client: %w", err)
 	}
-	if isExplicitRepoPath(opts.repo) {
-		opts.repo = resolveHistoryRepo(cmd.Context(), opts.repo)
-	}
+	opts.repo = resolveRepoPath(cmd.Context(), opts.repo, gitrepo.MainRoot, true)
 	params := searchRequestQuery(query, opts)
 	response, err := api.SearchReviewsWithResponse(cmd.Context(), &generated.SearchReviewsRequestOptions{
 		Query: &params,

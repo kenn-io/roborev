@@ -20,6 +20,12 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 )
 
+func TestExplicitRepoPathNativeSeparators(t *testing.T) {
+	for _, path := range []string{"./src", "../linked"} {
+		assert.True(t, isExplicitRepoPath(filepath.FromSlash(path)), path)
+	}
+}
+
 func TestResolveRepoIdentifier(t *testing.T) {
 	// 1. Simple identifiers (no disk interaction or simple non-path)
 	t.Run("simple identifiers", func(t *testing.T) {
