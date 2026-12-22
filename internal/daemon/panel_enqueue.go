@@ -252,6 +252,19 @@ func (s *Server) descriptorForDirty(
 	}, nil
 }
 
+// rootReviewBase handles a failed parent lookup. Git hides parents at a
+// shallow boundary, but only a true root can be reviewed against an empty tree.
+func rootReviewBase(ctx context.Context, repoPath, sha string) (string, error) {
+	isRoot, err := git.IsRootCommitCtx(ctx, repoPath, sha)
+	if err != nil {
+		return "", err
+	}
+	if !isRoot {
+		return "", fmt.Errorf("the parent of %s is not in this clone; fetch more history (for example git fetch --deepen) and retry", git.ShortRef(sha))
+	}
+	return git.EmptyTreeSHA, nil
+}
+
 // descriptorForRange freezes a commit-range target. It resolves the endpoints to
 // SHAs (supporting the "<first>^.." empty-tree fallback), applies the
 // all-commits-excluded skip, and freezes git_ref to "<startSHA>..<endSHA>".
@@ -263,19 +276,7 @@ func (s *Server) descriptorForRange(
 	if err != nil {
 		if before, ok := strings.CutSuffix(parts[0], "^"); ok {
 			if first, resolveErr := in.metadata.Resolve(before + "^{commit}"); resolveErr == nil {
-				// Only a root commit diffs against the empty tree. The oldest
-				// commit of a shallow clone has a parent that was not fetched,
-				// and the empty tree would put the whole tree under review.
-				isRoot, rootErr := git.IsRootCommitCtx(ctx, in.checkoutRoot, first)
-				switch {
-				case rootErr != nil:
-					err = rootErr
-				case isRoot:
-					startSHA = git.EmptyTreeSHA
-					err = nil
-				default:
-					err = fmt.Errorf("the parent of %s is not in this clone; fetch more history (for example git fetch --deepen) and retry", git.ShortRef(first))
-				}
+				startSHA, err = rootReviewBase(ctx, in.checkoutRoot, first)
 			}
 		}
 		if err != nil {
@@ -359,6 +360,12 @@ func (s *Server) descriptorForSingleCommit(
 			Reason:  "commit message matches an excluded pattern",
 		})
 		return targetDescriptor{}, out
+	}
+
+	if _, err := in.metadata.Resolve(sha + "^"); err != nil {
+		if _, err := rootReviewBase(ctx, in.checkoutRoot, sha); err != nil {
+			return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
+		}
 	}
 
 	commit, err := s.db.GetOrCreateCommitContext(
