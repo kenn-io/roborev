@@ -2557,7 +2557,8 @@ func TestHasCommitHooksIgnoresDirectories(t *testing.T) {
 func TestIsAncestor(t *testing.T) {
 	repo := NewTestRepoWithCommit(t)
 	baseSHA := repo.HeadSHA()
-	secondSHA := repo.CommitFile("second.txt", "second", "second commit")
+	repo.CommitFile("second.txt", "second", "second commit")
+	secondSHA := repo.HeadSHA()
 
 	isAnc, err := IsAncestor(repo.Dir, baseSHA, secondSHA)
 	require.NoError(t, err)
@@ -2657,7 +2658,13 @@ func TestRefMatchesBranchLineage(t *testing.T) {
 func TestGetPatchID(t *testing.T) {
 	repo := NewTestRepoWithCommit(t)
 	repo.CommitFile("a.txt", "content", "change")
-	assert.Regexp(t, "^[0-9a-f]{40,64}$", GetPatchID(repo.Dir, "HEAD"))
+	first := repo.HeadSHA()
+	firstID := GetPatchID(repo.Dir, first)
+	assert.Regexp(t, "^[0-9a-f]{40,64}$", firstID)
+
+	repo.CommitFile("b.txt", "other", "other change")
+	assert.Equal(t, firstID, GetPatchID(repo.Dir, first), "the requested commit is used, not HEAD")
+	assert.NotEqual(t, firstID, GetPatchID(repo.Dir, "HEAD"))
 
 	repo.Run("commit", "--allow-empty", "-m", "empty")
 	assert.Empty(t, GetPatchID(repo.Dir, "HEAD"))
