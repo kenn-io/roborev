@@ -1492,10 +1492,6 @@ func TestGetDirtyDiff(t *testing.T) {
 }
 
 func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
-	entry := func(name, line string) string {
-		return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\nnew file mode 100644\n--- /dev/null\n+++ b/%[1]s\n@@ -0,0 +1,1 @@\n+%[2]s\n", name, line)
-	}
-	const marker = "\\ No newline at end of file\n"
 	for _, name := range []string{" script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b", "bad\xff", ":(glob)*"} {
 		t.Run(name, func(t *testing.T) {
 			if runtime.GOOS == "windows" && name != " script" && name != "café" {
@@ -1505,14 +1501,15 @@ func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
 			repo.WriteFile(name, "exact")
 			diff, err := GetDirtyDiff(repo.Dir)
 			require.NoError(t, err)
-			assert.Equal(t, entry(name, "exact")+marker, diff)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
 
+			repo.Run("reset", "--quiet")
 			repo.WriteFile("ordinary", "ordinary\n")
 			diff, err = GetDirtyDiff(repo.Dir)
 			require.NoError(t, err)
-			assert.Contains(t, diff, entry(name, "exact")+marker)
-			assert.Contains(t, diff, entry("ordinary", "ordinary"))
-			assert.Equal(t, 1, strings.Count(diff, marker))
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
 		})
 	}
 	if runtime.GOOS != "windows" {
@@ -1521,8 +1518,23 @@ func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
 		repo.WriteFile("script ", "spaced")
 		diff, err := GetDirtyDiff(repo.Dir)
 		require.NoError(t, err)
-		assert.Equal(t, entry("script", "plain")+entry("script ", "spaced")+marker, diff)
+		repo.Run("add", ".")
+		assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
 	}
+}
+
+func TestGetDirtyDiffSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	repo := NewTestRepoWithCommit(t)
+	repo.CommitFile("target", "private contents\n", "add target")
+	require.NoError(t, os.Symlink("target", filepath.Join(repo.Dir, "link")))
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "new file mode 120000\n")
+	assert.Contains(t, diff, "+target\n")
+	assert.NotContains(t, diff, "private contents")
 }
 
 func TestGetDirtyDiffModes(t *testing.T) {
@@ -1533,6 +1545,7 @@ func TestGetDirtyDiffModes(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			repo := NewTestRepoWithCommit(t)
 			repo.Run("config", "core.filemode", mode)
+			repo.WriteFile("empty", "")
 			repo.WriteFile("script", "run\n")
 			repo.WriteFile("binary", "a\x00b")
 			for _, name := range []string{"script", "binary"} {
@@ -1541,13 +1554,8 @@ func TestGetDirtyDiffModes(t *testing.T) {
 			require.NoError(t, os.Symlink("script", filepath.Join(repo.Dir, "link")))
 			diff, err := GetDirtyDiff(repo.Dir)
 			require.NoError(t, err)
-			want := "100755"
-			if mode == "false" {
-				want = "100644"
-			}
-			assert.Contains(t, diff, "diff --git a/script b/script\nnew file mode "+want+"\n")
-			assert.Contains(t, diff, "diff --git a/binary b/binary\nnew file mode "+want+"\nBinary file (not shown)")
-			assert.Contains(t, diff, "diff --git a/link b/link\nnew file mode 100644\n")
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
 		})
 	}
 }

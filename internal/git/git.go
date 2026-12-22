@@ -1754,54 +1754,25 @@ func GetDirtyDiff(
 	trustMode := strings.TrimSpace(string(fileMode)) != "false"
 	untrackedFiles := strings.SplitSeq(string(untrackedOut), "\x00")
 	for file := range untrackedFiles {
-		if file == "" {
+		if file == "" || strings.HasSuffix(file, "/") {
 			continue
 		}
 
-		// Read file content
-		filePath := filepath.Join(repoPath, file)
-		content, err := os.ReadFile(filePath)
+		patch, err := reviewDiffOutput(ctx, repoPath, []string{"diff", "--no-index", "--", "/dev/null", file})
 		if err != nil {
-			// Skip files we can't read (permissions, etc.)
-			continue
-		}
-
-		mode := "100644"
-		if trustMode {
-			if info, err := os.Lstat(filePath); err == nil && info.Mode().IsRegular() && info.Mode()&0o100 != 0 {
-				mode = "100755"
+			// --no-index exits with 1 when the paths differ.
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); !ok || exitErr.ExitCode() != 1 {
+				return "", fmt.Errorf("git diff --no-index %q: %w", file, err)
 			}
 		}
-		fmt.Fprintf(&result, "diff --git a/%s b/%s\nnew file mode %s\n", file, file, mode)
-		if isBinaryContent(content) {
-			result.WriteString("Binary file (not shown)\n")
+		if len(patch) == 0 {
 			continue
 		}
-
-		result.WriteString("--- /dev/null\n")
-		fmt.Fprintf(&result, "+++ b/%s\n", file)
-
-		lines := strings.Split(string(content), "\n")
-		// Add line count header
-		lineCount := len(lines)
-		if lineCount > 0 && lines[lineCount-1] == "" {
-			lineCount-- // Don't count trailing empty line from split
+		if !trustMode {
+			// Unlike git add, --no-index always uses the filesystem mode.
+			patch = bytes.Replace(patch, []byte("\nnew file mode 100755\n"), []byte("\nnew file mode 100644\n"), 1)
 		}
-		fmt.Fprintf(&result, "@@ -0,0 +1,%d @@\n", lineCount)
-
-		// Add each line with + prefix
-		for i, line := range lines {
-			if i == len(lines)-1 && line == "" {
-				// Skip trailing empty line from split
-				continue
-			}
-			result.WriteString("+")
-			result.WriteString(line)
-			result.WriteString("\n")
-		}
-		if len(content) > 0 && content[len(content)-1] != '\n' {
-			result.WriteString("\\ No newline at end of file\n")
-		}
+		result.Write(patch)
 	}
 
 	return result.String(), nil
@@ -2038,18 +2009,6 @@ func reviewDiffOutput(ctx context.Context, repoPath string, args []string) (out 
 		return err
 	})
 	return out, err
-}
-
-// isBinaryContent checks if content appears to be binary (contains null bytes in first 8KB)
-func isBinaryContent(content []byte) bool {
-	// Check first 8KB for null bytes
-	checkLen := min(len(content), 8192)
-	for i := range checkLen {
-		if content[i] == 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // GetRangeFilesChangedCtx returns the files changed in a range (e.g.
