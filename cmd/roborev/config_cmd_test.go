@@ -687,6 +687,37 @@ func TestSetConfigKeyRejectsInvalidNamedACPWithoutChangingFile(t *testing.T) {
 	}
 }
 
+func TestSetConfigKeyValidatesOnlyAssignedValue(t *testing.T) {
+	for _, scope := range []struct {
+		fileName string
+		global   bool
+	}{
+		{"config.toml", true},
+		{".roborev.toml", false},
+	} {
+		t.Run(scope.fileName, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), scope.fileName)
+			const original = "review_reasoning = 'urgent'\npost_commit_quiet_period = '1m'\n"
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+			err := setConfigKey(path, "post_commit_quiet_period", "nonsense", scope.global)
+			require.ErrorContains(t, err, "post_commit_quiet_period")
+			require.ErrorContains(t, err, "non-negative duration")
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, original, string(got))
+
+			require.NoError(t, setConfigKey(path, "post_commit_quiet_period", "5m", scope.global))
+			raw, err := config.LoadRawTOML(path)
+			require.NoError(t, err)
+			assert.Equal(t, "5m", raw["post_commit_quiet_period"])
+			assert.Equal(t, "urgent", raw["review_reasoning"])
+			require.ErrorContains(t, setConfigKey(path, "review_reasoning", "urgent", scope.global), "invalid reasoning")
+			require.NoError(t, setConfigKey(path, "review_reasoning", "high", scope.global))
+		})
+	}
+}
+
 func TestSetConfigKeyInvalidKey(t *testing.T) {
 	path := setupConfigFile(t)
 

@@ -788,13 +788,7 @@ func (c *Config) Validate() (err error) {
 	if err := c.Schedule.Validate(); err != nil {
 		return err
 	}
-	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
-		return err
-	}
 	if err := validateKataRubricsMode(c.KataRubrics.Mode, true, false); err != nil {
-		return err
-	}
-	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
 		return err
 	}
 	if err := validateExperimentEntries(c.Experiments, true); err != nil {
@@ -804,9 +798,6 @@ func (c *Config) Validate() (err error) {
 		return err
 	}
 	if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
-		return err
-	}
-	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
 	if err := c.SessionContext.Validate(); err != nil {
@@ -827,6 +818,30 @@ func (c *Config) Validate() (err error) {
 	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
+	if err := c.ValidateValues(); err != nil {
+		return err
+	}
+	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
+		return err
+	}
+	if err := validateCICommentMaxFindings(c.CI.CommentMaxFindings); err != nil {
+		return err
+	}
+	return ValidateEffectiveReviewConfig(c, nil)
+}
+
+// ValidateValues checks independent settings, so config set can validate
+// a single assignment without requiring its companion settings.
+func (c *Config) ValidateValues() error {
+	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
+		return err
+	}
+	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
+		return err
+	}
+	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
+		return err
+	}
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
@@ -839,21 +854,12 @@ func (c *Config) Validate() (err error) {
 	if err := validateReasoningValues(reasoning...); err != nil {
 		return err
 	}
-	if err := validateMinSeverityValues(
+	return validateMinSeverityValues(
 		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
 		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
 		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
 		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
-	); err != nil {
-		return err
-	}
-	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
-		return err
-	}
-	if err := validateCICommentMaxFindings(c.CI.CommentMaxFindings); err != nil {
-		return err
-	}
-	return ValidateEffectiveReviewConfig(c, nil)
+	)
 }
 
 // RepoAgentHookConfig holds optional repository reminder settings.
@@ -1070,6 +1076,13 @@ func (c *RepoConfig) Validate() (err error) {
 	defer func() {
 		err = markConfigValidationError(err)
 	}()
+	if err := c.validateStructure(); err != nil {
+		return err
+	}
+	return c.ValidateValues()
+}
+
+func (c *RepoConfig) validateStructure() error {
 	if err := c.Schedule.Validate(); err != nil {
 		return err
 	}
@@ -1082,9 +1095,11 @@ func (c *RepoConfig) Validate() (err error) {
 	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
-	if err := validateConfig(c, c.ACP); err != nil {
-		return err
-	}
+	return validateConfig(c, c.ACP)
+}
+
+// ValidateValues checks independent repository settings.
+func (c *RepoConfig) ValidateValues() error {
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
 		return err
 	}
@@ -1740,6 +1755,17 @@ func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig
 // parseRepoConfig decodes and validates repository config file contents. It
 // depends on nothing but data, so equal bytes always give an equal result.
 func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
+	cfg, raw, err := decodeRepoConfig(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("config: %w", err)
+	}
+	return cfg, raw, nil
+}
+
+func decodeRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 	raw := make(map[string]any)
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return nil, nil, err
@@ -1762,10 +1788,6 @@ func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 	if err := validateExperimentEntries(cfg.Experiments, false); err != nil {
 		return nil, nil, fmt.Errorf("config: %w", markExperimentConfigError(err))
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("config: %w", err)
-	}
-
 	return &cfg, raw, nil
 }
 
@@ -2846,6 +2868,30 @@ func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
+	return writeRepoConfigFile(path, cfg, explicitKeys...)
+}
+
+// SetRepoConfigKey applies a checked assignment while preserving unrelated
+// invalid values. Check references against the actual repo, including ACP agents.
+func SetRepoConfigKey(path, key, value string) error {
+	data, err := os.ReadFile(RepoConfigPath(filepath.Dir(path)))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	cfg, _, err := decodeRepoConfig(data)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := SetConfigValue(cfg, key, value); err != nil {
+		return err
+	}
+	if err := cfg.validateStructure(); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	return writeRepoConfigFile(path, cfg, key)
+}
+
+func writeRepoConfigFile(path string, cfg *RepoConfig, explicitKeys ...string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

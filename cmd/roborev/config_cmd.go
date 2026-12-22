@@ -592,7 +592,7 @@ func printKeyValues(kvs []config.KeyValue) {
 
 // setConfigKey sets a key in a TOML config file.
 func setConfigKey(path, key, value string, isGlobal bool) error {
-	_, err := validateKeyForScope(key, value, isGlobal)
+	err := validateKeyForScope(key, value, isGlobal)
 	if err != nil {
 		return withHint(invalidValue(err), "run 'roborev config list' for keys; use --global for global settings")
 	}
@@ -608,41 +608,30 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 		return config.SaveGlobalTo(path, cfg)
 	}
 
-	repoDir := filepath.Dir(path)
-	repoCfg, err := config.LoadRepoConfig(repoDir)
-	if err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
-	}
-	if repoCfg == nil {
-		repoCfg = &config.RepoConfig{}
-	}
-	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
-		return err
-	}
-	return config.SaveRepoConfigToWithExplicitKeys(path, repoCfg, key)
+	return config.SetRepoConfigKey(path, key, value)
 }
 
 // validateKeyForScope validates a key against the appropriate config scope.
-func validateKeyForScope(key, value string, isGlobal bool) (any, error) {
+func validateKeyForScope(key, value string, isGlobal bool) error {
 	if isGlobal {
 		cfg := config.DefaultConfig()
 		if err := config.SetConfigValue(cfg, key, value); err != nil {
 			repoCfg := &config.RepoConfig{}
 			if key != "kata_rubrics.mode" && config.SetConfigValue(repoCfg, key, value) == nil {
-				return nil, fmt.Errorf("key %q is a per-repo setting (use without --global, or set in .roborev.toml)", key)
+				return fmt.Errorf("key %q is a per-repo setting (use without --global, or set in .roborev.toml)", key)
 			}
-			return nil, err
+			return err
 		}
-		return cfg, nil
+		return cfg.ValidateValues()
 	}
 
 	repoCfg := &config.RepoConfig{}
 	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
 		cfg := config.DefaultConfig()
 		if key != "kata_rubrics.mode" && config.SetConfigValue(cfg, key, value) == nil {
-			return nil, fmt.Errorf("key %q is a global setting (use --global to set in %s)", key, config.GlobalConfigPath())
+			return fmt.Errorf("key %q is a global setting (use --global to set in %s)", key, config.GlobalConfigPath())
 		}
-		return nil, err
+		return err
 	}
-	return repoCfg, nil
+	return repoCfg.ValidateValues()
 }
