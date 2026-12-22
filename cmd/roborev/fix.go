@@ -82,9 +82,10 @@ With --goal, Codex can continue across turns until its goal is complete.
 
 The agent runs synchronously in your terminal, streaming output as it
 works. The review output is printed first so you can see what needs
-fixing. When the agent makes changes, the job is closed. If it changes
-nothing, the job stays open with a comment containing the agent's report,
-unless the agent reports that every finding is below the minimum severity.
+fixing. When the agent makes changes, the job is closed, unless a review
+of the fix commit can't be queued. If it changes nothing, the job stays
+open with a comment containing the agent's report, unless the agent
+reports that every finding is below the minimum severity.
 
 With no arguments, discovers and fixes all open completed jobs on the
 current branch.
@@ -425,6 +426,7 @@ func classifyFixAgentError(a agent.Agent, err error, classify agent.LimitClassif
 type fixJobResult struct {
 	CommitCreated bool
 	NewCommitSHA  string
+	EnqueueFailed bool
 	NoChanges     bool
 	AgentOutput   string
 }
@@ -1240,7 +1242,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 	responseText := buildFixOutcomeResponse(
 		result, "`roborev fix` command", fixCfg.FixGuidelines,
 	)
-	recordAndCloseFixJob(
+	result.recordAndCloseFixJob(
 		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, result.keptState(minSev, job), opts.quiet,
 	)
 
@@ -1325,8 +1327,9 @@ func runFixStep(
 		if !opts.quiet {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if err := enqueueIfNeeded(ctx, addr, p.RepoRoot, result.NewCommitSHA); err != nil && !opts.quiet {
-			cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", err)
+		if err := enqueueIfNeeded(ctx, addr, p.RepoRoot, result.NewCommitSHA); err != nil {
+			result.EnqueueFailed = true
+			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\n", gitrepo.ShortSHA(result.NewCommitSHA), err)
 		}
 	}
 	return result, nil
@@ -1614,7 +1617,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			result, fmt.Sprintf("`roborev fix %s`", flagLabel), cfg.FixGuidelines,
 		)
 		for _, e := range batch {
-			recordAndCloseFixJob(
+			result.recordAndCloseFixJob(
 				ctx, cmd, batchAddr, e.jobID, responseText,
 				cfg.FixGuidelines, result.keptState(minSev, e.job), opts.quiet,
 			)
@@ -1919,7 +1922,10 @@ func buildGenericCommitPromptWithMetadata(metadata config.FixCommitMetadata, fix
 // keptState returns "" if the run should close job. Otherwise it returns the
 // state the job keeps.
 func (r *fixJobResult) keptState(minSev string, job *storage.ReviewJob) string {
-	if !r.NoChanges || (config.SeverityInstruction(minSev) != "" && config.IsMarkerOnlyOutput(r.AgentOutput)) {
+	if !r.NoChanges && !r.EnqueueFailed {
+		return ""
+	}
+	if r.NoChanges && config.SeverityInstruction(minSev) != "" && config.IsMarkerOnlyOutput(r.AgentOutput) {
 		return ""
 	}
 	if job.Closed != nil && *job.Closed {
@@ -1973,7 +1979,7 @@ func buildBatchFixOutcomeResponse(
 	return response
 }
 
-func recordAndCloseFixJob(
+func (r *fixJobResult) recordAndCloseFixJob(
 	ctx context.Context,
 	cmd *cobra.Command,
 	serverAddr string,
@@ -1986,13 +1992,13 @@ func recordAndCloseFixJob(
 		if !quiet {
 			cmd.Printf("Warning: could not add response to job %d: %v\n", jobID, err)
 		}
-		if strings.TrimSpace(fixGuidelines) != "" {
+		if keptState == "" && strings.TrimSpace(fixGuidelines) != "" {
 			return
 		}
 	}
 
 	if keptState != "" {
-		if !quiet {
+		if !quiet || r.EnqueueFailed {
 			cmd.Printf("Job %d left %s\n", jobID, keptState)
 		}
 		return

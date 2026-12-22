@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -911,11 +912,18 @@ func TestProcessFixBatchPassesGlobalFixGuidelinesToAgent(t *testing.T) {
 	assert.Contains(t, calls[0].Prompt, "Batch policy sentinel")
 }
 
-func TestFixNoChanges(t *testing.T) {
+func TestFixReviewOutcome(t *testing.T) {
+	patchFixDaemonRetryForTest(t, nil)
 	for _, tc := range []struct {
 		name, report, minSeverity        string
 		batch, guidelines, closed, close bool
+		enqueueStatus                    int
+		quiet, commentFails              bool
 	}{
+		{name: "enqueue rejected", enqueueStatus: http.StatusBadRequest},
+		{name: "batch enqueue rejected", batch: true, quiet: true, enqueueStatus: http.StatusBadRequest},
+		{name: "enqueue and comment rejected", guidelines: true, commentFails: true, enqueueStatus: http.StatusBadRequest},
+		{name: "review skipped", enqueueStatus: http.StatusOK, close: true},
 		{name: "single", report: "Could not find the code."},
 		{name: "closed review", closed: true, report: "Could not find the code."},
 		{name: "batch declined", batch: true, guidelines: true, report: "Skipped job 99."},
@@ -930,14 +938,28 @@ func TestFixNoChanges(t *testing.T) {
 			var operations []string
 			var commentBody []byte
 			_ = newMockDaemonBuilder(t).
-				WithJobs([]storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, Closed: &tc.closed}}).
 				WithReview(99, "Finding").
+				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Has("git_ref") {
+						writeJobs(w, nil)
+						return
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone, Agent: "test", Verdict: &failed, Closed: &tc.closed}})
+				}).
+				WithHandler("/api/enqueue", func(w http.ResponseWriter, _ *http.Request) {
+					operations = append(operations, "enqueue")
+					w.WriteHeader(tc.enqueueStatus)
+				}).
 				WithHandler("/api/comments", func(w http.ResponseWriter, _ *http.Request) {
 					writeJSON(w, map[string]any{"responses": []storage.Response{}})
 				}).
 				WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 					operations = append(operations, "comment")
 					commentBody, _ = io.ReadAll(r.Body)
+					if tc.commentFails {
+						http.Error(w, "comment unavailable", http.StatusInternalServerError)
+						return
+					}
 					w.WriteHeader(http.StatusCreated)
 				}).
 				WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
@@ -953,11 +975,14 @@ func TestFixNoChanges(t *testing.T) {
 			fixAgent := &agent.FakeAgent{
 				NameStr: "test",
 				ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+					if tc.enqueueStatus != 0 {
+						repo.Run("commit", "--allow-empty", "-m", "fix")
+					}
 					return tc.report, nil
 				},
 			}
 			cmd, output := newTestCmd(t)
-			opts := fixOptions{agentName: "test", minSeverity: tc.minSeverity}
+			opts := fixOptions{agentName: "test", minSeverity: tc.minSeverity, quiet: tc.quiet}
 			tracker := &fixSessionTracker{base: fixAgent, out: io.Discard}
 			var err error
 			if tc.batch {
@@ -973,6 +998,11 @@ func TestFixNoChanges(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(commentBody, &request))
 			assert := assert.New(t)
+			if tc.enqueueStatus != 0 {
+				require.NotEmpty(t, operations)
+				assert.Equal("enqueue", operations[0])
+				operations = operations[1:]
+			}
 			if tc.close {
 				assert.Equal([]string{"comment", "close"}, operations)
 			} else if tc.closed {
@@ -982,6 +1012,14 @@ func TestFixNoChanges(t *testing.T) {
 			} else {
 				assert.Equal([]string{"comment"}, operations)
 				assert.Contains(output.String(), "Job 99 left open")
+			}
+			if tc.enqueueStatus != 0 {
+				fixSHA := gitrepo.ShortSHA(repo.Run("rev-parse", "HEAD"))
+				assert.Contains(request.Comment, fixSHA)
+				if !tc.close {
+					assert.Contains(output.String(), "could not enqueue review for fix commit "+fixSHA)
+				}
+				return
 			}
 			assert.Contains(request.Comment, "No changes applied")
 			assert.Contains(request.Comment, tc.report)
