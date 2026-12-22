@@ -21,35 +21,51 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestEnqueueIfNeeded(t *testing.T) {
 	const sha = "abc123def456"
-	tmpDir := initTestGitRepo(t)
-	var checks, enqueues atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/jobs":
-			checks.Add(1)
-			writeJobs(w, []storage.ReviewJob{})
-		case "/api/enqueue":
-			enqueues.Add(1)
-			var req daemon.EnqueueRequest
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-			assert.Empty(t, req.Source)
-			assert.Equal(t, sha, req.GitRef)
-			w.WriteHeader(http.StatusCreated)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer ts.Close()
-	patchServerAddr(t, ts.URL)
+	for _, tc := range []struct {
+		name string
+		hook bool
+		want int
+	}{
+		{name: "no hook queues one post-commit review", want: 1},
+		{name: "installed hook queues no extra review", hook: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testutil.NewGitRepo(t)
+			if tc.hook {
+				repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
+			}
+			var checks, enqueues atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/jobs":
+					checks.Add(1)
+					writeJobs(w, []storage.ReviewJob{})
+				case "/api/enqueue":
+					enqueues.Add(1)
+					var req daemon.EnqueueRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					assert.Equal(t, storage.JobSourcePostCommit, req.Source)
+					assert.Equal(t, sha, req.GitRef)
+					w.WriteHeader(http.StatusCreated)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+			patchServerAddr(t, ts.URL)
 
-	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, tmpDir, sha))
-	assert.EqualValues(t, 1, checks.Load())
-	assert.EqualValues(t, 1, enqueues.Load())
+			require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Path(), sha))
+			assert.EqualValues(t, tc.want, checks.Load())
+			assert.EqualValues(t, tc.want, enqueues.Load())
+		})
+	}
 }
 
 // withFreshTestAgent registers a brand-new *agent.TestAgent under the

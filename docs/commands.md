@@ -1019,6 +1019,9 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 
 ## Fixing Reviews
 
+Fix commits follow your post-commit review settings; without the hook,
+`roborev fix` queues an automatic review directly.
+
 ```bash
 roborev fix                        # Fix all open reviews on this branch
 roborev fix 123                    # Fix a specific review by job ID
