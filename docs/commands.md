@@ -314,10 +314,10 @@ job gets the `skipped` status with a reason, and `--wait` prints
 neither a pass nor a failure. Changes to dependency lockfiles still count,
 because the prompt lists them.
 
-In a shallow clone, a review fails when the parent of the commit, or of
-`<start>` in `roborev review <start> <end>`, was not fetched. This includes
-`--local` and `roborev ci review --ref <commit>`. Fetch more history with
-`git fetch --deepen=<n>`, or review a commit whose parent is present.
+In a shallow clone, a review fails when the clone's history stops at the commit,
+or at `<start>` in `roborev review <start> <end>`, even if its parent was fetched
+separately. This includes `--local` and `roborev ci review --ref <commit>`. Fetch
+more history with `git fetch --deepen=<n>`, or review a later commit.
 
 For spec-only review, linked plan selection, automatic polling and the Kata
 candidate gate, see
