@@ -497,7 +497,14 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 	}
 	start, end, isRange := strings.Cut(gitRef, "..")
 	if !isRange {
-		return resolve(gitRef)
+		sha, err := resolve(gitRef)
+		if err != nil {
+			return "", err
+		}
+		if err := git.CheckSingleCommitReview(ctx, repoPath, sha); err != nil {
+			return "", err
+		}
+		return sha, nil
 	}
 	separator := ".."
 	if rest, ok := strings.CutPrefix(end, "."); ok {

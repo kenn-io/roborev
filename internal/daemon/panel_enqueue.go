@@ -263,19 +263,7 @@ func (s *Server) descriptorForRange(
 	if err != nil {
 		if before, ok := strings.CutSuffix(parts[0], "^"); ok {
 			if first, resolveErr := in.metadata.Resolve(before + "^{commit}"); resolveErr == nil {
-				// Only a root commit diffs against the empty tree. The oldest
-				// commit of a shallow clone has a parent that was not fetched,
-				// and the empty tree would put the whole tree under review.
-				isRoot, rootErr := git.IsRootCommitCtx(ctx, in.checkoutRoot, first)
-				switch {
-				case rootErr != nil:
-					err = rootErr
-				case isRoot:
-					startSHA = git.EmptyTreeSHA
-					err = nil
-				default:
-					err = fmt.Errorf("the parent of %s is not in this clone; fetch more history (for example git fetch --deepen) and retry", git.ShortRef(first))
-				}
+				startSHA, err = git.RootReviewBase(ctx, in.checkoutRoot, first)
 			}
 		}
 		if err != nil {
@@ -359,6 +347,10 @@ func (s *Server) descriptorForSingleCommit(
 			Reason:  "commit message matches an excluded pattern",
 		})
 		return targetDescriptor{}, out
+	}
+
+	if err := git.CheckSingleCommitReview(ctx, in.checkoutRoot, sha); err != nil {
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
 	}
 
 	commit, err := s.db.GetOrCreateCommitContext(

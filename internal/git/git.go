@@ -2823,6 +2823,28 @@ func CommitCount(repoPath, rev string) (int, error) {
 	return count, nil
 }
 
+// CheckSingleCommitReview accepts commits with a resolvable parent or no parents.
+func CheckSingleCommitReview(ctx context.Context, repoPath, sha string) error {
+	if _, err := ResolveSHACtx(ctx, repoPath, sha+"^"); err == nil {
+		return nil
+	}
+	_, err := RootReviewBase(ctx, repoPath, sha)
+	return err
+}
+
+// RootReviewBase handles a failed parent lookup. Git hides parents at a
+// shallow boundary, but only a true root can be reviewed against an empty tree.
+func RootReviewBase(ctx context.Context, repoPath, sha string) (string, error) {
+	isRoot, err := IsRootCommitCtx(ctx, repoPath, sha)
+	if err != nil {
+		return "", err
+	}
+	if !isRoot {
+		return "", fmt.Errorf("this clone's history stops at %s, before its parent; fetch more history (for example git fetch --deepen=1) and retry", ShortRef(sha))
+	}
+	return EmptyTreeSHA, nil
+}
+
 // IsRootCommit reports whether rev's commit object records no parents. It
 // reads the raw object rather than walking history: a shallow clone grafts
 // away the boundary commit's parents, so rev-list-based checks see a parentless

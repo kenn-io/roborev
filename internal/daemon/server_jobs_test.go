@@ -1544,6 +1544,30 @@ func TestHandleEnqueueRangeNonCommitObjectRejects(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "invalid start commit")
 }
 
+func TestHandleEnqueueSingleCommitShallowBoundary(t *testing.T) {
+	source := testutil.NewTestRepoWithCommit(t)
+	source.CommitFile("one.go", "package p\n", "one")
+	clone := filepath.Join(t.TempDir(), "shallow")
+	source.Run("clone", "--quiet", "--depth", "1", "--no-local", "file://"+source.Root, clone)
+
+	server, _, _ := newTestServer(t)
+	req := EnqueueRequest{RepoPath: clone, GitRef: "HEAD", Agent: "test"}
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "fetch more history")
+
+	// Fetching the parent separately leaves HEAD at the shallow boundary.
+	source.Run("branch", "parent", "HEAD^")
+	source.Run("-C", clone, "fetch", "--depth", "1", "origin", "parent")
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "fetch more history")
+
+	source.Run("-C", clone, "fetch", "--unshallow")
+	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}
+
 // TestHandleEnqueueRangeShallowBoundaryRejects covers "roborev review <start>
 // <end>" in a shallow clone whose oldest commit is <start>. Its parent was not
 // fetched, so <start>^ does not resolve, but <start> is not a root commit:
@@ -1571,7 +1595,7 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 	}))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "is not in this clone")
+	assert.Contains(t, w.Body.String(), "before its parent")
 }
 
 func TestJobIDQueryParsing(t *testing.T) {
