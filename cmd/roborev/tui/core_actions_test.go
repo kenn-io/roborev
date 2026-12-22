@@ -217,6 +217,17 @@ func TestCoreActionExplicitClose(t *testing.T) {
 	}
 }
 
+func TestRerunShowsProblemDetail(t *testing.T) {
+	t.Parallel()
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"detail":"no local checkout"}`))
+	})
+	result := m.rerunJob(rerunSnapshot{jobID: 1})().(rerunResultMsg)
+	require.EqualError(t, result.err, "no local checkout")
+}
+
 //nolint:paralleltest // telemetry environment variables
 func TestCoreActionFixOutcomes(t *testing.T) {
 	enableTelemetryEnv(t)

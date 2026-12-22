@@ -323,6 +323,37 @@ func TestGoalReviewRerunRejectsUnsupportedStructuredAgent(t *testing.T) {
 	assert.Equal(t, "pi", updated.Agent)
 }
 
+func completedSyncedJob(t *testing.T, db *storage.DB) int64 {
+	t.Helper()
+	repoID, err := db.GetOrCreateRepoByIdentity("https://example.com/acme/widget.git", "remote")
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repoID, "abc123", "Author", "Subject", time.Now())
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repoID, CommitID: commit.ID, GitRef: "abc123", Agent: "test"})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "FAIL: issues found"))
+	return job.ID
+}
+
+func TestRerunWithoutLocalCheckoutPreservesReview(t *testing.T) {
+	t.Parallel()
+	server, db, _ := newTestServer(t)
+	id := completedSyncedJob(t, db)
+	before, err := db.GetReviewByJobID(id)
+	require.NoError(t, err)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: id}))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), noLocalCheckout)
+	job, err := db.GetJobByID(id)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusDone, job.Status)
+	review, err := db.GetReviewByJobID(id)
+	require.NoError(t, err)
+	assert.Equal(t, before.Output, review.Output)
+}
+
 func TestHandleRerunJob(t *testing.T) {
 	t.Parallel()
 	server, db, tmpDir := newTestServer(t)

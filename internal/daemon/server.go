@@ -2808,6 +2808,16 @@ func (s *Server) humaCancelJob(
 	return resp, nil
 }
 
+const noLocalCheckout = "job isn't linked to a local checkout on this machine; run this on the machine that made the review"
+
+func (s *Server) isSyncPlaceholder(repoID int64) (bool, error) {
+	repo, err := s.db.GetRepoByID(repoID)
+	if err != nil {
+		return false, err
+	}
+	return repo.IsSyncPlaceholder(), nil
+}
+
 func (s *Server) humaRerunJob(
 	ctx context.Context, input *RerunJobInput,
 ) (*RerunJobOutput, error) {
@@ -2857,6 +2867,14 @@ func (s *Server) humaRerunJob(
 
 	if job.Source == storage.JobSourceRebuttal {
 		return nil, huma.Error400BadRequest("rebuttal jobs cannot be rerun; submit a new rebuttal on the original review")
+	}
+
+	placeholder, err := s.isSyncPlaceholder(job.RepoID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(fmt.Sprintf("load repo: %v", err))
+	}
+	if placeholder {
+		return nil, huma.Error400BadRequest(noLocalCheckout)
 	}
 
 	// Rerunning a panel synthesis parent spawns a brand-new panel run (fresh
@@ -3903,6 +3921,14 @@ func (s *Server) humaFixJob(
 	}
 	if parentJob.IsFixJob() {
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
+	}
+
+	placeholder, err := s.isSyncPlaceholder(parentJob.RepoID)
+	if err != nil {
+		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("load repo: %v", err)), nil
+	}
+	if placeholder {
+		return errorJSON(http.StatusBadRequest, noLocalCheckout), nil
 	}
 
 	fixPrompt := ""
