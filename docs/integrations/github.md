@@ -491,6 +491,11 @@ When every failing member failed this way, the commit status says so instead of
 reporting a generic job failure. If no member produced a review, the poller does
 not retry the run, because the same change would fail the same way.
 
+Above the verdict, the PR comment names each file that was too large for a
+reviewer to read. If roborev cannot determine the file names, the comment says
+that part of the change was too large to read. roborev posts this comment even
+when `comment_when_clean = false`.
+
 !!! note
 
     Status checks are posted per commit, not per member job. The status reflects

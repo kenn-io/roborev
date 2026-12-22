@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -37,7 +38,7 @@ func TestPanelPRCommentFiltersStructuredFindingsWithoutChangingReview(t *testing
 		{Agent: "gemini", Status: "failed"},
 		{Agent: "codex", Status: "done", Output: "Found issues."},
 	}
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev), rev, "F", members, false, "abc1234")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev), rev, "F", members, false, "abc1234", "")
 	assert := assert.New(t)
 	assert.Contains(comment, "### High\n\n- `worker.go:10`: State is lost.\n\n  **Fix:** Persist it.")
 	assert.NotContains(comment, "Reported by")
@@ -56,7 +57,7 @@ func TestPanelPRCommentFiltersProseWithoutChangingReview(t *testing.T) {
 		Output:      prose,
 		Job:         &storage.ReviewJob{MinSeverity: "low"},
 	}
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "high"}, rev), rev, "F", nil, false, "abc1234")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "high"}, rev), rev, "F", nil, false, "abc1234", "")
 	assert.NotContains(t, comment, "Minor naming issue.")
 	assert.Contains(t, comment, "State is lost. Persist it.")
 	assert.Equal(t, prose, rev.Output)
@@ -1314,4 +1315,57 @@ func TestPanelMemberEventIgnored(t *testing.T) {
 	h.Poller.handleReviewCompleted(ciEvent(members[0].ID, "review.completed"))
 
 	assert.Empty(*comments, "a member event must not post a PR comment")
+}
+
+func TestPanelCommentUnreadSplit(t *testing.T) {
+	const tooLarge = reviewpkg.TooLargeErrorPrefix + "too big"
+	const notice = "**Not fully reviewed:** too large for a reviewer to read: `big.go`"
+	const big = "Review\n```diff\ndiff --git a/big.go b/big.go\n--- a/big.go\n+++ b/big.go\n@@ -0,0 +1 @@\n+line\n```"
+	small := strings.ReplaceAll(big, "big.go", "small.go")
+	parts, ok := prompt.SplitDiffPrompt(strings.TrimSuffix(big, "```") + strings.TrimPrefix(small, "Review\n```diff\n"))
+	require.True(t, ok)
+	cfg, err := json.Marshal(config.ResolvedMember{Instructions: strings.ReplaceAll(big, "big.go", "example.go")})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, prompt, failure, want string
+		whenClean                   bool
+	}{
+		{"hide clean", big, tooLarge, notice, false},
+		{"missing diff", "Review", tooLarge, "part of this change was too large", true},
+		{"other failure", parts[0], "crash", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h.Cfg.CI.CommentWhenClean = &tc.whenClean
+			_, synth, _ := h.seedCIPanelRun(t, "acme/api", 5, "abc1234", "base..abc1234", []jobSpec{{Agent: "test", ReviewType: "review", PanelMemberConfigJSON: string(cfg)}})
+			job, err := h.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.NotNil(t, job)
+			suffix := memberInstructionSuffix(job)
+			require.NotEmpty(t, suffix)
+			prompts := []string{tc.prompt + suffix, parts[1] + suffix}
+			split, parts, err := h.DB.SplitPanelMemberJob(t.Context(), job, testWorkerID, prompts, tooLarge)
+			require.NoError(t, err)
+			require.True(t, split)
+			for i, part := range parts {
+				if i == 1 {
+					h.markJobDoneWithReview(t, part.ID, "test", "No issues found.")
+				} else {
+					h.markJobFailed(t, part.ID, tc.failure)
+				}
+			}
+			h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
+			body := h.postCompletedSynthesis(t, synth.ID)
+			if tc.want == "" {
+				assert.NotContains(t, body, "Not fully reviewed")
+				return
+			}
+			before, _, found := strings.Cut(body, "**Verdict:** No issues found.")
+			require.True(t, found)
+			assert.Contains(t, before, "**Not fully reviewed:**")
+			assert.Contains(t, before, tc.want)
+			assert.NotContains(t, body, "small.go")
+			assert.NotContains(t, body, "example.go")
+		})
+	}
 }

@@ -522,6 +522,13 @@ func TestFormatCommentsNameTooLargeFailures(t *testing.T) {
 	raw := FormatRawBatchComment(CommentConfig{}, []ReviewResult{ok, tooLarge}, "def456789012")
 	assert.Contains(t, raw, "the change was too large for this reviewer to read in full")
 	assert.NotContains(t, raw, "Check CI logs")
+	ok.Output = strings.Repeat("finding ", MaxCommentLen)
+	tooLarge.UnreadFiles = []string{"data.json", "big.go"}
+	secondReviewer := tooLarge
+	secondReviewer.UnreadFiles = []string{"big.go"}
+	raw = FormatRawBatchComment(CommentConfig{}, []ReviewResult{ok, tooLarge, secondReviewer}, "def456789012")
+	assert.Contains(t, TruncateComment(raw), "too large for a reviewer to read: `big.go`, `data.json`")
+	assert.Equal(t, 1, strings.Count(raw, "`big.go`"))
 
 	allFailed := FormatAllFailedComment([]ReviewResult{tooLarge}, "def456789012")
 	assert.Contains(t, allFailed, "- Review 1: failed (change too large to read)")

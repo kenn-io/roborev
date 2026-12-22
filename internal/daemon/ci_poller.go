@@ -3038,6 +3038,18 @@ type panelCommentPublication struct {
 
 func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
 	results := toReviewResults(members)
+	for i, result := range results {
+		if !reviewpkg.IsTooLargeFailure(result) {
+			continue
+		}
+		job, err := p.db.GetJobByID(members[i].JobID)
+		if err != nil {
+			log.Printf("CI poller: load unread job %d: %v", members[i].JobID, err)
+			continue
+		}
+		text := strings.TrimSuffix(job.Prompt, memberInstructionSuffix(job))
+		results[i].UnreadFiles = prompt.DiffPromptFiles(text)
+	}
 	synth, err := p.db.GetSynthesisJob(row.PanelRunUUID)
 	if err != nil {
 		return panelCommentPublication{}, fmt.Errorf("load synthesis for PR comment: %w", err)
@@ -3064,12 +3076,13 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	commentConfig.MinConfidence = minConfidence
 	commentConfig.FullReviewReference = fmt.Sprintf("roborev show --job %d", synth.ID)
 	prepared := preparePanelReviewComment(commentConfig, rev)
-	silent := !whenClean && prepared.IsClean()
+	unread := reviewpkg.UnreadNotice(results)
+	silent := !whenClean && unread == "" && prepared.IsClean()
 	if silent {
 		prepared = prepared.WithoutFoldedFindings()
 	}
 	body := formatPreparedPanelPRCommentWithHead(
-		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA,
+		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA, unread,
 	)
 	return panelCommentPublication{body: body, silent: silent}, nil
 }
@@ -4350,7 +4363,7 @@ func preparePanelReviewComment(cfg reviewpkg.CommentConfig, review *storage.Revi
 	return reviewpkg.PrepareComment(cfg, result)
 }
 
-func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool, headSHA string) string {
+func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool, headSHA, unread string) string {
 	var b strings.Builder
 
 	if headSHA != "" {
@@ -4367,6 +4380,7 @@ func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, re
 		}
 	}
 
+	b.WriteString(unread)
 	notice := prepared.OmissionNotice()
 	output, outputFoldAt := reviewpkg.FormatCommentWithFold(prepared)
 	output = strings.TrimSuffix(output, notice)

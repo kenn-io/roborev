@@ -273,6 +273,7 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 	b.WriteString(
 		"> Synthesis unavailable. " +
 			"Showing individual review outputs.\n\n")
+	b.WriteString(UnreadNotice(reviews))
 
 	for i, r := range reviews {
 		if i > 0 {
