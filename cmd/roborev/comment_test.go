@@ -215,8 +215,8 @@ func TestCommentInvalidUTF8(t *testing.T) {
 }
 
 func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows converts arguments to UTF-16")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
 	}
 	repo := testutil.InitTestRepo(t)
 	repo.Run("tag", "bad\xff")

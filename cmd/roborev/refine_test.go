@@ -1264,8 +1264,8 @@ func TestCoreActionRefineCommit(t *testing.T) {
 }
 
 func TestValidateRefineContextInvalidUTF8Branch(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows converts arguments to UTF-16")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
 	}
 	repo := testutil.InitTestRepo(t)
 	repo.CheckoutNewBranch("bad\xff")
@@ -1274,8 +1274,8 @@ func TestValidateRefineContextInvalidUTF8Branch(t *testing.T) {
 }
 
 func TestValidateRefineContextInvalidUTF8Since(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows converts arguments to UTF-16")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
 	}
 	repo := testutil.InitTestRepo(t)
 	base := repo.HeadSHA()
@@ -1287,21 +1287,20 @@ func TestValidateRefineContextInvalidUTF8Since(t *testing.T) {
 }
 
 func TestRefineInvalidUTF8MainRoot(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows converts arguments to UTF-16")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
 	}
 	repo := testutil.InitTestRepo(t)
 	root := filepath.Join(t.TempDir(), "bad\xff")
 	require.NoError(t, os.Rename(repo.Root, root))
-	worktree := filepath.Join(t.TempDir(), "feature")
-	out, err := exec.CommandContext(t.Context(), "git", "-C", root, "worktree", "add", "-b", "feature", worktree).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	chdir(t, worktree)
+	repo.Root = root
+	worktree := chdirToLinkedWorktree(t, repo)
+	repo.Run("-C", worktree, "commit", "--allow-empty", "-m", "feature")
 	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request: %s", r.URL)
 		w.WriteHeader(http.StatusBadRequest)
 	}))
-	for _, args := range [][]string{{"--plan-only", "--all-branches"}, {"--list"}} {
+	for _, args := range [][]string{{}, {"--plan-only", "--all-branches"}, {"--list"}} {
 		cmd := refineCmd()
 		cmd.SetArgs(args)
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
