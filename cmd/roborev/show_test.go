@@ -1084,3 +1084,37 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 		})
 	}
 }
+
+func TestShowCommitAfterDesignSkip(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("count.txt", "1", "count")
+	sha := repo.Run("rev-parse", "HEAD")
+	chdir(t, repo.Dir)
+	isolateDaemonSelection(t)
+	db := testutil.OpenTestDB(t)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	daemonFromHandler(t, server.Handler())
+	ep := getDaemonEndpoint()
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
+		return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
+	}
+
+	stored, err := db.GetOrCreateRepo(repo.Dir)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: stored.ID, GitRef: sha, Agent: "test"})
+	require.NoError(t, err)
+	require.NoError(t, db.InsertSkippedDesignJob(storage.InsertSkippedDesignJobParams{
+		RepoID: stored.ID, GitRef: sha, SkipReason: "no design review needed",
+	}))
+	claimed, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "Code review result"))
+
+	for _, args := range [][]string{{"show", "HEAD"}, {"job", "show", "HEAD"}} {
+		run := runCLI(t, args...)
+		assert.NoError(t, run.err, args)
+		assert.Contains(t, run.stdout, "Code review result", args)
+	}
+}
