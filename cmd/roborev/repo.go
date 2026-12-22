@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -39,14 +40,19 @@ func resolveRepoIdentifier(ctx context.Context, arg string, showHistory bool) (r
 		return id, nil // A stored checkout may no longer exist.
 	}
 	id.root = root
+	// Git returns a physical root even when the caller reached it through a symlink.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return repoIdentifier{}, err
+	}
 	// Show history from a subdirectory, but honor an explicit checkout root.
-	if arg == "." || (showHistory && path != root) {
+	if arg == "." || (showHistory && resolved != root) {
 		main, err := gitrepo.MainRoot(ctx, root)
 		if err != nil {
 			return repoIdentifier{}, fmt.Errorf("resolve main checkout: %w", err)
 		}
 		id.root = main
-		if main != root && path == root {
+		if main != root && resolved == root {
 			id.arg = main
 		}
 	}
@@ -145,14 +151,6 @@ func resolveRepoPath(ctx context.Context, path string, root func(context.Context
 		return absPath
 	}
 	return repoRoot
-}
-
-func mainCheckoutRoot(ctx context.Context, path string) (string, error) {
-	root, err := gitrepo.Root(ctx, path)
-	if err != nil {
-		return "", err
-	}
-	return gitrepo.MainRoot(ctx, root)
 }
 
 // resolveRepoFlag resolves a --repo flag value to the main repo root.
@@ -495,7 +493,7 @@ func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 	if err := checkMoveDirectory(p); err != nil {
 		return "", err
 	}
-	root, err := mainCheckoutRoot(ctx, p)
+	root, err := git.MainCheckoutRoot(ctx, p)
 	if err != nil {
 		return "", err
 	}

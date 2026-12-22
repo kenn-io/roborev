@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -592,7 +593,9 @@ func TestExplicitRepoFilters(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, os.Remove(gone))
-	mainRepo, err := db.GetOrCreateRepo(repo.Root)
+	registeredRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
+	require.NoError(t, err)
+	mainRepo, err := db.GetOrCreateRepo(registeredRoot)
 	require.NoError(t, err)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: mainRepo.ID, GitRef: "HEAD", Branch: "main", Agent: "test"})
 	require.NoError(t, err)

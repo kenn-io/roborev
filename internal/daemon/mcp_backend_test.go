@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/config"
@@ -668,6 +669,8 @@ func TestMCPSearchReportsAmbiguousRepoPathsThroughBothBackends(t *testing.T) {
 
 func TestMCPJobRepoPaths(t *testing.T) {
 	repo := testutil.NewTestRepoWithCommit(t)
+	registeredRoot, err := gitrepo.MainRoot(t.Context(), repo.Root)
+	require.NoError(t, err)
 	sub := filepath.Join(repo.Root, "sub")
 	require.NoError(t, os.Mkdir(sub, 0o755))
 	nested := filepath.Join(repo.Root, "nested")
@@ -680,7 +683,7 @@ func TestMCPJobRepoPaths(t *testing.T) {
 	for _, transport := range []string{"http", "stdio-backend"} {
 		t.Run(transport, func(t *testing.T) {
 			server, db := newMCPTestServer(t, true)
-			job := seedCompletedReview(t, db, repo.Root)
+			job := seedCompletedReview(t, db, registeredRoot)
 			nestedRepo, err := db.GetOrCreateRepo(nested)
 			require.NoError(t, err)
 			syncedID, err := db.GetOrCreateRepoByIdentity(synced, "")
@@ -746,7 +749,7 @@ func TestMCPJobRepoPaths(t *testing.T) {
 					continue
 				}
 				branches := list("roborev_list_branches", path)
-				require.False(t, branches.IsError, branches.Content)
+				require.False(t, branches.IsError, "list branches for %q", path)
 				branch := "main"
 				if id != job.ID {
 					branch = "stored"

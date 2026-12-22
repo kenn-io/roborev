@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -381,7 +381,7 @@ func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, erro
 	absolute := filepath.IsAbs(path) || storage.IsWindowsAbsPath(path)
 	repo, err := s.backend.GetRepo(ctx, path)
 	if absolute && errorCode(err) == ErrorCodeNotFound {
-		if root, gitErr := gitrepo.MainRoot(ctx, path); gitErr == nil && root != path {
+		if root, gitErr := git.MainCheckoutRoot(ctx, path); gitErr == nil && root != path {
 			repo, err = s.backend.GetRepo(ctx, root)
 		}
 	}

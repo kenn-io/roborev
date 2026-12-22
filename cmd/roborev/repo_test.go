@@ -28,13 +28,20 @@ func TestExplicitRepoPathNativeSeparators(t *testing.T) {
 
 func TestRepoLinkedWorktreePaths(t *testing.T) {
 	repo, worktree := setupWorktree(t)
+	alias := filepath.Join(t.TempDir(), "parent")
+	if err := os.Symlink(filepath.Dir(worktree), alias); err == nil {
+		worktree = filepath.Join(alias, filepath.Base(worktree))
+	}
 	chdir(t, worktree)
+	t.Setenv("PWD", worktree)
 
 	assertPath(t, mustRepoIdentifier(t, "."), repo.Dir)
-	assertPath(t, mustRepoIdentifier(t, worktree), worktree)
+	canonical, err := filepath.EvalSymlinks(worktree)
+	require.NoError(t, err)
+	assertPath(t, mustRepoIdentifier(t, worktree), canonical)
 	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, worktree, r.URL.Query().Get("identifier"))
+			assert.Equal(t, canonical, r.URL.Query().Get("identifier"))
 			fmt.Fprint(w, `{"repo":{"id":1,"name":"linked"},"review_counts":true}`)
 		},
 	}})
@@ -93,12 +100,14 @@ func TestRepoRejectsInvalidMainCheckout(t *testing.T) {
 		cmd.SetArgs(args)
 		require.ErrorContains(t, cmd.Execute(), "resolve main checkout")
 	}
-	assertPath(t, mustRepoIdentifier(t, worktree), worktree)
+	canonical, err := filepath.EvalSymlinks(worktree)
+	require.NoError(t, err)
+	assertPath(t, mustRepoIdentifier(t, worktree), canonical)
 
 	main := filepath.Join(t.TempDir(), "missing")
 	repo.Run("config", "core.worktree", main)
 
-	_, err := resolveMoveTargetPath(t.Context(), worktree)
+	_, err = resolveMoveTargetPath(t.Context(), worktree)
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	require.NoError(t, os.Mkdir(main, 0o755))
@@ -606,6 +615,8 @@ func TestSearchPreservesAbsoluteRepoPath(t *testing.T) {
 
 func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 	repo, linked := setupWorktree(t)
+	linked, err := filepath.EvalSymlinks(linked)
+	require.NoError(t, err)
 	src := filepath.Join(linked, "src")
 	require.NoError(t, os.Mkdir(src, 0o755))
 	t.Chdir(linked)
@@ -634,7 +645,7 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 		require.NoError(t, err)
 	}
 	t.Chdir(src)
-	_, _, err := executeSearchCmd(t, "--repo", "..", "issues")
+	_, _, err = executeSearchCmd(t, "--repo", "..", "issues")
 	require.NoError(t, err)
 	cmd := repoCmd()
 	cmd.SetArgs([]string{"show", src})
@@ -643,6 +654,8 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 
 func TestRepoNestedStoredPathInLinkedWorktree(t *testing.T) {
 	repo, linked := setupWorktree(t)
+	linked, err := filepath.EvalSymlinks(linked)
+	require.NoError(t, err)
 	nested := filepath.Join(linked, "component")
 	require.NoError(t, os.Mkdir(nested, 0o755))
 	t.Chdir(nested)
