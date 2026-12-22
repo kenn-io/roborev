@@ -12,7 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 	"go.kenn.io/roborev/internal/version"
 )
 
@@ -224,4 +227,49 @@ func TestFetchJobsSharedCheckout(t *testing.T) {
 	assert.False(t, m.isJobVisible(page.jobs[0]))
 	fetchJobsMessage(t, m)
 	assert.NotContains(t, queries[4], "shared_history")
+}
+
+func TestFetchJobsFreshCheckout(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	db := testutil.OpenTestDB(t)
+	fresh := testutil.NewGitRepo(t)
+	const origin = "git@example.com:team/widgets.git"
+	fresh.AddRemote("origin", origin)
+	sha := fresh.CommitFile("shared.txt", "text", "shared")
+	other, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/widgets.git", "remote")
+	require.NoError(t, err)
+	shared := testutil.CreateCompletedReview(t, db, other.ID, sha, "test", "shared")
+	exact, err := db.GetOrCreateRepo(t.TempDir(), origin, "remote")
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, exact.ID, "dirty", "test", "other checkout")
+	server := daemon.NewServer(db, &config.Config{}, "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+	m := newModel(testEndpointFromURL(srv.URL), withExternalIODisabled(), withAutoFilterRepo(fresh.Root))
+	m, _ = updateModel(t, m, m.fetchRepoNames()())
+	check := func(want ...int64) {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked = 1")
+		require.NoError(t, err)
+		msg := fetchJobsMessage(t, m)
+		page, ok := msg.(jobsMsg)
+		require.True(t, ok, "%v", msg)
+		var ids []int64
+		for _, job := range page.jobs {
+			if m.isJobVisible(job) {
+				ids = append(ids, job.ID)
+			}
+		}
+		assert.ElementsMatch(t, want, ids)
+		cost := m.fetchCost()().(costMsg)
+		require.NotNil(t, cost.cost)
+		assert.EqualValues(t, len(want), cost.cost.JobsTotal)
+	}
+	check(shared.ID)
+	local, err := db.GetOrCreateRepo(fresh.Root, origin, "remote")
+	require.NoError(t, err)
+	dirty := testutil.CreateCompletedReview(t, db, local.ID, "dirty", "test", "this checkout")
+	m, _ = updateModel(t, m, m.fetchRepos()())
+	check(shared.ID, dirty.ID)
 }

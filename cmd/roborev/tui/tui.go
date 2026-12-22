@@ -232,8 +232,7 @@ type model struct {
 	// Repo name lookup (display name → root paths), populated from
 	// /api/repos at init. Used by control socket set-filter to resolve
 	// display names to the root paths that the daemon API expects.
-	repoNames      map[string][]string
-	repoIdentities map[string][]string
+	repoNames map[string][]string
 
 	// Branch name cache (keyed by job ID) - caches derived branches to avoid repeated git calls
 	branchNames map[int64]string
@@ -243,7 +242,6 @@ type model struct {
 
 	// Repo, worktree, and branch detected from cwd at launch.
 	cwdRepoRoot     string
-	cwdRepoIdentity string
 	cwdWorktreePath string
 	cwdBranch       string
 
@@ -776,18 +774,18 @@ func newClipboard() ClipboardWriter {
 
 func detectCwdRepoContext(
 	ctx context.Context, path string,
-) (repoRoot, repoIdentity, worktreePath, branch string) {
+) (repoRoot, worktreePath, branch string) {
 	worktreeRoot, err := gitrepo.Root(ctx, path)
 	if err != nil || worktreeRoot == "" {
-		return "", "", "", ""
+		return "", "", ""
 	}
 	worktreePath = filepath.ToSlash(filepath.Clean(worktreeRoot))
 	mainRoot, err := gitrepo.MainRoot(ctx, worktreeRoot)
 	if err != nil || mainRoot == "" {
-		return "", "", "", ""
+		return "", "", ""
 	}
 	repoRoot = filepath.ToSlash(filepath.Clean(mainRoot))
-	return repoRoot, config.ResolveRepoIdentity(repoRoot, nil), worktreePath,
+	return repoRoot, worktreePath,
 		gitrepo.CurrentBranch(ctx, worktreeRoot)
 }
 
@@ -813,7 +811,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 	hiddenCols := parseHiddenColumns(nil)
 	colOrder := parseColumnOrder(nil)
 	taskColOrder := parseTaskColumnOrder(nil)
-	var cwdRepoRoot, cwdRepoIdentity, cwdWorktreePath, cwdBranch string
+	var cwdRepoRoot, cwdWorktreePath, cwdBranch string
 	var globalCfg *config.Config
 
 	if !opt.disableExternalIO {
@@ -848,7 +846,7 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 			taskColOrder = parseTaskColumnOrder(cfg.TaskColumnOrder)
 		}
 
-		cwdRepoRoot, cwdRepoIdentity, cwdWorktreePath, cwdBranch = detectCwdRepoContext(ctx, ".")
+		cwdRepoRoot, cwdWorktreePath, cwdBranch = detectCwdRepoContext(ctx, ".")
 	}
 
 	var sseCh chan struct{}
@@ -873,7 +871,6 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 	if opt.autoFilterRepo {
 		autoFilterRepo = true
 		cwdRepoRoot = opt.cwdRepoRoot
-		cwdRepoIdentity = opt.cwdRepoIdentity
 	}
 	if opt.autoFilterBranch {
 		autoFilterBranch = true
@@ -934,7 +931,6 @@ func newModel(ep daemon.DaemonEndpoint, opts ...option) model {
 		lockedRepoFilter:    lockedRepo,
 		lockedBranchFilter:  lockedBranch,
 		cwdRepoRoot:         cwdRepoRoot,
-		cwdRepoIdentity:     cwdRepoIdentity,
 		cwdWorktreePath:     cwdWorktreePath,
 		cwdBranch:           cwdBranch,
 		displayNames:        make(map[string]string),      // Cache display names to avoid disk reads on render

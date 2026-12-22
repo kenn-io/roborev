@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -205,57 +204,6 @@ func (m model) repoFilterDisplayName() string {
 		)
 	}
 	return strings.Join(m.activeRepoFilter, ", ")
-}
-
-func (m model) repoRootTracked(rootPath string) bool {
-	if rootPath == "" {
-		return false
-	}
-	for _, rootPaths := range m.repoNames {
-		if slices.Contains(rootPaths, rootPath) {
-			return true
-		}
-	}
-	for _, rootPaths := range m.repoIdentities {
-		if slices.Contains(rootPaths, rootPath) {
-			return true
-		}
-	}
-	for _, node := range m.filterTree {
-		if slices.Contains(node.rootPaths, rootPath) {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *model) reconcileAutoRepoFilter() bool {
-	if !m.autoRepoFilter || m.cwdRepoRoot == "" || !m.sharedCheckout(m.activeRepoFilter) {
-		return false
-	}
-	if m.repoRootTracked(m.cwdRepoRoot) {
-		return false
-	}
-
-	var rootPaths []string
-	if m.cwdRepoIdentity != "" {
-		rootPaths = m.repoIdentities[m.cwdRepoIdentity]
-	}
-	if len(rootPaths) == 0 {
-		displayName := config.GetDisplayName(m.cwdRepoRoot, m.globalCfg)
-		if displayName == "" {
-			displayName = filepath.Base(m.cwdRepoRoot)
-		}
-		rootPaths = m.repoNames[displayName]
-	}
-	if len(rootPaths) == 0 || rootPathsMatch(rootPaths, m.activeRepoFilter) {
-		return false
-	}
-
-	m.activeRepoFilter = copyStrings(rootPaths)
-	m.resetQueueForFilterChange()
-	m.recomputeClassifyEffective()
-	return true
 }
 
 func (m *model) resetQueueForFilterChange() {
