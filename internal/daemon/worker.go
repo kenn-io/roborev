@@ -2320,7 +2320,7 @@ func (wp *WorkerPool) autoClosePassingReview(
 	cfg := wp.cfgGetter.Config()
 	autoClose := cfg.AutoClosePassingReviews
 	if !hasSuppliedReviewSettings(job) {
-		autoClose = config.ResolveAutoClosePassingReviews(resolveEffectiveRepoPath(workerID, job), cfg)
+		autoClose = config.ResolveAutoClosePassingReviews(GoalReviewConfigRepoPath(job), cfg)
 	}
 	if !autoClose {
 		return
