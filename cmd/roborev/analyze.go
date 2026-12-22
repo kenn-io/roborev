@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -538,7 +539,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		return nil, fmt.Errorf("resolve analyze config: %w", err)
 	}
 
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := json.Marshal(daemon.EnqueueRequest{
 		RepoPath:          repoRoot,
 		GitRef:            label, // Use analysis type name as the TUI label
 		Branch:            branch,
@@ -552,6 +553,9 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		AnalysisFiles:     normalizeAnalysisFileList(files),
 		AnalysisCommitSHA: opts.analysisCommitSHA,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("encode analysis request for %q: %w", files, err)
+	}
 
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
@@ -1303,16 +1307,13 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 		return nil, "", fmt.Errorf("cannot get changed files: %w", err)
 	}
 
-	// Filter to code files only
-	var codeFiles []string
-	for _, f := range changedFiles {
-		if analyze.IsCodeFile(f) {
-			codeFiles = append(codeFiles, f)
-		}
+	codeFiles, err := codeFilePaths(changedFiles)
+	if err != nil {
+		return nil, "", err
 	}
 
 	if len(codeFiles) == 0 {
-		return nil, "", fmt.Errorf("no code files changed on branch (found %d non-code files)", len(changedFiles))
+		return nil, "", fmt.Errorf("no code files changed on branch after excluding deletions and submodules")
 	}
 
 	if !opts.quiet && !opts.jsonOutput {
@@ -1325,16 +1326,28 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	for _, f := range codeFiles {
 		content, readErr := git.ReadFile(ctx, repoRoot, targetSHA, f)
 		if readErr != nil {
-			// Files deleted in the target ref will fail to read — skip them
-			if strings.Contains(readErr.Error(), "does not exist") || strings.Contains(readErr.Error(), "bad object") {
-				continue
-			}
 			return nil, "", fmt.Errorf("read %s at %s: %w", f, targetRef, readErr)
 		}
 		files[f] = string(content)
 	}
 
 	return files, targetSHA, nil
+}
+
+// codeFilePaths filters paths to code files. It rejects a non-UTF-8 path
+// because the enqueue request cannot carry it unchanged.
+func codeFilePaths(paths []string) ([]string, error) {
+	var codeFiles []string
+	for _, f := range paths {
+		if !utf8.ValidString(f) {
+			return nil, fmt.Errorf("cannot analyze %q: path is not valid UTF-8", f)
+		}
+		if !analyze.IsCodeFile(f) {
+			continue
+		}
+		codeFiles = append(codeFiles, f)
+	}
+	return codeFiles, nil
 }
 
 // isSourceFile returns true if the file looks like source code

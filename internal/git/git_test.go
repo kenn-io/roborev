@@ -2186,6 +2186,18 @@ func TestGetRangeFilesChanged(t *testing.T) {
 	})
 }
 
+func TestGetRangeFilesChangedFileReplacedBySubmodule(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.CommitFile("module.go", "package module", "add file")
+	baseSHA := repo.HeadSHA()
+	repo.Run("update-index", "--cacheinfo", "160000", baseSHA, "module.go")
+	repo.Run("commit", "-m", "replace file with submodule")
+
+	files, err := GetRangeFilesChangedCtx(t.Context(), repo.Dir, baseSHA+"..HEAD")
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
 func TestCreateCommitWithOptions(t *testing.T) {
 	t.Run("author", func(t *testing.T) {
 		repo := NewTestRepoWithCommit(t)
