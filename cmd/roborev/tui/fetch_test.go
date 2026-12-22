@@ -264,7 +264,7 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 		assert.ElementsMatch(t, want, ids)
 		cost := m.fetchCost()().(costMsg)
 		require.NotNil(t, cost.cost)
-		assert.EqualValues(t, len(want), cost.cost.JobsTotal)
+		assert.Equal(t, len(want), cost.cost.JobsTotal)
 	}
 	check(shared.ID)
 	local, err := db.GetOrCreateRepo(fresh.Root, origin, "remote")
