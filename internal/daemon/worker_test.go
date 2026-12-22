@@ -2400,11 +2400,18 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 }
 
 func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
-	t.Run("missing", func(t *testing.T) { testAgenticTaskRemovedWorktree(t, false) })
-	t.Run("symlink to main", func(t *testing.T) { testAgenticTaskRemovedWorktree(t, true) })
+	t.Run("missing", func(t *testing.T) { testTaskRemovedWorktree(t, true, false) })
+	t.Run("symlink to main", func(t *testing.T) { testTaskRemovedWorktree(t, true, true) })
 }
 
-func testAgenticTaskRemovedWorktree(t *testing.T, symlink bool) {
+func TestProcessJob_UnsafeTaskRemovedWorktree(t *testing.T) {
+	previous := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+	agent.SetAllowUnsafeAgents(true)
+	testTaskRemovedWorktree(t, false, false)
+}
+
+func testTaskRemovedWorktree(t *testing.T, agentic, symlink bool) {
 	tc := newWorkerTestContext(t, 1)
 	caller := filepath.Join(t.TempDir(), "caller")
 	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
@@ -2419,7 +2426,7 @@ func testAgenticTaskRemovedWorktree(t *testing.T, symlink bool) {
 	})
 	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 		RepoID: tc.Repo.ID, GitRef: "run:task", Agent: agentName,
-		Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: true, WorktreePath: caller,
+		Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: agentic, WorktreePath: caller,
 	})
 	require.NoError(t, err)
 	tc.GitRepo.Run("worktree", "remove", caller)
@@ -2435,8 +2442,44 @@ func testAgenticTaskRemovedWorktree(t *testing.T, symlink bool) {
 	tc.Pool.processJob(testWorkerID, claimed)
 	assert.False(t, ran)
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Zero(t, updated.RetryCount)
 	assert.Contains(t, updated.Error, caller)
 	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
+}
+
+func TestProcessJob_ReviewRemovedWorktree(t *testing.T) {
+	previous := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+	for _, unsafe := range []bool{true, false} {
+		t.Run(fmt.Sprintf("unsafe=%t", unsafe), func(t *testing.T) {
+			agent.SetAllowUnsafeAgents(unsafe)
+			tc := newWorkerTestContext(t, 1)
+			tc.Pool.cfgGetter.Config().IsolateReviews = false
+			caller := filepath.Join(t.TempDir(), "caller")
+			tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+			var ranIn string
+			const name = "removed-worktree-review"
+			agent.RegisterForTest(t, &agent.FakeAgent{
+				NameStr: name,
+				ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+					ranIn = path
+					return string(testutil.ReviewFixtureJSON("No issues found.")), nil
+				},
+			})
+			job := tc.createAndClaimJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), testWorkerID, name)
+			job.WorktreePath = caller
+			tc.GitRepo.Run("worktree", "remove", caller)
+			tc.Pool.processJob(testWorkerID, job)
+			if unsafe {
+				assert.Empty(t, ranIn)
+				updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+				assert.Contains(t, updated.Error, caller)
+			} else {
+				tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+				assert.Equal(t, job.RepoPath, ranIn)
+			}
+		})
+	}
 }
 
 func TestProcessJob_FixRemovedWorktree(t *testing.T) {

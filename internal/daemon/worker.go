@@ -774,6 +774,14 @@ func (wp *WorkerPool) ownsJob(workerID string, jobID int64) bool {
 	return ownedJobID == workerClaimingJobID || ownedJobID == jobID || pendingRequeue
 }
 
+func unsafeWorktreeFallback(job *storage.ReviewJob, agentRepoPath string) string {
+	if (job.Agentic || agent.AllowUnsafeAgents()) && !job.IsFixJob() &&
+		job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(agentRepoPath, job.RepoPath) {
+		return fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
+	}
+	return ""
+}
+
 // resolveEffectiveRepoPath returns the non-CI checkout a job should run
 // against: its worktree when set and still a valid checkout of the same repo,
 // otherwise the main repo path.
@@ -1366,8 +1374,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare checkout: %v", err))
 		return
 	}
-	if job.Agentic && !job.IsFixJob() && job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(checkout.agentRepoPath, job.RepoPath) {
-		message := fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
+	if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
 		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
 		return
 	}

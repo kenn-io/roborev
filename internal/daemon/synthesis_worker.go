@@ -686,6 +686,9 @@ func (wp *WorkerPool) runSynthesisAgent(
 			if err != nil {
 				return reviewpkg.SynthesisCheckout{}, err
 			}
+			if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
+				return reviewpkg.SynthesisCheckout{}, errors.New(message)
+			}
 			configRepoPath := ""
 			if checkout.isolatedLocalReview {
 				if err := wp.db.IsolateJobSession(job.ID, workerID); err != nil {

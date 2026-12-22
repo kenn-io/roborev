@@ -108,3 +108,28 @@ func TestLocalSynthesisCheckoutSurvivesCallerRemoval(t *testing.T) {
 	assert.Equal(t, caller, got.WorktreePath)
 	assert.NoDirExists(t, path)
 }
+
+func TestUnsafeSynthesisRemovedWorktree(t *testing.T) {
+	previous := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+	agent.SetAllowUnsafeAgents(true)
+	tc := newWorkerTestContext(t, 1)
+	tc.Pool.cfgGetter.Config().IsolateReviews = false
+	caller := filepath.Join(t.TempDir(), "caller")
+	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+	var captured string
+	const name = "removed-worktree-synthesis"
+	registerCapturingAgent(t, name, &captured)
+	run, members, _ := enqueuePanelRun(t, tc, "panel", []memberSpec{{name: "first", agent: "test"}, {name: "second", agent: "test"}})
+	setSynthesisAgent(t, tc, run, name)
+	completeMember(t, tc, members[0].ID, "test", "First finding")
+	completeMember(t, tc, members[1].ID, "test", "Second finding")
+	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET worktree_path=?, retry_count=? WHERE panel_run_uuid=?", caller, maxRetries, run)
+	require.NoError(t, err)
+	tc.GitRepo.Run("worktree", "remove", caller)
+	synth := releaseAndClaimSynthesis(t, tc, run)
+	tc.Pool.processJob(testWorkerID, synth)
+	assert.Empty(t, captured)
+	updated := tc.assertJobStatus(t, synth.ID, storage.JobStatusFailed)
+	assert.Contains(t, updated.Error, caller)
+}
