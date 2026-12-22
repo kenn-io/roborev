@@ -46,7 +46,12 @@ import (
 // pollution without hiding the persistent config. With the global config
 // readable, safe.directory entries are read natively, so forwarding them as
 // command-scope config would only add a redundant subprocess.
-var gitRunner = gitcmd.Runner{StripEnv: true, DisableSafeDirectoryForward: true}
+var gitRunner = gitcmd.Runner{
+	StripEnv:                    true,
+	DisableSafeDirectoryForward: true,
+	// Signature reports on stdout corrupt parsed log and show output.
+	Config: []gitcmd.Config{{Key: "log.showSignature", Value: "false"}},
+}
 
 // UserConfigRunner returns the git runner for setting up a temporary checkout
 // of the user's own repository, such as refine's worktree or an isolated
