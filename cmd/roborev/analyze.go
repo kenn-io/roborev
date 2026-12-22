@@ -144,6 +144,9 @@ To fix an existing analysis job, use: roborev fix <job_id>
 				}
 				return nil
 			}
+			if cmd.Flags().Changed("base") {
+				return fmt.Errorf("--base requires --branch and takes no files (to analyze a branch against a base, use roborev analyze <type> --branch --base <base>)")
+			}
 			if len(args) < 2 {
 				return fmt.Errorf("requires analysis type and at least one file")
 			}

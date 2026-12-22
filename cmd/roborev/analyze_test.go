@@ -915,6 +915,14 @@ func TestAnalyzeBranchSpaceSeparated(t *testing.T) {
 }
 
 func TestAnalyzeBranchFlagValidation(t *testing.T) {
+	t.Run("base requires branch", func(t *testing.T) {
+		cmd := analyzeCmd()
+		cmd.SetArgs([]string{"refactor", "main.go", "--base", "develop"})
+
+		err := cmd.Execute()
+		require.ErrorContains(t, err, "--base requires --branch")
+	})
+
 	t.Run("branch requires analysis type", func(t *testing.T) {
 		cmd := analyzeCmd()
 		cmd.SetArgs([]string{"--branch=feature"})

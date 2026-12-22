@@ -1862,7 +1862,7 @@ roborev analyze --list                             # List analysis types
 | `--wait` | Wait for completion and display result |
 | `--quiet` | Suppress routine output |
 | `--branch [name]` | Analyze files changed on branch (optionally specify branch name) |
-| `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
+| `--base <branch>` | Set the comparison base (default: auto-detect). Requires `--branch`. |
 | `--per-file` | One analysis job per file |
 | `--fix` | Analyze then apply fixes automatically. With `--branch`, check out the named branch first. |
 | `--fix-agent <name>` | Agent for fix step |
