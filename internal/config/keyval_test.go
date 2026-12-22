@@ -854,14 +854,15 @@ func TestMergedConfigWithOriginProjectCIReasoning(t *testing.T) {
 	})
 }
 
-func TestMergedConfigWithOriginLocalGenericModel(t *testing.T) {
-	global := &Config{FixModelHigh: "global", RefineModel: "global", ClassifyModel: "global"}
-	repo := &RepoConfig{Model: "local-model"}
-	raw := map[string]any{"model": "local-model"}
+func TestMergedConfigWithOriginLocalGenericValues(t *testing.T) {
+	global := &Config{FixModelHigh: "global", RefineModel: "global", ClassifyModel: "global", ClassifyAgent: "global"}
+	repo := &RepoConfig{Agent: "local-agent", Model: "local-model"}
+	raw := map[string]any{"agent": "local-agent", "model": "local-model"}
 	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
 		"fix_model_high": {"local-model", "local"},
 		"refine_model":   {"local-model", "local"},
 		"classify_model": {"global", "global"},
+		"classify_agent": {"global", "global"},
 	})
 }
 

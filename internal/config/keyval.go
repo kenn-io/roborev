@@ -492,13 +492,13 @@ func localWorkflowAgent(repo *RepoConfig, key string) string {
 		return ""
 	}
 	switch workflow {
-	case "review", "fix", "refine", "security", "design", "analyze", "classify":
+	case "review", "fix", "refine", "security", "design", "analyze":
 		return getWorkflowValue(repo, nil, workflow, strings.TrimPrefix(suffix, "_"), true)
 	}
 	return ""
 }
 
-// The classifier is left out: its model never falls back to the repo's model.
+// The classifier is left out of both: it never falls back to the repo's generic agent or model.
 func localWorkflowModel(repo *RepoConfig, key string) string {
 	workflow, suffix, ok := strings.Cut(key, "_model")
 	if repo == nil || !ok {
