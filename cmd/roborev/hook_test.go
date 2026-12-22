@@ -955,3 +955,18 @@ func TestHuskyPermissions(t *testing.T) {
 	assert.Contains(t, output, path)
 	assert.Contains(t, checkPostCommitHook(t.Context(), repo.Root, true).FixCommand, path)
 }
+
+func TestHuskyUninstall(t *testing.T) {
+	_, dir := setupHuskyHooks(t)
+	for _, hooks := range []string{filepath.Dir(dir), dir} {
+		require.NoError(t, githook.InstallAllWithOptions(hooks, githook.InstallOptions{}))
+	}
+	require.NoError(t, uninstallHookCmd().Execute())
+	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+		assert.NoFileExists(t, filepath.Join(filepath.Dir(dir), name))
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "/h\"")
+		assert.NotContains(t, string(data), "roborev")
+	}
+}

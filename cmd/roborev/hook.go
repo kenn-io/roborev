@@ -78,17 +78,23 @@ func uninstallHookCmd() *cobra.Command {
 				return fmt.Errorf("get hooks path: %w", err)
 			}
 
-			for _, hookName := range []string{
-				"post-commit", "post-rewrite", "pre-push",
-			} {
-				if err := githook.Uninstall(
-					filepath.Join(hooksDir, hookName),
-				); err != nil {
-					return err
-				}
+			gitDir, err := gitrepo.HooksPath(ctx, root)
+			if err != nil {
+				return fmt.Errorf("get hooks path: %w", err)
 			}
-
-			return nil
+			if err := uninstallHooks(hooksDir); err != nil || hooksDir == gitDir {
+				return err
+			}
+			return uninstallHooks(gitDir)
 		},
 	}
+}
+
+func uninstallHooks(dir string) error {
+	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+		if err := githook.Uninstall(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
