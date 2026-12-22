@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -58,6 +59,11 @@ Examples:
 				return fmt.Errorf("--min-samples must be a positive integer")
 			}
 			ctx := cmd.Context()
+			if since != "" {
+				if _, err := daemon.ParseReportDuration(since); err != nil {
+					return validationErr(cmd, fmt.Errorf("invalid --since: %w", err))
+				}
+			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
 			}
