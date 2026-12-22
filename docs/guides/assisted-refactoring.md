@@ -107,6 +107,8 @@ roborev analyze complexity --per-file 'internal/storage/*.go'
 roborev analyze refactor --per-file --wait '*.go'
 ```
 
+With `--wait`, roborev waits for every job and exits with status 1 if any job fails or is canceled, even with `--quiet`.
+
 Per-file mode is useful when:
 
 - Total file content would be too large for a single prompt

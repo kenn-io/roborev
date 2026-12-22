@@ -427,6 +427,37 @@ func TestShowPromptRequiresType(t *testing.T) {
 	assert.Contains(t, err.Error(), "requires an analysis type", "error should mention 'requires an analysis type'")
 }
 
+func TestPerFileAnalysisWait(t *testing.T) {
+	for _, tc := range []struct {
+		first storage.JobStatus
+		quiet bool
+	}{
+		{storage.JobStatusFailed, false},
+		{storage.JobStatusCanceled, true},
+		{storage.JobStatusDone, false},
+	} {
+		t.Run(string(tc.first), func(t *testing.T) {
+			ts, state := newMockServer(t, MockServerOpts{
+				JobStatusSequence: []storage.JobStatus{tc.first, storage.JobStatusDone},
+			})
+			cmd, output := newTestCmd(t)
+			files := map[string]string{"a.go": "package a", "b.go": "package b"}
+			opts := analyzeOptions{wait: true, quiet: tc.quiet}
+			err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize)
+
+			assert.Equal(t, int32(2), atomic.LoadInt32(&state.JobsCount))
+			if tc.first == storage.JobStatusDone {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			if tc.quiet {
+				assert.NotContains(t, output.String(), "Warning:")
+			}
+		})
+	}
+}
+
 func TestPerFileAnalysis(t *testing.T) {
 	ts, state := newMockServer(t, MockServerOpts{})
 
