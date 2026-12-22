@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -1098,12 +1099,9 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 		return nil, "", fmt.Errorf("cannot get changed files: %w", err)
 	}
 
-	// Filter to code files only
-	var codeFiles []string
-	for _, f := range changedFiles {
-		if analyze.IsCodeFile(f) {
-			codeFiles = append(codeFiles, f)
-		}
+	codeFiles, err := codeFilePaths(changedFiles)
+	if err != nil {
+		return nil, "", err
 	}
 
 	if len(codeFiles) == 0 {
@@ -1126,6 +1124,22 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	}
 
 	return files, targetSHA, nil
+}
+
+// codeFilePaths filters paths to code files. It rejects a non-UTF-8 path
+// because the enqueue request cannot carry it unchanged.
+func codeFilePaths(paths []string) ([]string, error) {
+	var codeFiles []string
+	for _, f := range paths {
+		if !analyze.IsCodeFile(f) {
+			continue
+		}
+		if !utf8.ValidString(f) {
+			return nil, fmt.Errorf("cannot analyze %q: path is not valid UTF-8", f)
+		}
+		codeFiles = append(codeFiles, f)
+	}
+	return codeFiles, nil
 }
 
 // isSourceFile returns true if the file looks like source code

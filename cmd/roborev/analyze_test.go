@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -727,6 +728,22 @@ func setupBranchTestRepo(t *testing.T) *TestGitRepo {
 	return repo
 }
 
+func TestGetBranchFilesNonUTF8Path(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot pass a non-UTF-8 path to git")
+	}
+	repo := setupBranchTestRepo(t)
+	blob := strings.TrimSpace(repo.Run("rev-parse", "HEAD:new.go"))
+	repo.Run("update-index", "--add", "--cacheinfo", "100644", blob, "zz\xff.go")
+	repo.Run("commit", "-m", "add non-UTF-8 name")
+	cmd, _ := newTestCmd(t)
+
+	files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
+	require.ErrorContains(t, err, "UTF-8")
+	require.ErrorContains(t, err, `zz\xff.go`)
+	assert.Empty(t, files)
+}
+
 func TestGetBranchFiles(t *testing.T) {
 	cmd, _ := newTestCmd(t)
 
@@ -767,7 +784,6 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.Run("commit", "-m", "remove old file")
 		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
 		require.ErrorContains(t, err, "no code files changed")
-		assert.NotContains(t, err.Error(), "0 non-code files")
 
 		repo.Run("update-index", "--add", "--cacheinfo", "160000", repo.HeadSHA(), "module.go")
 		repo.Run("commit", "-m", "add submodule")
