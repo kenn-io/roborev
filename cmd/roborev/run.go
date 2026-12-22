@@ -240,7 +240,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 
 	gitRef := "run"
 	if opts.label != "" {
-		gitRef = opts.label
+		gitRef = strings.ToValidUTF8(opts.label, "\uFFFD")
 	}
 	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:     repoRoot,

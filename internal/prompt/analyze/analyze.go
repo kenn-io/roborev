@@ -119,10 +119,7 @@ func (t AnalysisType) BuildPrompt(files map[string]string) (string, error) {
 	fmt.Fprintf(&sb, "**Description:** %s\n", t.Description)
 	displayNames := make([]string, len(fileNames))
 	for i, name := range fileNames {
-		displayNames[i] = name
-		if !utf8.ValidString(name) {
-			displayNames[i] = strconv.QuoteToASCII(name)
-		}
+		displayNames[i] = displayPath(name)
 	}
 	fmt.Fprintf(&sb, "**Files:** %s\n\n", strings.Join(displayNames, ", "))
 

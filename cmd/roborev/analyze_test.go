@@ -953,14 +953,13 @@ func TestEnqueueAnalysisJobInvalidUTF8(t *testing.T) {
 			var req daemon.EnqueueRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			assert.Equal(t, "caf�", req.CustomPrompt)
-			assert.Equal(t, "b�.go", req.OutputPrefix)
 			assert.Equal(t, []string{"b�.go"}, req.AnalysisFiles)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: 42})
 		},
 	})
 	ep := mustParseEndpoint(t, ts.URL)
-	_, err := enqueueAnalysisJob(t.Context(), ep, "/repo", "caf\xe9", "b\xe9.go", "refactor", []string{"b\xe9.go"}, analyzeOptions{agentName: "test"})
+	_, err := enqueueAnalysisJob(t.Context(), ep, "/repo", "caf\xe9", "", "refactor", []string{"b\xe9.go"}, analyzeOptions{agentName: "test"})
 	require.NoError(t, err)
 	_, err = enqueueAnalysisJob(t.Context(), ep, "/repo", "prompt", "", "refactor", nil, analyzeOptions{agentName: "test", branch: "caf\xe9"})
 	require.ErrorContains(t, err, "encode enqueue request")

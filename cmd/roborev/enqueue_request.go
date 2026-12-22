@@ -11,7 +11,6 @@ import (
 func encodeEnqueueRequest(req daemon.EnqueueRequest) ([]byte, error) {
 	// Repair display text only. Changing a ref or repository path could select a different review target.
 	req.CustomPrompt = strings.ToValidUTF8(req.CustomPrompt, "\uFFFD")
-	req.OutputPrefix = strings.ToValidUTF8(req.OutputPrefix, "\uFFFD")
 	for i, path := range req.AnalysisFiles {
 		req.AnalysisFiles[i] = strings.ToValidUTF8(path, "\uFFFD")
 	}
