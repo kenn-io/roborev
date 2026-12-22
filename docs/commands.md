@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-19
+last_edited: 2026-12-21
 title: Command Cheat Sheet
 description: Quick reference for all roborev commands and flags
 ---
@@ -752,9 +752,11 @@ With [PostgreSQL sync](/docs/advanced/postgres-sync/), a change pulled from
 another machine keeps the `updated_at` that machine recorded. Overlap the bound
 by more than your sync delay so those changes are not missed.
 
-After upgrading, run one full export without `--updated-since` to correct
-`source_machine_id` on reviews exported by older releases. Reviews already
-stamped with the local machine remain indistinguishable from local reviews.
+After upgrading, run one full export without `--cursor` or `--updated-since` to
+correct reviews exported by older releases: `source_machine_id` on any review,
+and `commit_sha`, which was `null` on panel reviews of a single commit. Reviews
+already stamped with the local machine remain indistinguishable from local
+reviews.
 
 !!! warning "Review content may be sensitive"
 

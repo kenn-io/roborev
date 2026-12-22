@@ -565,7 +565,13 @@ func (row exportReviewRow) exportCommitSHA() string {
 	switch row.jobType {
 	case JobTypeReview:
 		return row.commitSHA.String
-	case JobTypeRange, JobTypeSynthesis:
+	case JobTypeRange:
+		return rangeEndSHA(row.gitRef)
+	case JobTypeSynthesis:
+		// A panel reviews either a range or a single commit.
+		if isSHALike(row.gitRef) {
+			return row.gitRef
+		}
 		return rangeEndSHA(row.gitRef)
 	default:
 		return ""
