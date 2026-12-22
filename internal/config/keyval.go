@@ -299,6 +299,86 @@ func determineOrigin(key, value, defaultValue string, rawGlobal map[string]any) 
 	return "global", true
 }
 
+// Some settings use an explicit empty value to clear a global choice.
+func overridesGlobal(repo *RepoConfig, key, value string) bool {
+	switch key {
+	case "post_commit_quiet_period", "post_commit_batch_size", "reuse_review_session_lookback",
+		"fix_commit_author", "fix_commit_co_authored_by", "schedule.types", "schedule.paths",
+		"auto_design_review.trigger_paths", "auto_design_review.skip_paths",
+		"auto_design_review.trigger_message_patterns", "auto_design_review.skip_message_patterns":
+		return true
+	case "session_context.mode":
+		return value == "off"
+	case "ci.review_default_branch":
+		return value == "false"
+	}
+	if strings.HasPrefix(key, "acp.") {
+		return true
+	}
+	field, err := FindFieldByTOMLKey(reflect.ValueOf(repo).Elem(), key)
+	if err != nil {
+		return false
+	}
+	switch field.Kind() {
+	case reflect.String:
+		return strings.TrimSpace(value) != ""
+	case reflect.Slice, reflect.Map:
+		return field.Len() > 0
+	case reflect.Int, reflect.Int64:
+		return field.Int() != 0
+	default:
+		return true // Includes pointers explicitly set to zero or false.
+	}
+}
+
+func projectValue(p ProjectConfig, key string) string {
+	switch {
+	case key == "review_model" || strings.HasPrefix(key, "review_model_"):
+		return strings.TrimSpace(p.ReviewModel)
+	case key == "review_reasoning":
+		return strings.TrimSpace(p.ReviewReasoning)
+	case key == "ci.synthesis_model":
+		return strings.TrimSpace(p.SynthesisModel)
+	}
+	return ""
+}
+
+func localValue(global *Config, repo *RepoConfig, key, value string) (string, string) {
+	var merged any
+	switch key {
+	case "hooks":
+		if len(global.Hooks) > 0 {
+			merged = slices.Concat(global.Hooks, repo.Hooks)
+		}
+	case "experiments":
+		if len(global.Experiments) > 0 {
+			if defs, err := mergeExperimentDefinitions(global, repo); err == nil {
+				merged = defs
+			}
+		}
+	case "review.types", "review.subagents", "review.panels":
+		review := MergeReviewConfig(repo.Review, global.Review)
+		switch key {
+		case "review.types":
+			if len(review.Types) > len(repo.Review.Types) {
+				merged = review.Types
+			}
+		case "review.subagents":
+			if len(review.Subagents) > len(repo.Review.Subagents) {
+				merged = review.Subagents
+			}
+		case "review.panels":
+			if len(review.Panels) > len(repo.Review.Panels) {
+				merged = review.Panels
+			}
+		}
+	}
+	if merged != nil {
+		return formatValue(reflect.ValueOf(merged)), "local+global"
+	}
+	return value, "local"
+}
+
 // MergedConfigWithOrigin returns all effective config values with their origin.
 // global is the loaded global config (already has defaults applied by LoadGlobal).
 // repo is the loaded repo config (nil if no .roborev.toml).
@@ -322,20 +402,46 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 
 	var result []KeyValueOrigin
 	for _, kv := range globalKVs {
-		// Check if repo explicitly sets this key (via raw TOML presence)
-		if IsKeyInTOMLFile(rawRepo, kv.Key) {
-			result = append(result, KeyValueOrigin{Key: kv.Key, Value: repoValMap[kv.Key], Origin: "local"})
+		key, value := kv.Key, kv.Value
+		origin, show := determineOrigin(key, value, defaultMap[key], rawGlobal)
+		project := projectValue(global.project, key)
+		acpKey, acp := acpAgentTableKey(key)
+		switch {
+		case key == "exclude_patterns":
+			var local []string
+			if repo != nil {
+				local = mergePatterns(repo.ExcludePatterns, nil)
+			}
+			patterns := mergePatterns(local, global.ExcludePatterns)
+			if len(local) > 0 {
+				origin = "local"
+				if len(patterns) > len(local) {
+					origin = "local+global"
+				}
+			} else if !show {
+				continue
+			}
+			value = strings.Join(patterns, ",")
+		case repo != nil && IsKeyInTOMLFile(rawRepo, key) && overridesGlobal(repo, key, repoValMap[key]):
+			value, origin = localValue(global, repo, key, repoValMap[key])
+		case acp && IsKeyInTOMLFile(rawRepo, acpKey):
+			// Local ACP tables replace the whole agent, including omitted fields.
+			continue
+		case project != "" && (show || !strings.HasPrefix(key, "review_model_")):
+			value, origin = project, "project"
+		case (key == "tui.filter_repo" || key == "tui.filter_branch") && value == "":
+			value, origin = "true", "default"
+		case key == "review_reasoning" && strings.TrimSpace(value) == "":
+			origin = "default"
+		case !show:
 			continue
 		}
-		// A repo ACP table replaces the complete same-name global entry, so
-		// omitted fields must not leak through from the global agent.
-		if acpAgentKey, ok := acpAgentTableKey(kv.Key); ok && IsKeyInTOMLFile(rawRepo, acpAgentKey) {
-			continue
+		if key == "review_reasoning" {
+			if resolved, err := ResolveReviewReasoningFromConfig("", repo, global); err == nil {
+				value = resolved
+			}
 		}
-
-		if origin, ok := determineOrigin(kv.Key, kv.Value, defaultMap[kv.Key], rawGlobal); ok {
-			result = append(result, KeyValueOrigin{Key: kv.Key, Value: kv.Value, Origin: origin})
-		}
+		result = append(result, KeyValueOrigin{Key: key, Value: value, Origin: origin})
 	}
 
 	// Add repo-only keys not in global (e.g., "agent", "review_guidelines")

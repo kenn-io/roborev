@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -14,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/prompt"
 )
 
 // configScope represents which configuration source to read/write.
@@ -165,7 +167,7 @@ func hasGitDirMetadata(gitPath string) (bool, error) {
 }
 
 // getValueForScope retrieves a single config key value from the appropriate scope.
-func getValueForScope(resolver RepoResolver, key string, scope configScope) (string, error) {
+func getValueForScope(ctx context.Context, resolver RepoResolver, key string, scope configScope) (string, error) {
 	switch scope {
 	case scopeGlobal:
 		cfg, err := loadClientConfig()
@@ -208,55 +210,24 @@ func getValueForScope(resolver RepoResolver, key string, scope configScope) (str
 		if !config.IsValidKey(key) {
 			return "", fmt.Errorf("unknown config key: %q", key)
 		}
-		// Try local first, then global
-		repoPath, err := repoRoot(resolver)
+		rows, rawRepo, err := loadMergedConfig(ctx, resolver)
 		if err != nil {
-			return "", fmt.Errorf("determine repository root: %w", err)
+			return "", err
 		}
-		if repoPath != "" {
-			raw, err := config.LoadRawRepo(repoPath)
-			if err != nil {
-				return "", fmt.Errorf("load repo config: %w", err)
+		for _, row := range rows {
+			if row.Key == key {
+				return row.Value, nil
 			}
-			if raw != nil {
-				if config.IsKeyInTOMLFile(raw, key) {
-					repoCfg, err := config.LoadRepoConfig(repoPath)
-					if err != nil {
-						return "", fmt.Errorf("load repo config: %w", err)
-					}
-					val, err := config.GetConfigValue(repoCfg, key)
-					if err != nil {
-						return "", err
-					}
-					return val, nil
-				}
-
-				parts := strings.SplitN(key, ".", 3)
-				if len(parts) == 3 && parts[0] == "acp" &&
-					config.IsKeyInTOMLFile(raw, strings.Join(parts[:2], ".")) {
-					return "", fmt.Errorf("key %q is not set in local config", key)
-				}
-			}
-		}
-		// Key not found in local config — check if it's a repo-only key
-		if !config.IsGlobalKey(key) {
-			return "", fmt.Errorf("key %q is not set in local config", key)
-		}
-		cfg, err := loadClientConfig()
-		if err != nil {
-			return "", fmt.Errorf("load global config: %w", err)
 		}
 		parts := strings.SplitN(key, ".", 3)
-		if (len(parts) == 3 && parts[0] == "acp") || strings.HasPrefix(key, "budget.agent_costs.") {
-			raw, err := config.LoadRawGlobal()
-			if err != nil {
-				return "", fmt.Errorf("load global config: %w", err)
-			}
-			if raw == nil || !config.IsKeyInTOMLFile(raw, key) {
-				return "", fmt.Errorf("key %q is not set in global config", key)
-			}
+		acp := len(parts) == 3 && parts[0] == "acp"
+		if !config.IsGlobalKey(key) || (acp && config.IsKeyInTOMLFile(rawRepo, strings.Join(parts[:2], "."))) {
+			return "", fmt.Errorf("key %q is not set in local config", key)
 		}
-		return config.GetConfigValue(cfg, key)
+		if acp || strings.HasPrefix(key, "budget.agent_costs.") {
+			return "", fmt.Errorf("key %q is not set in global config", key)
+		}
+		return config.GetConfigValue(&config.Config{}, key)
 	}
 }
 
@@ -412,7 +383,7 @@ func configGetCmd() *cobra.Command {
 			if !config.IsValidKey(args[0]) {
 				return withHint(invalidValue(fmt.Errorf("unknown config key: %q", args[0])), "inspect configured keys with 'roborev config list'; see 'roborev config set --help' for key examples")
 			}
-			val, err := getValueForScope(defaultRepoResolver{ctx: cmd.Context()}, args[0], scope)
+			val, err := getValueForScope(cmd.Context(), defaultRepoResolver{ctx: cmd.Context()}, args[0], scope)
 			if err != nil {
 				return err
 			}
@@ -488,13 +459,13 @@ func configListCmd() *cobra.Command {
 			case scopeLocal:
 				return listLocalConfig(defaultRepoResolver{ctx: cmd.Context()})
 			default:
-				return listMergedConfig(defaultRepoResolver{ctx: cmd.Context()}, showOrigin)
+				return listMergedConfig(cmd.Context(), defaultRepoResolver{ctx: cmd.Context()}, showOrigin)
 			}
 		},
 	}
 	cmd.Flags().BoolVar(&globalFlag, "global", false, "list global config only")
 	cmd.Flags().BoolVar(&localFlag, "local", false, "list local repo config only")
-	cmd.Flags().BoolVar(&showOrigin, "show-origin", false, "show where each value comes from (global/local/default)")
+	cmd.Flags().BoolVar(&showOrigin, "show-origin", false, "show where each value comes from (local/project/global/default/local+global)")
 
 	return cmd
 }
@@ -532,10 +503,10 @@ func listLocalConfig(resolver RepoResolver) error {
 	return nil
 }
 
-func listMergedConfig(resolver RepoResolver, showOrigin bool) error {
+func loadMergedConfig(ctx context.Context, resolver RepoResolver) ([]config.KeyValueOrigin, map[string]any, error) {
 	cfg, err := loadClientConfig()
 	if err != nil {
-		return fmt.Errorf("load global config: %w", err)
+		return nil, nil, fmt.Errorf("load global config: %w", err)
 	}
 	rawGlobal, _ := config.LoadRawGlobal()
 
@@ -543,20 +514,52 @@ func listMergedConfig(resolver RepoResolver, showOrigin bool) error {
 	var rawRepo map[string]any
 	repoPath, err := repoRoot(resolver)
 	if err != nil {
-		return fmt.Errorf("determine repository root: %w", err)
+		return nil, nil, fmt.Errorf("determine repository root: %w", err)
 	}
 	if repoPath != "" {
 		repoCfg, err = config.LoadRepoConfig(repoPath)
 		if err != nil {
-			return fmt.Errorf("load repo config: %w", err)
+			return nil, nil, fmt.Errorf("load repo config: %w", err)
 		}
 		rawRepo, err = config.LoadRawRepo(repoPath)
 		if err != nil {
-			return fmt.Errorf("load repo config: %w", err)
+			return nil, nil, fmt.Errorf("load repo config: %w", err)
 		}
 	}
 
-	kvos := config.MergedConfigWithOrigin(cfg, repoCfg, rawGlobal, rawRepo)
+	cfg = cfg.ForRepoCtx(ctx, repoPath)
+	rows := config.MergedConfigWithOrigin(cfg, repoCfg, rawGlobal, rawRepo)
+	if repoPath != "" {
+		rows = slices.DeleteFunc(rows, func(row config.KeyValueOrigin) bool {
+			return row.Key == "review_guidelines" || row.Key == "display_name"
+		})
+		if guidelines := prompt.LoadGuidelinesLocal(repoPath, cfg); guidelines != "" {
+			origin := "local+global"
+			switch prompt.LoadGuidelinesLocal(repoPath, nil) {
+			case guidelines:
+				origin = "local"
+			case "":
+				origin = "global"
+			}
+			rows = append(rows, config.KeyValueOrigin{Key: "review_guidelines", Value: guidelines, Origin: origin})
+		}
+		if name := config.GetDisplayName(repoPath, cfg); name != "" {
+			origin := "project"
+			if repoCfg != nil && strings.TrimSpace(repoCfg.DisplayName) != "" {
+				origin = "local"
+			}
+			rows = append(rows, config.KeyValueOrigin{Key: "display_name", Value: name, Origin: origin})
+		}
+	}
+	return rows, rawRepo, nil
+}
+
+func listMergedConfig(ctx context.Context, resolver RepoResolver, showOrigin bool) error {
+	kvos, _, err := loadMergedConfig(ctx, resolver)
+	if err != nil {
+		return err
+	}
+
 	if showOrigin {
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		for _, kvo := range kvos {

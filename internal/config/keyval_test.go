@@ -758,3 +758,68 @@ func TestCIConfigSkipDraftsKeys(t *testing.T) {
 	_, err := GetConfigValue(&RepoConfig{}, "ci.skip_drafts")
 	assert.Error(t, err)
 }
+
+func TestMergedConfigWithOriginInheritance(t *testing.T) {
+	global := DefaultConfig()
+	assertOrigins(t, MergedConfigWithOrigin(global, nil, nil, nil), map[string]expectedOrigin{
+		"review_reasoning": {"thorough", "default"},
+	})
+	global.project = ProjectConfig{ReviewModel: " project ", SynthesisModel: " synthesis "}
+	global.ReviewModelHigh = "base"
+	global.AutoDesignReview.ClassifierTimeoutSeconds = 12
+	global.SessionContext.Mode = "on"
+	global.CI.ReviewDefaultBranch = true
+	global.ExcludePatterns = []string{"global"}
+	repo := &RepoConfig{ReviewReasoning: " HIGH ", ReviewContextCount: new(0)}
+	repo.Schedule.Enabled = new(false)
+	repo.SessionContext.Mode = "on"
+	repo.CI.ReviewDefaultBranch = new(true)
+	raw := map[string]any{
+		"review_reasoning": " HIGH ", "review_context_count": 0, "exclude_patterns": []string{},
+		"post_commit_quiet_period": "", "post_commit_batch_size": 0, "reuse_review_session_lookback": 0,
+		"fix_commit_author": "", "fix_commit_co_authored_by": []string{},
+		"schedule":           map[string]any{"enabled": false, "types": []string{}, "paths": []string{}},
+		"auto_design_review": map[string]any{"classifier_timeout_seconds": 0, "trigger_paths": []string{}, "skip_paths": []string{}, "trigger_message_patterns": []string{}, "skip_message_patterns": []string{}},
+		"session_context":    map[string]any{"mode": "on"},
+		"ci":                 map[string]any{"review_default_branch": true},
+	}
+	want := map[string]expectedOrigin{
+		"review_model_high": {"project", "project"}, "ci.synthesis_model": {"synthesis", "project"},
+		"review_reasoning": {"high", "local"}, "review_context_count": {"0", "local"},
+		"schedule.enabled": {"false", "local"}, "exclude_patterns": {"global", "global"},
+		"auto_design_review.classifier_timeout_seconds": {"12", "global"},
+		"session_context.mode":                          {"on", "global"}, "ci.review_default_branch": {"true", "global"},
+		"post_commit_batch_size": {"0", "local"}, "reuse_review_session_lookback": {"0", "local"},
+	}
+	for _, key := range []string{"post_commit_quiet_period", "fix_commit_author", "fix_commit_co_authored_by", "schedule.types", "schedule.paths", "auto_design_review.trigger_paths", "auto_design_review.skip_paths", "auto_design_review.trigger_message_patterns", "auto_design_review.skip_message_patterns"} {
+		want[key] = expectedOrigin{"", "local"}
+	}
+	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), want)
+	repo.SessionContext.Mode = "off"
+	repo.CI.ReviewDefaultBranch = new(false)
+	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+		"session_context.mode": {"off", "local"}, "ci.review_default_branch": {"false", "local"},
+	})
+}
+
+func TestMergedConfigWithOriginAdditive(t *testing.T) {
+	global := DefaultConfig()
+	repo := &RepoConfig{}
+	for name, review := range map[string]*ReviewConfig{"base": &global.Review, "extra": &repo.Review} {
+		review.Types = map[string]ReviewTypeSpec{name: {}}
+		review.Panels = map[string]PanelSpec{name: {}}
+		review.Subagents = map[string]SubagentSpec{name: {}}
+	}
+	global.Hooks = []HookConfig{{Command: "base"}}
+	repo.Hooks = []HookConfig{{Command: "extra"}}
+	def := testExpDef(false, 0.5, map[string]any{"reuse_review_session": true})
+	global.Experiments = map[string]ExperimentDefinition{"base": def}
+	repo.Experiments = map[string]ExperimentDefinition{"extra": def}
+	raw := map[string]any{"hooks": true, "experiments": true, "review": map[string]any{"types": true, "panels": true, "subagents": true}}
+	rows := toOriginMap(MergedConfigWithOrigin(global, repo, nil, raw))
+	for _, key := range []string{"hooks", "experiments", "review.types", "review.panels", "review.subagents"} {
+		assert.Equal(t, "local+global", rows[key].Origin, key)
+		assert.Contains(t, rows[key].Value, "base", key)
+		assert.Contains(t, rows[key].Value, "extra", key)
+	}
+}
