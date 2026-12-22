@@ -82,6 +82,9 @@ Examples:
 				// A numeric ref can also be a Git object.
 				if root, err := gitrepo.Root(ctx, "."); err == nil {
 					repoPath = root
+					if mainRoot, err := gitrepo.MainRoot(ctx, root); err == nil {
+						repoPath = mainRoot
+					}
 					if resolved, err := gitrepo.Resolve(ctx, root, ref); err == nil {
 						sha = resolved
 					}

@@ -261,4 +261,12 @@ func TestCommentCheckout(t *testing.T) {
 	cmd := commentCmd()
 	cmd.SetArgs([]string{"HEAD", "after"})
 	require.EqualError(t, cmd.Execute(), "failed to add comment: use roborev job comment --job <id>")
+
+	wt := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "--detach", wt, "HEAD")
+	repo.CommitFile("file", "updated", "advance main")
+	t.Chdir(wt)
+	cmd = commentCmd()
+	cmd.SetArgs([]string{"HEAD", "after"})
+	require.EqualError(t, cmd.Execute(), "failed to add comment: use roborev job comment --job <id>")
 }
