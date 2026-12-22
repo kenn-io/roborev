@@ -101,8 +101,8 @@ next_cursor value from a previous export to resume strictly after that position.
 still apply. Every non-empty export includes next_cursor; truncated means more
 matching rows are available immediately.
 
-An empty --since, --until, or --updated-since, or a --since later than --until,
-is an error.
+An empty --since, --until, --updated-since, --repo, or --project, or a --since
+later than --until, is an error.
 
 A cursor that can no longer resume exits with code 3: it is from another
 database, or its review was rerun or removed. Discard it and backfill with
@@ -132,7 +132,7 @@ unstructured Markdown reviews).`),
 			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
 				return errors.New("invalid export cursor: empty value")
 			}
-			if err := rejectEmptyExportBounds(cmd, "since", "until", "updated-since"); err != nil {
+			if err := rejectEmptyExportValues(cmd, "since", "until", "updated-since", "repo", "project"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
@@ -170,9 +170,9 @@ unstructured Markdown reviews).`),
 	return cmd
 }
 
-// rejectEmptyExportBounds stops an explicit empty time bound, such as one read
-// from an unset shell variable, from widening the export.
-func rejectEmptyExportBounds(cmd *cobra.Command, names ...string) error {
+// rejectEmptyExportValues stops an explicit empty time bound or filter, such as
+// one read from an unset shell variable, from widening the export.
+func rejectEmptyExportValues(cmd *cobra.Command, names ...string) error {
 	for _, name := range names {
 		flag := cmd.Flags().Lookup(name)
 		if flag.Changed && strings.TrimSpace(flag.Value.String()) == "" {
