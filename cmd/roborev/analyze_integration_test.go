@@ -267,3 +267,31 @@ func TestAnalyzeFixQueuedBranch(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzeFixUncommitted(t *testing.T) {
+	for _, mode := range []string{"single", "quiet per-file"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			t.Chdir(repo.Dir)
+			ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
+			daemonFromHandler(t, ts.Config.Handler)
+			calls := 0
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "edit-only", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				calls++
+				repo.WriteFiles(map[string]string{"main.go": "package main\n// fixed\n"})
+				return "Done", nil
+			}})
+			cmd := analyzeCmd()
+			args := []string{"refactor", "--fix", "--agent", "test", "--fix-agent", "edit-only", "main.go"}
+			if mode == "quiet per-file" {
+				args = append(args, "--quiet", "--per-file")
+			}
+			cmd.SetArgs(args)
+			err := cmd.ExecuteContext(t.Context())
+			assert.ErrorContains(t, err, "not committed")
+			assert.Equal(t, 2, calls)
+			assert.Zero(t, state.Closes())
+		})
+	}
+}

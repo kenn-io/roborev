@@ -644,31 +644,27 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 				// Check again if commit was created
 				headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-				if err == nil && headFinal != headAfter {
+				if err == nil && headFinal != headBefore {
 					commitCreated = true
 				}
 			}
 		}
 	}
 
-	if !opts.quiet {
-		if !canVerifyCommits {
-			// Couldn't verify commits, don't report on commit status
-		} else if commitCreated {
-			cmd.Println("\nChanges committed successfully.")
-		} else {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
-				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
-			} else if err == nil {
-				cmd.Println("\nNo changes were made by the fix agent.")
-			}
+	if canVerifyCommits && !commitCreated {
+		hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
+		if err == nil && hasChanges {
+			return errors.New("changes were not committed; review and commit them manually")
+		}
+		if err == nil && !opts.quiet {
+			cmd.Println("\nNo changes were made by the fix agent.")
 		}
 	}
 
 	// Ensure the fix commit gets a review enqueued
 	if commitCreated {
 		if !opts.quiet {
+			cmd.Println("\nChanges committed successfully.")
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
 		if head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD"); err == nil {
