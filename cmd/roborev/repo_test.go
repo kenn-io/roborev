@@ -460,18 +460,37 @@ func TestRepoNestedStoredPath(t *testing.T) {
 	require.NoError(t, err)
 	nested := filepath.Join(root, "component")
 	require.NoError(t, os.Mkdir(nested, 0755))
+	t.Chdir(root)
 	for _, tc := range []struct {
 		name, missing, want string
+		args                []string
 	}{
-		{"conflict", "", ""},
-		{"subdirectory", nested, root},
-		{"untracked parent", root, nested},
+		{"conflict", "", "", []string{"rename", nested, "retired"}},
+		{"relative rename", "", "", []string{"rename", "./component", "retired"}},
+		{"move", "", "", []string{"move", "component", root}},
+		{"delete", "", "", []string{"delete", "--cascade", "--yes", "."}},
+		{"merge", "", "", []string{"merge", "--yes", nested, root}},
+		{"subdirectory", nested, root, []string{"rename", nested, "retired"}},
+		{"untracked parent", root, nested, []string{"rename", nested, "retired"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "delete" {
+				t.Chdir(nested)
+			}
 			var renamed string
+			unexpected := func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected mutation: %s", r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+			}
 			NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+				"/api/repos/move":   unexpected,
+				"/api/repos/delete": unexpected,
+				"/api/repos/merge":  unexpected,
 				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 					path := r.URL.Query().Get("identifier")
+					if tc.missing == nested {
+						assert.Equal(t, nested, path)
+					}
 					assert.Equal(t, "true", r.URL.Query().Get("by_path"))
 					if path == tc.missing {
 						w.Header().Set("Content-Type", "application/problem+json")
@@ -495,7 +514,7 @@ func TestRepoNestedStoredPath(t *testing.T) {
 				},
 			}})
 			command := repoCmd()
-			command.SetArgs([]string{"rename", nested, "retired"})
+			command.SetArgs(tc.args)
 			err := command.Execute()
 			if tc.want == "" {
 				require.ErrorContains(t, err, fmt.Sprintf("temporarily rename %s on disk", nested))

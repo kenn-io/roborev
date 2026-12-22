@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,29 +44,38 @@ func resolveRepoIdentifier(ctx context.Context, identifier string) string {
 }
 
 func getManagedRepo(ctx context.Context, api *roborevclient.Client, arg string) (*generated.GetRepoResponse, error) {
-	return lookupRepo(ctx, api, arg, resolveRepoIdentifier(ctx, arg))
+	root := resolveRepoIdentifier(ctx, arg)
+	if exact, err := lookupRepo(ctx, api, arg, root); err != nil || exact != nil {
+		return exact, err
+	}
+	return fetchManagedRepo(ctx, api, root)
 }
 
+func fetchManagedRepo(ctx context.Context, api *roborevclient.Client, identifier string) (*generated.GetRepoResponse, error) {
+	return api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
+	})
+}
+
+// lookupRepo returns nil when the caller should use the resolved identifier.
 // A retired checkout can become an ordinary subdirectory of another repository.
 func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
-	get := func(identifier string) (*generated.GetRepoResponse, error) {
-		return api.GetRepo(ctx, &generated.GetRepoRequestOptions{
-			Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
-		})
+	if !filepath.IsAbs(root) {
+		return nil, nil
 	}
-	if !filepath.IsAbs(arg) || filepath.Clean(arg) == root {
-		return get(root)
+	path, err := filepath.Abs(arg)
+	if err != nil || path == root {
+		return nil, err
 	}
-
-	exact, err := get(filepath.Clean(arg))
-	if repoNotFound(err) {
-		return get(root)
+	exact, err := fetchManagedRepo(ctx, api, path)
+	if daemonNotFound(err) {
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	enclosing, err := get(root)
-	if repoNotFound(err) {
+	enclosing, err := fetchManagedRepo(ctx, api, root)
+	if daemonNotFound(err) {
 		return exact, nil
 	}
 	if err != nil {
@@ -82,11 +90,6 @@ func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string
 			enclosing.Repo.Name, enclosing.Repo.RootPath)
 	}
 	return exact, nil
-}
-
-func repoNotFound(err error) bool {
-	var status interface{ StatusCode() int }
-	return errors.As(err, &status) && status.StatusCode() == http.StatusNotFound
 }
 
 // resolvePathToGitRoot resolves a filesystem path to its git repository root.
@@ -311,11 +314,11 @@ Examples:
 			}
 
 			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
-			if filepath.IsAbs(args[0]) && filepath.Clean(args[0]) != identifier {
-				stats, err := lookupRepo(cmd.Context(), api, args[0], identifier)
-				if err != nil {
-					return daemonRequestError("get repository", err)
-				}
+			stats, err := lookupRepo(cmd.Context(), api, args[0], identifier)
+			if err != nil {
+				return daemonRequestError("get repository", err)
+			}
+			if stats != nil {
 				identifier = stats.Repo.RootPath
 			}
 			result, err := api.RenameRepo(cmd.Context(), &generated.RenameRepoRequestOptions{
