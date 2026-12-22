@@ -179,7 +179,8 @@ When combined with `--per-file`, files are analyzed and fixed sequentially:
 roborev analyze complexity --per-file --fix 'internal/storage/*.go'
 ```
 
-If an analysis or fix fails, roborev continues with the remaining files and exits nonzero, even with `--quiet`.
+If an analysis or fix fails, roborev continues with the remaining files and
+exits nonzero, even with `--quiet`.
 
 ### Separately with `roborev fix`
 
