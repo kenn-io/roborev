@@ -2255,7 +2255,7 @@ retrying.
 
 Before you run a snippet below that writes a service file, check that
 `command -v roborev` prints an absolute path, one that starts with `/`. Spaces
-in the path are fine, but special characters such as `&`, `<`, `%`, `"`, and `\`
+in the path are fine, but special characters such as `&`, `<`, `%`, `"`, `'`, and `\`
 can break the service file.
 
 **macOS (launchd):**
