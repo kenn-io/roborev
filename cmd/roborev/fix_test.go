@@ -2547,7 +2547,7 @@ func TestRunFixList(t *testing.T) {
 				JobType:      storage.JobTypeTask,
 				OutputPrefix: prefix,
 			}}).
-			WithReview(43, prefix+"**CODE SMELLS:**\n\nExtract the parsing helper.").
+			WithReview(43, prefix+"**Unchecked error in save() loses data**\n\nReturn it.").
 			Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
@@ -2557,7 +2557,7 @@ func TestRunFixList(t *testing.T) {
 
 		assert.Contains(t, out, "Analysis: refactor\n")
 		assert.Contains(t, out, "Files:    a.go, pkg/b.go\n")
-		assert.Contains(t, out, "Summary:  Extract the parsing helper.\n")
+		assert.Contains(t, out, "Summary:  **Unchecked error in save() loses data**\n")
 		assert.NotContains(t, out, "Git Ref:")
 	})
 

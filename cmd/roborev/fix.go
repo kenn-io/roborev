@@ -993,22 +993,6 @@ func analysisPrefixFiles(prefix string) []string {
 	return files
 }
 
-// withoutBoldLabels drops lines that are only a bold label, such as
-// "**CODE SMELLS:**", so a summary starts at what the label introduces.
-func withoutBoldLabels(s string) string {
-	var lines []string
-	for line := range strings.SplitSeq(s, "\n") {
-		label := strings.TrimPrefix(strings.TrimSpace(line), "- ")
-		label = strings.TrimSuffix(label, ":")
-		if len(label) > 4 && strings.HasPrefix(label, "**") &&
-			strings.HasSuffix(label, "**") && strings.Count(label, "**") == 2 {
-			continue
-		}
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "\n")
-}
-
 // runFixList prints open jobs with detailed information without running any agent.
 func runFixList(
 	cmd *cobra.Command,
@@ -1084,7 +1068,7 @@ func runFixList(
 		output := review.Output
 		if isAnalysis {
 			// The output prefix is a header, not a finding.
-			output = withoutBoldLabels(strings.TrimPrefix(output, job.OutputPrefix))
+			output = strings.TrimPrefix(output, job.OutputPrefix)
 		}
 		summary := firstLine(output)
 		if summary != "" {
