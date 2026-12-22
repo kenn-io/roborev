@@ -213,3 +213,7 @@ upstream source, a protocol requirement, or a measured failure. Do not
 recommend a limit without that evidence, and do not report memory use alone
 as a defect; preserving complete requested data is the default.
 """
+
+[ci]
+panel = "ci_astra"
+label = true
