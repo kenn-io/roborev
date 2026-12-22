@@ -529,6 +529,12 @@ func foundSessionUsage(payload SessionUsagePayload) (*Usage, error) {
 	return usage, err
 }
 
+// ValidateEndpoint checks the usage URL without making a request.
+func ValidateEndpoint(endpoint string) error {
+	_, err := expandEndpoint(endpoint, "example")
+	return err
+}
+
 func expandEndpoint(template, sessionID string) (string, error) {
 	const placeholder = "{session_id}"
 	if !strings.Contains(template, placeholder) {
@@ -537,10 +543,22 @@ func expandEndpoint(template, sessionID string) (string, error) {
 	endpoint := strings.ReplaceAll(
 		template, placeholder, url.PathEscape(sessionID),
 	)
-	if _, err := url.ParseRequestURI(endpoint); err != nil {
+	if err := checkRequestURL(endpoint); err != nil {
 		return "", fmt.Errorf("usage endpoint URL: %w", err)
 	}
 	return endpoint, nil
+}
+
+// checkRequestURL reports whether an HTTP client can send a request to rawURL.
+func checkRequestURL(rawURL string) error {
+	u, err := url.ParseRequestURI(rawURL)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("must be an http or https URL with a host, got %q", rawURL)
+	}
+	return nil
 }
 
 // UsageFromSessionPayload validates an AgentsView session-usage payload

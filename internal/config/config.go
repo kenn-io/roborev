@@ -2338,14 +2338,22 @@ func loadRepoConfigFile(path string) (*RepoConfig, error) {
 // after a quota/session-limit error. Provider reset hints may shorten this
 // value, but daemon scheduling must not lengthen beyond operator config.
 func ResolveAgentQuotaCooldown(globalCfg *Config) time.Duration {
-	if globalCfg == nil || strings.TrimSpace(globalCfg.AgentQuotaCooldown) == "" {
-		return DefaultAgentQuotaCooldown
-	}
-	d, err := time.ParseDuration(globalCfg.AgentQuotaCooldown)
-	if err != nil || d <= 0 {
+	d, err := parseAgentQuotaCooldown(globalCfg)
+	if err != nil {
 		return DefaultAgentQuotaCooldown
 	}
 	return d
+}
+
+func parseAgentQuotaCooldown(globalCfg *Config) (time.Duration, error) {
+	if globalCfg == nil || strings.TrimSpace(globalCfg.AgentQuotaCooldown) == "" {
+		return DefaultAgentQuotaCooldown, nil
+	}
+	d, err := time.ParseDuration(globalCfg.AgentQuotaCooldown)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("agent_quota_cooldown must be a positive duration such as \"30m\", got %q", globalCfg.AgentQuotaCooldown)
+	}
+	return d, nil
 }
 
 // ResolveIsolateReviews returns whether committed reviews use daemon-owned

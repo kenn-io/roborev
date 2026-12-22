@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,7 +16,9 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
+	"go.kenn.io/roborev/internal/tokens"
 )
 
 // configScope represents which configuration source to read/write.
@@ -259,7 +262,7 @@ func configValidateCmd() *cobra.Command {
 				return usageErr(cmd, err)
 			}
 			if err := validateConfigForScope(
-				defaultRepoResolver{ctx: cmd.Context()}, scope,
+				defaultRepoResolver{ctx: cmd.Context()}, scope, cmd.ErrOrStderr(),
 			); err != nil {
 				return err
 			}
@@ -273,7 +276,7 @@ func configValidateCmd() *cobra.Command {
 	return cmd
 }
 
-func validateConfigForScope(resolver RepoResolver, scope configScope) error {
+func validateConfigForScope(resolver RepoResolver, scope configScope, warnings io.Writer) error {
 	switch scope {
 	case scopeGlobal:
 		globalCfg, err := config.LoadGlobalFrom(config.GlobalConfigPath())
@@ -291,7 +294,7 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 		); err != nil {
 			return fmt.Errorf("validate global config: %w", err)
 		}
-		return nil
+		return checkSettings(warnings, "", nil, globalCfg)
 
 	case scopeLocal:
 		repoPath, err := requireRepoRoot(resolver)
@@ -319,7 +322,7 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 		); err != nil {
 			return fmt.Errorf("validate local config: %w", err)
 		}
-		return nil
+		return checkSettings(warnings, repoPath, repoCfg, nil)
 
 	default:
 		globalCfg, err := config.LoadGlobalFrom(config.GlobalConfigPath())
@@ -355,8 +358,90 @@ func validateConfigForScope(resolver RepoResolver, scope configScope) error {
 		); err != nil {
 			return fmt.Errorf("validate merged config: %w", err)
 		}
+		return checkSettings(warnings, repoPath, repoCfg, globalCfg)
+	}
+}
+
+func checkSettings(warnings io.Writer, repoPath string, repo *config.RepoConfig, global *config.Config) error {
+	warn := func(path string, keys []string) {
+		if len(keys) > 0 {
+			fmt.Fprintf(warnings, "Warning: %s: %s\n", unknownKeysCheck("", path, keys).Summary, strings.Join(keys, ", "))
+		}
+	}
+	if global != nil {
+		path := config.GlobalConfigPath()
+		warn(path, ignoredGlobalKeys(path, global))
+		if err := checkGlobalValues(global); err != nil {
+			return err
+		}
+	}
+	if repo != nil {
+		keys, _ := config.UnknownRepoKeys(repoPath)
+		warn(config.RepoConfigPath(repoPath), keys)
+		if err := config.CheckRepoSettings(repo); err != nil {
+			return fmt.Errorf("validate local config: %w", err)
+		}
+	}
+	if err := checkRepoSnapshotDir(repoPath); err != nil {
+		return err
+	}
+	if global != nil && repoPath != "" {
+		var local config.ScheduleConfig
+		if repo != nil {
+			local = repo.Schedule
+		}
+		if _, err := config.ResolveSchedule(global.Schedule, local); err != nil {
+			return err
+		}
+	}
+	return prompt.CheckCustomReviewTypes(repoPath, repo, global)
+}
+
+// checkRepoSnapshotDir applies even without a .roborev.toml, since reviews
+// then use the default snapshot directory. repoPath is empty outside a repo.
+func checkRepoSnapshotDir(repoPath string) error {
+	if repoPath == "" {
 		return nil
 	}
+	return checkSnapshotDir(repoPath)
+}
+
+// checkSnapshotDir checks that reviews can use the repo's snapshot directory.
+func checkSnapshotDir(repoPath string) error {
+	dir, err := config.ResolveSnapshotDir(repoPath)
+	if err != nil {
+		return err
+	}
+	if err := git.ValidateRepoLocalPathNoSymlinks(repoPath, dir); err != nil {
+		return err
+	}
+	if err := git.EnsureNoTrackedFilesUnder(repoPath, dir); err != nil {
+		return err
+	}
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("snapshot_dir: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("snapshot_dir is not a directory: %s", dir)
+	}
+	return nil
+}
+
+// checkGlobalValues is shared by config validate and config set --global.
+func checkGlobalValues(global *config.Config) error {
+	if err := config.CheckGlobalSettings(global); err != nil {
+		return fmt.Errorf("validate global config: %w", err)
+	}
+	if global.Cost.Endpoint != "" {
+		if err := tokens.ValidateEndpoint(global.Cost.Endpoint); err != nil {
+			return fmt.Errorf("cost.endpoint: %w", err)
+		}
+	}
+	return nil
 }
 
 // structuredReviewExperimentCheck applies the custom review type agent check
@@ -709,7 +794,7 @@ func validateGlobalKey(key, value string) error {
 	if err := cfg.ValidateValues(); err != nil {
 		return err
 	}
-	return checkAutoDesignHeuristics(key, config.ResolveGlobalAutoDesignHeuristics(cfg))
+	return assignmentError(key, checkGlobalValues(cfg))
 }
 
 func validateRepoKey(key, value string) error {
@@ -724,13 +809,13 @@ func validateRepoKey(key, value string) error {
 	if err := config.ValidateAgentReferences(repoCfg); err != nil {
 		return err
 	}
-	return checkAutoDesignHeuristics(key, config.AutoDesignHeuristicsFromConfig(repoCfg, nil))
+	return assignmentError(key, config.CheckRepoSettings(repoCfg))
 }
 
-// checkAutoDesignHeuristics validates heuristics built from defaults plus the
-// assignment, so any failure belongs to key.
-func checkAutoDesignHeuristics(key string, heuristics config.AutoDesignHeuristics) error {
-	if err := heuristics.Validate(); err != nil {
+// assignmentError names key in err. The checked config holds only defaults plus
+// the assignment, so any failure belongs to key.
+func assignmentError(key string, err error) error {
+	if err != nil {
 		return fmt.Errorf("%s: %w", key, err)
 	}
 	return nil
