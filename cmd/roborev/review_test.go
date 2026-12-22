@@ -728,9 +728,9 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 		{[]string{"--branch", "--dirty"}, "cannot use --branch with --dirty"},
 		{[]string{"HEAD", "HEAD", "missing"}, "<start> <end>"},
 		{[]string{"--dirty", "HEAD"}, "cannot specify commits with --dirty"},
-		{[]string{"--since="}, "--since cannot be empty"},
-		{[]string{"--branch="}, "--branch cannot be empty"},
-		{[]string{"HEAD", "HEAD~1"}, "empty review range"},
+		{[]string{"--since="}, "--since requires a commit"},
+		{[]string{"--branch="}, "--branch= requires a branch name"},
+		{[]string{"HEAD", "HEAD~1"}, "no commits in range HEAD to HEAD~1"},
 	} {
 		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, tc.args...)...)
 		require.ErrorContains(t, err, tc.want)

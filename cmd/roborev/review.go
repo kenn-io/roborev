@@ -161,16 +161,16 @@ Examples:
 			}
 
 			if len(args) > 2 {
-				return usageErr(cmd, fmt.Errorf("expected at most two commits; use roborev review <start> <end> for an inclusive range"))
+				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
 			}
 			if dirty && len(args) > 0 {
 				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
 			}
 			if cmd.Flags().Changed("since") && since == "" {
-				return usageErr(cmd, fmt.Errorf("--since cannot be empty"))
+				return usageErr(cmd, fmt.Errorf("--since requires a commit"))
 			}
 			if cmd.Flags().Changed("branch") && branch == "" {
-				return usageErr(cmd, fmt.Errorf("--branch cannot be empty"))
+				return usageErr(cmd, fmt.Errorf("--branch= requires a branch name (to review the current branch, use --branch)"))
 			}
 
 			// Validate mutually exclusive options
@@ -227,7 +227,7 @@ Examples:
 					return err
 				}
 				if len(commits) == 0 {
-					return usageErr(cmd, fmt.Errorf("empty review range: %s to %s selects no commits; check the endpoint order", args[0], args[1]))
+					return usageErr(cmd, fmt.Errorf("no commits in range %s to %s (pass the older commit first)", args[0], args[1]))
 				}
 			}
 
