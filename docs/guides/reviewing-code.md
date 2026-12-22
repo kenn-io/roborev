@@ -69,7 +69,8 @@ the branch. You can also pass `--branch=refs/heads/release`; both reviews appear
 under `release` in your history.
 
 If you have a branch or tag named `dirty`, `roborev review dirty` reviews the
-commit it points to. To review uncommitted changes, use `roborev review --dirty`.
+commit it points to. To review uncommitted changes, use
+`roborev review --dirty`.
 
 ### How It Works
 
