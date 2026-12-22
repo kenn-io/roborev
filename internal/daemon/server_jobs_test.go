@@ -1574,7 +1574,7 @@ func TestHandleEnqueueRangeShallowBoundaryRejects(t *testing.T) {
 	}))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), "is not in this clone")
+	assert.Contains(t, w.Body.String(), "before its parent")
 }
 
 func TestJobIDQueryParsing(t *testing.T) {

@@ -2621,7 +2621,7 @@ func RootReviewBase(ctx context.Context, repoPath, sha string) (string, error) {
 		return "", err
 	}
 	if !isRoot {
-		return "", fmt.Errorf("the parent of %s is not in this clone; fetch more history (for example git fetch --deepen=1) and retry", ShortRef(sha))
+		return "", fmt.Errorf("this clone's history stops at %s, before its parent; fetch more history (for example git fetch --deepen=1) and retry", ShortRef(sha))
 	}
 	return EmptyTreeSHA, nil
 }
