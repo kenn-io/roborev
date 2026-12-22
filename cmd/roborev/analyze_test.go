@@ -437,8 +437,8 @@ func TestPerFileAnalysisFix(t *testing.T) {
 	err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{fix: true}, config.DefaultMaxPromptSize)
 
 	assert.Equal(t, int32(2), atomic.LoadInt32(&state.JobsCount))
-	assert.ErrorContains(t, err, "job 1: analysis failed")
-	assert.ErrorContains(t, err, "job 2: analysis failed")
+	assert.ErrorContains(t, err, "job 1 (a.go): analysis failed")
+	assert.ErrorContains(t, err, "job 2 (b.go): analysis failed")
 	assert.Contains(t, output.String(), "Warning: fix for job 1 failed")
 }
 

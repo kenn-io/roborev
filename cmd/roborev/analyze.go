@@ -479,7 +479,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 				cmd.Printf("\n=== Fixing job %d (%d/%d) ===\n", info.ID, i+1, len(jobInfos))
 			}
 			if err := runAnalyzeAndFix(cmd, ep, repoRoot, info.ID, analysisType, opts); err != nil {
-				errs = append(errs, fmt.Errorf("job %d: %w", info.ID, err))
+				errs = append(errs, fmt.Errorf("job %d (%s): %w", info.ID, info.File, err))
 				if !opts.quiet {
 					cmd.Printf("Warning: fix for job %d failed: %v\n", info.ID, err)
 				}

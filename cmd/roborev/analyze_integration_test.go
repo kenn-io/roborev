@@ -224,7 +224,7 @@ func TestAnalyzeFixCheckoutChange(t *testing.T) {
 				assert.Contains(t, buf.String(), "finished findings")
 				assert.ErrorContains(t, err, "not on branch")
 			} else {
-				assert.ErrorContains(t, err, "job 1:")
+				assert.ErrorContains(t, err, "job 1 (new.go):")
 				assert.ErrorContains(t, err, "not on branch")
 				if opts.quiet {
 					assert.NotContains(t, buf.String(), "Warning:")
