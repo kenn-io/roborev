@@ -2042,7 +2042,7 @@ func isBinaryContent(content []byte) bool {
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
+	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", "--ignore-submodules=all", rangeRef, "--")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)

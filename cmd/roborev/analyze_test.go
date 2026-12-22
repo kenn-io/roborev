@@ -481,6 +481,12 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 	}
 }
 
+func TestEnqueueAnalysisJobInvalidPath(t *testing.T) {
+	_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, "http://127.0.0.1:1"), "/repo", "prompt", "", "refactor", []string{"bad\xff.go"}, analyzeOptions{agentName: "test"})
+	require.ErrorContains(t, err, "UTF-8")
+	assert.ErrorContains(t, err, `bad\xff.go`)
+}
+
 func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
 	var got daemon.EnqueueRequest
 	ts, _ := newMockServer(t, MockServerOpts{
@@ -759,6 +765,12 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.CheckoutNewBranch("feature")
 		repo.Run("rm", "old.go")
 		repo.Run("commit", "-m", "remove old file")
+		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main"})
+		require.ErrorContains(t, err, "no code files changed")
+		assert.NotContains(t, err.Error(), "0 non-code files")
+
+		repo.Run("update-index", "--add", "--cacheinfo", "160000", repo.HeadSHA(), "module.go")
+		repo.Run("commit", "-m", "add submodule")
 		repo.CommitFile(" rule.go", "package changed", "add spaced name")
 		repo.CommitFile("東京.go", "package tokyo", "add Unicode name")
 		repo.Run("checkout", "main")

@@ -532,7 +532,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		return nil, fmt.Errorf("resolve analyze config: %w", err)
 	}
 
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := json.Marshal(daemon.EnqueueRequest{
 		RepoPath:          repoRoot,
 		GitRef:            label, // Use analysis type name as the TUI label
 		Branch:            branch,
@@ -546,6 +546,9 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		AnalysisFiles:     normalizeAnalysisFileList(files),
 		AnalysisCommitSHA: opts.analysisCommitSHA,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("encode analysis request for %q: %w", files, err)
+	}
 
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
@@ -1104,7 +1107,7 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	}
 
 	if len(codeFiles) == 0 {
-		return nil, "", fmt.Errorf("no code files changed on branch (found %d non-code files)", len(changedFiles))
+		return nil, "", fmt.Errorf("no code files changed on branch after excluding deletions and submodules")
 	}
 
 	if !opts.quiet && !opts.jsonOutput {
