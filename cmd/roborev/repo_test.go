@@ -459,7 +459,7 @@ func TestRepoNestedStoredPath(t *testing.T) {
 	root, err := filepath.EvalSymlinks(newTestGitRepo(t).Dir)
 	require.NoError(t, err)
 	nested := filepath.Join(root, "component")
-	require.NoError(t, os.Mkdir(nested, 0755))
+	require.NoError(t, os.Mkdir(nested, 0o755))
 	t.Chdir(root)
 	for _, tc := range []struct {
 		name, missing, want string
@@ -531,7 +531,7 @@ func TestRepoDeleteFromSymlinkedParent(t *testing.T) {
 	root, err := filepath.EvalSymlinks(newTestGitRepo(t).Dir)
 	require.NoError(t, err)
 	nested := filepath.Join(root, "component")
-	require.NoError(t, os.Mkdir(nested, 0755))
+	require.NoError(t, os.Mkdir(nested, 0o755))
 	link := filepath.Join(t.TempDir(), "outer")
 	if err := os.Symlink(root, link); err != nil {
 		t.Skip(err)
