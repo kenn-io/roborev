@@ -1136,7 +1136,7 @@ trigger_paths = []
 [future]
 custom = "keep"
 `
-	require.NoError(t, os.WriteFile(path, []byte("agent = 'codex'"+rest), 0644))
+	require.NoError(t, os.WriteFile(path, []byte("agent = 'codex'"+rest), 0o644))
 	require.NoError(t, setConfigKey(path, "agent", "test", false))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -1150,7 +1150,7 @@ custom = "keep"
 func TestSetConfigKeyInlineRepoTable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".roborev.toml")
 	const original = "auto_design_review = { enabled = true, future = 1 }\n"
-	require.NoError(t, os.WriteFile(path, []byte(original), 0644))
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o644))
 	require.NoError(t, setConfigKey(path, "auto_design_review.enabled", "false", false))
 	require.ErrorContains(t, setConfigKey(path, "auto_design_review.hook_enabled", "false", false), "would overwrite auto_design_review")
 	data, err := os.ReadFile(path)
