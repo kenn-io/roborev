@@ -1632,13 +1632,18 @@ func GetRangeDiffCtx(
 // WorkingTreeHash snapshots the index and working tree content without changing
 // the user's index or object store.
 func WorkingTreeHash(ctx context.Context, repoPath string) (string, error) {
-	repo := gitRunIn(ctx, repoPath)
-	dir, err := makeScratchDir(repo)
+	gitDir, err := ResolveGitDir(repoPath)
+	if err != nil {
+		return "", err
+	}
+	// Git never snapshots its own directory. TMPDIR may point inside the
+	// working tree.
+	dir, err := os.MkdirTemp(gitDir, "roborev-tree-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	env, err := scratchGitEnv(repo, dir)
+	env, err := scratchGitEnv(repoPath, gitDir, dir)
 	if err != nil {
 		return "", err
 	}
@@ -1646,18 +1651,8 @@ func WorkingTreeHash(ctx context.Context, repoPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	staged, err := repo("ls-files", "-s")
+	staged, err := gitRunIn(ctx, repoPath)("ls-files", "-s")
 	return tree + "\n" + staged, err
-}
-
-// makeScratchDir creates a temporary directory inside the git directory, which
-// git never snapshots. TMPDIR may point inside the working tree.
-func makeScratchDir(repo func(...string) (string, error)) (string, error) {
-	gitDir, err := repo("rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return "", err
-	}
-	return os.MkdirTemp(gitDir, "roborev-tree-")
 }
 
 // writeWorkingTree adds the working tree to the scratch index and returns its
@@ -1689,8 +1684,8 @@ func gitRunIn(ctx context.Context, repoPath string, env ...string) func(...strin
 
 // scratchGitEnv keeps git's index and new objects in dir, starting from a copy
 // of the user's index and reading existing objects from the repository.
-func scratchGitEnv(repo func(...string) (string, error), dir string) ([]string, error) {
-	objects, err := repo("rev-parse", "--path-format=absolute", "--git-path", "objects")
+func scratchGitEnv(repoPath, gitDir, dir string) ([]string, error) {
+	commonDir, err := ResolveGitCommonDir(repoPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1699,23 +1694,19 @@ func scratchGitEnv(repo func(...string) (string, error), dir string) ([]string, 
 		return nil, err
 	}
 	index := filepath.Join(dir, "index")
-	if err := copyIndex(repo, index); err != nil {
+	if err := copyIndex(filepath.Join(gitDir, "index"), index); err != nil {
 		return nil, err
 	}
 	return []string{
 		"GIT_INDEX_FILE=" + index,
 		"GIT_OBJECT_DIRECTORY=" + scratchObjects,
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(commonDir, "objects"),
 	}, nil
 }
 
-// copyIndex copies the user's index, if any, to dst. The copy keeps the
+// copyIndex copies the index at src, if any, to dst. The copy keeps the
 // original's modification time, which git uses to decide what to rehash.
-func copyIndex(repo func(...string) (string, error), dst string) error {
-	src, err := repo("rev-parse", "--path-format=absolute", "--git-path", "index")
-	if err != nil {
-		return err
-	}
+func copyIndex(src, dst string) error {
 	info, err := os.Stat(src)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
