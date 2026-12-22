@@ -51,7 +51,10 @@ enabled = true
 `, "chore: enable auto design review")
 
 	db, _ := testutil.OpenTestDBWithDir(t)
-	row, err := db.GetOrCreateRepo(repo.Path())
+	// Match the root Git reports to HTTP enqueue when TMPDIR is a symlink.
+	root, err := filepath.EvalSymlinks(repo.Path())
+	require.NoError(t, err)
+	row, err := db.GetOrCreateRepo(root)
 	require.NoError(t, err)
 
 	cfg := config.DefaultConfig()
