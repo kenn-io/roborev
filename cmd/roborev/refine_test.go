@@ -463,6 +463,19 @@ func TestFindPendingJobForBranch(t *testing.T) {
 	}
 }
 
+func TestValidateRefineContext_DefaultBranchOverTag(t *testing.T) {
+	repo := testutil.InitTestRepo(t)
+	repo.Run("tag", "main")
+	base := repo.CommitFile("common.go", "package main", "common")
+	repo.CheckoutNewBranch("feature")
+	repo.CommitFile("feature.go", "package main", "feature")
+	chdir(t, repo.Root)
+
+	_, _, _, mergeBase, err := validateRefineContext(t.Context(), "", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, base, mergeBase)
+}
+
 func TestValidateRefineContext_SinceIgnoresUpstreamMissing(t *testing.T) {
 	// --since provides the merge base explicitly, so an unfetched or
 	// missing @{upstream} must not block a valid --since invocation.

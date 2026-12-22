@@ -3089,6 +3089,7 @@ func TestGetBranchBase(t *testing.T) {
 		repo.SetRef("refs/heads/main", baseSHA)
 		repo.CheckoutBranch("main")
 		repo.CommitFile("local.txt", "local", "local-only commit")
+		repo.SetRef("refs/tags/main", baseSHA)
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", originMainSHA)
 		repo.CheckoutNewBranch("feature")

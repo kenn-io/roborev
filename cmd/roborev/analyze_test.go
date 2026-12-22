@@ -684,6 +684,26 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 		return ts, &branch
 	}
 
+	t.Run("qualified branch command sends short name", func(t *testing.T) {
+		var got daemon.EnqueueRequest
+		md, _ := newCLIUseDaemon(t, MockRefineHooks{
+			OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				w.WriteHeader(http.StatusCreated)
+				writeJSON(w, storage.ReviewJob{ID: 1, Agent: "test", Status: storage.JobStatusQueued})
+				return true
+			},
+		}, nil)
+		repo.CheckoutNewBranch("release")
+		repo.CommitFile("release.go", "package main", "release")
+		repo.CheckoutBranch("test-current")
+		chdir(t, repo.Dir)
+
+		result := runCLI(t, "analyze", "refactor", "--branch=refs/heads/release", "--base=test-current", "--server", md.Server.URL)
+		require.NoError(t, result.err)
+		assert.Equal(t, "release", got.Branch)
+	})
+
 	t.Run("no branch flag uses current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 
@@ -730,13 +750,16 @@ func TestGetBranchFiles(t *testing.T) {
 		repo.CommitFile("initial.go", "package main", "initial")
 		repo.Run("tag", "main")
 		repo.CommitFile("common.go", "package main", "common")
+		repo.CheckoutNewBranch("staging")
+		repo.CommitFile("staging.go", "package main", "staging")
+		repo.Run("tag", "staging", "refs/heads/main")
 		repo.Run("tag", "release")
 		repo.CheckoutNewBranch("release")
 		tip := repo.CommitFile("release.go", "package main", "release")
-		repo.SetBranchConfig("release", "base", "main")
+		repo.SetBranchConfig("release", "base", "staging")
 		repo.SetHeadBranch("main")
 
-		for _, opts := range []analyzeOptions{{branch: "release", baseBranch: "main"}, {branch: "heads/release"}, {branch: "refs/heads/release"}} {
+		for _, opts := range []analyzeOptions{{branch: "release", baseBranch: "staging"}, {branch: "heads/release"}, {branch: "refs/heads/release"}} {
 			files, sha, branch, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
 			require.NoError(t, err)
 			assert.Equal(t, "release", branch)
