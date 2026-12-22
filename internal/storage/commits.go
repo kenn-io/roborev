@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -31,7 +32,35 @@ func (db *DB) GetOrCreateCommitContext(ctx context.Context, repoID int64, sha, a
 }
 
 // ErrAmbiguousCommit is returned when a SHA lookup matches multiple repos
-var ErrAmbiguousCommit = sql.ErrNoRows // Use sql.ErrNoRows for API compatibility; callers can check message
+var ErrAmbiguousCommit = errors.New("commit matches multiple repositories")
+
+// ResolveCommentCommit prefers the current checkout and otherwise requires a unique SHA.
+func (db *DB) ResolveCommentCommit(ctx context.Context, path, sha string) (*Commit, error) {
+	if path != "" {
+		var err error
+		path, err = normalizeRepoPath(path)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var id sql.NullInt64
+	var count int
+	err := db.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(CASE WHEN r.root_path = ? THEN c.id END),
+			CASE WHEN COUNT(*) = 1 THEN MAX(c.id) END), COUNT(*)
+		FROM commits c JOIN repos r ON r.id = c.repo_id WHERE c.sha = ?
+	`, path, sha).Scan(&id, &count)
+	if err != nil {
+		return nil, err
+	}
+	if count == 0 {
+		return nil, sql.ErrNoRows
+	}
+	if !id.Valid {
+		return nil, ErrAmbiguousCommit
+	}
+	return db.GetCommitByID(id.Int64)
+}
 
 // GetCommitBySHA returns a commit by its SHA.
 // DEPRECATED: This is a legacy API that doesn't handle the same SHA in different repos.

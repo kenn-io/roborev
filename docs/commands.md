@@ -920,6 +920,8 @@ the specified number of days (default: 7).
 
 ## Commenting on Reviews
 
+When several checkouts contain the same commit, `roborev job comment HEAD "message"` uses the current checkout. To choose a specific review, use `roborev job comment --job 42 "message"`.
+
 ```bash
 roborev job comment 42 "message"   # Add comment with message
 roborev job comment 42 "message" --close # Add comment and close review

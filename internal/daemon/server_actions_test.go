@@ -1387,3 +1387,27 @@ func TestResolveRerunAgentAfterFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleAddCommentSecondCheckout(t *testing.T) {
+	server, db, dir := newTestServer(t)
+	for _, name := range []string{"original", "twin"} {
+		createTestJob(t, db, filepath.Join(dir, name), "abc123", "test")
+	}
+	_, events := server.broadcaster.Subscribe("")
+	post := func(path string) *httptest.ResponseRecorder {
+		return serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+			"sha": "abc123", "repo_path": path, "commenter": "reviewer", "comment": "After",
+		}))
+	}
+	path := filepath.Join(dir, "original")
+	w := post(path)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.Len(t, events, 1)
+	assert.Equal(t, filepath.ToSlash(path), (<-events).Repo)
+	for _, other := range []string{"", filepath.Join(dir, "unknown")} {
+		w = post(other)
+		assert.Equal(t, http.StatusConflict, w.Code)
+		assert.Contains(t, w.Body.String(), "job comment --job")
+	}
+	assert.Empty(t, events)
+}

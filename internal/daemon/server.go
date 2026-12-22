@@ -3186,11 +3186,18 @@ func (s *Server) humaAddComment(
 		}
 		commentEvent = eventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
 	} else {
-		commit, commitErr := s.db.GetCommitBySHA(input.Body.SHA)
-		if commitErr != nil {
+		commit, commitErr := s.db.ResolveCommentCommit(ctx, input.Body.RepoPath, input.Body.SHA)
+		if errors.Is(commitErr, storage.ErrAmbiguousCommit) {
+			return nil, huma.Error409Conflict("commit matches multiple checkouts; use roborev job comment --job <id>")
+		}
+		if errors.Is(commitErr, sql.ErrNoRows) {
 			return nil, huma.Error404NotFound(
 				"commit not found",
 			)
+		}
+
+		if commitErr != nil {
+			return nil, huma.Error500InternalServerError("look up commit", commitErr)
 		}
 
 		resp, err = s.db.AddCommentWithSource(
