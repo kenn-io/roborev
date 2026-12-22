@@ -256,7 +256,12 @@ jobs:
           sudo jq -s '(.[0] // {}) + {"registry-mirrors": ["https://mirror.gcr.io"]}' "$input" > "$config"
           sudo install -D -m 644 "$config" /etc/docker/daemon.json
           rm "$config"
-          sudo systemctl restart docker
+          if [ -d /run/systemd/system ]; then
+            sudo systemctl restart docker
+          else
+            # Namespace runners have no systemd; dockerd reloads mirrors on SIGHUP.
+            sudo pkill -HUP -x dockerd
+          fi
 
       - name: Set up image emulation
         uses: step-security/setup-qemu-action@v4.4.0
