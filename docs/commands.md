@@ -1870,9 +1870,11 @@ roborev analyze --list                             # List analysis types
 | `--list` | List available analysis types |
 | `--show-prompt <type>` | Show prompt template |
 
-If roborev cannot queue a review of the fix commit, it leaves the analysis job
-open and records the commit in a comment. Even with `--quiet`, it prints the
-commit and job ID. Paused or excluded reviews still let the job close.
+With `--fix`, if roborev can't queue a review of the fix commit, it leaves the
+analysis job open and comments on it with the commit ID. It prints a warning
+even with `--quiet`. If the fix commit is excluded from reviews, the analysis
+job still closes. Pausing the repository doesn't stop `roborev analyze --fix`
+from queueing this review.
 
 See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 

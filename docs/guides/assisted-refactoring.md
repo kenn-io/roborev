@@ -345,7 +345,7 @@ max_prompt_size = 204800
 | `--branch [name]` | Analyze files changed on branch (optionally specify branch name with `--branch=name`) |
 | `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
 | `--wait` | Wait for job to complete and show result |
-| `--quiet` | Suppress output (just enqueue) |
+| `--quiet` | Suppress routine output |
 | `--per-file` | Create one job per file |
 | `--fix` | Run analysis then apply fixes automatically |
 | `--fix-agent <name>` | Agent for fix step (default: same as `--agent`) |
