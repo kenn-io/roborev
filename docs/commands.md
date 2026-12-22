@@ -1211,11 +1211,18 @@ agent's commentary and reasons, including those for dismissed findings. The
 prompt asks the agent not to repeat dismissed finding text there; roborev does
 not filter what it writes.
 
+Compact checks each branch's findings against that branch's code, whichever
+branch you are on. If a checkout has the branch, compact uses the code there,
+including uncommitted changes; otherwise it uses the branch's last commit. A
+branchless compact job uses the checkout `roborev compact` ran in, including
+uncommitted changes. If a branch no longer exists locally, its compact job fails
+naming the branch, and its reviews stay open. Later `--all-branches` runs fail
+for that branch again until you close those reviews.
+
 A fixed or false-positive decision must cite a file, a line range and an exact
-quote. After the agent answers, roborev reads the file from the checkout
-`roborev compact` ran in, including uncommitted changes. A matching quote shows
-the agent read that code but does not prove its conclusion is right. The check
-ignores CRLF and LF line-ending differences, and evidence on any other decision
+quote. After the agent answers, roborev reads the file from the same code. A
+matching quote shows the agent read that code but does not prove its conclusion
+is right. The check ignores CRLF and LF line-ending differences, and evidence on any other decision
 is checked the same way. A decision with no reason, a missing or mismatched
 quote, an unknown outcome, a malformed entry, or more than one decision for the
 same finding leaves that finding unresolved; other decisions in the same
