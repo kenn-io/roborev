@@ -106,13 +106,13 @@ discussion context the agent needs. All supplied members vote in synthesis.
 Each member can also set `model`, `provider`, `reasoning`, `review_type`, and
 `min_severity`. Synthesis accepts `model`, `provider`, `reasoning`,
 `instructions`, `tools`, `backup_agent`, `backup_model`, `min_severity`, and
-`check`. Omitted execution
-choices resolve from the daemon's review configuration at enqueue time: members
-use their `review_type`, and synthesis uses the default review type's model and
-reasoning, not `synthesis_model` or `synthesis_reasoning`. Send explicit values
-to choose them independently of those defaults. Empty backup choices stay empty;
-local backup settings cannot fill them. A supplied synthesis tool policy must be
-supported by both its primary and backup agents, just as for members.
+`check`. Omitted execution choices resolve from the daemon's review
+configuration at enqueue time: members use their `review_type`, and synthesis
+uses the default review type's model and reasoning, not `synthesis_model` or
+`synthesis_reasoning`. Send explicit values to choose them independently of
+those defaults. Empty backup choices stay empty; local backup settings cannot
+fill them. A supplied synthesis tool policy must be supported by both its
+primary and backup agents, just as for members.
 
 RoboRev resolves the commit or range once for the whole panel. Members and
 synthesis run in fresh checkouts of that head. Branch labels are inferred from
@@ -142,9 +142,10 @@ the reviewed head and drop the ones that do not hold up:
 
 This is the CI poller's checker, with the same
 [host requirements and failure behavior](../integrations/github.md#checking-findings-before-posting).
-It runs only when a finding reaches the synthesis `min_severity`, or the members'
-least restrictive `min_severity` when synthesis sets none. If the checker cannot
-run, the review keeps its original findings, and its `check` record says so.
+It runs only when a finding reaches the synthesis `min_severity`, or the
+members' least restrictive `min_severity` when synthesis sets none. If the
+checker cannot run, the review keeps its original findings, and its `check`
+record says so.
 
 `rewrite` restates the kept findings in
 [plain words](../integrations/github.md#rewriting-checked-findings).
@@ -191,11 +192,11 @@ Member and synthesis calls appear in
 [invocation history](supplied-review-prompts.md#reading-invocation-history). Use
 each member's job ID for its calls and the panel's returned `id` for synthesis
 calls. The check and each of its two rewrite calls add their own Codex records
-to the synthesis job, without a session ID. Retries and backup agents keep separate records with their outputs,
-errors, and available usage. Whole-panel reruns create new jobs; the original
-jobs keep their history. Passthrough, clean-panel completion, and failures
-before an agent runs create no synthesis invocation. The final combined review
-still uses the review endpoint.
+to the synthesis job, without a session ID. Retries and backup agents keep
+separate records with their outputs, errors, and available usage. Whole-panel
+reruns create new jobs; the original jobs keep their history. Passthrough,
+clean-panel completion, and failures before an agent runs create no synthesis
+invocation. The final combined review still uses the review endpoint.
 
 Restricted Claude synthesis also records emitted tokens and cost in the job and
 spend summaries, including terminal failures, without looking up an unsaved
