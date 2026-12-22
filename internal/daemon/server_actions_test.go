@@ -334,6 +334,22 @@ func TestRerunWithoutLocalCheckoutPreservesReview(t *testing.T) {
 	t.Parallel()
 	server, db, _ := newTestServer(t)
 	id := completedSyncedJob(t, db)
+	assertRerunPreservesReview(t, server, db, id)
+}
+
+func TestRerunAfterCheckoutDeletionPreservesReview(t *testing.T) {
+	t.Parallel()
+	server, db, _ := newTestServer(t)
+	path := t.TempDir()
+	repo, err := db.GetOrCreateRepo(path)
+	require.NoError(t, err)
+	job := testutil.CreateCompletedReview(t, db, repo.ID, "abc123", "test", "FAIL: issues found")
+	require.NoError(t, os.Remove(path))
+	assertRerunPreservesReview(t, server, db, job.ID)
+}
+
+func assertRerunPreservesReview(t *testing.T, server *Server, db *storage.DB, id int64) {
+	t.Helper()
 	before, err := db.GetReviewByJobID(id)
 	require.NoError(t, err)
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: id}))

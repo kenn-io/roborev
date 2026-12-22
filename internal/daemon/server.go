@@ -2810,12 +2810,16 @@ func (s *Server) humaCancelJob(
 
 const noLocalCheckout = "no local checkout here; run this on the machine that made the review"
 
-func (s *Server) isSyncPlaceholder(repoID int64) (bool, error) {
+func (s *Server) missingCheckout(repoID int64) (bool, error) {
 	repo, err := s.db.GetRepoByID(repoID)
 	if err != nil {
 		return false, err
 	}
-	return repo.IsSyncPlaceholder(), nil
+	_, err = os.Stat(repo.RootPath)
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	return false, err
 }
 
 func (s *Server) humaRerunJob(
@@ -2869,11 +2873,11 @@ func (s *Server) humaRerunJob(
 		return nil, huma.Error400BadRequest("rebuttal jobs cannot be rerun; submit a new rebuttal on the original review")
 	}
 
-	placeholder, err := s.isSyncPlaceholder(job.RepoID)
+	missing, err := s.missingCheckout(job.RepoID)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("load repo: %v", err))
 	}
-	if placeholder {
+	if missing {
 		return nil, huma.Error400BadRequest(noLocalCheckout)
 	}
 
@@ -3923,11 +3927,11 @@ func (s *Server) humaFixJob(
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
 	}
 
-	placeholder, err := s.isSyncPlaceholder(parentJob.RepoID)
+	missing, err := s.missingCheckout(parentJob.RepoID)
 	if err != nil {
 		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("load repo: %v", err)), nil
 	}
-	if placeholder {
+	if missing {
 		return errorJSON(http.StatusBadRequest, noLocalCheckout), nil
 	}
 
