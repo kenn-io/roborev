@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -834,6 +835,40 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 	return err
 }
 
+// Resolve checkout aliases only when the spelling falls outside the root.
+// Stop at the first prefix inside the checkout. Later links belong to
+// the repository, and later directories may no longer exist for old jobs.
+func analysisFileRel(root, path string) (string, error) {
+	rel, err := filepath.Rel(root, path)
+	if err == nil && filepath.IsLocal(rel) {
+		return rel, nil
+	}
+	prefix := filepath.VolumeName(path)
+	rest := path[len(prefix):]
+	for i := 1; i <= len(rest); i++ {
+		if i < len(rest) && !os.IsPathSeparator(rest[i]) {
+			continue
+		}
+		dir, resolveErr := pathresolve.EvalSymlinks(prefix + rest[:i])
+		if resolveErr != nil {
+			break
+		}
+		if base, err := filepath.Rel(root, dir); err == nil && filepath.IsLocal(base) {
+			return filepath.Join(base, rest[min(i+1, len(rest)):]), nil
+		}
+	}
+	return rel, err
+}
+
+// analysisWalkDir moves a checkout alias to its location in the checkout,
+// because filepath.Walk does not descend into a symlinked starting path.
+func analysisWalkDir(root, dir string) string {
+	if rel, err := analysisFileRel(root, dir); err == nil && filepath.IsLocal(rel) {
+		return filepath.Join(root, rel)
+	}
+	return dir
+}
+
 // expandAndReadFiles expands glob patterns and reads file contents.
 // Returns a map of relative path -> content.
 func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string]string, error) {
@@ -906,7 +941,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 
 			if info.IsDir() {
 				// If directory, include all source files in it
-				if err := filepath.Walk(match, func(path string, info os.FileInfo, err error) error {
+				if err := filepath.Walk(analysisWalkDir(repoRoot, match), func(path string, info os.FileInfo, err error) error {
 					if err != nil {
 						return err
 					}
@@ -914,7 +949,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 						return nil
 					}
 					if isSourceFile(path) {
-						relPath, err := filepath.Rel(repoRoot, path)
+						relPath, err := analysisFileRel(repoRoot, path)
 						if err != nil {
 							relPath = path // Use absolute path as fallback
 						}
@@ -932,7 +967,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 					return nil, err
 				}
 			} else {
-				relPath, err := filepath.Rel(repoRoot, match)
+				relPath, err := analysisFileRel(repoRoot, match)
 				if err != nil {
 					relPath = match // Use absolute path as fallback
 				}

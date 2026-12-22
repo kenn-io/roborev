@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
@@ -22,6 +23,57 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
+
+func TestExpandAndReadFilesGlobSkipsDirectoryLink(t *testing.T) {
+	root := writeTestFiles(t, map[string]string{"local.go": "package local\n"})
+	outside := writeTestFiles(t, map[string]string{"other.go": "package other\n"})
+	if err := os.Symlink(outside, filepath.Join(root, "external")); err != nil {
+		t.Skipf("cannot create directory link: %v", err)
+	}
+	files, err := expandAndReadFiles(root, root, []string{"*"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"local.go"}, normalizeAnalysisFiles(files))
+}
+
+func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("a.go", "package a\n", "add a")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo.Dir, link); err != nil {
+		t.Skipf("cannot create checkout link: %v", err)
+	}
+	root, err := pathresolve.EvalSymlinks(repo.Dir)
+	require.NoError(t, err)
+	files, err := expandAndReadFiles(link, root, []string{"a.go"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.go"}, normalizeAnalysisFiles(files))
+	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), repo.Dir, files))
+	files, err = expandAndReadFiles(link, root, []string{"."})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.go"}, normalizeAnalysisFiles(files))
+
+	repo.CommitFile("pkg/rule.go", "package pkg\n", "add rule")
+	require.NoError(t, os.Symlink("pkg", filepath.Join(root, "alias")))
+	require.NoError(t, os.Symlink(".", filepath.Join(root, "back")))
+	for pattern, want := range map[string]string{
+		"alias/rule.go": "alias/rule.go",
+		"alias/*.go":    "alias/rule.go",
+		"back/pkg":      "back/pkg/rule.go",
+	} {
+		files, err := expandAndReadFiles(link, root, []string{pattern})
+		require.NoError(t, err)
+		assert.Equal(t, []string{want}, normalizeAnalysisFiles(files), pattern)
+		assert.Equal(t, want, normalizeListFile(root, filepath.Join(link, want)))
+	}
+	sub := filepath.Join(t.TempDir(), "sub")
+	require.NoError(t, os.Symlink(filepath.Join(root, "pkg"), sub))
+	assert.Equal(t, "pkg/rule.go", normalizeListFile(root, filepath.Join(sub, "rule.go")))
+	files, err = expandAndReadFiles(sub, root, []string{"."})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pkg/rule.go"}, normalizeAnalysisFiles(files))
+	require.NoError(t, os.Rename(filepath.Join(root, "pkg"), filepath.Join(root, "old")))
+	assert.Equal(t, "pkg/rule.go", normalizeListFile(root, filepath.Join(link, "pkg/rule.go")))
+}
 
 func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
