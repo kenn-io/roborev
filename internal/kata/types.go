@@ -68,9 +68,8 @@ type ArchiveIssue struct {
 
 // ListOpts controls a List call.
 type ListOpts struct {
-	Status      string // "open" (default) | "closed" | "all"
-	Unlimited   bool   // request all matching issues (--limit 0)
-	RecentFirst bool   // keep the default update order for unlimited lists
+	Status    string // "open" (default) | "closed" | "all"
+	Unlimited bool   // capture the complete issue graph, including missing bodies
 }
 
 // CreateReq describes an issue to create.

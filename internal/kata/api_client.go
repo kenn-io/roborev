@@ -32,9 +32,7 @@ const (
 	// credential's own actor overrides it, and a static token needs it.
 	WriteActor = "roborev"
 
-	// apiDefaultListLimit matches Kata v0.19.0's `kata list` default
-	// (cmd/kata/list.go:306).
-	apiDefaultListLimit = 200
+	apiListPageSize = 200
 )
 
 // ServerInfo is what the server reports about itself.
@@ -290,8 +288,7 @@ func (c *APIClient) listPage(ctx context.Context, path string, query url.Values)
 	return page, err
 }
 
-// List returns issues filtered by status (default "open") for the bound
-// project. Unlimited reads the complete set.
+// List returns all issues in the bound project matching the status (default "open").
 func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 	path, _, info, err := c.issuesPath(ctx, "", false)
 	if err != nil {
@@ -305,15 +302,7 @@ func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 		status = "" // Kata's filter for both open and closed
 	}
 	query := url.Values{"status": {status}}
-	if !opts.Unlimited {
-		query.Set("limit", strconv.Itoa(apiDefaultListLimit))
-		page, err := c.listPage(ctx, path, query)
-		if err != nil {
-			return nil, err
-		}
-		return issuesFromAPI(page.Issues), nil
-	}
-	if opts.RecentFirst || !schemaAtLeast(info.APISchemaVersion, PaginationAPISchemaVersion) {
+	if !opts.Unlimited || !schemaAtLeast(info.APISchemaVersion, PaginationAPISchemaVersion) {
 		// Omitting the limit returns every issue in Kata's default order.
 		// Cursors require oldest-first order and aren't available on older servers.
 		page, err := c.listPage(ctx, path, query)
@@ -326,7 +315,7 @@ func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 	// every issue in one page and no cursor. Every page is read, so the page
 	// size never drops an issue.
 	query.Set("sort", "oldest")
-	query.Set("limit", strconv.Itoa(apiDefaultListLimit))
+	query.Set("limit", strconv.Itoa(apiListPageSize))
 	var out []Issue
 	seen := map[string]bool{}
 	for {

@@ -49,7 +49,7 @@ func ResolveContext(ctx context.Context, client Client, mode string, commitMessa
 	}
 	switch mode {
 	case ModeOpen:
-		issues, err := client.List(ctx, ListOpts{Status: "open", Unlimited: true, RecentFirst: true})
+		issues, err := client.List(ctx, ListOpts{Status: "open"})
 		if err != nil {
 			if canceled(err) {
 				return ContextResult{}, err

@@ -186,7 +186,7 @@ func TestAPIClientListMapsIssuesAndSendsFilters(t *testing.T) {
 	}, issues[0])
 	last := f.Requests()[len(f.Requests())-1]
 	assert.Equal(t, "open", last.Query.Get("status"), "the CLI client's default is open issues")
-	assert.Equal(t, "200", last.Query.Get("limit"), "the CLI's default row limit")
+	assert.False(t, last.Query.Has("limit"))
 
 	all, err := c.List(t.Context(), ListOpts{Status: "all"})
 	require.NoError(t, err)
@@ -199,13 +199,16 @@ func TestAPIClientListMapsIssuesAndSendsFilters(t *testing.T) {
 func TestResolveOpenWithoutLimit(t *testing.T) {
 	f := katafake.New(t)
 	for i := range 201 {
-		f.AddIssue(7, fmt.Sprintf("a%03d", i), "Task", "", "")
+		issue := f.AddIssue(7, fmt.Sprintf("a%03d", i), "Task", "", "")
+		issue.Out.UpdatedAt = time.Unix(int64(201-i), 0)
 	}
 	c := apiClientFor(t, f, boundWorkspace(t, f))
 	res, err := ResolveContext(t.Context(), c, ModeOpen, nil)
 	require.NoError(t, err)
 	require.Empty(t, res.Errs)
 	require.Len(t, res.Issues, 201)
+	assert.Equal(t, "a000", res.Issues[0].ShortID)
+	assert.Equal(t, "a200", res.Issues[200].ShortID)
 	reqs := f.Requests()
 	query := reqs[len(reqs)-1].Query
 	assert.Equal(t, "open", query.Get("status"))
