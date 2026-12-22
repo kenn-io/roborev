@@ -20,10 +20,11 @@ type EnqueueRequest struct {
 	SpecFile          *string                 `json:"spec_file,omitempty"`
 	PlanFile          *string                 `json:"plan_file,omitempty"`
 	RepoPath          string                  `json:"repo_path"`
-	CommitSHA         string                  `json:"commit_sha,omitempty"` // Single commit (for backwards compat)
-	GitRef            string                  `json:"git_ref,omitempty"`    // Single commit, range like "abc..def", or "dirty"
-	Branch            string                  `json:"branch,omitempty"`     // Branch name at time of job creation
-	Since             string                  `json:"since,omitempty"`      // RFC3339 lower bound for insights datasets
+	CommitSHA         string                  `json:"commit_sha,omitempty"`     // Single commit (for backwards compat)
+	GitRef            string                  `json:"git_ref,omitempty"`        // Single commit, range like "abc..def", or "dirty"
+	Branch            string                  `json:"branch,omitempty"`         // Branch name at time of job creation
+	SharedHistory     bool                    `json:"shared_history,omitempty"` // Include committed reviews from matching checkouts in insights.
+	Since             string                  `json:"since,omitempty"`          // RFC3339 lower bound for insights datasets
 	Agent             string                  `json:"agent,omitempty"`
 	Model             string                  `json:"model,omitempty"`               // Model to use (for opencode: provider/model format)
 	DiffContent       string                  `json:"diff_content,omitempty"`        // Pre-captured diff for dirty reviews
@@ -671,13 +672,14 @@ type QueuePauseOutput struct {
 
 // GetSummaryInput holds query parameters for the summary endpoint.
 type GetSummaryInput struct {
-	Findings   string `query:"findings" doc:"Include finding outcomes" enum:"true,false"`
-	By         string `query:"by" doc:"Finding grouping" enum:"severity,review-type,agent,model,arm,member"`
-	MinSamples int    `query:"min_samples" minimum:"1" doc:"Minimum labeled findings for displaying a rate (default 5)"`
-	Since      string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
-	Repo       string `query:"repo" doc:"Filter by repo root path"`
-	Branch     string `query:"branch" doc:"Filter by branch name"`
-	All        string `query:"all" doc:"Include per-repo breakdown" enum:"true,false"`
+	SharedHistory bool   `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Findings      string `query:"findings" doc:"Include finding outcomes" enum:"true,false"`
+	By            string `query:"by" doc:"Finding grouping" enum:"severity,review-type,agent,model,arm,member"`
+	MinSamples    int    `query:"min_samples" minimum:"1" doc:"Minimum labeled findings for displaying a rate (default 5)"`
+	Since         string `query:"since" doc:"Time window (e.g. 7d, 24h). Default: 7d"`
+	Repo          string `query:"repo" doc:"Filter by repo root path"`
+	Branch        string `query:"branch" doc:"Filter by branch name"`
+	All           string `query:"all" doc:"Include per-repo breakdown" enum:"true,false"`
 }
 
 // GetSummaryOutput is the response for GET /api/summary.
@@ -689,10 +691,11 @@ type GetSummaryOutput struct {
 
 // GetCostInput holds query parameters for the cost endpoint.
 type GetCostInput struct {
-	Repo        []string `query:"repo,explode" doc:"Repo root paths (repeatable)"`
-	Branch      string   `query:"branch" doc:"Filter by branch name"`
-	BranchEmpty string   `query:"branch_empty" doc:"Only jobs with empty/unset branch or the \"(none)\" placeholder stored when no branch was found" enum:"true,false"`
-	Since       string   `query:"since" doc:"Time window (e.g. 7d); default all-time"`
+	SharedHistory bool     `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Repo          []string `query:"repo,explode" doc:"Repo root paths (repeatable)"`
+	Branch        string   `query:"branch" doc:"Filter by branch name"`
+	BranchEmpty   string   `query:"branch_empty" doc:"Only jobs with empty/unset branch or the \"(none)\" placeholder stored when no branch was found" enum:"true,false"`
+	Since         string   `query:"since" doc:"Time window (e.g. 7d); default all-time"`
 }
 
 // GetCostOutput is the response for GET /api/cost.

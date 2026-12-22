@@ -192,8 +192,9 @@ func findingReviewsQuery(opts SummaryOptions) (string, []any) {
  AND julianday(j.finished_at)>=julianday(?) AND julianday(j.finished_at)<=julianday(?)`
 	args := []any{since, asOf, since, asOf}
 	if opts.RepoPath != "" {
-		conditions += " AND r.root_path=?"
-		args = append(args, opts.RepoPath)
+		clause, values := opts.repoFilter()
+		conditions += " AND " + clause
+		args = append(args, values...)
 	}
 	if opts.Branch != "" {
 		conditions += " AND j.branch=?"

@@ -1638,6 +1638,8 @@ components:
           $ref: "#/components/schemas/SuppliedReviewSettings"
         review_type:
           type: string
+        shared_history:
+          type: boolean
         since:
           type: string
         source:
@@ -7214,6 +7216,13 @@ paths:
     get:
       operationId: get-cost
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Repo root paths (repeatable)
           explode: true
           in: query
@@ -9406,6 +9415,13 @@ paths:
     get:
       operationId: get-summary
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Include finding outcomes
           explode: false
           in: query

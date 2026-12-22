@@ -1150,3 +1150,32 @@ func TestHumaListComments(t *testing.T) {
 	assert.Len(t, resp.Responses, 1)
 	assert.Equal(t, "alice", resp.Responses[0].Responder)
 }
+
+func TestReportsSharedHistory(t *testing.T) {
+	srv, db, _ := newTestServer(t)
+	clone, err := db.GetOrCreateRepo(t.TempDir(), "project")
+	require.NoError(t, err)
+	synced, err := db.GetOrCreateRepo(t.TempDir(), "project")
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, synced.ID, "abc123", "test", "bug")
+	testutil.CreateCompletedReview(t, db, synced.ID, "dirty", "test", "local changes")
+	testutil.CreateCompletedReview(t, db, testutil.CreateTestRepo(t, db).ID, "other", "test", "unrelated")
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked = 1")
+	require.NoError(t, err)
+
+	query := "?repo=" + url.QueryEscape(clone.RootPath) + "&shared_history=true"
+	rr := serveHuma(t, srv, http.MethodGet, "/api/summary"+query+"&findings=true", nil)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var summary storage.Summary
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &summary))
+	assert.Equal(t, 1, summary.Overview.Total)
+	require.NotNil(t, summary.Findings)
+	assert.Equal(t, 1, summary.Findings.LogicalReviews)
+	assert.Equal(t, 1, summary.Cost.JobsTotal)
+
+	rr = serveHuma(t, srv, http.MethodGet, "/api/cost"+query, nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	var cost storage.CostAggregate
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &cost))
+	assert.Equal(t, 1, cost.JobsTotal)
+}

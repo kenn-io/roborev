@@ -115,6 +115,7 @@ const verdictJobFilter = "COALESCE(j.job_type, 'review') NOT IN ('task', 'fix')"
 
 // SummaryOptions configures the summary query.
 type SummaryOptions struct {
+	History    *CheckoutHistory
 	Findings   bool      // Include the additive completion-window finding snapshot.
 	GroupBy    string    // Empty means severity.
 	MinSamples int       // Zero uses DefaultFindingMinSamples; a display threshold only.
@@ -186,6 +187,7 @@ func (db *DB) GetSummary(opts SummaryOptions) (*Summary, error) {
 	}
 	s.Cost, err = costAggregate(tx, CostOptions{
 		RepoPaths: costRepos,
+		History:   opts.History,
 		Branch:    opts.Branch,
 		Since:     opts.Since,
 	})
@@ -230,6 +232,13 @@ func aggregateJobScope(hasSince, hasRepo, hasBranch bool) (from, sincePredicate 
 	return from, sincePredicate
 }
 
+func (opts SummaryOptions) repoFilter() (string, []any) {
+	if opts.History != nil {
+		return opts.History.filter()
+	}
+	return "r.root_path = ?", []any{opts.RepoPath}
+}
+
 func summaryWhere(opts SummaryOptions) (string, string, []any) {
 	from, sincePredicate := aggregateJobScope(true, opts.RepoPath != "", opts.Branch != "")
 
@@ -240,8 +249,9 @@ func summaryWhere(opts SummaryOptions) (string, string, []any) {
 	conditions = append(conditions, sincePredicate)
 	args = append(args, sinceStr)
 	if opts.RepoPath != "" {
-		conditions = append(conditions, "r.root_path = ?")
-		args = append(args, opts.RepoPath)
+		clause, values := opts.repoFilter()
+		conditions = append(conditions, clause)
+		args = append(args, values...)
 	}
 	if opts.Branch != "" {
 		conditions = append(conditions, "j.branch = ?")

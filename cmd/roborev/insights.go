@@ -136,14 +136,15 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	}
 
 	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
-		RepoPath:  repoPath,
-		GitRef:    "insights",
-		Branch:    opts.branch,
-		Since:     sinceTime.Format(time.RFC3339),
-		Agent:     opts.agentName,
-		Model:     opts.model,
-		Reasoning: opts.reasoning,
-		JobType:   storage.JobTypeInsights,
+		RepoPath:      repoPath,
+		SharedHistory: opts.repoPath == "",
+		GitRef:        "insights",
+		Branch:        opts.branch,
+		Since:         sinceTime.Format(time.RFC3339),
+		Agent:         opts.agentName,
+		Model:         opts.model,
+		Reasoning:     opts.reasoning,
+		JobType:       storage.JobTypeInsights,
 	})
 
 	ep := getDaemonEndpoint()

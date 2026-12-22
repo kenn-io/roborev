@@ -186,3 +186,37 @@ func TestCheckForUpdateOnlyForSelfUpdatingBuilds(t *testing.T) {
 		assert.NotNil(t, model{}.checkForUpdate(), "distribution %q", distribution)
 	}
 }
+
+func TestFetchJobsSharedCheckout(t *testing.T) {
+	t.Parallel()
+	var queries []neturl.Values
+	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query())
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/cost" {
+			json.NewEncoder(w).Encode(storage.CostAggregate{JobsTotal: 1})
+			return
+		}
+		json.NewEncoder(w).Encode(jobsPageResult{Jobs: []storage.ReviewJob{{ID: 1, RepoPath: "/synced/app", Status: storage.JobStatusDone}}})
+	})
+	m.cwdRepoRoot = "/checkout/app"
+	m.activeRepoFilter = []string{m.cwdRepoRoot}
+	m.autoRepoFilter = true
+	page, ok := fetchJobsMessage(t, m).(jobsMsg)
+	require.True(t, ok)
+	require.Len(t, page.jobs, 1)
+	assert.True(t, m.isJobVisible(page.jobs[0]))
+	m.jobs = page.jobs
+	m.fetchMoreJobs()()
+	m.fetchCost()()
+	require.Len(t, queries, 3)
+	for _, q := range queries {
+		assert.Equal(t, m.cwdRepoRoot, q.Get("repo"))
+		assert.Equal(t, "true", q.Get("shared_history"))
+	}
+
+	m.autoRepoFilter = false
+	assert.False(t, m.isJobVisible(page.jobs[0]))
+	fetchJobsMessage(t, m)
+	assert.NotContains(t, queries[3], "shared_history")
+}

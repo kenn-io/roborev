@@ -65,7 +65,8 @@ Examples:
 			ep := getDaemonEndpoint()
 
 			// Auto-resolve repo from cwd when not specified (unless --all)
-			if !allRepos && repoPath == "" {
+			currentCheckout := !allRepos && repoPath == ""
+			if currentCheckout {
 				root, err := gitrepo.MainRoot(ctx, ".")
 				if err != nil {
 					return fmt.Errorf("not in a git repo; use --all for all repos or --repo to specify one")
@@ -86,6 +87,9 @@ Examples:
 				params.MinSamples = new(int64(minSamples))
 			}
 			if repoPath != "" {
+				if currentCheckout {
+					params.SharedHistory = new(true)
+				}
 				params.Repo = new(repoPath)
 			}
 			if branch != "" {

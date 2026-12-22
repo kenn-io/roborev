@@ -18,10 +18,18 @@ import (
 const maxInsightsReviews = 100
 
 func (s *Server) buildInsightsPrompt(
-	ctx context.Context, repoRoot, branch string, since time.Time,
+	ctx context.Context, repoRoot, branch string, since time.Time, sharedHistory bool,
 ) (string, int, error) {
 	asOf := time.Now()
-	reviews, err := s.fetchInsightsReviews(repoRoot, branch, since, asOf)
+	var history *storage.CheckoutHistory
+	if sharedHistory {
+		var err error
+		history, err = s.reportHistory(ctx, repoRoot)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+	reviews, err := s.fetchInsightsReviews(repoRoot, branch, since, asOf, history)
 	if err != nil {
 		return "", 0, err
 	}
@@ -34,12 +42,12 @@ func (s *Server) buildInsightsPrompt(
 	kataProbe := &findingKataProbe{}
 
 	measured, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
-		RepoPath: repoRoot, Branch: branch, Since: since, AsOf: asOf,
+		RepoPath: repoRoot, History: history, Branch: branch, Since: since, AsOf: asOf,
 	}, "severity")
 	if err != nil {
 		return "", 0, fmt.Errorf("finding outcomes: %w", err)
 	}
-	prior, err := s.fetchPriorInsightsWithBudget(ctx, kataBudgetCtx, kataProbe, repoRoot, branch, since, asOf)
+	prior, err := s.fetchPriorInsightsWithBudget(ctx, kataBudgetCtx, kataProbe, repoRoot, branch, since, asOf, history)
 	if err != nil {
 		return "", 0, err
 	}
@@ -63,7 +71,7 @@ func (s *Server) buildInsightsPrompt(
 }
 
 func (s *Server) fetchInsightsReviews(
-	repoRoot, branch string, since, asOf time.Time,
+	repoRoot, branch string, since, asOf time.Time, history *storage.CheckoutHistory,
 ) ([]prompt.InsightsReview, error) {
 	// Normalize to forward slashes to match how GetOrCreateRepo stores paths.
 	repoFilter := filepath.ToSlash(repoRoot)
@@ -72,6 +80,10 @@ func (s *Server) fetchInsightsReviews(
 		storage.WithoutPrompt(),
 		storage.WithExcludePanelRole(storage.PanelRoleMember),
 		storage.WithFailedReviewsInWindow(since, asOf),
+	}
+	if history != nil {
+		repoFilter = ""
+		listOpts = append(listOpts, storage.WithRepoIDs(history.RepoIDs), storage.WithHistoryCheckout(history.CheckoutID))
 	}
 	if branch != "" {
 		listOpts = append(listOpts, storage.WithBranch(branch))
@@ -125,7 +137,7 @@ func (s *Server) fetchInsightsReviews(
 func (s *Server) fetchPriorInsightsWithBudget(
 	ctx, kataBudgetCtx context.Context,
 	kataProbe *findingKataProbe,
-	repoRoot, branch string, since, asOf time.Time,
+	repoRoot, branch string, since, asOf time.Time, history *storage.CheckoutHistory,
 ) (*prompt.InsightsPrior, error) {
 	repoPath := filepath.ToSlash(repoRoot)
 	jobs, err := s.db.ListJobs(
@@ -212,7 +224,7 @@ func (s *Server) fetchPriorInsightsWithBudget(
 	}
 	if chosen.scope != nil {
 		baseline, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
-			RepoPath: repoRoot, Branch: chosen.scope.Branch, Since: chosen.scope.Since, AsOf: chosen.scope.AsOf,
+			RepoPath: repoRoot, History: history, Branch: chosen.scope.Branch, Since: chosen.scope.Since, AsOf: chosen.scope.AsOf,
 		}, "severity")
 		if err != nil {
 			return nil, fmt.Errorf("prior insights baseline: %w", err)
@@ -222,7 +234,7 @@ func (s *Server) fetchPriorInsightsWithBudget(
 		if !chosen.scope.AsOf.Before(since) && chosen.scope.AsOf.Before(asOf) {
 			postSince := chosen.scope.AsOf.Add(time.Nanosecond)
 			after, err := s.findingStatsWithBudget(ctx, kataBudgetCtx, kataProbe, storage.SummaryOptions{
-				RepoPath: repoRoot, Branch: chosen.scope.Branch, Since: postSince, AsOf: asOf,
+				RepoPath: repoRoot, History: history, Branch: chosen.scope.Branch, Since: postSince, AsOf: asOf,
 			}, "severity")
 			if err != nil {
 				return nil, fmt.Errorf("prior insights post-window: %w", err)

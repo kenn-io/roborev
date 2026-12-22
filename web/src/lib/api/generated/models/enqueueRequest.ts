@@ -30,6 +30,7 @@ export interface EnqueueRequest {
   review_prompt?: string;
   review_settings?: SuppliedReviewSettings;
   review_type?: string;
+  shared_history?: boolean;
   since?: string;
   source?: string;
   spec_file?: string;

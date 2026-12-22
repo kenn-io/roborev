@@ -23,6 +23,7 @@ func (c CostAggregate) HasUsableSpend() bool {
 // CostOptions scopes a cost aggregate. The zero value selects all repos, all
 // branches, and all time.
 type CostOptions struct {
+	History     *CheckoutHistory
 	RepoPaths   []string  // empty = all repos; multiple = OR over repos.root_path
 	Branch      string    // exact branch; ignored when BranchEmpty is true
 	BranchEmpty bool      // true = only jobs with empty/NULL branch or the "(none)" backfill sentinel
@@ -95,7 +96,11 @@ func costAggregate(q querier, opts CostOptions) (CostAggregate, error) {
 	var conditions []string
 	var args []any
 
-	if len(opts.RepoPaths) > 0 {
+	if opts.History != nil {
+		clause, values := opts.History.filter()
+		conditions = append(conditions, clause)
+		args = append(args, values...)
+	} else if len(opts.RepoPaths) > 0 {
 		placeholders := make([]string, len(opts.RepoPaths))
 		for i, p := range opts.RepoPaths {
 			placeholders[i] = "?"

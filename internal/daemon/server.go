@@ -2643,6 +2643,17 @@ func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, 
 	return resp, nil
 }
 
+func (s *Server) reportHistory(ctx context.Context, paths ...string) (*storage.CheckoutHistory, error) {
+	if remoteScoped(ctx) || len(paths) != 1 || paths[0] == "" {
+		return nil, huma.Error400BadRequest("shared history requires one local checkout")
+	}
+	id, ids, err := s.checkoutHistory(ctx, paths[0])
+	if err != nil {
+		return nil, huma.Error500InternalServerError("resolve repository history", err)
+	}
+	return &storage.CheckoutHistory{CheckoutID: id, RepoIDs: ids}, nil
+}
+
 func (s *Server) humaGetSummary(
 	ctx context.Context, input *GetSummaryInput,
 ) (*GetSummaryOutput, error) {
@@ -2668,6 +2679,14 @@ func (s *Server) humaGetSummary(
 		Findings:   input.Findings == "true",
 		GroupBy:    input.By,
 		MinSamples: input.MinSamples,
+	}
+
+	if input.SharedHistory {
+		history, err := s.reportHistory(ctx, input.Repo)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	summary, err := s.db.GetSummary(opts)
@@ -2709,6 +2728,14 @@ func (s *Server) humaGetCost(
 		return nil, huma.Error400BadRequest(
 			fmt.Sprintf("invalid since value: %s", input.Since),
 		)
+	}
+
+	if input.SharedHistory {
+		history, err := s.reportHistory(ctx, input.Repo...)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	cost, err := s.db.GetCostAggregate(opts)

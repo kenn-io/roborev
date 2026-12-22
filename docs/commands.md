@@ -1233,6 +1233,11 @@ handed over. Run `roborev compact` again instead.
 
 ## Review Statistics
 
+The TUI's automatic repository filter and `report summary`, `report cost`, and
+`report insights` include committed reviews from matching checkouts, even when
+reviews synced before you cloned the repository. Use `--repo` to limit results
+to one checkout.
+
 ```bash
 roborev report summary                     # Last 7 days, current repo
 roborev report summary --all               # Last 7 days, all repos
