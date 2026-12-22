@@ -231,3 +231,14 @@ func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Equal(t, repo.HeadSHA(), got["sha"])
 }
+
+func TestCommentUnresolvedInvalidUTF8Ref(t *testing.T) {
+	chdir(t, testutil.InitTestRepo(t).Root)
+	old := serverAddr
+	serverAddr = "http://["
+	t.Cleanup(func() { serverAddr = old })
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"missing\xff", "ok"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	require.ErrorContains(t, cmd.Execute(), "invalid UTF-8")
+}

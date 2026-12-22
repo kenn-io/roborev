@@ -1106,11 +1106,11 @@ func refineMainRoot(ctx context.Context, root string) string {
 // lookup. The daemon keeps uncommitted reviews scoped to this checkout.
 func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.ReviewJob, error) {
 	// The worktree supplies the branch, but the main checkout owns its jobs.
-	root = refineMainRoot(ctx, root)
-	if !utf8.ValidString(root) || !utf8.ValidString(branch) {
+	mainRoot := refineMainRoot(ctx, root)
+	if !utf8.ValidString(root) || !utf8.ValidString(mainRoot) || !utf8.ValidString(branch) {
 		return nil, fmt.Errorf("invalid UTF-8 in repository path or branch")
 	}
-	jobs, err := queryOpenJobMetadata(ctx, root, branch, generated.ListJobsQuery{SharedHistory: new(true)})
+	jobs, err := queryOpenJobMetadata(ctx, mainRoot, branch, generated.ListJobsQuery{SharedHistory: new(true)})
 	if err != nil {
 		return nil, err
 	}

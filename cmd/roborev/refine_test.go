@@ -1307,3 +1307,23 @@ func TestRefineInvalidUTF8MainRoot(t *testing.T) {
 		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
 	}
 }
+
+func TestRefineInvalidUTF8WorktreeRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	root := filepath.Join(t.TempDir(), "bad\xff")
+	repo.Run("worktree", "add", root, "-b", "wt")
+	chdir(t, root)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, args := range [][]string{{"--all-branches"}, {"--list"}} {
+		cmd := refineCmd()
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
+	}
+}
