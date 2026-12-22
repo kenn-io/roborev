@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"time"
@@ -339,13 +340,16 @@ func (db *DB) GetExperimentDefinitionsToSync(machineID uuid.UUID) ([]SyncableExp
 	return definitions, rows.Err()
 }
 
-func (db *DB) GetExperimentAssignmentsToSync(machineID uuid.UUID) ([]SyncableExperimentAssignment, error) {
-	rows, err := db.Query(`
+// GetExperimentAssignmentsToSync returns this machine's oldest unsynced
+// assignments, at most limit of them.
+func (db *DB) GetExperimentAssignmentsToSync(ctx context.Context, machineID uuid.UUID, limit int) ([]SyncableExperimentAssignment, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
 		       effective_config_hash, effective_config_json, assigned_at, source_machine_id
 		FROM experiment_assignments
 		WHERE source_machine_id = ? AND synced_at IS NULL
-		ORDER BY assigned_at, review_unit_kind, review_unit_uuid`, machineID)
+		ORDER BY assigned_at, review_unit_kind, review_unit_uuid, experiment_id
+		LIMIT ?`, machineID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -372,13 +376,30 @@ func (db *DB) MarkExperimentDefinitionSynced(id string) error {
 	return err
 }
 
-func (db *DB) MarkExperimentAssignmentSynced(assignment SyncableExperimentAssignment) error {
-	_, err := db.Exec(`
+// MarkExperimentAssignmentsSynced records that PostgreSQL holds assignments and
+// returns how many rows it marked.
+func (db *DB) MarkExperimentAssignmentsSynced(ctx context.Context, assignments []SyncableExperimentAssignment) (int64, error) {
+	if len(assignments) == 0 {
+		return 0, nil
+	}
+	keys := make([][3]any, len(assignments))
+	for i, a := range assignments {
+		keys[i] = [3]any{a.ReviewUnitKind, a.ReviewUnitUUID, a.ExperimentID}
+	}
+	encoded, err := json.Marshal(keys)
+	if err != nil {
+		return 0, err
+	}
+	result, err := db.ExecContext(ctx, `
 		UPDATE experiment_assignments SET synced_at = ?
-		WHERE review_unit_kind = ? AND review_unit_uuid = ? AND experiment_id = ?`,
-		time.Now().UTC().Format(time.RFC3339), assignment.ReviewUnitKind,
-		assignment.ReviewUnitUUID, assignment.ExperimentID)
-	return err
+		WHERE (review_unit_kind, review_unit_uuid, experiment_id) IN (
+			SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
+			FROM json_each(?))`,
+		time.Now().UTC().Format(time.RFC3339), string(encoded))
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (db *DB) UpsertPulledExperimentDefinition(definition SyncableExperimentDefinition) error {
