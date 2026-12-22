@@ -354,8 +354,7 @@ func TestHandleEnqueueManualReviewIgnoresExcludedCommit(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(`excluded_commit_patterns = ["wip:"]`), 0o644))
 
 			req := EnqueueRequest{RepoPath: repoDir, GitRef: ref, Agent: "test"}
-			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
-			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+			enqueueViaHTTP(t, server, req)
 			queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
 			assert.Equal(t, 1, queued)
 		})
@@ -398,7 +397,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 
 	t.Run("stored prompt on excluded branch returns skipped", func(t *testing.T) {
 		req := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", CustomPrompt: "Summarize changes"}
-		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+		w := enqueueRaw(t, server, req)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var resp EnqueueSkippedResponse
 		testutil.DecodeJSON(t, w, &resp)
