@@ -156,7 +156,9 @@ Tell the user that the branch review has been submitted and they can continue wo
 
 When the background task completes, read its output, even if it exited with status 1. A completed review with a Fail verdict also exits 1; present that review and do not submit it again.
 
-If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev daemon status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
+If the wait is interrupted, for example by a command time limit, the review job keeps going. Reconnect with `roborev job wait --from-skill --job <id>`, using the ID from the `Enqueued job <id>` line. Do not submit the review again.
+
+If the output says the job failed, was canceled or was skipped, report that; none of these is a passing review. If nothing was enqueued, report the output. For a job or command error, suggest `roborev daemon status`, or `roborev init` if the repo is not initialized.
 
 Otherwise, present the review to the user:
 - Show the verdict prominently (Pass or Fail)
