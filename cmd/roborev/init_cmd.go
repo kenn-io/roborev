@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -154,6 +155,17 @@ func initCmd() *cobra.Command {
 				fmt.Println("Run 'roborev doctor' to see why.")
 			} else if warning != "" {
 				fmt.Println("Reviews may not run: Git uses another hooks directory. See the warning above.")
+			} else if !githook.HookActive(ctx, root, "post-commit") {
+				hookPath := filepath.Join(hooksDir, "post-commit")
+				if githook.NotInstalled(ctx, root, "post-commit") {
+					fmt.Println("Not reviewing yet: your post-commit hook isn't a shell script, so roborev couldn't add itself.")
+					fmt.Println("Make the hook run 'roborev post-commit'.")
+				} else {
+					fmt.Println("Not reviewing yet: Git can't run your post-commit hook.")
+				}
+				if runtime.GOOS != "windows" {
+					fmt.Printf("Make the hook readable and executable (chmod +rx): %s\n", hookPath)
+				}
 			} else {
 				fmt.Println("Ready! Every commit will now be automatically reviewed.")
 			}

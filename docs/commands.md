@@ -195,6 +195,13 @@ specialized hook and sync overrides.
 
 ## Essentials
 
+If the repository already has a `post-commit` hook, `roborev init` adds its
+review command only when the hook is a shell script. Make a hook in another
+language, such as Python or Node, run `roborev post-commit` itself. On macOS and
+Linux, Git skips a hook that isn't executable, so run `chmod +rx` on it. Run
+`roborev doctor` to check whether Git can run the hook and whether it calls
+roborev.
+
 ```bash
 roborev init --agent codex    # Initialize repo + daemon + hook
                                  # --no-daemon: skip auto-starting daemon

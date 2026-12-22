@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -107,10 +108,19 @@ func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) q
 		c.Status = statusUnknown
 		return c
 	}
-	if githook.NotInstalled(ctx, repoRoot, "post-commit") {
+	if !githook.HookActive(ctx, repoRoot, "post-commit") {
 		c.Status = statusMissing
 		c.Details = "commits are not auto-reviewed"
-		c.FixCommand = "roborev install-hook"
+		if githook.NotInstalled(ctx, repoRoot, "post-commit") {
+			c.FixCommand = "roborev install-hook"
+			if githook.NonShellHook(ctx, repoRoot, "post-commit") {
+				c.FixCommand = "make the post-commit hook run 'roborev post-commit'"
+			}
+		} else if runtime.GOOS == "windows" {
+			c.FixCommand = "make the post-commit hook readable"
+		} else {
+			c.FixCommand = `chmod +rx "$(git rev-parse --git-path hooks/post-commit)"`
+		}
 		return c
 	}
 	c.Status = statusOK

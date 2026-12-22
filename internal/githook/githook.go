@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -118,7 +119,7 @@ func NeedsUpgradeInDir(hooksDir, hookName, versionMarker string) bool {
 		return false
 	}
 	s := string(content)
-	return strings.Contains(strings.ToLower(s), "roborev") &&
+	return isShellHook(s) && strings.Contains(strings.ToLower(s), "roborev") &&
 		!strings.Contains(s, versionMarker)
 }
 
@@ -135,13 +136,11 @@ func NotInstalled(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return os.IsNotExist(err)
 	}
-	return !strings.Contains(
-		strings.ToLower(string(content)), "roborev",
-	)
+	return !strings.Contains(strings.ToLower(string(content)), "roborev")
 }
 
 // HookActive reports whether the named hook exists in repoPath's effective
-// hooks directory, is executable, and invokes roborev.
+// hooks directory, is executable, and mentions roborev.
 func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
 	if err != nil {
@@ -395,10 +394,14 @@ func isMiseManagedRoborev(path string) bool {
 
 func isExecutableFile(path string) bool {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	return runtime.GOOS == "windows" || info.Mode()&0o111 != 0
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	_, err = exec.LookPath(path)
+	return err == nil
 }
 
 func isHomebrewBin(path string) bool {
@@ -555,16 +558,18 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 			return fmt.Errorf("resolve %s hook: %w", hookName, err)
 		}
 		existingStr := string(existing)
-		if !strings.Contains(
-			strings.ToLower(existingStr), "roborev",
-		) {
-			if !isShellHook(existingStr) {
-				return fmt.Errorf(
-					"%s hook: %w; add the roborev snippet "+
-						"manually or use --force to overwrite",
-					hookName, ErrNonShellHook,
-				)
+		mentionsRoborev := strings.Contains(strings.ToLower(existingStr), "roborev")
+		if !isShellHook(existingStr) {
+			if mentionsRoborev {
+				return nil
 			}
+			return fmt.Errorf(
+				"%s hook: %w; add the roborev snippet "+
+					"manually or use --force to overwrite",
+				hookName, ErrNonShellHook,
+			)
+		}
+		if !mentionsRoborev {
 			hookContent = embedSnippet(
 				existingStr,
 				generateEmbeddableWithBinary(hookName, resolution.Path),
@@ -574,7 +579,6 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 				hookContent, err = renderUpdatedHookContent(
 					hookPath,
 					hookName,
-					existingStr,
 					resolution.Path,
 				)
 				if err != nil {
@@ -591,7 +595,6 @@ func InstallWithOptions(hooksDir, hookName string, opts InstallOptions) error {
 			hookContent, err = renderUpdatedHookContent(
 				hookPath,
 				hookName,
-				existingStr,
 				resolution.Path,
 			)
 			if err != nil {
@@ -614,14 +617,8 @@ func hookUsesBinary(content, roborevPath string) bool {
 }
 
 func renderUpdatedHookContent(
-	hookPath, hookName, existingStr, roborevPath string,
+	hookPath, hookName, roborevPath string,
 ) (string, error) {
-	if !isShellHook(existingStr) {
-		return "", fmt.Errorf(
-			"%s hook: %w; add the roborev snippet "+
-				"manually or use --force to overwrite",
-			hookName, ErrNonShellHook)
-	}
 	if rmErr := Uninstall(hookPath); rmErr != nil {
 		return "", fmt.Errorf("upgrade %s: %w", hookName, rmErr)
 	}
@@ -772,16 +769,35 @@ func removeRoborevHookBlock(
 	return nil
 }
 
+// NonShellHook reports whether an existing hook needs manual integration.
+func NonShellHook(ctx context.Context, repoPath, hookName string) bool {
+	hooksDir, err := gitrepo.HooksPath(ctx, repoPath)
+	if err != nil {
+		return false
+	}
+	content, err := os.ReadFile(filepath.Join(hooksDir, hookName))
+	return err == nil && !isShellHook(string(content))
+}
+
 // isShellHook returns true if the hook content starts with a
 // POSIX-compatible shell shebang.
 func isShellHook(content string) bool {
 	first, _, _ := strings.Cut(content, "\n")
-	first = strings.TrimSpace(first)
-	for _, sh := range []string{
-		"sh", "bash", "zsh", "ksh", "dash",
-	} {
-		if strings.HasPrefix(first, "#!/bin/"+sh) ||
-			strings.HasPrefix(first, "#!/usr/bin/env "+sh) {
+	line, ok := strings.CutPrefix(first, "#!")
+	fields := strings.Fields(line)
+	if !ok || len(fields) == 0 {
+		return false
+	}
+	envShell := ""
+	if fields[0] == "/usr/bin/env" && len(fields) > 1 {
+		envShell = fields[1]
+		if envShell == "-S" && len(fields) > 2 {
+			envShell = fields[2]
+		}
+	}
+	for _, sh := range []string{"sh", "bash", "zsh", "ksh", "dash"} {
+		if fields[0] == "/bin/"+sh || fields[0] == "/usr/bin/"+sh ||
+			envShell == sh {
 			return true
 		}
 	}

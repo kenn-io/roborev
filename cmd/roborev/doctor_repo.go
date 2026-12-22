@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -37,11 +38,22 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 		}
 	}
 
-	if githook.NotInstalled(env.ctx, env.repoPath, "post-commit") {
+	if !githook.HookActive(env.ctx, env.repoPath, "post-commit") {
+		summary := "post-commit hook is missing or doesn't run roborev"
+		fix := "run 'roborev init'; if the hook isn't a shell script, make it run 'roborev post-commit' yourself"
+		permissions := "make the hook readable"
+		if runtime.GOOS != "windows" {
+			permissions += " and executable (chmod +rx)"
+		}
+		if !githook.NotInstalled(env.ctx, env.repoPath, "post-commit") {
+			summary, fix = "Git can't run the post-commit hook", permissions
+		} else if runtime.GOOS != "windows" {
+			fix += "; " + permissions
+		}
 		out = append(out, doctorCheck{
 			ID: "repo.hooks", Category: "repo", Status: doctorWarn,
-			Summary: "post-commit hook is not installed; commits are not reviewed automatically",
-			Fix:     "roborev init",
+			Summary: summary + "; commits are not reviewed automatically",
+			Fix:     fix,
 		})
 	} else {
 		binary := ""

@@ -725,10 +725,9 @@ func TestInstall(t *testing.T) {
 			expectExact:    "#!/usr/bin/env python3\nprint('hello')\n",
 		},
 		{
-			name:           "refuses upgrade of non-shell hook",
+			name:           "leaves non-shell hook mentioning roborev untouched",
 			hookName:       hookPostCommit,
 			initialContent: "#!/usr/bin/env python3\n# reviewed by roborev\nprint('hello')\n",
-			expectedError:  ErrNonShellHook,
 			expectExact:    "#!/usr/bin/env python3\n# reviewed by roborev\nprint('hello')\n",
 		},
 		{
@@ -773,6 +772,7 @@ func TestInstall(t *testing.T) {
 		shebangs := []string{
 			"#!/bin/sh", "#!/usr/bin/env sh",
 			"#!/bin/bash", "#!/usr/bin/env bash",
+			"#!/usr/bin/bash -e", "#! /bin/sh", "#!/usr/bin/env -S bash -e",
 			"#!/bin/zsh", "#!/usr/bin/env zsh",
 			"#!/bin/ksh", "#!/usr/bin/env ksh",
 			"#!/bin/dash", "#!/usr/bin/env dash",

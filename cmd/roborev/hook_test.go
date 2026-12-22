@@ -518,8 +518,40 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 			expectContains: []string{
 				"non-shell interpreter",
-				"Ready!",
+				"your post-commit hook isn't a shell script",
+				"Make the hook run 'roborev post-commit'",
 			},
+			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
+				assert.Contains(t, checkPostCommitHook(t.Context(), repo.Root, true).FixCommand, "roborev post-commit")
+				repo.WriteNamedHook("post-commit", "#!/usr/bin/env python3\nimport subprocess\nsubprocess.run(['roborev', 'post-commit'])\n")
+				output := captureStdout(t, func() {
+					require.NoError(t, runInit("--no-daemon"))
+				})
+				assert.NotContains(t, output, "Warning:")
+				assert.Contains(t, output, "Ready!")
+				env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+				check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+				assert.Equal(t, doctorOK, check.Status, check.Details)
+			},
+			expectNot: []string{"Ready!"},
+		},
+		{
+			name:          "Warns On Non-Executable Hook",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				if runtime.GOOS == "windows" {
+					t.Skip("Unix executable bit")
+				}
+				require.NoError(t, os.MkdirAll(repo.HooksDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo.HooksDir, "post-commit"), []byte("#!/bin/sh\n"), 0o644))
+			},
+			expectContains: []string{"Git can't run your post-commit hook", "chmod +rx"},
+			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
+				check := checkPostCommitHook(t.Context(), repo.Root, true)
+				assert.Equal(t, statusMissing, check.Status)
+				assert.Contains(t, check.FixCommand, "chmod +rx")
+			},
+			expectNot: []string{"Ready!"},
 		},
 		{
 			name:          "Fails On Hook Write Error",
