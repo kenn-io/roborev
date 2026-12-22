@@ -759,6 +759,20 @@ func TestCIConfigSkipDraftsKeys(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestMergedConfigWithOriginWorkflowFallbacks(t *testing.T) {
+	global := &Config{JobTimeoutMinutes: 12, HookTimeoutSeconds: 8, ReviewAgent: "global", FixAgentHigh: "global"}
+	repo := &RepoConfig{JobTimeoutMinutes: -1, HookTimeoutSeconds: -1, Agent: "test", FixAgent: "local-fix"}
+	raw := map[string]any{"job_timeout_minutes": -1, "hook_timeout_seconds": -1, "agent": "test", "fix_agent": "local-fix"}
+	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+		"job_timeout_minutes":  {"12", "global"},
+		"hook_timeout_seconds": {"8", "global"},
+		"review_agent":         {"test", "local"},
+		"fix_agent_high":       {"local-fix", "local"},
+		"fix_reasoning":        {"standard", "default"},
+		"refine_reasoning":     {"standard", "default"},
+	})
+}
+
 func TestMergedConfigWithOriginInheritance(t *testing.T) {
 	global := DefaultConfig()
 	assertOrigins(t, MergedConfigWithOrigin(global, nil, nil, nil), map[string]expectedOrigin{

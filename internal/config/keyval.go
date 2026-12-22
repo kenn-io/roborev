@@ -325,7 +325,7 @@ func overridesGlobal(repo *RepoConfig, key, value string) bool {
 	case reflect.Slice, reflect.Map:
 		return field.Len() > 0
 	case reflect.Int, reflect.Int64:
-		return field.Int() != 0
+		return field.Int() > 0
 	default:
 		return true // Includes pointers explicitly set to zero or false.
 	}
@@ -405,8 +405,11 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		key, value := kv.Key, kv.Value
 		origin, show := determineOrigin(key, value, defaultMap[key], rawGlobal)
 		project := projectValue(global.project, key)
+		agent := localWorkflowAgent(repo, key)
 		acpKey, acp := acpAgentTableKey(key)
 		switch {
+		case agent != "":
+			value, origin = agent, "local"
 		case key == "review_model" || strings.HasPrefix(key, "review_model_"):
 			level := strings.TrimPrefix(strings.TrimPrefix(key, "review_model"), "_")
 			if local := getWorkflowValue(repo, nil, "review", level, false); local != "" {
@@ -444,6 +447,8 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 			value, origin = "true", "default"
 		case key == "review_reasoning" && strings.TrimSpace(value) == "":
 			origin = "default"
+		case (key == "fix_reasoning" || key == "refine_reasoning") && strings.TrimSpace(value) == "":
+			value, origin = "standard", "default"
 		case !show:
 			continue
 		}
@@ -472,6 +477,18 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 	}
 
 	return result
+}
+
+func localWorkflowAgent(repo *RepoConfig, key string) string {
+	workflow, suffix, ok := strings.Cut(key, "_agent")
+	if repo == nil || !ok {
+		return ""
+	}
+	switch workflow {
+	case "review", "fix", "refine", "security", "design", "analyze", "classify":
+		return getWorkflowValue(repo, nil, workflow, strings.TrimPrefix(suffix, "_"), true)
+	}
+	return ""
 }
 
 func acpAgentTableKey(key string) (string, bool) {
