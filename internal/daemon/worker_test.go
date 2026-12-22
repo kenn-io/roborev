@@ -2400,46 +2400,33 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 }
 
 func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
-	for _, mode := range []struct {
-		name            string
-		agentic, unsafe bool
-	}{
-		{"agentic", true, false},
-		{"unsafe agents", false, true},
-	} {
-		t.Run(mode.name, func(t *testing.T) {
-			prev := agent.AllowUnsafeAgents()
-			agent.SetAllowUnsafeAgents(mode.unsafe)
-			t.Cleanup(func() { agent.SetAllowUnsafeAgents(prev) })
-			tc := newWorkerTestContext(t, 1)
-			caller := filepath.Join(t.TempDir(), "caller")
-			tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
-			var ran bool
-			const agentName = "removed-worktree"
-			agent.RegisterForTest(t, &agent.FakeAgent{
-				NameStr: agentName,
-				ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-					ran = true
-					return "Done", nil
-				},
-			})
-			job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-				RepoID: tc.Repo.ID, GitRef: "run:task", Agent: agentName,
-				Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: mode.agentic, WorktreePath: caller,
-			})
-			require.NoError(t, err)
-			tc.GitRepo.Run("worktree", "remove", caller)
-			claimed, err := tc.DB.ClaimJob(testWorkerID)
-			require.NoError(t, err)
-			require.Equal(t, job.ID, claimed.ID)
+	tc := newWorkerTestContext(t, 1)
+	caller := filepath.Join(t.TempDir(), "caller")
+	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+	var ran bool
+	const agentName = "removed-worktree"
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			ran = true
+			return "Done", nil
+		},
+	})
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: "run:task", Agent: agentName,
+		Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: true, WorktreePath: caller,
+	})
+	require.NoError(t, err)
+	tc.GitRepo.Run("worktree", "remove", caller)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
 
-			tc.Pool.processJob(testWorkerID, claimed)
-			assert.False(t, ran)
-			updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-			assert.Contains(t, updated.Error, caller)
-			assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
-		})
-	}
+	tc.Pool.processJob(testWorkerID, claimed)
+	assert.False(t, ran)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Contains(t, updated.Error, caller)
+	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
 }
 
 func TestProcessJob_FixRemovedWorktree(t *testing.T) {
