@@ -367,7 +367,7 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 			AnalysisType: analysisType.Name,
 			Files:        relPaths,
 		}
-		enc := jsontext.NewEncoder(cmd.OutOrStdout())
+		enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.AllowInvalidUTF8(true))
 		return json.MarshalEncode(enc, result)
 	}
 
@@ -460,7 +460,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			AnalysisType: analysisType.Name,
 			Files:        fileNames,
 		}
-		enc := jsontext.NewEncoder(cmd.OutOrStdout())
+		enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.AllowInvalidUTF8(true))
 		return json.MarshalEncode(enc, result)
 	}
 
@@ -821,15 +821,12 @@ func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prom
 
 // markJobClosed closes a job via the API
 func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
-	reqBody, err := json.Marshal(map[string]any{
+	reqBody, _ := json.Marshal(map[string]any{
 		"job_id": jobID,
 		"closed": true,
 	})
 
-	if err != nil {
-		return fmt.Errorf("encode close request: %w", err)
-	}
-	_, err = withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (struct{}, error) {
+	_, err := withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (struct{}, error) {
 		resp, err := newDaemonAPI(addr, getDaemonHTTPClientForURL(addr, 30*time.Second)).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err != nil {
 			return struct{}{}, err

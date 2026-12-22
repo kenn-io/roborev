@@ -1994,14 +1994,11 @@ func recordAndCloseFixJob(
 // addJobResponse adds a response/comment to a job
 func addJobResponse(ctx context.Context, serverAddr string, jobID int64, commenter, response string) error {
 	response = strings.ToValidUTF8(response, "\uFFFD")
-	reqBody, err := json.Marshal(map[string]any{
+	reqBody, _ := json.Marshal(map[string]any{
 		"job_id":    jobID,
 		"commenter": commenter,
 		"comment":   response,
 	})
-	if err != nil {
-		return fmt.Errorf("encode comment request: %w", err)
-	}
 
 	currentAddr := serverAddr
 	for attempt := 0; ; attempt++ {
@@ -2045,17 +2042,6 @@ func addJobResponse(ctx context.Context, serverAddr string, jobID int64, comment
 // This ensures fix commits get reviewed even if the post-commit hook
 // didn't fire (e.g., agent subprocesses may not trigger hooks reliably).
 func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) error {
-	branchName := gitrepo.CurrentBranch(ctx, repoPath)
-
-	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
-		RepoPath: repoPath,
-		GitRef:   sha,
-		Branch:   branchName,
-	})
-	if err != nil {
-		return err
-	}
-
 	// Check if a review job already exists for this commit (e.g., from the
 	// post-commit hook). If so, skip enqueuing to avoid duplicates.
 	// The post-commit hook normally completes before control returns here,
@@ -2093,6 +2079,17 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		return nil
 	}
 	if daemon.IsDaemonAccessError(err) {
+		return err
+	}
+
+	branchName := gitrepo.CurrentBranch(ctx, repoPath)
+
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
+		RepoPath: repoPath,
+		GitRef:   sha,
+		Branch:   branchName,
+	})
+	if err != nil {
 		return err
 	}
 

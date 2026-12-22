@@ -866,6 +866,23 @@ func TestAnalyzeBranchFlagValidation(t *testing.T) {
 }
 
 func TestAnalyzeJSONOutput(t *testing.T) {
+	t.Run("invalid UTF-8 filename", func(t *testing.T) {
+		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
+		ep := mustParseEndpoint(t, ts.URL)
+		files := map[string]string{"b\xe9.go": "package b"}
+		for _, perFile := range []bool{false, true} {
+			run := runSingleAnalysis
+			if perFile {
+				run = runPerFileAnalysis
+			}
+			cmd, output := newTestCmd(t)
+			require.NoError(t, run(t.Context(), cmd, ep, t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize))
+			var result AnalyzeResult
+			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
+			assert.Equal(t, []string{"b�.go"}, result.Files)
+		}
+	})
+
 	t.Run("single analysis JSON output", func(t *testing.T) {
 		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
 
