@@ -1262,3 +1262,68 @@ func TestCoreActionRefineCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRefineContextInvalidUTF8Branch(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	repo.CheckoutNewBranch("bad\xff")
+	_, _, _, _, err := validateRefineContext(t.Context(), repo.Root, "HEAD", "")
+	require.ErrorContains(t, err, "invalid UTF-8")
+}
+
+func TestValidateRefineContextInvalidUTF8Since(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	base := repo.HeadSHA()
+	repo.Run("tag", "bad\xff")
+	repo.CommitFile("second.txt", "second", "second commit")
+	_, _, _, mergeBase, err := validateRefineContext(t.Context(), repo.Root, "bad\xff", "")
+	require.NoError(t, err)
+	assert.Equal(t, base, mergeBase)
+}
+
+func TestRefineInvalidUTF8MainRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	root := filepath.Join(t.TempDir(), "bad\xff")
+	require.NoError(t, os.Rename(repo.Root, root))
+	repo.Root = root
+	worktree := chdirToLinkedWorktree(t, repo)
+	repo.Run("-C", worktree, "commit", "--allow-empty", "-m", "feature")
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, args := range [][]string{{}, {"--plan-only", "--all-branches"}, {"--list"}} {
+		cmd := refineCmd()
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
+	}
+}
+
+func TestRefineInvalidUTF8WorktreeRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("platform cannot create names with invalid UTF-8")
+	}
+	repo := testutil.InitTestRepo(t)
+	root := filepath.Join(t.TempDir(), "bad\xff")
+	repo.Run("worktree", "add", root, "-b", "wt")
+	chdir(t, root)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, args := range [][]string{{"--all-branches"}, {"--list"}} {
+		cmd := refineCmd()
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
+	}
+}

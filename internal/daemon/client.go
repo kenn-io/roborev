@@ -235,11 +235,14 @@ func (c *HTTPClient) MarkReviewClosed(ctx context.Context, jobID int64) error {
 }
 
 func (c *HTTPClient) AddComment(ctx context.Context, jobID int64, commenter, comment string) error {
-	reqBody, _ := json.Marshal(map[string]any{
-		"job_id":    jobID,
-		"commenter": commenter,
-		"comment":   comment,
+	reqBody, err := json.Marshal(AddCommentRequest{
+		JobID:     jobID,
+		Commenter: strings.ToValidUTF8(commenter, "\uFFFD"),
+		Comment:   strings.ToValidUTF8(comment, "\uFFFD"),
 	})
+	if err != nil {
+		return fmt.Errorf("encode comment request: %w", err)
+	}
 
 	resp, err := c.apiClient().AddCommentRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
@@ -256,11 +259,14 @@ func (c *HTTPClient) AddComment(ctx context.Context, jobID int64, commenter, com
 }
 
 func (c *HTTPClient) EnqueueReview(ctx context.Context, repoPath, gitRef, agentName string) (int64, error) {
-	reqBody, _ := json.Marshal(EnqueueRequest{
+	reqBody, err := json.Marshal(EnqueueRequest{
 		RepoPath: repoPath,
 		GitRef:   gitRef,
 		Agent:    agentName,
 	})
+	if err != nil {
+		return 0, fmt.Errorf("encode enqueue request: %w", err)
+	}
 
 	resp, err := c.apiClient().EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
