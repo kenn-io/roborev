@@ -41,13 +41,10 @@ func MCPGuides() ([]mcpskills.Guide, error) {
 			return nil, fmt.Errorf("missing bundled MCP guide %q", entry.name)
 		}
 		metadata := mcpskills.Entry{Name: entry.name, Title: entry.title, Summary: skill.Description}
-		preamble := fmt.Sprintf(mcpGuideInvocation, entry.name, entry.name)
-		if entry.name == "roborev-review" || entry.name == "roborev-review-branch" {
-			preamble += "For setup links, read `roborev_skills {\"name\":\"roborev-setup-review\"}` and follow the section anchors.\n\n"
-		}
 		guides = append(guides, mcpskills.Guide{
-			Entry:    metadata,
-			Markdown: preamble + string(renderMCPSkill(skill.Content)),
+			Entry: metadata,
+			Markdown: fmt.Sprintf(mcpGuideInvocation, entry.name, entry.name) +
+				string(renderMCPSkill(skill.Content)),
 		})
 	}
 	return guides, nil

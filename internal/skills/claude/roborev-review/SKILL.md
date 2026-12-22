@@ -14,30 +14,10 @@ Request a code review for a commit and present the results.
 /roborev-review [commit] [--type <type>] [--panel <name>|none]
 ```
 
-Use `--type` for a built-in review such as `security` or `design`, or a custom
-type configured in the repository or global config. For `--type goal`, use the
-separate goal review workflow without a commit, branch, or panel.
-
-After configuring [the setup skill’s `facts` rubric](../roborev-setup-review/SKILL.md#turn-answers-into-configuration),
-use `--panel none` to run it alone even when `default_panel` is set.
-
-- Personal install — `/roborev-review --type facts --panel none`
-- Plugin install — `/roborev:roborev-review --type facts --panel none`
-
-If [providers are restricted](../roborev-setup-review/SKILL.md#confidential-material),
-check that every agent and backup this review can reach is approved, as that
-section describes. If budget routing is also on, show the user a one-member panel
-whose member has the requested `review_type` before submitting, or stop and ask
-if there is none.
-
-When these restrictions require a panel and the user explicitly requests
-`--panel none`, stop before submitting. Ask for approval for a revised invocation
-with `--panel <name>`. Wait for the user's explicit approval before proceeding.
-
 ## Explicit invocation only
 
-Invocation must be explicit: literal personal `/roborev-review`, plugin
-`/roborev:roborev-review`, or structured Claude Code skill selection.
+Invocation must be explicit: literal personal `/roborev-review`, or structured
+Claude Code skill selection.
 Requests such as “review this commit” without one of these explicit mechanisms must use native
 behavior and must not run roborev.
 
@@ -92,7 +72,7 @@ git rev-parse --verify --end-of-options "$commit^{commit}" || exit 1
 roborev review --from-skill "$commit" --wait [--type <type>] [--panel <name>|none]
 ```
 
-- If `--type` is specified, include it
+- If `--type` is specified, include it. It takes a built-in type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`) or a custom type from `[review.types]` in the repository or global config. If either config sets `default_panel`, that panel runs instead of the requested type unless `--panel none` is also given; tell the user before submitting.
 - If `--panel <name>` is specified, include it (fans out to the named config panel); `--panel none` forces a single-agent review
 
 ### 3. Run the review in the background

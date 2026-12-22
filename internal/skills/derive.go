@@ -50,20 +50,12 @@ var derivedClaudeSkills = []string{
 	"roborev-superpowers",
 }
 
-// dropPluginExamples removes the plugin invocation from the review skills'
-// examples. Only Codex and Claude Code can install roborev as a plugin.
-var dropPluginExamples = []stringReplacement{
-	{Old: "- Plugin install — `$roborev:roborev-review --type facts --panel none`\n"},
-	{Old: "- Plugin install — `$roborev:roborev-review-branch --type facts --panel none`\n"},
-}
-
 var agentDerivations = []agentDerivationSpec{
 	{
 		agent:             AgentDroid,
 		skills:            derivedFullSkills,
 		selectionLabel:    "Factory",
 		sandboxEscalation: "the runtime's supported sandbox escalation mechanism",
-		extraReplacements: dropPluginExamples,
 		disableModelInvocation: func(skillName string) bool {
 			return skillName == "roborev-snooze"
 		},
@@ -92,7 +84,6 @@ var agentDerivations = []agentDerivationSpec{
 		skills:            derivedFullSkills,
 		selectionLabel:    "Grok Build",
 		sandboxEscalation: "the runtime's supported sandbox escalation mechanism",
-		extraReplacements: dropPluginExamples,
 		disableModelInvocation: func(skillName string) bool {
 			return skillName != "roborev-fix"
 		},
@@ -122,10 +113,10 @@ func applySkillDerivation(spec agentDerivationSpec, skillName string, content []
 		", plugin\n`$roborev:"+skillName+"`, or structured Codex skill selection",
 		", or structured\n"+spec.selectionLabel+" skill selection",
 	)
+	rendered = strings.ReplaceAll(rendered, "$roborev", "/roborev")
 	for _, r := range spec.extraReplacements {
 		rendered = strings.ReplaceAll(rendered, r.Old, r.New)
 	}
-	rendered = strings.ReplaceAll(rendered, "$roborev", "/roborev")
 	rendered = strings.ReplaceAll(rendered, "`sandbox_permissions: \"require_escalated\"`", spec.sandboxEscalation)
 	return []byte(rendered)
 }

@@ -7,9 +7,8 @@
 2. Validate any supplied base branch with Git and pass it as the
    `--base` argument. Review the current branch against its merge-base.
    Pass user-supplied refs as separate arguments or quoted shell variables,
-   never interpolate them into shell source. Apply the provider restrictions
-   under Usage before forwarding the requested panel and review type.
-   Omit optional flags when absent.
+   never interpolate them into shell source. Honor the requested panel and
+   review type; omit optional flags when absent.
 3. Start the authorized review with `roborev review --from-skill --branch` and the
    selected arguments. Do not use `--wait`: record the job ID from the enqueue
    output, then poll `roborev_list_jobs` with `repo_path` and the current branch,
