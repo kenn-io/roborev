@@ -688,7 +688,11 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 		var got daemon.EnqueueRequest
 		md, _ := newCLIUseDaemon(t, MockRefineHooks{
 			OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Errorf("decode enqueue request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return true
+				}
 				w.WriteHeader(http.StatusCreated)
 				writeJSON(w, storage.ReviewJob{ID: 1, Agent: "test", Status: storage.JobStatusQueued})
 				return true
