@@ -8,11 +8,26 @@
 # Usage: ci-test-fast.sh REPORT_DIR
 set -euo pipefail
 
+# gotestsum starts this script again for each shard. It adds a -test.run flag and
+# the package to rerun failed tests. The flag overrides the shard's, and the
+# package is dropped: commands under test read os.Args and would take it, or a
+# flag value without "=", as an argument.
+if [[ ${1:-} == --shard ]]; then
+  binary=$2 package=$3 index=$4 count=$5 test2json=$6
+  shift 6
+  tests=$("$binary" -test.list '^(Test|Example|Fuzz)' | grep -E '^(Test|Example|Fuzz)' |
+    awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|')
+  "$binary" -test.v=test2json -test.timeout=10m -test.shuffle=on \
+    "-test.run=^($tests)\$" ${1:+"$1"} 2>&1 | "$test2json" -t -p "$package"
+  exit
+fi
+
 # Garbage collection took a quarter of the CPU time of these short processes.
 export GOGC=${GOGC:-400}
 
 report_dir=$(mkdir -p "$1" && cd "$1" && pwd)
 root=$(pwd)
+self=$root/scripts/ci-test-fast.sh
 module=$(go list -m)
 bin=$(mktemp -d)
 trap 'rm -rf "$bin"' EXIT
@@ -32,15 +47,11 @@ report() {
     "$@" > "$report_dir/$name.log" 2>&1
 }
 
-# A rerun appends its own -test.run, which overrides the shard's.
 shard() {
-  local package=$1 name=$2 index=$3 count=$4 tests
+  local package=$1 name=$2 index=$3 count=$4
   cd "$root/$package"
-  tests=$("$bin/$name.test" -test.list '^(Test|Example|Fuzz)' | grep -E '^(Test|Example|Fuzz)' |
-    awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|')
   report "$name-$index" --raw-command --packages "$module/$package" -- \
-    "$test2json" -t -p "$module/$package" "$bin/$name.test" \
-    -test.v=test2json -test.timeout=10m -test.shuffle=on -test.run "^($tests)\$"
+    "$self" --shard "$bin/$name.test" "$module/$package" "$index" "$count" "$test2json"
 }
 
 pids=()
