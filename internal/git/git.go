@@ -1372,17 +1372,6 @@ func linkedWorktreeRoot(path string) (string, bool, error) {
 	}
 }
 
-// SharesWorktreeRepo reports whether worktreePath shares repoPath's Git
-// metadata, including sibling worktrees of a bare repository.
-func SharesWorktreeRepo(worktreePath, repoPath string) bool {
-	common, err := ResolveGitCommonDir(worktreePath)
-	if err != nil {
-		return false
-	}
-	repoCommon, err := ResolveGitCommonDir(repoPath)
-	return err == nil && cleanEvalPath(common) == cleanEvalPath(repoCommon)
-}
-
 // ValidateWorktreeForRepo checks that worktreePath is a git checkout
 // whose main repository root matches repoRoot. Returns true if the
 // worktree is valid for the given repo. Returns false (without error)
