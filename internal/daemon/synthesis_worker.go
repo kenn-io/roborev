@@ -687,7 +687,10 @@ func (wp *WorkerPool) runSynthesisAgent(
 				return reviewpkg.SynthesisCheckout{}, err
 			}
 			if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
-				return reviewpkg.SynthesisCheckout{}, errors.New(message)
+				wp.runAttemptTransition(workerID, job, func() {
+					wp.failNonRetryableJobLocked(workerID, job, agentName, message)
+				})
+				return reviewpkg.SynthesisCheckout{}, errSynthesisCanceled
 			}
 			configRepoPath := ""
 			if checkout.isolatedLocalReview {
