@@ -31,6 +31,35 @@ func TestRepoLinkedWorktreePaths(t *testing.T) {
 	assert.Equal(t, filepath.ToSlash(repo.Dir), target)
 }
 
+func TestRepoSymlinkedSubdirectory(t *testing.T) {
+	repo := newTestGitRepo(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo.Dir, link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	sub := filepath.Join(link, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	chdir(t, sub)
+	t.Setenv("PWD", sub)
+
+	assert.Equal(t, repo.Dir, resolveRepoIdentifier(t.Context(), "."))
+	target, err := resolveMoveTargetPath(t.Context(), sub)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.ToSlash(repo.Dir), target)
+}
+
+func TestRepoMoveRejectsMissingMainCheckout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
+	repo.CommitFile("file.txt", "content", "initial")
+	worktree := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", worktree)
+	repo.Run("config", "core.worktree", filepath.Join(t.TempDir(), "missing"))
+
+	_, err := resolveMoveTargetPath(t.Context(), worktree)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {
 	dir := t.TempDir()
 	_, err := resolveMoveTargetPath(t.Context(), dir)
@@ -163,7 +192,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 	for _, action := range []string{"list", "show", "rename", "move", "delete", "merge"} {
 		t.Run(action, func(t *testing.T) {
 			root := filepath.ToSlash(t.TempDir())
-			newPath := filepath.ToSlash(newTestGitRepo(t).Dir)
+			newPath := repoCommandTarget(t, action)
 			source := map[string]any{"id": 11, "name": "source", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}
 			target := map[string]any{"id": 22, "name": "target", "root_path": newPath, "created_at": "2026-01-01T00:00:00Z"}
 			var calls []string
@@ -231,6 +260,14 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			}
 		})
 	}
+}
+
+func repoCommandTarget(t *testing.T, action string) string {
+	t.Helper()
+	if action == "move" {
+		return filepath.ToSlash(newTestGitRepo(t).Dir)
+	}
+	return "/target"
 }
 
 func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {

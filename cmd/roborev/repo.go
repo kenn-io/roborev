@@ -53,7 +53,7 @@ func resolvePathToGitRoot(ctx context.Context, path string) string {
 
 	root := gitrepo.Root
 	if path == "." {
-		root = gitrepo.MainRoot
+		root = mainCheckoutRoot
 	}
 	repoRoot, err := root(ctx, absPath)
 	if err != nil {
@@ -62,6 +62,14 @@ func resolvePathToGitRoot(ctx context.Context, path string) string {
 	}
 
 	return repoRoot
+}
+
+func mainCheckoutRoot(ctx context.Context, path string) (string, error) {
+	root, err := gitrepo.Root(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	return gitrepo.MainRoot(ctx, root)
 }
 
 // resolveRepoFlag resolves a --repo flag value to the main repo root.
@@ -387,15 +395,25 @@ func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve path: %w", err)
 	}
-	info, err := os.Stat(abs)
+	if err := checkMoveDirectory(abs); err != nil {
+		return "", err
+	}
+	root, err := mainCheckoutRoot(ctx, abs)
 	if err != nil {
-		return "", fmt.Errorf("cannot use new repository path: %w", err)
+		return "", err
+	}
+	return filepath.ToSlash(root), checkMoveDirectory(root)
+}
+
+func checkMoveDirectory(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("cannot use new repository path: %w", err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("new repository path %q is not a directory", abs)
+		return fmt.Errorf("new repository path %q is not a directory", path)
 	}
-	root, err := gitrepo.MainRoot(ctx, abs)
-	return filepath.ToSlash(root), err
+	return nil
 }
 
 func repoDeleteCmd() *cobra.Command {
