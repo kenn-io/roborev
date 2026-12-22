@@ -49,11 +49,11 @@ roborev repo rename /path/to/widgets "Widgets main"
 roborev repo merge /path/to/old-checkout /path/to/main-checkout
 ```
 
-Stored absolute paths work even after a checkout has been removed. If a
-directory at that path now belongs to a different tracked repository, these
-commands stop and name both. To select the removed checkout, temporarily rename
-that directory and retry with the same path. To select the other repository,
-pass its root path.
+Stored absolute paths work even after a checkout has been removed. If a path,
+absolute or relative, is stored as one repository but is now inside another
+tracked one, these commands stop and name both. To select the removed checkout,
+temporarily rename the directory at its stored path and retry with that full
+path. To select the other repository, pass its root path.
 
 The merge confirmation shows both paths. `--yes` skips confirmation only; it
 does not allow ambiguous names. Renaming one checkout to an existing display
