@@ -3214,20 +3214,12 @@ func (s *Server) humaEnqueue(
 	req.ReviewType = canonical[0]
 
 	currentBranch := metadata.CurrentBranch()
-	// A post-commit request's explicit branch names the branch being
-	// reviewed, which can differ from the checkout's branch (for example a
-	// pre-push flush of another branch). Exclusion policy must follow the
-	// reviewed branch there, or a skip decided by the wrong branch silently
-	// drops the review.
+	// A hook, analysis, or compact can target a different branch than
+	// the checkout. Insights can also explicitly target all branches.
 	branchToCheck := currentBranch
-	if req.Source == "post_commit" && req.Branch != "" {
+	if req.JobType == storage.JobTypeInsights ||
+		(req.Branch != "" && (req.Source == storage.JobSourcePostCommit || req.AnalysisType != "" || req.JobType == storage.JobTypeCompact)) {
 		branchToCheck = req.Branch
-	} else if req.JobType == storage.JobTypeInsights {
-		if req.Branch != "" {
-			branchToCheck = req.Branch
-		} else {
-			branchToCheck = ""
-		}
 	}
 	if exclusionsApply(req) && branchToCheck != "" &&
 		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {

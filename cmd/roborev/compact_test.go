@@ -351,8 +351,10 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		failEnqueue bool
+		skipFirst   bool
 		wait        bool
 	}{
+		{name: "wait after excluded branch", skipFirst: true, wait: true},
 		{name: "wait after job failure", wait: true},
 		{name: "quiet partial enqueue", failEnqueue: true},
 		{name: "wait after partial enqueue", failEnqueue: true, wait: true},
@@ -403,6 +405,10 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 					var req daemon.EnqueueRequest
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 					enqueued = append(enqueued, req.Branch)
+					if tc.skipFirst && len(enqueued) == 1 {
+						writeJSON(w, daemon.EnqueueSkippedResponse{Skipped: true, Reason: "excluded"})
+						return
+					}
 					if tc.failEnqueue && len(enqueued) == 2 {
 						http.Error(w, "synthetic enqueue failure", http.StatusServiceUnavailable)
 						return
@@ -417,8 +423,14 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})
 			err := runCompact(cmd, compactOptions{allBranches: true, limit: 2, quiet: true, agentName: "test", wait: tc.wait})
-			require.Error(t, err)
 			assert.Equal(t, []string{"alpha", "beta"}, enqueued)
+			if tc.skipFirst {
+				require.NoError(t, err)
+				assert.Equal(t, []string{"102"}, observed)
+				assert.Equal(t, []string{"102"}, completed)
+				return
+			}
+			require.Error(t, err)
 			assert.Contains(t, err.Error(), "101")
 			if tc.failEnqueue {
 				assert.Contains(t, err.Error(), "synthetic enqueue failure")
