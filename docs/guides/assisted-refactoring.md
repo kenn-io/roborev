@@ -282,7 +282,8 @@ roborev fix 42 | tee fix-log.json
 
 ## JSON Output
 
-Use `--json` to get job IDs without waiting for results. In both combined and per-file mode, omit `--wait` and `--fix`:
+Use `--json` to get job IDs without waiting for results. In both combined and
+per-file mode, omit `--wait` and `--fix`:
 
 ```bash
 roborev analyze refactor --json 'cmd/*.go'
