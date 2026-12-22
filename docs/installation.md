@@ -398,6 +398,9 @@ Check the rows that apply to your installation:
     If a service runs it, disable the service instead:
 
     ```bash
+    # Homebrew service
+    brew services stop roborev
+
     # Linux, units from the DEB or RPM package
     systemctl --user disable --now roborev.service roborev.socket
 
@@ -412,10 +415,10 @@ Check the rows that apply to your installation:
     | Homebrew | `brew uninstall roborev` |
     | `uv`, `pipx`, or `pip` | `uv tool uninstall roborev`, `pipx uninstall roborev`, or `pip uninstall roborev` |
     | DEB or RPM package | `sudo apt remove roborev` or `sudo dnf remove roborev` |
-    | Install script (macOS / Linux) | Delete `roborev` from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install`, use the next row |
+    | Install script (macOS, Linux, or Git Bash on Windows) | Delete `roborev` (`roborev.exe` on Windows) from `/usr/local/bin` or `~/.local/bin`, whichever has it. If the script fell back to `go install`, use the next row |
     | `go install` | Delete `roborev` (`roborev.exe` on Windows) from [Go's install folder](#go-install) |
     | `make install` | Delete `~/.local/bin/roborev` |
-    | Install script (Windows) | Delete `roborev.exe` from `%USERPROFILE%\.roborev\bin`, or from your `ROBOREV_INSTALL_DIR`. Remove the folder from your user PATH only if the installer added it and nothing else uses it |
+    | PowerShell install script (Windows) | Delete `roborev.exe` from `%USERPROFILE%\.roborev\bin`, or from your `ROBOREV_INSTALL_DIR`. Remove the folder from your user PATH only if the installer added it and nothing else uses it |
 
 These steps leave:
 
