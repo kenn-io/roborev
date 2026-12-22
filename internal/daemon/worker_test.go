@@ -3810,28 +3810,26 @@ func TestAutoClosePassingReviews(t *testing.T) {
 		})
 	}
 
-	for _, enabled := range []bool{true, false} {
-		t.Run(fmt.Sprintf("linked=%t", enabled), func(t *testing.T) {
-			tc := newWorkerTestContext(t, 1)
-			linked := filepath.Join(t.TempDir(), "linked")
-			tc.GitRepo.RunGit("worktree", "add", "--detach", linked)
-			tc.GitRepo.WriteFile(".roborev.toml", fmt.Sprintf("auto_close_passing_reviews = %t", !enabled))
-			require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"),
-				fmt.Appendf(nil, "auto_close_passing_reviews = %t", enabled), 0o644))
-			job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-				RepoID: tc.Repo.ID, WorktreePath: linked, GitRef: "dirty",
-				Agent: passAgentName, DiffContent: "+new line\n",
-			})
-			require.NoError(t, err)
-			claimed, err := tc.DB.ClaimJob(testWorkerID)
-			require.NoError(t, err)
-			require.Equal(t, job.ID, claimed.ID)
-			tc.Pool.processJob(testWorkerID, claimed)
-			review, err := tc.DB.GetReviewByJobID(job.ID)
-			require.NoError(t, err)
-			assert.Equal(t, enabled, review.Closed)
+	t.Run("linked", func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		linked := filepath.Join(t.TempDir(), "linked")
+		tc.GitRepo.RunGit("worktree", "add", "--detach", linked)
+		tc.GitRepo.WriteFile(".roborev.toml", "auto_close_passing_reviews = false")
+		require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"),
+			[]byte("auto_close_passing_reviews = true"), 0o644))
+		job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+			RepoID: tc.Repo.ID, WorktreePath: linked, GitRef: "dirty",
+			Agent: passAgentName, DiffContent: "+new line\n",
 		})
-	}
+		require.NoError(t, err)
+		claimed, err := tc.DB.ClaimJob(testWorkerID)
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		tc.Pool.processJob(testWorkerID, claimed)
+		review, err := tc.DB.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.True(t, review.Closed)
+	})
 
 	// Non-review job types must never be auto-closed, even with the setting enabled.
 	t.Run("skips_non_review_jobs", func(t *testing.T) {

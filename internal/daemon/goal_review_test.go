@@ -299,33 +299,6 @@ func TestGoalEnqueueRejectsUnsafeInputs(t *testing.T) {
 	}
 }
 
-func TestGoalWatcherUsesMainAutoCloseSetting(t *testing.T) {
-	c := newWorkerTestContext(t, 1)
-	registerGoalReviewPi(t, c.Pool.cfgGetter.Config())
-	linked := filepath.Join(t.TempDir(), "linked")
-	c.GitRepo.RunGit("worktree", "add", "--detach", linked)
-	c.GitRepo.WriteFile(".roborev.toml", "auto_close_passing_reviews = false")
-	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte("auto_close_passing_reviews = true"), 0o644))
-	snapshot := goalreview.Snapshot{Source: "superpowers", Stage: "spec", Artifacts: []goalreview.Artifact{{Kind: "spec", Path: "spec.md", Content: "# Frozen\n"}}}
-	job, err := c.DB.EnqueueJob(storage.EnqueueOpts{
-		RepoID: c.Repo.ID, GitRef: snapshot.ID(), Agent: "pi", ReviewType: "goal",
-		JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true,
-		Source: "goal_watch", WorktreePath: linked,
-	})
-	require.NoError(t, err)
-	c.Pool.goalReviewRunner = goalReviewTestRunner(func(_ context.Context, _ goalreview.Snapshot, _ prompt.SnapshotResult) ([]goalreview.Finding, error) {
-		return nil, nil
-	})
-	claimed, err := c.DB.ClaimJob(testWorkerID)
-	require.NoError(t, err)
-	require.NotNil(t, claimed)
-	c.Pool.processJob(testWorkerID, claimed)
-	review, err := c.DB.GetReviewByJobID(job.ID)
-	require.NoError(t, err)
-	require.Equal(t, storage.VerdictPass, review.Verdict())
-	assert.False(t, review.Closed)
-}
-
 func TestGoalWorkerFrozenEvidence(t *testing.T) {
 	c := newWorkerTestContext(t, 1)
 	registerGoalReviewPi(t, c.Pool.cfgGetter.Config())

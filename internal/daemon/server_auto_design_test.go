@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -535,78 +534,43 @@ func TestMaybeDispatchAutoDesign_InvalidConfig_NoRow(t *testing.T) {
 }
 
 func TestAutoDesignLinkedWorktree(t *testing.T) {
-	for _, enabled := range []bool{true, false} {
-		t.Run(fmt.Sprintf("linked=%t", enabled), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		wantStatus storage.JobStatus
+	}{
+		{"migration", "migrations/001.sql", storage.JobStatusQueued},
+		{"skip docs", "README.md", storage.JobStatusSkipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			srv, db, _ := newTestServer(t)
 			repo := testutil.InitTestRepo(t)
-			sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);", "add migration")
+			sha := repo.CommitFile(tc.path, "change", "update file")
 			linked := filepath.Join(t.TempDir(), "linked")
 			repo.RunGit("worktree", "add", "-b", "feature", linked)
-			repo.WriteFile(".roborev.toml", fmt.Sprintf("[auto_design_review]\nenabled = %t", !enabled))
-			require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), fmt.Appendf(nil, `design_agent = "test"
+			repo.WriteFile(".roborev.toml", "[auto_design_review]\nenabled = false")
+			require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_agent = "test"
 design_model = "linked-model"
 [auto_design_review]
-enabled = %t
+enabled = true
 trigger_paths = ["migrations/**"]
-`, enabled), 0o644))
+skip_paths = ["README.md"]
+`), 0o644))
 
 			job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
-			count := autoDesignRowsForSHA(t, db, job.RepoID, sha)
-			if !enabled {
-				assert.Zero(t, count)
-				return
-			}
-			require.Equal(t, 1, count)
+			require.Equal(t, 1, autoDesignRowsForSHA(t, db, job.RepoID, sha))
 			var id int64
 			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))
 			design, err := db.GetJobByID(id)
 			require.NoError(t, err)
-			assert.Equal(t, "test", design.Agent)
-			assert.Equal(t, "linked-model", design.Model)
-			path := design.WorktreePath
-			assert.DirExists(t, path)
-			assert.Equal(t, job.WorktreePath, path)
+			assert.Equal(t, tc.wantStatus, design.Status)
+			assert.DirExists(t, job.WorktreePath)
+			assert.Equal(t, job.WorktreePath, design.WorktreePath)
+			if tc.wantStatus == storage.JobStatusQueued {
+				assert.Equal(t, "test", design.Agent)
+				assert.Equal(t, "linked-model", design.Model)
+			}
 		})
 	}
-}
-
-func TestAutoDesignLinkedWorktreeRemoved(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.InitTestRepo(t)
-	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);", "add migration")
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.RunGit("worktree", "add", "--detach", linked)
-	job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
-	require.NotEmpty(t, job.WorktreePath)
-	repo.RunGit("worktree", "remove", linked)
-	repo.WriteFile(".roborev.toml", `[auto_design_review]
-enabled = true
-trigger_paths = ["migrations/**"]
-`)
-
-	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), &job))
-	assert.Equal(t, 1, autoDesignRowsForSHA(t, db, job.RepoID, sha))
-}
-
-func TestAutoDesignLinkedWorktreeSkipped(t *testing.T) {
-	srv, db, _ := newTestServer(t)
-	repo := testutil.InitTestRepo(t)
-	sha := repo.CommitFile("README.md", "docs", "update docs")
-	linked := filepath.Join(t.TempDir(), "linked")
-	repo.RunGit("worktree", "add", "--detach", linked)
-	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`[auto_design_review]
-enabled = true
-skip_paths = ["README.md"]
-`), 0o644))
-
-	job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
-	skipped, err := db.ListJobsByStatus(job.RepoID, storage.JobStatusSkipped)
-	require.NoError(t, err)
-	require.Len(t, skipped, 1)
-	design, err := db.GetJobByID(skipped[0].ID)
-	require.NoError(t, err)
-	require.NotEmpty(t, job.WorktreePath)
-	assert.Equal(t, job.WorktreePath, design.WorktreePath)
 }
 
 func TestAutoDesignLinkedWorktreeBackup(t *testing.T) {

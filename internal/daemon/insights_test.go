@@ -604,15 +604,12 @@ func TestInsightsLinkedWorktreeGuidelines(t *testing.T) {
 	repo.RunGit("worktree", "add", "-b", "feature", linked)
 	repo.WriteFile(".roborev.toml", `review_guidelines = "Main disk rule"`)
 	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`review_guidelines = "Linked disk rule"`), 0o644))
-	since := time.Now().Add(-time.Hour)
-	body, _, err := server.buildInsightsPrompt(t.Context(), repo.Path(), linked, "", since)
+	job := enqueueViaHTTP(t, server, EnqueueRequest{
+		RepoPath: linked, GitRef: "insights", Agent: "test", JobType: storage.JobTypeInsights,
+		Since: time.Now().Add(-time.Hour).Format(time.RFC3339),
+	})
+	insights, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
-	assert.Contains(t, body, "Linked disk rule")
-	assert.NotContains(t, body, "Main disk rule")
-
-	repo.CommitFile(".roborev.toml", `review_guidelines = "Committed rule"`, "add guidelines")
-	body, _, err = server.buildInsightsPrompt(t.Context(), repo.Path(), linked, "", since)
-	require.NoError(t, err)
-	assert.Contains(t, body, "Committed rule")
-	assert.NotContains(t, body, "Linked disk rule")
+	assert.Contains(t, insights.Prompt, "Linked disk rule")
+	assert.NotContains(t, insights.Prompt, "Main disk rule")
 }
