@@ -370,8 +370,8 @@ server, and compare experiment arms with `roborev report experiment`.
 
 **Upgrade notes**
 
-- Back up the database before upgrading. This release adds four SQLite
-    migrations (schema versions 22 through 25). Releases 0.72.0 through 0.77.x
+- Back up the database before upgrading. This release adds five SQLite
+    migrations (schema versions 22 through 26). Releases 0.72.0 through 0.77.x
     refuse to open the upgraded database, and releases before 0.72.0 do not
     check the schema version and may try to use it. Stop the daemon with
     `roborev daemon stop` and back up its data directory (`~/.roborev` or
@@ -561,6 +561,12 @@ wheels are now published on [PyPI](https://pypi.org/project/roborev/).
 
 **Upgrade notes**
 
+- Back up the database before upgrading. This release adds one SQLite migration
+    (schema version 21). Releases 0.72.0 through 0.76.x refuse to open the
+    upgraded database, and releases before 0.72.0 do not check the schema
+    version and may try to use it. Stop the daemon with `roborev daemon stop`
+    and back up its data directory (`~/.roborev` or `$ROBOREV_DATA_DIR`) first;
+    to roll back, restore that backup before running an older release.
 - Upgrade `agy` to 1.1.8 or later if you run Gemini reviews through Antigravity
     (1.1.10 or later when configuring a model). Every review type on `agy` now
     uses `--json-schema`, so older `agy` versions fail with an upgrade message.
@@ -701,8 +707,8 @@ posting them.
 
 **Upgrade notes**
 
-- Back up the database before you upgrade. This release adds five SQLite
-    migrations (schema versions 15 through 19). Releases 0.72.0 through 0.75.x
+- Back up the database before you upgrade. This release adds six SQLite
+    migrations (schema versions 15 through 20). Releases 0.72.0 through 0.75.x
     refuse to open the upgraded database, and releases before 0.72.0 do not
     check the schema version and may try to use it. Before the upgrade, stop the
     daemon with `roborev daemon stop` and back up its data directory
