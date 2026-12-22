@@ -298,10 +298,19 @@ errors after preserving successful installs. `--dry-run` plans the same changes
 without writing.
 
 For every supported agent, installation also creates or updates that profile's
-bundled roborev skills before activating the hook. Pass `--mcp` to install MCP
-configuration and MCP skill instructions together. The default transport is
-stdio; use `--mcp-transport http --mcp-url <daemon URL>/mcp` for an existing
-daemon endpoint. See [MCP setup](integrations/mcp.md).
+bundled roborev skills before activating the hook. Skills that differ from this
+release are kept, and the output prints the `--replace` command to overwrite
+them. Pass `--mcp` to install MCP configuration and MCP skill instructions
+together. The default transport is stdio; use
+`--mcp-transport http --mcp-url <daemon URL>/mcp` for an existing daemon
+endpoint. See [MCP setup](integrations/mcp.md).
+
+If another tool manages an existing hook carrying roborev's marker, install
+leaves it alone and reports the conflicting manager. Stop managing the hook in
+the other tool, then preview taking it over with
+`roborev agent hook install --agent <profile> --replace --dry-run` (for one
+explicit Kit profile, not Grok or ZCode) and rerun without `--dry-run` using the
+same `--config` and `--command` options.
 
 Factory Droid remains user-scoped. Roborev rejects project `.factory/hooks.json`
 paths because they are executable repository-local configuration.

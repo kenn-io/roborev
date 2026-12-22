@@ -11,6 +11,9 @@ directly:
 roborev agent skills install
 ```
 
+Installed skills that differ from this release are kept by default; the command
+lists them and the `--replace` command to overwrite them.
+
 Bundled skills support Claude Code, Codex, Factory Droid, Grok Build, Copilot,
 Cursor, Gemini, Hermes, omp, Qwen, and ZCode. Each agent uses its user
 configuration `skills/` directory, such as `~/.gemini/skills/`. Hermes honors

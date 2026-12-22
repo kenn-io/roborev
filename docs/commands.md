@@ -180,6 +180,8 @@ output.
 | Variable | Purpose |
 | --- | --- |
 | `ROBOREV_DATA_DIR` | Local config, runtime, database and logs; default `~/.roborev`. |
+| `ROBOREV_AUTH_KEY` | Shared daemon auth key when neither `auth_key` nor `auth_key_file` is set in global config; see [Daemon authentication](/docs/configuration/#daemon-authentication). |
+| `ROBOREV_AUTH_KEY_FILE` | Path to an owner-only file containing the daemon auth key; cannot be set alongside `ROBOREV_AUTH_KEY`. |
 | `ROBOREV_COLOR_MODE` | Color theme: `auto`, `dark`, `light`, or `none`. |
 | `NO_COLOR` | Disable color output. |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry. |
@@ -723,9 +725,11 @@ empty export.
     `database_id`, or its review was rerun or removed. Discard it and backfill
     with `--since`. A `database_id` change between pages of one export also
     exits `3`.
-- **Exit code `1`:** the cursor is malformed or its version is unsupported. A
-    cursor rejected on a later page was created by this export, so it also exits
-    `1`; retry the original command.
+- **Exit code `1`:** the cursor is empty, malformed, or its version is
+    unsupported. Passing an explicit empty `--cursor` (such as from an empty
+    checkpoint file) fails instead of exporting the full history; omit
+    `--cursor` until a checkpoint exists. A cursor rejected on a later page was
+    created by this export, so it also exits `1`; retry the original command.
 
 Cursor resume is not an overlap scan. A review that completes later with
 `completed_at` earlier than an already consumed cursor position will not be
@@ -2236,10 +2240,14 @@ check does not exercise the plain prompt path that fix and refine use.
 ## Agent Skills
 
 ```bash
-roborev agent skills install           # Install skills for agents
-roborev agent skills update            # Update installed skills
+roborev agent skills install            # Install skills for agents
+roborev agent skills install --replace  # Replace skills that differ from this release
+roborev agent skills update             # Update installed skills
+roborev agent skills update --replace   # Replace skills that differ from this release
 ```
 
+Installed skills that differ from this release are kept by default; the command
+lists the kept skills and exits with an error until you rerun with `--replace`.
 Bundled skills pass the hidden `--from-skill` flag on the roborev commands they
 run. Eligible calls count as agent activity instead of app opens.
 
@@ -2342,8 +2350,9 @@ The updater coordinates daemon replacement with the review queue:
     reviews are running. A busy result exits nonzero.
 - Without `--running`, interactive updates prompt when reviews are active.
     `--yes` defaults to `wait`.
-- `--no-restart` skips daemon preparation, restart, hook repair, and skill
-    updates.
+- `--no-restart` skips daemon preparation, restart, and Git hook repair.
+    Installed bundled skills are still updated (keeping skills that differ from
+    this release).
 
 On macOS, `update` restarts an owned daemon through its LaunchAgent; on Linux,
 through its systemd user service. When `daemon_managed = true` (or
