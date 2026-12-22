@@ -1899,7 +1899,7 @@ See: [Custom Agent Tasks](/docs/advanced/custom-tasks/)
 ## Configuration
 
 ```bash
-roborev config get agent             # Get value (merged: local then global)
+roborev config get agent             # Get merged value for this repo
 roborev config get default_agent --global    # Get from global config only
 roborev config get agent --local     # Get from repo config only
 
@@ -1918,9 +1918,15 @@ roborev config validate --local      # Validate repo config only
 |------|-------------|
 | `--global` | Use global config (`~/.roborev/config.toml`) |
 | `--local` | Use repo config (`.roborev.toml`) |
-| `--show-origin` | Show origin column (global/local/default) in list output |
+| `--show-origin` | Show where each value comes from (`local`, `project`, `global`, `default`, or `local+global`) in list output |
 
-See: [Configuration](/docs/configuration/)
+Merged values come from the repo config, then the matching project table in the
+global config, then the rest of the global config, then the default. Some
+settings, such as `exclude_patterns`, combine the repo and global values. These
+reads use the checked-out `.roborev.toml`; commit reviews take some settings
+from the default branch.
+
+See: [The `config` command](/docs/configuration/#the-config-command)
 
 ## Repository Management
 

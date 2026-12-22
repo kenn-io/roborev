@@ -465,7 +465,7 @@ func configListCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&globalFlag, "global", false, "list global config only")
 	cmd.Flags().BoolVar(&localFlag, "local", false, "list local repo config only")
-	cmd.Flags().BoolVar(&showOrigin, "show-origin", false, "show where each value comes from (local/project/global/default/local+global)")
+	cmd.Flags().BoolVar(&showOrigin, "show-origin", false, "show where each value comes from (local, project, global, default, or local+global)")
 
 	return cmd
 }
