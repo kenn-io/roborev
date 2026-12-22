@@ -216,7 +216,6 @@ trigger_paths = ["migrations/**"]
 	var count int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM review_jobs WHERE git_ref=? AND source='auto_design' AND job_type='range' AND status='queued'`, ref).Scan(&count))
 	assert.Equal(1, count)
-
 }
 
 func TestEnqueuePanelDoesNotDuplicateAutoDesignWhenPanelHasDesignMember(t *testing.T) {

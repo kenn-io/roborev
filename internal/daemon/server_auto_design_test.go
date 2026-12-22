@@ -33,6 +33,7 @@ func newAutoDesignTestServer(t *testing.T) (*Server, *storage.Repo) {
 	srv, repo, _ := newAutoDesignGitServer(t)
 	return srv, repo
 }
+
 func newAutoDesignGitServer(t *testing.T) (*Server, *storage.Repo, *testutil.TestRepo) {
 	t.Helper()
 	db, repoPath := testutil.OpenTestDBWithDir(t)

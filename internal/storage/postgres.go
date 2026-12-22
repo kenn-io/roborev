@@ -543,7 +543,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		var dupes int
 		if err := tx.QueryRow(ctx, `
 		SELECT COUNT(*) FROM (
