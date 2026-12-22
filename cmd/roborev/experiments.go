@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -39,12 +40,12 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			if err == nil {
 				err = opts.Validate()
 			}
-			switch err {
-			case storage.ErrExperimentSince, storage.ErrExperimentUntil:
+			switch {
+			case errors.Is(err, storage.ErrExperimentSince), errors.Is(err, storage.ErrExperimentUntil):
 				return validationErr(cmd, fmt.Errorf("--%w, such as 2026-01-02T15:04:05Z", err))
-			case storage.ErrExperimentBounds:
+			case errors.Is(err, storage.ErrExperimentBounds):
 				return validationErr(cmd, fmt.Errorf("--since must not be after --until"))
-			case storage.ErrExperimentMinimum:
+			case errors.Is(err, storage.ErrExperimentMinimum):
 				return validationErr(cmd, fmt.Errorf("--min-subjects must be a positive integer"))
 			}
 			if err := ensureDaemon(); err != nil {
