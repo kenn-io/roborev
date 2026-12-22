@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path"
 	"strings"
 	"time"
 	"uuid"
@@ -1529,8 +1530,8 @@ func ExtractRepoNameFromIdentity(identity string) string {
 	if strings.HasPrefix(name, "local://") {
 		name = strings.TrimRight(strings.ReplaceAll(name, `\`, "/"), "/")
 	}
-	// Git records the origin of "git clone ." as /path/to/repo/.
-	name = strings.TrimSuffix(name, "/.")
+	// Name a filesystem origin after the directory it points at.
+	name = path.Clean(name)
 	// Remove trailing .git if present
 	name = strings.TrimSuffix(name, ".git")
 
