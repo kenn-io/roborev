@@ -18,7 +18,8 @@ env:
 
 # Pull requests run test-fast, lint, and the API checks. The suites that need
 # race detection, other platforms, real daemons, or PostgreSQL run on main and in
-# the merge queue, and on a pull request only when it changes files they cover.
+# the merge queue. A pull request adds one only when it changes files that suite
+# covers, such as Windows code.
 jobs:
   go-changes:
     runs-on: namespace-profile-linux-1cpu
@@ -32,8 +33,10 @@ jobs:
       web: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.web == 'true' }}
       release-commands: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.release-commands == 'true' }}
       image: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs[github.event_name == 'pull_request' && 'image-build' || 'image'] == 'true' }}
-      full: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.platform == 'true') }}
-      postgres: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.postgres == 'true') }}
+      full: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && steps.filter.outputs.go == 'true') }}
+      platforms: ${{ github.event_name == 'workflow_dispatch' || (steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.platforms == 'true')) }}
+      integration: ${{ steps.filter.outputs.integration == 'true' }}
+      postgres: ${{ github.event_name == 'workflow_dispatch' || (steps.filter.outputs.go == 'true' && (github.event_name != 'pull_request' || steps.filter.outputs.postgres == 'true')) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -60,15 +63,18 @@ jobs:
               - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
-            platform:
-              - '**/*_{windows,darwin,linux,unix}.go'
-              - '**/*_{windows,darwin,linux,unix}_*.go'
-              - '.github/workflows/ci.yml'
-              - '.github/actions/**'
+            platforms:
+              - '**/*_{windows,darwin,nonlinux,other}.go'
+              - '**/*_{windows,darwin}_*.go'
+            # Files with the integration build tag.
+            integration:
+              - '**/*integration*.go'
+              - 'cmd/roborev/list_test.go'
+              - 'internal/agent/{kilo,opencode}_test.go'
+              - 'internal/daemon/worker_snapshot_test.go'
             postgres:
               - 'internal/storage/**'
-              - 'internal/daemon/*sync*.go'
-              - '.github/workflows/ci.yml'
+              - 'internal/daemon/*{sync,postgres}*.go'
             lint:
               - '*.go'
               - '**/*.go'
@@ -374,6 +380,8 @@ jobs:
       - uses: jdx/mise-action@v5.2.5
 
       - name: Test
+        env:
+          TEST_TAGS: ${{ needs.go-changes.outputs.integration == 'true' && 'integration' || '' }}
         run: ./scripts/ci-test-fast.sh gotestsum
 
       - name: Upload test JSON
@@ -390,7 +398,7 @@ jobs:
 
   test:
     needs: go-changes
-    if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.full == 'true'
+    if: needs.go-changes.outputs.platforms == 'true'
     name: test (${{ matrix.shard || matrix.os }})
     strategy:
       fail-fast: false

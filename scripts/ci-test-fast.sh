@@ -5,7 +5,7 @@
 # time, so each gets one test binary and several processes that split its tests.
 # The other packages run beside them through an ordinary go test.
 #
-# Usage: ci-test-fast.sh REPORT_DIR
+# Usage: [TEST_TAGS=integration] ci-test-fast.sh REPORT_DIR
 set -euo pipefail
 
 # gotestsum starts this script again for each shard. It adds a -test.run flag and
@@ -18,8 +18,9 @@ if [[ ${1:-} == --shard ]]; then
   tests=$("$binary" -test.list '^(Test|Example|Fuzz)' | grep -E '^(Test|Example|Fuzz)' |
     awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|')
   # A binary can print PASS and still exit 1, so report a failed exit as FAIL.
+  # test2json reads a result line only when it starts with a ^V byte.
   { "$binary" -test.v=test2json -test.timeout=10m -test.shuffle=on \
-    "-test.run=^($tests)\$" ${1:+"$1"} 2>&1 || { echo FAIL; false; }; } |
+    "-test.run=^($tests)\$" ${1:+"$1"} 2>&1 || { printf '\n\026FAIL\n'; false; }; } |
     "$test2json" -t -p "$package"
   exit
 fi
@@ -35,8 +36,9 @@ bin=$(mktemp -d)
 trap 'rm -rf "$bin"' EXIT
 
 # Build everything first, so the parallel runs do not compile the same code.
-go test -c -o "$bin/" ./internal/daemon ./cmd/roborev
-others=$(go list ./... | grep -vxF -e "$module/internal/daemon" -e "$module/cmd/roborev")
+tags=${TEST_TAGS:-}
+go test -c -tags "$tags" -o "$bin/" ./internal/daemon ./cmd/roborev
+others=$(go list -tags "$tags" ./... | grep -vxF -e "$module/internal/daemon" -e "$module/cmd/roborev")
 gotestsum=$(go tool -n gotestsum)
 test2json=$(go tool -n test2json)
 
@@ -64,7 +66,7 @@ start() {
   "$@" &
   pids+=($!)
 }
-start others report others --packages "$others" -- -timeout 10m -shuffle=on
+start others report others --packages "$others" -- -timeout 10m -shuffle=on -tags "$tags"
 for i in 0 1 2 3; do start "daemon-$i" shard internal/daemon daemon "$i" 4; done
 for i in 0 1; do start "roborev-$i" shard cmd/roborev roborev "$i" 2; done
 

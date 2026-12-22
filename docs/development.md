@@ -270,10 +270,15 @@ and in the merge queue instead:
 
 CodeQL runs on main and weekly.
 
-A pull request still runs those test suites when it changes platform-specific Go
-files, `ci.yml`, or the cache actions, and runs the PostgreSQL tests when it
-changes `internal/storage`. To run them for any other branch, start the CI
-workflow by hand: `gh workflow run ci.yml --ref <branch>`.
+A pull request adds a suite only when it changes files that suite covers:
+
+- Windows or macOS Go files: the Linux race, Windows, and macOS tests
+- files with the `integration` tag: those tests, on Linux
+- `internal/storage` or daemon sync files: the PostgreSQL tests
+
+To run everything for a branch, start the CI workflow by hand:
+`gh workflow run ci.yml --ref <branch>`. Do this after you change a job in
+`ci.yml` that pull requests skip.
 
 Put a test behind the `integration` tag when it builds the roborev binary or
 starts a daemon, service, or container. Run the pull request tests locally with
