@@ -81,8 +81,9 @@ With --goal, Codex can continue across turns until its goal is complete.
 
 The agent runs synchronously in your terminal, streaming output as it
 works. The review output is printed first so you can see what needs
-fixing. Jobs stay open if the agent makes no changes, unless all findings
-fall below the configured severity threshold.
+fixing. When the agent makes changes, the job is closed. If it changes
+nothing, the job stays open with a comment containing the agent's report,
+unless the agent reports that every finding is below the minimum severity.
 
 With no arguments, discovers and fixes all open completed jobs on the
 current branch.
@@ -1413,9 +1414,9 @@ func runFixBatch(cmd *cobra.Command, jobIDs []int64, branch string, allBranches,
 }
 
 // processFixBatch fetches reviews for the given job IDs, splits them into
-// batches by prompt size and count, runs each batch as a single agent
-// invocation, leaving jobs open when no changes are made unless the
-// severity threshold excludes all findings.
+// batches by prompt size and count, and runs each batch as a single agent
+// invocation. It then closes the batch's jobs, or leaves them open if the
+// agent changed nothing, unless every finding was below the minimum severity.
 func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoRoots, jobIDs []int64, batchSize int, opts fixOptions, tracker *fixSessionTracker) error {
 	if len(jobIDs) == 0 {
 		if !opts.quiet {

@@ -102,10 +102,10 @@ roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-`fix` runs a foreground agent that can edit and commit code and closes jobs
-when it makes changes. Re-review the resulting commit for fresh verification.
-`fix --list` previews work, and `refine` automates repeated review and fix
-cycles.
+`fix` runs a foreground agent that can edit and commit code, and closes each job
+the agent makes changes for. Re-review the resulting commit for fresh
+verification. `fix --list` previews work, and `refine` automates repeated review
+and fix cycles.
 
 ### IDs, repositories and servers
 
@@ -1019,8 +1019,10 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 
 ## Fixing Reviews
 
-If the agent makes no changes, reviews stay open unless it reports that all
-findings fall below the configured severity threshold.
+`roborev fix` closes a review after the agent makes changes for it. If the agent
+changes nothing, the review stays open with a comment containing the agent's
+report, unless the agent reports that every finding is below the minimum
+severity.
 
 ```bash
 roborev fix                        # Fix all open reviews on this branch
@@ -1088,11 +1090,12 @@ implementation resumes a session.
 
 `--goal` requires the Codex CLI with App Server Goal support. Codex can continue
 the fix across turns. RoboRev waits for goal completion before closing the
-review. A blocked, interrupted, or failed goal leaves its reviews open. Reviews
-that already passed are skipped and stay open. Each job or batch gets its own
-goal. With `--resume`, those goals share the Codex session. With `--plan`, the
-read-only planning step runs before the goal starts. `--goal` is incompatible
-with `--list` and `--plan-only`.
+review, and leaves it open if the goal completes without changes. A blocked,
+interrupted, or failed goal leaves its reviews open. Reviews that already passed
+are skipped and stay open. Each job or batch gets its own goal. With `--resume`,
+those goals share the Codex session. With `--plan`, the read-only planning step
+runs before the goal starts. `--goal` is incompatible with `--list` and
+`--plan-only`.
 
 Planning adds Superpowers guidance when it finds both `brainstorming` and
 `writing-plans` skills in immediate subdirectories of the repository's

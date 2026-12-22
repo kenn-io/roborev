@@ -131,21 +131,26 @@ roborev fix --batch 42 43 44       # Batch specific jobs into one prompt
 roborev fix --min-severity medium  # Skip low-severity findings
 ```
 
-The agent reads the review findings, applies changes, and commits them.
-If nothing changes, the review stays open unless the agent reports that all
-findings fall below the configured severity threshold. For an iterative loop with
-re-review, see
+The agent reads the review findings, applies changes, commits them, and closes
+the review. This is a one-shot fix. For an iterative loop with re-review, see
 [`roborev refine`](/docs/guides/auto-fixing/).
+
+If the agent changes nothing, the review stays open and roborev adds a comment
+with the agent's report, such as why it couldn't find the code. The exception is
+when the agent reports that every finding is below the
+[minimum severity](#severity-filtering): roborev then closes the review. Start
+from a clean working tree, because roborev counts files that were already
+uncommitted as changes and closes the review.
 
 To require the fix agent to verify suggestions rather than apply them blindly,
 set global [`fix_guidelines`](/docs/configuration/#fix-guidelines). The policy
 reaches direct fixes, batch fixes, fix commit retries, and `refine`, including
-refine planning. It does not change the separate `analyze --fix` workflow. When
-the fix agent intentionally leaves a finding unchanged, the job records the
-agent's explanation and stays open. You can close it manually. A policy-aware
-batch that makes changes records a neutral outcome and preserves the agent's
-fixed or skipped
-disposition for every job ID.
+refine planning. It does not change the separate `analyze --fix` workflow. If
+`roborev fix` changes nothing because the agent declined the findings, the
+review stays open with the agent's explanation. If you agree, close it with
+`roborev job close <job_id>`. A policy-aware batch that makes changes records a
+neutral batch outcome and preserves the agent's fixed or skipped disposition for
+every job ID.
 
 Use `--batch` to concatenate multiple reviews into a single prompt so the agent
 sees all findings at once. This is faster and gives the agent more context to
@@ -208,8 +213,9 @@ Or batch them into a single agent prompt for faster, more coordinated fixes:
 roborev fix --batch 42 43 44
 ```
 
-If the agent makes changes, roborev closes all jobs in the batch. Otherwise,
-the same severity exception applies as for a single job.
+If the agent makes any changes, roborev closes every job in the batch. If it
+changes nothing, they all stay open, unless the agent reports that every finding
+is below the minimum severity.
 
 ### Batch Analyze, Then Fix
 

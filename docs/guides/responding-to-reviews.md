@@ -27,8 +27,10 @@ roborev fix 123                    # Fix a specific review by job ID
 roborev fix --batch                # Batch all open into one agent prompt
 ```
 
-The agent reads the review, applies changes, commits, and closes the review.
-This is a one-shot fix. For an iterative loop with re-review, see
+The agent reads the review, applies changes, commits, and closes the review. If
+it changes nothing, the review usually
+[stays open](/docs/commands/#fixing-reviews) with the agent's report. This is a
+one-shot fix. For an iterative loop with re-review, see
 [Auto-Fix with Refine](/docs/guides/auto-fixing/).
 
 When a finding asks to restore prior behavior, the fix prompt directs the agent
