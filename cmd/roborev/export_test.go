@@ -869,7 +869,7 @@ func TestExportCmdsRetryLaterPageCursorRejection(t *testing.T) {
 	}
 }
 
-func TestExportCmdsRejectEmptyBounds(t *testing.T) {
+func TestExportCmdsRejectEmptyValues(t *testing.T) {
 	var calls atomic.Int32
 	routes := map[string]http.HandlerFunc{}
 	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
@@ -883,6 +883,8 @@ func TestExportCmdsRejectEmptyBounds(t *testing.T) {
 		{"reviews", "since"},
 		{"reviews", "until"},
 		{"reviews", "updated-since"},
+		{"reviews", "repo"},
+		{"reviews", "project"},
 		{"ci-metrics", "since"},
 		{"ci-metrics", "until"},
 		{"ci-costs", "since"},
@@ -902,5 +904,5 @@ func TestExportCmdsRejectEmptyBounds(t *testing.T) {
 			assert.Empty(t, out.String())
 		}
 	}
-	assert.Zero(t, calls.Load(), "empty bound reached the daemon")
+	assert.Zero(t, calls.Load(), "empty value reached the daemon")
 }

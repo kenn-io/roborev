@@ -65,7 +65,7 @@ export, or vice versa.`),
 			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
 				return err
 			}
-			if err := rejectEmptyExportBounds(cmd, "since", "until"); err != nil {
+			if err := rejectEmptyExportValues(cmd, "since", "until"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
