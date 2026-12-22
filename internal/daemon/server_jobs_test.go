@@ -351,7 +351,7 @@ func TestHandleEnqueueManualReviewIgnoresExcludedCommit(t *testing.T) {
 			repoDir := filepath.Join(tmpDir, "testrepo")
 			repo := testutil.InitTestGitRepo(t, repoDir)
 			repo.CommitFile("file.txt", "changed", "WIP: draft")
-			require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(`excluded_commit_patterns = ["wip:"]`), 0o644))
+			repo.WriteFile(".roborev.toml", `excluded_commit_patterns = ["wip:"]`)
 
 			req := EnqueueRequest{RepoPath: repoDir, GitRef: ref, Agent: "test"}
 			enqueueViaHTTP(t, server, req)
@@ -359,6 +359,21 @@ func TestHandleEnqueueManualReviewIgnoresExcludedCommit(t *testing.T) {
 			assert.Equal(t, 1, queued)
 		})
 	}
+}
+
+func TestHandleEnqueueManualDirtyReviewIgnoresExcludedBranch(t *testing.T) {
+	server, _, tmpDir := newTestServer(t)
+	repoDir := filepath.Join(tmpDir, "testrepo")
+	repo := testutil.InitTestGitRepo(t, repoDir)
+	repo.CheckoutNewBranch("wip-feature")
+	repo.WriteFile(".roborev.toml", `excluded_branches = ["wip-feature"]`)
+
+	job := enqueueViaHTTP(t, server, EnqueueRequest{
+		RepoPath: repoDir, GitRef: "dirty", Agent: "test",
+		DiffContent: "diff --git a/h.txt b/h.txt\n+new line\n",
+	})
+	assert.Equal(t, "wip-feature", job.Branch)
+	assert.Equal(t, storage.JobTypeDirty, job.JobType)
 }
 
 func TestHandleEnqueueExcludedBranch(t *testing.T) {
@@ -2377,7 +2392,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		assert.Equal(t, "feature-x", job.Branch)
 	})
 
-	t.Run("inferred branch is subject to exclusion", func(t *testing.T) {
+	t.Run("inferred branch exclusion skips only the hook review", func(t *testing.T) {
 		server, db, tmpDir := newTestServer(t)
 		repoDir := filepath.Join(tmpDir, "testrepo")
 		repo := testutil.InitTestGitRepo(t, repoDir)
@@ -2406,6 +2421,9 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 
 		queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
 		assert.Zero(t, queued, "no job should be enqueued for excluded inferred branch")
+
+		job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"})
+		assert.Equal(t, "wip-feature", job.Branch)
 	})
 
 	t.Run("post-commit inferred branch matches exclusion glob", func(t *testing.T) {
