@@ -152,6 +152,10 @@ Examples:
 				return usageErr(cmd, fmt.Errorf("--spec and --plan require --type goal"))
 			}
 
+			if cmd.Flags().Changed("base") && branch == "" {
+				return usageErr(cmd, fmt.Errorf("--base requires --branch (to review a branch against a base, use --branch --base <branch>)"))
+			}
+
 			// Skip during rebase to avoid reviewing every replayed commit
 			if git.IsRebaseInProgress(root) {
 				if !quiet {
