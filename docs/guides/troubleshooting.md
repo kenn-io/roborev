@@ -146,7 +146,7 @@ If the file is missing, run `roborev hook install` to create it.
 If that command warns that reviews may not run, a global or system
 `core.hooksPath` points Git to another directory. See
 [Git Hook Maintenance](/docs/guides/repository-management/#git-hook-maintenance)
-for the two ways to fix it.
+for when to ignore the warning and how to fix it.
 
 ### Check the daemon is running
 

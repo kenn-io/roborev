@@ -298,12 +298,10 @@ forward to this repository's hooks. Otherwise, choose one of these options:
     - `post-rewrite`: `roborev remap --quiet`
     - `pre-push`: `roborev post-commit --flush-push || true`
 
-    Don't pass Git's arguments to these commands. For `post-rewrite` and
-    `pre-push`, give roborev the full standard input from Git. If another
-    command also reads it, save the input first and replay it for each command.
-
-If the other directory's hook already runs this repository's hooks, reviews work
-and you can ignore the warning.
+    Don't pass the hook's arguments (`"$@"`) to these commands. Git sends
+    `post-rewrite` and `pre-push` hooks a list of commits or refs on standard
+    input, and roborev needs all of it. If another command in the hook reads
+    that input too, save it to a file first and feed the file to each command.
 
 If your repository uses `core.hooksPath` (common with Husky and other hook
 managers), roborev resolves a relative path against the main repository root and
