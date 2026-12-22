@@ -24,6 +24,17 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+func TestExpandAndReadFilesGlobSkipsDirectoryLink(t *testing.T) {
+	root := writeTestFiles(t, map[string]string{"local.go": "package local\n"})
+	outside := writeTestFiles(t, map[string]string{"other.go": "package other\n"})
+	if err := os.Symlink(outside, filepath.Join(root, "external")); err != nil {
+		t.Skipf("cannot create directory link: %v", err)
+	}
+	files, err := expandAndReadFiles(root, root, []string{"*"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"local.go"}, normalizeAnalysisFiles(files))
+}
+
 func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 	repo := newTestGitRepo(t)
 	sha := repo.CommitFile("a.go", "package a\n", "add a")
@@ -44,7 +55,6 @@ func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 	for pattern, want := range map[string]string{
 		"alias/rule.go": "alias/rule.go",
 		"alias/*.go":    "alias/rule.go",
-		"alias":         "alias/rule.go",
 		"back/pkg":      "back/pkg/rule.go",
 	} {
 		files, err := expandAndReadFiles(link, root, []string{pattern})

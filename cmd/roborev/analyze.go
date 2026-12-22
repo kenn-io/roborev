@@ -931,8 +931,8 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 			}
 
 			if info.IsDir() {
-				// Follow an explicitly selected directory link, but not links below it.
-				if err := filepath.Walk(match+string(filepath.Separator)+".", func(path string, info os.FileInfo, err error) error {
+				// If directory, include all source files in it
+				if err := filepath.Walk(match, func(path string, info os.FileInfo, err error) error {
 					if err != nil {
 						return err
 					}
