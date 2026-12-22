@@ -104,6 +104,12 @@ Examples:
 
 			// --fast is shorthand for --reasoning fast (explicit --reasoning takes precedence)
 			reasoning = resolveReasoningWithFast(reasoning, fast, cmd.Flags().Changed("reasoning"))
+			if _, err := config.NormalizeReasoning(reasoning); err != nil {
+				return validationErr(cmd, fmt.Errorf("--reasoning: %w", err))
+			}
+			if _, err := config.NormalizeMinSeverity(minSeverity); err != nil {
+				return validationErr(cmd, fmt.Errorf("--min-severity: %w", err))
+			}
 
 			// Default to current directory
 			if repoPath == "" {

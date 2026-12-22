@@ -28,16 +28,31 @@ Time bounds select assignment cohorts, not historical snapshots of results.
 Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 		Example: "  roborev report experiment review-session-v1",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := ensureDaemon(); err != nil {
-				return fmt.Errorf("daemon not running: %w", err)
-			}
 			query := generated.GetExperimentReportQuery{MinSubjects: new(strconv.Itoa(minSubjects))}
-			// Explicit empty bounds reach the daemon, which rejects them.
+			var lower time.Time
 			if cmd.Flags().Changed("since") {
+				parsed, err := time.Parse(time.RFC3339, since)
+				if err != nil {
+					return validationErr(cmd, fmt.Errorf("--since must be an RFC3339 timestamp"))
+				}
+				lower = parsed
 				query.Since = new(since)
 			}
 			if cmd.Flags().Changed("until") {
+				upper, err := time.Parse(time.RFC3339, until)
+				if err != nil {
+					return validationErr(cmd, fmt.Errorf("--until must be an RFC3339 timestamp"))
+				}
+				if query.Since != nil && lower.After(upper) {
+					return validationErr(cmd, fmt.Errorf("--since must not be after --until"))
+				}
 				query.Until = new(until)
+			}
+			if minSubjects < 1 {
+				return validationErr(cmd, fmt.Errorf("--min-subjects must be a positive integer"))
+			}
+			if err := ensureDaemon(); err != nil {
+				return fmt.Errorf("daemon not running: %w", err)
 			}
 			ep := getDaemonEndpoint()
 			id := url.PathEscape(args[0])

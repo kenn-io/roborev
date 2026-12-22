@@ -50,13 +50,13 @@ Examples:
   roborev summary --findings          # Finding outcomes by severity`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !findings && (cmd.Flags().Changed("by") || cmd.Flags().Changed("min-samples")) {
-				return fmt.Errorf("--by and --min-samples require --findings")
+				return usageErr(cmd, fmt.Errorf("--by and --min-samples require --findings"))
 			}
 			if err := storage.ValidateFindingOptions(findings, groupBy, 0); err != nil {
-				return err
+				return validationErr(cmd, err)
 			}
 			if minSamples < 1 {
-				return fmt.Errorf("--min-samples must be a positive integer")
+				return validationErr(cmd, fmt.Errorf("--min-samples must be a positive integer"))
 			}
 			ctx := cmd.Context()
 			if err := ensureDaemon(); err != nil {
