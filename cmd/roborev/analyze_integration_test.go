@@ -267,3 +267,70 @@ func TestAnalyzeFixQueuedBranch(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzeFixUncommitted(t *testing.T) {
+	for _, mode := range []string{"single", "quiet per-file", "unborn HEAD", "status failure", "hidden untracked file"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			if mode == "unborn HEAD" {
+				repo.RunGit("checkout", "--orphan", "empty")
+			}
+			t.Chdir(repo.Dir)
+			ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
+			daemonFromHandler(t, ts.Config.Handler)
+			calls := 0
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "edit-only", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				calls++
+				if mode == "hidden untracked file" {
+					repo.RunGit("config", "status.showUntrackedFiles", "no")
+					repo.WriteFiles(map[string]string{"new.go": "package main\n"})
+					return "Done", nil
+				}
+				if mode == "status failure" && calls == 2 {
+					require.NoError(t, os.WriteFile(".git/index", []byte("invalid"), 0600))
+				}
+				repo.WriteFiles(map[string]string{"main.go": "package main\n// fixed\n"})
+				return "Done", nil
+			}})
+			cmd := analyzeCmd()
+			args := []string{"refactor", "--fix", "--agent", "test", "--fix-agent", "edit-only", "main.go"}
+			if mode == "quiet per-file" {
+				args = append(args, "--quiet", "--per-file")
+			}
+			cmd.SetArgs(args)
+			err := cmd.ExecuteContext(t.Context())
+			require.Error(t, err)
+			if mode == "status failure" {
+				assert.ErrorContains(t, err, "check for uncommitted changes")
+			} else {
+				assert.Regexp(t, `no fix commit was created; review the uncommitted changes \(analysis job \d+ stays open\)$`, err.Error())
+			}
+			assert.Equal(t, 2, calls)
+			assert.Zero(t, state.Closes())
+		})
+	}
+}
+
+func TestAnalyzeFixOutlastsAnalysisTimeout(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	setupFastPolling(t)
+	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	t.Chdir(repo.Dir)
+	ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
+	daemonFromHandler(t, ts.Config.Handler)
+	original := analyzeJobTimeout
+	analyzeJobTimeout = time.Second
+	t.Cleanup(func() { analyzeJobTimeout = original })
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "slow-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		repo.WriteFiles(map[string]string{"main.go": "package main\n// fixed\n"})
+		repo.RunGit("commit", "-am", "Apply fix")
+		// The mock daemon and Git subprocesses need real time.
+		time.Sleep(analyzeJobTimeout)
+		return "Done", nil
+	}})
+	cmd := analyzeCmd()
+	cmd.SetArgs([]string{"refactor", "--fix", "--agent", "test", "--fix-agent", "slow-fix", "main.go"})
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	assert.EqualValues(t, 1, state.Closes())
+}
