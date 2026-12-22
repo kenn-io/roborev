@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/quick"
 
@@ -544,17 +543,11 @@ func isolateCLIErrorGlobals(t *testing.T) {
 
 func TestJSONLaunchFlags(t *testing.T) {
 	isolateCLIErrorGlobals(t)
-	testenv.SetDataDir(t)
-	repo := newTestGitRepo(t)
-	repo.CommitFile("example.go", "package example\n", "fixture")
+	repo := createTestRepo(t, map[string]string{"example.go": "package example\n"})
 	t.Chdir(repo.Dir)
-	var launches atomic.Int32
+	h := mockServerHandler{state: &MockServerState{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
-		launches.Add(1)
-		w.WriteHeader(http.StatusCreated)
-		writeJSON(w, map[string]any{"id": 99, "status": "queued"})
-	})
+	mux.HandleFunc("/api/enqueue", h.handleEnqueue)
 	daemonFromHandler(t, mux)
 
 	for _, args := range [][]string{
@@ -572,15 +565,16 @@ func TestJSONLaunchFlags(t *testing.T) {
 			root := newRootCmd()
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			before := launches.Load()
+			before := h.state.Enqueues()
 			code := executeCLI(root, args)
 			flag := args[len(args)-1]
 			if flag == "--json" {
 				require.Equal(t, 0, code, stderr.String())
-				assert.Contains(t, out.String(), `"job_id":99`)
+				assert.Equal(t, before+1, h.state.Enqueues())
+				assert.Contains(t, out.String(), fmt.Sprintf(`"job_id":%d`, before+1))
 				return
 			}
-			assert.Equal(t, before, launches.Load())
+			assert.Equal(t, before, h.state.Enqueues())
 			assert.Equal(t, 2, code)
 			assert.Empty(t, out.String())
 			var envelope struct {
