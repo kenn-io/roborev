@@ -21,17 +21,21 @@ var clientConfigWarnings sync.Map
 // cliWarningOut follows lifecycle diagnostics when JSON errors are buffered.
 var cliWarningOut io.Writer
 
+// cliWarningWriter returns cliWarningOut when set, otherwise fallback.
+func cliWarningWriter(fallback io.Writer) io.Writer {
+	if cliWarningOut != nil {
+		return cliWarningOut
+	}
+	return fallback
+}
+
 func loadClientConfig() (*config.Config, error) {
 	cfg, err := config.LoadGlobal()
 	if err == nil {
 		for _, warning := range cfg.DaemonConfigWarnings() {
 			message := fmt.Sprintf("Warning: ignoring invalid daemon config %v\n", warning)
 			if _, loaded := clientConfigWarnings.LoadOrStore(message, struct{}{}); !loaded {
-				out := cliWarningOut
-				if out == nil {
-					out = os.Stderr
-				}
-				fmt.Fprint(out, message)
+				fmt.Fprint(cliWarningWriter(os.Stderr), message)
 			}
 		}
 	}

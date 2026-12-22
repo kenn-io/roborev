@@ -284,11 +284,7 @@ Examples:
 				// the job error below) knows the commit was tried first.
 				// Under --json the note is held back, so a failure leaves the
 				// JSON error alone on stderr.
-				noteOut := cliWarningOut
-				if noteOut == nil {
-					noteOut = cmd.ErrOrStderr()
-				}
-				fmt.Fprintf(noteOut, "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
+				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				query.Del("sha")
 				query.Del("repo")
 				query.Set("job_id", numericRefArg)
