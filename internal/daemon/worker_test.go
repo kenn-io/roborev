@@ -2400,6 +2400,11 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 }
 
 func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
+	t.Run("missing", func(t *testing.T) { testAgenticTaskRemovedWorktree(t, false) })
+	t.Run("symlink to main", func(t *testing.T) { testAgenticTaskRemovedWorktree(t, true) })
+}
+
+func testAgenticTaskRemovedWorktree(t *testing.T, symlink bool) {
 	tc := newWorkerTestContext(t, 1)
 	caller := filepath.Join(t.TempDir(), "caller")
 	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
@@ -2421,6 +2426,11 @@ func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
 	claimed, err := tc.DB.ClaimJob(testWorkerID)
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
+	if symlink {
+		if err := os.Symlink(claimed.RepoPath, caller); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+	}
 
 	tc.Pool.processJob(testWorkerID, claimed)
 	assert.False(t, ran)
