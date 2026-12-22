@@ -1009,7 +1009,11 @@ func TestFixReviewOutcome(t *testing.T) {
 				assert.Contains(output.String(), "Job 99 left open")
 			}
 			if tc.enqueueStatus != 0 {
-				assert.Contains(request.Comment, gitrepo.ShortSHA(repo.Run("rev-parse", "HEAD")))
+				fixSHA := gitrepo.ShortSHA(repo.Run("rev-parse", "HEAD"))
+				assert.Contains(request.Comment, fixSHA)
+				if !tc.close {
+					assert.Contains(output.String(), "could not enqueue review for fix commit "+fixSHA)
+				}
 				return
 			}
 			assert.Contains(request.Comment, "No changes applied")

@@ -81,9 +81,10 @@ With --goal, Codex can continue across turns until its goal is complete.
 
 The agent runs synchronously in your terminal, streaming output as it
 works. The review output is printed first so you can see what needs
-fixing. When the agent makes changes, the job is closed. If it changes
-nothing, the job stays open with a comment containing the agent's report,
-unless the agent reports that every finding is below the minimum severity.
+fixing. When the agent makes changes, the job is closed, unless a review
+of the fix commit can't be queued. If it changes nothing, the job stays
+open with a comment containing the agent's report, unless the agent
+reports that every finding is below the minimum severity.
 
 With no arguments, discovers and fixes all open completed jobs on the
 current branch.
@@ -1327,7 +1328,7 @@ func runFixStep(
 		}
 		if err := enqueueIfNeeded(ctx, addr, p.RepoRoot, result.NewCommitSHA); err != nil {
 			result.EnqueueFailed = true
-			cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", err)
+			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\n", gitrepo.ShortSHA(result.NewCommitSHA), err)
 		}
 	}
 	return result, nil
