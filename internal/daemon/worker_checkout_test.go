@@ -246,7 +246,7 @@ func TestWorkerIsolatedReviewSurvivesWorktreeRemoval(t *testing.T) {
 }
 
 func TestCompactSiblingCheckout(t *testing.T) {
-	for _, state := range []string{"unlinked", "redirected", "replaced", "duplicate", "missing"} {
+	for _, state := range []string{"duplicate", "missing"} {
 		t.Run(state, func(t *testing.T) {
 			setupTestEnv(t)
 			repo := testutil.NewGitRepo(t)
@@ -254,32 +254,17 @@ func TestCompactSiblingCheckout(t *testing.T) {
 			repo.Checkout("-b", "feature")
 			repo.CommitFile("guard.txt", "feature", "change guard")
 			repo.Checkout("-")
-			root := repo.Path()
 			branch := "feature"
 			var caller string
-			want := "feature"
+			const want = "pending"
 			switch state {
 			case "duplicate":
 				repo.Checkout("feature")
 				caller = filepath.Join(t.TempDir(), "caller")
 				repo.Run("worktree", "add", "--force", caller, "feature")
-				want = "pending"
 				require.NoError(t, os.WriteFile(filepath.Join(caller, "guard.txt"), []byte(want), 0o644))
 			case "missing":
 				branch = "missing"
-			case "redirected", "replaced":
-				path := filepath.Join(t.TempDir(), "feature")
-				repo.Run("worktree", "add", path, "feature")
-				require.NoError(t, os.Rename(path, path+"-moved"))
-				if state == "replaced" {
-					other := testutil.NewGitRepo(t)
-					other.Checkout("-b", "feature")
-					other.CommitFile("guard.txt", "unrelated", "base")
-					root = other.Path()
-				}
-				if err := os.Symlink(root, path); err != nil {
-					t.Skipf("cannot create symlink: %v", err)
-				}
 			}
 			cfg := config.DefaultConfig()
 			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)

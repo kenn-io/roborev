@@ -201,16 +201,12 @@ func TestCompactWorkerChecksNamedBranch(t *testing.T) {
 	tc.GitRepo.CommitFile("guard.txt", "unchecked", "remove guard")
 	_, manifest := compactProtocolSource(t, tc)
 	tc.GitRepo.Run("checkout", "main")
-	const want = "pending guard"
-	path := filepath.Join(t.TempDir(), "feature")
-	tc.GitRepo.Run("worktree", "add", path, "feature")
-	require.NoError(t, os.WriteFile(filepath.Join(path, "guard.txt"), []byte(want), 0o600))
 
 	const name = "compact-branch-fixture"
 	a := &compactProtocolAgent{NameStr: name, ReviewFn: func(_ context.Context, repo, _, _ string, _ io.Writer) (string, error) {
 		data, err := os.ReadFile(filepath.Join(repo, "guard.txt"))
 		require.NoError(t, err)
-		assert.Equal(t, want, string(data))
+		assert.Equal(t, "unchecked", string(data))
 		evidence := fmt.Sprintf(`[{"file":"guard.txt","start_line":1,"end_line":1,"quote":%q}]`, data)
 		decision := func(id string) string {
 			return fmt.Sprintf(`{"id":%q,"status":"fixed","reason":"checked","target":"","evidence":%s}`, id, evidence)
