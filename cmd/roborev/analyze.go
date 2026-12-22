@@ -106,7 +106,7 @@ Per-file mode (--per-file):
 Branch mode (--branch):
   Analyzes files changed on the current branch since diverging from the base.
   Non-code files (.md, .yml, .json, .toml, etc.) are excluded automatically.
-  Optionally specify a branch name to analyze a different branch.
+  To analyze a different branch, specify its name. With --fix, check it out first.
 
   roborev analyze refactor --branch                  # Current branch vs auto-detected base
   roborev analyze complexity --branch --per-file     # Per-file analysis of branch changes
@@ -1022,6 +1022,11 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	branchLabel := gitrepo.CurrentBranch(ctx, repoRoot)
 	var targetSHA string
 	if opts.branch != "HEAD" {
+		if opts.fix {
+			if err := validateCurrentBranch(opts.branch, branchLabel); err != nil {
+				return nil, "", err
+			}
+		}
 		targetRef = opts.branch
 		branchLabel = opts.branch
 		// Verify the ref exists

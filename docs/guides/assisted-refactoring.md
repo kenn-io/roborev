@@ -89,6 +89,8 @@ roborev analyze refactor --branch=feature-xyz
 roborev analyze duplication --branch=feature-xyz --per-file
 ```
 
+To use `--fix`, check out the named branch first.
+
 Note: use `--branch=name` (with `=`), not `--branch name`. The space-separated
 form treats `name` as a positional file argument.
 

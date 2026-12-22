@@ -724,6 +724,27 @@ func setupBranchTestRepo(t *testing.T) *TestGitRepo {
 func TestGetBranchFiles(t *testing.T) {
 	cmd, _ := newTestCmd(t)
 
+	t.Run("fix refuses another branch", func(t *testing.T) {
+		repo := setupBranchTestRepo(t)
+		repo.SetHeadBranch("main")
+
+		_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+			branch: "feature", baseBranch: "main", fix: true,
+		})
+		require.EqualError(t, err, `not on branch "feature" (currently on "main") -- run 'git checkout feature' first`)
+	})
+
+	for _, branch := range []string{"HEAD", "feature"} {
+		t.Run("fix accepts "+branch, func(t *testing.T) {
+			repo := setupBranchTestRepo(t)
+			files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
+				branch: branch, baseBranch: "main", fix: true,
+			})
+			require.NoError(t, err)
+			assert.Contains(t, files, "new.go")
+		})
+	}
+
 	t.Run("filters to code files only", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		files, commitSHA, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
