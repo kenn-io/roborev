@@ -359,9 +359,9 @@ Examples:
 
 			// Only --dirty may send the daemon's working-tree sentinel.
 			if !dirty && gitRef == "dirty" {
-				gitRef, err = gitrepo.Resolve(ctx, root, gitRef)
+				gitRef, err = git.ResolveCommitCtx(ctx, root, gitRef)
 				if err != nil {
-					return fmt.Errorf("cannot resolve ref dirty: %w", err)
+					return fmt.Errorf("no such ref dirty: %w", err)
 				}
 			}
 

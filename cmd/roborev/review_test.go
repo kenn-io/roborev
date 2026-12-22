@@ -161,6 +161,28 @@ func mockWaitableReview(
 	})
 }
 
+func TestReviewDirtyFileIsNotARef(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueue(t, mux)
+	repo.CommitFile("dirty", "contents", "initial")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+	require.ErrorContains(t, err, "no such ref")
+	assert.Empty(t, reqCh)
+}
+
+func TestReviewQualifiedBranchParent(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueue(t, mux)
+	base := repo.CommitFile("file.txt", "base", "initial")
+	repo.CheckoutNewBranch("clean")
+	parent := repo.CommitFile("file.txt", "parent", "parent")
+	repo.CommitFile("file.txt", "tip", "tip")
+	repo.Run("checkout", "main")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=refs/heads/clean~1", "--base", "main", "--quiet")
+	require.NoError(t, err)
+	assert.Equal(t, base+".."+parent, (<-reqCh).GitRef)
+}
+
 func TestEnqueueCmdPositionalArg(t *testing.T) {
 	t.Run("dirty names a commit", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)

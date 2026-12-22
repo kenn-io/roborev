@@ -959,16 +959,16 @@ func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, st
 	ref := name
 	if !strings.HasPrefix(name, "refs/") {
 		ref = "refs/heads/" + name
-		_, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--quiet", ref)
-		if gitcmd.IsExitCode(err, 1) {
-			ref = name
-		} else if err != nil {
-			return "", "", err
-		}
 	}
 	if strings.HasPrefix(ref, "refs/heads/") {
-		out, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--hash", ref)
-		return ref, strings.TrimSpace(string(out)), err
+		_, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--quiet", ref)
+		if err == nil {
+			out, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--hash", ref)
+			return ref, strings.TrimSpace(string(out)), err
+		}
+		if !gitcmd.IsExitCode(err, 1) {
+			return "", "", err
+		}
 	}
 
 	// Preserve other revisions, but don't accept Git's choice when it
@@ -986,9 +986,7 @@ func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, st
 		}
 		return "", "", fmt.Errorf("%s To choose one, specify a full ref such as refs/remotes/origin/main, or a commit SHA", bytes.TrimSpace(line))
 	}
-	// Peel the resolved object, since appending a suffix to a search
-	// revision like :/fix parser would change the search pattern.
-	commit, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--verify", "--end-of-options", strings.TrimSpace(string(out))+"^{commit}")
+	commit, err := peelCommit(ctx, repoPath, out)
 	if err != nil {
 		return "", "", err
 	}
@@ -999,7 +997,7 @@ func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, st
 	if resolved := strings.TrimSpace(string(full)); strings.HasPrefix(resolved, "refs/heads/") {
 		name = resolved
 	}
-	return name, strings.TrimSpace(string(commit)), nil
+	return name, commit, nil
 }
 
 // ResolveSHACtx is ResolveSHA with a cancellable context.
@@ -1082,11 +1080,16 @@ func resolveObjectIDsCtx(ctx context.Context, repoPath string, refs []string) ([
 // message-search ref such as ":/fix login" git reads a ^{commit} suffix as
 // part of the search text.
 func ResolveCommitCtx(ctx context.Context, repoPath, ref string) (string, error) {
-	sha, err := ResolveSHACtx(ctx, repoPath, ref)
+	sha, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--verify", "--end-of-options", ref)
 	if err != nil {
 		return "", err
 	}
-	return ResolveSHACtx(ctx, repoPath, sha+"^{commit}")
+	return peelCommit(ctx, repoPath, sha)
+}
+
+func peelCommit(ctx context.Context, repoPath string, sha []byte) (string, error) {
+	out, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--verify", "--end-of-options", strings.TrimSpace(string(sha))+"^{commit}")
+	return strings.TrimSpace(string(out)), err
 }
 
 // IsAncestor checks if ancestor is an ancestor of descendant.
