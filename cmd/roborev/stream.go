@@ -71,8 +71,7 @@ Examples:
 			ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
 			defer cancel()
 			api := ep.APIClient(0)
-			// Reuse the native job-poll bounds in daemon_lifecycle.go (1s to
-			// 5s). Empty remote streams back off; received events reset it.
+			// Empty remote streams back off from 1s to 5s. Receiving events resets the delay.
 			delay := pollStartInterval
 			warnedReconnect := false
 			for {
