@@ -383,7 +383,12 @@ Examples:
 				return runLocalReview(cmd, root, gitRef, diffContent, dirtyFiles, agent, model, provider, reasoning, reviewType, quiet, minSeverity)
 			}
 
-			// Build request body
+			// Dirty content and filenames can contain arbitrary bytes.
+			diffContent = strings.ToValidUTF8(diffContent, "\uFFFD")
+			for i, name := range dirtyFiles {
+				dirtyFiles[i] = strings.ToValidUTF8(name, "\uFFFD")
+			}
+
 			reqFields := daemon.EnqueueRequest{
 				RepoPath:    root,
 				GitRef:      gitRef,
@@ -399,7 +404,10 @@ Examples:
 				Panel:       panel,
 			}
 
-			reqBody, _ := json.Marshal(reqFields)
+			reqBody, err := json.Marshal(reqFields)
+			if err != nil {
+				return fmt.Errorf("encode review request: %w", err)
+			}
 
 			ep := getDaemonEndpoint()
 			resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))
