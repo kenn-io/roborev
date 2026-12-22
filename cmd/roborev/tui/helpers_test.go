@@ -43,7 +43,6 @@ func TestRenderMarkdownLinesLiteralHTML(t *testing.T) {
 	t.Parallel()
 	for _, input := range []string{
 		"<pre>\n# build step\n</pre>",
-		"<div>\n__init__ runs first\n</div>",
 		`Expected <input value="&lt;admin&gt;">`,
 		`Expected <input value="a\*b">`,
 	} {
@@ -53,6 +52,20 @@ func TestRenderMarkdownLinesLiteralHTML(t *testing.T) {
 		}
 		assert.Contains(t, strings.Join(lines, "\n"), input)
 	}
+}
+
+func TestRenderMarkdownLinesRendersMarkdownAfterLeadingTag(t *testing.T) {
+	t.Parallel()
+	const input = "- <p> is **never** closed; call `Close`\n\n<User>\nis **required**\n\n<div> is **open**"
+	got := strings.Join(renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii), "\n")
+	for _, want := range []string{"• <p> is ", "<User>", "<div> is "} {
+		assert.Contains(t, got, want)
+	}
+	for _, raw := range []string{"`Close`", "- <p>"} {
+		assert.NotContains(t, got, raw)
+	}
+	colored := strings.Join(renderMarkdownLines(input, 100, 100, styles.DarkStyleConfig, 2, termenv.TrueColor), "\n")
+	assert.NotContains(t, colored, "**")
 }
 
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {

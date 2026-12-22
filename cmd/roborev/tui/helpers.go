@@ -731,6 +731,20 @@ func (p reviewAutoLinkParser) Parse(parent ast.Node, block text.Reader, pc parse
 	return p.InlineParser.Parse(parent, block, pc)
 }
 
+// Leave a line that starts with a tag such as <p> to the paragraph parser, so
+// its Markdown still renders. Only <pre>, <script>, <style>, and <textarea> hold raw text.
+type rawTextBlockParser struct{ parser.BlockParser }
+
+func (p rawTextBlockParser) Open(parent ast.Node, reader text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	line, segment := reader.Position()
+	node, state := p.BlockParser.Open(parent, reader, pc)
+	if block, ok := node.(*ast.HTMLBlock); ok && block.HTMLBlockType == ast.HTMLBlockType1 {
+		return node, state
+	}
+	reader.SetPosition(line, segment)
+	return nil, parser.NoChildren
+}
+
 type literalHTMLBlocks struct{}
 
 func (literalHTMLBlocks) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
@@ -772,8 +786,14 @@ func renderMarkdownLines(text string, wrapWidth, maxWidth int, glamourStyle gans
 			inlines[i].Value = reviewAutoLinkParser{parser.NewAutoLinkParser()}
 		}
 	}
+	blocks := parser.DefaultBlockParsers()
+	for i, p := range blocks {
+		if p.Value == parser.NewHTMLBlockParser() {
+			blocks[i].Value = rawTextBlockParser{parser.NewHTMLBlockParser()}
+		}
+	}
 	p := parser.NewParser(
-		parser.WithBlockParsers(parser.DefaultBlockParsers()...),
+		parser.WithBlockParsers(blocks...),
 		parser.WithASTTransformers(util.Prioritized(literalHTMLBlocks{}, 100)),
 		parser.WithInlineParsers(inlines...),
 		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
