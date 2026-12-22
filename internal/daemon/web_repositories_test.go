@@ -846,21 +846,19 @@ func reviewWebRepository(ctx context.Context, server *Server, path string) (*Web
 }
 
 func TestWebRepositoryReview(t *testing.T) {
-	for _, outcome := range []string{"queued", "excluded commit", "enqueue error", "unregistered", "removed", "missing nested checkout", "storage failure"} {
+	for _, outcome := range []string{"queued", "enqueue error", "unregistered", "removed", "missing nested checkout", "storage failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			server, ctx := repositoriesTestServer(t)
 			repo := testutil.NewGitRepo(t)
-			if outcome == "excluded commit" {
+			message := "change"
+			if outcome == "queued" {
+				message = "skipme: change"
 				repo.WriteFile(".roborev.toml", "excluded_commit_patterns = [\"skipme\"]\n")
 			}
 			if outcome == "enqueue error" {
 				server.agentHealth.wait()
 				server.configWatcher.Config().CodexCmd = filepath.Join(t.TempDir(), "missing-codex")
 				repo.WriteFile(".roborev.toml", "review_agent = \"codex\"\n")
-			}
-			message := "change"
-			if outcome == "excluded commit" {
-				message = "skipme: change"
 			}
 			sha := repo.CommitFile("a.txt", "a", message)
 			path := repo.Path()
@@ -905,7 +903,7 @@ func TestWebRepositoryReview(t *testing.T) {
 			}
 			jobs, err := server.db.ListJobs("", "", 0, 0)
 			require.NoError(t, err)
-			if outcome == "queued" || outcome == "excluded commit" {
+			if outcome == "queued" {
 				require.Len(t, jobs, 1)
 				assert.Equal(t, sha, jobs[0].GitRef)
 			} else {

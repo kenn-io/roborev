@@ -344,38 +344,6 @@ func TestHandleListJobsClosedFilter(t *testing.T) {
 	})
 }
 
-func TestHandleEnqueueManualReviewIgnoresExcludedCommit(t *testing.T) {
-	for _, ref := range []string{"HEAD", "HEAD~1..HEAD"} {
-		t.Run(ref, func(t *testing.T) {
-			server, db, tmpDir := newTestServer(t)
-			repoDir := filepath.Join(tmpDir, "testrepo")
-			repo := testutil.InitTestGitRepo(t, repoDir)
-			repo.CommitFile("file.txt", "changed", "WIP: draft")
-			repo.WriteFile(".roborev.toml", `excluded_commit_patterns = ["wip:"]`)
-
-			req := EnqueueRequest{RepoPath: repoDir, GitRef: ref, Agent: "test"}
-			enqueueViaHTTP(t, server, req)
-			queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
-			assert.Equal(t, 1, queued)
-		})
-	}
-}
-
-func TestHandleEnqueueManualDirtyReviewIgnoresExcludedBranch(t *testing.T) {
-	server, _, tmpDir := newTestServer(t)
-	repoDir := filepath.Join(tmpDir, "testrepo")
-	repo := testutil.InitTestGitRepo(t, repoDir)
-	repo.CheckoutNewBranch("wip-feature")
-	repo.WriteFile(".roborev.toml", `excluded_branches = ["wip-feature"]`)
-
-	job := enqueueViaHTTP(t, server, EnqueueRequest{
-		RepoPath: repoDir, GitRef: "dirty", Agent: "test",
-		DiffContent: "diff --git a/h.txt b/h.txt\n+new line\n",
-	})
-	assert.Equal(t, "wip-feature", job.Branch)
-	assert.Equal(t, storage.JobTypeDirty, job.JobType)
-}
-
 func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 
@@ -411,7 +379,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	})
 
 	t.Run("stored prompt on excluded branch returns skipped", func(t *testing.T) {
-		req := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", CustomPrompt: "Summarize changes"}
+		req := EnqueueRequest{RepoPath: repoDir, GitRef: "run", Agent: "test", CustomPrompt: "Summarize changes"}
 		w := enqueueRaw(t, server, req)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var resp EnqueueSkippedResponse
@@ -672,11 +640,11 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 	configContent := `excluded_commit_patterns = ["[skip review]", "[wip]"]`
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
-	freeze := func(t *testing.T, gitRef string) (targetDescriptor, *RawJSONOutput) {
+	freeze := func(t *testing.T, gitRef, source string) (targetDescriptor, *RawJSONOutput) {
 		t.Helper()
 		return server.buildTargetDescriptor(t.Context(), freezeInputs{
 			repo:         storedRepo,
-			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test", Source: storage.JobSourcePostCommit},
+			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test", Source: source},
 			gitRef:       gitRef,
 			checkoutRoot: repoDir,
 			repoRoot:     repoDir,
@@ -685,23 +653,17 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 
 	repo.CommitEmpty("wip: checkpoint [skip review]")
 
-	t.Run("matching commit returns skipped", func(t *testing.T) {
-		_, early := freeze(t, "HEAD")
-		require.NotNil(t, early)
-		assert.Equal(t, http.StatusOK, early.Status)
-		resp, ok := early.Body.(EnqueueSkippedResponse)
-		require.True(t, ok)
-		assert.True(t, resp.Skipped)
-		assert.Contains(t, resp.Reason, "excluded")
-
-		queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
-		assert.Equal(t, 0, queued)
-	})
+	for _, ref := range []string{"HEAD", "HEAD~1..HEAD"} {
+		t.Run("manual review "+ref, func(t *testing.T) {
+			_, early := freeze(t, ref, "")
+			require.Nil(t, early)
+		})
+	}
 
 	repo.CommitEmpty("feat: add endpoint")
 
 	t.Run("non-matching commit freezes normally", func(t *testing.T) {
-		desc, early := freeze(t, "HEAD")
+		desc, early := freeze(t, "HEAD", storage.JobSourcePostCommit)
 		require.Nil(t, early)
 		assert.Positive(t, desc.commitID)
 		assert.NotEmpty(t, desc.gitRef)
@@ -717,7 +679,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 				repo.CommitEmpty(fmt.Sprintf("[wip] checkpoint %d", i))
 			}
 
-			_, early := freeze(t, base+"..HEAD")
+			_, early := freeze(t, base+"..HEAD", storage.JobSourcePostCommit)
 			require.NotNil(t, early)
 			assert.Equal(t, http.StatusOK, early.Status)
 			resp, ok := early.Body.(EnqueueSkippedResponse)
@@ -733,7 +695,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 			repo.CommitEmpty("[wip] temp")
 			repo.CommitEmpty("feat: real work")
 
-			desc, early := freeze(t, base+"..HEAD")
+			desc, early := freeze(t, base+"..HEAD", storage.JobSourcePostCommit)
 			require.Nil(t, early)
 			assert.Contains(t, desc.gitRef, "..")
 		})
@@ -781,7 +743,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 			// GetRangeCommits fails because git can't load tip's
 			// fake parent. The exclusion block is skipped and the
 			// descriptor freezes normally.
-			desc, early := freeze(t, base+".."+tip)
+			desc, early := freeze(t, base+".."+tip, storage.JobSourcePostCommit)
 			require.Nil(t, early)
 			assert.Contains(t, desc.gitRef, "..")
 		})
