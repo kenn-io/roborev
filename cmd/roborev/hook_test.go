@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -439,9 +440,9 @@ func TestInitNoDaemon(t *testing.T) {
 			expectContains: []string{
 				"Repo registered with running daemon",
 				"Not reviewing yet: the review agent (codex) can't run.",
-				"Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.",
+				"Run 'roborev doctor' to see why.",
 			},
-			expectNot: []string{"Ready!", "Setup incomplete"},
+			expectNot: []string{"Ready!", "Setup incomplete", "new commits will be reviewed"},
 		},
 		{
 			name: "Review Config Cannot Run",
@@ -451,9 +452,9 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 			expectContains: []string{
 				`Not reviewing yet: panel team: panel member "security": agent "codex": no agents available`,
-				"Once this is fixed, new commits will be reviewed. Run 'roborev doctor' to see why.",
+				"Run 'roborev doctor' to see why.",
 			},
-			expectNot: []string{"Ready!", "Setup incomplete"},
+			expectNot: []string{"Ready!", "Setup incomplete", "new commits will be reviewed"},
 		},
 		{
 			name:          "Connection Error",
@@ -828,4 +829,48 @@ func TestUninstallHookFromLinkedWorktree(t *testing.T) {
 		assert.ErrorIs(t, err, fs.ErrNotExist,
 			"%s should be removed from shared hooks dir", name)
 	}
+}
+
+func setupIgnoredHooks(t *testing.T) (*testutil.TestRepo, string) {
+	t.Helper()
+	repo := initNoDaemonSetup(t)
+	cfg := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
+	global := t.TempDir()
+	repo.RunGit("config", "--file", cfg, "core.hooksPath", global)
+	return repo, global
+}
+
+func TestInitIgnoredHooks(t *testing.T) {
+	_, global := setupIgnoredHooks(t)
+	setupMockServer(t, okHandler)
+	run := func() string {
+		return captureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
+	}
+	output := run()
+	assert.Contains(t, output, global)
+	assert.Contains(t, output, "Reviews may not run: Git")
+	assert.NotContains(t, output, "Ready!")
+	setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, daemon.RegisterRepoResponse{ReviewAgentProblem: "no review agent"})
+	})
+	output = run()
+	assert.Contains(t, output, "Not reviewing yet: no review agent")
+}
+
+func TestInstallIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	run := func(args []string, wantErr error) {
+		t.Helper()
+		output := captureStdout(t, func() {
+			cmd := installHookCmd()
+			cmd.SetArgs(args)
+			require.ErrorIs(t, cmd.Execute(), wantErr)
+		})
+		assert.Contains(t, output, "Reviews may not run")
+		assert.Contains(t, output, global)
+	}
+	run([]string{}, nil)
+	run([]string{"repair"}, nil)
+	repo.WriteNamedHook("pre-push", "#!/usr/bin/env python3\n")
+	run([]string{}, githook.ErrNonShellHook)
 }

@@ -6,16 +6,55 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"go.kenn.io/kit/agenthook"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
+
+	"go.kenn.io/roborev/internal/git"
 )
 
 // runner shells out through kit's defensive git runner so inherited git
 // environment variables do not affect repository discovery.
 var runner = gitcmd.New()
+
+// IgnoredHooksWarning explains how to select the installed hooks when
+// Git uses another directory.
+func IgnoredHooksWarning(ctx context.Context, root string) string {
+	if !HookActive(ctx, root, "post-commit") {
+		return ""
+	}
+	installed, err := gitrepo.HooksPath(ctx, root)
+	if err != nil {
+		return ""
+	}
+	effective, err := git.EffectiveHooksPath(ctx, root)
+	if err != nil || canonicalizePath(installed) == canonicalizePath(effective) {
+		return ""
+	}
+	return fmt.Sprintf("Warning: Reviews may not run. roborev installed hooks in %s, but core.hooksPath points Git to %s.\n"+
+		"Ignore this warning if the hooks there already run roborev or this repo's hooks.\n"+
+		"To use this repo's own hooks, run: %s\n"+
+		"Hooks in %s will then stop running in this repo.", installed, effective, hooksPathCommand(runtime.GOOS, root, installed), effective)
+}
+
+// hooksPathCommand builds the command that points core.hooksPath at dir in the
+// repository at root.
+func hooksPathCommand(goos, root, dir string) string {
+	// BuildCommand fails only for a blank executable.
+	commands, _ := agenthook.BuildCommand("git", "-C", root, "config", "--local", "core.hooksPath", dir)
+	if goos != "windows" {
+		return commands.POSIX
+	}
+	// PowerShell expands $ and backticks inside double quotes.
+	if strings.ContainsAny(root+dir, "$`") {
+		return commands.PowerShell
+	}
+	return fmt.Sprintf("git -C \"%s\" config --local core.hooksPath \"%s\"", root, dir)
+}
 
 // RepairRepoHooks rewrites roborev-managed hooks in repoPath so they invoke
 // binaryPath. Only hook files containing roborev marker comments are

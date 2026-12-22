@@ -556,3 +556,12 @@ func statusDaemon(t *testing.T, status any, health storage.HealthStatus) *MockDa
 		}},
 	})
 }
+
+func TestStatusIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	md := NewMockDaemon(t, MockRefineHooks{})
+	defer md.Close()
+	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, global)
+}
