@@ -83,11 +83,11 @@ func Synthesize(
 	if successCount == 0 {
 		comment := FormatAllFailedComment(
 			results, opts.HeadSHA)
-		// Quota skips and completed reviews without output are not
-		// actionable. Preserve their successful no-output outcome.
+		// Quota exhaustion, provider outages, and completed reviews without
+		// output are not actionable, so they skip the job without failing it.
 		nonActionable := CountQuotaFailures(results)
 		for _, r := range results {
-			if r.Status == ResultDone && !IsSubstantiveOutput(r) {
+			if IsTransientFailure(r) || (r.Status == ResultDone && !IsSubstantiveOutput(r)) {
 				nonActionable++
 			}
 		}
@@ -201,8 +201,17 @@ func runSynthesis(
 		wrapperLen := len(FormatSynthesizedComment("", results, opts.HeadSHA))
 		body = TruncateCommentTo(body, foldAt, MaxCommentLen-len(CommentMarker)-1-wrapperLen, CommentTruncSuffix)
 	}
+	output := doc.Markdown(opts.MinSeverity)
+	if failed > 0 && !doc.UnableToReview() && doc.Passed(opts.MinSeverity) {
+		// The document renders "No issues found.", which reads as a pass.
+		if len(doc.Findings) == 0 {
+			output = failedReviewerVerdict + "\n"
+		} else {
+			output = failedReviewerVerdict + "\n\n" + output
+		}
+	}
 	return SynthesisResult{
-		Output:        FormatSynthesizedComment(doc.Markdown(opts.MinSeverity), results, opts.HeadSHA),
+		Output:        FormatSynthesizedComment(output, results, opts.HeadSHA),
 		GitHubComment: FormatSynthesizedComment(body, results, opts.HeadSHA),
 	}, nil
 }

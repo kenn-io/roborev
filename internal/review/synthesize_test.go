@@ -187,6 +187,16 @@ func TestSynthesize_Formatting(t *testing.T) {
 			},
 		},
 		{
+			name: "OutageAndQuota",
+			results: []ReviewResult{
+				{Agent: "codex", Status: ResultFailed, Error: OutageErrorPrefix + "overloaded"},
+				{Agent: "gemini", Status: ResultFailed, Error: QuotaErrorPrefix + "exhausted"},
+			},
+			expectedTexts: []string{
+				"Review Skipped",
+			},
+		},
+		{
 			name: "PlaceholderAndFailure",
 			results: []ReviewResult{
 				{
@@ -687,6 +697,10 @@ func TestSynthesizeIncompleteReviewers(t *testing.T) {
 				assert.Contains(t, output, "codex (security) "+tc.status)
 				assert.Contains(t, output, "*Synthesized from 1 review*")
 				assert.Equal(t, tc.blocked, strings.Contains(output, "this review does not pass"))
+				assert.Equal(t, tc.blocked, strings.Contains(output, failedReviewerVerdict))
+				if tc.blocked {
+					assert.NotContains(t, output, "No issues found")
+				}
 			}
 		})
 	}
