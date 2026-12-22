@@ -246,12 +246,14 @@ func TestWorkerIsolatedReviewSurvivesWorktreeRemoval(t *testing.T) {
 }
 
 func TestCompactSiblingCheckout(t *testing.T) {
-	for _, state := range []string{"redirected", "bare"} {
+	for _, state := range []string{"unlinked", "replaced", "redirected", "bare", "missing"} {
 		t.Run(state, func(t *testing.T) {
 			setupTestEnv(t)
 			repo := testutil.NewGitRepo(t)
 			repo.CommitFile("guard.txt", "main", "base")
-			repo.Run("branch", "feature")
+			repo.Checkout("-b", "feature")
+			repo.CommitFile("guard.txt", "feature", "change guard")
+			repo.Checkout("-")
 			root := repo.Path()
 			dir := t.TempDir()
 			if state == "bare" {
@@ -260,21 +262,37 @@ func TestCompactSiblingCheckout(t *testing.T) {
 				root = filepath.Join(dir, "caller")
 				repo.Run("-C", bare, "worktree", "add", "--detach", root, "HEAD")
 			}
-			path := filepath.Join(dir, "feature")
-			repo.Run("-C", root, "worktree", "add", path, "feature")
-			want := "pending"
-			if state == "redirected" {
-				require.NoError(t, os.Rename(path, path+"-moved"))
-				if err := os.Symlink(root, path); err != nil {
-					t.Skipf("cannot create symlink: %v", err)
+			want := "feature"
+			branch := "feature"
+			switch state {
+			case "missing":
+				branch = "missing"
+			case "bare", "replaced", "redirected":
+				path := filepath.Join(dir, "feature")
+				repo.Run("-C", root, "worktree", "add", path, "feature")
+				if state == "bare" {
+					want = "pending"
+				} else {
+					require.NoError(t, os.Rename(path, path+"-moved"))
+					if state == "replaced" {
+						repo.Run("clone", "--branch", "feature", ".", path)
+					} else if err := os.Symlink(root, path); err != nil {
+						t.Skipf("cannot create symlink: %v", err)
+					}
 				}
-				want = "main"
+				require.NoError(t, os.WriteFile(filepath.Join(path, "guard.txt"), []byte("pending"), 0o600))
 			}
-			require.NoError(t, os.WriteFile(filepath.Join(path, "guard.txt"), []byte("pending"), 0o600))
 			cfg := config.DefaultConfig()
 			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
-			job := &storage.ReviewJob{RepoPath: root, GitRef: "compact", Branch: "feature", JobType: storage.JobTypeCompact}
+			job := &storage.ReviewJob{RepoPath: root, GitRef: "compact", Branch: branch, JobType: storage.JobTypeCompact}
 			checkout, err := pool.prepareJobCheckout(t.Context(), testWorkerID, job, cfg)
+			if state == "missing" {
+				require.ErrorContains(t, err, branch)
+				dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
+				require.NoError(t, err)
+				assert.Empty(t, dirs)
+				return
+			}
 			require.NoError(t, err)
 			if checkout.cleanup != nil {
 				t.Cleanup(checkout.cleanup)
@@ -354,15 +372,6 @@ func TestPrepareLocalReviewCheckout(t *testing.T) {
 			assert.NoDirExists(t, checkout.agentRepoPath)
 		})
 	}
-	t.Run("missing compact branch", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-		pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
-		_, err := pool.prepareJobCheckout(t.Context(), testWorkerID, &storage.ReviewJob{RepoPath: repo.Path(), GitRef: "compact", Branch: "missing", JobType: storage.JobTypeCompact}, cfg)
-		require.ErrorContains(t, err, "missing")
-		dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
-		require.NoError(t, err)
-		assert.Empty(t, dirs)
-	})
 	t.Run("invalid ref fails without fallback", func(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.IsolateReviews = true
