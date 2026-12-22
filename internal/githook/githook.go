@@ -155,19 +155,15 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
-	for line := range strings.Lines(strings.ToLower(string(content))) {
-		if strings.Contains(stripComment(line), "roborev") {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(stripComments(strings.ToLower(string(content))), "roborev")
 }
 
-// stripComment cuts line at the first unquoted # that starts a shell word.
-func stripComment(line string) string {
+// stripComments removes each unquoted # that starts a shell word, along with
+// the rest of its line.
+func stripComments(script string) string {
 	var quote byte
-	for i := 0; i < len(line); i++ {
-		switch c := line[i]; {
+	for i := 0; i < len(script); i++ {
+		switch c := script[i]; {
 		case c == '\\' && quote != '\'':
 			i++
 		case quote != 0:
@@ -176,11 +172,13 @@ func stripComment(line string) string {
 			}
 		case c == '\'' || c == '"':
 			quote = c
-		case c == '#' && (i == 0 || strings.IndexByte(" \t;&|()<>", line[i-1]) >= 0):
-			return line[:i]
+		case c == '#' && (i == 0 || strings.IndexByte(" \t\n;&|()<>", script[i-1]) >= 0):
+			end := i + strings.IndexByte(script[i:]+"\n", '\n')
+			script = script[:i] + script[end:]
+			i--
 		}
 	}
-	return line
+	return script
 }
 
 // Missing checks whether a repo has roborev installed
