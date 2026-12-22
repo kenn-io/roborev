@@ -237,6 +237,17 @@ func (t *stepTimer) stopLive() {
 	fmt.Printf("\r%s %s\n", t.prefix, t.elapsed())
 }
 
+func validateCurrentBranch(branchFlag, currentBranch string) error {
+	if branchFlag != "" && currentBranch != branchFlag {
+		return fmt.Errorf(
+			"not on branch %q (currently on %q) -- "+
+				"run 'git checkout %s' first",
+			branchFlag, currentBranch, branchFlag,
+		)
+	}
+	return nil
+}
+
 // validateRefineContext validates git and branch preconditions for refine.
 // Returns repoPath, currentBranch, base, mergeBase, or an error.
 // base is the ref that HEAD was diverged from — the branch's upstream
@@ -270,13 +281,8 @@ func validateRefineContext(
 
 	currentBranch = gitrepo.CurrentBranch(ctx, repoPath)
 
-	// --branch: validate the user is on the expected branch
-	if branchFlag != "" && currentBranch != branchFlag {
-		return "", "", "", "", fmt.Errorf(
-			"not on branch %q (currently on %q) -- "+
-				"run 'git checkout %s' first",
-			branchFlag, currentBranch, branchFlag,
-		)
+	if err := validateCurrentBranch(branchFlag, currentBranch); err != nil {
+		return "", "", "", "", err
 	}
 
 	if since != "" {

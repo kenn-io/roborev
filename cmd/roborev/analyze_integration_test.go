@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -185,6 +187,78 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				drainCLIReports()
 				assert.Empty(t, bodies)
 			}
+		})
+	}
+}
+
+func TestAnalyzeFixCheckoutChange(t *testing.T) {
+	for _, name := range []string{"single", "per-file", "quiet per-file", "review branch"} {
+		run := runSingleAnalysis
+		if strings.HasSuffix(name, "per-file") {
+			run = runPerFileAnalysis
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			repo := setupBranchTestRepo(t)
+			ts, state := newMockServer(t, MockServerOpts{OnJobs: func(w http.ResponseWriter, r *http.Request) {
+				repo.SetHeadBranch("main")
+				branch := "feature"
+				if name == "review branch" {
+					branch = "main"
+				}
+				writeJobs(w, []storage.ReviewJob{{ID: 1, Branch: branch, Status: storage.JobStatusDone}})
+			}})
+			handler := ts.Config.Handler
+			ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/review" {
+					json.NewEncoder(w).Encode(storage.Review{JobID: 1, Job: &storage.ReviewJob{ID: 1, Branch: "feature"}, Output: "finished findings"})
+					return
+				}
+				handler.ServeHTTP(w, r)
+			})
+			patchServerAddr(t, ts.URL)
+			cmd, buf := newTestCmd(t)
+			opts := analyzeOptions{quiet: name == "quiet per-file", branch: "HEAD", fix: true, fixAgent: "missing-fix-agent", reasoning: "fast"}
+			err := run(t.Context(), cmd, mustParseEndpoint(t, ts.URL), repo.Dir, analyze.GetType("refactor"), map[string]string{"new.go": "package main"}, opts, 100000)
+			if !strings.HasSuffix(name, "per-file") {
+				assert.Contains(t, buf.String(), "finished findings")
+				assert.ErrorContains(t, err, "not on branch")
+			} else {
+				require.NoError(t, err)
+				assert.Contains(t, buf.String(), "not on branch")
+			}
+			assert.Zero(t, atomic.LoadInt32(&state.CloseCount))
+		})
+	}
+}
+
+type checkoutWriter func()
+
+func (switchBranch checkoutWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "Branch ") {
+		switchBranch()
+	}
+	return len(p), nil
+}
+
+func TestAnalyzeFixQueuedBranch(t *testing.T) {
+	for _, branch := range []string{"HEAD", "refs/heads/feature"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			repo := setupBranchTestRepo(t)
+			t.Chdir(repo.Dir)
+			NewMockDaemon(t, MockRefineHooks{OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+				var req daemon.EnqueueRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				assert.Equal(t, "feature", req.Branch)
+				http.Error(w, "stop after enqueue", 400)
+				return true
+			}})
+			cmd, _ := newTestCmd(t)
+			cmd.SetContext(t.Context())
+			cmd.SetOut(checkoutWriter(func() { repo.SetHeadBranch("main") }))
+			err := runAnalysis(cmd, "refactor", nil, analyzeOptions{branch: branch, baseBranch: "main", fix: true, reasoning: "fast"})
+			assert.ErrorContains(t, err, "stop after enqueue")
 		})
 	}
 }
