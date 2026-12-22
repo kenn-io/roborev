@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -319,28 +321,68 @@ func setupFakeGitHubEvent(t *testing.T, event map[string]any) {
 	t.Setenv("GITHUB_EVENT_PATH", eventFile)
 }
 
-func TestDetectGitRef(t *testing.T) {
+func setupGitHubPRRange(t *testing.T, base, head string) {
+	t.Helper()
 	setupFakeGitHubEvent(t, map[string]any{
 		"pull_request": map[string]any{
-			"base": map[string]string{
-				"sha": "aaa111",
-			},
-			"head": map[string]string{
-				"sha": "bbb222",
-			},
+			"base": map[string]string{"sha": base},
+			"head": map[string]string{"sha": head},
 		},
 	})
+}
 
-	ref, err := detectGitRef()
+func divergedCIRepo(t *testing.T) (repo *testutil.TestRepo, base, head, tip string) {
+	t.Helper()
+	repo = testutil.NewTestRepoWithCommit(t)
+	base = repo.HeadSHA()
+	branch := strings.TrimSpace(repo.RevParse("--abbrev-ref", "HEAD"))
+	repo.CheckoutNewBranch("feature")
+	head = repo.CommitFile("feature.txt", "feature", "feature work")
+	repo.CheckoutBranch(branch)
+	tip = repo.CommitFile(".roborev.toml", "[ci]\nmin_severity = \"critical\"\n", "update review policy")
+	return repo, base, head, tip
+}
+
+func TestRunCIReviewUsesDetectedBaseTipPolicy(t *testing.T) {
+	clearForgeCIEnv(t)
+	testenv.SetDataDir(t)
+	repo, _, head, tip := divergedCIRepo(t)
+	repo.CheckoutBranch("feature")
+	t.Chdir(repo.Path())
+	setupGitHubPRRange(t, tip, head)
+
+	reviewer := &agent.FakeAgent{NameStr: "ci-policy-reviewer", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+	}}
+	agent.RegisterForTest(t, reviewer)
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
+	err := runCIReview(t.Context(), ciReviewOpts{agents: reviewer.Name(), reviewTypes: "default", synthesisAgent: reviewer.Name()})
 	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "ci_min_severity=critical")
+}
 
-	assert.Equal(t, "aaa111..bbb222", ref)
+func TestDetectGitRef(t *testing.T) {
+	repo, base, head, tip := divergedCIRepo(t)
+	setupGitHubPRRange(t, tip, head)
+	ref, configRef, err := detectGitRef(repo.Path())
+	require.NoError(t, err)
+	assert.Equal(t, base+".."+head, ref)
+	require.Equal(t, tip, configRef)
+
+	missing := strings.Repeat("a", 40)
+	setupGitHubPRRange(t, missing, head)
+	_, _, err = detectGitRef(repo.Path())
+	require.ErrorContains(t, err, "fetch-depth: 0")
+	require.ErrorContains(t, err, missing)
+	require.ErrorContains(t, err, head)
 }
 
 func TestDetectGitRef_NoEnv(t *testing.T) {
 	t.Setenv("GITHUB_EVENT_PATH", "")
 
-	_, err := detectGitRef()
+	_, _, err := detectGitRef(t.TempDir())
 	require.Error(t, err)
 }
 
@@ -688,20 +730,18 @@ func TestDetectGitLabGitRef(t *testing.T) {
 
 func TestDetectGitRefForForge_UsesForgeSpecificEnv(t *testing.T) {
 	clearForgeCIEnv(t)
-	setupFakeGitHubEvent(t, map[string]any{
-		"pull_request": map[string]any{
-			"base": map[string]string{"sha": "ghbase"},
-			"head": map[string]string{"sha": "ghhead"},
-		},
-	})
+	repo := testutil.NewTestRepoWithCommit(t)
+	base := repo.HeadSHA()
+	head := repo.CommitFile("feature.txt", "feature", "feature work")
+	setupGitHubPRRange(t, base, head)
 	t.Setenv("CI_COMMIT_SHA", "glhead")
 	t.Setenv("CI_MERGE_REQUEST_DIFF_BASE_SHA", "glbase")
 
-	ghRef, err := detectGitRefForForge(ciForgeGitHub, t.TempDir())
+	ghRef, _, err := detectGitRefForForge(ciForgeGitHub, repo.Path())
 	require.NoError(t, err)
-	assert.Equal(t, "ghbase..ghhead", ghRef)
+	assert.Equal(t, base+".."+head, ghRef)
 
-	glRef, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
+	glRef, _, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, "glbase..glhead", glRef)
 }
@@ -737,20 +777,7 @@ func TestDetectGitLabGitRef_DivergedBranches(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 
-			repo := testutil.NewTestRepoWithCommit(t)
-			mergeBase := repo.HeadSHA()
-			defaultBranch := strings.TrimSpace(
-				repo.RevParse("--abbrev-ref", "HEAD"))
-
-			// Source branch: one commit on top of the merge base.
-			repo.CheckoutNewBranch("feature")
-			head := repo.CommitFile("feature.txt", "feature", "feature work")
-
-			// Target branch advances after the divergence.
-			repo.CheckoutBranch(defaultBranch)
-			targetTip := repo.CommitFile("target.txt", "target", "target work")
-			assert.NotEqual(mergeBase, targetTip)
-
+			repo, mergeBase, head, targetTip := divergedCIRepo(t)
 			clearForgeCIEnv(t)
 			t.Setenv("CI_COMMIT_SHA", head)
 			t.Setenv(tt.baseEnv, targetTip)

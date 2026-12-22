@@ -208,8 +208,9 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// may need the checkout to resolve a merge base, so it runs
 	// after the repo root is known.
 	gitRef := opts.ref
+	var repoCfgRef string
 	if gitRef == "" {
-		detected, err := detectGitRefForForge(forge, root)
+		detected, configRef, err := detectGitRefForForge(forge, root)
 		switch {
 		case errors.Is(err, errNoChangesToReview):
 			// Not a failure: the push added nothing to review, so there is
@@ -221,7 +222,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 				"--ref not provided and auto-detection "+
 					"failed: %w", err)
 		}
-		gitRef = detected
+		gitRef, repoCfgRef = detected, configRef
 	}
 	if strings.HasPrefix(gitRef, "-") {
 		return fmt.Errorf("--ref must not start with '-' (got %q)", gitRef)
@@ -251,8 +252,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	globalCfg := loadCIGlobalConfig(root).ForRepo(root)
 	// Keep prompts, agents, synthesis, and finding locations on the same commits.
 	gitRef, refErr := freezeReviewRef(ctx, root, gitRef)
-	var repoCfgRef string
-	if refErr == nil {
+	if refErr == nil && repoCfgRef == "" {
 		repoCfgRef, refErr = trustedCIRepoConfigRef(ctx, root, gitRef)
 	}
 	if refErr != nil {
@@ -635,11 +635,12 @@ func isTruthyEnv(key string) bool {
 // detectGitRefForForge auto-detects the ref range for the active forge.
 // repoPath is the repository checkout, used when detection has to resolve a
 // merge base locally.
-func detectGitRefForForge(forge ciForge, repoPath string) (string, error) {
+func detectGitRefForForge(forge ciForge, repoPath string) (reviewRef, configRef string, err error) {
 	if forge == ciForgeGitLab {
-		return detectGitLabGitRef(repoPath)
+		ref, err := detectGitLabGitRef(repoPath)
+		return ref, "", err
 	}
-	return detectGitRef()
+	return detectGitRef(repoPath)
 }
 
 // trustedCIRepoConfigRef returns the commit whose repository configuration is
@@ -971,22 +972,27 @@ func readPREvent() (*ghPREvent, error) {
 
 // detectGitRef attempts to auto-detect the git ref range from
 // the GitHub Actions environment.
-func detectGitRef() (string, error) {
+func detectGitRef(repoPath string) (reviewRef, configRef string, err error) {
 	event, err := readPREvent()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	base := event.PullRequest.Base.SHA
 	head := event.PullRequest.Head.SHA
 	if base == "" || head == "" {
-		return "", fmt.Errorf(
+		return "", "", fmt.Errorf(
 			"event JSON missing " +
 				"pull_request.base.sha or " +
 				"pull_request.head.sha")
 	}
 
-	return base + ".." + head, nil
+	mergeBase, err := git.GetMergeBase(repoPath, base, head)
+	if err != nil {
+		return "", "", fmt.Errorf("find merge base of %s and %s (check out full history with fetch-depth: 0): %w", base, head, err)
+	}
+	// Apply the target branch’s current policy even when the PR branched earlier.
+	return mergeBase + ".." + head, base, nil
 }
 
 // detectCIPullRequest returns the title and description of the pull or merge

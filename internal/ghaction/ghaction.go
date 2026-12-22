@@ -383,7 +383,6 @@ jobs:
           roborev ci review \
             --agent "{{ .AgentCSV }}" \
             --synthesis-agent "{{ .SynthesisAgent }}" \
-            --ref "${{"{{"}} github.event.pull_request.base.sha {{"}}"}}..${{"{{"}} github.event.pull_request.head.sha {{"}}"}}" \
             --comment \
             --gh-repo "${{"{{"}} github.repository {{"}}"}}" \
             --pr "${{"{{"}} github.event.pull_request.number {{"}}"}}"
