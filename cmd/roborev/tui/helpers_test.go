@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
@@ -998,15 +999,26 @@ func TestShortJobRef(t *testing.T) {
 	}
 }
 
+func TestDirtyPatchFilesLocalAdditions(t *testing.T) {
+	t.Parallel()
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.WriteFile(".gitignore", "ignored/\n")
+	repo.WriteFile("ignored/new.go", "local")
+	repo.WriteFile("new file.go", "local")
+	repo.WriteFile("other.go", "unrelated")
+
+	dirty, err := dirtyPatchFiles(t.Context(), repo.Root, []string{"ignored/new.go", "new file.go", "main.go", "o*.go"})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"ignored/new.go", "new file.go"}, dirty)
+}
+
 func TestDirtyPatchFilesError(t *testing.T) {
 	t.Parallel()
-	// dirtyPatchFiles should return an error when git diff fails
-	// (e.g., invalid repo path), not silently return nil.
 	missingPath := filepath.Join(t.TempDir(), "missing")
 	_, err := dirtyPatchFiles(t.Context(), missingPath, []string{"file.go"})
 	require.Error(t, err)
 
-	assert.Contains(t, err.Error(), "git diff")
+	assert.Contains(t, err.Error(), "git status")
 }
 
 func TestWrapLine(t *testing.T) {
