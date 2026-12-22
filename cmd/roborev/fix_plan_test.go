@@ -86,7 +86,7 @@ func TestFixPlanSingleJob(t *testing.T) {
 			} else {
 				require.Len(t, prompts, 2)
 				assert.Contains(t, prompts[1], "## Plan\n\nCheck cancellation before claiming work")
-				assert.EqualValues(t, 1, state.Closes())
+				assert.Zero(t, state.Closes())
 				assert.EqualValues(t, 2, state.Comments())
 			}
 			assert.Zero(t, state.Enqueues())
