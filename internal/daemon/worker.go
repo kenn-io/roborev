@@ -1366,6 +1366,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare checkout: %v", err))
 		return
 	}
+	if job.Agentic && !job.IsFixJob() && job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(checkout.agentRepoPath, job.RepoPath) {
+		message := fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
+		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+		return
+	}
 	// Session resume can retain the old checkout cwd. Clear both persisted and
 	// in-memory metadata before capturing a fresh session for this attempt.
 	if checkout.isolatedLocalReview {

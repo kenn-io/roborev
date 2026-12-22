@@ -2399,6 +2399,77 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 	assert.Equal(t, 0, updated.RetryCount)
 }
 
+func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
+	t.Run("missing", func(t *testing.T) { testAgenticTaskRemovedWorktree(t, false) })
+	t.Run("symlink to main", func(t *testing.T) { testAgenticTaskRemovedWorktree(t, true) })
+}
+
+func testAgenticTaskRemovedWorktree(t *testing.T, symlink bool) {
+	tc := newWorkerTestContext(t, 1)
+	caller := filepath.Join(t.TempDir(), "caller")
+	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+	var ran bool
+	const agentName = "removed-worktree"
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+			ran = true
+			return "Done", nil
+		},
+	})
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: "run:task", Agent: agentName,
+		Prompt: "Do the task", JobType: storage.JobTypeTask, Agentic: true, WorktreePath: caller,
+	})
+	require.NoError(t, err)
+	tc.GitRepo.Run("worktree", "remove", caller)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+	if symlink {
+		if err := os.Symlink(claimed.RepoPath, caller); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+	}
+
+	tc.Pool.processJob(testWorkerID, claimed)
+	assert.False(t, ran)
+	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
+	assert.Contains(t, updated.Error, caller)
+	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
+}
+
+func TestProcessJob_FixRemovedWorktree(t *testing.T) {
+	t.Parallel()
+	const agentName = "fix-removed-worktree"
+	agent.RegisterForTest(t, &agent.FakeAgent{
+		NameStr: agentName,
+		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, "fixed.txt"), []byte("fixed"), 0o600))
+			return "Fixed it", nil
+		},
+	})
+	tc := newWorkerTestContext(t, 1)
+	parent := tc.createAndClaimJob(t, testutil.GetHeadSHA(t, tc.TmpDir), "parent-worker")
+	require.NoError(t, testutil.CompleteReviewFixture(tc.DB, parent.ID, "test", "review prompt", "High: missing check"))
+	caller := filepath.Join(t.TempDir(), "caller")
+	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
+	job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: parent.GitRef, Agent: agentName, Prompt: "Fix the finding",
+		Agentic: true, JobType: storage.JobTypeFix, ParentJobID: parent.ID, WorktreePath: caller,
+	})
+	require.NoError(t, err)
+	tc.GitRepo.Run("worktree", "remove", caller)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	tc.Pool.processJob(testWorkerID, claimed)
+
+	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
+	assert.NoFileExists(t, filepath.Join(tc.TmpDir, "fixed.txt"))
+}
+
 func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {
 	t.Parallel()
 	const agentName = "task-free-form"
