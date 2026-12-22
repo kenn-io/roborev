@@ -532,7 +532,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		return nil, fmt.Errorf("resolve analyze config: %w", err)
 	}
 
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:          repoRoot,
 		GitRef:            label, // Use analysis type name as the TUI label
 		Branch:            branch,
@@ -546,6 +546,9 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		AnalysisFiles:     normalizeAnalysisFileList(files),
 		AnalysisCommitSHA: opts.analysisCommitSHA,
 	})
+	if err != nil {
+		return nil, err
+	}
 
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
 	if err != nil {
@@ -818,12 +821,15 @@ func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prom
 
 // markJobClosed closes a job via the API
 func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
-	reqBody, _ := json.Marshal(map[string]any{
+	reqBody, err := json.Marshal(map[string]any{
 		"job_id": jobID,
 		"closed": true,
 	})
 
-	_, err := withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (struct{}, error) {
+	if err != nil {
+		return fmt.Errorf("encode close request: %w", err)
+	}
+	_, err = withFixDaemonRetryContext(ctx, serverAddr, func(addr string) (struct{}, error) {
 		resp, err := newDaemonAPI(addr, getDaemonHTTPClientForURL(addr, 30*time.Second)).CloseReviewRaw(ctx, nil, roborevclient.WithBody(reqBody))
 		if err != nil {
 			return struct{}{}, err

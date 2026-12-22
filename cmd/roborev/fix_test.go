@@ -675,11 +675,11 @@ func TestAddJobResponse(t *testing.T) {
 	defer ts.Close()
 	patchServerAddr(t, ts.URL)
 
-	err := addJobResponse(t.Context(), ts.URL, 123, "roborev-fix", "Fix applied")
+	err := addJobResponse(t.Context(), ts.URL, 123, "roborev-fix", "Fix applied: caf\xe9")
 	require.NoError(t, err, "addJobResponse")
 
 	assert.EqualValues(t, 123, gotJobID)
-	assert.Equal(t, "Fix applied", gotContent)
+	assert.Equal(t, "Fix applied: caf�", gotContent)
 	assert.Equal(t, "roborev-fix", gotCommenter)
 }
 
