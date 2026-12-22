@@ -654,7 +654,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	if canVerifyCommits && !commitCreated {
 		hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
 		if err == nil && hasChanges {
-			return errors.New("changes were not committed; review and commit them manually")
+			return fmt.Errorf("no fix commit was created; review the uncommitted changes (analysis job %d stays open)", jobID)
 		}
 		if err == nil && !opts.quiet {
 			cmd.Println("\nNo changes were made by the fix agent.")

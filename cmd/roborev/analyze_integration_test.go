@@ -289,7 +289,8 @@ func TestAnalyzeFixUncommitted(t *testing.T) {
 			}
 			cmd.SetArgs(args)
 			err := cmd.ExecuteContext(t.Context())
-			assert.ErrorContains(t, err, "not committed")
+			require.Error(t, err)
+			assert.Regexp(t, `no fix commit was created; review the uncommitted changes \(analysis job \d+ stays open\)$`, err.Error())
 			assert.Equal(t, 2, calls)
 			assert.Zero(t, state.Closes())
 		})
