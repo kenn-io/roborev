@@ -480,15 +480,6 @@ func formatCommitScope(before map[string]string, changed []string) string {
 	return sb.String()
 }
 
-// cleanCheckoutHead returns HEAD, or "" if the checkout has uncommitted changes.
-func cleanCheckoutHead(ctx context.Context, repoRoot string) string {
-	if dirty, err := gitrepo.HasUncommittedChanges(ctx, repoRoot); err != nil || dirty {
-		return ""
-	}
-	head, _ := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-	return head
-}
-
 // fixJobDirect runs the agent directly on the repo and detects commits.
 // If the agent leaves uncommitted changes, it retries with a commit prompt.
 func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*fixJobResult, error) {
@@ -509,13 +500,13 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return after, err
 	}
 
-	var switchHead string // HEAD at the backup switch, if the checkout was clean
+	var switchHead string
 	run := func(a agent.Agent, objective, prompt string) (string, error) {
 		result, err := params.runAgent(ctx, a, objective, prompt, out)
 		if err != nil && params.Failover != nil {
 			if backup, writer := params.Failover(err); backup != nil {
 				params.Agent, out, params.Failover = backup, writer, nil
-				switchHead = cleanCheckoutHead(ctx, params.RepoRoot)
+				switchHead, _ = gitrepo.Resolve(ctx, params.RepoRoot, "HEAD")
 				return params.runAgent(ctx, backup, objective, prompt, out)
 			}
 		}
@@ -532,8 +523,10 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return nil, fmt.Errorf("fix agent failed: %w", agentErr)
 	}
 
+	after, err := snapshotAfter()
+	changed := agentChangedFiles(before, after)
 	if sha, ok := detectNewCommit(ctx, params.RepoRoot, headBefore); ok {
-		if dirty, _ := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot); sha != switchHead || !dirty {
+		if sha != switchHead || len(changed) == 0 {
 			return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 		}
 		// The failed agent committed part of the fix and the backup left the rest.
@@ -541,9 +534,6 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		headBefore = sha
 	}
 
-	// No commit - retry if there are uncommitted changes
-	after, err := snapshotAfter()
-	changed := agentChangedFiles(before, after)
 	if headBefore == "" || err != nil || len(changed) == 0 {
 		return &fixJobResult{AgentOutput: agentOutput, NoChanges: err == nil && maps.Equal(before, after)}, nil
 	}

@@ -4420,6 +4420,7 @@ func TestFixBackupAgent(t *testing.T) {
 				case "partial commit":
 					repo.Run("commit", "--allow-empty", "-m", "Partial fix")
 					partial = repo.HeadSHA()
+					repo.WriteFiles(map[string]string{"unfinished": "primary edit"})
 				case "commit retry fails":
 					if len(primary) == 1 {
 						repo.WriteFiles(map[string]string{"pending": "edit"})
