@@ -426,6 +426,10 @@ func (m model) handleFixKey() (tea.Model, tea.Cmd) {
 		m.setFlash("Can only fix completed reviews", 2*time.Second, m.currentView)
 		return m, nil
 	}
+	if job.GitRef == "dirty" {
+		m.setFlash(daemon.DirtyFixHint(job.ID), 5*time.Second, m.currentView)
+		return m, nil
+	}
 
 	if m.currentView == viewReview {
 		// Open inline fix panel within review view
