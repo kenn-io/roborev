@@ -572,7 +572,7 @@ func TestRefineBackupAgentUsesCleanWorktree(t *testing.T) {
 		assert.Equal(t, prompts[1], p)
 		assert.Contains(t, p, "## Plan\n\nCheck cancellation")
 		assert.NoFileExists(t, filepath.Join(path, "partial"))
-		require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte("package source\n// fixed\n"), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte("package source\n// fixed\n"), 0o600))
 		return "fixed", nil
 	}})
 	err := runRefine(t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, refineOptions{plan: true, since: base, agentName: "refine-primary", maxIterations: 1, unsafeFlagChanged: true})
