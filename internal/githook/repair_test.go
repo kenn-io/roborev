@@ -290,6 +290,9 @@ func TestIgnoredHooksWarning(t *testing.T) {
 			require.NoError(t, os.Chmod(hook, 0o755))
 			warning := IgnoredHooksWarning(t.Context(), root)
 			if tc.warn {
+				// Git resolves symlinks in the hooks directory, but -C keeps the supplied root.
+				installed, err := filepath.EvalSymlinks(installed)
+				require.NoError(t, err)
 				assert.Contains(t, warning, "Reviews may not run")
 				assert.Regexp(t, fmt.Sprintf(`git -C ["']?%s["']? config --local core\.hooksPath ["']?%s["']?`, regexp.QuoteMeta(root), regexp.QuoteMeta(installed)), warning)
 			} else {
