@@ -427,6 +427,21 @@ func TestShowPromptRequiresType(t *testing.T) {
 	assert.Contains(t, err.Error(), "requires an analysis type", "error should mention 'requires an analysis type'")
 }
 
+func TestPerFileAnalysisFix(t *testing.T) {
+	ts, state := newMockServer(t, MockServerOpts{
+		JobStatusSequence: []storage.JobStatus{storage.JobStatusFailed, storage.JobStatusCanceled},
+	})
+	patchServerAddr(t, ts.URL)
+	cmd, output := newTestCmd(t)
+	files := map[string]string{"a.go": "package a", "b.go": "package b"}
+	err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{fix: true}, config.DefaultMaxPromptSize)
+
+	assert.Equal(t, int32(2), atomic.LoadInt32(&state.JobsCount))
+	assert.ErrorContains(t, err, "job 1: analysis failed")
+	assert.ErrorContains(t, err, "job 2: analysis failed")
+	assert.Contains(t, output.String(), "Warning: fix for job 1 failed")
+}
+
 func TestPerFileAnalysis(t *testing.T) {
 	ts, state := newMockServer(t, MockServerOpts{})
 
