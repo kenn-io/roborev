@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -377,7 +376,12 @@ Examples:
 				return runLocalReview(cmd, root, gitRef, diffContent, dirtyFiles, agent, model, provider, reasoning, reviewType, quiet, minSeverity)
 			}
 
-			// Build request body
+			// Dirty content and filenames can contain arbitrary bytes.
+			diffContent = strings.ToValidUTF8(diffContent, "\uFFFD")
+			for i, name := range dirtyFiles {
+				dirtyFiles[i] = strings.ToValidUTF8(name, "\uFFFD")
+			}
+
 			reqFields := daemon.EnqueueRequest{
 				RepoPath:    root,
 				GitRef:      gitRef,
@@ -393,7 +397,7 @@ Examples:
 				Panel:       panel,
 			}
 
-			reqBody, err := json.Marshal(reqFields, jsontext.AllowInvalidUTF8(true))
+			reqBody, err := json.Marshal(reqFields)
 			if err != nil {
 				return fmt.Errorf("encode review request: %w", err)
 			}

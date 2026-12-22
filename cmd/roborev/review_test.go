@@ -1040,6 +1040,13 @@ func TestFindChildGitReposHintPaths(t *testing.T) {
 	assert.Contains(t, errMsg, expectedPath, "Hint should contain full path %q, got: %s", expectedPath, errMsg)
 }
 
+func TestReviewRejectsInvalidUTF8Ref(t *testing.T) {
+	repo, _ := setupTestEnvironment(t)
+	repo.CommitFile("file.txt", "initial\n", "initial")
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--agent", "test", "caf\xe9")
+	require.ErrorContains(t, err, "encode review request")
+}
+
 func TestReviewDirtyNormalizesLegacyText(t *testing.T) {
 	received := submitDirtyDiff(t, "legacy.txt", "old caf\xe9\n", "new caf\xe9 and café\n")
 	assert.Contains(t, received.DiffContent, "-old caf\uFFFD\n")
