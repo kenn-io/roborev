@@ -395,7 +395,7 @@ curl --get http://127.0.0.1:7373/api/search \
 Query parameters are `q`, `mode`, `repo`, `branch`, `since`, `verdict`, `state`,
 and `limit`. The response includes query and mode state, coverage, and grouped
 hits with canonical job and review IDs, repository/ref metadata, score, matching
-legs, and a bounded excerpt. Interpret `score` together with `mode`; lexical,
+legs, and a bounded plain-text excerpt. Interpret `score` together with `mode`; lexical,
 semantic, and hybrid modes use different ranking scales.
 
 An unfiltered, empty multi-word lexical search with complete coverage includes
