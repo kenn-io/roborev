@@ -482,7 +482,7 @@ func formatCommitScope(before map[string]string, changed []string) string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString("Other uncommitted changes were already here before the fix run. Git status newly lists these files or they differ on disk from before the run. Being listed doesn't mean the fix edited them:\n\n")
+	sb.WriteString("There were already uncommitted changes before the fix run. Each file below is either newly shown by `git status` or differs on disk from before the run. Being listed doesn't mean the fix edited it:\n\n")
 	for _, path := range changed {
 		fmt.Fprintf(&sb, "- %q", path)
 		if _, ok := before[path]; ok {
@@ -490,7 +490,7 @@ func formatCommitScope(before map[string]string, changed []string) string {
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("\nCommit only your own edits. Leave out any edits you aren't sure of. Leave all other uncommitted work as it is and out of the commit, including anything already staged.\n\n")
+	sb.WriteString("\nCommit only the edits you made for this fix, and leave out any you aren't sure you made. Leave all other uncommitted work as it is and out of the commit, including anything already staged.\n\n")
 	return sb.String()
 }
 
@@ -1991,7 +1991,7 @@ func buildFixOutcomeResponse(
 		case result.CommitCreated:
 			status = "Changes applied"
 		case result.OnlyGone:
-			status = "Earlier uncommitted changes no longer listed"
+			status = "Earlier uncommitted changes no longer listed in git status after run"
 		case result.NoChanges:
 			status = "No changes applied"
 		default:

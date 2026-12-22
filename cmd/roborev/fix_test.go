@@ -1896,7 +1896,7 @@ func TestRunFixStep_UncommittedChanges(t *testing.T) {
 				assert.Equal(2, calls)
 			} else {
 				assert.Equal(1, calls)
-				assert.Contains(buildFixOutcomeResponse(result, "fix", "guidelines"), "Earlier uncommitted changes no longer listed")
+				assert.Contains(buildFixOutcomeResponse(result, "fix", "guidelines"), "Earlier uncommitted changes no longer listed in git status after run via fix")
 			}
 		})
 	}
@@ -1959,7 +1959,7 @@ func TestFixJobDirect_CommitScope(t *testing.T) {
 			require.Len(t, prompts, 2)
 			assert.Contains(t, prompts[1], fmt.Sprintf("%q", tc.path))
 			assert.NotContains(t, prompts[1], "private-notes.py")
-			assert.Contains(t, prompts[1], "Being listed doesn't mean the fix edited them")
+			assert.Contains(t, prompts[1], "Being listed doesn't mean the fix edited it")
 			assert.Contains(t, prompts[1], "including anything already staged")
 			assert.Equal(t, tc.existing, strings.Contains(prompts[1], "leave the earlier ones uncommitted"))
 		})
