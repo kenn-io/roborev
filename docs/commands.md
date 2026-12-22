@@ -1251,7 +1251,8 @@ roborev report summary --findings --by member
 
 The summary includes:
 
-- **Overview**: Job counts by status (done, failed, canceled, queued, running)
+- **Overview**: Job counts by status (done, failed, canceled, skipped, queued,
+    running)
 - **Verdicts**: Pass/fail counts, pass rate, and resolution rate for addressed
     failures
 - **Agent breakdown**: Per-agent job counts, pass rate, and median review
