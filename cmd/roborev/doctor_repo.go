@@ -38,6 +38,10 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 		}
 	}
 
+	var hookDetails []string
+	if warning := githook.IgnoredHooksWarning(env.ctx, env.repoPath); warning != "" {
+		hookDetails = []string{strings.TrimPrefix(warning, "Warning: ")}
+	}
 	if !githook.HookActive(env.ctx, env.repoPath, "post-commit") {
 		summary := "post-commit hook is missing or doesn't run roborev"
 		fix := "run 'roborev init'; if the hook isn't a shell script, make it run 'roborev post-commit' yourself"
@@ -54,12 +58,13 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 			ID: "repo.hooks", Category: "repo", Status: doctorWarn,
 			Summary: summary + "; commits are not reviewed automatically",
 			Fix:     fix,
+			Details: hookDetails,
 		})
-	} else if warning := githook.IgnoredHooksWarning(env.ctx, env.repoPath); warning != "" {
+	} else if len(hookDetails) > 0 {
 		out = append(out, doctorCheck{
 			ID: "repo.hooks", Category: "repo", Status: doctorWarn,
 			Summary: "Git uses another hooks directory; reviews may not run",
-			Details: []string{strings.TrimPrefix(warning, "Warning: ")},
+			Details: hookDetails,
 		})
 	} else {
 		binary := ""

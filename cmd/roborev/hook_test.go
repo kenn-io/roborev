@@ -930,6 +930,12 @@ func TestDoctorIgnoredHooks(t *testing.T) {
 	assert.Equal(t, doctorWarn, check.Status)
 	assert.Equal(t, "Git uses another hooks directory; reviews may not run", check.Summary)
 	assert.Contains(t, strings.Join(check.Details, "\n"), global)
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(filepath.Join(repo.HooksDir, "post-commit"), 0o644))
+		check = findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+		assert.Contains(t, check.Fix, "chmod +rx")
+		assert.Contains(t, strings.Join(check.Details, "\n"), "config --local core.hooksPath")
+	}
 }
 
 func setupHuskyHooks(t *testing.T) (*testutil.TestRepo, string) {
