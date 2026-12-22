@@ -1038,10 +1038,23 @@ func TestFindChildGitReposHintPaths(t *testing.T) {
 	assert.Contains(t, errMsg, expectedPath, "Hint should contain full path %q, got: %s", expectedPath, errMsg)
 }
 
+func TestReviewDirtyNormalizesLegacyText(t *testing.T) {
+	received := submitDirtyDiff(t, "old caf\xe9\n", "new caf\xe9 and café\n")
+	assert.Contains(t, received, "-old caf\uFFFD\n")
+	assert.Contains(t, received, "+new caf\uFFFD and café\n")
+}
+
 func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
-	repo, mux := setupTestEnvironment(t)
-	repo.CommitFile("large.txt", "initial\n", "initial")
 	content := strings.Repeat("added line\n", 40000) + "final finding line\n"
+	received := submitDirtyDiff(t, "initial\n", content)
+	assert.Contains(t, received, "+final finding line\n")
+	assert.Greater(t, len(received), 200*1024)
+}
+
+func submitDirtyDiff(t *testing.T, initial, content string) string {
+	t.Helper()
+	repo, mux := setupTestEnvironment(t)
+	repo.CommitFile("large.txt", initial, "initial")
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, "large.txt"), []byte(content), 0o600))
 	var received string
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
@@ -1054,6 +1067,5 @@ func TestReviewDirtySubmitsLargeDiff(t *testing.T) {
 	})
 	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--agent", "test")
 	require.NoError(t, err)
-	assert.Contains(t, received, "+final finding line\n")
-	assert.Greater(t, len(received), 200*1024)
+	return received
 }

@@ -386,13 +386,16 @@ Examples:
 				Provider:    provider,
 				Reasoning:   reasoning,
 				ReviewType:  reviewType,
-				DiffContent: diffContent,
+				DiffContent: strings.ToValidUTF8(diffContent, "\uFFFD"),
 				DirtyFiles:  dirtyFiles,
 				MinSeverity: minSeverity,
 				Panel:       panel,
 			}
 
-			reqBody, _ := json.Marshal(reqFields)
+			reqBody, err := json.Marshal(reqFields)
+			if err != nil {
+				return fmt.Errorf("encode review request: %w", err)
+			}
 
 			ep := getDaemonEndpoint()
 			resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(context.Background(), nil, roborevclient.WithBody(reqBody))

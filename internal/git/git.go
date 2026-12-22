@@ -381,7 +381,7 @@ func GetCommitInfo(repoPath, sha string) (*CommitInfo, error) {
 func GetCommitInfoCtx(ctx context.Context, repoPath, sha string) (*CommitInfo, error) {
 	// Use record separator (ASCII 30) to delimit fields - won't appear in commit messages
 	const rs = "\x1e"
-	cmd := newGitCmdContext(ctx, "log", "-1", "--format=%H"+rs+"%an"+rs+"%s"+rs+"%aI"+rs+"%b", sha)
+	cmd := newGitCmdContext(ctx, "log", "-1", "--encoding=UTF-8", "--format=%H"+rs+"%an"+rs+"%s"+rs+"%aI"+rs+"%b", sha)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)

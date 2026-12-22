@@ -352,6 +352,20 @@ func TestBuildDirtyWithFilesSummarizesExcludedDependencyMetadata(t *testing.T) {
 	assertContains(t, prompt, "go.sum changed", "expected dirty checksum summary")
 }
 
+func TestBuildCommitMessagesIgnoreGitDisplayEncoding(t *testing.T) {
+	r := newTestRepo(t)
+	base := r.fastCommitFile("a.txt", "a\n", "initial")
+	head := r.fastCommitFile("a.txt", "b\n", "Actualiser le café\n\nVérifier les quantités.")
+	r.git("config", "i18n.logOutputEncoding", "ISO-8859-1")
+	builder := NewBuilder(nil).ForRepo(r.dir, 0)
+	for _, ref := range []string{head, base + ".." + head} {
+		prompt, err := builder.Build(ref, 0, "test", "review", "")
+		require.NoError(t, err)
+		assert.Contains(t, prompt, "Actualiser le café", ref)
+		assert.Contains(t, prompt, "Vérifier les quantités.", ref)
+	}
+}
+
 func TestBuildRangePromptIncludesCommitMessageBodies(t *testing.T) {
 	r := newTestRepo(t)
 	base := r.fastCommitFile("a.txt", "a\n", "initial")
