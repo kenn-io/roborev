@@ -218,7 +218,7 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 	case err == nil && d.Method == autotype.MethodHeuristic:
 		autoDesignMetrics.RecordHeuristic(d.Run)
 		if d.Run {
-			return s.enqueueDesignFollowUp(parent)
+			return s.enqueueDesignFollowUp(parent, configPath)
 		}
 		return s.insertSkippedDesign(parent, d.Reason)
 	case errors.Is(err, autotype.ErrNeedsClassifier):
@@ -253,9 +253,9 @@ func (s *Server) enqueueClassifyJob(parent *storage.ReviewJob) error {
 	return err
 }
 
-func (s *Server) enqueueDesignFollowUp(parent *storage.ReviewJob) error {
+func (s *Server) enqueueDesignFollowUp(parent *storage.ReviewJob, configPath string) error {
 	cfg := s.autoDesignConfig()
-	designAgent, designModel := resolveDesignAgent(cmp.Or(parent.WorktreePath, parent.RepoPath), cfg)
+	designAgent, designModel := resolveDesignAgent(configPath, cfg)
 	_, err := s.db.EnqueueAutoDesignJob(storage.EnqueueOpts{
 		RepoID:       parent.RepoID,
 		CommitID:     parent.CommitIDValue(),
@@ -322,10 +322,11 @@ func resolveDesignFollowUpAgentFromConfig(
 
 func (s *Server) insertSkippedDesign(parent *storage.ReviewJob, reason string) error {
 	return s.db.InsertSkippedDesignJob(storage.InsertSkippedDesignJobParams{
-		RepoID:     parent.RepoID,
-		CommitID:   parent.CommitIDValue(),
-		GitRef:     parent.GitRef,
-		Branch:     parent.Branch,
-		SkipReason: reason,
+		RepoID:       parent.RepoID,
+		CommitID:     parent.CommitIDValue(),
+		GitRef:       parent.GitRef,
+		Branch:       parent.Branch,
+		SkipReason:   reason,
+		WorktreePath: parent.WorktreePath,
 	})
 }

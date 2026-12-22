@@ -3264,11 +3264,12 @@ func (db *DB) RemapJob(
 
 // InsertSkippedDesignJobParams describes a row inserted by InsertSkippedDesignJob.
 type InsertSkippedDesignJobParams struct {
-	RepoID     int64
-	CommitID   int64 // 0 means no commit (range/dirty); binds as NULL
-	GitRef     string
-	Branch     string
-	SkipReason string
+	WorktreePath string
+	RepoID       int64
+	CommitID     int64 // 0 means no commit (range/dirty); binds as NULL
+	GitRef       string
+	Branch       string
+	SkipReason   string
 }
 
 // nullableCommitID binds a zero CommitID as SQL NULL.
@@ -3357,12 +3358,12 @@ func (db *DB) InsertSkippedDesignJob(p InsertSkippedDesignJobParams) error {
 		INSERT INTO review_jobs
 		  (repo_id, commit_id, git_ref, branch, agent, status, review_type,
 		   skip_reason, job_type, source, uuid, source_machine_id,
-		   enqueued_at, finished_at, updated_at)
+		   enqueued_at, finished_at, updated_at, worktree_path)
 		SELECT ?, ?, ?, ?, ?, 'skipped', 'design', ?, 'review', 'auto_design',
-		        ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
+		        ?, ?, ?, ?, ?, ? WHERE `+autoDesignSlotAvailable+`
 	`, p.RepoID, nullableCommitID(p.CommitID), p.GitRef, p.Branch,
 		AutoDesignAgentSentinel, sanitizeSkipReason(p.SkipReason),
-		uuid.New(), machineID, now, now, now, p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
+		uuid.New(), machineID, now, now, now, nullString(p.WorktreePath), p.RepoID, "design", nullableCommitID(p.CommitID), p.RepoID, "design", p.GitRef)
 	if err != nil {
 		return fmt.Errorf("insert skipped design row: %w", err)
 	}

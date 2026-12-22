@@ -544,6 +544,7 @@ func TestAutoDesignLinkedWorktree(t *testing.T) {
 			repo.RunGit("worktree", "add", "-b", "feature", linked)
 			repo.WriteFile(".roborev.toml", fmt.Sprintf("[auto_design_review]\nenabled = %t", !enabled))
 			require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), fmt.Appendf(nil, `design_agent = "test"
+design_model = "linked-model"
 [auto_design_review]
 enabled = %t
 trigger_paths = ["migrations/**"]
@@ -556,12 +557,49 @@ trigger_paths = ["migrations/**"]
 				return
 			}
 			require.Equal(t, 1, count)
-			var name, path string
-			require.NoError(t, db.QueryRowContext(t.Context(),
-				"SELECT agent, worktree_path FROM review_jobs WHERE source = 'auto_design'").Scan(&name, &path))
-			assert.Equal(t, "test", name)
+			var id int64
+			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM review_jobs WHERE source = 'auto_design'").Scan(&id))
+			design, err := db.GetJobByID(id)
+			require.NoError(t, err)
+			assert.Equal(t, "test", design.Agent)
+			assert.Equal(t, "linked-model", design.Model)
+			path := design.WorktreePath
 			assert.DirExists(t, path)
 			assert.Equal(t, job.WorktreePath, path)
 		})
 	}
+}
+
+func TestAutoDesignLinkedWorktreeSkipped(t *testing.T) {
+	srv, db, _ := newTestServer(t)
+	repo := testutil.InitTestRepo(t)
+	sha := repo.CommitFile("README.md", "docs", "update docs")
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`[auto_design_review]
+enabled = true
+skip_paths = ["README.md"]
+`), 0o644))
+
+	job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
+	skipped, err := db.ListJobsByStatus(job.RepoID, storage.JobStatusSkipped)
+	require.NoError(t, err)
+	require.Len(t, skipped, 1)
+	design, err := db.GetJobByID(skipped[0].ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, job.WorktreePath)
+	assert.Equal(t, job.WorktreePath, design.WorktreePath)
+}
+
+func TestAutoDesignLinkedWorktreeBackup(t *testing.T) {
+	repo := testutil.NewTestRepoWithCommit(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte(`design_backup_agent = "test"
+design_backup_model = "linked-backup"
+`), 0o644))
+	pool := NewWorkerPool(nil, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
+	job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: linked, Source: "auto_design", ReviewType: "design", Agent: "codex"}
+	assert.Equal(t, "test", pool.resolveBackupAgent(job))
+	assert.Equal(t, "linked-backup", pool.resolveBackupModel(job))
 }
