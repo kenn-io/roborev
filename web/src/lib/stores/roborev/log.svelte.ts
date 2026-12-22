@@ -85,38 +85,72 @@ export function createLogStore(opts: LogStoreOptions) {
     if (activeLogOwner === logOwner) opts.onError?.(LOG_LOAD_FAILED);
   }
 
+  async function readStream(
+    jobId: number,
+    logOwner: string,
+    signal: AbortSignal,
+    replayIndex: number,
+  ): Promise<void> {
+    // Copy the published array only on the first change in a frame.
+    let draft: LogLine[] | undefined;
+    let frame: number | undefined;
+    let timer: number | undefined;
+    function flush() {
+      if (!draft) return;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", flush);
+      if (!signal.aborted && activeLogOwner === logOwner) lines = draft;
+      draft = undefined;
+    }
+    function schedule() {
+      // Background tabs can suspend animation frames indefinitely.
+      if (document.hidden) {
+        timer = window.setTimeout(flush, 0);
+      } else {
+        frame = requestAnimationFrame(flush);
+        document.addEventListener("visibilitychange", flush);
+      }
+    }
+    try {
+      for await (const payload of roborevJobOutputStream(opts.baseUrl, jobId, {
+        signal,
+      })) {
+        if (activeLogOwner !== logOwner || signal.aborted) return;
+        const nextLine = logLineFromPayload(payload);
+        const replayed = (draft ?? lines)[replayIndex];
+        if (
+          replayed !== undefined &&
+          replayed.ts === nextLine.ts &&
+          replayed.text === nextLine.text &&
+          replayed.lineType === nextLine.lineType
+        ) {
+          replayIndex += 1;
+          continue;
+        }
+        if (!draft) {
+          draft = lines.slice(0, replayIndex);
+          schedule();
+        }
+        draft.push(nextLine);
+        replayIndex += 1;
+      }
+    } finally {
+      // Reconnect and snapshot reconciliation need the full replay.
+      flush();
+    }
+  }
+
   async function runStream(jobId: number, logOwner: string): Promise<void> {
     let appendAfterRequeue = false;
     try {
       await workflow.log(logOwner, async (signal) => {
         let reconnectAttempt = 0;
         for (;;) {
-          let replayIndex = appendAfterRequeue ? lines.length : 0;
+          const replayIndex = appendAfterRequeue ? lines.length : 0;
           appendAfterRequeue = false;
           try {
-            for await (const payload of roborevJobOutputStream(
-              opts.baseUrl,
-              jobId,
-              { signal },
-            )) {
-              if (activeLogOwner !== logOwner || signal.aborted) return;
-              const nextLine = logLineFromPayload(payload);
-              const replayed = lines[replayIndex];
-              if (
-                replayed !== undefined &&
-                replayed.ts === nextLine.ts &&
-                replayed.text === nextLine.text &&
-                replayed.lineType === nextLine.lineType
-              ) {
-                replayIndex += 1;
-                continue;
-              }
-              if (replayIndex < lines.length) {
-                lines = lines.slice(0, replayIndex);
-              }
-              lines = [...lines, nextLine];
-              replayIndex += 1;
-            }
+            await readStream(jobId, logOwner, signal, replayIndex);
             break;
           } catch (failure) {
             if (signal.aborted || isAbortError(failure)) return;
