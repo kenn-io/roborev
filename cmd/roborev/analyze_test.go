@@ -159,7 +159,7 @@ func TestExpandAndReadFilesLiteralSymlinkLoop(t *testing.T) {
 		t.Skipf("cannot create symlink: %v", err)
 	}
 	files, err := expandAndReadFiles(dir, dir, []string{"[id].go"})
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.NotContains(t, files, "i.go")
 }
 
