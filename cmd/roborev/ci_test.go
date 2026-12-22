@@ -329,27 +329,39 @@ func setupGitHubPRRange(t *testing.T, base, head string) {
 	})
 }
 
-func TestDetectGitRef(t *testing.T) {
-	repo := testutil.NewTestRepoWithCommit(t)
-	base := repo.HeadSHA()
+func divergedCIRepo(t *testing.T) (repo *testutil.TestRepo, base, head, tip string) {
+	t.Helper()
+	repo = testutil.NewTestRepoWithCommit(t)
+	base = repo.HeadSHA()
 	branch := strings.TrimSpace(repo.RevParse("--abbrev-ref", "HEAD"))
 	repo.CheckoutNewBranch("feature")
-	head := repo.CommitFile("feature.txt", "feature", "feature work")
+	head = repo.CommitFile("feature.txt", "feature", "feature work")
+	repo.CheckoutBranch(branch)
+	tip = repo.CommitFile(".roborev.toml", `review_min_severity = "critical"`, "update review policy")
+	return repo, base, head, tip
+}
+
+func TestDetectGitRef(t *testing.T) {
+	repo, base, head, tip := divergedCIRepo(t)
 	setupGitHubPRRange(t, base, head)
-	ref, err := detectGitRef(repo.Path())
+	ref, _, err := detectGitRef(repo.Path())
 	require.NoError(t, err)
 	assert.Equal(t, base+".."+head, ref)
 
-	repo.CheckoutBranch(branch)
-	tip := repo.CommitFile("notes.txt", "notes", "base work")
 	setupGitHubPRRange(t, tip, head)
-	ref, err = detectGitRef(repo.Path())
+	ref, configRef, err := detectGitRef(repo.Path())
 	require.NoError(t, err)
 	assert.Equal(t, base+".."+head, ref)
+
+	require.Equal(t, tip, configRef)
+	loaded, err := config.LoadRepoConfigWithFallback(repo.Path(), configRef)
+	require.NoError(t, err)
+	require.NotNil(t, loaded.Config)
+	assert.Equal(t, "critical", loaded.Config.ReviewMinSeverity)
 
 	missing := strings.Repeat("a", 40)
 	setupGitHubPRRange(t, missing, head)
-	_, err = detectGitRef(repo.Path())
+	_, _, err = detectGitRef(repo.Path())
 	require.ErrorContains(t, err, "fetch-depth: 0")
 	assert.ErrorContains(t, err, missing)
 	assert.ErrorContains(t, err, head)
@@ -358,7 +370,7 @@ func TestDetectGitRef(t *testing.T) {
 func TestDetectGitRef_NoEnv(t *testing.T) {
 	t.Setenv("GITHUB_EVENT_PATH", "")
 
-	_, err := detectGitRef(t.TempDir())
+	_, _, err := detectGitRef(t.TempDir())
 	require.Error(t, err)
 }
 
@@ -713,11 +725,11 @@ func TestDetectGitRefForForge_UsesForgeSpecificEnv(t *testing.T) {
 	t.Setenv("CI_COMMIT_SHA", "glhead")
 	t.Setenv("CI_MERGE_REQUEST_DIFF_BASE_SHA", "glbase")
 
-	ghRef, err := detectGitRefForForge(ciForgeGitHub, repo.Path())
+	ghRef, _, err := detectGitRefForForge(ciForgeGitHub, repo.Path())
 	require.NoError(t, err)
 	assert.Equal(t, base+".."+head, ghRef)
 
-	glRef, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
+	glRef, _, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, "glbase..glhead", glRef)
 }
@@ -753,20 +765,7 @@ func TestDetectGitLabGitRef_DivergedBranches(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 
-			repo := testutil.NewTestRepoWithCommit(t)
-			mergeBase := repo.HeadSHA()
-			defaultBranch := strings.TrimSpace(
-				repo.RevParse("--abbrev-ref", "HEAD"))
-
-			// Source branch: one commit on top of the merge base.
-			repo.CheckoutNewBranch("feature")
-			head := repo.CommitFile("feature.txt", "feature", "feature work")
-
-			// Target branch advances after the divergence.
-			repo.CheckoutBranch(defaultBranch)
-			targetTip := repo.CommitFile("target.txt", "target", "target work")
-			assert.NotEqual(mergeBase, targetTip)
-
+			repo, mergeBase, head, targetTip := divergedCIRepo(t)
 			clearForgeCIEnv(t)
 			t.Setenv("CI_COMMIT_SHA", head)
 			t.Setenv(tt.baseEnv, targetTip)
