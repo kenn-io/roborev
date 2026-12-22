@@ -918,10 +918,11 @@ func TestFixReviewOutcome(t *testing.T) {
 		name, report, minSeverity        string
 		batch, guidelines, closed, close bool
 		enqueueStatus                    int
-		quiet                            bool
+		quiet, commentFails              bool
 	}{
 		{name: "enqueue rejected", enqueueStatus: http.StatusBadRequest},
 		{name: "batch enqueue rejected", batch: true, quiet: true, enqueueStatus: http.StatusBadRequest},
+		{name: "enqueue and comment rejected", guidelines: true, commentFails: true, enqueueStatus: http.StatusBadRequest},
 		{name: "review skipped", enqueueStatus: http.StatusOK, close: true},
 		{name: "single", report: "Could not find the code."},
 		{name: "closed review", closed: true, report: "Could not find the code."},
@@ -955,6 +956,10 @@ func TestFixReviewOutcome(t *testing.T) {
 				WithHandler("/api/comment", func(w http.ResponseWriter, r *http.Request) {
 					operations = append(operations, "comment")
 					commentBody, _ = io.ReadAll(r.Body)
+					if tc.commentFails {
+						http.Error(w, "comment unavailable", http.StatusInternalServerError)
+						return
+					}
 					w.WriteHeader(http.StatusCreated)
 				}).
 				WithHandler("/api/review/close", func(w http.ResponseWriter, _ *http.Request) {
