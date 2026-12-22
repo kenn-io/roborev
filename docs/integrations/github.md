@@ -1640,7 +1640,7 @@ monitor agent availability.
 The CI poller described above runs inside the roborev daemon as a background
 service. For teams that prefer a stateless, daemon-free approach,
 `roborev ci review` runs reviews directly inside a GitHub Actions workflow.
-If a required reviewer fails, `ci review` exits with a nonzero status after posting the comment.
+If a required reviewer fails, `ci review` exits with a nonzero status. It still posts a comment if another reviewer produced a review; otherwise the failure appears only in the CI log.
 
 ### When to Use Each Approach
 
