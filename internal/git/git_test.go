@@ -1651,6 +1651,27 @@ func TestTrailingSlashExcludesSubmodule(t *testing.T) {
 	}
 }
 
+func TestReviewDiffsIgnoreForcedColor(t *testing.T) {
+	repo := NewTestRepo(t)
+	repo.Run("config", "color.diff", "always")
+	repo.WriteFile("notes.txt", "old\n")
+	repo.CommitAll("base")
+	repo.WriteFile("notes.txt", "new\n")
+
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	repo.CommitAll("change notes")
+	commit, err := GetDiffCtx(t.Context(), repo.Dir, "HEAD")
+	require.NoError(t, err)
+	rangeDiff, err := GetRangeDiffCtx(t.Context(), repo.Dir, "HEAD~1..HEAD")
+	require.NoError(t, err)
+
+	for _, diff := range []string{dirty, commit, rangeDiff} {
+		assert.NotContains(t, diff, "\x1b")
+		assert.Contains(t, diff, "\n-old\n+new\n")
+	}
+}
+
 func TestGetDiffExcludes(t *testing.T) {
 	tests := []struct {
 		name        string

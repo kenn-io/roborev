@@ -2009,6 +2009,7 @@ func ReadBlob(ctx context.Context, repoPath, oid string) ([]byte, error) {
 // recognize, makes git exit 128; without conversion git reports the file as
 // binary instead. Working converters never trigger the retry.
 func runReviewDiff(args []string, run func(args []string) error) error {
+	args = slices.Concat(args[:1], []string{"--no-color"}, args[1:])
 	err := run(args)
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 128 {
 		err = run(slices.Concat(args[:1], []string{"--no-textconv"}, args[1:]))
