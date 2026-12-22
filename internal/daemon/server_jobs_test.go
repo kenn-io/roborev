@@ -380,7 +380,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
 	t.Run("enqueue on excluded branch returns skipped", func(t *testing.T) {
-		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
+		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit}
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200 for skipped enqueue, got %d: %s", w.Code, w.Body.String())
@@ -399,11 +399,21 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 		assert.Equal(t, 0, queued)
 	})
 
+	t.Run("stored prompt on excluded branch returns skipped", func(t *testing.T) {
+		req := EnqueueRequest{RepoPath: repoDir, GitRef: "run", Agent: "test", CustomPrompt: "Summarize changes"}
+		w := enqueueRaw(t, server, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp EnqueueSkippedResponse
+		testutil.DecodeJSON(t, w, &resp)
+		assert.True(t, resp.Skipped)
+		assert.Contains(t, resp.Reason, "wip-feature")
+	})
+
 	t.Run("enqueue on non-excluded branch succeeds", func(t *testing.T) {
 		// Switch to a non-excluded branch
 		repo.CheckoutNewBranch("feature-ok")
 
-		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
+		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit}
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201 for successful enqueue, got %d: %s", w.Code, w.Body.String())
@@ -434,6 +444,11 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 			currentBranch: "feature-ok",
 			targetBranch:  "wip-feature",
 			wantSkipped:   true,
+		},
+		{
+			name:          "manual review from excluded checkout",
+			currentBranch: "wip-feature",
+			targetBranch:  "feature-ok",
 		},
 		{
 			// excluded_branches applies to automatic reviews only; a manual
@@ -646,11 +661,11 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 	configContent := `excluded_commit_patterns = ["[skip review]", "[wip]"]`
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
-	freeze := func(t *testing.T, gitRef string) (targetDescriptor, *RawJSONOutput) {
+	freeze := func(t *testing.T, gitRef, source string) (targetDescriptor, *RawJSONOutput) {
 		t.Helper()
 		return server.buildTargetDescriptor(t.Context(), freezeInputs{
 			repo:         storedRepo,
-			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test"},
+			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test", Source: source},
 			gitRef:       gitRef,
 			checkoutRoot: repoDir,
 			repoRoot:     repoDir,
@@ -659,23 +674,17 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 
 	repo.CommitEmpty("wip: checkpoint [skip review]")
 
-	t.Run("matching commit returns skipped", func(t *testing.T) {
-		_, early := freeze(t, "HEAD")
-		require.NotNil(t, early)
-		assert.Equal(t, http.StatusOK, early.Status)
-		resp, ok := early.Body.(EnqueueSkippedResponse)
-		require.True(t, ok)
-		assert.True(t, resp.Skipped)
-		assert.Contains(t, resp.Reason, "excluded")
-
-		queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
-		assert.Equal(t, 0, queued)
-	})
+	for _, ref := range []string{"HEAD", "HEAD~1..HEAD"} {
+		t.Run("manual review "+ref, func(t *testing.T) {
+			_, early := freeze(t, ref, "")
+			require.Nil(t, early)
+		})
+	}
 
 	repo.CommitEmpty("feat: add endpoint")
 
 	t.Run("non-matching commit freezes normally", func(t *testing.T) {
-		desc, early := freeze(t, "HEAD")
+		desc, early := freeze(t, "HEAD", storage.JobSourcePostCommit)
 		require.Nil(t, early)
 		assert.Positive(t, desc.commitID)
 		assert.NotEmpty(t, desc.gitRef)
@@ -691,7 +700,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 				repo.CommitEmpty(fmt.Sprintf("[wip] checkpoint %d", i))
 			}
 
-			_, early := freeze(t, base+"..HEAD")
+			_, early := freeze(t, base+"..HEAD", storage.JobSourcePostCommit)
 			require.NotNil(t, early)
 			assert.Equal(t, http.StatusOK, early.Status)
 			resp, ok := early.Body.(EnqueueSkippedResponse)
@@ -707,7 +716,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 			repo.CommitEmpty("[wip] temp")
 			repo.CommitEmpty("feat: real work")
 
-			desc, early := freeze(t, base+"..HEAD")
+			desc, early := freeze(t, base+"..HEAD", storage.JobSourcePostCommit)
 			require.Nil(t, early)
 			assert.Contains(t, desc.gitRef, "..")
 		})
@@ -755,7 +764,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 			// GetRangeCommits fails because git can't load tip's
 			// fake parent. The exclusion block is skipped and the
 			// descriptor freezes normally.
-			desc, early := freeze(t, base+".."+tip)
+			desc, early := freeze(t, base+".."+tip, storage.JobSourcePostCommit)
 			require.Nil(t, early)
 			assert.Contains(t, desc.gitRef, "..")
 		})
@@ -2387,7 +2396,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		assert.Equal(t, "feature-x", job.Branch)
 	})
 
-	t.Run("inferred branch is subject to exclusion", func(t *testing.T) {
+	t.Run("inferred branch exclusion skips only the hook review", func(t *testing.T) {
 		server, db, tmpDir := newTestServer(t)
 		repoDir := filepath.Join(tmpDir, "testrepo")
 		repo := testutil.InitTestGitRepo(t, repoDir)
@@ -2402,7 +2411,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		))
 
 		w := enqueue(t, server, EnqueueRequest{
-			RepoPath: repoDir, GitRef: "HEAD", Agent: "test",
+			RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit,
 		})
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
@@ -2416,6 +2425,9 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 
 		queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
 		assert.Zero(t, queued, "no job should be enqueued for excluded inferred branch")
+
+		job := enqueueViaHTTP(t, server, EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"})
+		assert.Equal(t, "wip-feature", job.Branch)
 	})
 
 	t.Run("post-commit inferred branch matches exclusion glob", func(t *testing.T) {

@@ -3328,8 +3328,7 @@ func (s *Server) humaEnqueue(
 	// reviewed, which can differ from the checkout's branch (for example a
 	// pre-push flush of another branch). Exclusion policy must follow the
 	// reviewed branch there, or a skip decided by the wrong branch silently
-	// drops the review. Manual reviews keep the checkout-branch check:
-	// excluded_branches applies to automatic reviews only.
+	// drops the review.
 	branchToCheck := currentBranch
 	if req.Source == "post_commit" && req.Branch != "" {
 		branchToCheck = req.Branch
@@ -3340,7 +3339,7 @@ func (s *Server) humaEnqueue(
 			branchToCheck = ""
 		}
 	}
-	if req.ReviewSettings == nil && branchToCheck != "" &&
+	if exclusionsApply(req) && branchToCheck != "" &&
 		isBranchExcluded(checkoutRoot, repoCfg, branchToCheck, req.Source) {
 		return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
 			Skipped: true,
@@ -3422,7 +3421,7 @@ func (s *Server) humaEnqueue(
 		if inferred := git.InferBranchForCommit(
 			ctx, checkoutRoot, descriptor.sessionSHA,
 		); inferred != "" {
-			if req.ReviewSettings == nil && isBranchExcluded(
+			if exclusionsApply(req) && isBranchExcluded(
 				checkoutRoot, repoCfg, inferred, req.Source,
 			) {
 				return rawJSONOutput(http.StatusOK, EnqueueSkippedResponse{
@@ -3547,6 +3546,13 @@ func (s *Server) humaEnqueue(
 		requestedModel: requestedModel,
 		analysisAgent:  analysisAgent,
 	})
+}
+
+// Manual reviews bypass exclusions. Stored-prompt jobs also omit the
+// source, and insights builds its prompt after enqueue.
+func exclusionsApply(req EnqueueRequest) bool {
+	return req.ReviewSettings == nil &&
+		(req.Source != "" || req.CustomPrompt != "" || req.JobType == storage.JobTypeInsights)
 }
 
 func isBranchExcluded(
