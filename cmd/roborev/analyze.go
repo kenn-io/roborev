@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -835,16 +836,25 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 }
 
 // Resolve checkout aliases only when the spelling falls outside the root.
-// Keep the file name itself, even when Git tracks it as a symlink.
+// Stop at the first prefix inside the checkout. Later links belong to
+// the repository, and later directories may no longer exist for old jobs.
 func analysisFileRel(root, path string) (string, error) {
 	rel, err := filepath.Rel(root, path)
 	if err == nil && filepath.IsLocal(rel) {
 		return rel, nil
 	}
-	dir, dirErr := filepath.EvalSymlinks(filepath.Dir(path))
-	if dirErr == nil {
-		if resolved, err := filepath.Rel(root, filepath.Join(dir, filepath.Base(path))); err == nil && filepath.IsLocal(resolved) {
-			return resolved, nil
+	prefix := filepath.VolumeName(path)
+	rest := path[len(prefix):]
+	for i := 1; i < len(rest); i++ {
+		if !os.IsPathSeparator(rest[i]) {
+			continue
+		}
+		dir, resolveErr := pathresolve.EvalSymlinks(prefix + rest[:i])
+		if resolveErr != nil {
+			break
+		}
+		if base, err := filepath.Rel(root, dir); err == nil && filepath.IsLocal(base) {
+			return filepath.Join(base, rest[i+1:]), nil
 		}
 	}
 	return rel, err
@@ -921,8 +931,8 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 			}
 
 			if info.IsDir() {
-				// If directory, include all source files in it
-				if err := filepath.Walk(match, func(path string, info os.FileInfo, err error) error {
+				// Follow an explicitly selected directory link, but not links below it.
+				if err := filepath.Walk(match+string(filepath.Separator)+".", func(path string, info os.FileInfo, err error) error {
 					if err != nil {
 						return err
 					}
