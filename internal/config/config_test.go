@@ -1118,7 +1118,7 @@ func TestGetDisplayNameSkipsRemoteForLocalName(t *testing.T) {
 		t.Skip("uses a shell script as git")
 	}
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n: > git-called\n"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n: > git-called\n"), 0o755))
 	t.Setenv("PATH", bin)
 	global := &Config{Projects: map[string]ProjectConfig{"example.com/team/repo": {DisplayName: "Project"}}}
 	assert.Equal(t, "Local", GetDisplayName(root, global))

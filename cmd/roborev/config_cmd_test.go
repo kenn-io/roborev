@@ -1155,6 +1155,17 @@ func TestMergedConfigMalformedGlobal(t *testing.T) {
 	require.ErrorContains(t, err, "load global config")
 }
 
+func TestMergedConfigMalformedGlobalNeedsGlobalValue(t *testing.T) {
+	env := setupConfigEnv(t, "[", `review_reasoning = ""
+exclude_patterns = ["local.txt"]
+[ci]
+reasoning = "low"`)
+	for _, key := range []string{"review_reasoning", "exclude_patterns", "ci.reasoning"} {
+		_, err := getValueForScope(t.Context(), env.Resolver, key, scopeMerged)
+		require.ErrorContains(t, err, "load global config", key)
+	}
+}
+
 func TestMergedConfigReads(t *testing.T) {
 	env := setupConfigEnv(t, `review_model = "base-model"
 review_reasoning = "low"

@@ -837,3 +837,39 @@ func TestMergedConfigWithOriginAdditive(t *testing.T) {
 		assert.Contains(t, rows[key].Value, "extra", key)
 	}
 }
+
+func TestMergedConfigWithOriginProjectCIReasoning(t *testing.T) {
+	global := DefaultConfig()
+	global.project = ProjectConfig{ReviewReasoning: "high"}
+	for _, repo := range []*RepoConfig{nil, {}} {
+		assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, nil), map[string]expectedOrigin{
+			"ci.reasoning": {"high", "project"},
+		})
+	}
+	repo := &RepoConfig{}
+	repo.CI.Reasoning = "low"
+	raw := map[string]any{"ci": map[string]any{"reasoning": "low"}}
+	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+		"ci.reasoning": {"low", "local"},
+	})
+}
+
+func TestMergedConfigWithOriginLocalGenericModel(t *testing.T) {
+	global := &Config{FixModelHigh: "global", RefineModel: "global", ClassifyModel: "global"}
+	repo := &RepoConfig{Model: "local-model"}
+	raw := map[string]any{"model": "local-model"}
+	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+		"fix_model_high": {"local-model", "local"},
+		"refine_model":   {"local-model", "local"},
+		"classify_model": {"global", "global"},
+	})
+}
+
+func TestMergedConfigWithOriginSharedExcludePattern(t *testing.T) {
+	global := &Config{ExcludePatterns: []string{"shared"}}
+	repo := &RepoConfig{ExcludePatterns: []string{"shared"}}
+	raw := map[string]any{"exclude_patterns": []string{"shared"}}
+	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+		"exclude_patterns": {"shared", "local+global"},
+	})
+}

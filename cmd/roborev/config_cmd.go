@@ -523,10 +523,8 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 
 	cfg, err := loadClientConfig()
 	if err != nil {
-		if key != "" && repoCfg != nil && config.IsKeyInTOMLFile(rawRepo, key) {
-			if value, localErr := config.GetConfigValue(repoCfg, key); localErr == nil {
-				return []config.KeyValueOrigin{{Key: key, Value: value, Origin: "local"}}, rawRepo, nil
-			}
+		if value, ok := config.LocalOnlyValue(repoCfg, rawRepo, key); ok {
+			return []config.KeyValueOrigin{{Key: key, Value: value, Origin: "local"}}, rawRepo, nil
 		}
 		return nil, nil, fmt.Errorf("load global config: %w", err)
 	}
