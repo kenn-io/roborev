@@ -741,7 +741,7 @@ func lookupKataCommit(ctx context.Context, workdir string, event Event) kataComm
 	if workdir == "" || !gitpkg.LooksLikeSHA(commit.SHA) {
 		return commit
 	}
-	if out, err := gitOutput(ctx, workdir, "log", "-1", "--format=%H%x00%s", commit.SHA, "--"); err == nil {
+	if out, err := gitOutput(ctx, workdir, "log", "-1", "--encoding=UTF-8", "--format=%H%x00%s", commit.SHA, "--"); err == nil {
 		if sha, subject, ok := strings.Cut(strings.TrimSpace(string(out)), "\x00"); ok {
 			commit.SHA, commit.Subject = sha, subject
 		}
