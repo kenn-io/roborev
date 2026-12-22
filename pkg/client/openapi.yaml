@@ -4045,6 +4045,9 @@ components:
         running:
           format: int64
           type: integer
+        skipped:
+          format: int64
+          type: integer
         total:
           format: int64
           type: integer
@@ -4055,6 +4058,7 @@ components:
         - done
         - failed
         - canceled
+        - skipped
         - applied
         - rebased
       type: object

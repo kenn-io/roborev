@@ -151,8 +151,8 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	// Overview
 	cmd.Println("Overview")
 	o := s.Overview
-	cmd.Printf("  Total: %d | Done: %d | Failed: %d | Canceled: %d | Queued: %d | Running: %d\n",
-		o.Total, o.Done+o.Applied+o.Rebased, o.Failed, o.Canceled, o.Queued, o.Running)
+	cmd.Printf("  Total: %d | Done: %d | Failed: %d | Canceled: %d | Skipped: %d | Queued: %d | Running: %d\n",
+		o.Total, o.Done+o.Applied+o.Rebased, o.Failed, o.Canceled, o.Skipped, o.Queued, o.Running)
 	if o.Applied > 0 || o.Rebased > 0 {
 		cmd.Printf("  Fix patches: %d applied, %d rebased\n", o.Applied, o.Rebased)
 	}

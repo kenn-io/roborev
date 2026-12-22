@@ -43,6 +43,7 @@ type OverviewStats struct {
 	Done     int `json:"done"`
 	Failed   int `json:"failed"`
 	Canceled int `json:"canceled"`
+	Skipped  int `json:"skipped"`
 	Applied  int `json:"applied"`
 	Rebased  int `json:"rebased"`
 }
@@ -257,6 +258,7 @@ func summaryOverview(q querier, from, where string, args []any) (OverviewStats, 
 			COALESCE(SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'canceled' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN j.status = 'skipped' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'applied' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN j.status = 'rebased' THEN 1 ELSE 0 END), 0),
 			COUNT(*)
@@ -266,7 +268,7 @@ func summaryOverview(q querier, from, where string, args []any) (OverviewStats, 
 	var o OverviewStats
 	err := q.QueryRow(query, args...).Scan(
 		&o.Queued, &o.Running, &o.Done, &o.Failed,
-		&o.Canceled, &o.Applied, &o.Rebased, &o.Total,
+		&o.Canceled, &o.Skipped, &o.Applied, &o.Rebased, &o.Total,
 	)
 	return o, err
 }

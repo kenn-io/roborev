@@ -3766,6 +3766,7 @@ type OverviewStats struct {
 	Queued   int64 `json:"queued"`
 	Rebased  int64 `json:"rebased"`
 	Running  int64 `json:"running"`
+	Skipped  int64 `json:"skipped"`
 	Total    int64 `json:"total"`
 }
 
