@@ -1492,9 +1492,9 @@ func TestGetDirtyDiff(t *testing.T) {
 }
 
 func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
-	for _, name := range []string{" script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b", "bad\xff", ":(glob)*"} {
+	for _, name := range []string{"-", " script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b", "bad\xff", ":(glob)*"} {
 		t.Run(name, func(t *testing.T) {
-			if runtime.GOOS == "windows" && name != " script" && name != "café" {
+			if runtime.GOOS == "windows" && name != "-" && name != " script" && name != "café" {
 				t.Skip("invalid Windows filename")
 			}
 			repo := NewTestRepoWithCommit(t)

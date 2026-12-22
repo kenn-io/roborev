@@ -1758,7 +1758,12 @@ func GetDirtyDiff(
 			continue
 		}
 
-		patch, err := reviewDiffOutput(ctx, repoPath, []string{"diff", "--no-index", "--", "/dev/null", file})
+		path := file
+		if file == "-" {
+			// Even after --, Git reads a bare dash from stdin.
+			path = "./-"
+		}
+		patch, err := reviewDiffOutput(ctx, repoPath, []string{"diff", "--no-index", "--", "/dev/null", path})
 		if err != nil {
 			// --no-index exits with 1 when the paths differ.
 			if exitErr, ok := errors.AsType[*exec.ExitError](err); !ok || exitErr.ExitCode() != 1 {
@@ -1767,6 +1772,11 @@ func GetDirtyDiff(
 		}
 		if len(patch) == 0 {
 			continue
+		}
+		if file == "-" {
+			// Remove the extra prefix only from Git's headers.
+			header, _, _ := bytes.Cut(patch, []byte("\n@@"))
+			patch = append(bytes.ReplaceAll(header, []byte("./-"), []byte("-")), patch[len(header):]...)
 		}
 		if !trustMode {
 			// Unlike git add, --no-index always uses the filesystem mode.
