@@ -559,6 +559,23 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	return &job, nil
 }
 
+// stateBeforeFix returns HEAD, which is empty before the first commit, and the
+// dirty files.
+func stateBeforeFix(ctx context.Context, repoRoot string) (string, map[string]string, error) {
+	head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
+	if err != nil && !gitrepo.IsUnbornHead(ctx, repoRoot) {
+		// Retry once: an empty HEAD here would count any later read as a new commit.
+		if head, err = gitrepo.Resolve(ctx, repoRoot, "HEAD"); err != nil {
+			return "", nil, fmt.Errorf("resolve HEAD: %w", err)
+		}
+	}
+	files, err := git.SnapshotDirtyFiles(ctx, repoRoot)
+	if err != nil {
+		return "", nil, fmt.Errorf("snapshot before fix: %w", err)
+	}
+	return head, files, nil
+}
+
 // runAnalyzeAndFix waits for the analysis and runs the fix agent locally.
 func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot string, jobID int64, analysisType *analyze.AnalysisType, opts analyzeOptions) error {
 	ctx := cmd.Context()
@@ -611,11 +628,9 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
 	}
 
-	// HEAD is empty before the first commit.
-	headBefore, _ := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-	before, err := git.SnapshotDirtyFiles(ctx, repoRoot)
+	headBefore, before, err := stateBeforeFix(ctx, repoRoot)
 	if err != nil {
-		return fmt.Errorf("snapshot before fix: %w", err)
+		return err
 	}
 	// Run the fix agent locally in agentic mode
 	if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet); err != nil {
