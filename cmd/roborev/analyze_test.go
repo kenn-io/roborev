@@ -956,7 +956,7 @@ func TestGetBranchFilesFixRefs(t *testing.T) {
 	repo := setupBranchTestRepo(t)
 	repo.RunGit("tag", "feature", "main")
 	_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, &analyzeOptions{branch: "typo", fix: true})
-	assert.ErrorContains(t, err, "cannot resolve branch")
+	require.ErrorContains(t, err, "cannot resolve branch")
 	files, sha, err := getBranchFiles(t.Context(), cmd, repo.Dir, &analyzeOptions{branch: "feature", baseBranch: "main", fix: true})
 	require.NoError(t, err)
 	assert.Equal(t, repo.HeadSHA(), sha)
