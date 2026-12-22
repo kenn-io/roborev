@@ -169,6 +169,10 @@ func hasGitDirMetadata(gitPath string) (bool, error) {
 	return !headInfo.IsDir(), nil
 }
 
+func globalConfigLoadError(err error) error {
+	return withHint(fmt.Errorf("load global config: %w", err), "fix "+config.GlobalConfigPath()+" and try again")
+}
+
 // getValueForScope retrieves a single config key value from the appropriate scope.
 func getValueForScope(ctx context.Context, resolver RepoResolver, key string, scope configScope) (string, error) {
 	switch scope {
@@ -281,7 +285,7 @@ func validateConfigForScope(resolver RepoResolver, scope configScope, warnings i
 	case scopeGlobal:
 		globalCfg, err := config.LoadGlobalFrom(config.GlobalConfigPath())
 		if err != nil {
-			return fmt.Errorf("load global config: %w", err)
+			return globalConfigLoadError(err)
 		}
 		if err := globalCfg.Validate(); err != nil {
 			return fmt.Errorf("validate global config: %w", err)
@@ -327,7 +331,7 @@ func validateConfigForScope(resolver RepoResolver, scope configScope, warnings i
 	default:
 		globalCfg, err := config.LoadGlobalFrom(config.GlobalConfigPath())
 		if err != nil {
-			return fmt.Errorf("load global config: %w", err)
+			return globalConfigLoadError(err)
 		}
 		repoPath, err := repoRoot(resolver)
 		if err != nil {
@@ -562,7 +566,7 @@ func listGlobalConfig() error {
 	}
 	raw, err := config.LoadRawGlobal()
 	if err != nil {
-		return fmt.Errorf("load global config: %w", err)
+		return globalConfigLoadError(err)
 	}
 	printKeyValues(config.ListExplicitKeys(cfg, raw))
 	return nil
@@ -695,7 +699,7 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if isGlobal {
 		cfg, err := config.LoadGlobalForEdit(path)
 		if err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
+			return withHint(fmt.Errorf("parse %s: %w", path, err), "fix "+path+" and try again")
 		}
 		before := reviewProblems(cfg, nil, nil)
 		if err := config.SetConfigValue(cfg, key, value); err != nil {

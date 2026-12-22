@@ -107,39 +107,33 @@ func initCmd() *cobra.Command {
 			}
 
 			// 6. Start daemon (or just register if --no-daemon)
-			var initIncomplete bool
+			retry := "roborev init"
 			var registered daemon.RegisterRepoResponse
 			if noDaemon {
-				// Try to register with an already-running daemon, but don't start one
-				if registered, err = registerRepo(root); err != nil {
-					initIncomplete = true
-					if isTransportError(err) || errors.Is(err, ErrDaemonNotRunning) {
-						fmt.Println("  Daemon not running (use 'roborev daemon start' or systemctl)")
-					} else {
-						fmt.Printf("  Warning: failed to register repo: %v\n", err)
-					}
-				} else {
-					fmt.Println("  Repo registered with running daemon")
-				}
-			} else if err := ensureDaemon(); err != nil {
-				initIncomplete = true
-				fmt.Printf("  Warning: %v\n", err)
-				fmt.Println("  Run 'roborev daemon start' to start manually")
-			} else {
+				retry += " --no-daemon"
+			} else if err = ensureDaemon(); err == nil {
 				fmt.Println("  Daemon is running")
-				if registered, err = registerRepo(root); err != nil {
-					initIncomplete = true
-					fmt.Printf("  Warning: failed to register repo: %v\n", err)
+			}
+			if err == nil {
+				registered, err = registerRepo(root)
+				if err != nil {
+					err = fmt.Errorf("failed to register repo: %w", err)
+				} else if noDaemon {
+					fmt.Println("  Repo registered with running daemon")
 				} else {
 					fmt.Println("  Repo registered")
 				}
 			}
 
+			if err != nil {
+				printInitWarning(err, noDaemon)
+			}
+
 			// 7. Success message
 			fmt.Println()
-			if initIncomplete {
+			if err != nil {
 				fmt.Println("Setup incomplete: repo was not registered with the daemon.")
-				fmt.Println("Start the daemon and run 'roborev init' again, or register manually.")
+				fmt.Printf("Fix the problem above, then run '%s' again.\n", retry)
 			} else if registered.ReviewAgentProblem != "" && registered.ReviewAgent != "" {
 				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", registered.ReviewAgent)
 				fmt.Println("Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.")
@@ -195,4 +189,17 @@ func ensureSnapshotDirIgnored(root string) error {
 		return nil
 	}
 	return git.AppendIgnorePatternFile(filepath.Join(root, ".gitignore"), pattern)
+}
+
+func printInitWarning(err error, noDaemon bool) {
+	if errors.Is(err, daemon.ErrClientConfig) {
+		err = withHint(err, clientConfigHint())
+	} else if noDaemon && (isTransportError(err) || errors.Is(err, ErrDaemonNotRunning)) {
+		fmt.Println("  Daemon not running (use 'roborev daemon start' or systemctl)")
+		return
+	}
+	fmt.Printf("  Warning: %v\n", err)
+	if exit, ok := errors.AsType[*exitError](err); ok && exit.hint != "" {
+		fmt.Printf("  Hint: %s\n", exit.hint)
+	}
 }

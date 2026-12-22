@@ -369,7 +369,7 @@ func daemonRunCmd() *cobra.Command {
 			}
 			cfg, err := config.LoadGlobalFrom(configPath)
 			if err != nil {
-				return fmt.Errorf("failed to load config from %s: %w", configPath, err)
+				return withHint(fmt.Errorf("failed to load config from %s: %w", configPath, err), "fix "+configPath+" and try again")
 			}
 			if addr != "" {
 				cfg.ServerAddr = addr

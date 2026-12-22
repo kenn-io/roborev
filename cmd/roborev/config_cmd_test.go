@@ -1313,6 +1313,46 @@ func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {
 	}
 }
 
+func TestConfigBadGlobalConfigHint(t *testing.T) {
+	env := setupConfigEnv(t, "[broken", "")
+	t.Chdir(env.RepoDir)
+	for _, args := range [][]string{
+		{"list"},
+		{"get", "default_agent"},
+		{"validate"},
+		{"validate", "--global"},
+		{"set", "--global", "default_agent", "codex"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cmd := configCmd()
+			cmd.SetArgs(args)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			var exit *exitError
+			require.ErrorAs(t, cmd.Execute(), &exit)
+			assert.Equal(t, "fix "+config.GlobalConfigPath()+" and try again", exit.hint)
+		})
+	}
+}
+
+func TestClientBadGlobalConfigHint(t *testing.T) {
+	setupConfigEnv(t, "[broken", "")
+	_, err := loadClientConfig()
+	var exit *exitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, "fix "+config.GlobalConfigPath()+" and try again", exit.hint)
+}
+
+func TestDaemonRunBadGlobalConfigHint(t *testing.T) {
+	path := setupConfigFile(t)
+	require.NoError(t, os.WriteFile(path, []byte("[broken"), 0o600))
+	cmd := daemonRunCmd()
+	cmd.SetArgs([]string{"--config", path})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var exit *exitError
+	require.ErrorAs(t, cmd.Execute(), &exit)
+	assert.Equal(t, "fix "+path+" and try again", exit.hint)
+}
+
 func TestConfigGetWithInvalidDaemonConfig(t *testing.T) {
 	setupConfigEnv(t, "hook_timeout_seconds = 17\n[web]\nauth_token_file = 'missing-token'\n", "")
 	cmd := configGetCmd()
@@ -1613,6 +1653,7 @@ func TestSetConfigKeyRejectsGlobalInlineOverwrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, original, string(got))
 }
+
 func TestSetConfigKeyDaemonValues(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"server_addr", "8.8.8.8:80"},

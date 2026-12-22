@@ -39,7 +39,7 @@ func loadClientConfig() (*config.Config, error) {
 			}
 		}
 	}
-	return cfg, err
+	return cfg, withHint(err, "fix "+config.GlobalConfigPath()+" and try again")
 }
 
 // exitError carries a process status and optional CLI recovery metadata.
