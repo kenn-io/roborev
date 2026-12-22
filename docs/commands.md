@@ -315,9 +315,10 @@ neither a pass nor a failure. Changes to dependency lockfiles still count,
 because the prompt lists them.
 
 In a shallow clone, a review fails when the clone's history stops at the commit,
-or at `<start>` in `roborev review <start> <end>`, even if its parent was fetched
-separately. This includes `--local` and `roborev ci review --ref <commit>`. Fetch
-more history with `git fetch --deepen=<n>`, or review a later commit.
+or at `<start>` in `roborev review <start> <end>`, even if its parent was
+fetched separately. This includes `--local` and
+`roborev ci review --ref <commit>`. Fetch more history with
+`git fetch --deepen=<n>`, or review a later commit.
 
 For spec-only review, linked plan selection, automatic polling and the Kata
 candidate gate, see
