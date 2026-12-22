@@ -55,6 +55,12 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 			Summary: summary + "; commits are not reviewed automatically",
 			Fix:     fix,
 		})
+	} else if warning := githook.IgnoredHooksWarning(env.ctx, env.repoPath); warning != "" {
+		out = append(out, doctorCheck{
+			ID: "repo.hooks", Category: "repo", Status: doctorWarn,
+			Summary: "Git uses another hooks directory; reviews may not run",
+			Details: []string{strings.TrimPrefix(warning, "Warning: ")},
+		})
 	} else {
 		binary := ""
 		if res, err := githook.ResolveRoborevPath(""); err == nil {

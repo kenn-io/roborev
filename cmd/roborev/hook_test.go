@@ -921,3 +921,13 @@ func TestQuickstartIgnoredNonExecutableHook(t *testing.T) {
 	assert.Contains(t, check.Details, "config --local core.hooksPath")
 	assert.Contains(t, check.Details, global)
 }
+
+func TestDoctorIgnoredHooks(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
+	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
+	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
+	assert.Equal(t, doctorWarn, check.Status)
+	assert.Equal(t, "Git uses another hooks directory; reviews may not run", check.Summary)
+	assert.Contains(t, strings.Join(check.Details, "\n"), global)
+}
