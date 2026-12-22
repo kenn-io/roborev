@@ -230,6 +230,10 @@ What the `type = "beads"` hook does for each event:
 | `review.completed` | `F` (fail) | Creates a **priority-2** issue: "Review findings for \{repo\} (\{sha\}): roborev show \{job_id\} / one-shot fix with roborev fix \{job_id\}" |
 | `review.completed` | `P` (pass) | No action |
 
+A panel review creates at most one issue, for the combined result, even when
+every reviewer fails. When you review a range of commits, the issue title names
+the last commit in the range.
+
 The hook runs in the repo's working directory so `bd` finds the correct
 `.beads/` database. Issue titles include the compatible `roborev show` spelling
 of `roborev job show` so you can jump straight to the full review.
