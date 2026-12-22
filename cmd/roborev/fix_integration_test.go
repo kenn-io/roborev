@@ -37,7 +37,7 @@ func TestEnqueueIfNeeded(t *testing.T) {
 			enqueues.Add(1)
 			var req daemon.EnqueueRequest
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-			assert.Equal(t, storage.JobSourcePostCommit, req.Source)
+			assert.Empty(t, req.Source)
 			assert.Equal(t, sha, req.GitRef)
 			w.WriteHeader(http.StatusCreated)
 		default:

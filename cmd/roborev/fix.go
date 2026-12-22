@@ -2082,8 +2082,6 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		RepoPath: repoPath,
 		GitRef:   sha,
 		Branch:   branchName,
-		// Let the daemon deduplicate atomically against a late hook.
-		Source: storage.JobSourcePostCommit,
 	})
 
 	for attempt := 0; ; attempt++ {
