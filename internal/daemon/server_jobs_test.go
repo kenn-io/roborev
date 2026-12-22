@@ -344,6 +344,24 @@ func TestHandleListJobsClosedFilter(t *testing.T) {
 	})
 }
 
+func TestHandleEnqueueManualReviewIgnoresExcludedCommit(t *testing.T) {
+	for _, ref := range []string{"HEAD", "HEAD~1..HEAD"} {
+		t.Run(ref, func(t *testing.T) {
+			server, db, tmpDir := newTestServer(t)
+			repoDir := filepath.Join(tmpDir, "testrepo")
+			repo := testutil.InitTestGitRepo(t, repoDir)
+			repo.CommitFile("file.txt", "changed", "WIP: draft")
+			require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(`excluded_commit_patterns = ["wip:"]`), 0o644))
+
+			req := EnqueueRequest{RepoPath: repoDir, GitRef: ref, Agent: "test"}
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+			queued, _, _, _, _, _, _, _, _ := db.GetJobCounts()
+			assert.Equal(t, 1, queued)
+		})
+	}
+}
+
 func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 
@@ -359,7 +377,7 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 	require.NoError(t, os.WriteFile(repoConfig, []byte(configContent), 0o644))
 
 	t.Run("enqueue on excluded branch returns skipped", func(t *testing.T) {
-		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
+		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit}
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200 for skipped enqueue, got %d: %s", w.Code, w.Body.String())
@@ -378,11 +396,21 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 		assert.Equal(t, 0, queued)
 	})
 
+	t.Run("stored prompt on excluded branch returns skipped", func(t *testing.T) {
+		req := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", CustomPrompt: "Summarize changes"}
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", req))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp EnqueueSkippedResponse
+		testutil.DecodeJSON(t, w, &resp)
+		assert.True(t, resp.Skipped)
+		assert.Contains(t, resp.Reason, "wip-feature")
+	})
+
 	t.Run("enqueue on non-excluded branch succeeds", func(t *testing.T) {
 		// Switch to a non-excluded branch
 		repo.CheckoutNewBranch("feature-ok")
 
-		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test"}
+		reqData := EnqueueRequest{RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit}
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
 		assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201 for successful enqueue, got %d: %s", w.Code, w.Body.String())
@@ -413,6 +441,11 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 			currentBranch: "feature-ok",
 			targetBranch:  "wip-feature",
 			wantSkipped:   true,
+		},
+		{
+			name:          "manual review from excluded checkout",
+			currentBranch: "wip-feature",
+			targetBranch:  "feature-ok",
 		},
 		{
 			// excluded_branches applies to automatic reviews only; a manual
@@ -629,7 +662,7 @@ func TestBuildTargetDescriptorExcludedCommitPattern(t *testing.T) {
 		t.Helper()
 		return server.buildTargetDescriptor(t.Context(), freezeInputs{
 			repo:         storedRepo,
-			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test"},
+			req:          EnqueueRequest{RepoPath: repoDir, GitRef: gitRef, Agent: "test", Source: storage.JobSourcePostCommit},
 			gitRef:       gitRef,
 			checkoutRoot: repoDir,
 			repoRoot:     repoDir,
@@ -2360,7 +2393,7 @@ func TestHandleEnqueueDetachedHeadInfersBranch(t *testing.T) {
 		))
 
 		w := enqueue(t, server, EnqueueRequest{
-			RepoPath: repoDir, GitRef: "HEAD", Agent: "test",
+			RepoPath: repoDir, GitRef: "HEAD", Agent: "test", Source: storage.JobSourcePostCommit,
 		})
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 

@@ -2252,6 +2252,9 @@ func TestEnqueueIfNeededAvoidsDuplicatePostAfterConnectionDrop(t *testing.T) {
 			writeJobs(w, nil)
 		case "/api/enqueue":
 			firstPostCount.Add(1)
+			var req daemon.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.Equal(t, storage.JobSourcePostCommit, req.Source)
 			jobExists.Store(true)
 			closeConnNoResponse(t, w)
 		default:

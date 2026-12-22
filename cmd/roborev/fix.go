@@ -2087,6 +2087,7 @@ func enqueueIfNeeded(ctx context.Context, serverAddr, repoPath, sha string) erro
 		RepoPath: repoPath,
 		GitRef:   sha,
 		Branch:   branchName,
+		Source:   storage.JobSourcePostCommit,
 	})
 
 	for attempt := 0; ; attempt++ {
