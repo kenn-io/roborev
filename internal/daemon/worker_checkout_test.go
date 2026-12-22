@@ -246,7 +246,7 @@ func TestWorkerIsolatedReviewSurvivesWorktreeRemoval(t *testing.T) {
 }
 
 func TestCompactSiblingCheckout(t *testing.T) {
-	for _, state := range []string{"unlinked", "redirected", "missing"} {
+	for _, state := range []string{"unlinked", "redirected", "replaced", "duplicate", "missing"} {
 		t.Run(state, func(t *testing.T) {
 			setupTestEnv(t)
 			repo := testutil.NewGitRepo(t)
@@ -256,20 +256,34 @@ func TestCompactSiblingCheckout(t *testing.T) {
 			repo.Checkout("-")
 			root := repo.Path()
 			branch := "feature"
+			var caller string
+			want := "feature"
 			switch state {
+			case "duplicate":
+				repo.Checkout("feature")
+				caller = filepath.Join(t.TempDir(), "caller")
+				repo.Run("worktree", "add", "--force", caller, "feature")
+				want = "pending"
+				require.NoError(t, os.WriteFile(filepath.Join(caller, "guard.txt"), []byte(want), 0o644))
 			case "missing":
 				branch = "missing"
-			case "redirected":
+			case "redirected", "replaced":
 				path := filepath.Join(t.TempDir(), "feature")
 				repo.Run("worktree", "add", path, "feature")
 				require.NoError(t, os.Rename(path, path+"-moved"))
+				if state == "replaced" {
+					other := testutil.NewGitRepo(t)
+					other.Checkout("-b", "feature")
+					other.CommitFile("guard.txt", "unrelated", "base")
+					root = other.Path()
+				}
 				if err := os.Symlink(root, path); err != nil {
 					t.Skipf("cannot create symlink: %v", err)
 				}
 			}
 			cfg := config.DefaultConfig()
 			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
-			job := &storage.ReviewJob{RepoPath: root, GitRef: "compact", Branch: branch, JobType: storage.JobTypeCompact}
+			job := &storage.ReviewJob{RepoPath: repo.Path(), WorktreePath: caller, GitRef: "compact", Branch: branch, JobType: storage.JobTypeCompact}
 			checkout, err := pool.prepareJobCheckout(t.Context(), testWorkerID, job, cfg)
 			if state == "missing" {
 				require.ErrorContains(t, err, branch)
@@ -284,7 +298,7 @@ func TestCompactSiblingCheckout(t *testing.T) {
 			}
 			data, err := os.ReadFile(filepath.Join(checkout.agentRepoPath, "guard.txt"))
 			require.NoError(t, err)
-			assert.Equal(t, "feature", string(data))
+			assert.Equal(t, want, string(data))
 		})
 	}
 }
