@@ -37,7 +37,10 @@ func applyPatch(ctx context.Context, repoPath, patch string, checkOnly bool) err
 	}
 	msg := strings.TrimSpace(string(stderr))
 	// Git exposes patch conflicts only through stderr, not distinct exit codes.
-	if checkOnly && (strings.Contains(msg, "patch failed") || strings.Contains(msg, "does not apply")) { //nolint:kennlint // errtext: Git's conflict diagnostics are the only signal
+	//nolint:kennlint // errtext: Git's conflict diagnostics are the only signal
+	if checkOnly && (strings.Contains(msg, "patch failed") ||
+		strings.Contains(msg, "does not apply") ||
+		strings.Contains(msg, ": already exists in working directory")) {
 		return &gitworktree.PatchConflictError{Detail: msg}
 	}
 	return fmt.Errorf("git apply: %w", err)
