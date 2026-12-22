@@ -982,6 +982,33 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
+// analysisPrefixFiles returns the file names listed in an analysis output prefix.
+func analysisPrefixFiles(prefix string) []string {
+	var files []string
+	for line := range strings.SplitSeq(prefix, "\n") {
+		if name, ok := strings.CutPrefix(line, "- "); ok {
+			files = append(files, name)
+		}
+	}
+	return files
+}
+
+// withoutBoldLabels drops lines that are only a bold label, such as
+// "**CODE SMELLS:**", so a summary starts at what the label introduces.
+func withoutBoldLabels(s string) string {
+	var lines []string
+	for line := range strings.SplitSeq(s, "\n") {
+		label := strings.TrimPrefix(strings.TrimSpace(line), "- ")
+		label = strings.TrimSuffix(label, ":")
+		if len(label) > 4 && strings.HasPrefix(label, "**") &&
+			strings.HasSuffix(label, "**") && strings.Count(label, "**") == 2 {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // runFixList prints open jobs with detailed information without running any agent.
 func runFixList(
 	cmd *cobra.Command,
@@ -1029,10 +1056,11 @@ func runFixList(
 		// Format the output with all available information
 		cmd.Printf("Job #%d\n", id)
 		// An analysis job stores its type where a review stores its commit.
-		if job.AnalysisType != "" {
-			cmd.Printf("  Analysis: %s\n", job.AnalysisType)
-			if len(job.AnalysisFiles) > 0 {
-				cmd.Printf("  Files:    %s\n", strings.Join(job.AnalysisFiles, ", "))
+		isAnalysis := isAnalyzeTaskJob(*job)
+		if isAnalysis {
+			cmd.Printf("  Analysis: %s\n", job.GitRef)
+			if files := analysisPrefixFiles(job.OutputPrefix); len(files) > 0 {
+				cmd.Printf("  Files:    %s\n", strings.Join(files, ", "))
 			}
 		} else {
 			cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
@@ -1053,8 +1081,12 @@ func runFixList(
 		if job.Verdict != nil && *job.Verdict != "" {
 			cmd.Printf("  Verdict:  %s\n", *job.Verdict)
 		}
-		// The output prefix repeats the file list above.
-		summary := firstLine(strings.TrimPrefix(review.Output, job.OutputPrefix))
+		output := review.Output
+		if isAnalysis {
+			// The output prefix is a header, not a finding.
+			output = withoutBoldLabels(strings.TrimPrefix(output, job.OutputPrefix))
+		}
+		summary := firstLine(output)
 		if summary != "" {
 			cmd.Printf("  Summary:  %s\n", summary)
 		}
