@@ -1491,6 +1491,24 @@ func TestGetDirtyDiff(t *testing.T) {
 	})
 }
 
+func TestGetDirtyDiffUnreadableUntrackedFile(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("blocked", "hidden\n")
+	repo.WriteFile("readable", "visible\n")
+	path := filepath.Join(repo.Dir, "blocked")
+	require.NoError(t, os.Chmod(path, 0))
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("current user can read files with mode 000")
+	} else {
+		require.ErrorIs(t, err, fs.ErrPermission)
+	}
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.NotContains(t, diff, "blocked")
+	assert.Contains(t, diff, "+visible")
+}
+
 func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
 	for _, name := range []string{"-", " script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b", "bad\xff", ":(glob)*"} {
 		t.Run(name, func(t *testing.T) {

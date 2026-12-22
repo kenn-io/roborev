@@ -1767,6 +1767,17 @@ func GetDirtyDiff(
 		if err != nil {
 			// --no-index exits with 1 when the paths differ.
 			if exitErr, ok := errors.AsType[*exec.ExitError](err); !ok || exitErr.ExitCode() != 1 {
+				// Check permissions only on failure, without parsing Git's localized stderr.
+				fullPath := filepath.Join(repoPath, file)
+				if info, statErr := os.Lstat(fullPath); statErr == nil && info.Mode().IsRegular() {
+					f, openErr := os.Open(fullPath)
+					if errors.Is(openErr, os.ErrPermission) {
+						continue
+					}
+					if openErr == nil {
+						f.Close()
+					}
+				}
 				return "", fmt.Errorf("git diff --no-index %q: %w", file, err)
 			}
 		}
