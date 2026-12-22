@@ -2424,7 +2424,7 @@ func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
 	tc.Pool.processJob(testWorkerID, claimed)
 	updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
 	assert.Contains(t, updated.Error, caller)
-	assert.Contains(t, updated.Error, "removed or is no longer valid")
+	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
 }
 
 func TestProcessJob_TaskAllowsFreeFormOutputWithUnknownVerdict(t *testing.T) {

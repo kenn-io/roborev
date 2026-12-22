@@ -1367,7 +1367,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		return
 	}
 	if job.Agentic && job.WorktreePath != "" && job.WorktreePath != job.RepoPath && checkout.agentRepoPath == job.RepoPath {
-		message := fmt.Sprintf("Worktree %q was removed or is no longer valid. The agentic job cannot run in the main checkout.", job.WorktreePath)
+		message := fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
 		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
 		return
 	}
