@@ -383,6 +383,8 @@ func TestHandleCtrlClearFilter_Defaults(t *testing.T) {
 	}{
 		{"omitted", "", nil, ""},
 		{"empty", "{}", nil, ""},
+		{"null", "null", nil, ""},
+		{"extra field", `{"repo":true,"trace":"cli"}`, nil, "main"},
 		{"repo only", `{"repo":true}`, nil, "main"},
 		{"branch only", `{"branch":true}`, []string{"/repo"}, ""},
 		{"explicit false", `{"repo":false}`, []string{"/repo"}, "main"},
