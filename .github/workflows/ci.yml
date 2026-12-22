@@ -250,18 +250,19 @@ jobs:
 
       - name: Configure Docker Hub mirror
         run: |
+          # A Namespace job cannot restart its Docker daemon. Only the BuildKit
+          # image then comes from Docker Hub; builds use the mirror set below.
+          if [ ! -d /run/systemd/system ]; then
+            echo 'No systemd: keeping the default Docker registry settings'
+            exit 0
+          fi
           config=$(mktemp)
           input=/dev/null
           if [ -f /etc/docker/daemon.json ]; then input=/etc/docker/daemon.json; fi
           sudo jq -s '(.[0] // {}) + {"registry-mirrors": ["https://mirror.gcr.io"]}' "$input" > "$config"
           sudo install -D -m 644 "$config" /etc/docker/daemon.json
           rm "$config"
-          if [ -d /run/systemd/system ]; then
-            sudo systemctl restart docker
-          else
-            # Namespace runners have no systemd; dockerd reloads mirrors on SIGHUP.
-            sudo pkill -HUP -x dockerd
-          fi
+          sudo systemctl restart docker
 
       - name: Set up image emulation
         uses: step-security/setup-qemu-action@v4.4.0
