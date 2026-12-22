@@ -35,7 +35,8 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 		{name: "partial execution failure", partial: true, outcome: "review_suppressed", state: "failure"},
 		{name: "upsert missing", upsert: true, outcome: "review_suppressed", state: "success"},
 		{name: "upsert existing", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
-		{name: "folded only", foldedThreshold: "low", foldedVerdict: "No issues found.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
+		{name: "folded without threshold", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
+		{name: "folded only", foldedThreshold: "low", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "folded at threshold", foldedThreshold: "medium", foldedVerdict: "No findings match the comment filters.", upsert: true, existing: true, patchStatus: 200, outcome: "review_posted", state: "success", patches: 1},
 		{name: "upsert deleted", upsert: true, existing: true, patchStatus: 404, outcome: "review_suppressed", state: "success", patches: 1},
 		{name: "upsert forbidden", upsert: true, existing: true, patchStatus: 403, outcome: "abandoned", state: "error", patches: 1},
@@ -108,7 +109,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 					require.NoError(t, err)
 				} else {
 					document := `{"schema_version":2,"summary":"Stored review.","verdict":"fail","findings":[{"severity":"low","problem":"Minor concern.","fix":"Fix it.","location":null}]}`
-					if tc.foldedThreshold != "" {
+					if tc.foldedVerdict != "" {
 						document = `{"schema_version":4,"summary":"Stored review.","verdict":"fail","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"Minor concern.","fix":"Fix it.","unlikely":true},{"severity":"medium","kind":"defect","confidence":0.9,"problem":"Another concern.","fix":"Fix it.","unlikely":true}]}`
 					}
 					_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET structured_output = ?, verdict_bool = 0 WHERE job_id = ?`, document, synth.ID)
@@ -116,7 +117,7 @@ func TestCIPanelCommentPolicy(t *testing.T) {
 				}
 			}
 			threshold := "high"
-			if tc.foldedThreshold != "" {
+			if tc.foldedVerdict != "" {
 				threshold = tc.foldedThreshold
 			}
 			_, err := h.DB.ExecContext(t.Context(), `UPDATE review_jobs SET min_severity = ? WHERE id = ?`, threshold, synth.ID)

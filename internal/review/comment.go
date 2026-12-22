@@ -152,7 +152,7 @@ func (comment PreparedComment) IsClean() bool {
 
 // WithoutFoldedFindings returns the visible portion for a silent comment update.
 func (comment PreparedComment) WithoutFoldedFindings() PreparedComment {
-	if len(comment.nits)+len(comment.unlikely) > 0 && config.SeverityRank(comment.minSeverity) > config.SeverityRank("low") {
+	if len(comment.nits)+len(comment.unlikely) > 0 {
 		comment.filteredByPolicy = true
 	}
 	comment.nits = nil
