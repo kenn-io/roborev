@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -460,8 +459,7 @@ func (d liveDoctorDaemon) RegisteredRepo(ctx context.Context, path string) (*gen
 		Query: &generated.GetRepoQuery{Identifier: path, ByPath: new(true)},
 	})
 	if err != nil {
-		var status interface{ StatusCode() int }
-		if errors.As(err, &status) && status.StatusCode() == http.StatusNotFound {
+		if daemonNotFound(err) {
 			return nil, nil
 		}
 		return nil, daemonRequestError("get repository", err)

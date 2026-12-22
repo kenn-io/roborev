@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/config"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -23,6 +24,67 @@ import (
 // to be treated as names rather than paths.
 func resolveRepoIdentifier(ctx context.Context, identifier string) string {
 	return resolveRepoPath(ctx, identifier, gitrepo.Root, false)
+}
+
+func getManagedRepo(ctx context.Context, api *roborevclient.Client, arg string) (*generated.GetRepoResponse, error) {
+	root := resolveRepoIdentifier(ctx, arg)
+	if exact, err := lookupRepo(ctx, api, arg, root); err != nil || exact != nil {
+		return exact, err
+	}
+	return fetchManagedRepo(ctx, api, root)
+}
+
+func fetchManagedRepo(ctx context.Context, api *roborevclient.Client, identifier string) (*generated.GetRepoResponse, error) {
+	return api.GetRepo(ctx, &generated.GetRepoRequestOptions{
+		Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
+	})
+}
+
+func storedRepoPath(arg string) (string, error) {
+	path, err := filepath.Abs(arg)
+	if err != nil {
+		return path, err
+	}
+	parent, err := pathresolve.EvalSymlinksAllowMissing(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
+// lookupRepo returns nil when the caller should use the resolved identifier.
+// A retired checkout can become an ordinary subdirectory of another repository.
+func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
+	if !filepath.IsAbs(root) {
+		return nil, nil
+	}
+	path, err := storedRepoPath(arg)
+	if err != nil || path == root {
+		return nil, err
+	}
+	exact, err := fetchManagedRepo(ctx, api, path)
+	if daemonNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	enclosing, err := fetchManagedRepo(ctx, api, root)
+	if daemonNotFound(err) {
+		return exact, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if exact.Repo.ID != enclosing.Repo.ID {
+		return nil, fmt.Errorf("%s is stored as repository %q, but Git now resolves it to repository %q at %s\n"+
+			"To select %q, temporarily rename %s on disk and retry with that full path.\n"+
+			"To select %q, pass %s",
+			exact.Repo.RootPath, exact.Repo.Name, enclosing.Repo.Name, enclosing.Repo.RootPath,
+			exact.Repo.Name, exact.Repo.RootPath,
+			enclosing.Repo.Name, enclosing.Repo.RootPath)
+	}
+	return exact, nil
 }
 
 // Reviews are stored under the main checkout, except for bare-backed worktrees.
@@ -167,6 +229,8 @@ func repoShowCmd() *cobra.Command {
 
 The argument can be either the repository path or its display name.
 When given a path inside a repository, it resolves to the repo root.
+If a path is stored as one repository but is now inside another tracked one,
+the command stops.
 
 Examples:
   roborev repo show my-project
@@ -175,16 +239,19 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveHistoryRepo(cmd.Context(), args[0])
-
 			api, err := repoAPIClient()
 			if err != nil {
 				return err
 			}
 
-			stats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
-			})
+			root := resolveRepoIdentifier(cmd.Context(), args[0])
+			history := resolveHistoryRepo(cmd.Context(), args[0])
+			var stats *generated.GetRepoResponse
+			if history != root {
+				stats, err = fetchManagedRepo(cmd.Context(), api, history)
+			} else {
+				stats, err = getManagedRepo(cmd.Context(), api, args[0])
+			}
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -240,7 +307,9 @@ When to use rename vs move vs merge:
     (e.g., after renaming a directory, you'll have both old and new entries)
 
 The first argument can be either:
-  - The repository path (absolute or relative, resolves to repo root)
+  - The repository path (absolute or relative, resolves to repo root).
+    If a path is stored as one repository but is now inside another tracked one,
+    the command stops.
   - The current database name
 
 Examples:
@@ -255,7 +324,6 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
 			newName := args[1]
 
 			if newName == "" {
@@ -267,6 +335,14 @@ Examples:
 				return err
 			}
 
+			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
+			stats, err := lookupRepo(cmd.Context(), api, args[0], identifier)
+			if err != nil {
+				return daemonRequestError("get repository", err)
+			}
+			if stats != nil {
+				identifier = stats.Repo.RootPath
+			}
 			result, err := api.RenameRepo(cmd.Context(), &generated.RenameRepoRequestOptions{
 				Body: &generated.RenameRepoBody{Identifier: identifier, Name: newName, ByPath: filepath.IsAbs(identifier)},
 			})
@@ -308,7 +384,9 @@ When to use move vs rename vs merge:
 
 The first argument can be either:
   - The current database name
-  - The current (or stale) repository path
+  - The current (or stale) repository path.
+    If a path is stored as one repository but is now inside another tracked one,
+    the command stops.
 The second argument is the new path. "." resolves to the current
 directory's git repository root.
 
@@ -324,7 +402,6 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
 			newPathArg := args[1]
 
 			newPath, err := resolveMoveTargetPath(cmd.Context(), newPathArg)
@@ -337,9 +414,7 @@ Examples:
 				return err
 			}
 
-			stats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
-			})
+			stats, err := getManagedRepo(cmd.Context(), api, args[0])
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -394,6 +469,8 @@ delete all associated jobs, reviews, and responses.
 
 The argument can be either the repository path or its display name.
 When given a path inside a repository, it resolves to the repo root.
+If a path is stored as one repository but is now inside another tracked one,
+the command stops.
 
 Examples:
   roborev repo delete old-project
@@ -402,16 +479,12 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			identifier := resolveRepoIdentifier(cmd.Context(), args[0])
-
 			api, err := repoAPIClient()
 			if err != nil {
 				return err
 			}
 
-			stats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: identifier, ByPath: new(filepath.IsAbs(identifier))},
-			})
+			stats, err := getManagedRepo(cmd.Context(), api, args[0])
 			if err != nil {
 				return daemonRequestError("get repository", err)
 			}
@@ -485,6 +558,8 @@ When to use merge vs rename:
 
 Arguments can be either repository paths or database names.
 When given a path inside a repository, it resolves to the repo root.
+If a path is stored as one repository but is now inside another tracked one,
+the command stops.
 Use 'roborev repo list' to see all tracked repositories.
 
 Examples:
@@ -499,23 +574,16 @@ Examples:
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sourceIdent := resolveRepoIdentifier(cmd.Context(), args[0])
-			targetIdent := resolveRepoIdentifier(cmd.Context(), args[1])
-
 			api, err := repoAPIClient()
 			if err != nil {
 				return err
 			}
 
-			sourceStats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: sourceIdent, ByPath: new(filepath.IsAbs(sourceIdent))},
-			})
+			sourceStats, err := getManagedRepo(cmd.Context(), api, args[0])
 			if err != nil {
 				return daemonRequestError("get source repository", err)
 			}
-			targetStats, err := api.GetRepo(cmd.Context(), &generated.GetRepoRequestOptions{
-				Query: &generated.GetRepoQuery{Identifier: targetIdent, ByPath: new(filepath.IsAbs(targetIdent))},
-			})
+			targetStats, err := getManagedRepo(cmd.Context(), api, args[1])
 			if err != nil {
 				return daemonRequestError("get target repository", err)
 			}
