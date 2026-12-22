@@ -2282,7 +2282,8 @@ func commitShellDir(cwd, command string) string {
 			continue
 		}
 		var found, unknown, changed bool
-		syntax.Walk(stmt, func(node syntax.Node) bool {
+		var visit func(syntax.Node) bool
+		visit = func(node syntax.Node) bool {
 			if found || unknown {
 				return false
 			}
@@ -2296,8 +2297,14 @@ func commitShellDir(cwd, command string) string {
 					found = pipesCommit(command, cmd.X) || pipesCommit(command, cmd.Y)
 					return false
 				}
-				// A guard that exits leaves only the left side to reach what follows.
-				unknown = cmd.Op != syntax.AndStmt && (cmd.Op != syntax.OrStmt || !exitsShell(cmd.Y))
+				if cmd.Op == syntax.OrStmt {
+					syntax.Walk(cmd.X, visit)
+					if !found && !exitsShell(cmd.Y) {
+						unknown = true
+					}
+					return false
+				}
+				unknown = cmd.Op != syntax.AndStmt
 				return !unknown
 			case *syntax.CallExpr:
 				if len(cmd.Args) == 0 {
@@ -2316,7 +2323,8 @@ func commitShellDir(cwd, command string) string {
 			}
 			unknown = true
 			return false
-		})
+		}
+		syntax.Walk(stmt, visit)
 		if found {
 			return dirs.dir
 		}

@@ -197,6 +197,7 @@ func TestCommandGitDirShellLists(t *testing.T) {
 	t.Setenv("USERPROFILE", root)
 	for _, tc := range []struct{ command, want string }{
 		{"git status && cd ../topic && git commit", topic},
+		{"cd ../topic && git commit || true", topic},
 		{"set -e\ncd ../topic\ngit commit", topic},
 		{"# comment\ncd ../topic && git commit", topic},
 		{"cd ../topic && pushd ../other && make && popd && git commit", topic},
