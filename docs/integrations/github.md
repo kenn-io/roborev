@@ -1136,7 +1136,8 @@ verdicts, and the job log records them too. See the
 Before enabling labeling, upgrade every roborev installation that reads these
 reviews, such as other machines syncing through PostgreSQL, and any Go module
 that decodes them with `structuredreview.Decode`. Older versions cannot read a
-labeled review.
+labeled review. An older installation syncing through PostgreSQL stops receiving
+reviews and comments at the first one until you upgrade it.
 
 ## Rewriting checked findings
 
