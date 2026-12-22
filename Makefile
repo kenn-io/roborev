@@ -123,7 +123,7 @@ clean:
 	rm -f roborev custom-gcl
 	rm -rf bin dist web/dist node_modules web/node_modules packages/*/node_modules
 	rm -rf docs/screenshots/node_modules docs/.venv .golangci-lint-cache
-	git clean -fdX -- internal/web/dist
+	if [ -d internal/web/dist ]; then find internal/web/dist -mindepth 1 -maxdepth 1 ! -name index.html -exec rm -rf {} +; fi
 
 docs-install:
 	cd docs && uv sync --frozen --no-dev
