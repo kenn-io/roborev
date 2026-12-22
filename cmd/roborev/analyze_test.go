@@ -440,6 +440,7 @@ func TestPerFileAnalysisWait(t *testing.T) {
 			ts, state := newMockServer(t, MockServerOpts{
 				JobStatusSequence: []storage.JobStatus{tc.first, storage.JobStatusDone},
 			})
+			patchServerAddr(t, ts.URL)
 			cmd, output := newTestCmd(t)
 			files := map[string]string{"a.go": "package a", "b.go": "package b"}
 			opts := analyzeOptions{wait: true, quiet: tc.quiet}
@@ -447,8 +448,11 @@ func TestPerFileAnalysisWait(t *testing.T) {
 
 			assert.Equal(t, int32(2), atomic.LoadInt32(&state.JobsCount))
 			require.ErrorContains(t, err, tc.wantErr)
+			assert.NotContains(t, err.Error(), "job 2")
 			if tc.quiet {
 				assert.NotContains(t, output.String(), "Warning:")
+			} else {
+				assert.Contains(t, output.String(), "Result (by test)")
 			}
 		})
 	}
