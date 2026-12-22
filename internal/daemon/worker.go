@@ -775,7 +775,7 @@ func (wp *WorkerPool) ownsJob(workerID string, jobID int64) bool {
 }
 
 func unsafeWorktreeFallback(job *storage.ReviewJob, agentRepoPath string) string {
-	if (job.Agentic || agent.AllowUnsafeAgents()) && !job.IsFixJob() &&
+	if (job.Agentic || agent.AllowUnsafeAgents() || agent.CodexSandboxDisabled()) && !job.IsFixJob() &&
 		job.WorktreePath != "" && job.WorktreePath != job.RepoPath && samePath(agentRepoPath, job.RepoPath) {
 		return fmt.Sprintf("This job did not run because its worktree is missing or no longer valid: %s", job.WorktreePath)
 	}

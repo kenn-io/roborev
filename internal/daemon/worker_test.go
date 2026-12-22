@@ -2402,6 +2402,16 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 func TestProcessJob_TaskRemovedWorktree(t *testing.T) {
 	t.Run("agentic missing", func(t *testing.T) { testTaskRemovedWorktree(t, true, false) })
 	t.Run("agentic symlink to main", func(t *testing.T) { testTaskRemovedWorktree(t, true, true) })
+	t.Run("non-agentic with Codex sandbox disabled", func(t *testing.T) {
+		unsafe, disabled := agent.AllowUnsafeAgents(), agent.CodexSandboxDisabled()
+		t.Cleanup(func() {
+			agent.SetAllowUnsafeAgents(unsafe)
+			agent.SetCodexSandboxDisabled(disabled)
+		})
+		agent.SetAllowUnsafeAgents(false)
+		agent.SetCodexSandboxDisabled(true)
+		testTaskRemovedWorktree(t, false, false)
+	})
 	t.Run("non-agentic with unsafe agents allowed", func(t *testing.T) {
 		previous := agent.AllowUnsafeAgents()
 		t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
