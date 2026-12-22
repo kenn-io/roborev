@@ -1283,10 +1283,9 @@ cross a slash, so `release/*` matches `release/1.2` but not `release/team/1.2`.
 Malformed patterns are treated as non-matches, and matching continues with the
 remaining patterns.
 
-Branch patterns apply only to automatic post-commit reviews. Exact names also
-apply to `roborev run`, `analyze`, `compact`, and `insights`. Reviews you
-request with `roborev review` run on any branch, including reviews of
-uncommitted changes.
+Branch patterns apply only to automatic post-commit reviews. Reviews triggered
+manually with `roborev review` still work on excluded branches. Exact exclusions
+apply to all automatic reviews.
 
 ### Excluded Commit Patterns
 
