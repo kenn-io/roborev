@@ -1366,3 +1366,41 @@ func TestHuskyReinstall(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "echo existing\n", string(data))
 }
+
+func TestHookActiveQuotedHash(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.WriteNamedHook(hookPostCommit, shebang+`echo "build #1"; roborev post-commit`)
+	assert.True(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
+}
+
+func TestHuskyWrapperSelection(t *testing.T) {
+	repo := testutil.NewTestRepo(t)
+	dir := filepath.Join(repo.Root, ".husky")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "_"), 0o755))
+	wrapper := filepath.Join(dir, "_", hookPostCommit)
+	repo.Run("config", "core.hooksPath", ".husky/_")
+	require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "${0%/*}/h"`), 0o755))
+	hooks, err := HooksDir(t.Context(), repo.Root)
+	require.NoError(t, err)
+	assert.Equal(t, dir, hooks)
+
+	if runtime.GOOS != "windows" {
+		repo.Run("config", "core.hooksPath", ".husky")
+		require.NoError(t, os.WriteFile(wrapper, []byte(shebang+`. "$(dirname "$0")/h"`), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, hookPostCommit), []byte(GeneratePostCommit()), 0o644))
+		assert.False(t, HookActive(t.Context(), repo.Root, hookPostCommit))
+	}
+}
+
+func TestHuskyMissingBinary(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires sh")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	missing := filepath.Join(dir, "roborev")
+	for _, script := range []string{generateContentWithBinary(hookPrePush, missing), generateEmbeddableWithBinary(hookPrePush, missing)} {
+		assert.NoError(t, exec.CommandContext(t.Context(), sh, "-ec", script).Run())
+	}
+}

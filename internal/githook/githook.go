@@ -75,9 +75,9 @@ func HasRealErrors(err error) bool {
 // Bump these when the hook template changes to trigger
 // upgrade warnings and auto-upgrades.
 const (
-	PostCommitVersionMarker  = "post-commit hook v5"
-	PostRewriteVersionMarker = "post-rewrite hook v2"
-	PrePushVersionMarker     = "pre-push hook v3"
+	PostCommitVersionMarker  = "post-commit hook v6"
+	PostRewriteVersionMarker = "post-rewrite hook v3"
+	PrePushVersionMarker     = "pre-push hook v4"
 	roborevHookEndMarker     = "# roborev hook end"
 )
 
@@ -147,11 +147,8 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 		return false
 	}
 	hookPath := filepath.Join(hooksDir, hookName)
-	if isHuskyDir(hooksDir) {
-		if !isExecutableFile(filepath.Join(hooksDir, "_", hookName)) {
-			return false
-		}
-	} else if !isExecutableFile(hookPath) {
+	gitHooks, err := gitrepo.HooksPath(ctx, repoPath)
+	if err != nil || !isExecutableFile(filepath.Join(gitHooks, hookName)) {
 		return false
 	}
 	content, err := os.ReadFile(hookPath)
@@ -489,7 +486,7 @@ func generateContentWithBinary(hookName, roborevPath string) string {
 # roborev %s - %s
 ROBOREV=%q
 if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
     [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
 fi
 %s
@@ -505,7 +502,7 @@ func generateEmbeddableWithBinary(hookName, roborevPath string) string {
 %s() {
 ROBOREV=%q
 if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
     [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
 fi
 %s
@@ -894,7 +891,7 @@ func isHuskyDir(dir string) bool {
 		return false
 	}
 	wrapper, err := os.ReadFile(filepath.Join(dir, "_", "post-commit"))
-	return err == nil && strings.Contains(string(wrapper), `. "$(dirname "$0")/h"`)
+	return err == nil && strings.HasSuffix(strings.TrimSpace(string(wrapper)), `/h"`)
 }
 
 func shellHookInDir(dir, content string) bool {
@@ -904,8 +901,11 @@ func shellHookInDir(dir, content string) bool {
 
 func referencesRoborev(content string) bool {
 	for line := range strings.Lines(content) {
-		code, _, _ := strings.Cut(line, "#")
-		if !strings.HasPrefix(strings.TrimSpace(code), "//") && strings.Contains(strings.ToLower(code), "roborev") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		if strings.Contains(strings.ToLower(line), "roborev") {
 			return true
 		}
 	}
