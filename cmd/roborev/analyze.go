@@ -153,6 +153,12 @@ To fix an existing analysis job, use: roborev fix <job_id>
 			if showPrompt {
 				return showAnalysisPrompt(cmd, args[0])
 			}
+			if jsonOutput && wait {
+				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --wait"))
+			}
+			if jsonOutput && fix {
+				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --fix"))
+			}
 			opts := analyzeOptions{
 				agentName:  agentName,
 				model:      model,
@@ -186,7 +192,7 @@ To fix an existing analysis job, use: roborev fix <job_id>
 	cmd.Flags().StringVar(&fixAgent, "fix-agent", "", "agent to use for fixes (default: same as --agent)")
 	cmd.Flags().StringVar(&fixModel, "fix-model", "", "model for fix agent (default: same as --model)")
 	cmd.Flags().BoolVar(&perFile, "per-file", false, "create one analysis job per file")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON for programmatic use")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON without waiting (incompatible with --wait and --fix)")
 	cmd.Flags().StringVar(&branch, "branch", "", "analyze files changed on branch (default: current branch, or specify name)")
 	cmd.Flags().Lookup("branch").NoOptDefVal = "HEAD"
 	cmd.Flags().StringVar(&baseBranch, "base", "", "base branch for --branch comparison (default: auto-detect)")
