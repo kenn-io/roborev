@@ -375,8 +375,8 @@ func TestDetectGitRef(t *testing.T) {
 	setupGitHubPRRange(t, missing, head)
 	_, _, err = detectGitRef(repo.Path())
 	require.ErrorContains(t, err, "fetch-depth: 0")
-	assert.ErrorContains(t, err, missing)
-	assert.ErrorContains(t, err, head)
+	require.ErrorContains(t, err, missing)
+	require.ErrorContains(t, err, head)
 }
 
 func TestDetectGitRef_NoEnv(t *testing.T) {
