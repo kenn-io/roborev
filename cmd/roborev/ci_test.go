@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -339,6 +341,27 @@ func divergedCIRepo(t *testing.T) (repo *testutil.TestRepo, base, head, tip stri
 	repo.CheckoutBranch(branch)
 	tip = repo.CommitFile(".roborev.toml", `review_min_severity = "critical"`, "update review policy")
 	return repo, base, head, tip
+}
+
+func TestRunCIReviewUsesDetectedBaseTipPolicy(t *testing.T) {
+	clearForgeCIEnv(t)
+	testenv.SetDataDir(t)
+	repo, _, head, _ := divergedCIRepo(t)
+	tip := repo.CommitFile(".roborev.toml", "[ci]\nmin_severity = \"critical\"\n", "set CI severity")
+	repo.CheckoutBranch("feature")
+	t.Chdir(repo.Path())
+	setupGitHubPRRange(t, tip, head)
+
+	reviewer := &agent.FakeAgent{NameStr: "ci-policy-reviewer", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+	}}
+	agent.RegisterForTest(t, reviewer)
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
+	err := runCIReview(t.Context(), ciReviewOpts{agents: reviewer.Name(), reviewTypes: "default", synthesisAgent: reviewer.Name()})
+	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "ci_min_severity=critical")
 }
 
 func TestDetectGitRef(t *testing.T) {
