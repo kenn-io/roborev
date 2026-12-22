@@ -726,8 +726,12 @@ func (s *Server) resolveJob(ctx context.Context, ref ReviewRef, matches func(*st
 			return nil, err
 		}
 		for i := range page.Jobs {
-			if matches(&page.Jobs[i]) {
-				return &page.Jobs[i], nil
+			job := &page.Jobs[i]
+			if job.Source == storage.JobSourceAutoDesign && job.Status == storage.JobStatusSkipped {
+				continue
+			}
+			if matches(job) {
+				return job, nil
 			}
 		}
 		if !page.HasMore || page.NextCursor == "" {

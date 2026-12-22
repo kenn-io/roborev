@@ -121,13 +121,8 @@ func TestShowOpenFailedReviewHint(t *testing.T) {
 	}
 }
 
-// TestShowPanelMemberHintClosesSynthesis follows the hint from a failing panel
-// member against a real daemon: it must close the run's synthesis parent, which
-// is what open-review listings report, and stop suggesting a close afterwards.
-func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("follows the Unix shell form of the hint")
-	}
+func startReviewTestDaemon(t *testing.T) *storage.DB {
+	t.Helper()
 	isolateDaemonSelection(t)
 	db := testutil.OpenTestDB(t)
 	server := daemon.NewServer(db, config.DefaultConfig(), "")
@@ -137,6 +132,17 @@ func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
 		return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
 	}
+	return db
+}
+
+// TestShowPanelMemberHintClosesSynthesis follows the hint from a failing panel
+// member against a real daemon: it must close the run's synthesis parent, which
+// is what open-review listings report, and stop suggesting a close afterwards.
+func TestShowPanelMemberHintClosesSynthesis(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("follows the Unix shell form of the hint")
+	}
+	db := startReviewTestDaemon(t)
 
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
@@ -800,7 +806,6 @@ func TestShowSkippedCommit(t *testing.T) {
 		{
 			name: "jobs the commit lookup ignores",
 			jobs: []storage.ReviewJob{
-				{ID: 5, JobType: storage.JobTypeReview, Source: storage.JobSourceAutoDesign, Status: storage.JobStatusSkipped, SkipReason: "no design review needed"},
 				{ID: 4, JobType: storage.JobTypeFix, Status: storage.JobStatusDone},
 				{ID: 3, JobType: storage.JobTypeClassify, Status: storage.JobStatusSkipped, SkipReason: "no design review needed"},
 				{ID: 2, JobType: storage.JobTypeReview, PanelRole: storage.PanelRoleMember, Status: storage.JobStatusSkipped, SkipReason: "member skipped"},
@@ -1085,20 +1090,13 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 	}
 }
 
-func TestShowCommitAfterDesignSkip(t *testing.T) {
+func claimReviewWithDesignSkip(t *testing.T) (*storage.DB, int64) {
+	t.Helper()
 	repo := newTestGitRepo(t)
 	repo.CommitFile("count.txt", "1", "count")
 	sha := repo.Run("rev-parse", "HEAD")
 	chdir(t, repo.Dir)
-	isolateDaemonSelection(t)
-	db := testutil.OpenTestDB(t)
-	server := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	daemonFromHandler(t, server.Handler())
-	ep := getDaemonEndpoint()
-	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) {
-		return &daemon.RuntimeInfo{Network: ep.Network, Address: ep.Address, Version: version.Version}, nil
-	}
+	db := startReviewTestDaemon(t)
 
 	stored, err := db.GetOrCreateRepo(repo.Dir)
 	require.NoError(t, err)
@@ -1110,7 +1108,21 @@ func TestShowCommitAfterDesignSkip(t *testing.T) {
 	claimed, err := db.ClaimJob("worker")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "Code review result"))
+	return db, job.ID
+}
+
+func TestWaitCommitAfterDesignSkip(t *testing.T) {
+	db, id := claimReviewWithDesignSkip(t)
+	failed, err := db.FailJob(id, "worker", "agent crashed")
+	require.NoError(t, err)
+	require.True(t, failed)
+	run := runCLI(t, "wait", "HEAD")
+	require.ErrorContains(t, run.err, "agent crashed")
+}
+
+func TestShowCommitAfterDesignSkip(t *testing.T) {
+	db, id := claimReviewWithDesignSkip(t)
+	require.NoError(t, testutil.CompleteReviewFixture(db, id, "test", "prompt", "Code review result"))
 
 	for _, args := range [][]string{{"show", "HEAD"}, {"job", "show", "HEAD"}} {
 		run := runCLI(t, args...)

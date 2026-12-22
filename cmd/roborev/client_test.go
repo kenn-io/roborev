@@ -151,7 +151,7 @@ func TestFindJobForCommit(t *testing.T) {
 				return repoDir, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{{ID: 2, GitRef: "def456", RepoPath: repoDir}},
-						ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "0"},
+						ExpectedQuery: map[string]string{"git_ref": "def456", "repo": repoDir, "limit": "0", "hide_classify_jobs": "true"},
 					},
 				}
 			},
@@ -159,15 +159,13 @@ func TestFindJobForCommit(t *testing.T) {
 			expectFound: true,
 		},
 		{
-			name:      "skips newer fix, task, and routing jobs that share the commit ref",
+			name:      "skips newer fix and task jobs that share the commit ref",
 			commitSHA: "def456",
 			setupTest: func(t *testing.T) (string, []MockStep) {
 				repoDir := normalizeTestPath(t, t.TempDir())
 				return repoDir, []MockStep{
 					{
 						Jobs: []storage.ReviewJob{
-							{ID: 6, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview, Source: storage.JobSourceAutoDesign, Status: storage.JobStatusSkipped},
-							{ID: 5, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeClassify, Source: storage.JobSourceAutoDesign},
 							{ID: 4, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeTask, Source: storage.JobSourceRebuttal},
 							{ID: 3, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeFix},
 							{ID: 2, GitRef: "def456", RepoPath: repoDir, JobType: storage.JobTypeReview},

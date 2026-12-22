@@ -154,16 +154,8 @@ func findJobForCommit(ctx context.Context, repoPath, sha string) (*storage.Revie
 }
 
 // findJobForCommitMatching finds the newest job for the given commit SHA in
-// the specified repo that satisfies accept.
-func findJobForCommitMatching(ctx context.Context, repoPath, sha string, accept func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
-	match := func(job storage.ReviewJob) bool {
-		// Auto-design routing decisions share the commit ref with the review.
-		if job.Source == storage.JobSourceAutoDesign && (job.JobType == storage.JobTypeClassify || job.Status == storage.JobStatusSkipped) {
-			return false
-		}
-		return accept(job)
-	}
-
+// the specified repo that satisfies match.
+func findJobForCommitMatching(ctx context.Context, repoPath, sha string, match func(storage.ReviewJob) bool) (*storage.ReviewJob, error) {
 	ep := getDaemonEndpoint()
 	addr := ep.BaseURL()
 	client := ep.HTTPClient(5 * time.Second)
@@ -180,11 +172,12 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, accept 
 	// Query by git_ref and repo to avoid matching jobs from different repos.
 	// Fetch every match: newer fix and task jobs can share the ref.
 	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{
-		OmitStats:     new(generated.ListJobsQueryOmitStatsTrue),
-		GitRef:        &sha,
-		Repo:          []string{normalizedRepo},
-		SharedHistory: new(true),
-		Limit:         new(int64(0)),
+		OmitStats:        new(generated.ListJobsQueryOmitStatsTrue),
+		GitRef:           &sha,
+		HideClassifyJobs: new(generated.ListJobsQueryHideClassifyJobsTrue),
+		Repo:             []string{normalizedRepo},
+		SharedHistory:    new(true),
+		Limit:            new(int64(0)),
 	}})
 	if err != nil {
 		return nil, err
@@ -205,7 +198,7 @@ func findJobForCommitMatching(ctx context.Context, repoPath, sha string, accept 
 	// Fetch jobs and filter client-side to avoid cross-repo mismatch
 	// Use high limit since we're filtering client-side; in practice same SHA
 	// across many repos is rare
-	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, Limit: new(int64(100))}})
+	fallbackResp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), GitRef: &sha, HideClassifyJobs: new(generated.ListJobsQueryHideClassifyJobsTrue), Limit: new(int64(100))}})
 	if err != nil {
 		return nil, fmt.Errorf("fallback query for %s: %w", sha, err)
 	}
