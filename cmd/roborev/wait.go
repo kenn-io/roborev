@@ -56,15 +56,19 @@ Examples:
 			}
 
 			// Validate flag/arg combinations
-			if len(args) > 0 && shaFlag != "" {
+			shaSet := cmd.Flags().Changed("sha")
+			if len(args) > 0 && shaSet {
 				return usageErr(cmd, fmt.Errorf("cannot use both a positional argument and --sha"))
+			}
+			if shaSet && shaFlag == "" {
+				return invalidValue(fmt.Errorf("invalid git ref: --sha cannot be empty"))
 			}
 			if forceJobID && len(args) == 0 {
 				return usageErr(cmd, fmt.Errorf("--job requires a job ID argument"))
 			}
 
 			if getDaemonEndpoint().IsRemote() {
-				if !forceJobID || len(args) == 0 || shaFlag != "" {
+				if !forceJobID || len(args) == 0 || shaSet {
 					return usageErr(cmd, fmt.Errorf("remote wait requires --job with numeric job IDs"))
 				}
 				for _, arg := range args {
@@ -85,7 +89,7 @@ Examples:
 			var jobID int64
 			var ref string // git ref to resolve via findJobForCommit
 
-			if shaFlag != "" {
+			if shaSet {
 				ref = shaFlag
 			} else if len(args) > 0 {
 				arg := args[0]
