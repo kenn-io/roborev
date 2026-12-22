@@ -570,6 +570,24 @@ trigger_paths = ["migrations/**"]
 	}
 }
 
+func TestAutoDesignLinkedWorktreeRemoved(t *testing.T) {
+	srv, db, _ := newTestServer(t)
+	repo := testutil.InitTestRepo(t)
+	sha := repo.CommitFile("migrations/001.sql", "create table t(id integer);", "add migration")
+	linked := filepath.Join(t.TempDir(), "linked")
+	repo.RunGit("worktree", "add", "--detach", linked)
+	job := enqueueViaHTTP(t, srv, EnqueueRequest{RepoPath: linked, GitRef: sha, Agent: "test", Source: "post_commit"})
+	require.NotEmpty(t, job.WorktreePath)
+	repo.RunGit("worktree", "remove", linked)
+	repo.WriteFile(".roborev.toml", `[auto_design_review]
+enabled = true
+trigger_paths = ["migrations/**"]
+`)
+
+	require.NoError(t, srv.maybeDispatchAutoDesign(t.Context(), &job))
+	assert.Equal(t, 1, autoDesignRowsForSHA(t, db, job.RepoID, sha))
+}
+
 func TestAutoDesignLinkedWorktreeSkipped(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 	repo := testutil.InitTestRepo(t)

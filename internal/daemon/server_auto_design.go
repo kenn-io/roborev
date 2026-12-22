@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -153,7 +152,7 @@ func anyRepoEnablesAutoDesign(repos []storage.Repo) bool {
 // response.
 func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.ReviewJob) error {
 	cfg := s.autoDesignConfig()
-	configPath := cmp.Or(parent.WorktreePath, parent.RepoPath)
+	configPath := GoalReviewConfigRepoPath(parent)
 	if !autoDesignEnabledForSource(configPath, parent.Source, cfg) {
 		return nil
 	}
