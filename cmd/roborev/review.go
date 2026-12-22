@@ -490,10 +490,8 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 		if err != nil {
 			return "", err
 		}
-		if _, err := git.ResolveSHACtx(ctx, repoPath, sha+"^"); err != nil {
-			if _, err := git.RootReviewBase(ctx, repoPath, sha); err != nil {
-				return "", err
-			}
+		if err := git.CheckSingleCommitReview(ctx, repoPath, sha); err != nil {
+			return "", err
 		}
 		return sha, nil
 	}

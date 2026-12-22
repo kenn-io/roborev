@@ -349,10 +349,8 @@ func (s *Server) descriptorForSingleCommit(
 		return targetDescriptor{}, out
 	}
 
-	if _, err := git.ResolveSHACtx(ctx, in.checkoutRoot, sha+"^"); err != nil {
-		if _, err := git.RootReviewBase(ctx, in.checkoutRoot, sha); err != nil {
-			return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
-		}
+	if err := git.CheckSingleCommitReview(ctx, in.checkoutRoot, sha); err != nil {
+		return targetDescriptor{}, errorJSON(http.StatusBadRequest, fmt.Sprintf("invalid commit: %v", err))
 	}
 
 	commit, err := s.db.GetOrCreateCommitContext(
