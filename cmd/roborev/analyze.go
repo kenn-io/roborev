@@ -850,7 +850,7 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 				if info.IsDir() {
 					// Skip hidden directories and common non-code directories
 					base := filepath.Base(path)
-					if strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor" {
+					if path != repoRoot && (strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor") {
 						return filepath.SkipDir
 					}
 					return nil
@@ -883,17 +883,14 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 			absPattern = filepath.Join(workDir, pattern)
 		}
 
-		// Expand glob pattern
-		matches, err := filepath.Glob(absPattern)
-		if err != nil {
-			return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
-		}
-
-		if len(matches) == 0 {
-			// Try as literal file
-			if _, err := os.Stat(absPattern); err == nil {
-				matches = []string{absPattern}
-			} else {
+		// Shell-expanded paths can still contain glob characters like [id].
+		matches := []string{absPattern}
+		if _, err := os.Stat(absPattern); err != nil {
+			matches, err = filepath.Glob(absPattern)
+			if err != nil {
+				return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
+			}
+			if len(matches) == 0 {
 				return nil, fmt.Errorf("no files match pattern %q", pattern)
 			}
 		}

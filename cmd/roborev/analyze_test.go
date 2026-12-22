@@ -25,13 +25,15 @@ import (
 
 func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
-		"main.go":            "package main\n",
-		"util.go":            "package main\n// util\n",
-		"sub/helper.go":      "package sub\n",
-		"sub/helper_test.go": "package sub\n// test\n",
-		"data.json":          `{"key": "value"}`,
-		"README.md":          "# README\n",
-		".hidden/secret.go":  "package hidden\n",
+		"pages/[id]/index.tsx": "literal",
+		"pages/i/index.tsx":    "other",
+		"main.go":              "package main\n",
+		"util.go":              "package main\n// util\n",
+		"sub/helper.go":        "package sub\n",
+		"sub/helper_test.go":   "package sub\n// test\n",
+		"data.json":            `{"key": "value"}`,
+		"README.md":            "# README\n",
+		".hidden/secret.go":    "package hidden\n",
 	})
 
 	tests := []struct {
@@ -40,6 +42,21 @@ func TestExpandAndReadFiles(t *testing.T) {
 		wantKeys []string
 		wantErr  bool
 	}{
+		{
+			name:     "literal brackets",
+			patterns: []string{"pages/[id]/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx"},
+		},
+		{
+			name:     "shell expanded pages",
+			patterns: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+		},
+		{
+			name:     "quoted pages glob",
+			patterns: []string{"pages/*/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+		},
 		{
 			name:     "single file",
 			patterns: []string{"main.go"},
@@ -94,6 +111,17 @@ func TestExpandAndReadFiles(t *testing.T) {
 			assertFilesExist(t, files, tt.wantKeys)
 		})
 	}
+}
+
+func TestExpandAndReadFilesHiddenRoot(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		".dotfiles/main.go":           "package main",
+		".dotfiles/.hidden/secret.go": "package hidden",
+	})
+	root := filepath.Join(dir, ".dotfiles")
+	files, err := expandAndReadFiles(root, root, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"main.go": "package main"}, files)
 }
 
 func TestExpandAndReadFilesRecursive(t *testing.T) {
