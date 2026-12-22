@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -390,6 +389,10 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 		return err
 	}
 
+	if job.skip.Skipped {
+		return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, job.skip)
+	}
+
 	// JSON output mode
 	if opts.jsonOutput {
 		sort.Strings(relPaths)
@@ -474,6 +477,17 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			return fmt.Errorf("enqueue job for %s: %w", fileName, err)
 		}
 
+		if job.skip.Skipped {
+			if len(jobInfos) == 0 {
+				return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, job.skip)
+			}
+			if !opts.quiet {
+				cmd.PrintErrln(job.skip.Reason)
+			}
+			fileNames = fileNames[:i]
+			break
+		}
+
 		jobInfos = append(jobInfos, AnalyzeJobInfo{ID: job.ID, Agent: job.Agent, File: fileName})
 
 		if !opts.quiet && !opts.jsonOutput {
@@ -544,7 +558,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 }
 
 // enqueueAnalysisJob sends a job to the daemon
-func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot, prompt, outputPrefix, label string, files []string, opts analyzeOptions) (*storage.ReviewJob, error) {
+func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot, prompt, outputPrefix, label string, files []string, opts analyzeOptions) (*enqueueResult, error) {
 	branch := gitrepo.CurrentBranch(ctx, repoRoot)
 	if opts.branch != "" && opts.branch != "HEAD" {
 		branch = strings.TrimPrefix(opts.branch, "refs/heads/")
@@ -585,11 +599,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to daemon: %w", err)
 	}
-	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
-	if err != nil {
-		return nil, err
-	}
-	return &job, nil
+	return decodeEnqueueResponse(resp)
 }
 
 // stateBeforeFix returns HEAD, which is empty before the first commit, and the
