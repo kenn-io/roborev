@@ -4032,6 +4032,9 @@ func (s *Server) humaFixJob(
 	// to. Reusing the reviewed commit would reproduce the same conflict.
 	fixGitRef := req.GitRef
 	if fixGitRef == "" && req.StaleJobID == 0 && !strings.Contains(parentJob.GitRef, "..") {
+		if parentJob.GitRef == "dirty" {
+			return errorJSON(http.StatusBadRequest, fmt.Sprintf("For uncommitted changes, run roborev fix %d", req.ParentJobID)), nil
+		}
 		fixGitRef = parentJob.GitRef
 	}
 	if fixGitRef == "" {

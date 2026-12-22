@@ -1099,6 +1099,9 @@ symlinks work. Discovery does not search nested namespace directories or
 user-level plugin installations. Superpowers is optional, and discovering it
 does not enable planning by itself.
 
+For reviews of uncommitted changes, run `roborev fix <job-id>` in your checkout.
+Background fixes need a Git revision to create a separate worktree.
+
 For background fixes, set `plan_first: true` on `POST /api/job/fix`. In the TUI,
 press `F` to open the fix panel and `Ctrl+P` to toggle **Plan first** before
 submitting. Completed fix results show separate Plan and Implementation sections

@@ -413,6 +413,18 @@ func setupFixJobFixture(
 	}
 }
 
+func TestHandleFixJobDirtyReview(t *testing.T) {
+	fixture := setupFixJobFixture(t, "repo-dirty", "dirty")
+	req := fixJobRequest{ParentJobID: fixture.reviewJob.ID}
+	w := serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d", req.ParentJobID))
+
+	req.GitRef = "HEAD"
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusCreated)
+}
+
 func TestHandleFixJobStaleValidation(t *testing.T) {
 	fixture := setupFixJobFixture(t, "repo-fix-val", "fix-val-abc")
 	server := fixture.server
