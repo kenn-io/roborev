@@ -100,6 +100,11 @@ func TestFixGoalReviewClosure(t *testing.T) {
 			closed := make(chan int64, len(jobs))
 			newMockDaemonBuilder(t).
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+					if sha := r.URL.Query().Get("git_ref"); sha != "" {
+						// The post-commit hook already queued the fix review.
+						writeJobs(w, []storage.ReviewJob{{ID: 5, GitRef: sha, Status: storage.JobStatusQueued}})
+						return
+					}
 					id, err := strconv.Atoi(r.URL.Query().Get("id"))
 					if err != nil || id < 1 || id > len(jobs) {
 						http.Error(w, "unexpected job query", http.StatusBadRequest)
