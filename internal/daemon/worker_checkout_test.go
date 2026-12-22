@@ -264,6 +264,7 @@ func TestCompactBranchCheckout(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(caller, "guard.txt"), []byte(want), 0o644))
 			case "missing":
 				branch = "missing"
+				repo.Run("tag", "refs/heads/"+branch)
 			}
 			cfg := config.DefaultConfig()
 			pool := NewWorkerPool(nil, NewStaticConfig(cfg), 1, NewBroadcaster(), nil, nil)
@@ -271,9 +272,7 @@ func TestCompactBranchCheckout(t *testing.T) {
 			checkout, err := pool.prepareJobCheckout(t.Context(), testWorkerID, job, cfg)
 			if state == "missing" {
 				require.ErrorContains(t, err, branch)
-				dirs, err := staleCIWorktreeDirs(ciWorktreeParentDir())
-				require.NoError(t, err)
-				assert.Empty(t, dirs)
+				assert.NoDirExists(t, ciWorktreeParentDir())
 				return
 			}
 			require.NoError(t, err)
