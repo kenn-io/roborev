@@ -3,6 +3,7 @@ package storage
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -83,6 +84,34 @@ func TestExportCICostsIncludesMappedPanelJobWithoutSource(t *testing.T) {
 	page, err = db.ExportCICosts(ExportCICostOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, reviewJobUUIDs(job), costJobUUIDs(page.Jobs))
+}
+
+func TestExportCICostsMatchesExperimentsToEachJob(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+	var jobs []*ReviewJob
+	for i, ref := range []string{"panel", "single", "unassigned"} {
+		jobs = append(jobs, seedExportCICostJob(t, db, repo.ID, ciCostJobSeed{
+			gitRef: ref, status: JobStatusDone, source: JobSourceCI, role: PanelRoleMember,
+			agentInvoked: true, tokenUsage: `{}`, finishedAt: fmt.Sprintf("2026-08-01 0%d:00:00", i+1),
+		}))
+	}
+	_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET panel_run_uuid = NULL WHERE id = ?`, jobs[1].ID)
+	require.NoError(t, err)
+	assignExperiment(t, db, ReviewUnitPanel, testUUID("run-panel"), "panel-exp")
+	assignExperiment(t, db, ReviewUnitJob, *jobs[1].UUID, "single-exp")
+
+	// The page must release its connection before it reads anything else.
+	db.SetMaxOpenConns(1)
+	page, err := db.ExportCICosts(ExportCICostOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, reviewJobUUIDs(jobs...), costJobUUIDs(page.Jobs))
+	experiments := [][]string{}
+	for _, job := range page.Jobs {
+		experiments = append(experiments, experimentIDs(job.Experiments))
+	}
+	assert.Equal(t, [][]string{{"panel-exp"}, {"single-exp"}, {}}, experiments)
 }
 
 func TestExportCICostsLatePricingAppearsOnFreshRescan(t *testing.T) {

@@ -199,6 +199,7 @@ func TestIndexMigrations(t *testing.T) {
 		{"cost aggregate", 9, "idx_review_jobs_cost", "ON review_jobs(repo_id, branch, CASE WHEN"},
 		{"open failed reviews", 10, "idx_reviews_open_failed", "ON reviews(job_id) WHERE closed = 0 AND verdict_bool = 0"},
 		{"CI panel run", 11, "idx_ci_panels_panel_run", "ON ci_pr_panels(panel_run_uuid)"},
+		{"CI metrics export posted", 29, "idx_ci_panels_posted", ", id) WHERE posted_at IS NOT NULL"},
 		{"branch list position", 12, "idx_review_jobs_branch_position", "branch, " + sqliteNormalizedTimestampExpr("enqueued_at") + " DESC, id DESC"},
 		{"queue stats closed state", 13, "idx_review_jobs_queue_stats", "panel_role, review_closed)"},
 		{"closed list position", 12, "idx_review_jobs_closed_position", "DESC, id DESC) WHERE review_closed = 1"},

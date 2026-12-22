@@ -188,19 +188,61 @@ func (db *DB) getExperimentAssignmentsContext(ctx context.Context, kind string, 
 	return assignments, rows.Err()
 }
 
-func (db *DB) GetExperimentAssignmentsForJobUUID(jobUUID uuid.UUID) ([]ExperimentAssignment, error) {
-	if jobUUID == uuid.Nil() {
+// experimentUnit identifies one review unit that can hold assignments.
+type experimentUnit struct {
+	kind string
+	uuid string
+}
+
+// jobExperimentUnit returns the unit that carries a job's assignments: the
+// panel run when the job belongs to one, and the job itself otherwise.
+func jobExperimentUnit(jobUUID uuid.UUID, panelRunUUID sql.Null[uuid.UUID]) experimentUnit {
+	if panelRunUUID.Valid && panelRunUUID.V != uuid.Nil() {
+		return experimentUnit{ReviewUnitPanel, panelRunUUID.V.String()}
+	}
+	return experimentUnit{ReviewUnitJob, jobUUID.String()}
+}
+
+// experimentAssignmentsByUnit reads the assignments of many review units in
+// one query, ordered by experiment ID within each unit. Units without an
+// assignment have no entry.
+func experimentAssignmentsByUnit(ctx context.Context, q querier, units []experimentUnit) (map[experimentUnit][]ExperimentAssignment, error) {
+	if len(units) == 0 {
 		return nil, nil
 	}
-	var panelRunUUID sql.Null[uuid.UUID]
-	if err := db.QueryRow(`SELECT NULLIF(panel_run_uuid, '') FROM review_jobs WHERE uuid = ?`,
-		jobUUID).Scan(&panelRunUUID); err != nil {
+	uuids := make([]string, len(units))
+	for i, unit := range units {
+		uuids[i] = unit.uuid
+	}
+	list, err := json.Marshal(uuids)
+	if err != nil {
 		return nil, err
 	}
-	if panelRunUUID.Valid {
-		return db.GetExperimentAssignments(ReviewUnitPanel, panelRunUUID.V)
+	rows, err := q.QueryContext(ctx, `
+		SELECT a.review_unit_kind, a.review_unit_uuid, a.experiment_id, a.arm,
+		       a.subject_hash, d.definition_hash, a.effective_config_hash
+		FROM experiment_assignments a
+		JOIN experiment_definitions d ON d.experiment_id = a.experiment_id
+		WHERE a.review_unit_kind IN ('`+ReviewUnitJob+`', '`+ReviewUnitPanel+`')
+		  AND a.review_unit_uuid IN (SELECT value FROM json_each(?))
+		ORDER BY a.review_unit_kind, a.review_unit_uuid, a.experiment_id`, string(list))
+	if err != nil {
+		return nil, fmt.Errorf("query experiment assignments: %w", err)
 	}
-	return db.GetExperimentAssignments(ReviewUnitJob, jobUUID)
+	defer rows.Close()
+	assignments := make(map[experimentUnit][]ExperimentAssignment)
+	for rows.Next() {
+		var unit experimentUnit
+		var assignment ExperimentAssignment
+		if err := rows.Scan(&unit.kind, &unit.uuid,
+			&assignment.ID, &assignment.Arm, &assignment.SubjectHash,
+			&assignment.DefinitionHash, &assignment.EffectiveConfigHash,
+		); err != nil {
+			return nil, fmt.Errorf("scan experiment assignment: %w", err)
+		}
+		assignments[unit] = append(assignments[unit], assignment)
+	}
+	return assignments, rows.Err()
 }
 
 // GetExperimentAssignmentInputForJobUUID returns the persisted assignment and

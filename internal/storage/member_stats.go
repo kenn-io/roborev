@@ -138,61 +138,83 @@ func memberAttribution(doc *structuredreview.Document, members []memberExecution
 	return result, true
 }
 
-// loadMemberExecutions queries voting panel members in the same persisted order
-// as getPanelMemberReviews. Invalid member documents or post-asOf completions
-// mark the panel run unattributable instead of failing the whole summary.
-func loadMemberExecutions(ctx context.Context, q querier, run string, asOf time.Time) ([]memberExecution, bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT j.id, COALESCE(j.panel_member_name,''), j.agent, COALESCE(j.review_type,''),
+// memberRunBatch is how many panel runs one member query covers. Member rows
+// carry whole review documents, so reading a long window at once would hold
+// every member document in memory together.
+const memberRunBatch = 200
+
+// panelExecutions holds one panel run's voting members.
+type panelExecutions struct {
+	members []memberExecution
+	invalid bool
+}
+
+// loadMemberExecutions queries the voting members of each panel run in the same
+// persisted order as getPanelMemberReviews. Invalid member documents or
+// post-asOf completions mark the panel run unattributable instead of failing
+// the whole summary.
+func loadMemberExecutions(ctx context.Context, q querier, reviews []*findingReview, asOf time.Time) (map[string]panelExecutions, error) {
+	runs := make([]string, len(reviews))
+	for i, r := range reviews {
+		runs[i] = r.run
+	}
+	list, err := json.Marshal(runs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT j.panel_run_uuid, j.id, COALESCE(j.panel_member_name,''), j.agent, COALESCE(j.review_type,''),
  j.status, COALESCE(j.panel_member_config_json,''), COALESCE(j.finished_at,''), rv.structured_output
  FROM review_jobs j LEFT JOIN reviews rv ON rv.job_id=j.id
- WHERE j.panel_run_uuid=? AND j.panel_role='member' AND COALESCE(j.non_voting,0)=0
- ORDER BY j.panel_member_index, j.id`, run)
+ WHERE j.panel_run_uuid IN (SELECT value FROM json_each(?) WHERE value!='')
+ AND j.panel_role='member' AND COALESCE(j.non_voting,0)=0
+ ORDER BY j.panel_run_uuid, j.panel_member_index, j.id`, string(list))
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer rows.Close()
-	var members []memberExecution
-	valid := true
+	panels := map[string]panelExecutions{}
 	for rows.Next() {
 		var m memberExecution
-		var finished string
+		var run, finished string
 		var raw sql.NullString
-		if err = rows.Scan(&m.id, &m.name, &m.agent, &m.reviewType, &m.status, &m.config, &finished, &raw); err != nil {
-			return nil, false, err
+		if err = rows.Scan(&run, &m.id, &m.name, &m.agent, &m.reviewType, &m.status, &m.config, &finished, &raw); err != nil {
+			return nil, err
 		}
+		panel := panels[run]
 		if raw.Valid {
 			doc, decodeErr := structuredreview.Decode(jsontext.Value(raw.String))
 			if decodeErr != nil {
-				valid = false
+				panel.invalid = true
 			} else {
 				m.doc = &doc
 			}
 		}
 		if parseSQLiteTime(finished).After(asOf) {
-			valid = false
+			panel.invalid = true
 		}
-		members = append(members, m)
+		panel.members = append(panel.members, m)
+		panels[run] = panel
 	}
-	return members, valid, rows.Err()
+	return panels, rows.Err()
 }
 
 func findingMemberStats(ctx context.Context, q querier, reviews []*findingReview, asOf time.Time) (*MemberStats, error) {
 	stats := &MemberStats{Rows: []MemberStatsRow{}}
 	type memberKey struct{ repo, panel, member string }
 	cells := map[memberKey]*MemberStatsRow{}
-	for _, r := range reviews {
-		if r.kind != JobTypeSynthesis {
-			continue
-		}
-		var members []memberExecution
-		var valid bool
-		var err error
-		if r.run != "" {
-			members, valid, err = loadMemberExecutions(ctx, q, r.run, asOf)
-			if err != nil {
+	syntheses := slices.DeleteFunc(slices.Clone(reviews), func(r *findingReview) bool {
+		return r.kind != JobTypeSynthesis
+	})
+	var panels map[string]panelExecutions
+	for i, r := range syntheses {
+		if i%memberRunBatch == 0 {
+			var err error
+			batch := syntheses[i:min(i+memberRunBatch, len(syntheses))]
+			if panels, err = loadMemberExecutions(ctx, q, batch, asOf); err != nil {
 				return nil, err
 			}
 		}
+		members, valid := panels[r.run].members, !panels[r.run].invalid
 		contributions, attributed := memberAttribution(r.doc, members)
 		attributed = attributed && valid && r.run != ""
 		if !attributed {

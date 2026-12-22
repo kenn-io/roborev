@@ -66,6 +66,7 @@ var schemaMigrations = []schemaMigration{
 	{26, "job sort keys", migrateJobSortKeys},
 	{27, "local kata publication state", migrateKataPublication},
 	{28, "pending experiment assignments index", migratePendingExperimentAssignmentsIndex},
+	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 }
 
 func migratePendingExperimentAssignmentsIndex(ctx context.Context, db *DB) error {
@@ -374,6 +375,14 @@ func migrateReviewExportCompletedIndex(ctx context.Context, db *DB) error {
 	// Export's ORDER BY and cursor must use the same normalized expression.
 	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_reviews_export_completed
 		ON reviews(`+sqliteNormalizedTimestampExpr("created_at")+`, uuid)`)
+	return err
+}
+
+func migrateCIPanelPostedIndex(ctx context.Context, db *DB) error {
+	// The CI metrics export's ORDER BY and cursor must use the same normalized
+	// expression.
+	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ci_panels_posted
+		ON ci_pr_panels(`+sqliteNormalizedTimestampExpr("posted_at")+`, id) WHERE posted_at IS NOT NULL`)
 	return err
 }
 
