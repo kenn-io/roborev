@@ -114,7 +114,7 @@ type = "beads"
 | `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail) |
 | `review.failed` | A review job fails after exhausting retries (agent error, timeout, etc.) |
 | `review.canceled` | A queued or running review is canceled |
-| `review.closed` | A review is marked closed |
+| `review.closed` | A review is marked closed, by you or by [`auto_close_passing_reviews`](/docs/configuration/#auto-close-passing-reviews) |
 | `review.reopened` | A closed review is reopened |
 | `review.commented` | A comment is added to a job or commit |
 | `review.*` | Wildcard: matches any `review.` event |
@@ -126,6 +126,13 @@ errored out). For terminal notifications only, configure separate
 canceled, closed, reopened, and commented events, which is useful for webhooks
 and built-ins that ignore irrelevant event types internally. The stream-only
 `review.updated` event does not invoke hooks.
+
+When `auto_close_passing_reviews` closes a passing review, `review.closed` fires
+right after `review.completed`. The two hooks run concurrently, so the
+`review.closed` hook can finish first. If your hook mirrors review state
+elsewhere, don't rely on the order hooks finish in: run
+`roborev show --job {job_id} --json` and read the review's current `closed`
+value.
 
 When panel members produce no usable output, the synthesis parent fails without
 running an agent. Its terminal event still updates CI and stream subscribers,
@@ -458,8 +465,10 @@ command = "test {verdict} = P && ~/hooks/on-pass.sh {job_id} || ~/hooks/on-fail.
 
 ## Behavior
 
-- Hooks run **asynchronously** from an ordered queue without dropping review
-    bursts and never block the review pipeline
+- Hooks run **asynchronously** without dropping review bursts and never block the
+    review pipeline
+- Hooks start in event order but run **concurrently**, so they may finish in any
+    order
 - Hook errors are **logged** to the daemon log but never cause a review to fail
 - Each hook's working directory is set to the **repo path**, so repo-relative
     commands work
