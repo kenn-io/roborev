@@ -315,7 +315,6 @@ func TestWaitMultipleJobIDs(t *testing.T) {
 }
 
 func TestWaitMultipleSkippedJobs(t *testing.T) {
-	setupFastPolling(t)
 	newWaitEnv(t, newMultiJobMockHandler(map[int64]mockJobResult{
 		10: {job: storage.ReviewJob{ID: 10, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
 		20: {job: storage.ReviewJob{ID: 20, Status: storage.JobStatusSkipped, SkipReason: "excluded files"}},
