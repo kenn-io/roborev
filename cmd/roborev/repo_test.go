@@ -21,13 +21,11 @@ import (
 )
 
 func TestRepoLinkedWorktreePaths(t *testing.T) {
-	repo := newTestGitRepo(t)
-	repo.CommitFile("file.txt", "content", "initial")
-	worktree := filepath.Join(t.TempDir(), "linked")
-	repo.Run("worktree", "add", "--detach", worktree)
+	repo, worktree := setupWorktree(t)
 	chdir(t, worktree)
 
 	assertPath(t, resolveRepoIdentifier(t.Context(), "."), repo.Dir)
+	assertPath(t, resolveRepoIdentifier(t.Context(), worktree), worktree)
 	target, err := resolveMoveTargetPath(t.Context(), ".")
 	require.NoError(t, err)
 	assert.Equal(t, filepath.ToSlash(repo.Dir), target)
@@ -35,7 +33,10 @@ func TestRepoLinkedWorktreePaths(t *testing.T) {
 
 func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {
 	dir := t.TempDir()
-	_, err := resolveMoveTargetPath(t.Context(), filepath.Join(dir, "missing"))
+	_, err := resolveMoveTargetPath(t.Context(), dir)
+	require.Error(t, err)
+
+	_, err = resolveMoveTargetPath(t.Context(), filepath.Join(dir, "missing"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	file := filepath.Join(dir, "file")
@@ -162,7 +163,7 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 	for _, action := range []string{"list", "show", "rename", "move", "delete", "merge"} {
 		t.Run(action, func(t *testing.T) {
 			root := filepath.ToSlash(t.TempDir())
-			newPath := filepath.ToSlash(t.TempDir())
+			newPath := filepath.ToSlash(newTestGitRepo(t).Dir)
 			source := map[string]any{"id": 11, "name": "source", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}
 			target := map[string]any{"id": 22, "name": "target", "root_path": newPath, "created_at": "2026-01-01T00:00:00Z"}
 			var calls []string
@@ -428,7 +429,7 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 	}{
 		{"show", []string{"show", "widgets"}},
 		{"rename", []string{"rename", "widgets", "friendly"}},
-		{"move", []string{"move", "widgets", t.TempDir()}},
+		{"move", []string{"move", "widgets", newTestGitRepo(t).Dir}},
 		{"delete", []string{"delete", "--yes", "--cascade", "widgets"}},
 		{"merge source", []string{"merge", "--yes", "widgets", "unique"}},
 		{"merge target", []string{"merge", "--yes", "unique", "widgets"}},

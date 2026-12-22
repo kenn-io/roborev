@@ -51,7 +51,11 @@ func resolvePathToGitRoot(ctx context.Context, path string) string {
 		return path
 	}
 
-	repoRoot, err := gitrepo.MainRoot(ctx, absPath)
+	root := gitrepo.Root
+	if path == "." {
+		root = gitrepo.MainRoot
+	}
+	repoRoot, err := root(ctx, absPath)
 	if err != nil {
 		// Not a git repo or git error, fall back to absolute path
 		return absPath
@@ -382,7 +386,8 @@ func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("new repository path %q is not a directory", abs)
 	}
-	return filepath.ToSlash(resolvePathToGitRoot(ctx, abs)), nil
+	root, err := gitrepo.MainRoot(ctx, abs)
+	return filepath.ToSlash(root), err
 }
 
 func repoDeleteCmd() *cobra.Command {
