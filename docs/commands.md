@@ -1115,7 +1115,7 @@ See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 
 ## Consolidating Reviews
 
-`analyze --branch` and `compact --branch` check the named branch against `excluded_branches`, and `compact --all-branches` skips reviews from each excluded branch.
+`analyze --branch` checks the named branch against `excluded_branches`. `compact` skips excluded target branches, including in dry runs. By default it uses the current branch, with `--branch` it uses the named branch, and with `--all-branches` it uses each review’s branch.
 
 ```bash
 roborev job compact                              # Enqueue consolidation (background)

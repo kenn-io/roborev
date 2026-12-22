@@ -700,6 +700,13 @@ func TestEnqueueAnalysisJobBranchName(t *testing.T) {
 		assert.Equal(t, "test-current", *gotBranch, "expected branch 'test-current'")
 	})
 
+	t.Run("full local ref uses short branch name", func(t *testing.T) {
+		ts, gotBranch := captureBranch(t)
+		_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, ts.URL), repo.Dir, "prompt", "", "refactor", nil, analyzeOptions{branch: "refs/heads/topic/foo"})
+		require.NoError(t, err)
+		assert.Equal(t, "topic/foo", *gotBranch)
+	})
+
 	t.Run("named branch overrides current branch", func(t *testing.T) {
 		ts, gotBranch := captureBranch(t)
 

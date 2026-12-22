@@ -354,20 +354,25 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 		return nil
 	}
 
-	if opts.allBranches {
-		if cfg, err := config.LoadRepoConfig(roots.worktreeRoot); err == nil && cfg != nil {
-			jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
-				if job.Branch == "" || !slices.Contains(cfg.ExcludedBranches, job.Branch) {
-					return false
-				}
-				if !opts.quiet {
-					cmd.Printf("Skipping job %d: branch %q is excluded\n", job.ID, job.Branch)
-				}
-				return true
-			})
-			if len(jobs) == 0 {
-				return nil
+	compactBranch := func(job *storage.ReviewJob) string {
+		if opts.allBranches {
+			return job.Branch
+		}
+		return branchFilter
+	}
+	if cfg, err := config.LoadRepoConfig(roots.worktreeRoot); err == nil && cfg != nil {
+		jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
+			branch := compactBranch(&job)
+			if branch == "" || !slices.Contains(cfg.ExcludedBranches, branch) {
+				return false
 			}
+			if !opts.quiet {
+				cmd.Printf("Skipping job %d: branch %q is excluded\n", job.ID, branch)
+			}
+			return true
+		})
+		if len(jobs) == 0 {
+			return nil
 		}
 	}
 
@@ -414,10 +419,7 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 				}
 				continue
 			}
-			lineage := branchFilter
-			if opts.allBranches {
-				lineage = jr.job.Branch
-			}
+			lineage := compactBranch(jr.job)
 			idx, ok := groupIndex[lineage]
 			if !ok {
 				idx = len(groups)

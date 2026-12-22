@@ -347,6 +347,29 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	})
 }
 
+func TestCompactExcludedTarget(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.SetHeadBranch("main")
+	repo.CommitFile(".roborev.toml", `excluded_branches = ["main", "topic"]`, "exclude targets")
+	chdir(t, repo.Dir)
+	verdict := "F"
+	_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{
+		{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict},
+		{ID: 2, JobType: storage.JobTypeReview, GitRef: "HEAD", Branch: "topic", Verdict: &verdict},
+	}).Build()
+	for _, opts := range []compactOptions{{dryRun: true}, {branch: "topic"}, {}, {branch: "topic", dryRun: true}} {
+		cmd := &cobra.Command{}
+		var output bytes.Buffer
+		cmd.SetOut(&output)
+		require.NoError(t, runCompact(cmd, opts))
+		if opts.branch == "" {
+			assert.Contains(t, output.String(), `Skipping job 1: branch "main" is excluded`)
+		} else {
+			assert.Contains(t, output.String(), `Skipping job 2: branch "topic" is excluded`)
+		}
+	}
+}
+
 func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
