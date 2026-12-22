@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -167,6 +168,19 @@ Examples:
 				return nil // Intentional skip, exit 0
 			}
 
+			if len(args) > 2 {
+				return usageErr(cmd, fmt.Errorf("review takes at most two commits (to review a range, use roborev review <start> <end>; both ends are included)"))
+			}
+			if dirty && len(args) > 0 {
+				return usageErr(cmd, fmt.Errorf("cannot specify commits with --dirty"))
+			}
+			if cmd.Flags().Changed("since") && since == "" {
+				return usageErr(cmd, fmt.Errorf("--since requires a commit"))
+			}
+			if cmd.Flags().Changed("branch") && branch == "" {
+				return usageErr(cmd, fmt.Errorf("--branch= requires a branch name (to review the current branch, use --branch)"))
+			}
+
 			// Validate mutually exclusive options
 			if branch != "" && dirty {
 				return usageErr(cmd, fmt.Errorf("cannot use --branch with --dirty"))
@@ -205,6 +219,31 @@ Examples:
 				reviewType = canonical[0]
 			}
 
+			if slices.Contains(args, "") {
+				return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
+			}
+			gitRef := sha
+			switch len(args) {
+			case 1:
+				gitRef = args[0]
+			case 2:
+				// Include the first commit by starting at its parent.
+				gitRef = args[0] + "^.." + args[1]
+			}
+			if strings.Contains(gitRef, "..") {
+				// Leave unresolved ranges (such as a root commit's missing parent) to the review backend.
+				if frozen, err := freezeReviewRef(ctx, root, gitRef); err == nil {
+					commits, err := git.GetRangeCommitsCtx(ctx, root, frozen)
+					if err != nil {
+						return err
+					}
+					if len(commits) == 0 {
+						return usageErr(cmd, fmt.Errorf("no commits in range %s (pass the older commit first)", gitRef))
+					}
+					gitRef = frozen
+				}
+			}
+
 			// Auto-install/upgrade hooks when running from CLI
 			// (not when called from a hook via --quiet).
 			// Runs after validation so invalid args don't
@@ -220,7 +259,6 @@ Examples:
 				}
 			}
 
-			var gitRef string
 			var diffContent string
 			var dirtyFiles []string
 
@@ -363,14 +401,6 @@ Examples:
 				}
 
 				gitRef = "dirty"
-			} else if len(args) >= 2 {
-				// Range: START END -> START^..END (inclusive)
-				gitRef = args[0] + "^.." + args[1]
-			} else if len(args) == 1 {
-				// Single commit
-				gitRef = args[0]
-			} else {
-				gitRef = sha
 			}
 
 			// Get branch name for tracking. When --branch=<name> targets

@@ -694,6 +694,28 @@ func TestReviewFastFlag(t *testing.T) {
 	})
 }
 
+func TestReviewInclusiveEndpoints(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	reqCh := mockEnqueue(t, mux)
+	first := repo.CommitFile("one", "one", "first")
+	second := repo.CommitFile("two", "two", "second")
+	third := repo.CommitFile("three", "three", "third")
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"HEAD~2", "HEAD"}, "HEAD~2^..HEAD"},
+		{[]string{"HEAD~1", "HEAD"}, first + ".." + third},
+		{[]string{"HEAD", "HEAD"}, second + ".." + third},
+		{[]string{"HEAD~1..HEAD"}, second + ".." + third},
+	} {
+		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir, "--quiet"}, tc.args...)...)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, (<-reqCh).GitRef)
+	}
+}
+
 func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 
@@ -705,8 +727,27 @@ func TestReviewInvalidArgsNoSideEffects(t *testing.T) {
 
 	hooksDir := filepath.Join(repo.Dir, ".git", "hooks")
 
-	_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch", "--dirty")
-	require.ErrorContains(t, err, "cannot use --branch with --dirty")
+	repo.CommitFile("one", "one", "first")
+	repo.CommitFile("two", "two", "second")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--branch", "--dirty"}, "cannot use --branch with --dirty"},
+		{[]string{"HEAD", "HEAD", "missing"}, "<start> <end>"},
+		{[]string{"--dirty", "HEAD"}, "cannot specify commits with --dirty"},
+		{[]string{"--since="}, "--since requires a commit"},
+		{[]string{"--branch="}, "--branch= requires a branch name"},
+		{[]string{"HEAD~1", ""}, "commit argument cannot be empty"},
+		{[]string{"--local", "", "HEAD"}, "commit argument cannot be empty"},
+		{[]string{""}, "commit argument cannot be empty"},
+		{[]string{"HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
+		{[]string{"--sha=HEAD..HEAD~1"}, "no commits in range HEAD..HEAD~1"},
+		{[]string{"HEAD", "HEAD~1"}, "no commits in range HEAD^..HEAD~1"},
+	} {
+		_, _, err := executeReviewCmd(append([]string{"--repo", repo.Dir}, tc.args...)...)
+		require.ErrorContains(t, err, tc.want)
+	}
 
 	for _, name := range []string{"post-commit", "post-rewrite"} {
 		_, statErr := os.Stat(
