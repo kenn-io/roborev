@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -64,9 +65,10 @@ func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 }
 
 func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
+	var daemonHit atomic.Bool
 	NewMockDaemon(t, MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
-			assert.Fail(t, "empty cursor reached the daemon")
+			daemonHit.Store(true)
 			writeCIMetricsTestPage(t, w, false, new("cursor-1"), []map[string]any{})
 		}},
 	})
@@ -83,6 +85,7 @@ func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
 		assert.Contains(t, diagnostics.String(), "invalid export cursor")
 		assert.Empty(t, out.String())
 	}
+	assert.False(t, daemonHit.Load(), "empty cursor reached the daemon")
 }
 
 func TestExportCIMetricsCmdLegacyFlagSetsQueryParam(t *testing.T) {

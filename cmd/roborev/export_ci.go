@@ -60,8 +60,8 @@ from before the database's first panel activity, grouped per
 an ongoing feed. Legacy cursors cannot be resumed against a non-legacy
 export, or vice versa.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
-				return errors.New("invalid export cursor: empty value")
+			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
+				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
 			if err := validateExportCIMetricsOpts(opts, limitSet); err != nil {
@@ -87,6 +87,15 @@ export, or vice versa.`),
 	cmd.Flags().BoolVar(&opts.legacy, "legacy", false,
 		"export the frozen pre-panel CI era (grouped review jobs) instead of panel runs; for one-time backfill")
 	return cmd
+}
+
+// rejectEmptyExportCursor stops an explicit empty --cursor, such as one read
+// from an empty checkpoint file, from exporting the full history.
+func rejectEmptyExportCursor(cmd *cobra.Command, cursor string) error {
+	if cursor == "" && cmd.Flags().Changed("cursor") {
+		return errors.New("invalid export cursor: empty value")
+	}
+	return nil
 }
 
 func validateExportCIMetricsOpts(opts exportCIMetricsOpts, limitSet bool) error {

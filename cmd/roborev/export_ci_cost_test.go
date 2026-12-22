@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -200,9 +201,10 @@ func TestExportCICostCmdValidatesOptions(t *testing.T) {
 }
 
 func TestExportCICostCmdRejectsEmptyCursor(t *testing.T) {
+	var daemonHit atomic.Bool
 	NewMockDaemon(t, MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
-			assert.Fail(t, "empty cursor reached the daemon")
+			daemonHit.Store(true)
 			writeCICostTestPage(t, w, false, new("cursor-1"), []map[string]any{})
 		}},
 	})
@@ -219,6 +221,7 @@ func TestExportCICostCmdRejectsEmptyCursor(t *testing.T) {
 		assert.Contains(t, diagnostics.String(), "invalid export cursor")
 		assert.Empty(t, out.String())
 	}
+	assert.False(t, daemonHit.Load(), "empty cursor reached the daemon")
 }
 
 func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {

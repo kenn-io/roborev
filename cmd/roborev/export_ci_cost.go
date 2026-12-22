@@ -54,8 +54,8 @@ Use --legacy to export eligible jobs from the frozen pre-panel CI era. The
 same structural grouping used by ci-metrics identifies historical CI units.
 Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
-				return errors.New("invalid export cursor: empty value")
+			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
+				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
 			if err := validateExportCICostOpts(opts, limitSet); err != nil {
