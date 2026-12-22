@@ -491,13 +491,6 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	if err != nil {
 		return nil, fmt.Errorf("snapshot before fix: %w", err)
 	}
-	snapshotAfter := func() (map[string]string, error) {
-		after, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot)
-		if err != nil {
-			fmt.Fprintf(out, "\nWarning: snapshot after fix: %v\n", err)
-		}
-		return after, err
-	}
 
 	var switchHead string
 	run := func(a agent.Agent, objective, prompt string) (string, error) {
@@ -522,9 +515,26 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		return nil, fmt.Errorf("fix agent failed: %w", agentErr)
 	}
 
-	after, err := snapshotAfter()
+	snapshotAfter := func() (map[string]string, string, error) {
+		sha, committed := detectNewCommit(ctx, params.RepoRoot, headBefore)
+		if committed && sha != switchHead {
+			return nil, sha, nil
+		}
+		after, err := git.SnapshotDirtyFiles(ctx, params.RepoRoot)
+		if err != nil {
+			if committed {
+				params.Enqueue(sha)
+			}
+			return nil, "", fmt.Errorf("snapshot after fix: %w", err)
+		}
+		return after, sha, nil
+	}
+	after, sha, err := snapshotAfter()
+	if err != nil {
+		return nil, err
+	}
 	changed := agentChangedFiles(before, after)
-	if sha, ok := detectNewCommit(ctx, params.RepoRoot, headBefore); ok {
+	if sha != "" {
 		if sha != switchHead || len(changed) == 0 {
 			return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 		}
@@ -533,8 +543,8 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		headBefore = sha
 	}
 
-	if headBefore == "" || err != nil || len(changed) == 0 {
-		return &fixJobResult{AgentOutput: agentOutput, NoChanges: err == nil && maps.Equal(before, after)}, nil
+	if headBefore == "" || len(changed) == 0 {
+		return &fixJobResult{AgentOutput: agentOutput, NoChanges: maps.Equal(before, after)}, nil
 	}
 
 	fmt.Fprint(out, "\nNo commit was created. Re-running agent with commit instructions...\n\n")
@@ -579,13 +589,14 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		}
 		fmt.Fprintf(out, "Warning: commit agent failed: %v\n", retryErr)
 	}
-	if sha, ok := detectNewCommit(ctx, params.RepoRoot, headBefore); ok {
+	after, sha, err = snapshotAfter()
+	if err != nil {
+		return nil, err
+	}
+	if sha != "" {
 		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
 	}
-
-	// Still no commit - report whether changes remain
-	after, err = snapshotAfter()
-	return &fixJobResult{AgentOutput: agentOutput, NoChanges: err == nil && maps.Equal(before, after)}, nil
+	return &fixJobResult{AgentOutput: agentOutput, NoChanges: maps.Equal(before, after)}, nil
 }
 
 // resolveFixModel determines the model for a fix operation, skipping

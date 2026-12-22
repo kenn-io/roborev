@@ -2037,6 +2037,44 @@ func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
 
 // If a commit retry replaces the initial fix report, the persisted outcome can
 // lose the agent's fixed/skipped disposition.
+func TestFixJobDirect_SnapshotFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		retry, handoff bool
+	}{
+		{name: "after fix"},
+		{name: "after commit retry", retry: true},
+		{name: "after backup inherits a commit", handoff: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			var committed, queued string
+			calls := 0
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+				calls++
+				if calls == 1 && tc.retry {
+					return "", os.WriteFile(filepath.Join(repo.Dir, "fix.txt"), []byte("pending"), 0o644)
+				}
+				if calls == 1 && tc.handoff {
+					repo.Run("commit", "--allow-empty", "-m", "partial fix")
+					committed = repo.Run("rev-parse", "HEAD")
+					return "", errors.New("agent unavailable")
+				}
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "index"), []byte("invalid index"), 0o600))
+				return "done", nil
+			}}
+			params := fixJobParams{RepoRoot: repo.Dir, Agent: ag, Enqueue: func(sha string) { queued = sha }}
+			if tc.handoff {
+				params.Failover = func(error) (agent.Agent, io.Writer) { return ag, io.Discard }
+			}
+			result, err := fixJobDirect(t.Context(), params, "fix things")
+			require.ErrorContains(t, err, "snapshot after fix")
+			assert.Nil(t, result)
+			assert.Equal(t, committed, queued)
+		})
+	}
+}
+
 func TestFixJobDirect_RetryPreservesInitialAndFinalAgentOutput(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
 	calls := 0
