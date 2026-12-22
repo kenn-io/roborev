@@ -1019,13 +1019,15 @@ func (h *ciPollerHarness) panelRetiredAt(t *testing.T, id int64) bool {
 // TestPostPanelRunDefers covers member failures that schedule another attempt
 // instead of posting: the status stays pending and the panel is retired.
 func TestPostPanelRunDefers(t *testing.T) {
+	const outageDesc = "Review pending — provider unavailable, retrying"
 	for _, tc := range []struct {
 		name, agent, memberErr, wantClass string
 		wantGenuineStreak                 int
+		wantDesc                          string
 	}{
-		{"transient", "test", reviewpkg.OutageErrorPrefix + "429 Too Many Requests", "transient", 0},
-		{"quota only", "codex", reviewpkg.QuotaErrorPrefix + "agent codex quota cooldown active", "transient", 0},
-		{"genuine", "test", "bad model config", "genuine", 1},
+		{"transient", "test", reviewpkg.OutageErrorPrefix + "429 Too Many Requests", "transient", 0, outageDesc},
+		{"quota only", "codex", reviewpkg.QuotaErrorPrefix + "agent codex quota cooldown active", "transient", 0, outageDesc},
+		{"genuine", "test", "bad model config", "genuine", 1, "Review failed, retrying; see the daemon log"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -1047,6 +1049,7 @@ func TestPostPanelRunDefers(t *testing.T) {
 			assert.Empty(*comments, "a deferred panel posts no comment")
 			require.Len(t, *statuses, 1)
 			assert.Equal("pending", (*statuses)[0].State, "a deferred panel is pending, never failure")
+			assert.Equal(tc.wantDesc, (*statuses)[0].Desc)
 			assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
 			assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired from the active set")
 
