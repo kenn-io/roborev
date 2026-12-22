@@ -113,7 +113,7 @@ jobs:
   api:
     needs: go-changes
     if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -144,7 +144,7 @@ jobs:
   api-breaking:
     needs: go-changes
     if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.go-changes.outputs.changed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -163,7 +163,7 @@ jobs:
   web:
     needs: go-changes
     if: needs.go-changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 31
     steps:
       - uses: actions/checkout@v7.0.1
@@ -238,7 +238,7 @@ jobs:
   release-image:
     needs: go-changes
     if: github.event_name == 'workflow_dispatch' || needs.go-changes.outputs.image == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       VERSION: v0.0.0-snapshot
@@ -341,37 +341,45 @@ jobs:
         include:
           - os: ubuntu-latest
             runner: ubuntu-latest
+            queue-runner: namespace-profile-linux-4cpu
           - os: macos-latest
             runner: macos-latest
+            queue-runner: namespace-profile-mac-6cpu
           - os: windows-latest
             runner: windows-2025
+            queue-runner: namespace-profile-windows-4cpu
             shard: windows-remaining
           - os: windows-latest
             runner: windows-2025
+            queue-runner: namespace-profile-windows-4cpu
             shard: windows-daemon-a-f
             package: ./internal/daemon
             pattern: &daemon-a-f '^(Test([A-F]|[^A-Z]|$)|Example|Fuzz)'
           - os: windows-latest
             runner: windows-2025
+            queue-runner: namespace-profile-windows-4cpu
             shard: windows-daemon-g-m-t-z
             package: ./internal/daemon
             pattern: &daemon-g-m-t-z '^Test[G-MT-Z]'
           - os: windows-latest
             runner: windows-2025
+            queue-runner: namespace-profile-windows-4cpu
             shard: windows-daemon-n-s
             package: ./internal/daemon
             pattern: &daemon-n-s '^Test[N-S]'
           - os: windows-latest
             runner: windows-2025
+            queue-runner: namespace-profile-windows-4cpu
             shard: windows-cli-other
             package: ./cmd/roborev
             skip: &cli-refine '^TestRefine'
           - os: windows-latest
             runner: windows-2025
+            queue-runner: namespace-profile-windows-4cpu
             shard: windows-cli-refine
             package: ./cmd/roborev
             pattern: *cli-refine
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.queue-runner || matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -547,7 +555,7 @@ jobs:
             pattern: *daemon-g-m-t-z
           - name: n-s
             pattern: *daemon-n-s
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
@@ -593,7 +601,7 @@ jobs:
   coverage:
     needs: go-changes
     if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
@@ -648,7 +656,7 @@ jobs:
   integration:
     needs: go-changes
     if: needs.go-changes.outputs.changed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v7.0.1
@@ -722,7 +730,7 @@ jobs:
   lint:
     needs: go-changes
     if: needs.go-changes.outputs.lint == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
