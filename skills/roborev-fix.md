@@ -17,6 +17,11 @@ context or a handoff. Ask for IDs only when that original set is unavailable.
 It never runs `roborev fix --open`, `roborev fix --list`, or another discovery
 command.
 
+Completed `roborev analyze` jobs have no verdict but are actionable, as they are
+for `roborev fix`. The agent also accepts worthwhile improvements from them, such
+as a refactor, without requiring a defect. Passing reviews, and reviews that
+ended without a verdict, are skipped.
+
 For every selected review, the agent:
 
 1. Fetches the review with `roborev job show --job <id> --json`.

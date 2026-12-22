@@ -11,9 +11,13 @@ If a required MCP tool is unavailable, report the connection error and stop.
    branch using Git. Call `roborev_list_repos` to find its tracked `root_path`,
    then `roborev_list_jobs` with `repo_path`, `branch`, and `closed: false`.
    Follow `next_cursor` until all pages are read. Select completed failing
-   review, range, or dirty jobs. Use synthesis parents for panels, excluding member jobs. Fetch
+   review, range, or dirty jobs, plus completed `task` jobs that may be
+   analysis jobs. Use synthesis parents for panels, excluding member jobs. Fetch
    each candidate with `roborev_get_review` and `roborev_list_comments`.
-3. MCP verdicts are `pass`, `fail`, or empty. Skip passing or unfinished reviews.
+3. MCP verdicts are `pass`, `fail`, or empty. A completed analysis job is
+   actionable with an empty verdict: `job.job_type` is `task` and `output`
+   starts with `## <job.git_ref> Analysis`. Read its findings from `output`. Skip passing or unfinished reviews and any other job
+   with an empty verdict.
    Skip failed panels with all finding counts at zero, even for explicit IDs.
    Leave them open without commenting and tell the user to press `r` on the panel in `roborev tui`.
    If an explicitly supplied review is closed, ask before proceeding. Respect
@@ -47,6 +51,13 @@ If a required MCP tool is unavailable, report the connection error and stop.
    - **Ask**: outside the current task, unclear in scope, or the fix adds an
      endpoint, schema, config option, workflow, state machine, or more than
      about 30 changed lines. Record your recommendation.
+
+   Analysis findings are often improvements, such as a refactor, rather than
+   defects. The user asked for that kind of improvement, so mark one Fix when
+   it is accurate and worth its cost, without requiring a defect or a failing
+   test first. Preserve behavior in a refactor, and do not mark it Ask for its
+   line count alone. Leave out the severity in comments when the output gives
+   none.
 
    For Invalid and Decline, cite `file:line` plus what that code does, or the
    exact command you ran plus the line of output that disproves the finding.
