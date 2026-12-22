@@ -9,6 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+
+	"go.kenn.io/roborev/internal/git"
 )
 
 func waitCmd() *cobra.Command {
@@ -99,7 +101,7 @@ Examples:
 				} else {
 					// Try to resolve as git ref first (handles numeric SHAs like "123456")
 					if repoRoot, err := gitrepo.Root(ctx, "."); err == nil {
-						if _, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
+						if _, err := git.ResolveCommitCtx(ctx, repoRoot, arg); err == nil {
 							ref = arg
 						}
 					}
@@ -120,7 +122,7 @@ Examples:
 			var sha string
 			if ref != "" {
 				repoRoot, _ := gitrepo.Root(ctx, ".")
-				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
+				resolved, err := git.ResolveCommitCtx(ctx, repoRoot, ref)
 				if err != nil {
 					return withHint(invalidValue(fmt.Errorf("invalid git ref: %s", ref)), "check the ref and commit first if the repository has no commits, or pass a job ID: roborev wait --job 42")
 				}
@@ -208,7 +210,7 @@ func waitMultiple(
 			// Try git ref first
 			var sha string
 			if repoRoot != "" {
-				if s, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
+				if s, err := git.ResolveCommitCtx(ctx, repoRoot, arg); err == nil {
 					sha = s
 				}
 			}

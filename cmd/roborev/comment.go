@@ -17,6 +17,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -81,7 +82,7 @@ Examples:
 				// Auto-detect: try git object first, then job ID
 				// A numeric string could be either - check if it resolves as a git object first
 				if root, err := gitrepo.Root(ctx, "."); err == nil {
-					if resolved, err := gitrepo.Resolve(ctx, root, ref); err == nil {
+					if resolved, err := git.ResolveCommitCtx(ctx, root, ref); err == nil {
 						sha = resolved
 					}
 				}

@@ -921,6 +921,11 @@ func TestOpenEnqueueMetadataReaderGoGitUsesWorktreeRootAndBranch(t *testing.T) {
 	head, err := reader.Resolve("HEAD")
 	require.NoError(t, err)
 	assert.Equal(strings.TrimSpace(wt.Run("rev-parse", "HEAD")), head)
+
+	wt.Run("tag", "-a", "v1", "-m", "release")
+	tagCommit, err := reader.Resolve("v1")
+	require.NoError(t, err)
+	assert.Equal(head, tagCommit)
 }
 
 func TestOpenEnqueueMetadataReaderFallsBackWhenGoGitOpenFails(t *testing.T) {
