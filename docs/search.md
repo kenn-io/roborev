@@ -128,10 +128,11 @@ document. Repeated updates to the same job coalesce. Embedding backfill
 continues without rereading unchanged review history between batches. Pulls from
 PostgreSQL sync refresh only the changed reviews right away.
 
-Changes that span multiple jobs, such as commit-level comments and repository
-remaps, still request a full scan. The periodic sweep also picks up missed
-events. Job updates do not postpone that sweep. Synced reviews can import
-vectors from another machine; see
+Changes that span multiple jobs, such as commit-level comments, repository
+remaps, and repository merges, refresh the jobs recorded in that log right away,
+without a full scan. The periodic sweep also picks up missed events. Job updates
+do not postpone that sweep. Synced reviews can import vectors from another
+machine; see
 [Shared vectors across synced machines](#shared-vectors-across-synced-machines).
 
 Lexical rows become available as mirror pages commit. A first embedding
