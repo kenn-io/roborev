@@ -4394,6 +4394,22 @@ func TestProcessJob_FixStoreFailureRetries(t *testing.T) {
 	assert.Equal(t, 1, retried.RetryCount)
 }
 
+func TestReviewTimeoutUsesLinkedWorktree(t *testing.T) {
+	tc := newWorkerTestContext(t, 1)
+	linked := filepath.Join(t.TempDir(), "linked")
+	tc.GitRepo.RunGit("worktree", "add", "--detach", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, ".roborev.toml"), []byte("job_timeout_minutes = 2\n"), 0o600))
+	calls := 0
+	registerTimeoutAgents(t, &calls, "timeout-linked")
+	_, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: tc.Repo.ID, GitRef: testutil.GetHeadSHA(t, tc.TmpDir), Agent: "timeout-linked", WorktreePath: linked,
+	})
+	require.NoError(t, err)
+	claimed, err := tc.DB.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	assertTimeoutFailsOver(t, tc, claimed, "", &calls)
+}
+
 func TestReviewTimeoutFailsOverOnce(t *testing.T) {
 	for _, backup := range []string{"timeout-backup", ""} {
 		t.Run(fmt.Sprintf("backup=%q", backup), func(t *testing.T) {

@@ -1154,10 +1154,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 	// Get timeout from config (per-repo or global, default 30 minutes), then
 	// overlay any frozen panel-member timeout captured at enqueue time.
-	configRoot := job.RepoPath
-	if job.IsGoalReviewJob() {
-		configRoot = GoalReviewConfigRepoPath(job)
-	}
+	configRoot := GoalReviewConfigRepoPath(job)
 	var timeoutMinutes int
 	if hasSuppliedReviewSettings(job) {
 		timeoutMinutes = config.ResolveJobTimeoutFromConfig(nil, cfg)
