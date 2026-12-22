@@ -374,6 +374,7 @@ func agentLimitLabel(k agent.LimitKind) string {
 
 // fixJobParams configures a fixJobDirect operation.
 type fixJobParams struct {
+	Failover func(error) (agent.Agent, io.Writer)
 	RepoRoot string
 	Agent    agent.Agent
 	Output   io.Writer // agent streaming output (nil = discard)
@@ -384,6 +385,9 @@ type fixJobParams struct {
 	// Classify is the rate-limit classifier used for the commit-retry
 	// path. nil defaults to agent.ClassifyLimit. Tests inject a stub.
 	Classify agent.LimitClassifier
+	// Enqueue queues a review of a commit that the commit retry builds on.
+	// Required with Failover.
+	Enqueue func(sha string)
 }
 
 const (
@@ -476,6 +480,15 @@ func formatCommitScope(before map[string]string, changed []string) string {
 	return sb.String()
 }
 
+// cleanCheckoutHead returns HEAD, or "" if the checkout has uncommitted changes.
+func cleanCheckoutHead(ctx context.Context, repoRoot string) string {
+	if dirty, err := gitrepo.HasUncommittedChanges(ctx, repoRoot); err != nil || dirty {
+		return ""
+	}
+	head, _ := gitrepo.Resolve(ctx, repoRoot, "HEAD")
+	return head
+}
+
 // fixJobDirect runs the agent directly on the repo and detects commits.
 // If the agent leaves uncommitted changes, it retries with a commit prompt.
 func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*fixJobResult, error) {
@@ -495,40 +508,43 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		}
 		return after, err
 	}
-	headBefore, err := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD")
-	if err != nil {
-		// Only proceed if this is specifically an unborn HEAD (empty repo).
-		// Other errors (corrupt repo, permissions, non-git dir) should surface.
-		if !gitrepo.IsUnbornHead(ctx, params.RepoRoot) {
-			return nil, fmt.Errorf("resolve HEAD: %w", err)
+
+	var switchHead string // HEAD at the backup switch, if the checkout was clean
+	run := func(a agent.Agent, objective, prompt string) (string, error) {
+		result, err := params.runAgent(ctx, a, objective, prompt, out)
+		if err != nil && params.Failover != nil {
+			if backup, writer := params.Failover(err); backup != nil {
+				params.Agent, out, params.Failover = backup, writer, nil
+				switchHead = cleanCheckoutHead(ctx, params.RepoRoot)
+				return params.runAgent(ctx, backup, objective, prompt, out)
+			}
 		}
-		// Unborn HEAD (empty repo) - run agent and check outcome
-		agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
-		if agentErr != nil {
-			return nil, fmt.Errorf("fix agent failed: %w", agentErr)
-		}
-		// Check if the agent created the first commit
-		if headAfter, resolveErr := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD"); resolveErr == nil {
-			return &fixJobResult{CommitCreated: true, NewCommitSHA: headAfter, AgentOutput: agentOutput}, nil
-		}
-		// Still no commit - check working tree
-		after, err := snapshotAfter()
-		return &fixJobResult{AgentOutput: agentOutput, NoChanges: err == nil && maps.Equal(before, after)}, nil
+		return result, err
 	}
 
-	agentOutput, agentErr := params.runAgent(ctx, params.Agent, fixGoalObjective, fixPrompt, out)
+	headBefore, err := gitrepo.Resolve(ctx, params.RepoRoot, "HEAD")
+	if err != nil && !gitrepo.IsUnbornHead(ctx, params.RepoRoot) {
+		return nil, fmt.Errorf("resolve HEAD: %w", err)
+	}
+
+	agentOutput, agentErr := run(params.Agent, fixGoalObjective, fixPrompt)
 	if agentErr != nil {
 		return nil, fmt.Errorf("fix agent failed: %w", agentErr)
 	}
 
 	if sha, ok := detectNewCommit(ctx, params.RepoRoot, headBefore); ok {
-		return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
+		if dirty, _ := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot); sha != switchHead || !dirty {
+			return &fixJobResult{CommitCreated: true, NewCommitSHA: sha, AgentOutput: agentOutput}, nil
+		}
+		// The failed agent committed part of the fix and the backup left the rest.
+		params.Enqueue(sha)
+		headBefore = sha
 	}
 
 	// No commit - retry if there are uncommitted changes
 	after, err := snapshotAfter()
 	changed := agentChangedFiles(before, after)
-	if err != nil || len(changed) == 0 {
+	if headBefore == "" || err != nil || len(changed) == 0 {
 		return &fixJobResult{AgentOutput: agentOutput, NoChanges: err == nil && maps.Equal(before, after)}, nil
 	}
 
@@ -548,7 +564,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		}
 	}
 	commitPrompt := buildGenericCommitPromptWithMetadata(params.Metadata, params.FixGuidelines, formatCommitScope(before, changed))
-	retryOutput, retryErr := params.runAgent(ctx, retryAgent, commitGoalObjective, commitPrompt, out)
+	retryOutput, retryErr := run(retryAgent, commitGoalObjective, commitPrompt)
 	if retryReport := strings.TrimSpace(retryOutput); retryReport != "" {
 		if initialReport := strings.TrimSpace(agentOutput); initialReport != "" {
 			agentOutput = "Initial fix report:\n" + initialReport +
@@ -562,7 +578,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		// instead of being demoted to a warning — otherwise the fix
 		// loop keeps invoking the exhausted agent on every following
 		// job until the queue is empty.
-		cls := classifyFixAgentError(retryAgent, retryErr, params.Classify)
+		cls := classifyFixAgentError(params.Agent, retryErr, params.Classify)
 		if cls.Kind == agent.LimitKindQuota || cls.Kind == agent.LimitKindSession {
 			if !params.Goal {
 				warnUncommittedFixChanges(ctx, params.RepoRoot, "Warning: Changes were made but not committed. Please review and commit manually.", out)
@@ -606,33 +622,66 @@ func resolveFixModel(
 	), nil
 }
 
-// resolveFixAgent resolves and configures the agent for fix operations.
-func resolveFixAgent(repoPath string, opts fixOptions) (agent.Agent, error) {
+func reportAgentSwitch(out io.Writer, failed string, err error, backup string) {
+	fmt.Fprintf(out, "%s failed, switching to backup agent %s: %s\n", failed, backup, strings.TrimSpace(err.Error()))
+}
+
+func foregroundBackup(ctx context.Context, stderr io.Writer, r agent.WorkflowConfig, failed string) agent.Agent {
+	if ctx.Err() != nil || r.BackupAgent == "" || r.AgentMatches(failed, r.BackupAgent) {
+		return nil
+	}
+	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(r.RepoConfig, r.BackupAgent, r.GlobalConfig)
+	if err != nil {
+		fmt.Fprintf(stderr, "Warning: backup agent %s unavailable: %v\n", r.BackupAgent, err)
+		return nil
+	}
+	a = a.WithReasoning(agent.ParseReasoningLevel(r.Reasoning))
+	if model := r.ModelForSelectedAgent(a.Name(), ""); model != "" {
+		a = a.WithModel(model)
+	}
+	return a
+}
+
+func resolveFixWorkflow(repoPath string, opts fixOptions) (agent.WorkflowConfig, error) {
 	cfg, err := loadClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
+		return agent.WorkflowConfig{}, fmt.Errorf("load config: %w", err)
 	}
 
 	reasoning, err := config.ResolveFixReasoning(opts.reasoning, repoPath, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("resolve fix reasoning: %w", err)
+		return agent.WorkflowConfig{}, fmt.Errorf("resolve fix reasoning: %w", err)
 	}
 	if err := config.ValidateRepoConfig(repoPath); err != nil {
-		return nil, fmt.Errorf("resolve workflow config: %w", err)
+		return agent.WorkflowConfig{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
 
 	resolution, err := agent.ResolveWorkflowConfig(
 		opts.agentName, repoPath, cfg, "fix", reasoning,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("resolve workflow config: %w", err)
+		return agent.WorkflowConfig{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
 
+	return resolution, nil
+}
+
+// resolveFixAgent resolves and configures the agent for fix operations.
+func resolveFixAgent(repoPath string, opts fixOptions) (agent.Agent, error) {
+	resolution, err := resolveFixWorkflow(repoPath, opts)
+	if err != nil {
+		return nil, err
+	}
+	return buildFixAgent(resolution, opts)
+}
+
+func buildFixAgent(resolution agent.WorkflowConfig, opts fixOptions) (agent.Agent, error) {
+	cfg, reasoning := resolution.GlobalConfig, resolution.Reasoning
 	var backups []string
 	if opts.resumeSession == "" {
 		backups = append(backups, resolution.BackupAgent)
 	}
-	a, err := agent.GetPreferredOrBackupWithConfig(repoPath, resolution.PreferredAgent, cfg, backups...)
+	a, err := agent.GetPreferredOrBackupWithConfigFromConfig(resolution.RepoConfig, resolution.PreferredAgent, cfg, backups...)
 	if err != nil {
 		return nil, fmt.Errorf("get agent: %w", err)
 	}
@@ -1300,7 +1349,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		if planErr != nil {
 			return planErr
 		}
-		implementationPrompt, planErr = planFix(ctx, cmd, repoRoot, tracker.base, planningPrompt, implementationPrompt, []int64{jobID}, opts, fixCfg)
+		implementationPrompt, planErr = planFix(ctx, cmd, repoRoot, tracker, planningPrompt, implementationPrompt, []int64{jobID}, opts, fixCfg)
 		if planErr != nil {
 			return planErr
 		}
@@ -1356,27 +1405,54 @@ func runFixStep(
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", agentName)
 	}
 
-	underlying := io.Discard
+	var capture *agent.SessionCaptureWriter
 	var fmtr *streamfmt.Formatter
-	if !opts.quiet {
-		fmtr = streamfmt.New(
-			cmd.OutOrStdout(),
-			streamfmt.WriterIsTerminal(cmd.OutOrStdout()),
-			streamfmt.DecoderForAgent(agentName),
-		)
-		underlying = fmtr
+	startOutput := func() {
+		underlying := io.Discard
+		if !opts.quiet {
+			fmtr = streamfmt.New(
+				cmd.OutOrStdout(),
+				streamfmt.WriterIsTerminal(cmd.OutOrStdout()),
+				streamfmt.DecoderForAgent(agentName),
+			)
+			underlying = fmtr
+		}
+		capture = tracker.CaptureWriter(underlying)
+		p.Output = capture
 	}
-	capture := tracker.CaptureWriter(underlying)
-	p.Output = capture
+	flush := func() {
+		capture.Flush()
+		if fmtr != nil {
+			fmtr.Flush()
+		}
+	}
+	startOutput()
+	p.Failover = func(err error) (agent.Agent, io.Writer) {
+		backup := tracker.failover(ctx, opts, cmd.ErrOrStderr())
+		if backup == nil {
+			return nil, nil
+		}
+		flush()
+		if !opts.quiet {
+			reportAgentSwitch(cmd.OutOrStdout(), agentName, err, backup.Name())
+		}
+		p.Agent, agentName = backup, backup.Name()
+		startOutput()
+		return backup, capture
+	}
+	var enqueueFailed bool
+	p.Enqueue = func(sha string) {
+		if err := enqueueIfNeeded(ctx, addr, p.RepoRoot, sha); err != nil {
+			enqueueFailed = true
+			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\n", gitrepo.ShortSHA(sha), err)
+		}
+	}
 	p.Classify = opts.classify
 	p.Goal = opts.goal
 
 	result, err := fixJobDirect(ctx, p, fixPrompt)
 	// Flush capture FIRST so session extraction completes before reading SessionID.
-	capture.Flush()
-	if fmtr != nil {
-		fmtr.Flush()
-	}
+	flush()
 	if err != nil {
 		err = tracker.ResetAfterError(err)
 		// fixJobDirect already returns *agentLimitError for retry-path
@@ -1418,11 +1494,9 @@ func runFixStep(
 		if !opts.quiet {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if err := enqueueIfNeeded(ctx, addr, p.RepoRoot, result.NewCommitSHA); err != nil {
-			result.EnqueueFailed = true
-			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\n", gitrepo.ShortSHA(result.NewCommitSHA), err)
-		}
+		p.Enqueue(result.NewCommitSHA)
 	}
+	result.EnqueueFailed = enqueueFailed
 	return result, nil
 }
 
@@ -1658,6 +1732,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 		}
 
+		primary := tracker.base.Name()
 		var cleanupPrompt func()
 		fixPrompt := buildBatchFixPromptWithMetadata(batch, minSev, metadata, cfg.FixGuidelines)
 		if opts.plan || opts.planOnly {
@@ -1666,12 +1741,15 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			if planErr != nil {
 				return planErr
 			}
-			fixPrompt, planErr = planFix(ctx, cmd, roots.worktreeRoot, tracker.base, planningPrompt, fixPrompt, batchJobIDs, opts, cfg)
+			fixPrompt, planErr = planFix(ctx, cmd, roots.worktreeRoot, tracker, planningPrompt, fixPrompt, batchJobIDs, opts, cfg)
 			if planErr != nil {
 				return planErr
 			}
 			if opts.planOnly {
 				continue
+			}
+			if tracker.base.Name() != primary {
+				currentAgent, resuming = tracker.base, false
 			}
 			prepared, prepareErr := prompt.NewBuilderWithConfig(nil, cfg).ForRepo(roots.worktreeRoot, 0).Prepare(fixPrompt, prompt.SnapshotTarget{})
 			if prepareErr != nil {

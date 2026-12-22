@@ -558,10 +558,12 @@ func TestValidateRefineContext_RefusesLocalMainTrackingNonOriginUpstream(t *test
 	assert.Contains(t, err.Error(), "refusing to refine on main")
 }
 
-func TestCommitWithHookRetrySucceeds(t *testing.T) {
-	repo := testutil.InitTestRepo(t)
+func TestCommitWithHookRetryFailover(t *testing.T) {
+	for _, mode := range []string{"same branch", "changed branch"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := testutil.InitTestRepo(t)
 
-	repo.WriteNamedHook("pre-commit", `#!/bin/sh
+			repo.WriteNamedHook("pre-commit", `#!/bin/sh
 COUNT_FILE=".git/hook-count"
 COUNT=0
 if [ -f "$COUNT_FILE" ]; then
@@ -576,16 +578,42 @@ fi
 exit 0
 `)
 
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
-	testAgent := agent.NewTestAgent()
-	sha, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
-	require.NoError(t, err, "commitWithHookRetry should succeed: %v")
+			var failedPrompt string
+			primary := &agent.FakeAgent{ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				failedPrompt = prompt
+				if mode == "changed branch" {
+					repo.CheckoutNewBranch("other")
+				}
+				return "", fmt.Errorf("quota exceeded")
+			}}
+			var prompts []string
+			backup := &agent.FakeAgent{ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				prompts = append(prompts, prompt)
+				return "fixed", nil
+			}}
+			switches := 0
+			sha, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", primary, true, git.CommitOptions{}, func() agent.Agent {
+				switches++
+				return backup
+			})
+			if mode == "changed branch" {
+				require.ErrorContains(t, err, "aborting hook retry: HEAD was")
+				assert.Empty(t, prompts)
+				return
+			}
+			assert.Equal(t, 1, switches)
+			require.Len(t, prompts, 2)
+			assert.Equal(t, failedPrompt, prompts[0])
+			require.NoError(t, err, "commitWithHookRetry should succeed: %v")
 
-	require.NotEmpty(t, sha, "expected non-empty SHA")
+			require.NotEmpty(t, sha, "expected non-empty SHA")
 
-	commitSHA := repo.RevParse("HEAD")
-	assert.Equal(t, commitSHA, sha)
+			commitSHA := repo.RevParse("HEAD")
+			assert.Equal(t, commitSHA, sha)
+		})
+	}
 }
 
 func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
@@ -604,6 +632,7 @@ func TestCommitWithHookRetryUsesCommitOptions(t *testing.T) {
 			Author:    "Fix Author <fix@example.com>",
 			CoAuthors: []string{"Pair Reviewer <pair@example.com>"},
 		},
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -798,7 +827,7 @@ func requireCommitRefused(t *testing.T, repo *TestGitRepo, wantErr ...string) {
 		return "Changes:\n- no-op", nil
 	}}
 
-	_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", hookFixAgent, true, git.CommitOptions{})
+	_, err := commitWithHookRetry(t.Context(), repo.Dir, "test commit", hookFixAgent, true, git.CommitOptions{}, nil)
 
 	require.Error(t, err)
 	for _, want := range wantErr {
@@ -1008,7 +1037,7 @@ func TestCommitWithHookRetryExhausted(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("hello"), 0o644))
 
 	testAgent := agent.NewTestAgent()
-	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{})
+	_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", testAgent, true, git.CommitOptions{}, nil)
 	require.Error(t, err, "expected error after exhausting retries")
 	assert.Contains(t, err.Error(), "after 3 attempts")
 }
@@ -1035,7 +1064,7 @@ func TestCommitWithHookRetrySkipsNonHookError(t *testing.T) {
 			repo := testutil.InitTestRepo(t)
 			tc.setup(t, repo)
 
-			_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", agent.NewTestAgent(), true, git.CommitOptions{})
+			_, err := commitWithHookRetry(t.Context(), repo.Root, "test commit", agent.NewTestAgent(), true, git.CommitOptions{}, nil)
 
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "pre-commit hook failed")

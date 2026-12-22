@@ -4345,3 +4345,179 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 		})
 	}
 }
+
+func registerTestBackup(t *testing.T, a agent.Agent) {
+	t.Helper()
+	original, err := agent.Get("test")
+	require.NoError(t, err)
+	agent.Register(a)
+	t.Cleanup(func() { agent.Register(original) })
+}
+
+type modelRecordingBackup struct {
+	*agent.FakeAgent
+	model string
+}
+
+func (a *modelRecordingBackup) WithReasoning(agent.ReasoningLevel) agent.Agent { return a }
+func (a *modelRecordingBackup) WithModel(model string) agent.Agent {
+	a.model = model
+	return a
+}
+
+type resumableFixPrimary struct {
+	*agent.FakeAgent
+	session string
+}
+
+func (a *resumableFixPrimary) WithAgentic(bool) agent.Agent                   { return a }
+func (a *resumableFixPrimary) WithReasoning(agent.ReasoningLevel) agent.Agent { return a }
+func (a *resumableFixPrimary) WithSessionID(id string) agent.Agent {
+	a.session = id
+	return a
+}
+
+func TestFixBackupAgent(t *testing.T) {
+	for _, mode := range []string{"missing backup", "rewrite config", "primary committed", "batch", "commit retry fails", "partial commit", "both fail", "resume session", "cancel", "plan", "dirty plan"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			var queued []string
+			ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "High: missing cancellation", OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+				var req daemon.EnqueueRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				queued = append(queued, req.GitRef)
+				w.WriteHeader(http.StatusCreated)
+			}, OnJobs: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("git_ref") != "" {
+					writeJobs(w, nil)
+					return
+				}
+				writeJobs(w, []storage.ReviewJob{{ID: 7, Status: storage.JobStatusDone, Agent: "test"}, {ID: 8, Status: storage.JobStatusDone, Agent: "test"}})
+			}})
+			patchServerAddr(t, ts.URL)
+			cfg := `fix_backup_agent = "test"`
+			if mode == "missing backup" {
+				cfg = "fix_backup_agent = \"codex\"\ncodex_cmd = \"missing-backup\""
+			}
+			setupConfigEnv(t, cfg, "")
+			cmd, out := newTestCmd(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd.SetContext(ctx)
+			cmd.SetErr(out)
+			if mode == "primary committed" {
+				repo.WriteFiles(map[string]string{"notes.txt": "personal notes"})
+			}
+			var primary, backup []string
+			var partial string
+			a := &agent.FakeAgent{NameStr: "fix-primary", ReviewFn: func(_ context.Context, path, _, prompt string, _ io.Writer) (string, error) {
+				primary = append(primary, prompt)
+				switch mode {
+				case "rewrite config":
+					repo.WriteFiles(map[string]string{".roborev.toml": `fix_backup_agent = "missing-backup"`})
+				case "primary committed":
+					repo.Run("commit", "--allow-empty", "-m", "Completed fix")
+				case "partial commit":
+					repo.Run("commit", "--allow-empty", "-m", "Partial fix")
+					partial = repo.HeadSHA()
+				case "commit retry fails":
+					if len(primary) == 1 {
+						repo.WriteFiles(map[string]string{"pending": "edit"})
+						return "edited", nil
+					}
+				case "cancel":
+					cancel()
+				case "dirty plan":
+					require.NoError(t, os.WriteFile(filepath.Join(path, "unexpected"), []byte("edit"), 0o600))
+					return "invalid plan", nil
+				}
+				return "", errors.New("quota exceeded")
+			}}
+			resumed := &resumableFixPrimary{FakeAgent: a}
+			if mode == "resume session" {
+				agent.RegisterForTest(t, resumed)
+			} else {
+				agent.RegisterForTest(t, a)
+			}
+			b := &modelRecordingBackup{FakeAgent: &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, prompt string, _ io.Writer) (string, error) {
+				backup = append(backup, prompt)
+				if mode == "both fail" {
+					return "", errors.New("backup unavailable")
+				}
+				if mode == "plan" && len(backup) == 1 {
+					return "Check cancellation", nil
+				}
+				if mode == "primary committed" {
+					return "already fixed", nil
+				}
+				if mode == "partial commit" && len(backup) == 1 {
+					repo.WriteFiles(map[string]string{"pending": "edit"})
+					return "edited", nil
+				}
+				repo.Run("add", "-A")
+				repo.Run("commit", "--allow-empty", "-m", "Fix cancellation")
+				return "fixed", nil
+			}}}
+			registerTestBackup(t, b)
+			tracker := &fixSessionTracker{last: "primary-session"}
+			opts := fixOptions{agentName: a.Name(), plan: mode == "plan" || mode == "dirty plan"}
+			if mode == "rewrite config" {
+				opts.model = "primary-only"
+			}
+			if mode == "resume session" {
+				opts.resumeSession = "primary-session"
+				tracker.enabled, tracker.initial = true, true
+				tracker.last = opts.resumeSession
+			}
+			before := repo.HeadSHA()
+			if mode == "batch" {
+				roots := currentRepoRoots{worktreeRoot: repo.Dir, mainRepoRoot: repo.Dir}
+				require.NoError(t, processFixBatch(ctx, cmd, roots, []int64{7, 8}, 1, opts, tracker))
+				assert.Len(t, primary, 1)
+				assert.Len(t, backup, 2)
+				return
+			}
+			err := fixSingleJob(cmd, repo.Dir, 7, opts, tracker)
+			switch mode {
+			case "missing backup":
+				require.ErrorContains(t, err, "quota exceeded")
+				assert.Contains(t, out.String(), "backup agent codex unavailable")
+			case "both fail":
+				require.ErrorContains(t, err, "backup unavailable")
+				assert.Contains(t, out.String(), "from test")
+			case "resume session":
+				require.ErrorContains(t, err, "quota exceeded")
+				assert.Equal(t, opts.resumeSession, resumed.session)
+				assert.Empty(t, backup)
+			case "cancel", "dirty plan":
+				require.Error(t, err)
+				assert.Empty(t, backup)
+			default:
+				require.NoError(t, err)
+				require.NotEmpty(t, backup)
+				assert.Equal(t, primary[len(primary)-1], backup[0])
+				assert.NotEqual(t, before, repo.HeadSHA())
+				assert.EqualValues(t, 1, state.Closes())
+				assert.Empty(t, tracker.last)
+				assert.Contains(t, out.String(), "switching to backup agent test")
+				if mode == "rewrite config" {
+					assert.Empty(t, b.model)
+				}
+				if mode == "primary committed" {
+					require.Len(t, backup, 1)
+					assert.Equal(t, "?? notes.txt", repo.Run("status", "--porcelain"))
+				}
+				if mode == "partial commit" {
+					assert.Empty(t, repo.Run("status", "--porcelain"))
+					assert.Equal(t, []string{partial, repo.HeadSHA()}, queued)
+				}
+				if mode == "partial commit" || mode == "plan" {
+					require.Len(t, backup, 2)
+				}
+				if mode == "plan" {
+					assert.Contains(t, backup[1], "## Plan\n\nCheck cancellation")
+				}
+			}
+		})
+	}
+}

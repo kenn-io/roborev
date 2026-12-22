@@ -1155,6 +1155,13 @@ roborev can use a configured backup agent. This is useful when your primary
 agent has usage caps. For example, Codex plans often hit rate limits during
 heavy review sessions, so falling back to Claude Code keeps reviews flowing.
 
+If the primary agent fails while planning or making changes, `fix` and `refine`
+retry the step with the backup and use it for the rest of the run. With `fix`,
+the backup continues from any edits the primary left in your checkout.
+`refine` retries implementation in a clean worktree and repairs failed hooks
+in your checkout. `fix --resume-session` and `fix --goal`
+don't switch agents mid-run. After a switch, `--model` doesn't apply to the backup.
+
 An explicit Codex permission refusal uses the backup immediately, without
 retrying the denied request.
 
