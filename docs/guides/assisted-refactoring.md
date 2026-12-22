@@ -138,9 +138,7 @@ the review. This is a one-shot fix. For an iterative loop with re-review, see
 If the agent changes nothing, the review stays open and roborev adds a comment
 with the agent's report, such as why it couldn't find the code. The exception is
 when the agent reports that every finding is below the
-[minimum severity](#severity-filtering): roborev then closes the review. Start
-from a clean working tree, because roborev counts files that were already
-uncommitted as changes and closes the review.
+[minimum severity](#severity-filtering): roborev then closes the review.
 
 To require the fix agent to verify suggestions rather than apply them blindly,
 set global [`fix_guidelines`](/docs/configuration/#fix-guidelines). The policy
@@ -213,9 +211,9 @@ Or batch them into a single agent prompt for faster, more coordinated fixes:
 roborev fix --batch 42 43 44
 ```
 
-If the agent makes any changes, roborev closes every job in the batch. If it
-changes nothing, they all stay open, unless the agent reports that every finding
-is below the minimum severity.
+If the agent makes any changes, roborev closes every job in the batch, including
+jobs whose findings it skipped. If it changes nothing, they all stay open,
+unless the agent reports that every finding is below the minimum severity.
 
 ### Batch Analyze, Then Fix
 
