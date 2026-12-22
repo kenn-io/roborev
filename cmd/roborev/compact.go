@@ -64,10 +64,10 @@ branchless compact belongs to the whole repository, so 'roborev fix' finds it
 from any branch or detached HEAD. --limit counts reviews with usable findings
 across all of these jobs.
 
-Each branch's findings are checked against that branch's code, whichever branch
-you are on: the checkout that has the branch, including uncommitted changes, or
-the branch's last commit if no checkout has it. A branchless compact checks the
-code in this checkout, including uncommitted changes. If a branch no longer
+Each branch's findings are checked against that branch's code. If you run compact
+in a checkout of that branch, it uses the code there, including uncommitted
+changes; otherwise it uses the branch's last commit. A branchless compact checks
+the code in this checkout, including uncommitted changes. If a branch no longer
 exists locally, its job fails naming the branch, and its reviews stay open.
 
 A fixed or false-positive outcome needs a quote from that code. A matching quote
