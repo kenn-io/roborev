@@ -561,10 +561,7 @@ func TestStatusIgnoredHooks(t *testing.T) {
 	repo, global := setupIgnoredHooks(t)
 	md := NewMockDaemon(t, MockRefineHooks{})
 	defer md.Close()
-	run := func() string {
-		return captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
-	}
-	assert.NotContains(t, run(), "Reviews may not run")
 	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev review HEAD\n")
-	assert.Contains(t, run(), global)
+	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
+	assert.Contains(t, output, global)
 }

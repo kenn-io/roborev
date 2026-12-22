@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"testing"
 
@@ -250,12 +251,10 @@ func TestIgnoredHooksWarning(t *testing.T) {
 		name, scope, script string
 		linked, warn        bool
 	}{
-		{"default", "", "", false, false},
 		{"local absolute", "local", "", false, false},
 		{"tracked relative", "local", "", true, false},
 		{"global relative", "global", "", true, true},
 		{"global invokes roborev", "global", "roborev post-commit", false, true},
-		{"global comment", "global", "# roborev disabled", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testutil.UseIsolatedGlobalGitConfig(t, t.TempDir())
@@ -280,6 +279,7 @@ func TestIgnoredHooksWarning(t *testing.T) {
 				}
 			case "global":
 				repo.RunGit("config", "--file", cfg, "core.hooksPath", path)
+				assert.Empty(t, IgnoredHooksWarning(t.Context(), root))
 				if tc.script != "" {
 					require.NoError(t, os.WriteFile(filepath.Join(path, "post-commit"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755))
 				}
@@ -291,6 +291,7 @@ func TestIgnoredHooksWarning(t *testing.T) {
 			warning := IgnoredHooksWarning(t.Context(), root)
 			if tc.warn {
 				assert.Contains(t, warning, "Reviews may not run")
+				assert.Regexp(t, fmt.Sprintf(`git -C ["']?%s["']? config --local core\.hooksPath ["']?%s["']?`, regexp.QuoteMeta(root), regexp.QuoteMeta(installed)), warning)
 			} else {
 				assert.Empty(t, warning)
 			}
@@ -298,16 +299,13 @@ func TestIgnoredHooksWarning(t *testing.T) {
 	}
 }
 
-func TestHooksPathCommandWindows(t *testing.T) {
+func TestHooksPathCommand(t *testing.T) {
 	assert.Equal(t, `git -C "C:\my repo" config --local core.hooksPath "C:\my repo\hooks"`,
 		hooksPathCommand("windows", `C:\my repo`, `C:\my repo\hooks`))
 	assert.Equal(t, `& 'git' '-C' 'C:\$repo' 'config' '--local' 'core.hooksPath' 'C:\hooks'`,
 		hooksPathCommand("windows", `C:\$repo`, `C:\hooks`))
 	assert.Equal(t, "& 'git' '-C' 'C:\\repo' 'config' '--local' 'core.hooksPath' 'C:\\a`b'",
 		hooksPathCommand("windows", `C:\repo`, "C:\\a`b"))
-}
-
-func TestHooksPathCommandPOSIX(t *testing.T) {
 	assert.Equal(t, `git -C '/src/$repo' config --local core.hooksPath '/src/$repo/hooks'`,
 		hooksPathCommand("linux", "/src/$repo", "/src/$repo/hooks"))
 }

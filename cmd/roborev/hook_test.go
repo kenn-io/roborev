@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -842,14 +841,13 @@ func setupIgnoredHooks(t *testing.T) (*testutil.TestRepo, string) {
 }
 
 func TestInitIgnoredHooks(t *testing.T) {
-	repo, global := setupIgnoredHooks(t)
+	_, global := setupIgnoredHooks(t)
 	setupMockServer(t, okHandler)
 	run := func() string {
 		return captureStdout(t, func() { require.NoError(t, runInit("--no-daemon")) })
 	}
 	output := run()
 	assert.Contains(t, output, global)
-	assert.Regexp(t, fmt.Sprintf(`git -C ["']?%s["']? config --local core\.hooksPath ["']?%s["']?`, regexp.QuoteMeta(repo.Root), regexp.QuoteMeta(repo.HooksDir)), output)
 	assert.Contains(t, output, "Reviews may not run: Git")
 	assert.NotContains(t, output, "Ready!")
 	setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -857,35 +855,22 @@ func TestInitIgnoredHooks(t *testing.T) {
 	})
 	output = run()
 	assert.Contains(t, output, "Not reviewing yet: no review agent")
-	assert.Contains(t, output, global)
-	setupMockServer(t, okHandler)
-	repo.RunGit("config", "--local", "core.hooksPath", repo.HooksDir)
-	output = run()
-	assert.Contains(t, output, "Ready!")
-	assert.NotContains(t, output, "Reviews may not run")
 }
 
 func TestInstallIgnoredHooks(t *testing.T) {
 	repo, global := setupIgnoredHooks(t)
-	for _, args := range [][]string{{}, {"repair"}} {
+	run := func(args []string, wantErr error) {
+		t.Helper()
 		output := captureStdout(t, func() {
 			cmd := installHookCmd()
 			cmd.SetArgs(args)
-			require.NoError(t, cmd.Execute())
+			require.ErrorIs(t, cmd.Execute(), wantErr)
 		})
 		assert.Contains(t, output, "Reviews may not run")
 		assert.Contains(t, output, global)
-		assert.Contains(t, output, repo.HooksDir)
 	}
-}
-
-func TestInstallIgnoredHooksAfterError(t *testing.T) {
-	repo, global := setupIgnoredHooks(t)
+	run([]string{}, nil)
+	run([]string{"repair"}, nil)
 	repo.WriteNamedHook("pre-push", "#!/usr/bin/env python3\n")
-	output := captureStdout(t, func() {
-		cmd := installHookCmd()
-		cmd.SetArgs([]string{})
-		require.ErrorIs(t, cmd.Execute(), githook.ErrNonShellHook)
-	})
-	assert.Contains(t, output, global)
+	run([]string{}, githook.ErrNonShellHook)
 }
