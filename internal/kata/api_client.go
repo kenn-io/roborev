@@ -1,6 +1,7 @@
 package kata
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -328,19 +329,25 @@ func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 	// size never drops an issue.
 	query.Set("sort", "oldest")
 	query.Set("limit", strconv.Itoa(apiDefaultListLimit))
-	var out []Issue
+	var out []gen.IssueOut
 	seen := map[string]bool{}
 	for {
 		page, err := c.listPage(ctx, path, query)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, issuesFromAPI(page.Issues)...)
+		out = append(out, page.Issues...)
 		if page.NextCursor == nil || *page.NextCursor == "" {
 			if !page.Complete {
 				return nil, fmt.Errorf("%w: the issue list ended without a complete page", ErrInvalidResponse)
 			}
-			return out, nil
+			// Restore Kata's default order before the prompt budget cuts off the tail.
+			if opts.RecentFirst {
+				slices.SortFunc(out, func(a, b gen.IssueOut) int {
+					return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(b.ID, a.ID))
+				})
+			}
+			return issuesFromAPI(out), nil
 		}
 		cursor := *page.NextCursor
 		if seen[cursor] {
