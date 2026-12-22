@@ -460,15 +460,15 @@ func formatCommitScope(before map[string]git.DirtyFile, changed []string) string
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString("Commit only the fix in these files:\n")
+	sb.WriteString("Other uncommitted changes were already here before the fix. Commit only the fix, which changed these files:\n\n")
 	for _, path := range changed {
 		fmt.Fprintf(&sb, "- %q", path)
 		if _, ok := before[path]; ok {
-			sb.WriteString(" (commit only the fix's edits, excluding earlier edits)")
+			sb.WriteString(" (already had uncommitted changes before the fix; commit only the fix's edits and leave the earlier ones uncommitted)")
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("Leave all other uncommitted work, including staged changes, untouched and out of the commit.\n\n")
+	sb.WriteString("\nLeave all other uncommitted work as it is and out of the commit, including anything already staged.\n\n")
 	return sb.String()
 }
 
