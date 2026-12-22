@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -117,6 +118,39 @@ func TestExpandAndReadFilesGlobInBracketedDir(t *testing.T) {
 	files, err := expandAndReadFiles(root, root, []string{"*.tsx"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"index.tsx": "literal"}, files)
+}
+
+func TestExpandAndReadFilesGlobInLiteralDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows forbids these directory names")
+	}
+	for name, workDir := range map[string]string{
+		"question":  "a?c",
+		"star":      "a*c",
+		"backslash": "a\\bc",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeTestFiles(t, map[string]string{
+				workDir + "/main.go": "literal",
+				"abc/other.go":       "other",
+			})
+			root := filepath.Join(dir, workDir)
+			files, err := expandAndReadFiles(root, root, []string{"*.go"})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"main.go": "literal"}, files)
+		})
+	}
+}
+
+func TestExpandAndReadFilesLiteralSymlinkLoop(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{"i.go": "other"})
+	if err := os.Symlink("[id].go", filepath.Join(dir, "[id].go")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	files, err := expandAndReadFiles(dir, dir, []string{"[id].go"})
+	assert.Error(t, err)
+	assert.NotContains(t, files, "i.go")
 }
 
 func TestExpandAndReadFilesHiddenRoot(t *testing.T) {

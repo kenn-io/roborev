@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -835,6 +836,49 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 	return err
 }
 
+// matchPattern returns the path named by pattern if it exists, else its glob
+// matches. Relative patterns resolve against workDir, as shell expansion does.
+func matchPattern(workDir, pattern string) ([]string, error) {
+	absPattern := pattern
+	if !filepath.IsAbs(pattern) {
+		absPattern = filepath.Join(workDir, pattern)
+	}
+
+	// Shell-expanded paths can still contain glob characters like [id].
+	_, err := os.Lstat(absPattern)
+	if err == nil {
+		// A literal symlink must resolve; the caller skips a dangling one.
+		if _, err = os.Stat(absPattern); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return []string{absPattern}, nil
+		}
+		return nil, fmt.Errorf("stat %q: %w", pattern, err)
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return nil, fmt.Errorf("stat %q: %w", pattern, err)
+	}
+
+	if !filepath.IsAbs(pattern) {
+		absPattern = filepath.Join(escapeGlob(workDir), pattern)
+	}
+	matches, err := filepath.Glob(absPattern)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
+	}
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("no files match pattern %q", pattern)
+	}
+	return matches, nil
+}
+
+// escapeGlob makes filepath.Glob treat every character of path literally.
+func escapeGlob(path string) string {
+	pairs := []string{"[", "[[]", "?", "[?]", "*", "[*]"}
+	if runtime.GOOS != "windows" { // backslash is the separator on Windows
+		pairs = append(pairs, `\`, `\\`)
+	}
+	return strings.NewReplacer(pairs...).Replace(path)
+}
+
 // expandAndReadFiles expands glob patterns and reads file contents.
 // Returns a map of relative path -> content.
 func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string]string, error) {
@@ -878,28 +922,9 @@ func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string
 			continue
 		}
 
-		// Make pattern absolute if relative (resolve against workDir where shell expansion happens)
-		absPattern := pattern
-		if !filepath.IsAbs(pattern) {
-			absPattern = filepath.Join(workDir, pattern)
-		}
-
-		// Shell-expanded paths can still contain glob characters like [id].
-		matches := []string{absPattern}
-		if _, err := os.Stat(absPattern); err != nil {
-			if errors.Is(err, fs.ErrPermission) {
-				return nil, fmt.Errorf("stat %q: %w", pattern, err)
-			}
-			if !filepath.IsAbs(pattern) {
-				absPattern = filepath.Join(strings.ReplaceAll(workDir, "[", "[[]"), pattern)
-			}
-			matches, err = filepath.Glob(absPattern)
-			if err != nil {
-				return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
-			}
-			if len(matches) == 0 {
-				return nil, fmt.Errorf("no files match pattern %q", pattern)
-			}
+		matches, err := matchPattern(workDir, pattern)
+		if err != nil {
+			return nil, err
 		}
 
 		for _, match := range matches {
