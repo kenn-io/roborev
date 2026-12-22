@@ -131,14 +131,9 @@ roborev fix --batch 42 43 44       # Batch specific jobs into one prompt
 roborev fix --min-severity medium  # Skip low-severity findings
 ```
 
-The agent reads the review findings, applies changes, commits them, and closes
-the review. This is a one-shot fix. For an iterative loop with re-review, see
+The agent reads the review findings, applies changes, commits, and closes the
+review. This is a one-shot fix. For an iterative loop with re-review, see
 [`roborev refine`](/docs/guides/auto-fixing/).
-
-If the agent changes nothing, the review stays open and roborev adds a comment
-with the agent's report, such as why it couldn't find the code. The exception is
-when the agent reports that every finding is below the
-[minimum severity](#severity-filtering): roborev then closes the review.
 
 To require the fix agent to verify suggestions rather than apply them blindly,
 set global [`fix_guidelines`](/docs/configuration/#fix-guidelines). The policy

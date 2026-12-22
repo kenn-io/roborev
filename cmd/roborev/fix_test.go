@@ -1819,28 +1819,35 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 func TestFixJobDirectExistingEdits(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		edit      bool
+		editPath  string
 		wantCalls int
 	}{
-		{"existing edit", false, 1},
-		{"changed content", true, 2},
+		{"existing edit", "", 1},
+		{"changed content", "file.txt", 2},
+		{"submodule edit", "sub/file.txt", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newTestGitRepo(t)
 			repo.CommitFile("file.txt", "original", "base")
+			if tc.editPath == "sub/file.txt" {
+				sub := newTestGitRepo(t)
+				sub.CommitFile("file.txt", "original", "base")
+				repo.Run("-c", "protocol.file.allow=always", "submodule", "add", sub.Dir, "sub")
+				repo.Run("commit", "-m", "add submodule")
+			}
 			repo.WriteFile("file.txt", "existing")
 			calls := 0
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
 				calls++
-				if tc.edit {
-					repo.WriteFile("file.txt", "updated")
+				if tc.editPath != "" {
+					repo.WriteFile(tc.editPath, "updated")
 					return "edited", nil
 				}
 				return "skipped", nil
 			}}
 			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
 			require.NoError(t, err)
-			assert.Equal(t, !tc.edit, result.NoChanges)
+			assert.Equal(t, tc.editPath == "", result.NoChanges)
 			assert.Equal(t, tc.wantCalls, calls)
 		})
 	}

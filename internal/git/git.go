@@ -1629,99 +1629,23 @@ func GetRangeDiffCtx(
 	return string(out), nil
 }
 
-// WorkingTreeHash snapshots the index and working tree content without changing
-// the user's index or object store.
-func WorkingTreeHash(ctx context.Context, repoPath string) (string, error) {
-	gitDir, err := ResolveGitDir(repoPath)
-	if err != nil {
-		return "", err
-	}
-	// Git never snapshots its own directory. TMPDIR may point inside the
-	// working tree.
-	dir, err := os.MkdirTemp(gitDir, "roborev-tree-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(dir)
-	env, err := scratchGitEnv(repoPath, gitDir, dir)
-	if err != nil {
-		return "", err
-	}
-	tree, err := writeWorkingTree(gitRunIn(ctx, repoPath, env...))
-	if err != nil {
-		return "", err
-	}
-	staged, err := gitRunIn(ctx, repoPath)("ls-files", "-s")
-	return tree + "\n" + staged, err
-}
-
-// writeWorkingTree adds the working tree to the scratch index and returns its
-// tree. With --ignore-errors, git exits 1 after skipping a path it cannot add,
-// such as an unreadable file or an empty nested repo. Any other failure, such
-// as a required clean filter, leaves the index stale.
-func writeWorkingTree(scratch func(...string) (string, error)) (string, error) {
-	_, err := scratch("add", "-A", "--ignore-errors")
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); err != nil && (!ok || exitErr.ExitCode() != 1) {
-		return "", err
-	}
-	return scratch("write-tree")
-}
-
-// gitRunIn returns a function that runs git in repoPath with extra environment
-// variables and returns its trimmed output.
-func gitRunIn(ctx context.Context, repoPath string, env ...string) func(...string) (string, error) {
-	return func(args ...string) (string, error) {
+// UncommittedState returns Git's status and unstaged and staged diffs for comparison.
+func UncommittedState(ctx context.Context, repoPath string) (string, error) {
+	var state strings.Builder
+	for _, args := range [][]string{
+		{"status", "--porcelain", "--untracked-files=all"},
+		{"diff", "--no-ext-diff", "--no-textconv"},
+		{"diff", "--cached", "--no-ext-diff", "--no-textconv"},
+	} {
 		cmd := newGitCmdContext(ctx, args...)
 		cmd.Dir = repoPath
-		cmd.Env = append(cmd.Environ(), env...)
 		out, err := gitOutput(cmd)
 		if err != nil {
 			return "", fmt.Errorf("git %s: %w", args[0], err)
 		}
-		return strings.TrimSpace(string(out)), nil
+		state.Write(out)
 	}
-}
-
-// scratchGitEnv keeps git's index and new objects in dir, starting from a copy
-// of the user's index and reading existing objects from the repository.
-func scratchGitEnv(repoPath, gitDir, dir string) ([]string, error) {
-	commonDir, err := ResolveGitCommonDir(repoPath)
-	if err != nil {
-		return nil, err
-	}
-	scratchObjects := filepath.Join(dir, "objects")
-	if err := os.Mkdir(scratchObjects, 0o700); err != nil {
-		return nil, err
-	}
-	index := filepath.Join(dir, "index")
-	if err := copyIndex(filepath.Join(gitDir, "index"), index); err != nil {
-		return nil, err
-	}
-	return []string{
-		"GIT_INDEX_FILE=" + index,
-		"GIT_OBJECT_DIRECTORY=" + scratchObjects,
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(commonDir, "objects"),
-	}, nil
-}
-
-// copyIndex copies the index at src, if any, to dst. The copy keeps the
-// original's modification time, which git uses to decide what to rehash.
-func copyIndex(src, dst string) error {
-	info, err := os.Stat(src)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		return err
-	}
-	return os.Chtimes(dst, info.ModTime(), info.ModTime())
+	return state.String(), nil
 }
 
 // GetDirtyFilesChanged returns changed file names for staged, unstaged, and

@@ -457,7 +457,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		}
 		headBefore = ""
 	}
-	before, err := git.WorkingTreeHash(ctx, params.RepoRoot)
+	before, err := git.UncommittedState(ctx, params.RepoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check working tree state: %w", err)
 	}
@@ -472,7 +472,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	uncommittedResult := func() (*fixJobResult, error) {
-		after, err := git.WorkingTreeHash(ctx, params.RepoRoot)
+		after, err := git.UncommittedState(ctx, params.RepoRoot)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check working tree state: %w", err)
 		}

@@ -1096,10 +1096,9 @@ implementation resumes a session.
 
 `--goal` requires the Codex CLI with App Server Goal support. Codex can continue
 the fix across turns. RoboRev waits for goal completion before closing the
-review. A goal that completes without changes follows the rules above. A
-blocked, interrupted, or failed goal leaves its reviews open. Reviews that
-already passed are skipped and stay open. Each job or batch gets its own goal.
-With `--resume`, those goals share the Codex session. With `--plan`, the
+review. A blocked, interrupted, or failed goal leaves its reviews open. Reviews
+that already passed are skipped and stay open. Each job or batch gets its own
+goal. With `--resume`, those goals share the Codex session. With `--plan`, the
 read-only planning step runs before the goal starts. `--goal` is incompatible
 with `--list` and `--plan-only`.
 

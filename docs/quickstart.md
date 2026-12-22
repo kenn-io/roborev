@@ -141,10 +141,9 @@ roborev fix --plan-only            # Inspect and store plans without edits
 roborev fix --plan                 # Plan before applying fixes
 ```
 
-The agent applies changes, commits, and closes the review. If it changes
-nothing, the review usually [stays open](/docs/commands/#fixing-reviews). For a
-fully automated loop that re-reviews and iterates until everything passes, use
-`roborev refine`. See [Auto-Fix with Refine](/docs/guides/auto-fixing/).
+The agent applies changes, commits, and closes the review. For a fully automated
+loop that re-reviews and iterates until everything passes, use `roborev refine`.
+See [Auto-Fix with Refine](/docs/guides/auto-fixing/).
 
 ## Next Steps
 
