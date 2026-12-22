@@ -19,7 +19,7 @@ If a required MCP tool is unavailable, report the connection error and stop.
    starts with `## <job.git_ref> Analysis`. Read its findings from `output`. Skip passing or unfinished reviews and any other job
    with an empty verdict.
    Skip failed panels with all finding counts at zero, even for explicit IDs.
-   Leave them open without commenting and tell the user to press `r` on the panel in `roborev tui`.
+   Leave them open without commenting and tell the user to press `r` on the panel in the roborev TUI.
    If an explicitly supplied review is closed, ask before proceeding. Respect
    developer feedback in comments. If the review was published to Kata, run the
    read-only CLI command `roborev kata --from-skill show <job>` before triage
