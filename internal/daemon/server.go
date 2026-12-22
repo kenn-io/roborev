@@ -2151,13 +2151,9 @@ func (s *Server) humaExportReviews(
 		return nil, huma.Error400BadRequest("cursor cannot be used with since")
 	}
 
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	updatedSince, _, err := parseExportTimeBound(input.UpdatedSince, false)
@@ -2235,13 +2231,9 @@ func (s *Server) humaExportCIMetrics(
 	if input.Cursor != "" && input.Since != "" {
 		return nil, huma.Error400BadRequest("cursor cannot be used with since")
 	}
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	page, err := s.db.ExportCIMetrics(storage.ExportCIMetricsOptions{
@@ -2287,13 +2279,9 @@ func (s *Server) humaExportCICosts(
 	if input.Cursor != "" && (input.Since != "" || input.Until != "") {
 		return nil, huma.Error400BadRequest("cursor cannot be used with since or until")
 	}
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	page, err := s.db.ExportCICosts(storage.ExportCICostOptions{
@@ -2334,6 +2322,28 @@ func (s *Server) humaExportCICosts(
 		Jobs:       page.Jobs,
 	}
 	return resp, nil
+}
+
+// parseExportWindow parses the since and until bounds of an export and rejects
+// a since later than until, which would otherwise export nothing.
+func parseExportWindow(rawSince, rawUntil string) (since, until time.Time, sinceOut, untilOut *string, err error) {
+	since, sinceOut, err = parseExportTimeBound(rawSince, false)
+	if err != nil {
+		return since, until, nil, nil, errors.New("invalid since")
+	}
+	until, untilOut, err = parseExportTimeBound(rawUntil, true)
+	if err != nil {
+		return since, until, nil, nil, errors.New("invalid until")
+	}
+	if sinceOut != nil && untilOut != nil {
+		// A date-only until is already the start of the following day, so a
+		// since equal to it is past the last included day.
+		_, dateErr := time.Parse(time.DateOnly, strings.TrimSpace(rawUntil))
+		if since.After(until) || (dateErr == nil && since.Equal(until)) {
+			return since, until, nil, nil, errors.New("since is later than until")
+		}
+	}
+	return since, until, sinceOut, untilOut, nil
 }
 
 func parseExportTimeBound(raw string, upper bool) (time.Time, *string, error) {

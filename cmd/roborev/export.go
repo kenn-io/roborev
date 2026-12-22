@@ -129,6 +129,9 @@ unstructured Markdown reviews).`),
 			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
 				return errors.New("invalid export cursor: empty value")
 			}
+			if err := rejectEmptyExportSince(cmd, opts.since); err != nil {
+				return err
+			}
 			limitSet := cmd.Flags().Changed("limit")
 			opts.schemaVersionSet = cmd.Flags().Changed("schema-version")
 			if err := validateExportReviewsOpts(&opts, limitSet); err != nil {
@@ -162,6 +165,16 @@ unstructured Markdown reviews).`),
 	cmd.Flags().StringVar(&opts.project, "project", "", "exact project display-name filter")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of top-level reviews to emit")
 	return cmd
+}
+
+// rejectEmptyExportSince stops an explicit empty --since, such as one read from
+// an unset shell variable, from exporting the full history.
+func rejectEmptyExportSince(cmd *cobra.Command, since string) error {
+	if strings.TrimSpace(since) == "" && cmd.Flags().Changed("since") {
+		cmd.SilenceUsage = true
+		return errors.New("invalid --since: empty value")
+	}
+	return nil
 }
 
 func validateExportReviewsOpts(opts *exportReviewsOpts, limitSet bool) error {

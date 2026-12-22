@@ -867,3 +867,28 @@ func TestExportCmdsRetryLaterPageCursorRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestExportCmdsRejectEmptySince(t *testing.T) {
+	var routes = map[string]http.HandlerFunc{}
+	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
+		routes["/api/export/"+name] = func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "empty --since reached the daemon")
+		}
+	}
+	NewMockDaemon(t, MockRefineHooks{Routes: routes})
+
+	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
+		for _, args := range [][]string{{"--since", ""}, {"--since="}, {"--since", " "}} {
+			var out, diagnostics bytes.Buffer
+			root := newRootCmd()
+			root.SetOut(&out)
+			root.SetErr(&diagnostics)
+
+			code := executeCLI(root, append([]string{"export", name}, args...))
+
+			assert.Equal(t, 1, code, "%s %q", name, args)
+			assert.Contains(t, diagnostics.String(), "invalid --since: empty value")
+			assert.Empty(t, out.String())
+		}
+	}
+}
