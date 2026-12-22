@@ -118,23 +118,24 @@ func TestUnsafeSynthesisRemovedWorktree(t *testing.T) {
 	tc.Pool.cfgGetter.Config().IsolateReviews = false
 	caller := filepath.Join(t.TempDir(), "caller")
 	tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
-	var ranIn string
+	var ran bool
 	const name = "removed-worktree-synthesis"
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
-		ranIn = path
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: name, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		ran = true
 		return string(testutil.ReviewFixtureJSON("No issues found.")), nil
 	}})
 	run, members, _ := enqueuePanelRun(t, tc, "panel", []memberSpec{{name: "first", agent: "test"}, {name: "second", agent: "test"}})
 	setSynthesisAgent(t, tc, run, name)
 	completeMember(t, tc, members[0].ID, "test", "First finding")
 	completeMember(t, tc, members[1].ID, "test", "Second finding")
-	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET worktree_path=? WHERE panel_run_uuid=?", caller, run)
+	_, err := tc.DB.ExecContext(t.Context(), "UPDATE review_jobs SET git_ref='dirty', worktree_path=? WHERE panel_run_uuid=?", caller, run)
 	require.NoError(t, err)
 	tc.GitRepo.Run("worktree", "remove", caller)
 	synth := releaseAndClaimSynthesis(t, tc, run)
 	tc.Pool.processJob(testWorkerID, synth)
-	tc.assertJobStatus(t, synth.ID, storage.JobStatusDone)
-	assert.NotEmpty(t, ranIn)
-	assert.NotEqual(t, synth.RepoPath, ranIn)
-	assert.NoDirExists(t, ranIn)
+	updated := tc.assertJobStatus(t, synth.ID, storage.JobStatusFailed)
+	assert.Zero(t, updated.RetryCount)
+	assert.Contains(t, updated.Error, caller)
+	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
+	assert.False(t, ran)
 }

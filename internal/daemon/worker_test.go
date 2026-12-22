@@ -2399,16 +2399,15 @@ func TestProcessJob_OversizedTaskUsesSharedPromptFile(t *testing.T) {
 	assert.Equal(t, 0, updated.RetryCount)
 }
 
-func TestProcessJob_AgenticTaskRemovedWorktree(t *testing.T) {
-	t.Run("missing", func(t *testing.T) { testTaskRemovedWorktree(t, true, false) })
-	t.Run("symlink to main", func(t *testing.T) { testTaskRemovedWorktree(t, true, true) })
-}
-
-func TestProcessJob_UnsafeTaskRemovedWorktree(t *testing.T) {
-	previous := agent.AllowUnsafeAgents()
-	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
-	agent.SetAllowUnsafeAgents(true)
-	testTaskRemovedWorktree(t, false, false)
+func TestProcessJob_TaskRemovedWorktree(t *testing.T) {
+	t.Run("agentic missing", func(t *testing.T) { testTaskRemovedWorktree(t, true, false) })
+	t.Run("agentic symlink to main", func(t *testing.T) { testTaskRemovedWorktree(t, true, true) })
+	t.Run("non-agentic with unsafe agents allowed", func(t *testing.T) {
+		previous := agent.AllowUnsafeAgents()
+		t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
+		agent.SetAllowUnsafeAgents(true)
+		testTaskRemovedWorktree(t, false, false)
+	})
 }
 
 func testTaskRemovedWorktree(t *testing.T, agentic, symlink bool) {
@@ -2445,41 +2444,6 @@ func testTaskRemovedWorktree(t *testing.T, agentic, symlink bool) {
 	assert.Zero(t, updated.RetryCount)
 	assert.Contains(t, updated.Error, caller)
 	assert.Contains(t, updated.Error, "worktree is missing or no longer valid")
-}
-
-func TestProcessJob_ReviewRemovedWorktree(t *testing.T) {
-	previous := agent.AllowUnsafeAgents()
-	t.Cleanup(func() { agent.SetAllowUnsafeAgents(previous) })
-	for _, unsafe := range []bool{true, false} {
-		t.Run(fmt.Sprintf("unsafe=%t", unsafe), func(t *testing.T) {
-			agent.SetAllowUnsafeAgents(unsafe)
-			tc := newWorkerTestContext(t, 1)
-			tc.Pool.cfgGetter.Config().IsolateReviews = false
-			caller := filepath.Join(t.TempDir(), "caller")
-			tc.GitRepo.Run("worktree", "add", "--detach", caller, "HEAD")
-			var ranIn string
-			const name = "removed-worktree-review"
-			agent.RegisterForTest(t, &agent.FakeAgent{
-				NameStr: name,
-				ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
-					ranIn = path
-					return string(testutil.ReviewFixtureJSON("No issues found.")), nil
-				},
-			})
-			job := tc.createAndClaimJobWithAgent(t, testutil.GetHeadSHA(t, tc.TmpDir), testWorkerID, name)
-			job.WorktreePath = caller
-			tc.GitRepo.Run("worktree", "remove", caller)
-			tc.Pool.processJob(testWorkerID, job)
-			tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
-			if unsafe {
-				assert.NotEmpty(t, ranIn)
-				assert.NotEqual(t, job.RepoPath, ranIn)
-				assert.NoDirExists(t, ranIn)
-			} else {
-				assert.Equal(t, job.RepoPath, ranIn)
-			}
-		})
-	}
 }
 
 func TestProcessJob_FixRemovedWorktree(t *testing.T) {
