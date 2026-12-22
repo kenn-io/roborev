@@ -1850,13 +1850,13 @@ func TestFixJobDirectUnbornHead(t *testing.T) {
 
 func TestFixJobDirectExistingEdits(t *testing.T) {
 	for _, tc := range []struct {
-		name, path   string
+		name         string
 		unborn, edit bool
+		wantCalls    int
 	}{
-		{"existing edit", "file.txt", false, false},
-		{"before first commit", "file.txt", true, false},
-		{"further edit", "file.txt", false, true},
-		{"new excluded file", "go.sum", false, true},
+		{"existing edit", false, false, 1},
+		{"before first commit", true, false, 1},
+		{"new excluded file", false, true, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newTestGitRepo(t)
@@ -1868,14 +1868,14 @@ func TestFixJobDirectExistingEdits(t *testing.T) {
 			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, root, _, _ string, _ io.Writer) (string, error) {
 				calls++
 				if tc.edit {
-					return "edited", os.WriteFile(filepath.Join(root, tc.path), []byte("updated"), 0o644)
+					return "edited", os.WriteFile(filepath.Join(root, "go.sum"), []byte("updated"), 0o644)
 				}
 				return "skipped", nil
 			}}
 			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
 			require.NoError(t, err)
 			assert.Equal(t, !tc.edit, result.NoChanges)
-			assert.Equal(t, tc.edit, calls == 2)
+			assert.Equal(t, tc.wantCalls, calls)
 		})
 	}
 }

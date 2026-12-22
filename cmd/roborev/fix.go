@@ -440,21 +440,6 @@ func detectNewCommit(ctx context.Context, repoRoot, headBefore string) (string, 
 	return "", false
 }
 
-type fixTreeState struct {
-	status, diff string
-}
-
-func snapshotFixTree(ctx context.Context, root string) (fixTreeState, error) {
-	status, err := git.DirtyStatus(ctx, root)
-	if err != nil || status == "" {
-		return fixTreeState{}, err
-	}
-	// Status includes paths excluded from review diffs. The diff also
-	// detects further edits to files that were already dirty.
-	diff, err := git.GetDirtyDiff(root)
-	return fixTreeState{status, diff}, err
-}
-
 // fixJobDirect runs the agent directly on the repo and detects commits.
 // If the agent leaves uncommitted changes, it retries with a commit prompt.
 func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*fixJobResult, error) {
@@ -472,7 +457,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 		}
 		headBefore = ""
 	}
-	before, err := snapshotFixTree(ctx, params.RepoRoot)
+	before, err := git.DirtyStatus(ctx, params.RepoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check working tree state: %w", err)
 	}
@@ -487,11 +472,11 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	uncommittedResult := func() (*fixJobResult, error) {
-		after, err := snapshotFixTree(ctx, params.RepoRoot)
+		after, err := git.DirtyStatus(ctx, params.RepoRoot)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check working tree state: %w", err)
 		}
-		return &fixJobResult{NoChanges: after.status == "" || after == before, AgentOutput: agentOutput}, nil
+		return &fixJobResult{NoChanges: after == "" || after == before, AgentOutput: agentOutput}, nil
 	}
 	result, err := uncommittedResult()
 	if err != nil || result.NoChanges || headBefore == "" {
