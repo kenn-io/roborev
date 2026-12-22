@@ -272,8 +272,8 @@ branch points at the commit it uses that; otherwise, if no branch points at it,
 it picks the unique nearest ancestor branch, measured along the commit's
 first-parent history — the usual shape when a tool's worktree runs ahead of the
 branch it mirrors. If no single best candidate exists (ties, or more than 20
-candidate branches), the review is stored without a branch, as before. Inferred
-branches respect `excluded_branches`.
+candidate branches), the review is stored without a branch, as before. Automatic
+reviews respect `excluded_branches` on inferred branches.
 
 For worktrees of a non-bare repository, reviews are consolidated under the main
 checkout. Bare-backed worktrees keep separate records and review histories.
