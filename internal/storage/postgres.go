@@ -1861,6 +1861,10 @@ func queueJobUpsert(batch *pgx.Batch, jw JobWithPgIDs) error {
 				rubric_sha256 = EXCLUDED.rubric_sha256,
 				updated_at = clock_timestamp()
 			WHERE (review_jobs.enqueued_at, review_jobs.source_machine_id) <= (EXCLUDED.enqueued_at, EXCLUDED.source_machine_id)
+			-- A rerun without a review can't replace another machine's completed review.
+			AND NOT (review_jobs.source_machine_id <> EXCLUDED.source_machine_id
+				AND review_jobs.status IN ('done', 'applied', 'rebased')
+				AND EXCLUDED.status IN ('failed', 'canceled', 'skipped'))
 		`, j.UUID, jw.PgRepoID, jw.PgCommitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), nullString(j.Reasoning),
 		cmp.Or(j.JobType, "review"), j.ReviewType, nullString(j.PatchID), postgresJobStatus(j.Status), j.Agentic, j.EnqueuedAt, j.StartedAt, j.FinishedAt,
 		nullString(sanitizePostgresText(j.Prompt)), sanitizePostgresTextPointer(j.DiffContent), nullString(dirtyFilesJSON), nullString(sanitizePostgresText(j.Error)), nullString(j.TokenUsage), nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity),
