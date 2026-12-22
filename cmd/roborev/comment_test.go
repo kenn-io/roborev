@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func mockCommentHandler(t *testing.T, receivedJobID *int64) http.HandlerFunc {
@@ -211,4 +212,22 @@ func TestCommentInvalidUTF8(t *testing.T) {
 			assert.Equal(t, "Ren�", got["commenter"])
 		})
 	}
+}
+
+func TestCommentResolvesInvalidUTF8Ref(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows converts arguments to UTF-16")
+	}
+	repo := testutil.InitTestRepo(t)
+	repo.Run("tag", "bad\xff")
+	chdir(t, repo.Root)
+	var got map[string]any
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.WriteHeader(http.StatusCreated)
+	}))
+	cmd := commentCmd()
+	cmd.SetArgs([]string{"bad\xff", "ok"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, repo.HeadSHA(), got["sha"])
 }

@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -52,9 +51,6 @@ Examples:
 				return usageErr(cmd, err)
 			}
 			ref := args[0]
-			if !utf8.ValidString(ref) {
-				return fmt.Errorf("encode comment request: invalid UTF-8 in Git ref")
-			}
 
 			// Check if ref is a job ID (numeric) or SHA
 			var jobID int64

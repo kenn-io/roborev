@@ -1272,3 +1272,39 @@ func TestValidateRefineContextInvalidUTF8Branch(t *testing.T) {
 	_, _, _, _, err := validateRefineContext(t.Context(), repo.Root, "HEAD", "")
 	require.ErrorContains(t, err, "invalid UTF-8")
 }
+
+func TestValidateRefineContextInvalidUTF8Since(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows converts arguments to UTF-16")
+	}
+	repo := testutil.InitTestRepo(t)
+	base := repo.HeadSHA()
+	repo.Run("tag", "bad\xff")
+	repo.CommitFile("second.txt", "second", "second commit")
+	_, _, _, mergeBase, err := validateRefineContext(t.Context(), repo.Root, "bad\xff", "")
+	require.NoError(t, err)
+	assert.Equal(t, base, mergeBase)
+}
+
+func TestRefineInvalidUTF8MainRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows converts arguments to UTF-16")
+	}
+	repo := testutil.InitTestRepo(t)
+	root := filepath.Join(t.TempDir(), "bad\xff")
+	require.NoError(t, os.Rename(repo.Root, root))
+	worktree := filepath.Join(t.TempDir(), "feature")
+	out, err := exec.CommandContext(t.Context(), "git", "-C", root, "worktree", "add", "-b", "feature", worktree).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	chdir(t, worktree)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	for _, args := range [][]string{{"--plan-only", "--all-branches"}, {"--list"}} {
+		cmd := refineCmd()
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		assert.ErrorContains(t, cmd.Execute(), "invalid UTF-8", args)
+	}
+}
