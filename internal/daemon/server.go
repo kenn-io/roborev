@@ -1764,14 +1764,11 @@ func (s *Server) humaListJobs(
 
 	var historyOpts []storage.ListJobsOption
 	if input.SharedHistory {
-		if remoteScoped(ctx) || repo == "" {
-			return nil, huma.Error400BadRequest("shared history requires one local checkout")
-		}
-		id, ids, err := s.checkoutHistory(ctx, repo)
+		history, err := s.resolveSharedHistory(ctx, repoPaths...)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("resolve repository history", err)
+			return nil, err
 		}
-		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(ids), storage.WithHistoryCheckout(id)}
+		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(history.RepoIDs), storage.WithHistoryCheckout(history.CheckoutID)}
 		repo = ""
 	}
 	// scope selects the population that both the listing and its stats describe.
@@ -2524,7 +2521,15 @@ func (s *Server) humaListBranches(
 		}
 	}
 
-	result, err := s.db.ListBranchesWithCounts(repoPaths)
+	var history *storage.CheckoutHistory
+	if input.SharedHistory {
+		var err error
+		history, err = s.resolveSharedHistory(ctx, repoPaths...)
+		if err != nil {
+			return nil, err
+		}
+	}
+	result, err := s.db.ListBranchesWithCounts(repoPaths, history)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list branches: %v", err),
@@ -2643,7 +2648,7 @@ func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, 
 	return resp, nil
 }
 
-func (s *Server) reportHistory(ctx context.Context, paths ...string) (*storage.CheckoutHistory, error) {
+func (s *Server) resolveSharedHistory(ctx context.Context, paths ...string) (*storage.CheckoutHistory, error) {
 	if remoteScoped(ctx) || len(paths) != 1 || paths[0] == "" {
 		return nil, huma.Error400BadRequest("shared history requires one local checkout")
 	}
@@ -2682,7 +2687,7 @@ func (s *Server) humaGetSummary(
 	}
 
 	if input.SharedHistory {
-		history, err := s.reportHistory(ctx, input.Repo)
+		history, err := s.resolveSharedHistory(ctx, input.Repo)
 		if err != nil {
 			return nil, err
 		}
@@ -2731,7 +2736,7 @@ func (s *Server) humaGetCost(
 	}
 
 	if input.SharedHistory {
-		history, err := s.reportHistory(ctx, input.Repo...)
+		history, err := s.resolveSharedHistory(ctx, input.Repo...)
 		if err != nil {
 			return nil, err
 		}

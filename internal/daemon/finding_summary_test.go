@@ -106,7 +106,7 @@ func TestFindingSummaryAndInsightsLiveKata(t *testing.T) {
 	}
 
 	// Insights prompt includes live Kata refute reason counts and attribution.
-	promptText, count, err := server.buildInsightsPrompt(t.Context(), repo.Path(), "main", time.Now().Add(-time.Hour), false)
+	promptText, count, err := server.buildInsightsPrompt(t.Context(), repo.Path(), "main", time.Now().Add(-time.Hour))
 	require.NoError(t, err)
 	assert.Equal(t, 2, count)
 	assert.Contains(t, promptText, "**Refute reasons:** false-positive: 0, spurious: 0, risk-accepted: 1, unspecified: 0")
@@ -228,7 +228,7 @@ func TestFindingSummaryDiscoversSyncedCrossMachineKataReviews(t *testing.T) {
 	a.Contains(issueSearches[0], originReview.UUID.String())
 	a.NotContains(issueSearches[0], localUnpubReview.UUID.String())
 
-	promptText, _, err := secondServer.buildInsightsPrompt(t.Context(), repo.Path(), "main", time.Now().Add(-time.Hour), false)
+	promptText, _, err := secondServer.buildInsightsPrompt(t.Context(), repo.Path(), "main", time.Now().Add(-time.Hour))
 	require.NoError(t, err)
 	a.Contains(promptText, "**Refute reasons:** false-positive: 1, spurious: 0, risk-accepted: 0, unspecified: 0")
 	a.Contains(promptText, `Kata refute (false-positive) by reviewer/roborev:`)

@@ -40,7 +40,7 @@ func TestInsightsFractionalCutoff(t *testing.T) {
 		}
 	}
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, since.Add(time.Hour), nil)
+	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, since.Add(time.Hour))
 	require.NoError(t, err)
 	var gotIDs []int64
 	for _, review := range reviews {
@@ -61,7 +61,7 @@ func TestInsightsCapsReviewsNewestFirst(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, since.Add(2*time.Hour), nil)
+	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, since.Add(2*time.Hour))
 	require.NoError(t, err)
 	require.Len(t, reviews, 100)
 }
@@ -111,7 +111,7 @@ func TestInsightsIncludesPanelParentOnce(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, time.Now().Add(time.Hour), nil)
+	reviews, err := server.fetchInsightsReviews(repo.RootPath, "main", since, time.Now().Add(time.Hour))
 	require.NoError(t, err)
 	var jobIDs []int64
 	for _, review := range reviews {
@@ -448,7 +448,7 @@ func TestInsightsPromptIncludesMeasuredOutcomesAndPriorScope(t *testing.T) {
 
 	// Enqueue all-branches insights (Branch == "") and inspect stored prompt.
 	since := now.Add(-24 * time.Hour)
-	builtPrompt, count, err := server.buildInsightsPrompt(t.Context(), mainRoot, "", since, false)
+	builtPrompt, count, err := server.buildInsightsPrompt(t.Context(), mainRoot, "", since)
 	require.NoError(t, err)
 	assert.Equal(1, count, "only the failing review counts as a failing excerpt")
 
@@ -573,7 +573,7 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 
 	// Should skip both the newer feature run and the newer empty-suggestion main run,
 	// recovering olderWithSuggestion plus a disjoint post-prior window.
-	prior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "main", now.Add(-30*24*time.Hour), now, nil)
+	prior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "main", now.Add(-30*24*time.Hour), now)
 	require.NoError(t, err)
 	require.NotNil(t, prior)
 	assert.Equal(olderWithSuggestion, prior.JobID)
@@ -585,25 +585,10 @@ func TestFetchPriorInsightsSelectionAndOverlap(t *testing.T) {
 	// Legacy headerless run matches by Branch column and leaves Baseline nil.
 	legacyID := addPrior("release", nil, now.Add(-3*time.Hour),
 		"## 5. Suggested Guideline Additions\n\n```guideline\nLegacy release rule.\n```\n")
-	legacyPrior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "release", now.Add(-30*24*time.Hour), now, nil)
+	legacyPrior, err := server.fetchPriorInsightsWithBudget(t.Context(), t.Context(), &findingKataProbe{}, mainRoot, "release", now.Add(-30*24*time.Hour), now)
 	require.NoError(t, err)
 	require.NotNil(t, legacyPrior)
 	assert.Equal(legacyID, legacyPrior.JobID)
 	assert.Equal("Legacy release rule.", legacyPrior.Suggestion)
 	assert.Nil(legacyPrior.Baseline)
-}
-
-func TestInsightsSharedHistory(t *testing.T) {
-	server, db, _ := newTestServer(t)
-	clone, err := db.GetOrCreateRepo(t.TempDir(), "project")
-	require.NoError(t, err)
-	synced, err := db.GetOrCreateRepo(t.TempDir(), "project")
-	require.NoError(t, err)
-	enqueueCompletedInsightsReviewJob(t, db, synced.ID, "abc123", "main", storage.JobTypeReview, failingInsightsOutput("Shared finding"))
-	enqueueCompletedInsightsReviewJob(t, db, synced.ID, "dirty", "main", storage.JobTypeDirty, failingInsightsOutput("Local finding"))
-	promptText, count, err := server.buildInsightsPrompt(t.Context(), clone.RootPath, "main", time.Now().Add(-time.Hour), true)
-	require.NoError(t, err)
-	assert.Equal(t, 1, count)
-	assert.Contains(t, promptText, "Shared finding")
-	assert.NotContains(t, promptText, "Local finding")
 }

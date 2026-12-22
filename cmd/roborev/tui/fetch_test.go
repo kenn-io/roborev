@@ -216,7 +216,17 @@ func TestFetchJobsSharedCheckout(t *testing.T) {
 	}
 
 	m.autoRepoFilter = false
+	assert.True(t, m.isJobVisible(page.jobs[0]))
+	fetchJobsMessage(t, m)
+	assert.Equal(t, "true", queries[3].Get("shared_history"))
+
+	m.lockedRepoFilter = true
 	assert.False(t, m.isJobVisible(page.jobs[0]))
 	fetchJobsMessage(t, m)
-	assert.NotContains(t, queries[3], "shared_history")
+	assert.NotContains(t, queries[4], "shared_history")
+
+	m.lockedRepoFilter = false
+	_, err := m.loadBranchList(m.activeRepoFilter)
+	require.NoError(t, err)
+	assert.Equal(t, "true", queries[5].Get("shared_history"))
 }

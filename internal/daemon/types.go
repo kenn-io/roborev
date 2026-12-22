@@ -20,11 +20,10 @@ type EnqueueRequest struct {
 	SpecFile          *string                 `json:"spec_file,omitempty"`
 	PlanFile          *string                 `json:"plan_file,omitempty"`
 	RepoPath          string                  `json:"repo_path"`
-	CommitSHA         string                  `json:"commit_sha,omitempty"`     // Single commit (for backwards compat)
-	GitRef            string                  `json:"git_ref,omitempty"`        // Single commit, range like "abc..def", or "dirty"
-	Branch            string                  `json:"branch,omitempty"`         // Branch name at time of job creation
-	SharedHistory     bool                    `json:"shared_history,omitempty"` // Include committed reviews from matching checkouts in insights.
-	Since             string                  `json:"since,omitempty"`          // RFC3339 lower bound for insights datasets
+	CommitSHA         string                  `json:"commit_sha,omitempty"` // Single commit (for backwards compat)
+	GitRef            string                  `json:"git_ref,omitempty"`    // Single commit, range like "abc..def", or "dirty"
+	Branch            string                  `json:"branch,omitempty"`     // Branch name at time of job creation
+	Since             string                  `json:"since,omitempty"`      // RFC3339 lower bound for insights datasets
 	Agent             string                  `json:"agent,omitempty"`
 	Model             string                  `json:"model,omitempty"`               // Model to use (for opencode: provider/model format)
 	DiffContent       string                  `json:"diff_content,omitempty"`        // Pre-captured diff for dirty reviews
@@ -582,7 +581,8 @@ type AgentHookResetOutput struct {
 
 // ListBranchesInput holds query parameters for listing branches.
 type ListBranchesInput struct {
-	Repo []string `query:"repo,explode" doc:"Filter to branches in these repo paths"`
+	SharedHistory bool     `query:"shared_history" doc:"Include committed reviews from checkouts sharing the given local repository’s identity"`
+	Repo          []string `query:"repo,explode" doc:"Filter to branches in these repo paths"`
 }
 
 // ListBranchesOutput is the response for GET /api/branches.

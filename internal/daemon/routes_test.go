@@ -1178,4 +1178,11 @@ func TestReportsSharedHistory(t *testing.T) {
 	var cost storage.CostAggregate
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &cost))
 	assert.Equal(t, 1, cost.JobsTotal)
+
+	rr = serveHuma(t, srv, http.MethodGet, "/api/branches"+query, nil)
+	require.Equal(t, http.StatusOK, rr.Code)
+	var branches storage.BranchListResult
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &branches))
+	require.Len(t, branches.Branches, 1)
+	assert.Equal(t, 1, branches.Branches[0].Count)
 }

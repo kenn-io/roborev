@@ -1638,8 +1638,6 @@ components:
           $ref: "#/components/schemas/SuppliedReviewSettings"
         review_type:
           type: string
-        shared_history:
-          type: boolean
         since:
           type: string
         source:
@@ -7093,6 +7091,13 @@ paths:
     get:
       operationId: list-branches
       parameters:
+        - description: Include committed reviews from checkouts sharing the given local repository’s identity
+          explode: false
+          in: query
+          name: shared_history
+          schema:
+            description: Include committed reviews from checkouts sharing the given local repository’s identity
+            type: boolean
         - description: Filter to branches in these repo paths
           explode: true
           in: query

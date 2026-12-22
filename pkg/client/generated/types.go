@@ -1414,7 +1414,6 @@ type EnqueueRequest struct {
 	ReviewPrompt      *string                 `json:"review_prompt,omitempty"`
 	ReviewSettings    *SuppliedReviewSettings `json:"review_settings,omitempty"`
 	ReviewType        *string                 `json:"review_type,omitempty"`
-	SharedHistory     *bool                   `json:"shared_history,omitempty"`
 	Since             *string                 `json:"since,omitempty"`
 	Source            *string                 `json:"source,omitempty"`
 	SpecFile          *string                 `json:"spec_file,omitempty"`

@@ -1233,8 +1233,8 @@ handed over. Run `roborev compact` again instead.
 
 ## Review Statistics
 
-The TUI's automatic repository filter and `report summary`, `report cost`, and
-`report insights` include committed reviews from matching checkouts, even when
+For the current repository, the TUI, `report summary`, and `report cost`
+include committed reviews from matching checkouts, even when
 reviews synced before you cloned the repository. Use `--repo` to limit results
 to one checkout.
 

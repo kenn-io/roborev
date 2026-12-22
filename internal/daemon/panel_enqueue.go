@@ -171,7 +171,7 @@ func (s *Server) resolveInsightsPrompt(
 	}
 
 	insightsPrompt, reviewCount, err := s.buildInsightsPrompt(
-		ctx, in.repoRoot, in.req.Branch, since, in.req.SharedHistory,
+		ctx, in.repoRoot, in.req.Branch, since,
 	)
 	if err != nil {
 		if s.errorLog != nil {
