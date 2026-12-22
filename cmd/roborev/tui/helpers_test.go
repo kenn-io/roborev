@@ -1014,7 +1014,7 @@ func TestApplyPatchDirtyNonASCII(t *testing.T) {
 
 	_, m := mockServerModel(t, http.NotFound)
 	result := m.checkApplyCommitPatch(t.Context(), 1, &storage.ReviewJob{}, repo.Path(), patch)
-	assert.ErrorContains(t, result.err, "uncommitted changes in patch files: "+name)
+	require.ErrorContains(t, result.err, "uncommitted changes in patch files: "+name)
 	assert.Equal(t, head, repo.HeadSHA())
 	assert.Equal(t, before, repo.Run("diff"))
 }
