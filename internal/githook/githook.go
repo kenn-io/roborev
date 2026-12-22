@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathenv"
@@ -155,8 +156,11 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
+	isSeparator := func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(";&|()<>", r)
+	}
 	for line := range strings.Lines(strings.ToLower(string(content))) {
-		for word := range strings.FieldsSeq(line) {
+		for word := range strings.FieldsFuncSeq(line, isSeparator) {
 			if strings.HasPrefix(word, "#") {
 				break
 			}
