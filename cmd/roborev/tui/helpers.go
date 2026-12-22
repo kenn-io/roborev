@@ -721,7 +721,7 @@ func literalTagText(parent ast.Node, segments *text.Segments, source []byte) ast
 
 type reviewAutoLinkParser struct{ parser.InlineParser }
 
-var namespacePrefix = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]*::`)
+var namespacePrefix = regexp.MustCompile(`^<[A-Za-z][A-Za-z0-9+.-]*(?:::[^:<>\x00-\x20]*)+>`)
 
 func (p reviewAutoLinkParser) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
 	line, _ := block.PeekLine()

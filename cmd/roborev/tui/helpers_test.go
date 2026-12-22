@@ -25,7 +25,7 @@ func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
 	t.Parallel()
 	const input = `Expected <input value="**literal**">`
 	text := "Expected Array<User>, got Promise<User>. Close <div> before `</main>`.\n\nvector<std::string>\n\n" +
-		input + "\n\n" +
+		input + "\n\n<file::memory:?cache=shared>\n\n" +
 		"<section>Details</section>\n\n```\nList<Item>\n```\n\n<https://example.org/types>"
 	lines := renderMarkdownLines(text, 100, 100, styles.DarkStyleConfig, 2, termenv.Ascii)
 	got := strings.Join(lines, "\n")
@@ -34,6 +34,8 @@ func TestRenderMarkdownLinesPreservesAngleBrackets(t *testing.T) {
 	}
 	assert.Contains(t, got, input)
 	assert.NotContains(t, got, "<https://")
+	assert.Contains(t, got, "file::memory:?cache=shared")
+	assert.NotContains(t, got, "<file::")
 }
 
 func TestRenderMarkdownLinesLiteralHTML(t *testing.T) {
