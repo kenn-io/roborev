@@ -211,6 +211,11 @@ Examples:
 				reviewType = canonical[0]
 			}
 
+			for _, arg := range args {
+				if arg == "" {
+					return usageErr(cmd, fmt.Errorf("commit argument cannot be empty"))
+				}
+			}
 			gitRef := sha
 			switch len(args) {
 			case 1:
@@ -229,6 +234,7 @@ Examples:
 					if len(commits) == 0 {
 						return usageErr(cmd, fmt.Errorf("no commits in range %s (pass the older commit first)", gitRef))
 					}
+					gitRef = frozen
 				}
 			}
 

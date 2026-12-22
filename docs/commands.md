@@ -319,6 +319,7 @@ both, and passing the same commit twice reviews that commit. `roborev review`
 exits with a usage error, without starting a review, when you pass:
 
 - more than two commits
+- an empty commit argument
 - a range that selects no commits
 - a commit together with `--dirty`, `--branch`, or `--since`
 - an empty `--since=` or `--branch=`, for example from an unset shell
