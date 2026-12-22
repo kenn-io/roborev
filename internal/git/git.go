@@ -1632,25 +1632,44 @@ func GetRangeDiffCtx(
 // WorkingTreeHash snapshots the index and working tree content without changing
 // the user's index or object store.
 func WorkingTreeHash(ctx context.Context, repoPath string) (string, error) {
-	dir, err := os.MkdirTemp("", "roborev-tree-")
+	repo := gitRunIn(ctx, repoPath)
+	dir, err := makeScratchDir(repo)
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	repo := gitRunIn(ctx, repoPath)
 	env, err := scratchGitEnv(repo, dir)
 	if err != nil {
 		return "", err
 	}
-	scratch := gitRunIn(ctx, repoPath, env...)
-	// An unreadable file or empty nested repo fails add; write-tree still works.
-	_, _ = scratch("add", "-A", "--ignore-errors")
-	tree, err := scratch("write-tree")
+	tree, err := writeWorkingTree(gitRunIn(ctx, repoPath, env...))
 	if err != nil {
 		return "", err
 	}
 	staged, err := repo("ls-files", "-s")
 	return tree + "\n" + staged, err
+}
+
+// makeScratchDir creates a temporary directory inside the git directory, which
+// git never snapshots. TMPDIR may point inside the working tree.
+func makeScratchDir(repo func(...string) (string, error)) (string, error) {
+	gitDir, err := repo("rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(gitDir, "roborev-tree-")
+}
+
+// writeWorkingTree adds the working tree to the scratch index and returns its
+// tree. With --ignore-errors, git exits 1 after skipping a path it cannot add,
+// such as an unreadable file or an empty nested repo. Any other failure, such
+// as a required clean filter, leaves the index stale.
+func writeWorkingTree(scratch func(...string) (string, error)) (string, error) {
+	_, err := scratch("add", "-A", "--ignore-errors")
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); err != nil && (!ok || exitErr.ExitCode() != 1) {
+		return "", err
+	}
+	return scratch("write-tree")
 }
 
 // gitRunIn returns a function that runs git in repoPath with extra environment

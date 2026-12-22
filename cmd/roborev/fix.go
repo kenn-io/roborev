@@ -1240,7 +1240,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		result, "`roborev fix` command", fixCfg.FixGuidelines,
 	)
 	recordAndCloseFixJob(
-		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, result.leaveOpen(minSev), opts.quiet,
+		ctx, cmd, addr, jobID, responseText, fixCfg.FixGuidelines, result.keptState(minSev, job), opts.quiet,
 	)
 
 	return nil
@@ -1615,7 +1615,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		for _, e := range batch {
 			recordAndCloseFixJob(
 				ctx, cmd, batchAddr, e.jobID, responseText,
-				cfg.FixGuidelines, result.leaveOpen(minSev), opts.quiet,
+				cfg.FixGuidelines, result.keptState(minSev, e.job), opts.quiet,
 			)
 		}
 	}
@@ -1915,8 +1915,16 @@ func buildGenericCommitPromptWithMetadata(metadata config.FixCommitMetadata, fix
 	return autofix.AppendGuidelines(sb.String(), fixGuidelines)
 }
 
-func (r *fixJobResult) leaveOpen(minSev string) bool {
-	return r.NoChanges && (config.SeverityInstruction(minSev) == "" || !config.IsMarkerOnlyOutput(r.AgentOutput))
+// keptState returns "" if the run should close job. Otherwise it returns the
+// state the job keeps.
+func (r *fixJobResult) keptState(minSev string, job *storage.ReviewJob) string {
+	if !r.NoChanges || (config.SeverityInstruction(minSev) != "" && config.IsMarkerOnlyOutput(r.AgentOutput)) {
+		return ""
+	}
+	if job.Closed != nil && *job.Closed {
+		return "closed"
+	}
+	return "open"
 }
 
 func buildFixOutcomeResponse(
@@ -1971,7 +1979,7 @@ func recordAndCloseFixJob(
 	jobID int64,
 	responseText string,
 	fixGuidelines string,
-	leaveOpen, quiet bool,
+	keptState string, quiet bool,
 ) {
 	if err := addJobResponse(ctx, serverAddr, jobID, "roborev-fix", responseText); err != nil {
 		if !quiet {
@@ -1982,9 +1990,9 @@ func recordAndCloseFixJob(
 		}
 	}
 
-	if leaveOpen {
+	if keptState != "" {
 		if !quiet {
-			cmd.Printf("Job %d left open\n", jobID)
+			cmd.Printf("Job %d left %s\n", jobID, keptState)
 		}
 		return
 	}
