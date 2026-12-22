@@ -760,14 +760,23 @@ func TestCIConfigSkipDraftsKeys(t *testing.T) {
 }
 
 func TestMergedConfigWithOriginWorkflowFallbacks(t *testing.T) {
-	global := &Config{JobTimeoutMinutes: 12, HookTimeoutSeconds: 8, ReviewAgent: "global", FixAgentHigh: "global"}
-	repo := &RepoConfig{JobTimeoutMinutes: -1, HookTimeoutSeconds: -1, Agent: "test", FixAgent: "local-fix"}
-	raw := map[string]any{"job_timeout_minutes": -1, "hook_timeout_seconds": -1, "agent": "test", "fix_agent": "local-fix"}
+	global := &Config{
+		JobTimeoutMinutes: 12, HookTimeoutSeconds: 8, ReviewAgent: "global", FixAgentHigh: "global",
+		FixModelHigh: "global", RefineModel: "global", ClassifyModel: "global", ClassifyAgent: "global",
+		project: ProjectConfig{ReviewModel: "project-model"},
+	}
+	repo := &RepoConfig{JobTimeoutMinutes: -1, HookTimeoutSeconds: -1, Agent: "test", Model: "local-model", FixAgent: "local-fix"}
+	raw := map[string]any{"job_timeout_minutes": -1, "hook_timeout_seconds": -1, "agent": "test", "model": "local-model", "fix_agent": "local-fix"}
 	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
 		"job_timeout_minutes":  {"12", "global"},
 		"hook_timeout_seconds": {"8", "global"},
 		"review_agent":         {"test", "local"},
 		"fix_agent_high":       {"local-fix", "local"},
+		"review_model":         {"local-model", "local"},
+		"fix_model_high":       {"local-model", "local"},
+		"refine_model":         {"local-model", "local"},
+		"classify_model":       {"global", "global"},
+		"classify_agent":       {"global", "global"},
 		"fix_reasoning":        {"standard", "default"},
 		"refine_reasoning":     {"standard", "default"},
 	})
@@ -824,13 +833,17 @@ func TestMergedConfigWithOriginAdditive(t *testing.T) {
 		review.Panels = map[string]PanelSpec{name: {}}
 		review.Subagents = map[string]SubagentSpec{name: {}}
 	}
+	global.ExcludePatterns = []string{"shared"}
+	repo.ExcludePatterns = []string{"shared"}
 	global.Hooks = []HookConfig{{Command: "base"}}
 	repo.Hooks = []HookConfig{{Command: "extra"}}
 	def := testExpDef(false, 0.5, map[string]any{"reuse_review_session": true})
 	global.Experiments = map[string]ExperimentDefinition{"base": def}
 	repo.Experiments = map[string]ExperimentDefinition{"extra": def}
-	raw := map[string]any{"hooks": true, "experiments": true, "review": map[string]any{"types": true, "panels": true, "subagents": true}}
+	raw := map[string]any{"exclude_patterns": repo.ExcludePatterns, "hooks": true, "experiments": true, "review": map[string]any{"types": true, "panels": true, "subagents": true}}
 	rows := toOriginMap(MergedConfigWithOrigin(global, repo, nil, raw))
+	assert.Equal(t, "shared", rows["exclude_patterns"].Value)
+	assert.Equal(t, "local+global", rows["exclude_patterns"].Origin)
 	for _, key := range []string{"hooks", "experiments", "review.types", "review.panels", "review.subagents"} {
 		assert.Equal(t, "local+global", rows[key].Origin, key)
 		assert.Contains(t, rows[key].Value, "base", key)
@@ -852,25 +865,8 @@ func TestMergedConfigWithOriginProjectCIReasoning(t *testing.T) {
 	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
 		"ci.reasoning": {"low", "local"},
 	})
-}
-
-func TestMergedConfigWithOriginLocalGenericValues(t *testing.T) {
-	global := &Config{FixModelHigh: "global", RefineModel: "global", ClassifyModel: "global", ClassifyAgent: "global"}
-	repo := &RepoConfig{Agent: "local-agent", Model: "local-model"}
-	raw := map[string]any{"agent": "local-agent", "model": "local-model"}
+	global.project.OverridePanelReasoning = true
 	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
-		"fix_model_high": {"local-model", "local"},
-		"refine_model":   {"local-model", "local"},
-		"classify_model": {"global", "global"},
-		"classify_agent": {"global", "global"},
-	})
-}
-
-func TestMergedConfigWithOriginSharedExcludePattern(t *testing.T) {
-	global := &Config{ExcludePatterns: []string{"shared"}}
-	repo := &RepoConfig{ExcludePatterns: []string{"shared"}}
-	raw := map[string]any{"exclude_patterns": []string{"shared"}}
-	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
-		"exclude_patterns": {"shared", "local+global"},
+		"ci.reasoning": {"high", "project"},
 	})
 }

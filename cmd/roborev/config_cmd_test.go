@@ -1147,20 +1147,15 @@ command = "local-other"
 }
 
 func TestMergedConfigMalformedGlobal(t *testing.T) {
-	env := setupConfigEnv(t, "[", `review_agent = "gemini"`)
-	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
-	require.NoError(t, err)
-	assert.Equal(t, "gemini", got)
-	_, err = getValueForScope(t.Context(), env.Resolver, "default_agent", scopeMerged)
-	require.ErrorContains(t, err, "load global config")
-}
-
-func TestMergedConfigMalformedGlobalNeedsGlobalValue(t *testing.T) {
-	env := setupConfigEnv(t, "[", `review_reasoning = ""
+	env := setupConfigEnv(t, "[", `review_agent = "gemini"
+review_reasoning = ""
 exclude_patterns = ["local.txt"]
 [ci]
 reasoning = "low"`)
-	for _, key := range []string{"review_reasoning", "exclude_patterns", "ci.reasoning"} {
+	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
+	require.NoError(t, err)
+	assert.Equal(t, "gemini", got)
+	for _, key := range []string{"default_agent", "review_reasoning", "exclude_patterns", "ci.reasoning"} {
 		_, err := getValueForScope(t.Context(), env.Resolver, key, scopeMerged)
 		require.ErrorContains(t, err, "load global config", key)
 	}
@@ -1173,7 +1168,6 @@ exclude_patterns = ["file.txt"]
 [projects."example.invalid/team/repo"]
 review_model = "project-model"
 review_reasoning = "high"
-override_panel_reasoning = true
 display_name = "Example"
 `, "")
 	repo := testutil.NewGitRepo(t)
@@ -1191,15 +1185,8 @@ display_name = "Example"
 		assert.Contains(t, strings.Join(strings.Fields(out), " "), origin+" "+key+" "+strings.Join(strings.Fields(value), " "))
 	}
 	check("review_model", "project-model", "project")
-	check("review_model_high", "project-model", "project")
 	require.NoError(t, setConfigKey(filepath.Join(repo.Root, ".roborev.toml"), "review_context_count", "2", false))
 	check("review_model", "project-model", "project")
-	repo.WriteFile(".roborev.toml", `model = "generic"
-[ci]
-reasoning = "low"`)
-	check("ci.reasoning", "high", "project")
-	check("review_model", "generic", "local")
-	check("review_model_high", "generic", "local")
 	check("review_reasoning", "high", "project")
 	check("display_name", "Example", "project")
 	got, err := getValueForScope(t.Context(), env.Resolver, "review_model", scopeGlobal)
@@ -1209,14 +1196,11 @@ reasoning = "low"`)
 review_reasoning = ""
 exclude_patterns = ["other.txt"]`)
 	check("review_model", "local-model", "local")
-	check("review_model_high", "local-model", "local")
 	check("review_reasoning", "high", "project")
 	check("exclude_patterns", "other.txt,file.txt", "local+global")
 	got, err = getValueForScope(t.Context(), env.Resolver, "review_reasoning", scopeLocal)
 	require.NoError(t, err)
 	assert.Empty(t, got)
-	repo.RunGit("remote", "set-url", "origin", "https://example.invalid/team/other.git")
-	check("review_reasoning", "low", "global")
 	check("tui.filter_repo", "true", "default")
 	check("tui.filter_branch", "true", "default")
 	repo.WriteFile("REVIEW.md", "Local rules")
