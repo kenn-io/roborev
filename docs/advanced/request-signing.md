@@ -164,9 +164,8 @@ client does not fetch them separately. Remote `wait` also requires explicit
 `--job` IDs.
 
 Remote `stream` rejects `--repo`; its repository scope comes from server grants.
-It reconnects after a clean stream close with a fresh signature. Reconnects use
-the native job-poll backoff from one to five seconds; received events reset the
-delay. Authentication, connection, and read failures stop the command with an
+It reconnects after a clean stream close with a fresh signature. Reconnects back
+off from one to five seconds; received events reset the delay. Authentication, connection, and read failures stop the command with an
 error. A single reconnect notice goes to stderr; stdout remains JSONL. Events
 missed between connections are not recovered.
 
