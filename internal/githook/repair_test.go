@@ -297,3 +297,10 @@ func TestIgnoredHooksWarning(t *testing.T) {
 		})
 	}
 }
+
+func TestHooksPathCommandWindows(t *testing.T) {
+	assert.Equal(t, `git config --local core.hooksPath "C:\my repo\hooks"`,
+		hooksPathCommand("windows", `C:\my repo\hooks`))
+	assert.Equal(t, `& 'git' 'config' '--local' 'core.hooksPath' 'C:\$repo\hooks'`,
+		hooksPathCommand("windows", `C:\$repo\hooks`))
+}

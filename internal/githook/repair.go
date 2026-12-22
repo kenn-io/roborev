@@ -9,9 +9,11 @@ import (
 	"runtime"
 	"strings"
 
+	"go.kenn.io/kit/agenthook"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/pathresolve"
+
 	"go.kenn.io/roborev/internal/git"
 )
 
@@ -30,14 +32,24 @@ func IgnoredHooksWarning(ctx context.Context, root string) string {
 	if err != nil || canonicalizePath(installed) == canonicalizePath(effective) {
 		return ""
 	}
-	quoted := installed
-	if runtime.GOOS != "windows" {
-		quoted = strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"").Replace(installed)
-	}
 	return fmt.Sprintf("Warning: Reviews may not run. roborev installed hooks in %s, but core.hooksPath points Git to %s.\n"+
 		"Ignore this warning if the hooks there already run roborev or this repo's hooks.\n"+
-		"To use this repo's own hooks, run: git config --local core.hooksPath \"%s\"\n"+
-		"Hooks in %s will then stop running in this repo.", installed, effective, quoted, effective)
+		"To use this repo's own hooks, run: %s\n"+
+		"Hooks in %s will then stop running in this repo.", installed, effective, hooksPathCommand(runtime.GOOS, installed), effective)
+}
+
+// hooksPathCommand builds the command that points core.hooksPath at dir.
+func hooksPathCommand(goos, dir string) string {
+	// PowerShell expands $ and backticks inside double quotes.
+	if goos == "windows" && strings.ContainsAny(dir, "$`") {
+		// BuildCommand fails only for a blank executable.
+		commands, _ := agenthook.BuildCommand("git", "config", "--local", "core.hooksPath", dir)
+		return commands.PowerShell
+	}
+	if goos != "windows" {
+		dir = strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"").Replace(dir)
+	}
+	return fmt.Sprintf("git config --local core.hooksPath \"%s\"", dir)
 }
 
 // RepairRepoHooks rewrites roborev-managed hooks in repoPath so they invoke

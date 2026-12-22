@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testenv"
@@ -850,24 +851,17 @@ func TestInitIgnoredHooks(t *testing.T) {
 	assert.Contains(t, output, fmt.Sprintf("git config --local core.hooksPath \"%s\"", repo.HooksDir))
 	assert.Contains(t, output, "Reviews may not run: Git")
 	assert.NotContains(t, output, "Ready!")
+	setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, daemon.RegisterRepoResponse{ReviewAgentProblem: "no review agent"})
+	})
+	output = run()
+	assert.Contains(t, output, "Not reviewing yet: no review agent")
+	assert.Contains(t, output, global)
+	setupMockServer(t, okHandler)
 	repo.RunGit("config", "--local", "core.hooksPath", repo.HooksDir)
 	output = run()
 	assert.Contains(t, output, "Ready!")
 	assert.NotContains(t, output, "Reviews may not run")
-}
-
-func TestDiagnosticsIgnoredHooks(t *testing.T) {
-	repo, global := setupIgnoredHooks(t)
-	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev post-commit\n")
-	env := &doctorEnv{ctx: t.Context(), repoPath: repo.Root, daemon: fakeDoctorDaemon{}}
-	check := findDoctorCheck(t, checkDoctorRepo(env), "repo.hooks")
-	assert.Equal(t, doctorWarn, check.Status)
-	assert.Contains(t, check.Summary, global)
-	assert.Empty(t, check.Fix)
-	quick := checkPostCommitHook(t.Context(), repo.Root, true)
-	assert.Equal(t, statusUnknown, quick.Status)
-	assert.Contains(t, quick.Details, global)
-	assert.Empty(t, quick.FixCommand)
 }
 
 func TestInstallIgnoredHooks(t *testing.T) {
@@ -882,4 +876,15 @@ func TestInstallIgnoredHooks(t *testing.T) {
 		assert.Contains(t, output, global)
 		assert.Contains(t, output, repo.HooksDir)
 	}
+}
+
+func TestInstallIgnoredHooksAfterError(t *testing.T) {
+	repo, global := setupIgnoredHooks(t)
+	repo.WriteNamedHook("pre-push", "#!/usr/bin/env python3\n")
+	output := captureStdout(t, func() {
+		cmd := installHookCmd()
+		cmd.SetArgs([]string{})
+		require.ErrorIs(t, cmd.Execute(), githook.ErrNonShellHook)
+	})
+	assert.Contains(t, output, global)
 }

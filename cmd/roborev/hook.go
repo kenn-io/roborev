@@ -48,13 +48,10 @@ func installHookCmd() *cobra.Command {
 				Force:      force,
 				BinaryPath: binaryResolution.Path,
 			})
-			if err != nil {
-				return err
-			}
 			if warning := githook.IgnoredHooksWarning(ctx, root); warning != "" {
 				fmt.Println(warning)
 			}
-			return nil
+			return err
 		},
 	}
 

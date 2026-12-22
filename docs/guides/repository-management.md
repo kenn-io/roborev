@@ -282,15 +282,16 @@ checkout. Bare-backed worktrees keep separate records and review histories.
 
 A global or system `core.hooksPath` can point Git to a directory other than the
 one roborev installs into. When the directories differ, `roborev init`,
-`roborev hook install`, `roborev hook install repair`, `roborev daemon status`,
-`roborev doctor`, and `roborev quickstart` warn that reviews may not run.
-Ignore the warning if the other directory's hooks already run roborev or
-forward to this repository's hooks. Otherwise, choose one of these options:
+`roborev hook install`, `roborev hook install repair`, and
+`roborev daemon status` warn that reviews may not run. Ignore the warning if the
+other directory's hooks already run roborev or forward to this repository's
+hooks. Otherwise, choose one of these options:
 
 - **Use this repository's own hooks.** Run the
     `git config --local core.hooksPath` command from the warning. Hooks in the
     other directory, such as a secret scan, then stop running in this
     repository.
+
 - **Keep the other directory's hooks.** Add these commands to the matching
     hooks. They run in every repository that uses that directory.
 
