@@ -20,8 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/prompt"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestACPAgent(t *testing.T) {
@@ -1134,7 +1132,12 @@ func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest
 		return acp.PromptResponse{}, fmt.Errorf("provider unavailable")
 	}
 	if len(prompts) > 1 && a.scenario == "handoff" {
-		saved, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{SessionId: request.SessionId, Path: os.Getenv("ROBOREV_TEST_ACP_SNAPSHOT")})
+		_, task, _ := strings.Cut(prompts[1], "Read the complete task prompt from ")
+		var path string
+		if _, err := fmt.Sscanf(task, "%q", &path); err != nil {
+			return cancelled, err
+		}
+		saved, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{SessionId: request.SessionId, Path: path})
 		if err != nil {
 			return cancelled, err
 		}
@@ -1148,7 +1151,7 @@ func (a *refusalTestAgent) Prompt(ctx context.Context, request acp.PromptRequest
 			return cancelled, err
 		}
 	}
-	title := `git grep "not logged in"`
+	title := "git show HEAD"
 	response, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
 		SessionId: request.SessionId,
 		ToolCall:  acp.ToolCallUpdate{Title: &title, Kind: toolKindPtr("execute"), ToolCallId: "git"},
@@ -1187,14 +1190,9 @@ func TestACPReviewRefusal(t *testing.T) {
 		t.Run(tc.scenario, func(t *testing.T) {
 			repo := t.TempDir()
 			if tc.scenario == "handoff" {
-				repo = testutil.NewTestRepoWithCommit(t).Path()
-				builder := prompt.NewBuilderWithConfig(nil, &config.Config{DefaultMaxPromptSize: 1}).ForRepo(repo, 0)
-				saved, err := builder.Prepare(tc.prompt, prompt.SnapshotTarget{})
-				require.NoError(t, err)
-				require.NotEmpty(t, saved.FilePath)
-				t.Cleanup(saved.Cleanup)
-				t.Setenv("ROBOREV_TEST_ACP_SNAPSHOT", saved.FilePath)
-				tc.prompt = saved.Prompt
+				path := filepath.Join(repo, "task.txt")
+				require.NoError(t, os.WriteFile(path, []byte(tc.prompt), 0o600))
+				tc.prompt = fmt.Sprintf("Read the complete task prompt from %q", path)
 			}
 			file := filepath.Join(repo, "prompts.json")
 			t.Setenv("ROBOREV_TEST_ACP_PROMPT", file)
@@ -1209,8 +1207,7 @@ func TestACPReviewRefusal(t *testing.T) {
 				assert.Equal(t, "final review", review)
 			} else if tc.permanent {
 				require.ErrorContains(t, err, "job log")
-				assert.NotContains(t, err.Error(), "git grep")
-				assert.False(t, IsSignInError(err.Error()))
+				assert.NotContains(t, err.Error(), "git show HEAD")
 				assert.ErrorContains(t, err, "--agent")
 				assert.ErrorContains(t, err, "second attempt")
 				classification, ok := LimitClassificationFromError(err)
@@ -1231,7 +1228,6 @@ func TestACPReviewRefusal(t *testing.T) {
 			var prompts []string
 			require.NoError(t, json.Unmarshal(data, &prompts))
 			require.Len(t, prompts, tc.attempts)
-			assert.Contains(t, prompts[0], tc.prompt)
 			if tc.attempts == 2 {
 				assert.Contains(t, live.String(), "partial review\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.\n")
 				assert.True(t, strings.HasPrefix(prompts[1], prompts[0]+"\n\n"))

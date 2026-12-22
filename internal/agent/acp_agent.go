@@ -195,7 +195,6 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, task string,
 		return review, err
 	}
 
-	// Agents can read a saved prompt directly through ACP without running a command.
 	if output != nil {
 		fmt.Fprintln(output, "\nThe agent stopped after roborev refused a command or edit. Asking it to try again without them.")
 	}
