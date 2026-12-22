@@ -105,21 +105,6 @@ func TestRemoteCLIStreamReconnectsWithFreshSignature(t *testing.T) {
 	assert.Equal(1, strings.Count(notices.String(), "reconnect"), "the reconnect notice prints once per stream")
 }
 
-func TestRemoteCommandsRejectLocalOperations(t *testing.T) {
-	root := newRootCmd()
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com/history'\n"), 0o600))
-	old := serverAddr
-	serverAddr = "https://reviews.example.com/history"
-	t.Cleanup(func() { serverAddr = old; parsedServerEndpoint = nil })
-	for _, name := range []string{"fix", "refine", "review", "daemon"} {
-		require.Error(t, validateRemoteCommandFor(grammarCommand(t, root, name)))
-	}
-	for _, name := range []string{"list", "show", "wait"} {
-		require.NoError(t, validateRemoteCommandFor(grammarCommand(t, root, name)))
-	}
-}
-
 func TestRemoteCLIPureCommandsDoNotNeedDaemonCredentials(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte("[remote_client]\nexternal_url='https://reviews.example.com/history'\n"), 0o600))

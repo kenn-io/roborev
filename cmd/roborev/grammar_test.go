@@ -162,7 +162,7 @@ func TestCommandGrammarErrorsAndRemote(t *testing.T) {
 	for _, path := range []string{"job list", "job show", "job wait", "job stream", "list", "show", "wait", "stream"} {
 		require.NoError(t, validateRemoteCommandFor(grammarCommand(t, root, path)))
 	}
-	for _, path := range []string{"repo list", "repo show", "job log", "job cancel", "daemon resume", "agent hook run", "hook install", "storage legacy-reviews import"} {
+	for _, path := range []string{"fix", "refine", "review", "daemon", "repo list", "repo show", "job log", "job cancel", "daemon resume", "agent hook run", "hook install", "storage legacy-reviews import"} {
 		assert.ErrorContains(t, validateRemoteCommandFor(grammarCommand(t, root, path)), "other commands require a local daemon", path)
 	}
 	for _, path := range []string{"agent-hook run", "agent hook run", "agent hook fix-done"} {
