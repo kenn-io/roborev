@@ -427,6 +427,37 @@ func TestShowPromptRequiresType(t *testing.T) {
 	assert.Contains(t, err.Error(), "requires an analysis type", "error should mention 'requires an analysis type'")
 }
 
+func TestPerFileAnalysisWait(t *testing.T) {
+	for _, tc := range []struct {
+		first   storage.JobStatus
+		quiet   bool
+		wantErr string
+	}{
+		{storage.JobStatusFailed, false, "job 1: prompt failed"},
+		{storage.JobStatusCanceled, true, "job 1: prompt was canceled"},
+	} {
+		t.Run(string(tc.first), func(t *testing.T) {
+			ts, state := newMockServer(t, MockServerOpts{
+				JobStatusSequence: []storage.JobStatus{tc.first, storage.JobStatusDone},
+			})
+			patchServerAddr(t, ts.URL)
+			cmd, output := newTestCmd(t)
+			files := map[string]string{"a.go": "package a", "b.go": "package b"}
+			opts := analyzeOptions{wait: true, quiet: tc.quiet}
+			err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize)
+
+			assert.Equal(t, int32(2), atomic.LoadInt32(&state.JobsCount))
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.NotContains(t, err.Error(), "job 2")
+			if tc.quiet {
+				assert.NotContains(t, output.String(), "Warning:")
+			} else {
+				assert.Contains(t, output.String(), "Result (by test)")
+			}
+		})
+	}
+}
+
 func TestPerFileAnalysis(t *testing.T) {
 	ts, state := newMockServer(t, MockServerOpts{})
 

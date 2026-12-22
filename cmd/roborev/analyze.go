@@ -503,16 +503,19 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		if !opts.quiet {
 			cmd.Println("\nWaiting for all jobs to complete...")
 		}
+		var errs []error
 		for i, info := range jobInfos {
 			if !opts.quiet {
 				cmd.Printf("\n=== Job %d (%d/%d) ===\n", info.ID, i+1, len(jobInfos))
 			}
 			if err := waitForPromptJob(cmd, ep, info.ID, opts.quiet, promptPollInterval); err != nil {
+				errs = append(errs, fmt.Errorf("job %d: %w", info.ID, err))
 				if !opts.quiet {
 					cmd.Printf("Warning: job %d failed: %v\n", info.ID, err)
 				}
 			}
 		}
+		return errors.Join(errs...)
 	}
 
 	return nil
