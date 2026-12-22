@@ -494,3 +494,24 @@ func TestResolvePendingDoneReviewRetries(t *testing.T) {
 	assert.EqualValues(t, 7, job.ID)
 	assert.EqualValues(t, 7, client.waitedJobID)
 }
+
+func TestIncompletePanelRefine(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+	d := newRefineHistoryDaemon(t, initial)
+	d.allowBranchReview = true
+	markIncompletePanel(d.reviews[7])
+	d.onReview = func(r *storage.Review) {
+		d.allowBranchReview = false
+		markIncompletePanel(r)
+	}
+	err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{NameStr: "refine-incomplete", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		t.Error("unexpected fix")
+		return "", nil
+	}})
+	require.ErrorContains(t, err, "To rerun the panel, press r")
+	assert.Equal(t, 1, d.enqueues)
+	assert.Empty(t, d.posted)
+	assert.False(t, d.reviews[7].Closed)
+}

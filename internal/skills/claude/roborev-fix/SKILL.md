@@ -180,6 +180,9 @@ review (`show --json --job <member_job_id>`) only if the user explicitly asks.
 
 Skip any reviews where `job.verdict` is `"P"` (passing reviews have no findings to fix).
 Skip any reviews where `job.verdict` is empty or missing (the review may have errored and is not actionable).
+Skip any panel where `job.verdict` is `"F"` and `structured_output.findings` is an empty list, even if the user provided that job ID (a required reviewer failed, so there is nothing to fix). Do not comment on or close it. Tell the user to rerun the panel by pressing `r` on it in `roborev tui`.
+Do not skip legacy reviews under this rule.
+Read their findings in `structured_output.legacy.markdown`.
 Skip any reviews where `closed` is `true`, unless the user explicitly provided that job ID (in which case, warn them and ask to confirm).
 
 If all discovered reviews are passed, closed, or otherwise skipped, inform the user there is nothing to fix.

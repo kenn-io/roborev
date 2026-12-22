@@ -33,7 +33,7 @@ type cliHint struct {
 	Next    string `json:"next,omitempty"`
 }
 
-// openReviewHint suggests commenting on and closing an open failed review. A
+// openReviewHint suggests the next step for an open failed review. A
 // panel member's findings are closed through its run's synthesis parent, so
 // for a member the hint targets synthesis, and is omitted unless that parent
 // is an open failed review.
@@ -45,6 +45,9 @@ func openReviewHint(review storage.Review, synthesis *storage.ReviewJob, command
 		if review.Closed {
 			return nil
 		}
+		if review.IncompletePanel() {
+			return rerunPanelHint(review.JobID)
+		}
 		return closeReviewHint(review.JobID,
 			fmt.Sprintf("review %d is open. After its findings are fixed or answered, record what changed and close it", review.JobID),
 			command)
@@ -53,9 +56,16 @@ func openReviewHint(review storage.Review, synthesis *storage.ReviewJob, command
 		synthesis.Verdict == nil || *synthesis.Verdict != string(storage.VerdictFail) {
 		return nil
 	}
+	if synthesis.IncompletePanel() {
+		return rerunPanelHint(synthesis.ID)
+	}
 	return closeReviewHint(synthesis.ID,
 		fmt.Sprintf("review %d is a panel member; its combined review %d is open and can hold findings from other reviewers. Read review %d, and after all its findings are fixed or answered, record what changed and close it", review.JobID, synthesis.ID, synthesis.ID),
 		command)
+}
+
+func rerunPanelHint(id int64) *cliHint {
+	return &cliHint{Code: "review_open", Message: fmt.Sprintf("panel %d has no findings to fix", id), Next: fmt.Sprintf("press r on it in roborev tui, then close the old panel after the rerun with roborev close %d", id)}
 }
 
 func closeReviewHint(jobID int64, message, command string) *cliHint {
@@ -532,7 +542,7 @@ func jobWithoutReviewError(job *storage.ReviewJob, command string) error {
 // with >=50 rows is not truncated (the synthesis row also counts toward the
 // default cap).
 func fetchPanelRun(ctx context.Context, client *http.Client, addr string, runUUID uuid.UUID) ([]storage.ReviewJob, *storage.ReviewJob, error) {
-	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), Limit: new(int64(0))}})
+	resp, err := newDaemonAPI(addr, client).ListJobsRaw(ctx, &generated.ListJobsRequestOptions{Query: &generated.ListJobsQuery{OmitStats: new(generated.ListJobsQueryOmitStatsTrue), PanelRun: new(runUUID), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue), Limit: new(int64(0))}})
 	if err != nil {
 		return nil, nil, err
 	}

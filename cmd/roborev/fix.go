@@ -170,7 +170,7 @@ Examples:
 				)
 				return runFixList(
 					cmd, effectiveBranch,
-					allBranches, branch != "", newestFirst,
+					allBranches, branch != "", newestFirst, quiet,
 				)
 			}
 			opts := fixOptions{
@@ -982,11 +982,13 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
+const incompletePanelMessage = "Job %d: a required reviewer failed and there are no findings to fix. To rerun the panel, press r on it in roborev tui. After the rerun, close this one: roborev close %[1]d"
+
 // runFixList prints open jobs with detailed information without running any agent.
 func runFixList(
 	cmd *cobra.Command,
 	branch string,
-	allBranches, explicitBranch, newestFirst bool,
+	allBranches, explicitBranch, newestFirst, quiet bool,
 ) error {
 	if err := ensureDaemon(); err != nil {
 		return err
@@ -1026,6 +1028,12 @@ func runFixList(
 			continue
 		}
 
+		if review.IncompletePanel() {
+			if !quiet {
+				cmd.Printf(incompletePanelMessage+"\n", id)
+			}
+			continue
+		}
 		// Format the output with all available information
 		cmd.Printf("Job #%d\n", id)
 		cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
@@ -1135,6 +1143,12 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		return fmt.Errorf("fetch review: %w", err)
 	}
 
+	if review.IncompletePanel() {
+		if !opts.quiet {
+			cmd.Printf(incompletePanelMessage+"\n", jobID)
+		}
+		return nil
+	}
 	// Skip reviews that passed — a pass, including a pass under the severity
 	// threshold, has nothing to fix.
 	if review.Verdict() == "P" {
@@ -1458,6 +1472,12 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 			if !opts.quiet {
 				cmd.Printf("Warning: skipping job %d: %v\n", id, err)
+			}
+			continue
+		}
+		if review.IncompletePanel() {
+			if !opts.quiet {
+				cmd.Printf(incompletePanelMessage+"\n", id)
 			}
 			continue
 		}

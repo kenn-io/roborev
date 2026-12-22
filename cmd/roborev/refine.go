@@ -692,6 +692,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 					if err != nil {
 						return fmt.Errorf("fetch branch review: %w", err)
 					}
+					if review != nil && review.IncompletePanel() {
+						review = nil
+					}
 					if review != nil && stall.pendingFixSHA == "" {
 						// Only a pending fix can be confirmed by a previous pass.
 						if review.Closed || skippedReviews[review.ID] || review.Verdict() != "F" ||
@@ -734,6 +737,9 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 						}
 						return fmt.Errorf("branch review failed: %w", err)
 					}
+					if review.IncompletePanel() {
+						return fmt.Errorf("branch review failed: "+incompletePanelMessage, review.JobID)
+					}
 				}
 
 				if err := observeStall(review); err != nil {
@@ -751,6 +757,13 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			}
 		}
 
+		if currentFailedReview.IncompletePanel() {
+			fmt.Printf(incompletePanelMessage+"\n", currentFailedReview.JobID)
+			skippedReviews[currentFailedReview.ID] = true
+			currentFailedReview = nil
+			stall.reset()
+			continue
+		}
 		if err := observeStall(currentFailedReview); err != nil {
 			return err
 		}
@@ -1098,12 +1111,12 @@ func queryRefineFailures(ctx context.Context, root, branch string) ([]storage.Re
 	if mainRoot, err := gitrepo.MainRoot(ctx, root); err == nil {
 		root = mainRoot
 	}
-	jobs, err := queryOpenJobMetadata(ctx, root, branch, generated.ListJobsQuery{SharedHistory: new(true)})
+	jobs, err := queryOpenJobMetadata(ctx, root, branch, generated.ListJobsQuery{SharedHistory: new(true), IncludeFindings: new(generated.ListJobsQueryIncludeFindingsTrue)})
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(jobs, func(j storage.ReviewJob) bool {
-		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || !isFixCandidateJob(j)
+		return j.Status != storage.JobStatusDone || j.Verdict == nil || *j.Verdict != "F" || j.IncompletePanel() || !isFixCandidateJob(j)
 	}), nil
 }
 

@@ -14,6 +14,8 @@ If a required MCP tool is unavailable, report the connection error and stop.
    review, range, or dirty jobs. Use synthesis parents for panels, excluding member jobs. Fetch
    each candidate with `roborev_get_review` and `roborev_list_comments`.
 3. MCP verdicts are `pass`, `fail`, or empty. Skip passing or unfinished reviews.
+   Skip failed panels with all finding counts at zero, even for explicit IDs.
+   Leave them open without commenting and tell the user to press `r` on the panel in `roborev tui`.
    If an explicitly supplied review is closed, ask before proceeding. Respect
    developer feedback in comments. If the review was published to Kata, run the
    read-only CLI command `roborev kata --from-skill show <job>` before triage

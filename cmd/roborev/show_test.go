@@ -1083,3 +1083,15 @@ func TestActiveJobWaitHintServer(t *testing.T) {
 		})
 	}
 }
+
+func TestShowIncompletePanelHint(t *testing.T) {
+	panel := storage.Review{JobID: 42, Job: &storage.ReviewJob{ID: 42, Closed: new(false), Verdict: new("F"), FindingCounts: &storage.FindingCounts{}}}
+	markIncompletePanel(&panel)
+	member := storage.Review{JobID: 5, VerdictBool: new(0), Job: &storage.ReviewJob{ID: 5, JobType: storage.JobTypeRange, PanelRole: storage.PanelRoleMember}}
+	for _, review := range []storage.Review{panel, member} {
+		hint := openReviewHint(review, panel.Job, "roborev")
+		require.NotNil(t, hint)
+		assert.Contains(t, hint.Message, "panel 42 has no findings to fix")
+		assert.Equal(t, "press r on it in roborev tui, then close the old panel after the rerun with roborev close 42", hint.Next)
+	}
+}

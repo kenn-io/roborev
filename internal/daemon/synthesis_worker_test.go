@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1849,12 +1850,23 @@ func TestSynthesisRequiredMemberFailureBlocksLocalPass(t *testing.T) {
 			require.NotNil(t, review.VerdictBool)
 			assert.Equal(tt.wantPass, *review.VerdictBool == 1, "panel verdict")
 			assert.Equal(tt.wantPass, review.Closed, "only a passing review is auto-closed")
+			assert.Equal(tt.wantPass, strings.Contains(review.Output, "No issues found."), review.Output)
 			if tt.wantLine == "" {
 				assert.NotContains(review.Output, "**Reviewers:**")
 			} else {
 				assert.Contains(review.Output, tt.wantLine)
 			}
 			assert.Equal(tt.wantAgentRun, agentRan, "synthesis agent invocation")
+			if !tt.wantPass {
+				if tt.members == 2 {
+					assert.Equal(tt.wantLine, review.StructuredOutput["summary"])
+				}
+				w := serve(NewServer(tc.DB, cfg, ""), testutil.MakeJSONRequest(
+					t, http.MethodPost, "/api/job/fix", fixJobRequest{ParentJobID: synth.ID},
+				))
+				assertHandlerStatus(t, w, http.StatusBadRequest)
+				assert.Contains(w.Body.String(), "rerun the panel")
+			}
 		})
 	}
 }

@@ -408,6 +408,9 @@ func annotateLocalPanelOutcome(job *storage.ReviewJob, doc *structuredreview.Doc
 		return
 	}
 	if outcome.blocked {
+		if len(doc.Findings) == 0 && !doc.UnableToReview() && strings.EqualFold(strings.TrimSpace(doc.Summary), "No issues found.") {
+			doc.Summary = ""
+		}
 		line += " A required reviewer failed, so this review does not pass."
 	}
 	summary := strings.TrimSpace(doc.Summary)
@@ -518,6 +521,11 @@ func (wp *WorkerPool) completeSynthesisLocked(
 	agentName, output := res.review.Agent, res.review.Output
 	if res.blocked && res.review.Verdict == storage.VerdictPass {
 		res.review.Verdict = storage.VerdictFail
+	}
+	if res.blocked {
+		if counts := storage.ReviewFindingCounts(new(string(res.review.StructuredOutput))); counts != nil && *counts == (storage.FindingCounts{}) {
+			output = storage.IncompletePanelOutput(output)
+		}
 	}
 	completeErr := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
 		Output: output, Verdict: res.review.Verdict, StructuredOutput: res.review.StructuredOutput, MinSeverity: res.review.MinSeverity,

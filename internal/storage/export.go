@@ -491,6 +491,9 @@ func scanExportReviewRow(rows *sql.Rows) (exportReviewRow, error) {
 			return row, decodeErr
 		}
 		row.output.String = doc.Markdown("")
+		if row.jobType == JobTypeSynthesis && row.verdictBool.Valid && row.verdictBool.Int64 == 0 && len(doc.Findings) == 0 && doc.Legacy == nil {
+			row.output.String = IncompletePanelOutput(row.output.String)
+		}
 		row.document = &ExportDocument{Document: doc}
 	}
 
