@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -861,6 +862,14 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			return dirtyRefineSubmodulesError(dirtySubmodules)
 		}
 
+		// Save exclusions before the agent can create or move branches.
+		runner := git.UserConfigRunner()
+		exclusions, _, err := runner.Run(ctx, worktreePath, nil, "rev-parse", "--not", headBefore, "--all")
+		if err != nil {
+			_ = wt.Close(ctx)
+			return fmt.Errorf("snapshot worktree refs: %w", err)
+		}
+
 		prepared, prepareErr := builder.Prepare(addressPrompt, prompt.SnapshotTarget{RepoPath: worktreePath, ConfigRepoPath: repoPath})
 		if prepareErr != nil {
 			_ = wt.Close(ctx)
@@ -959,10 +968,26 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			return refineSubmoduleChangesError(changedSubmodules)
 		}
 
-		// Check if agent made changes in worktree
-		if git.IsWorkingTreeClean(worktreePath) {
+		// A clean checkout only counts if HEAD includes a new commit.
+		capture := !git.IsWorkingTreeClean(worktreePath)
+		if !capture {
+			commits, _, err := runner.Run(ctx, worktreePath, bytes.NewReader(exclusions), "rev-list", "-1", "HEAD", "--stdin")
+			if err != nil {
+				_ = wt.Close(ctx)
+				return fmt.Errorf("check for new worktree commits: %w", err)
+			}
+			capture = len(commits) > 0
+		}
+		var patch string
+		if capture {
+			patch, err = wt.CapturePatch(ctx)
+		}
+		_ = wt.Close(ctx)
+		if err != nil {
+			return fmt.Errorf("capture worktree patch: %w", err)
+		}
+		if patch == "" {
 			stall.reset()
-			_ = wt.Close(ctx)
 
 			// When severity filtering is active and the agent
 			// signals all findings are below threshold, treat as
@@ -996,17 +1021,10 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 			continue
 		}
 
-		// Capture patch from worktree and apply to main repo
-		patch, err := wt.CapturePatch(ctx)
-		if err != nil {
-			_ = wt.Close(ctx)
-			return fmt.Errorf("capture worktree patch: %w", err)
-		}
-		if err := git.ApplyPatch(ctx, repoPath, patch); err != nil {
-			_ = wt.Close(ctx)
+		// Stage the patch so new ignore rules can't hide files the agent committed.
+		if _, _, err := git.UserConfigRunner().Run(ctx, repoPath, strings.NewReader(patch), "apply", "--index", "--binary", "-"); err != nil {
 			return fmt.Errorf("apply worktree patch: %w", err)
 		}
-		_ = wt.Close(ctx)
 
 		commitMsg := fmt.Sprintf("Address review findings (job %d)\n\n%s", currentFailedReview.JobID, summarizeAgentOutput(output))
 		newCommit, err := commitWithHookRetry(ctx, repoPath, commitMsg, addressAgent, opts.quiet, commitOpts)
