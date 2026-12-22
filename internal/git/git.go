@@ -979,7 +979,7 @@ func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, st
 		return "", "", err
 	}
 	if len(stderr) != 0 {
-		return "", "", fmt.Errorf("%s; specify a full ref such as refs/remotes/origin/main or a commit SHA", bytes.TrimSpace(stderr))
+		return "", "", fmt.Errorf("%s To choose one, specify a full ref such as refs/remotes/origin/main, or a commit SHA", bytes.TrimSpace(stderr))
 	}
 	return name, strings.TrimSpace(string(out)), nil
 }
