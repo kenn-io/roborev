@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/githook"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -2149,6 +2150,28 @@ func TestFormatJobIDs(t *testing.T) {
 		got := formatJobIDs(tt.ids)
 		assert.Equal(t, tt.want, got)
 	}
+}
+
+func TestEnqueueIfNeededLeavesReviewToHook(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
+	var enqueues atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/jobs":
+			writeJobs(w, []storage.ReviewJob{})
+		case "/api/enqueue":
+			enqueues.Add(1)
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	patchServerAddr(t, ts.URL)
+
+	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Path(), "abc123def456"))
+	assert.Zero(t, enqueues.Load())
 }
 
 func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {

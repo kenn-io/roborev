@@ -155,7 +155,12 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(content)), "roborev")
+	for line := range strings.Lines(strings.ToLower(string(content))) {
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") && strings.Contains(line, "roborev") {
+			return true
+		}
+	}
+	return false
 }
 
 // Missing checks whether a repo has roborev installed
