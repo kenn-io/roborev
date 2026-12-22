@@ -2035,8 +2035,6 @@ func TestFixJobDirect_RetryThreadsCapturedSessionID(t *testing.T) {
 	assert.Contains(t, calls[1].Prompt, "Check the pending changes against the autofix guidelines")
 }
 
-// If a commit retry replaces the initial fix report, the persisted outcome can
-// lose the agent's fixed/skipped disposition.
 func TestFixJobDirect_SnapshotFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -2075,6 +2073,8 @@ func TestFixJobDirect_SnapshotFailure(t *testing.T) {
 	}
 }
 
+// If a commit retry replaces the initial fix report, the persisted outcome can
+// lose the agent's fixed/skipped disposition.
 func TestFixJobDirect_RetryPreservesInitialAndFinalAgentOutput(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
 	calls := 0
