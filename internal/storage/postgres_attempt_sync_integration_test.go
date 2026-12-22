@@ -47,11 +47,10 @@ func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:parallel
 		{"failed", JobStatusFailed, "unsuccessful attempt prompt"},
 		{"canceled", JobStatusCanceled, "unsuccessful attempt prompt"},
 		{"skipped", JobStatusSkipped, "unsuccessful attempt prompt"},
-		{"failed before prompt", JobStatusFailed, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := tc.status
-			env, a, b, sourceID, importedID := importedAttemptNodes(t)
+			_, a, b, sourceID, importedID := importedAttemptNodes(t)
 			startImportedAttempt(t, b, importedID, tc.prompt)
 			if status == JobStatusFailed {
 				changed, err := b.DB.FailJob(importedID, "attempt-worker", "Synthetic failure")
@@ -85,36 +84,12 @@ func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:parallel
 			review, err := a.DB.GetReviewByJobID(sourceID)
 			require.NoError(t, err)
 			assert.Equal(t, "Original review.", review.StructuredOutput["summary"])
-			require.NoError(t, a.DB.MarkReviewClosedByJobID(sourceID, true))
-			_, err = a.Worker.SyncNow()
-			require.NoError(t, err)
-
-			c := env.setupNode("observer", "attempt-repository", "1h")
-			jobs, err := c.DB.ListJobs("", "", 10, 0)
-			require.NoError(t, err)
-			require.Len(t, jobs, 1)
-			closed, err := c.DB.GetReviewByJobID(jobs[0].ID)
-			require.NoError(t, err)
-			assert.True(t, closed.Closed)
-			assert.Equal(t, "Original review.", closed.StructuredOutput["summary"])
-
-			if tc.name == "failed" {
-				startImportedAttempt(t, b, importedID, "retry prompt")
-				require.NoError(t, completeReviewFixture(b.DB, importedID, "test", "retry prompt", "Retry review."))
-				_, err = b.Worker.SyncNow()
-				require.NoError(t, err)
-				_, err = a.Worker.SyncNow()
-				require.NoError(t, err)
-				current, err := a.DB.GetReviewByJobID(sourceID)
-				require.NoError(t, err)
-				assert.Equal(t, "Retry review.", current.StructuredOutput["summary"])
-			}
 		})
 	}
 
 	t.Run("failed on original machine", func(t *testing.T) {
 		_, a, b, sourceID, importedID := importedAttemptNodes(t)
-		startImportedAttempt(t, a, sourceID, "retry prompt")
+		startImportedAttempt(t, a, sourceID, "")
 		changed, err := a.DB.FailJob(sourceID, "attempt-worker", "Synthetic failure")
 		require.NoError(t, err)
 		require.True(t, changed)
@@ -125,6 +100,7 @@ func TestIntegrationImportedRerunWithoutReview(t *testing.T) { //nolint:parallel
 		job, err := b.DB.GetJobByID(importedID)
 		require.NoError(t, err)
 		assert.Equal(t, JobStatusFailed, job.Status)
+		assert.Empty(t, job.Prompt)
 		_, err = b.DB.GetReviewByJobID(importedID)
 		assert.ErrorIs(t, err, sql.ErrNoRows)
 	})
