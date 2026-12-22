@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/prompt"
 )
 
@@ -48,7 +49,7 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 		return "", fmt.Errorf("resolve planning revision: %w", err)
 	}
 	branch := gitrepo.CurrentBranch(ctx, repoPath)
-	dirty, err := gitrepo.HasUncommittedChanges(ctx, repoPath)
+	dirty, err := git.HasUncommittedChanges(ctx, repoPath)
 	if err != nil {
 		return "", err
 	}
@@ -73,7 +74,7 @@ func planFixAtRevision(ctx context.Context, cmd *cobra.Command, repoPath, ref st
 	if err != nil {
 		return "", err
 	}
-	dirty, err = gitrepo.HasUncommittedChanges(ctx, repoPath)
+	dirty, err = git.HasUncommittedChanges(ctx, repoPath)
 	if err != nil {
 		return "", err
 	}

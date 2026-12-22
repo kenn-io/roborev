@@ -65,7 +65,7 @@ func RunPlan(ctx context.Context, a Agent, repoPath, ref, planningPrompt string,
 	if err != nil {
 		return "", fmt.Errorf("check planning revision: %w", err)
 	}
-	dirty, err := gitrepo.HasUncommittedChanges(ctx, wt.Dir)
+	dirty, err := gitpkg.HasUncommittedChanges(ctx, wt.Dir)
 	if err != nil {
 		return "", fmt.Errorf("check planning changes: %w", err)
 	}

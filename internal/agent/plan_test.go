@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gitrepo "go.kenn.io/kit/git/repo"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRunPlanIsolation(t *testing.T) {
@@ -76,6 +78,22 @@ func TestRunPlanIsolation(t *testing.T) {
 			assert.Equal(t, "original\n", string(data))
 		})
 	}
+}
+
+func TestRunPlanHonorsGlobalIgnore(t *testing.T) {
+	repoPath := newPlanTestRepo(t)
+	home := t.TempDir()
+	testutil.UseIsolatedGlobalGitConfig(t, home)
+	globalConfig := filepath.Join(home, "custom.gitconfig")
+	t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
+	excludes := filepath.Join(home, "ignore")
+	require.NoError(t, os.WriteFile(excludes, []byte("ignored.txt\n"), 0o600))
+	planGit(t, repoPath, "config", "--file", globalConfig, "core.excludesFile", excludes)
+	a := &FakeAgent{NameStr: "planner", ReviewFn: func(_ context.Context, dir, _, _ string, _ io.Writer) (string, error) {
+		return "Update source.go", os.WriteFile(filepath.Join(dir, "ignored.txt"), nil, 0o600)
+	}}
+	_, err := RunPlan(t.Context(), a, repoPath, "HEAD", "plan", io.Discard, nil)
+	require.NoError(t, err)
 }
 
 func TestRunPlanFreshSession(t *testing.T) {

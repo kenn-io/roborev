@@ -400,7 +400,7 @@ func (p fixJobParams) runAgent(ctx context.Context, a agent.Agent, objective, pr
 }
 
 func warnUncommittedFixChanges(ctx context.Context, repoRoot, warning string, out io.Writer) {
-	if hasChanges, _ := gitrepo.HasUncommittedChanges(ctx, repoRoot); hasChanges {
+	if hasChanges, _ := git.HasUncommittedChanges(ctx, repoRoot); hasChanges {
 		fmt.Fprintln(out, warning)
 	}
 }
@@ -463,7 +463,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 			return &fixJobResult{CommitCreated: true, NewCommitSHA: headAfter, AgentOutput: agentOutput}, nil
 		}
 		// Still no commit - check working tree
-		hasChanges, hcErr := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
+		hasChanges, hcErr := git.HasUncommittedChanges(ctx, params.RepoRoot)
 		if hcErr != nil {
 			return nil, fmt.Errorf("failed to check working tree state: %w", hcErr)
 		}
@@ -480,7 +480,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	// No commit - retry if there are uncommitted changes
-	hasChanges, err := gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
+	hasChanges, err := git.HasUncommittedChanges(ctx, params.RepoRoot)
 	if err != nil || !hasChanges {
 		return &fixJobResult{NoChanges: (err == nil && !hasChanges), AgentOutput: agentOutput}, nil
 	}
@@ -532,7 +532,7 @@ func fixJobDirect(ctx context.Context, params fixJobParams, fixPrompt string) (*
 	}
 
 	// Still no commit - report whether changes remain
-	hasChanges, _ = gitrepo.HasUncommittedChanges(ctx, params.RepoRoot)
+	hasChanges, _ = git.HasUncommittedChanges(ctx, params.RepoRoot)
 	return &fixJobResult{NoChanges: !hasChanges, AgentOutput: agentOutput}, nil
 }
 
@@ -1319,7 +1319,7 @@ func runFixStep(
 			cmd.Println("\nChanges committed successfully.")
 		} else if result.NoChanges {
 			cmd.Println("\nNo changes were made by the fix agent.")
-		} else if hasChanges, err := gitrepo.HasUncommittedChanges(ctx, p.RepoRoot); err == nil && hasChanges {
+		} else if hasChanges, err := git.HasUncommittedChanges(ctx, p.RepoRoot); err == nil && hasChanges {
 			cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
 		}
 	}
