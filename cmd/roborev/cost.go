@@ -112,6 +112,6 @@ func formatCostLine(c storage.CostAggregate) string {
 	if c.Complete {
 		return fmt.Sprintf("Approx cost: ~$%.2f", c.TotalUSD)
 	}
-	return fmt.Sprintf("Approx cost: ~$%.2f  (%d/%d jobs reported cost)",
+	return fmt.Sprintf("Approx cost: ~$%.2f  (%d/%d jobs fully priced)",
 		c.TotalUSD, c.JobsWithCost, c.JobsTotal)
 }

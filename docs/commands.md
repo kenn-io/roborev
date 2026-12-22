@@ -1269,7 +1269,7 @@ The summary includes:
 - **Repos** (with `--all`): Per-repo breakdown with pass/fail/addressed counts
 - **Failures**: Total failures, retries, and error categories
 - **Cost**: Approximate agent spend for eligible jobs in the same time window,
-    with coverage when only some jobs reported cost
+    with coverage when only some jobs are fully priced
 
 A review panel counts once, by its combined verdict, in **Verdicts** and in the
 pass, fail, and addressed counts under **Repos**. **Agent breakdown** counts
@@ -1452,8 +1452,14 @@ roborev report cost --json              # Structured output for scripting
 Cost is approximate and partial by design. roborev sums stored `cost_usd` values
 from jobs where an agent actually ran, so the result is a lower bound when some
 agents or models do not report cost. Human output shows coverage, for example
-`Approx cost: ~$12.50  (8/10 jobs reported cost)`. JSON output includes
+`Approx cost: ~$12.50  (8/10 jobs fully priced)`. JSON output includes
 `total_usd`, `jobs_with_cost`, `jobs_total`, and `complete`.
+
+`report cost`, the cost total in `report summary`, and the aggregate cost in the
+terminal UI's queue status line mark coverage incomplete when this machine
+records that a job discarded an attempt in which an agent ran, whether through a
+retry, failover, rerun, interruption, or promotion to a design review by the
+classifier; the total includes only the latest attempt's known cost.
 
 See [Token Usage](#token-usage) for how per-job token and cost data is
 collected.

@@ -267,7 +267,7 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 		if s.Cost.Complete {
 			cmd.Printf("  Approx: ~$%.2f\n", s.Cost.TotalUSD)
 		} else {
-			cmd.Printf("  Approx: ~$%.2f  (%d/%d jobs reported cost)\n",
+			cmd.Printf("  Approx: ~$%.2f  (%d/%d jobs fully priced)\n",
 				s.Cost.TotalUSD, s.Cost.JobsWithCost, s.Cost.JobsTotal)
 		}
 		cmd.Println()

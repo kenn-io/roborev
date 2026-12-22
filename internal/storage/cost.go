@@ -64,7 +64,7 @@ const agentRanByUsage = "json_valid(j.token_usage) AND (" +
 	"OR json_extract(j.token_usage, '$.cost_usd') > 0)"
 
 // costEligible is the shared eligibility predicate: a terminal job where an
-// agent actually ran. It gates total_usd, jobs_with_cost, and jobs_total so
+// agent actually ran. It gates total_usd and jobs_with_cost so
 // coverage cannot exceed 100%. Requires review_jobs aliased as "j".
 //
 // "An agent ran" is the agent_invoked marker — the worker sets it immediately
@@ -78,8 +78,13 @@ const agentRanByUsage = "json_valid(j.token_usage) AND (" +
 const costTerminal = "j.started_at IS NOT NULL AND j.finished_at IS NOT NULL " +
 	"AND j.status IN ('done','applied','rebased','failed','canceled','skipped')"
 
-const costEligible = costTerminal + " " +
-	"AND (j.agent_invoked = 1 OR (" + agentRanByUsage + "))"
+const (
+	agentRan     = "j.agent_invoked = 1 OR (" + agentRanByUsage + ")"
+	costEligible = costTerminal + " AND (" + agentRan + ")"
+)
+
+// A dropped attempt counts even while its retry is queued or running.
+const aggregateEligible = "j.attempt_dropped = 1 OR " + costEligible
 
 // GetCostAggregate computes approximate agent spend for the given scope on a
 // fresh read.
@@ -121,9 +126,9 @@ func costAggregate(q querier, opts CostOptions) (CostAggregate, error) {
 
 	query := `
 		SELECT
-			COALESCE(SUM(CASE WHEN ` + costEligible + ` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN ` + aggregateEligible + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN ` + costEligible + `
-				AND ` + costComplete + ` THEN 1 ELSE 0 END), 0),
+				AND j.attempt_dropped = 0 AND ` + costComplete + ` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN ` + costEligible + `
 				AND ` + hasCost + `
 				THEN json_extract(j.token_usage, '$.cost_usd') ELSE 0 END), 0)

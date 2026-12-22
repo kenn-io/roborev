@@ -421,9 +421,13 @@ func TestPrintSummaryOverview(t *testing.T) {
 	cmd := summaryCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	printSummary(cmd, storage.Summary{Overview: storage.OverviewStats{
-		Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
-	}})
+	printSummary(cmd, storage.Summary{
+		Overview: storage.OverviewStats{
+			Total: 21, Done: 1, Failed: 2, Canceled: 3, Skipped: 4, Queued: 5, Running: 6,
+		},
+		Cost: storage.CostAggregate{JobsTotal: 1, TotalUSD: 0.25},
+	})
 	assert.Contains(t, out.String(),
 		"Total: 21 | Done: 1 | Failed: 2 | Canceled: 3 | Skipped: 4 | Queued: 5 | Running: 6\n")
+	assert.Contains(t, out.String(), "Approx: ~$0.25  (0/1 jobs fully priced)")
 }
