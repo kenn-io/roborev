@@ -1022,8 +1022,9 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 `roborev fix` closes a review after the agent makes changes for it. If the agent
 changes nothing, the review stays open with a comment containing the agent's
 report, unless the agent reports that every finding is below the minimum
-severity. A run counts as changing something if it makes a commit, or ends with
-uncommitted work that `git status` lists differently than before.
+severity. A run counts as changing something if it makes a commit, or leaves any
+file that Git doesn't ignore added, edited, or removed. That includes further
+edits to files that already had uncommitted changes.
 
 With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
 the agent changes anything, roborev closes every review in that batch, including
