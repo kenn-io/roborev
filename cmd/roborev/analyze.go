@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	managed "go.kenn.io/kit/git/managed"
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/autofix"
@@ -29,7 +30,7 @@ import (
 )
 
 // Maximum time to wait for an analysis job to complete
-const analyzeJobTimeout = 30 * time.Minute
+var analyzeJobTimeout = 30 * time.Minute
 
 func analyzeCmd() *cobra.Command {
 	var (
@@ -566,10 +567,10 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	}
 
 	// Wait for analysis job to complete (with timeout)
-	ctx, cancel := context.WithTimeout(ctx, analyzeJobTimeout)
+	waitCtx, cancel := context.WithTimeout(ctx, analyzeJobTimeout)
 	defer cancel()
 
-	review, err := waitForAnalysisJob(ctx, ep, jobID)
+	review, err := waitForAnalysisJob(waitCtx, ep, jobID)
 	if err != nil {
 		return fmt.Errorf("analysis failed: %w", err)
 	}
@@ -621,7 +622,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 	head, commitCreated := detectNewCommit(ctx, repoRoot, headBefore)
 	for retried := false; !commitCreated; retried = true {
-		hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
+		hasChanges, err := managed.WorktreeIsDirty(ctx, repoRoot)
 		if err != nil {
 			return fmt.Errorf("check for uncommitted changes: %w", err)
 		}

@@ -269,7 +269,7 @@ func TestAnalyzeFixQueuedBranch(t *testing.T) {
 }
 
 func TestAnalyzeFixUncommitted(t *testing.T) {
-	for _, mode := range []string{"single", "quiet per-file", "unborn HEAD", "status failure"} {
+	for _, mode := range []string{"single", "quiet per-file", "unborn HEAD", "status failure", "hidden untracked file"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
 			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
@@ -282,6 +282,11 @@ func TestAnalyzeFixUncommitted(t *testing.T) {
 			calls := 0
 			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "edit-only", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
 				calls++
+				if mode == "hidden untracked file" {
+					repo.RunGit("config", "status.showUntrackedFiles", "no")
+					repo.WriteFiles(map[string]string{"new.go": "package main\n"})
+					return "Done", nil
+				}
 				if mode == "status failure" && calls == 2 {
 					require.NoError(t, os.WriteFile(".git/index", []byte("invalid"), 0600))
 				}
@@ -305,4 +310,27 @@ func TestAnalyzeFixUncommitted(t *testing.T) {
 			assert.Zero(t, state.Closes())
 		})
 	}
+}
+
+func TestAnalyzeFixOutlastsAnalysisTimeout(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	setupFastPolling(t)
+	repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+	t.Chdir(repo.Dir)
+	ts, state := newMockServer(t, MockServerOpts{ReviewOutput: "Remove duplicate code", DoneAfterPolls: 1})
+	daemonFromHandler(t, ts.Config.Handler)
+	original := analyzeJobTimeout
+	analyzeJobTimeout = time.Second
+	t.Cleanup(func() { analyzeJobTimeout = original })
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "slow-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		repo.WriteFiles(map[string]string{"main.go": "package main\n// fixed\n"})
+		repo.RunGit("commit", "-am", "Apply fix")
+		// The mock daemon and Git subprocesses need real time.
+		time.Sleep(analyzeJobTimeout)
+		return "Done", nil
+	}})
+	cmd := analyzeCmd()
+	cmd.SetArgs([]string{"refactor", "--fix", "--agent", "test", "--fix-agent", "slow-fix", "main.go"})
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	assert.EqualValues(t, 1, state.Closes())
 }
