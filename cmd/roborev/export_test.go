@@ -869,7 +869,7 @@ func TestExportCmdsRetryLaterPageCursorRejection(t *testing.T) {
 	}
 }
 
-func TestExportCmdsRejectEmptySince(t *testing.T) {
+func TestExportCmdsRejectEmptyLowerBounds(t *testing.T) {
 	var calls atomic.Int32
 	routes := map[string]http.HandlerFunc{}
 	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
@@ -879,19 +879,25 @@ func TestExportCmdsRejectEmptySince(t *testing.T) {
 	}
 	NewMockDaemon(t, MockRefineHooks{Routes: routes})
 
-	for _, name := range []string{"reviews", "ci-metrics", "ci-costs"} {
-		for _, args := range [][]string{{"--since", ""}, {"--since="}, {"--since", " "}} {
+	for _, tc := range []struct{ name, flag string }{
+		{"reviews", "since"},
+		{"reviews", "updated-since"},
+		{"ci-metrics", "since"},
+		{"ci-costs", "since"},
+	} {
+		flag := "--" + tc.flag
+		for _, args := range [][]string{{flag, ""}, {flag + "="}, {flag, " "}} {
 			var out, diagnostics bytes.Buffer
 			root := newRootCmd()
 			root.SetOut(&out)
 			root.SetErr(&diagnostics)
 
-			code := executeCLI(root, append([]string{"export", name}, args...))
+			code := executeCLI(root, append([]string{"export", tc.name}, args...))
 
-			assert.Equal(t, 1, code, "%s %q", name, args)
-			assert.Contains(t, diagnostics.String(), "invalid --since: empty value")
+			assert.Equal(t, 1, code, "%s %q", tc.name, args)
+			assert.Contains(t, diagnostics.String(), "invalid "+flag+": empty value")
 			assert.Empty(t, out.String())
 		}
 	}
-	assert.Zero(t, calls.Load(), "empty --since reached the daemon")
+	assert.Zero(t, calls.Load(), "empty bound reached the daemon")
 }

@@ -555,7 +555,7 @@ roborev export reviews --updated-since 2026-07-01T00:00:00Z
 | `--until <time>` | Exclusive `completed_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD` |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--closed-only` | Include only reviews you have marked resolved |
-| `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor` |
+| `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor`. Cannot be empty |
 | `--repo <id>` | Exact exported repo identifier, usually `github.com/org/repo` |
 | `--project <name>` | Exact local project/workspace label |
 | `--limit <n>` | Maximum top-level reviews to emit |

@@ -59,7 +59,7 @@ Legacy cursors cannot be resumed against a regular export, or vice versa.`),
 			if err := rejectEmptyExportCursor(cmd, opts.cursor); err != nil {
 				return err
 			}
-			if err := rejectEmptyExportSince(cmd, opts.since); err != nil {
+			if err := rejectEmptyExportBounds(cmd, "since"); err != nil {
 				return err
 			}
 			limitSet := cmd.Flags().Changed("limit")
