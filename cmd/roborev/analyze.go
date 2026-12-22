@@ -577,6 +577,9 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	if err != nil {
 		return fmt.Errorf("analysis failed: %w", err)
 	}
+	if err := validateCurrentBranch(review.Job.Branch, gitrepo.CurrentBranch(ctx, repoRoot)); err != nil {
+		return err
+	}
 
 	if !opts.quiet {
 		cmd.Printf(" done!\n\n")
@@ -713,7 +716,12 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 		}
 		switch job.Status {
 		case storage.JobStatusDone:
-			return api.getReview(ctx, jobID, "review")
+			review, err := api.getReview(ctx, jobID, "review")
+			if err != nil {
+				return nil, err
+			}
+			review.Job = job
+			return review, nil
 		case storage.JobStatusFailed:
 			return nil, fmt.Errorf("job failed: %s", job.Error)
 		case storage.JobStatusCanceled:
@@ -1021,20 +1029,23 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	targetRef := "HEAD"
 	branchLabel := gitrepo.CurrentBranch(ctx, repoRoot)
 	var targetSHA string
+	if opts.fix && opts.branch == branchLabel {
+		opts.branch = "HEAD"
+	}
 	if opts.branch != "HEAD" {
-		if opts.fix {
-			if err := validateCurrentBranch(opts.branch, branchLabel); err != nil {
-				return nil, "", err
-			}
-		}
 		targetRef = opts.branch
-		branchLabel = opts.branch
 		// Verify the ref exists
 		var err error
 		targetSHA, err = gitrepo.Resolve(ctx, repoRoot, targetRef)
 		if err != nil {
 			return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
 		}
+		if opts.fix {
+			if err := validateCurrentBranch(opts.branch, branchLabel); err != nil {
+				return nil, "", err
+			}
+		}
+		branchLabel = opts.branch
 	} else {
 		targetSHA, _ = gitrepo.Resolve(ctx, repoRoot, targetRef)
 	}

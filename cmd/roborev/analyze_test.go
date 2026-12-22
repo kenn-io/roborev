@@ -950,3 +950,15 @@ func assertFilesExist(t *testing.T, files map[string]string, wantKeys []string) 
 		require.Contains(t, files, nativeKey, "missing expected file %q, got keys: %v", nativeKey, testutil.MapKeys(files))
 	}
 }
+
+func TestGetBranchFilesFixRefs(t *testing.T) {
+	cmd, _ := newTestCmd(t)
+	repo := setupBranchTestRepo(t)
+	repo.RunGit("tag", "feature", "main")
+	_, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "typo", fix: true})
+	assert.ErrorContains(t, err, "cannot resolve branch")
+	files, sha, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "feature", baseBranch: "main", fix: true})
+	require.NoError(t, err)
+	assert.Equal(t, repo.HeadSHA(), sha)
+	assert.Contains(t, files, "new.go")
+}

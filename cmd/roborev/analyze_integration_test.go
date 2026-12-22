@@ -188,3 +188,31 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzeFixCheckoutChange(t *testing.T) {
+	for _, name := range []string{"single", "per-file"} {
+		run := runSingleAnalysis
+		if name == "per-file" {
+			run = runPerFileAnalysis
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+			repo := setupBranchTestRepo(t)
+			ts, state := newMockServer(t, MockServerOpts{OnJobs: func(w http.ResponseWriter, r *http.Request) {
+				repo.SetHeadBranch("main")
+				writeJobs(w, []storage.ReviewJob{{ID: 1, Branch: "feature", Status: storage.JobStatusDone}})
+			}})
+			patchServerAddr(t, ts.URL)
+			cmd, buf := newTestCmd(t)
+			opts := analyzeOptions{branch: "HEAD", fix: true, fixAgent: "missing-fix-agent", reasoning: "fast"}
+			err := run(t.Context(), cmd, mustParseEndpoint(t, ts.URL), repo.Dir, analyze.GetType("refactor"), map[string]string{"new.go": "package main"}, opts, 100000)
+			if name == "single" {
+				assert.ErrorContains(t, err, "not on branch")
+			} else {
+				require.NoError(t, err)
+				assert.Contains(t, buf.String(), "not on branch")
+			}
+			assert.Zero(t, atomic.LoadInt32(&state.CloseCount))
+		})
+	}
+}
