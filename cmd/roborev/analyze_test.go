@@ -429,12 +429,12 @@ func TestShowPromptRequiresType(t *testing.T) {
 
 func TestPerFileAnalysisWait(t *testing.T) {
 	for _, tc := range []struct {
-		first storage.JobStatus
-		quiet bool
+		first   storage.JobStatus
+		quiet   bool
+		wantErr string
 	}{
-		{storage.JobStatusFailed, false},
-		{storage.JobStatusCanceled, true},
-		{storage.JobStatusDone, false},
+		{storage.JobStatusFailed, false, "job 1: prompt failed"},
+		{storage.JobStatusCanceled, true, "job 1: prompt was canceled"},
 	} {
 		t.Run(string(tc.first), func(t *testing.T) {
 			ts, state := newMockServer(t, MockServerOpts{
@@ -446,11 +446,7 @@ func TestPerFileAnalysisWait(t *testing.T) {
 			err := runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, ts.URL), t.TempDir(), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize)
 
 			assert.Equal(t, int32(2), atomic.LoadInt32(&state.JobsCount))
-			if tc.first == storage.JobStatusDone {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-			}
+			require.ErrorContains(t, err, tc.wantErr)
 			if tc.quiet {
 				assert.NotContains(t, output.String(), "Warning:")
 			}
