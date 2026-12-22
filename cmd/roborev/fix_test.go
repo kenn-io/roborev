@@ -921,6 +921,7 @@ func TestFixNoChanges(t *testing.T) {
 		{name: "batch", batch: true, report: "Could not find the code."},
 		{name: "declined", guidelines: true, report: "Skipped job 99 because the finding conflicts with project policy."},
 		{name: "batch declined", batch: true, guidelines: true, report: "Skipped job 99."},
+		{name: "low threshold", minSeverity: "low", report: config.SeverityThresholdMarker},
 		{name: "below threshold", minSeverity: "high", report: config.SeverityThresholdMarker, close: true},
 		{name: "batch below threshold", batch: true, minSeverity: "high", report: config.SeverityThresholdMarker, close: true},
 	} {
@@ -1885,6 +1886,49 @@ func TestFixJobDirectExistingEdits(t *testing.T) {
 			assert.Equal(t, tc.update == "", result.NoChanges)
 			assert.Equal(t, tc.wantCalls, calls)
 			assert.Empty(t, repo.Run("diff", "--cached", "--name-only"))
+		})
+	}
+}
+
+func TestFixJobDirectLeavesNoObjects(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "original", "base")
+	repo.WriteFile("file.txt", "private edit")
+	before := repo.Run("count-objects", "-v")
+	_, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: agent.NewTestAgent()}, "fix")
+	require.NoError(t, err)
+	assert.Equal(t, before, repo.Run("count-objects", "-v"))
+}
+
+func TestFixJobDirectNestedEmptyRepo(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "original", "base")
+	repo.Run("init", "nested")
+	_, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: agent.NewTestAgent()}, "fix")
+	require.NoError(t, err)
+}
+
+func TestFixJobDirectIndexChanges(t *testing.T) {
+	for _, name := range []string{"stage only", "edit forced file"} {
+		t.Run(name, func(t *testing.T) {
+			repo := newTestGitRepo(t)
+			repo.CommitFile(".gitignore", "ignored.txt\n", "base")
+			repo.WriteFile("file.txt", "before")
+			if name == "edit forced file" {
+				repo.WriteFile("ignored.txt", "before")
+				repo.Run("add", "-f", "ignored.txt")
+			}
+			ag := &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+				if name == "stage only" {
+					repo.Run("add", "file.txt")
+				} else {
+					repo.WriteFile("ignored.txt", "after")
+				}
+				return "updated", nil
+			}}
+			result, err := fixJobDirect(t.Context(), fixJobParams{RepoRoot: repo.Dir, Agent: ag}, "fix")
+			require.NoError(t, err)
+			assert.False(t, result.NoChanges)
 		})
 	}
 }
