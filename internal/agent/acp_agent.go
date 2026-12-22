@@ -195,8 +195,8 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 		return review, err
 	}
 
-	message := fmt.Sprintf("%s stopped because roborev refused `%s`: reviews are read-only and can't run commands.", a.Name(), cancelled.refusedTool)
-	// A file handoff contains no review material without tools.
+	message := fmt.Sprintf("%s stopped because roborev refused `%s`: this job is read-only, so the agent can't run commands or edit files.", a.Name(), cancelled.refusedTool)
+	// This prompt only points to a file, which the agent can't open without tools.
 	if !strings.HasPrefix(prompt, "Read the complete task prompt from ") {
 		review, err = a.runPrompt(ctx, repoPath, commitSHA, prompt+"\n\n"+noToolsReviewNotice, output)
 		if err == nil {
@@ -211,7 +211,7 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, prompt strin
 	return "", err
 }
 
-const noToolsReviewNotice = "A previous attempt stopped because a command or edit was refused. Do not run commands, edit files, or use any other tools. Answer using only the text in this prompt."
+const noToolsReviewNotice = "Your previous attempt stopped because roborev refused a command or edit. Do not run commands, read or edit files, or use any other tools. Answer using only the text in this prompt."
 
 type acpCancelledError struct {
 	refusedTool string
