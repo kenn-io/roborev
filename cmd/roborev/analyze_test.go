@@ -479,9 +479,7 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 			assert.Equal(t, int64(42), job.ID, "job.ID")
 		})
 	}
-}
 
-func TestEnqueueAnalysisJobErrors(t *testing.T) {
 	for _, code := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			ts, _ := newMockServer(t, MockServerOpts{
@@ -892,29 +890,6 @@ func TestAnalyzeBranchFlagValidation(t *testing.T) {
 	})
 }
 
-func TestAnalyzePartialSkip(t *testing.T) {
-	var calls atomic.Int32
-	server, _ := newMockServer(t, MockServerOpts{OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
-			w.WriteHeader(http.StatusCreated)
-			fmt.Fprint(w, `{"id":42,"agent":"test"}`)
-			return
-		}
-		fmt.Fprint(w, `{"skipped":true,"reason":"branch excluded"}`)
-	}})
-	files := map[string]string{"a.go": "package a", "b.go": "package a"}
-	cmd, out := newTestCmd(t)
-	var stderr strings.Builder
-	cmd.SetErr(&stderr)
-	opts := analyzeOptions{perFile: true, jsonOutput: true}
-	require.NoError(t, runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, server.URL), writeTestFiles(t, files), analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize))
-	var result AnalyzeResult
-	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
-	assert.Equal(t, []AnalyzeJobInfo{{ID: 42, Agent: "test", File: "a.go"}}, result.Jobs)
-	assert.Equal(t, []string{"a.go"}, result.Files)
-	assert.Contains(t, stderr.String(), "branch excluded")
-}
-
 func TestAnalyzeSkipped(t *testing.T) {
 	const reason = "branch excluded from reviews"
 	server := newRunTestServer(t, mockServerConfig{skipReason: reason})
@@ -946,6 +921,28 @@ func TestAnalyzeSkipped(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("partial per-file JSON", func(t *testing.T) {
+		var calls atomic.Int32
+		server, _ := newMockServer(t, MockServerOpts{OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprint(w, `{"id":42,"agent":"test"}`)
+				return
+			}
+			fmt.Fprint(w, `{"skipped":true,"reason":"branch excluded"}`)
+		}})
+		cmd, out := newTestCmd(t)
+		var stderr strings.Builder
+		cmd.SetErr(&stderr)
+		opts := analyzeOptions{perFile: true, jsonOutput: true}
+		require.NoError(t, runPerFileAnalysis(t.Context(), cmd, mustParseEndpoint(t, server.URL), dir, analyze.GetType("refactor"), files, opts, config.DefaultMaxPromptSize))
+		var result AnalyzeResult
+		require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+		assert.Equal(t, []AnalyzeJobInfo{{ID: 42, Agent: "test", File: "a.go"}}, result.Jobs)
+		assert.Equal(t, []string{"a.go"}, result.Files)
+		assert.Contains(t, stderr.String(), "branch excluded")
+	})
 }
 
 func TestAnalyzeJSONOutput(t *testing.T) {
