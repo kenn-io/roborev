@@ -522,6 +522,22 @@ func TestReviewSinceFlag(t *testing.T) {
 }
 
 func TestReviewBranchFlag(t *testing.T) {
+	t.Run("explicit base prefers a branch over a tag", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		initial := repo.CommitFile("file.txt", "initial", "initial")
+		repo.Run("tag", "main")
+		base := repo.CommitFile("file.txt", "common", "common")
+		repo.CheckoutNewBranch("release")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+
+		for ref, want := range map[string]string{"main": base, "refs/tags/main": initial, initial: initial} {
+			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=release", "--base", ref, "--quiet")
+			require.NoError(t, err)
+			assert.Equal(t, want+".."+tip, (<-reqCh).GitRef, ref)
+		}
+	})
+
 	t.Run("short and qualified names select the local tip over a tag", func(t *testing.T) {
 		repo, mux := setupTestEnvironment(t)
 		reqCh := mockEnqueue(t, mux)
@@ -891,7 +907,9 @@ func TestTryBranchReview(t *testing.T) {
 	t.Run("uses baseBranch override", func(t *testing.T) {
 		repo := newTestGitRepo(t)
 		repo.SetHeadBranch("develop")
-		developSHA := repo.CommitFile("file.txt", "content", "initial")
+		repo.CommitFile("file.txt", "content", "initial")
+		repo.Run("tag", "develop")
+		developSHA := repo.CommitFile("file.txt", "updated", "update develop")
 		repo.CheckoutNewBranch("feature")
 		repo.CommitFile("feature.txt", "feature", "feature commit")
 		writeRoborevConfig(t, repo, `post_commit_review = "branch"`)

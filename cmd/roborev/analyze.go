@@ -1022,14 +1022,12 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	branchLabel := gitrepo.CurrentBranch(ctx, repoRoot)
 	var targetSHA string
 	if opts.branch != "HEAD" {
-		targetRef = opts.branch
-		branchLabel = opts.branch
-		// Verify the ref exists
 		var err error
-		targetSHA, err = gitrepo.Resolve(ctx, repoRoot, targetRef)
+		targetRef, targetSHA, err = git.ResolveBranchTarget(ctx, repoRoot, opts.branch)
 		if err != nil {
 			return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
 		}
+		branchLabel = strings.TrimPrefix(targetRef, "refs/heads/")
 	} else {
 		targetSHA, _ = gitrepo.Resolve(ctx, repoRoot, targetRef)
 	}
@@ -1074,7 +1072,7 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	}
 
 	// Get merge-base
-	mergeBase, err := git.GetMergeBase(repoRoot, base, targetSHA)
+	mergeBase, err := branchMergeBase(ctx, repoRoot, base, targetSHA, opts.baseBranch != "")
 	if err != nil {
 		return nil, "", fmt.Errorf("cannot find merge-base with %s: %w", base, err)
 	}

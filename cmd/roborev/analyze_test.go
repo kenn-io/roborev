@@ -724,6 +724,26 @@ func setupBranchTestRepo(t *testing.T) *TestGitRepo {
 func TestGetBranchFiles(t *testing.T) {
 	cmd, _ := newTestCmd(t)
 
+	t.Run("named branch and base prefer branches over tags", func(t *testing.T) {
+		repo := newTestGitRepo(t)
+		repo.SetHeadBranch("main")
+		repo.CommitFile("initial.go", "package main", "initial")
+		repo.Run("tag", "main")
+		repo.CommitFile("common.go", "package main", "common")
+		repo.Run("tag", "release")
+		repo.CheckoutNewBranch("release")
+		tip := repo.CommitFile("release.go", "package main", "release")
+		repo.SetBranchConfig("release", "base", "refs/heads/main")
+		repo.SetHeadBranch("main")
+
+		for _, opts := range []analyzeOptions{{branch: "release", baseBranch: "main"}, {branch: "heads/release"}} {
+			files, sha, err := getBranchFiles(t.Context(), cmd, repo.Dir, opts)
+			require.NoError(t, err)
+			assert.Equal(t, tip, sha)
+			assert.Equal(t, map[string]string{"release.go": "package main"}, files)
+		}
+	})
+
 	t.Run("filters to code files only", func(t *testing.T) {
 		repo := setupBranchTestRepo(t)
 		files, commitSHA, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{
