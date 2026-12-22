@@ -3186,7 +3186,27 @@ func (s *Server) humaAddComment(
 		}
 		commentEvent = eventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
 	} else {
-		commit, commitErr := s.db.ResolveCommentCommit(ctx, input.Body.RepoPath, input.Body.SHA)
+		var commitID int64
+		if input.Body.RepoPath != "" {
+			_, ids, err := s.checkoutHistory(ctx, input.Body.RepoPath)
+			if err != nil {
+				return nil, huma.Error500InternalServerError("resolve repository history", err)
+			}
+			review, err := s.db.ReviewByRef(ctx, input.Body.SHA, ids)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, huma.Error500InternalServerError("look up review", err)
+			}
+			if review != nil && review.Job != nil && review.Job.CommitID != nil {
+				commitID = *review.Job.CommitID
+			}
+		}
+		var commit *storage.Commit
+		var commitErr error
+		if commitID != 0 {
+			commit, commitErr = s.db.GetCommitByID(commitID)
+		} else {
+			commit, commitErr = s.db.GetCommitBySHA(input.Body.SHA)
+		}
 		if errors.Is(commitErr, storage.ErrAmbiguousCommit) {
 			return nil, huma.Error409Conflict("commit matches multiple checkouts; use roborev job comment --job <id>")
 		}

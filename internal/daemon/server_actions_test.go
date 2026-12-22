@@ -1391,7 +1391,12 @@ func TestResolveRerunAgentAfterFailure(t *testing.T) {
 func TestHandleAddCommentSecondCheckout(t *testing.T) {
 	server, db, dir := newTestServer(t)
 	for _, name := range []string{"original", "twin"} {
-		createTestJob(t, db, filepath.Join(dir, name), "abc123", "test")
+		job := createTestJob(t, db, filepath.Join(dir, name), "abc123", "test")
+		require.NoError(t, db.SetRepoIdentity(job.RepoID, "https://example.invalid/team/repo.git"))
+		claimed, err := db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
 	}
 	_, events := server.broadcaster.Subscribe("")
 	post := func(path string) *httptest.ResponseRecorder {
@@ -1403,7 +1408,14 @@ func TestHandleAddCommentSecondCheckout(t *testing.T) {
 	w := post(path)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.Len(t, events, 1)
-	assert.Equal(t, filepath.ToSlash(path), (<-events).Repo)
+	assert.Equal(t, filepath.ToSlash(filepath.Join(dir, "twin")), (<-events).Repo)
+	shown, err := server.humaGetReview(t.Context(), &GetReviewInput{JobID: -1, SHA: "abc123", Repo: path})
+	require.NoError(t, err)
+	commitID, fallback := shown.Body.Job.LegacyCommentLookupTarget()
+	comments, err := db.GetAllCommentsForJob(shown.Body.JobID, commitID, fallback)
+	require.NoError(t, err)
+	require.Len(t, comments, 1)
+	assert.Equal(t, "After", comments[0].Response)
 	for _, other := range []string{"", filepath.Join(dir, "unknown")} {
 		w = post(other)
 		assert.Equal(t, http.StatusConflict, w.Code)

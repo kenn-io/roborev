@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"time"
 )
@@ -34,37 +33,9 @@ func (db *DB) GetOrCreateCommitContext(ctx context.Context, repoID int64, sha, a
 // ErrAmbiguousCommit is returned when a SHA lookup matches multiple repos
 var ErrAmbiguousCommit = errors.New("commit matches multiple repositories")
 
-// ResolveCommentCommit prefers the current checkout and otherwise requires a unique SHA.
-func (db *DB) ResolveCommentCommit(ctx context.Context, path, sha string) (*Commit, error) {
-	if path != "" {
-		var err error
-		path, err = normalizeRepoPath(path)
-		if err != nil {
-			return nil, err
-		}
-	}
-	var id sql.NullInt64
-	var count int
-	err := db.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(CASE WHEN r.root_path = ? THEN c.id END),
-			CASE WHEN COUNT(*) = 1 THEN MAX(c.id) END), COUNT(*)
-		FROM commits c JOIN repos r ON r.id = c.repo_id WHERE c.sha = ?
-	`, path, sha).Scan(&id, &count)
-	if err != nil {
-		return nil, err
-	}
-	if count == 0 {
-		return nil, sql.ErrNoRows
-	}
-	if !id.Valid {
-		return nil, ErrAmbiguousCommit
-	}
-	return db.GetCommitByID(id.Int64)
-}
-
 // GetCommitBySHA returns a commit by its SHA.
 // DEPRECATED: This is a legacy API that doesn't handle the same SHA in different repos.
-// Returns sql.ErrNoRows if no commit found, or if multiple repos have this SHA (ambiguous).
+// Returns sql.ErrNoRows if no commit found, or ErrAmbiguousCommit if multiple repos have this SHA.
 // Prefer using GetCommitByRepoAndSHA or job-based lookups instead.
 func (db *DB) GetCommitBySHA(sha string) (*Commit, error) {
 	// Check for ambiguity first
@@ -73,7 +44,7 @@ func (db *DB) GetCommitBySHA(sha string) (*Commit, error) {
 		return nil, err
 	}
 	if count > 1 {
-		return nil, sql.ErrNoRows // Ambiguous - multiple repos have this SHA
+		return nil, ErrAmbiguousCommit
 	}
 
 	return scanCommit(db.QueryRow(`SELECT id, repo_id, sha, author, subject, timestamp, created_at FROM commits WHERE sha = ?`, sha))
