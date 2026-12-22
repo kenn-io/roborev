@@ -1860,7 +1860,7 @@ roborev analyze --list                             # List analysis types
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth |
 | `--wait` | Wait for completion and display result |
-| `--quiet` | Suppress output |
+| `--quiet` | Suppress routine output |
 | `--branch [name]` | Analyze files changed on branch (optionally specify branch name) |
 | `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
 | `--per-file` | One analysis job per file |
@@ -1869,6 +1869,12 @@ roborev analyze --list                             # List analysis types
 | `--json` | Return job info immediately, including in `--per-file` mode. Incompatible with `--wait` and `--fix`. |
 | `--list` | List available analysis types |
 | `--show-prompt <type>` | Show prompt template |
+
+With `--fix`, if roborev can't queue a review of the fix commit, it leaves the
+analysis job open and comments on it with the commit ID. It prints a warning
+even with `--quiet`. If the fix commit is excluded from reviews, the analysis
+job still closes. Pausing the repository doesn't stop `roborev analyze --fix`
+from queueing this review.
 
 See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 

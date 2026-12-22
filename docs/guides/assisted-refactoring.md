@@ -178,6 +178,9 @@ roborev analyze refactor --fix ./...
 roborev analyze duplication --fix --fix-agent claude-code src/
 ```
 
+If roborev can't queue a review of the fix commit, it prints a warning, leaves
+the analysis job open, and still exits zero.
+
 When combined with `--per-file`, files are analyzed and fixed sequentially:
 
 ```bash
@@ -351,7 +354,7 @@ max_prompt_size = 204800
 | `--branch [name]` | Analyze files changed on branch (optionally specify branch name with `--branch=name`) |
 | `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
 | `--wait` | Wait for job to complete and show result |
-| `--quiet` | Suppress output (just enqueue) |
+| `--quiet` | Suppress routine output |
 | `--per-file` | Create one job per file |
 | `--fix` | Run analysis then apply fixes automatically |
 | `--fix-agent <name>` | Agent for fix step (default: same as `--agent`) |

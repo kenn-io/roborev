@@ -334,3 +334,64 @@ func TestAnalyzeFixOutlastsAnalysisTimeout(t *testing.T) {
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	assert.EqualValues(t, 1, state.Closes())
 }
+
+func TestAnalyzeFixReviewEnqueue(t *testing.T) {
+	patchFixDaemonRetryForTest(t, nil)
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	for _, status := range []int{http.StatusBadRequest, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			ts, state := newMockServer(t, MockServerOpts{
+				ReviewOutput: "Remove duplicate code",
+				OnJobs: func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Has("id") {
+						writeJobs(w, []storage.ReviewJob{{ID: 99, Status: storage.JobStatusDone}})
+					} else {
+						writeJobs(w, nil)
+					}
+				},
+				OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+					if status == http.StatusOK {
+						w.WriteHeader(http.StatusOK)
+						return
+					}
+					http.Error(w, "review rejected", status)
+				},
+			})
+			var comment atomic.Pointer[daemon.AddCommentRequest]
+			handler := ts.Config.Handler
+			ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/comment" {
+					var req daemon.AddCommentRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+					comment.Store(&req)
+				}
+				handler.ServeHTTP(w, r)
+			})
+			patchServerAddr(t, ts.URL)
+			agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "commit-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				repo.CommitFile("main.go", "package main\n// fixed\n", "Apply fix")
+				return "Done", nil
+			}})
+			cmd, output := newTestCmd(t)
+			cmd.SetErr(output)
+			opts := analyzeOptions{fixAgent: "commit-fix", quiet: true, reasoning: "fast"}
+			require.NoError(t, runAnalyzeAndFix(cmd, mustParseEndpoint(t, ts.URL), repo.Dir, 99, analyze.GetType("refactor"), opts))
+			if status == http.StatusOK {
+				assert.EqualValues(t, 1, state.Closes())
+				assert.Zero(t, state.Comments())
+				assert.Empty(t, output.String())
+				return
+			}
+			sha := repo.HeadSHA()[:7]
+			assert.Zero(t, state.Closes())
+			assert.Contains(t, output.String(), sha)
+			assert.Contains(t, output.String(), "job 99 left open")
+			require.EqualValues(t, 1, state.Comments())
+			req := comment.Load()
+			require.NotNil(t, req)
+			assert.EqualValues(t, 99, req.JobID)
+			assert.Contains(t, req.Comment, sha)
+		})
+	}
+}
