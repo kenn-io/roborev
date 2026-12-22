@@ -284,6 +284,7 @@ func summaryVerdicts(q querier, from, where string, args []any) (VerdictStats, e
 		JOIN reviews rv ON rv.job_id = j.id
 		` + where + ` AND j.status IN ('done', 'applied', 'rebased')
 			AND rv.verdict_bool IS NOT NULL
+			AND COALESCE(j.panel_role, '') != 'member'
 			AND ` + verdictJobFilter
 
 	var v VerdictStats

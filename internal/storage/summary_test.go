@@ -571,3 +571,22 @@ func TestCategorizeError(t *testing.T) {
 		})
 	}
 }
+
+func TestGetSummary_PanelVerdict(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/test-repo")
+	synth, members := enqueuePanelRun(t, db, repo.ID, "duo", 2)
+	require.NoError(t, db.CancelJob(members[1].ID))
+	claimJob(t, db, "w1")
+	require.NoError(t, completeReviewFixture(db, members[0].ID, "test", "p", "No issues found."))
+	setStatus(t, db, synth.ID, JobStatusRunning)
+	require.NoError(t, completeReviewFixture(db, synth.ID, "test", "p", "- High — Required member canceled"))
+
+	s, err := db.GetSummary(SummaryOptions{Since: time.Now().Add(-time.Hour)})
+	require.NoError(t, err)
+	assert.Equal(t, OverviewStats{Total: 3, Done: 2, Canceled: 1}, s.Overview)
+	assert.Equal(t, VerdictStats{Total: 1, Failed: 1}, s.Verdicts)
+	require.Len(t, s.Agents, 1)
+	assert.Equal(t, 1, s.Agents[0].Passed)
+}
