@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -1596,6 +1598,97 @@ func TestGetDirtyDiff(t *testing.T) {
 		assert.Contains(t, diff, "binary.bin", "expected dirty diff to include binary.bin")
 		assert.Contains(t, diff, "Binary file", "expected dirty diff to include binary file marker")
 	})
+}
+
+func TestGetDirtyDiffUnreadableUntrackedFile(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("blocked", "hidden\n")
+	repo.WriteFile("readable", "visible\n")
+	path := filepath.Join(repo.Dir, "blocked")
+	require.NoError(t, os.Chmod(path, 0))
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("current user can read files with mode 000")
+	} else {
+		require.ErrorIs(t, err, fs.ErrPermission)
+	}
+
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.NotContains(t, diff, "blocked")
+	assert.Contains(t, diff, "+visible")
+}
+
+func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
+	for _, name := range []string{"-", " script", "script ", "café", "tab\tname", "line\nbreak", "a\\b", "a\"b", "bad\xff", ":(glob)*"} {
+		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && name != "-" && name != " script" && name != "café" {
+				t.Skip("invalid Windows filename")
+			}
+			repo := NewTestRepoWithCommit(t)
+			err := os.WriteFile(filepath.Join(repo.Dir, name), []byte("exact"), 0o644)
+			if !utf8.ValidString(name) && errors.Is(err, syscall.EILSEQ) {
+				t.Skipf("filesystem rejects invalid UTF-8 filenames: %v", err)
+			}
+			require.NoError(t, err)
+			diff, err := GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+
+			repo.Run("reset", "--quiet")
+			repo.WriteFile("ordinary", "ordinary\n")
+			diff, err = GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+		})
+	}
+	if runtime.GOOS != "windows" {
+		repo := NewTestRepoWithCommit(t)
+		repo.WriteFile("script", "plain\n")
+		repo.WriteFile("script ", "spaced")
+		diff, err := GetDirtyDiff(repo.Dir)
+		require.NoError(t, err)
+		repo.Run("add", ".")
+		assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+	}
+}
+
+func TestGetDirtyDiffSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	repo := NewTestRepoWithCommit(t)
+	repo.CommitFile("target", "private contents\n", "add target")
+	require.NoError(t, os.Symlink("target", filepath.Join(repo.Dir, "link")))
+	diff, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, diff, "new file mode 120000\n")
+	assert.Contains(t, diff, "+target\n")
+	assert.NotContains(t, diff, "private contents")
+}
+
+func TestGetDirtyDiffModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix modes and symlinks")
+	}
+	for _, mode := range []string{"true", "false"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := NewTestRepoWithCommit(t)
+			repo.Run("config", "core.filemode", mode)
+			repo.WriteFile("empty", "")
+			repo.WriteFile("script", "run\n")
+			repo.WriteFile("binary", "a\x00b")
+			for _, name := range []string{"script", "binary"} {
+				require.NoError(t, os.Chmod(filepath.Join(repo.Dir, name), 0o755))
+			}
+			require.NoError(t, os.Symlink("script", filepath.Join(repo.Dir, "link")))
+			diff, err := GetDirtyDiff(repo.Dir)
+			require.NoError(t, err)
+			repo.Run("add", ".")
+			assert.Equal(t, repo.Run("diff", "--cached")+"\n", diff)
+		})
+	}
 }
 
 func TestGetDirtyDiffNoCommits(t *testing.T) {
