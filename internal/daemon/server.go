@@ -2808,7 +2808,7 @@ func (s *Server) humaCancelJob(
 	return resp, nil
 }
 
-const noLocalCheckout = "job isn't linked to a local checkout on this machine; run this on the machine that made the review"
+const noLocalCheckout = "no local checkout here; run this on the machine that made the review"
 
 func (s *Server) isSyncPlaceholder(repoID int64) (bool, error) {
 	repo, err := s.db.GetRepoByID(repoID)

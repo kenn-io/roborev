@@ -327,14 +327,7 @@ func completedSyncedJob(t *testing.T, db *storage.DB) int64 {
 	t.Helper()
 	repoID, err := db.GetOrCreateRepoByIdentity("https://example.com/acme/widget.git", "remote")
 	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repoID, "abc123", "Author", "Subject", time.Now())
-	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repoID, CommitID: commit.ID, GitRef: "abc123", Agent: "test"})
-	require.NoError(t, err)
-	_, err = db.ClaimJob("worker")
-	require.NoError(t, err)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "FAIL: issues found"))
-	return job.ID
+	return testutil.CreateCompletedReview(t, db, repoID, "abc123", "test", "FAIL: issues found").ID
 }
 
 func TestRerunWithoutLocalCheckoutPreservesReview(t *testing.T) {
