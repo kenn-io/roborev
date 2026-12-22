@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -1516,7 +1518,11 @@ func TestGetDirtyDiffUntrackedPaths(t *testing.T) {
 				t.Skip("invalid Windows filename")
 			}
 			repo := NewTestRepoWithCommit(t)
-			repo.WriteFile(name, "exact")
+			err := os.WriteFile(filepath.Join(repo.Dir, name), []byte("exact"), 0o644)
+			if !utf8.ValidString(name) && errors.Is(err, syscall.EILSEQ) {
+				t.Skipf("filesystem rejects invalid UTF-8 filenames: %v", err)
+			}
+			require.NoError(t, err)
 			diff, err := GetDirtyDiff(repo.Dir)
 			require.NoError(t, err)
 			repo.Run("add", ".")
