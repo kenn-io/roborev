@@ -20,6 +20,16 @@ import (
 	"go.kenn.io/roborev/pkg/client/generated"
 )
 
+func validateReportSince(cmd *cobra.Command, since string) error {
+	if since == "" {
+		return nil
+	}
+	if _, err := daemon.ParseReportDuration(since); err != nil {
+		return validationErr(cmd, fmt.Errorf("invalid --since: %w", err))
+	}
+	return nil
+}
+
 func summaryCmd() *cobra.Command {
 	var (
 		repoPath   string
@@ -59,10 +69,8 @@ Examples:
 				return fmt.Errorf("--min-samples must be a positive integer")
 			}
 			ctx := cmd.Context()
-			if since != "" {
-				if _, err := daemon.ParseReportDuration(since); err != nil {
-					return validationErr(cmd, fmt.Errorf("invalid --since: %w", err))
-				}
+			if err := validateReportSince(cmd, since); err != nil {
+				return err
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)

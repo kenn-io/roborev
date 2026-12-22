@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
@@ -42,10 +41,8 @@ Examples:
   roborev cost --json              # Structured output for scripting`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			if since != "" {
-				if _, err := daemon.ParseReportDuration(since); err != nil {
-					return validationErr(cmd, fmt.Errorf("invalid --since: %w", err))
-				}
+			if err := validateReportSince(cmd, since); err != nil {
+				return err
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("connect to daemon: %w", err)
