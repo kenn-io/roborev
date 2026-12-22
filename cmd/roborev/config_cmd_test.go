@@ -1221,3 +1221,52 @@ filter_branch = false`), 0o644))
 review_guidelines_supersede_global = true`)
 	check("review_guidelines", "Only these", "local")
 }
+
+func TestSetConfigKeyPreservesRepoTOML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	const rest = ` # keep
+[auto_design_review]
+enabled = true
+trigger_paths = []
+[future]
+custom = "keep"
+`
+	require.NoError(t, os.WriteFile(path, []byte("agent = 'codex'"+rest), 0o644))
+	require.NoError(t, setConfigKey(path, "agent", "test", false))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "agent = 'test'"+rest, string(data))
+	require.NoError(t, setConfigKey(path, "auto_design_review.hook_enabled", "false", false))
+	raw := readTOML(t, path)
+	assert.Equal(t, false, getNestedValue(t, raw, "auto_design_review.hook_enabled"))
+	assert.False(t, config.IsKeyInTOMLFile(raw, "auto_design_review.trigger_message_patterns"))
+}
+
+func TestSetConfigKeyInlineRepoTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	const original = "auto_design_review = { enabled = true, future = 1 }\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o644))
+	require.NoError(t, setConfigKey(path, "auto_design_review.enabled", "false", false))
+	require.ErrorContains(t, setConfigKey(path, "auto_design_review.hook_enabled", "false", false), "would overwrite auto_design_review")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "auto_design_review = { enabled = false, future = 1 }\n", string(data))
+}
+
+func TestSetConfigKeyRepoFormats(t *testing.T) {
+	for _, tc := range []struct{ name, original, key, value, want string }{
+		{"case and BOM", "\ufeffAGENT = 'codex'\n", "agent", "test", "AGENT = 'test'\n"},
+		{"table", "[AUTO_DESIGN_REVIEW]\nfuture = 1\n", "auto_design_review.enabled", "false", "[AUTO_DESIGN_REVIEW]\nenabled = false\nfuture = 1\n"},
+		{"header", "# project\r\n\r\nfuture = 1\r\n", "agent", "test", "# project\r\nagent = 'test'\r\n\r\nfuture = 1\r\n"},
+		{"ACP", "# project\n", "acp.team bot.command", "goose", "# project\nacp.\"team bot\".command = 'goose'\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".roborev.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
+			require.NoError(t, setConfigKey(path, tc.key, tc.value, false))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(data))
+		})
+	}
+}

@@ -406,7 +406,7 @@ func TestSaveRepoConfigWorktreePreservesInheritedExplicitFixCommitClears(t *test
 	require.NoError(t, err)
 	require.NotNil(t, repoCfg)
 	repoCfg.DisplayName = "worktree"
-	err = SaveRepoConfigToWithExplicitKeys(filepath.Join(wt, ".roborev.toml"), repoCfg, "display_name")
+	err = SaveRepoConfigTo(filepath.Join(wt, ".roborev.toml"), repoCfg)
 	require.NoError(t, err)
 
 	rawLocal, err := LoadRawTOML(filepath.Join(wt, ".roborev.toml"))

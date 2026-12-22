@@ -172,3 +172,66 @@ func TestUpdateGlobalFieldsGuidelinesEndingInComment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 30, cfg.PromptRetentionDays)
 }
+
+func TestUpdateRepoFieldInheritsWorktreeConfig(t *testing.T) {
+	const original = "# inherited\nagent = 'codex'\nfuture = 1\n"
+	main, wt := newIgnoredConfigWorktree(t, original)
+	path := filepath.Join(wt, ".roborev.toml")
+	require.NoError(t, UpdateRepoField(path, &RepoConfig{DisplayName: "worktree"}, "display_name"))
+	local, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "display_name = 'worktree'\n# inherited\nagent = 'codex'\nfuture = 1\n", string(local))
+	source, err := os.ReadFile(filepath.Join(main, ".roborev.toml"))
+	require.NoError(t, err)
+	assert.Equal(t, original, string(source))
+}
+
+func TestEditRepoFieldACPNames(t *testing.T) {
+	const first = "[acp.Bot]\ncommand = 'first'\n[acp.bot]\n"
+	for _, existing := range []string{"command = 'second'\n", ""} {
+		data, err := editRepoField([]byte(first+existing), "acp.bot.command", "changed")
+		require.NoError(t, err)
+		assert.Equal(t, first+"command = 'changed'\n", string(data))
+	}
+}
+
+func TestUpdateRepoFieldAmbiguousAgent(t *testing.T) {
+	const original = "AGENT = 'codex'\nagent = 'claude-code'\n"
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	err := UpdateRepoField(path, &RepoConfig{Agent: "test"}, "agent")
+	require.ErrorContains(t, err, "AGENT")
+	require.ErrorContains(t, err, "agent")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(data))
+}
+
+func TestEditRepoFieldClearAuthor(t *testing.T) {
+	data, err := editRepoField([]byte("FIX_COMMIT_AUTHOR = 'Local <local@example.com>'\n"), "fix_commit_author", "")
+	require.NoError(t, err)
+	cfg, raw, err := parseRepoConfig(data)
+	require.NoError(t, err)
+	author, err := resolveFixCommitAuthor(cfg, &Config{FixCommitAuthor: "Global <global@example.com>"}, raw, nil)
+	require.NoError(t, err)
+	assert.Empty(t, author)
+	assert.True(t, IsKeyInTOMLFile(raw, "fix_commit_author"))
+}
+
+func TestEditRepoFieldLeadingComments(t *testing.T) {
+	for _, tc := range []struct{ header, rest string }{
+		{"", "# about future table\n[future]\n"},
+		{"# file\n", "\n# about future table\n[future]\n"},
+		{"", "# first\n# second\nfuture = true\n"},
+		{"# file\n# policy\n", ""},
+	} {
+		data, err := editRepoField([]byte(tc.header+tc.rest), "agent", "test")
+		require.NoError(t, err)
+		assert.Equal(t, tc.header+"agent = 'test'\n"+tc.rest, string(data))
+	}
+
+	const rest = "# about future table\n[future]\n"
+	data, err := editRepoField([]byte("[acp.bot]\n"+rest), "acp.bot.command", "test")
+	require.NoError(t, err)
+	assert.Equal(t, "[acp.bot]\ncommand = 'test'\n"+rest, string(data))
+}
