@@ -2803,7 +2803,7 @@ func getRemoteURLByName(ctx context.Context, repoPath, name string) string {
 // change (e.g. before and after a rebase) share the same patch-id.
 // Returns "" for merge commits, empty commits, or on any error.
 func GetPatchID(repoPath, sha string) string {
-	show := newGitCmd("-c", "color.ui=false", "show", sha)
+	show := newGitCmd("show", "--no-color", sha)
 	show.Dir = repoPath
 
 	patchID := newGitCmd("patch-id", "--stable")

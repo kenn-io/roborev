@@ -1670,6 +1670,11 @@ func TestReviewDiffsIgnoreForcedColor(t *testing.T) {
 		assert.NotContains(t, diff, "\x1b")
 		assert.Contains(t, diff, "\n-old\n+new\n")
 	}
+
+	patchID := GetPatchID(repo.Dir, "HEAD")
+	require.NotEmpty(t, patchID)
+	repo.Run("config", "color.diff", "never")
+	assert.Equal(t, GetPatchID(repo.Dir, "HEAD"), patchID)
 }
 
 func TestGetDiffExcludes(t *testing.T) {
