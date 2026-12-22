@@ -56,15 +56,16 @@ func ParseExperimentReportOptions(since, until, minimum *string) (ExperimentRepo
 	}
 	if minimum != nil {
 		n, err := strconv.Atoi(*minimum)
-		if err != nil || n == 0 {
+		if err != nil || n <= 0 {
 			return ExperimentReportOptions{}, ErrExperimentMinimum
 		}
 		opts.MinSubjects = n
 	}
-	return opts, opts.validate()
+	return opts, nil
 }
 
-func (opts ExperimentReportOptions) validate() error {
+// Validate checks the cohort bounds and allows zero for the default minimum.
+func (opts ExperimentReportOptions) Validate() error {
 	if opts.MinSubjects < 0 {
 		return ErrExperimentMinimum
 	}
@@ -252,7 +253,7 @@ type experimentReportPanelPlan struct {
 // GetExperimentReport reads attribution and current retained attempts in one
 // database snapshot. Retries can replace earlier status, timing and spend.
 func (db *DB) GetExperimentReport(ctx context.Context, id string, opts ExperimentReportOptions) (*ExperimentReport, error) {
-	if opts.validate() != nil {
+	if opts.Validate() != nil {
 		return nil, ErrInvalidExperimentReportOptions
 	}
 	if opts.MinSubjects == 0 {

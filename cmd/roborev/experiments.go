@@ -35,17 +35,17 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			if cmd.Flags().Changed("until") {
 				query.Until = new(until)
 			}
-			if _, err := storage.ParseExperimentReportOptions(query.Since, query.Until, query.MinSubjects); err != nil {
-				switch err {
-				case storage.ErrExperimentSince, storage.ErrExperimentUntil:
-					return validationErr(cmd, fmt.Errorf("--%w, such as 2026-01-02T15:04:05Z", err))
-				case storage.ErrExperimentBounds:
-					return validationErr(cmd, fmt.Errorf("--since must not be after --until"))
-				case storage.ErrExperimentMinimum:
-					return validationErr(cmd, fmt.Errorf("--min-subjects must be a positive integer"))
-				default:
-					return validationErr(cmd, err)
-				}
+			opts, err := storage.ParseExperimentReportOptions(query.Since, query.Until, query.MinSubjects)
+			if err == nil {
+				err = opts.Validate()
+			}
+			switch err {
+			case storage.ErrExperimentSince, storage.ErrExperimentUntil:
+				return validationErr(cmd, fmt.Errorf("--%w, such as 2026-01-02T15:04:05Z", err))
+			case storage.ErrExperimentBounds:
+				return validationErr(cmd, fmt.Errorf("--since must not be after --until"))
+			case storage.ErrExperimentMinimum:
+				return validationErr(cmd, fmt.Errorf("--min-subjects must be a positive integer"))
 			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("daemon not running: %w", err)

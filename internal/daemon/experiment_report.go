@@ -46,7 +46,7 @@ func (s *Server) humaGetExperimentReport(ctx context.Context, input *GetExperime
 	report, err := s.db.GetExperimentReport(ctx, input.ID, input.options)
 	switch {
 	case errors.Is(err, storage.ErrInvalidExperimentReportOptions):
-		return nil, huma.Error400BadRequest(err.Error())
+		return nil, huma.Error400BadRequest(storage.ErrExperimentBounds.Error())
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, huma.Error404NotFound("experiment not found")
 	case err != nil:
