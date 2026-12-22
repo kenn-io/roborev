@@ -73,7 +73,7 @@ func labelCIFindings(doc structuredreview.Document, base string, out io.Writer, 
 		f := &doc.Findings[kept]
 		kept++
 		entry.Labels = labels[kept]
-		if len(entry.Labels) != 1 {
+		if len(entry.Labels) != 1 || strings.TrimSpace(entry.Labels[0].Reason) == "" {
 			continue
 		}
 		switch entry.Labels[0].Label {

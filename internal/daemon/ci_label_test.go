@@ -22,7 +22,7 @@ func TestCILabelComment(t *testing.T) {
 	got, err := labelCIFindings(doc, "base", io.Discard, func(prompt string, _ jsontext.Value) (jsontext.Value, error) {
 		assert.Contains(t, prompt, "HEAD against base")
 		assert.NotContains(t, prompt, "refuted")
-		return jsontext.Value(`{"labels":[{"comment":2,"label":"real","why":"common"},{"comment":1,"label":"nit","why":"style"},{"comment":3,"label":"wrong"},{"comment":4,"label":"wrong"}]}`), nil
+		return jsontext.Value(`{"labels":[{"comment":2,"label":"real","why":"common"},{"comment":1,"label":"nit","why":"style"},{"comment":3,"label":"wrong","why":"code evidence"},{"comment":4,"label":"wrong","why":"code evidence"}]}`), nil
 	})
 	require.NoError(t, err)
 	assert.Empty(t, got.Check.Findings[0].Labels)
@@ -47,14 +47,15 @@ func TestCILabelFallback(t *testing.T) {
 		nit, unlikely bool
 		count         int
 	}{
-		{"real", `{"comment":1,"label":"real"}`, false, false, 1},
-		{"nit", `{"comment":1,"label":"nit"}`, true, false, 1},
-		{"unlikely", `{"comment":1,"label":"unlikely"}`, false, true, 1},
-		{"wrong", `{"comment":1,"label":"wrong"}`, false, true, 1},
+		{"real", `{"comment":1,"label":"real","why":"code evidence"}`, false, false, 1},
+		{"nit", `{"comment":1,"label":"nit","why":"code evidence"}`, true, false, 1},
+		{"unlikely", `{"comment":1,"label":"unlikely","why":"code evidence"}`, false, true, 1},
+		{"wrong", `{"comment":1,"label":"wrong","why":"code evidence"}`, false, true, 1},
+		{"blank reason", `{"comment":1,"label":"real","why":"  \t "}`, true, true, 1},
 		{"missing", "", true, true, 0},
-		{"unknown number", `{"comment":2,"label":"real"}`, true, true, 0},
-		{"unknown label", `{"comment":1,"label":"maybe"}`, true, true, 1},
-		{"duplicate", `{"comment":1,"label":"real"},{"comment":1,"label":"nit"}`, true, true, 2},
+		{"unknown number", `{"comment":2,"label":"real","why":"code evidence"}`, true, true, 0},
+		{"unknown label", `{"comment":1,"label":"maybe","why":"code evidence"}`, true, true, 1},
+		{"duplicate", `{"comment":1,"label":"real","why":"code evidence"},{"comment":1,"label":"nit","why":"code evidence"}`, true, true, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := labelCIFindings(doc, "base", io.Discard, func(string, jsontext.Value) (jsontext.Value, error) {
