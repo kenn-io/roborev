@@ -562,16 +562,16 @@ func commitPatch(ctx context.Context, repoPath, patch, message string, opts robo
 
 // dirtyPatchFiles returns the subset of files that have uncommitted changes.
 func dirtyPatchFiles(ctx context.Context, repoPath string, files []string) ([]string, error) {
-	// git diff --name-only shows unstaged changes; --cached shows staged
-	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "diff", "--name-only", "HEAD", "--")
+	// Use raw paths so Git's quoting doesn't hide matches with patchFiles.
+	cmd := procutil.CommandContext(ctx, "git", "-C", repoPath, "diff", "--name-only", "-z", "HEAD", "--")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("git diff: %w", procutil.WithStderr(err))
 	}
 	dirty := map[string]bool{}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		if line != "" {
-			dirty[line] = true
+	for path := range strings.SplitSeq(string(out), "\x00") {
+		if path != "" {
+			dirty[path] = true
 		}
 	}
 	var overlap []string

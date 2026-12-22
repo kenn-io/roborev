@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"go.kenn.io/kit/tui/helprender"
 
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestRenderMarkdownLinesPreservesNewlines(t *testing.T) {
@@ -996,6 +998,25 @@ func TestShortJobRef(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestApplyPatchDirtyNonASCII(t *testing.T) {
+	t.Parallel()
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.Config("core.quotePath", "true")
+	const name = "café.go"
+	const base = "package cafe\n\n// one\n// two\n// three\n// four\n"
+	head := repo.CommitFile(name, base, "add café")
+	repo.WriteFile(name, strings.Replace(base, "cafe", "fixed", 1))
+	patch := repo.Run("diff") + "\n"
+	repo.WriteFile(name, base+"// local edit\n")
+	before := repo.Run("diff")
+
+	_, m := mockServerModel(t, http.NotFound)
+	result := m.checkApplyCommitPatch(t.Context(), 1, &storage.ReviewJob{}, repo.Path(), patch)
+	assert.ErrorContains(t, result.err, "uncommitted changes in patch files: "+name)
+	assert.Equal(t, head, repo.HeadSHA())
+	assert.Equal(t, before, repo.Run("diff"))
 }
 
 func TestDirtyPatchFilesError(t *testing.T) {
