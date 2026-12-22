@@ -294,12 +294,13 @@ func ReviewerStatusLine(results []ReviewResult, labels []string, blocked bool) s
 	return line
 }
 
-func writeCombinedHeader(b *strings.Builder, reviews []ReviewResult, headSHA string) {
+func writeCombinedHeader(b *strings.Builder, reviews []ReviewResult, headSHA string) int {
 	fmt.Fprintf(b, "## roborev: Combined Review (`%s`)\n\n", gitrepo.ShortSHA(headSHA))
 	failed, _ := RequiredMemberFailures(reviews)
 	if line := ReviewerStatusLine(reviews, SynthesisSourceLabels(reviews), failed > 0); line != "" {
 		b.WriteString(line + "\n\n")
 	}
+	return failed
 }
 
 // FormatSynthesizedComment wraps synthesized output with header
@@ -336,12 +337,13 @@ func FormatRawBatchComment(
 func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentConfig) string {
 	var b strings.Builder
 	var foldAt *CommentFold
-	writeCombinedHeader(&b, reviews, headSHA)
+	if writeCombinedHeader(&b, reviews, headSHA) > 0 {
+		b.WriteString(failedReviewerVerdict + "\n\n")
+	}
 	b.WriteString(
 		"> Synthesis unavailable. " +
 			"Showing individual review outputs.\n\n")
 
-	failed, _ := RequiredMemberFailures(reviews)
 	wroteReview := false
 	for i, r := range reviews {
 		if IsQuotaFailure(r) {
@@ -380,7 +382,6 @@ func formatRawBatchOutput(reviews []ReviewResult, headSHA string, cfg *CommentCo
 		} else if r.Output != "" {
 			if cfg != nil {
 				comment := PrepareComment(*cfg, r)
-				comment.requiredReviewerFailed = failed > 0
 				output, fold := FormatCommentWithFold(comment)
 				if rawFoldCrossesLimit(b.Len(), output, fold) {
 					foldAt = fold.Shift(b.Len())
@@ -410,30 +411,42 @@ func rawFoldCrossesLimit(prefix int, output string, fold *CommentFold) bool {
 	return budget > fold.Start && budget < end
 }
 
-// FormatAllFailedComment formats a comment when every job in a
-// batch failed.
-func FormatAllFailedComment(
-	reviews []ReviewResult,
-	headSHA string,
-) string {
-	quotaSkips := CountQuotaFailures(reviews)
-	timeoutSkips := CountTimeoutCancellations(reviews)
-	transientSkips := CountTransientFailures(reviews)
-	emptyOutputSkips := 0
-	for _, r := range reviews {
-		if r.Status == ResultDone && !IsSubstantiveOutput(r) {
-			emptyOutputSkips++
+// FormatAllFailedComment formats a batch with no completed reviews.
+func FormatAllFailedComment(reviews []ReviewResult, headSHA string) string {
+	labels := SynthesisSourceLabels(reviews)
+	var details strings.Builder
+	skipped := len(reviews)
+	genericSkip := false
+	for i, r := range reviews {
+		status := "failed"
+		switch {
+		case r.Skipped || r.Status == ResultSkipped:
+			status = "skipped"
+			genericSkip = true
+		case IsQuotaFailure(r):
+			status = "skipped (quota)"
+		case IsTimeoutCancellation(r):
+			status = "skipped (timeout)"
+		case IsTransientFailure(r):
+			status = "skipped (provider unavailable)"
+		case r.Status == ResultDone && !IsSubstantiveOutput(r):
+			status = "skipped (no output)"
+			genericSkip = true
+		case IsTooLargeFailure(r):
+			status = "failed (change too large to read)"
+			skipped--
+		default:
+			skipped--
 		}
+		fmt.Fprintf(&details, "- %s: %s\n", labels[i], status)
 	}
-	allSkipped := len(reviews) > 0 &&
-		quotaSkips+timeoutSkips+transientSkips+emptyOutputSkips == len(reviews)
-
+	allSkipped := skipped > 0 && skipped == len(reviews)
 	var b strings.Builder
 	if allSkipped {
 		fmt.Fprintf(&b,
 			"## roborev: Review Skipped (`%s`)\n\n",
 			gitrepo.ShortSHA(headSHA))
-		if emptyOutputSkips == 0 {
+		if !genericSkip {
 			b.WriteString(
 				"All review agents were skipped " +
 					"due to quota exhaustion, timeout, or provider " +
@@ -447,39 +460,13 @@ func FormatAllFailedComment(
 		fmt.Fprintf(&b,
 			"## roborev: Review Failed (`%s`)\n\n",
 			gitrepo.ShortSHA(headSHA))
-		b.WriteString(
-			"All review jobs in this batch failed.\n\n")
-	}
-
-	labels := SynthesisSourceLabels(reviews)
-	for i, r := range reviews {
-		if IsQuotaFailure(r) {
-			fmt.Fprintf(&b,
-				"- %s: skipped (quota)\n",
-				labels[i])
-		} else if IsTimeoutCancellation(r) {
-			fmt.Fprintf(&b,
-				"- %s: skipped (timeout)\n",
-				labels[i])
-		} else if IsTransientFailure(r) {
-			fmt.Fprintf(&b,
-				"- %s: skipped (provider unavailable)\n",
-				labels[i])
-		} else if r.Status == ResultDone && !IsSubstantiveOutput(r) {
-			fmt.Fprintf(&b,
-				"- %s: skipped (no output)\n",
-				labels[i])
-		} else if IsTooLargeFailure(r) {
-			fmt.Fprintf(&b,
-				"- %s: failed (change too large to read)\n",
-				labels[i])
+		if skipped > 0 {
+			b.WriteString("No review completed.\n\n")
 		} else {
-			fmt.Fprintf(&b,
-				"- %s: failed\n",
-				labels[i])
+			b.WriteString("All review jobs in this batch failed.\n\n")
 		}
 	}
-
+	b.WriteString(details.String())
 	if !allSkipped {
 		b.WriteString("\nCheck CI logs for error details.")
 	}

@@ -538,6 +538,16 @@ func TestRawBatchCommentTruncationClosesFold(t *testing.T) {
 }
 
 func TestFormatAllFailedComment(t *testing.T) {
+	t.Run("failure with explicit skips", func(t *testing.T) {
+		comment := FormatAllFailedComment([]ReviewResult{
+			{Agent: "first", Status: ResultSkipped},
+			{Agent: "second", Skipped: true},
+			{Agent: "third", Status: ResultFailed},
+		}, "abc1234")
+		assertContainsAll(t, comment, []string{"No review completed.", "first: skipped", "second: skipped", "third: failed"})
+		assert.NotContains(t, comment, "All review jobs")
+	})
+
 	t.Run("real failures", func(t *testing.T) {
 		reviews := []ReviewResult{
 			{Agent: "codex", ReviewType: "security", Status: "failed", Error: "crashed"},
@@ -728,8 +738,11 @@ func TestRequiredFailureKeepsFindings(t *testing.T) {
 	reviews := []ReviewResult{{Status: ResultDone, Output: doc.Markdown(""), Structured: &doc}, {Status: ResultFailed}}
 	for _, showAll := range []bool{true, false} {
 		comment := FormatRawBatchComment(CommentConfig{MinSeverity: "high", ShowAll: showAll}, reviews, "abc1234")
-		assert.Contains(t, comment, "**Verdict:** Not passed; a required reviewer failed.")
-		assert.NotContains(t, comment, "**Verdict:** No ")
+		header, members, found := strings.Cut(comment, "### Review 1")
+		require.True(t, found)
+		assert.Contains(t, header, "**Verdict:** Not passed; a required reviewer failed.")
+		assert.NotContains(t, members, "Not passed")
+		assert.Contains(t, members, "**Verdict:** No ")
 		if showAll {
 			assert.Contains(t, comment, "Unclear name")
 		}
