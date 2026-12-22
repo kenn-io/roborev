@@ -118,9 +118,6 @@ func (m model) loadRepoList(branchFilter string) (*repoListResult, bool, error) 
 
 func (m model) loadBranchList(rootPaths []string) (*branchListResult, error) {
 	var query daemonclient.ListBranchesQuery
-	if m.sharedCheckout(rootPaths) {
-		query.SharedHistory = new(true)
-	}
 	if len(rootPaths) > 0 {
 		query.Repo = append([]string(nil), rootPaths...)
 	}

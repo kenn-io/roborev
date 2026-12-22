@@ -2521,15 +2521,7 @@ func (s *Server) humaListBranches(
 		}
 	}
 
-	var history *storage.CheckoutHistory
-	if input.SharedHistory {
-		var err error
-		history, err = s.resolveSharedHistory(ctx, repoPaths...)
-		if err != nil {
-			return nil, err
-		}
-	}
-	result, err := s.db.ListBranchesWithCounts(repoPaths, history)
+	result, err := s.db.ListBranchesWithCounts(repoPaths)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("list branches: %v", err),

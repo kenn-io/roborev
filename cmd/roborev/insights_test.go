@@ -90,11 +90,7 @@ func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
 	repo.CommitFile("README.md", "hello\n", "init")
 	repo.Run("checkout", "-b", "feature")
 
-	t.Chdir(repo.Dir)
-	var enqueued struct {
-		daemon.EnqueueRequest
-		Shared bool `json:"shared_history"`
-	}
+	var enqueued daemon.EnqueueRequest
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
 		err := json.NewDecoder(r.Body).Decode(&enqueued)
@@ -114,13 +110,13 @@ func TestRunInsights_EnqueuesInsightsJob(t *testing.T) {
 	cmd.SetErr(&bytes.Buffer{})
 
 	err := runInsights(t.Context(), cmd, insightsOptions{
-		branch: "main",
-		since:  "7d",
-		wait:   false,
+		repoPath: repo.Dir,
+		branch:   "main",
+		since:    "7d",
+		wait:     false,
 	})
 	require.NoError(t, err)
 
-	assert.False(t, enqueued.Shared, "insights must use the same checkout as prior recommendations")
 	require.Equal(t, storage.JobTypeInsights, enqueued.JobType)
 	require.Equal(t, "insights", enqueued.GitRef)
 	assert.Equal(t, "main", enqueued.Branch)

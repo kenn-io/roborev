@@ -761,15 +761,10 @@ func (c *Client) SetAgentHookSnooze(ctx context.Context, options *SetAgentHookSn
 // ListBranches List branches with job counts
 func (c *Client) ListBranches(ctx context.Context, options *ListBranchesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListBranchesResponse, error) {
 	var err error
-
-	queryEncoding := map[string]runtime.QueryEncoding{
-		"shared_history": {Style: "form", Explode: &[]bool{false}[0]},
-	}
 	reqParams := runtime.RequestOptionsParameters{
-		RequestURL:    c.apiClient.GetBaseURL() + "/api/branches",
-		Method:        "GET",
-		Options:       options,
-		QueryEncoding: queryEncoding,
+		RequestURL: c.apiClient.GetBaseURL() + "/api/branches",
+		Method:     "GET",
+		Options:    options,
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)

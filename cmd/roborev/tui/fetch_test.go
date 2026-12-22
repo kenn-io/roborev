@@ -224,9 +224,4 @@ func TestFetchJobsSharedCheckout(t *testing.T) {
 	assert.False(t, m.isJobVisible(page.jobs[0]))
 	fetchJobsMessage(t, m)
 	assert.NotContains(t, queries[4], "shared_history")
-
-	m.lockedRepoFilter = false
-	_, err := m.loadBranchList(m.activeRepoFilter)
-	require.NoError(t, err)
-	assert.Equal(t, "true", queries[5].Get("shared_history"))
 }
