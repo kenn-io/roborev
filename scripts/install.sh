@@ -179,8 +179,6 @@ install_from_release() {
 
 # Install using go install
 install_from_go() {
-    local install_dir="$1"
-
     if ! command -v go &>/dev/null; then
         return 1
     fi
@@ -206,25 +204,37 @@ main() {
     install_dir=$(find_install_dir)
 
     info "Platform: ${os}/${arch}"
-    info "Install directory: ${install_dir}"
     echo
 
     # Try release first, then go install
     if install_from_release "$os" "$arch" "$install_dir"; then
         info "Installed from GitHub release"
-    elif install_from_go "$install_dir"; then
+    elif install_from_go; then
         info "Installed via go install"
-        install_dir="$(go env GOPATH)/bin"
+        install_dir=$(go env GOBIN)
+        if [ -z "$install_dir" ]; then
+            local gopath
+            gopath=$(go env GOPATH)
+            if [ "$os" = "windows" ]; then
+                install_dir="${gopath%%;*}/bin"
+            else
+                install_dir="${gopath%%:*}/bin"
+            fi
+        fi
+        if [ "$os" = "windows" ]; then
+            install_dir=$(cygpath -u "$install_dir")
+        fi
     else
         error "Installation failed. Install Go from https://go.dev and try again."
     fi
 
     echo
+    info "Install directory: ${install_dir}"
     info "Installation complete!"
     echo
 
     # Check PATH
-    if ! echo "$PATH" | grep -q "$install_dir"; then
+    if [[ ":$PATH:" != *":$install_dir:"* ]]; then
         warn "Add this to your shell profile:"
         echo "  export PATH=\"\$PATH:$install_dir\""
         echo
