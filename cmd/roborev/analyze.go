@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -887,25 +888,8 @@ func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns 
 		}
 
 		for _, match := range matches {
-			info, err := os.Stat(match)
-			if err != nil {
-				continue
-			}
-
-			if info.IsDir() {
-				ignored, err := ignoredAnalysisRepo(ctx, filepath.Clean(match))
-				if err != nil {
-					return nil, err
-				}
-				if ignored {
-					continue
-				}
-				if err := readAnalysisDir(ctx, match, false, read); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			if err := read(match); err != nil {
+			// A match other than the argument itself came from a glob.
+			if err := readAnalysisMatch(ctx, repoRoot, match, match != absPattern, read); err != nil {
 				return nil, err
 			}
 		}
@@ -925,19 +909,58 @@ func hasAnalysisRepo(dir string) bool {
 	}
 }
 
-// A directory argument can bypass the enclosing repository's ls-files.
-func ignoredAnalysisRepo(ctx context.Context, dir string) (bool, error) {
-	if _, err := os.Lstat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
+func readAnalysisMatch(ctx context.Context, repoRoot, match string, globbed bool, read func(string) error) error {
+	info, err := os.Stat(match)
+	if err != nil {
+		return nil
+	}
+	if globbed || info.IsDir() {
+		ignored, err := ignoredAnalysisPath(ctx, repoRoot, filepath.Clean(match), !info.IsDir())
+		if err != nil || ignored {
+			return err
+		}
+	}
+	if info.IsDir() {
+		return readAnalysisDir(ctx, match, false, read)
+	}
+	return read(match)
+}
+
+// ignoredAnalysisPath applies enclosing repositories' exclusions, up to repoRoot,
+// to a match their ls-files never sees: a globbed file or a nested repository.
+func ignoredAnalysisPath(ctx context.Context, repoRoot, path string, globbedFile bool) (bool, error) {
+	root, err := os.Stat(repoRoot)
+	if err != nil {
+		return false, err
+	}
+	for ; path != filepath.Dir(path); path, globbedFile = filepath.Dir(path), false {
+		if info, err := os.Stat(path); err == nil && os.SameFile(info, root) {
+			break
+		}
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil && !globbedFile {
+			continue
+		}
+		if ignored, err := ignoredByGit(ctx, path); err != nil || ignored {
+			return ignored, err
+		}
+	}
+	return false, nil
+}
+
+func ignoredByGit(ctx context.Context, path string) (bool, error) {
+	parent := filepath.Dir(path)
+	if !hasAnalysisRepo(parent) {
 		return false, nil
 	}
-	parent := filepath.Dir(dir)
-	if parent == dir || !hasAnalysisRepo(parent) {
-		return false, nil
-	}
-	_, err := git.UserConfigRunner().Output(ctx, parent, "check-ignore", "-q", "--", filepath.Base(dir))
+	runner := git.UserConfigRunner()
+	runner.Env = append(runner.Env, "LC_ALL=C")
+	_, err := runner.Output(ctx, parent, "check-ignore", "-q", "--", "./"+filepath.Base(path))
 	var gitErr *gitcmd.GitError
 	if ctx.Err() == nil && errors.As(err, &gitErr) {
-		if code, ok := gitErr.ExitCode(); ok && code == 1 {
+		code, ok := gitErr.ExitCode()
+		// Leftover .git files and .git folders have no work tree to ignore anything.
+		if ok && code == 1 || strings.Contains(err.Error(), "not a git repository") ||
+			strings.Contains(err.Error(), "must be run in a work tree") {
 			return false, nil
 		}
 	}
@@ -978,7 +1001,7 @@ func readAnalysisDir(ctx context.Context, dir string, skipCommonDirs bool, read 
 		}
 		info, err := os.Lstat(path)
 		switch {
-		case errors.Is(err, os.ErrNotExist):
+		case isMissing(err):
 		case err != nil:
 			return err
 		case info.IsDir():
@@ -1001,7 +1024,7 @@ func readAnalysisDir(ctx context.Context, dir string, skipCommonDirs bool, read 
 func underSymlink(dir, path string) (bool, error) {
 	for p := filepath.Dir(path); p != dir; p = filepath.Dir(p) {
 		info, err := os.Lstat(p)
-		if errors.Is(err, os.ErrNotExist) {
+		if isMissing(err) {
 			continue
 		}
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
@@ -1009,6 +1032,11 @@ func underSymlink(dir, path string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// isMissing also covers a listed path whose folder is now a regular file.
+func isMissing(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func walkAnalysisDir(dir string, skipCommonDirs bool, read func(string) error) error {

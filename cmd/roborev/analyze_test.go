@@ -33,7 +33,7 @@ func TestExpandAndReadFilesGitIgnore(t *testing.T) {
 	repo.WriteFile("svc/config.json", "private")
 	repo.WriteFile("svc/local/notes.md", "notes")
 
-	for _, pattern := range []string{"svc", "./...", "..."} {
+	for _, pattern := range []string{"svc", "svc/*", "./...", "..."} {
 		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{
@@ -79,14 +79,21 @@ func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 	repo.WriteFile(".gitignore", "clone/\n")
 	repo.Run("init", "clone")
 	repo.WriteFile("clone/app.go", "private")
-	for _, pattern := range []string{"clone", "*"} {
+	repo.WriteFile("clone/pkg/app.go", "private")
+	for _, pattern := range []string{"clone", "*", "clone/pkg", "clone/p*", "clone/*", "*/*/*.go"} {
 		files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{pattern})
 		require.NoError(t, err)
 		assert.NotContains(t, files, filepath.Join("clone", "app.go"), pattern)
+		assert.NotContains(t, files, filepath.Join("clone", "pkg", "app.go"), pattern)
 	}
 	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"clone/app.go"})
 	require.NoError(t, err)
 	assert.Equal(t, "private", files[filepath.Join("clone", "app.go")])
+
+	clone := filepath.Join(repo.Dir, "clone")
+	files, err = expandAndReadFiles(t.Context(), clone, clone, []string{"pkg", "*.go"})
+	require.NoError(t, err)
+	assert.Len(t, files, 2)
 }
 
 func TestExpandAndReadFilesLeftoverGitFile(t *testing.T) {
@@ -96,6 +103,23 @@ func TestExpandAndReadFilesLeftoverGitFile(t *testing.T) {
 	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{filepath.Join("old", "app.go"): "app"}, files)
+
+	files, err = expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"*/*"})
+	require.NoError(t, err)
+	assert.Equal(t, "app", files[filepath.Join("old", "app.go")])
+}
+
+func TestExpandAndReadFilesFolderBecameFile(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("old/app.go", "app", "add app")
+	repo.CommitFile("old/pkg/app.go", "app", "add pkg")
+	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
+	repo.WriteFile("old", "file")
+	repo.WriteFile("new.go", "new")
+
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"./..."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"new.go": "new"}, files)
 }
 
 func TestExpandAndReadFilesColon(t *testing.T) {
@@ -139,7 +163,7 @@ func TestExpandAndReadFilesLinks(t *testing.T) {
 func TestExpandAndReadFilesPlainLinks(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "data")
-	require.NoError(t, os.WriteFile(target, []byte("secret"), 0600))
+	require.NoError(t, os.WriteFile(target, []byte("secret"), 0o600))
 	if err := os.Symlink(target, filepath.Join(dir, "link.go")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
