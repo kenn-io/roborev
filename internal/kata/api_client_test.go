@@ -196,25 +196,21 @@ func TestAPIClientListMapsIssuesAndSendsFilters(t *testing.T) {
 	assert.Empty(t, last.Query.Get("status"), "all statuses is the empty filter")
 }
 
-func TestResolveOpenAcrossPages(t *testing.T) {
+func TestResolveOpenWithoutLimit(t *testing.T) {
 	f := katafake.New(t)
-	first := make([]gen.IssueOut, 200)
-	for i := range first {
-		first[i] = gen.IssueOut{ShortID: fmt.Sprintf("a%03d", i), Status: "open", UpdatedAt: time.Unix(int64(i), 0)}
-	}
-	first[7].UpdatedAt = time.Unix(300, 0)
-	last := gen.IssueOut{ShortID: "b001", Status: "open", UpdatedAt: time.Unix(200, 0)}
-	f.ListPages = map[string]gen.ListIssuesResponseBody{
-		"":     {Issues: first, NextCursor: new("more"), Truncated: true},
-		"more": {Issues: []gen.IssueOut{last}, Complete: true},
+	for i := range 201 {
+		f.AddIssue(7, fmt.Sprintf("a%03d", i), "Task", "", "")
 	}
 	c := apiClientFor(t, f, boundWorkspace(t, f))
 	res, err := ResolveContext(t.Context(), c, ModeOpen, nil)
 	require.NoError(t, err)
 	require.Empty(t, res.Errs)
 	require.Len(t, res.Issues, 201)
-	assert.Equal(t, "a007", res.Issues[0].ShortID)
-	assert.Equal(t, "b001", res.Issues[1].ShortID)
+	reqs := f.Requests()
+	query := reqs[len(reqs)-1].Query
+	assert.Equal(t, "open", query.Get("status"))
+	assert.False(t, query.Has("limit"))
+	assert.False(t, query.Has("sort"), "keep Kata's most recently updated issues first")
 }
 
 func TestAPIClientListUnlimitedFollowsCursors(t *testing.T) {

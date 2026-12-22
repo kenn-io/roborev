@@ -70,7 +70,7 @@ type ArchiveIssue struct {
 type ListOpts struct {
 	Status      string // "open" (default) | "closed" | "all"
 	Unlimited   bool   // request all matching issues (--limit 0)
-	RecentFirst bool   // preserve the default list order across cursor pages
+	RecentFirst bool   // keep the default update order for unlimited lists
 }
 
 // CreateReq describes an issue to create.

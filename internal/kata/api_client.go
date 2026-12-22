@@ -1,7 +1,6 @@
 package kata
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -292,8 +291,7 @@ func (c *APIClient) listPage(ctx context.Context, path string, query url.Values)
 }
 
 // List returns issues filtered by status (default "open") for the bound
-// project. Unlimited reads the complete set, page by page on servers that
-// support cursors.
+// project. Unlimited reads the complete set.
 func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 	path, _, info, err := c.issuesPath(ctx, "", false)
 	if err != nil {
@@ -315,9 +313,9 @@ func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 		}
 		return issuesFromAPI(page.Issues), nil
 	}
-	if !schemaAtLeast(info.APISchemaVersion, PaginationAPISchemaVersion) {
-		// This server ignores a cursor but returns every issue when the limit
-		// is absent, as `kata list --limit 0` relies on.
+	if opts.RecentFirst || !schemaAtLeast(info.APISchemaVersion, PaginationAPISchemaVersion) {
+		// Omitting the limit returns every issue in Kata's default order.
+		// Cursors require oldest-first order and aren't available on older servers.
 		page, err := c.listPage(ctx, path, query)
 		if err != nil {
 			return nil, err
@@ -329,25 +327,19 @@ func (c *APIClient) List(ctx context.Context, opts ListOpts) ([]Issue, error) {
 	// size never drops an issue.
 	query.Set("sort", "oldest")
 	query.Set("limit", strconv.Itoa(apiDefaultListLimit))
-	var out []gen.IssueOut
+	var out []Issue
 	seen := map[string]bool{}
 	for {
 		page, err := c.listPage(ctx, path, query)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, page.Issues...)
+		out = append(out, issuesFromAPI(page.Issues)...)
 		if page.NextCursor == nil || *page.NextCursor == "" {
 			if !page.Complete {
 				return nil, fmt.Errorf("%w: the issue list ended without a complete page", ErrInvalidResponse)
 			}
-			// Restore Kata's default order before the prompt budget cuts off the tail.
-			if opts.RecentFirst {
-				slices.SortFunc(out, func(a, b gen.IssueOut) int {
-					return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(b.ID, a.ID))
-				})
-			}
-			return issuesFromAPI(out), nil
+			return out, nil
 		}
 		cursor := *page.NextCursor
 		if seen[cursor] {
