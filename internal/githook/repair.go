@@ -24,8 +24,11 @@ var runner = gitcmd.New()
 // IgnoredHooksWarning explains how to select the installed hooks when
 // Git uses another directory.
 func IgnoredHooksWarning(ctx context.Context, root string) string {
+	if !HookActive(ctx, root, "post-commit") {
+		return ""
+	}
 	installed, err := gitrepo.HooksPath(ctx, root)
-	if err != nil || !hookActiveInDir(installed, "post-commit") {
+	if err != nil {
 		return ""
 	}
 	effective, err := git.EffectiveHooksPath(ctx, root)
@@ -38,20 +41,17 @@ func IgnoredHooksWarning(ctx context.Context, root string) string {
 		"Hooks in %s will then stop running in this repo.", installed, effective, hooksPathCommand(runtime.GOOS, root, installed), effective)
 }
 
-// posixQuoted escapes a string for use inside POSIX double quotes.
-var posixQuoted = strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"")
-
 // hooksPathCommand builds the command that points core.hooksPath at dir in the
 // repository at root.
 func hooksPathCommand(goos, root, dir string) string {
-	// PowerShell expands $ and backticks inside double quotes.
-	if goos == "windows" && strings.ContainsAny(root+dir, "$`") {
-		// BuildCommand fails only for a blank executable.
-		commands, _ := agenthook.BuildCommand("git", "-C", root, "config", "--local", "core.hooksPath", dir)
-		return commands.PowerShell
-	}
+	// BuildCommand fails only for a blank executable.
+	commands, _ := agenthook.BuildCommand("git", "-C", root, "config", "--local", "core.hooksPath", dir)
 	if goos != "windows" {
-		root, dir = posixQuoted.Replace(root), posixQuoted.Replace(dir)
+		return commands.POSIX
+	}
+	// PowerShell expands $ and backticks inside double quotes.
+	if strings.ContainsAny(root+dir, "$`") {
+		return commands.PowerShell
 	}
 	return fmt.Sprintf("git -C \"%s\" config --local core.hooksPath \"%s\"", root, dir)
 }

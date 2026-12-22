@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -848,7 +849,7 @@ func TestInitIgnoredHooks(t *testing.T) {
 	}
 	output := run()
 	assert.Contains(t, output, global)
-	assert.Contains(t, output, fmt.Sprintf("git -C \"%s\" config --local core.hooksPath \"%s\"", repo.Root, repo.HooksDir))
+	assert.Regexp(t, fmt.Sprintf(`git -C ["']?%s["']? config --local core\.hooksPath ["']?%s["']?`, regexp.QuoteMeta(repo.Root), regexp.QuoteMeta(repo.HooksDir)), output)
 	assert.Contains(t, output, "Reviews may not run: Git")
 	assert.NotContains(t, output, "Ready!")
 	setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {

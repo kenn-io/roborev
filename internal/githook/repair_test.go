@@ -308,6 +308,6 @@ func TestHooksPathCommandWindows(t *testing.T) {
 }
 
 func TestHooksPathCommandPOSIX(t *testing.T) {
-	assert.Equal(t, `git -C "/src/\$repo" config --local core.hooksPath "/src/\$repo/hooks"`,
+	assert.Equal(t, `git -C '/src/$repo' config --local core.hooksPath '/src/$repo/hooks'`,
 		hooksPathCommand("linux", "/src/$repo", "/src/$repo/hooks"))
 }
