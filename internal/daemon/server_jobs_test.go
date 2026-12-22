@@ -426,11 +426,12 @@ func TestHandleEnqueueExcludedBranch(t *testing.T) {
 
 func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 	tests := []struct {
-		name          string
-		source        string
-		currentBranch string
-		targetBranch  string
-		wantSkipped   bool
+		name                  string
+		jobType, analysisType string
+		source                string
+		currentBranch         string
+		targetBranch          string
+		wantSkipped           bool
 	}{
 		{
 			name:          "allows target when checkout is excluded",
@@ -457,6 +458,11 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 			currentBranch: "feature-ok",
 			targetBranch:  "wip-feature",
 		},
+		{name: "analysis from excluded checkout", analysisType: "refactor", currentBranch: "wip-feature", targetBranch: "feature-ok"},
+		{name: "analysis targets excluded branch", analysisType: "refactor", currentBranch: "feature-ok", targetBranch: "wip-feature", wantSkipped: true},
+		{name: "branchless compact from excluded checkout", jobType: storage.JobTypeCompact, currentBranch: "wip-feature"},
+		{name: "compact from excluded checkout", jobType: storage.JobTypeCompact, currentBranch: "wip-feature", targetBranch: "feature-ok"},
+		{name: "compact targets excluded branch", jobType: storage.JobTypeCompact, currentBranch: "feature-ok", targetBranch: "wip-feature", wantSkipped: true},
 	}
 
 	for _, tt := range tests {
@@ -476,6 +482,11 @@ func TestHandleEnqueueUsesExplicitBranchForExclusion(t *testing.T) {
 				Branch:   tt.targetBranch,
 				Agent:    "test",
 				Source:   tt.source,
+			}
+			if tt.analysisType != "" || tt.jobType != "" {
+				reqData.CustomPrompt = "fixture"
+				reqData.AnalysisType = tt.analysisType
+				reqData.JobType = tt.jobType
 			}
 			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", reqData))
 
