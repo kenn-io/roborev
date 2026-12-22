@@ -2547,7 +2547,7 @@ func TestRunFixList(t *testing.T) {
 				JobType:      storage.JobTypeTask,
 				OutputPrefix: prefix,
 			}}).
-			WithReview(43, prefix+"**Unchecked error in save() loses data**\n\nReturn it.").
+			WithReview(43, prefix+"**CODE SMELLS:**\n\n- **Severity**:\n\n**Unchecked error in save() loses data**\n\nReturn it.").
 			Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {

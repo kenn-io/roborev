@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -983,6 +984,10 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
+// boldLabel matches a line that only introduces what follows, such as
+// "**CODE SMELLS:**".
+var boldLabel = regexp.MustCompile(`(?m)^\s*(- )?\*\*[^*\n]+(:\*\*|\*\*:)\s*$`)
+
 // analysisFileNames returns the files an analysis job covered. The output
 // prefix stands in for older jobs, which saved no names, and for names that
 // are not valid UTF-8, which the daemon's JSON cannot carry.
@@ -1083,6 +1088,7 @@ func runFixList(
 		if isAnalysis {
 			// The output prefix is a header, not a finding.
 			output = strings.TrimPrefix(output, job.OutputPrefix)
+			output = strings.TrimSpace(boldLabel.ReplaceAllString(output, ""))
 		}
 		summary := firstLine(output)
 		if summary != "" {
