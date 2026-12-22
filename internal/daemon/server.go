@@ -3150,6 +3150,21 @@ func (s *Server) humaAddComment(
 		source = storage.ResponseSourceRemoteBrowser
 	}
 
+	var repoID int64
+	if input.Body.JobID == 0 && input.Body.RepoPath != "" {
+		id, ids, err := s.checkoutHistory(ctx, input.Body.RepoPath)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("resolve repository history", err)
+		}
+		repoID = id
+		if input.Body.SHA == "dirty" {
+			ids = []int64{id}
+		}
+		if review, err := s.db.ReviewByRef(ctx, input.Body.SHA, ids); err == nil {
+			input.Body.JobID = review.JobID
+		}
+	}
+
 	if input.Body.JobID != 0 {
 		if input.Body.ExpectedReviewUUID != nil {
 			resp, err = s.db.AddCommentToJobWithSourceIfReviewUUID(
@@ -3186,25 +3201,12 @@ func (s *Server) humaAddComment(
 		}
 		commentEvent = eventForJob(jobEventType(job, "commented"), job, input.Body.JobID)
 	} else {
-		var commitID int64
-		if input.Body.RepoPath != "" {
-			_, ids, err := s.checkoutHistory(ctx, input.Body.RepoPath)
-			if err != nil {
-				return nil, huma.Error500InternalServerError("resolve repository history", err)
-			}
-			review, err := s.db.ReviewByRef(ctx, input.Body.SHA, ids)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, huma.Error500InternalServerError("look up review", err)
-			}
-			if review != nil && review.Job != nil && review.Job.CommitID != nil {
-				commitID = *review.Job.CommitID
-			}
-		}
 		var commit *storage.Commit
 		var commitErr error
-		if commitID != 0 {
-			commit, commitErr = s.db.GetCommitByID(commitID)
-		} else {
+		if repoID > 0 {
+			commit, commitErr = s.db.GetCommitByRepoAndSHA(repoID, input.Body.SHA)
+		}
+		if repoID <= 0 || errors.Is(commitErr, sql.ErrNoRows) {
 			commit, commitErr = s.db.GetCommitBySHA(input.Body.SHA)
 		}
 		if errors.Is(commitErr, storage.ErrAmbiguousCommit) {

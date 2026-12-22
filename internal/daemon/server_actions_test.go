@@ -1411,8 +1411,7 @@ func TestHandleAddCommentSecondCheckout(t *testing.T) {
 	assert.Equal(t, filepath.ToSlash(filepath.Join(dir, "twin")), (<-events).Repo)
 	shown, err := server.humaGetReview(t.Context(), &GetReviewInput{JobID: -1, SHA: "abc123", Repo: path})
 	require.NoError(t, err)
-	commitID, fallback := shown.Body.Job.LegacyCommentLookupTarget()
-	comments, err := db.GetAllCommentsForJob(shown.Body.JobID, commitID, fallback)
+	comments, err := db.GetCommentsForJob(shown.Body.JobID)
 	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	assert.Equal(t, "After", comments[0].Response)
@@ -1422,4 +1421,42 @@ func TestHandleAddCommentSecondCheckout(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "job comment --job")
 	}
 	assert.Empty(t, events)
+}
+
+func TestHandleAddCommentRefFallback(t *testing.T) {
+	for _, state := range []string{"queued", "legacy", "dirty"} {
+		t.Run(state, func(t *testing.T) {
+			server, db, dir := newTestServer(t)
+			path := filepath.Join(dir, "original")
+			job := createTestJob(t, db, path, "abc123", "test")
+			twin := createTestJob(t, db, filepath.Join(dir, "twin"), "abc123", "test")
+			ref := "abc123"
+			switch state {
+			case "legacy":
+				_, err := db.ExecContext(t.Context(), `INSERT INTO legacy_reviews (job_id, agent, output, created_at, closed, uuid, migration_error) VALUES (?, 'test', 'old', datetime('now'), 0, '00000000-0000-4000-8000-000000000001', 'AI conversion required')`, job.ID)
+				require.NoError(t, err)
+			case "dirty":
+				ref = "dirty"
+				for _, j := range []*storage.ReviewJob{job, twin} {
+					require.NoError(t, db.SetRepoIdentity(j.RepoID, "https://example.invalid/team/repo.git"))
+					_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET git_ref = 'dirty' WHERE id = ?", j.ID)
+					require.NoError(t, err)
+					_, err = db.ClaimJob("worker")
+					require.NoError(t, err)
+					require.NoError(t, testutil.CompleteReviewFixture(db, j.ID, "test", "prompt", "output"))
+				}
+			}
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+				"sha": ref, "repo_path": path, "commenter": "reviewer", "comment": "After",
+			}))
+			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+			var comment storage.Response
+			testutil.DecodeJSON(t, w, &comment)
+			if state == "dirty" {
+				assert.Equal(t, &job.ID, comment.JobID)
+			} else {
+				assert.Equal(t, job.CommitID, comment.CommitID)
+			}
+		})
+	}
 }
