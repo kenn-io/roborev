@@ -156,7 +156,8 @@ func HookActive(ctx context.Context, repoPath, hookName string) bool {
 		return false
 	}
 	for line := range strings.Lines(strings.ToLower(string(content))) {
-		if !strings.HasPrefix(strings.TrimSpace(line), "#") && strings.Contains(line, "roborev") {
+		code, _, _ := strings.Cut(line, "#")
+		if strings.Contains(code, "roborev") {
 			return true
 		}
 	}

@@ -1263,7 +1263,7 @@ func TestHookActive(t *testing.T) {
 
 	t.Run("roborev only in a comment", func(t *testing.T) {
 		repo := testutil.NewGitRepo(t)
-		repo.WriteNamedHook(hookPostCommit, "#!/bin/sh\n  # roborev post-commit\nexit 0\n")
+		repo.WriteNamedHook(hookPostCommit, "#!/bin/sh\n  # roborev post-commit\nexit 0 # roborev disabled\n")
 		assert.False(t, HookActive(t.Context(), repo.Path(), hookPostCommit))
 	})
 
