@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/config"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -57,13 +58,25 @@ func fetchManagedRepo(ctx context.Context, api *roborevclient.Client, identifier
 	})
 }
 
+func storedRepoPath(arg string) (string, error) {
+	path, err := filepath.Abs(arg)
+	if err != nil || filepath.IsAbs(arg) {
+		return path, err
+	}
+	parent, err := pathresolve.EvalSymlinksAllowMissing(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
 // lookupRepo returns nil when the caller should use the resolved identifier.
 // A retired checkout can become an ordinary subdirectory of another repository.
 func lookupRepo(ctx context.Context, api *roborevclient.Client, arg, root string) (*generated.GetRepoResponse, error) {
 	if !filepath.IsAbs(root) {
 		return nil, nil
 	}
-	path, err := filepath.Abs(arg)
+	path, err := storedRepoPath(arg)
 	if err != nil || path == root {
 		return nil, err
 	}

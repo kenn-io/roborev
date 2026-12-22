@@ -526,3 +526,36 @@ func TestRepoNestedStoredPath(t *testing.T) {
 		})
 	}
 }
+
+func TestRepoDeleteFromSymlinkedParent(t *testing.T) {
+	root, err := filepath.EvalSymlinks(newTestGitRepo(t).Dir)
+	require.NoError(t, err)
+	nested := filepath.Join(root, "component")
+	require.NoError(t, os.Mkdir(nested, 0755))
+	link := filepath.Join(t.TempDir(), "outer")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skip(err)
+	}
+	t.Chdir(link)
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+		"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Query().Get("identifier")
+			id, ok := map[string]int{root: 1, nested: 2}[path]
+			if !ok {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": id, "name": filepath.Base(path), "root_path": path, "created_at": "2026-01-01T00:00:00Z"}})
+		},
+		"/api/repos/delete": func(w http.ResponseWriter, r *http.Request) {
+			t.Error("unexpected repository deletion")
+			w.WriteHeader(http.StatusBadRequest)
+		},
+	}})
+	command := repoCmd()
+	command.SetArgs([]string{"delete", "--cascade", "--yes", "./component"})
+	require.ErrorContains(t, command.Execute(), "temporarily rename "+nested+" on disk")
+}
