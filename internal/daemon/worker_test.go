@@ -2470,12 +2470,12 @@ func TestProcessJob_ReviewRemovedWorktree(t *testing.T) {
 			job.WorktreePath = caller
 			tc.GitRepo.Run("worktree", "remove", caller)
 			tc.Pool.processJob(testWorkerID, job)
+			tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 			if unsafe {
-				assert.Empty(t, ranIn)
-				updated := tc.assertJobStatus(t, job.ID, storage.JobStatusFailed)
-				assert.Contains(t, updated.Error, caller)
+				assert.NotEmpty(t, ranIn)
+				assert.NotEqual(t, job.RepoPath, ranIn)
+				assert.NoDirExists(t, ranIn)
 			} else {
-				tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 				assert.Equal(t, job.RepoPath, ranIn)
 			}
 		})

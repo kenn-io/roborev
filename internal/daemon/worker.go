@@ -877,7 +877,7 @@ func (wp *WorkerPool) prepareJobCheckout(
 		if err != nil {
 			return preparedJobCheckout{}, err
 		}
-		if !exact {
+		if !exact && unsafeWorktreeFallback(job, repoPath) == "" {
 			return checkout, nil
 		}
 		checkout.isolatedLocalReview = true
@@ -1374,10 +1374,6 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("prepare checkout: %v", err))
 		return
 	}
-	if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
-		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
-		return
-	}
 	// Session resume can retain the old checkout cwd. Clear both persisted and
 	// in-memory metadata before capturing a fresh session for this attempt.
 	if checkout.isolatedLocalReview {
@@ -1425,6 +1421,10 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 			wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
 			return
 		}
+	}
+	if message := unsafeWorktreeFallback(job, checkout.agentRepoPath); message != "" {
+		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, job.Agent, message) })
+		return
 	}
 	var reviewPrompt string
 	var rubricDigest *string
