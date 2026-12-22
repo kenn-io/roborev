@@ -202,7 +202,7 @@ func (a *ACPAgent) Review(ctx context.Context, repoPath, commitSHA, task string,
 	if err == nil {
 		return review, nil
 	}
-	err = fmt.Errorf("%s stopped because roborev refused a command or edit. This job is read-only. The job log may show what was refused. A second attempt also failed. Pass --agent <other> to use another reviewer, or set default_backup_agent: %w", a.Name(), err)
+	err = fmt.Errorf("%s stopped because roborev refused a command or edit, and a second attempt also failed. This job is read-only. The job log may show what was refused.\n\nTo use another reviewer, pass --agent <other>. To switch automatically next time, set default_backup_agent in your config.\n\nDetails: %w", a.Name(), err)
 	if errors.As(err, &cancelled) {
 		err = WithLimitClassification(err, LimitClassification{Kind: LimitKindPermanent, Agent: a.Name(), Message: err.Error()})
 	}
