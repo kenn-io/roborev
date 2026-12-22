@@ -189,16 +189,16 @@ func readRunPrompt(args []string) (string, error) {
 	return string(data), nil
 }
 
-// reportRunSkipped emits a skipped-enqueue result: one JSON document in
+// reportEnqueueSkipped emits a skipped-enqueue result: one JSON document in
 // --json mode, the daemon's reason otherwise. The exit code stays zero,
 // mirroring how `roborev insights` reports skipped enqueues.
-func reportRunSkipped(
-	cmd *cobra.Command, opts runOptions, skipped daemon.EnqueueSkippedResponse,
+func reportEnqueueSkipped(
+	cmd *cobra.Command, jsonOutput, quiet bool, skipped daemon.EnqueueSkippedResponse,
 ) error {
-	if opts.jsonOutput {
+	if jsonOutput {
 		return json.MarshalWrite(cmd.OutOrStdout(), skipped)
 	}
-	if !opts.quiet {
+	if !quiet {
 		cmd.Println(skipped.Reason)
 	}
 	return nil
@@ -267,7 +267,7 @@ func runPrompt(cmd *cobra.Command, args []string, opts runOptions) error {
 	if resp.StatusCode == http.StatusOK {
 		var skipped daemon.EnqueueSkippedResponse
 		if err := json.Unmarshal(body, &skipped); err == nil && skipped.Skipped {
-			return reportRunSkipped(cmd, opts, skipped)
+			return reportEnqueueSkipped(cmd, opts.jsonOutput, opts.quiet, skipped)
 		}
 	}
 	if resp.StatusCode != http.StatusCreated {

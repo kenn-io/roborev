@@ -872,6 +872,39 @@ func TestAnalyzeBranchFlagValidation(t *testing.T) {
 	})
 }
 
+func TestAnalyzeSkipped(t *testing.T) {
+	const reason = "branch excluded from reviews"
+	server := newRunTestServer(t, mockServerConfig{skipReason: reason})
+	ep := mustParseEndpoint(t, server.URL)
+	files := map[string]string{"a.go": "package a", "b.go": "package a"}
+	dir := writeTestFiles(t, files)
+	for _, tc := range []struct {
+		name string
+		opts analyzeOptions
+	}{
+		{"wait", analyzeOptions{wait: true}},
+		{"quiet fix", analyzeOptions{quiet: true, fix: true}},
+		{"per-file JSON", analyzeOptions{perFile: true, jsonOutput: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, out := newTestCmd(t)
+			run := runSingleAnalysis
+			if tc.opts.perFile {
+				run = runPerFileAnalysis
+			}
+			require.NoError(t, run(t.Context(), cmd, ep, dir, analyze.GetType("refactor"), files, tc.opts, config.DefaultMaxPromptSize))
+			switch {
+			case tc.opts.jsonOutput:
+				assert.JSONEq(t, `{"skipped":true,"reason":"branch excluded from reviews"}`, out.String())
+			case tc.opts.quiet:
+				assert.Empty(t, out.String())
+			default:
+				assert.Contains(t, out.String(), reason)
+			}
+		})
+	}
+}
+
 func TestAnalyzeJSONOutput(t *testing.T) {
 	t.Run("single analysis JSON output", func(t *testing.T) {
 		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})

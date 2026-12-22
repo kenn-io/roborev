@@ -107,3 +107,26 @@ func newDaemonAPI(baseURL string, httpClient *http.Client) *roborevclient.Client
 	}
 	return api
 }
+
+type enqueueResult struct {
+	storage.ReviewJob
+	skip daemon.EnqueueSkippedResponse
+}
+
+func decodeEnqueueResponse(resp *http.Response) (*enqueueResult, error) {
+	if resp.StatusCode == http.StatusOK {
+		skip, err := decodeDaemonResponse[daemon.EnqueueSkippedResponse](resp, "enqueue failed")
+		if err != nil {
+			return nil, err
+		}
+		if !skip.Skipped {
+			return nil, errors.New("enqueue failed: unexpected 200 OK response")
+		}
+		return &enqueueResult{skip: skip}, nil
+	}
+	job, err := decodeDaemonResponse[storage.ReviewJob](resp, "enqueue failed", http.StatusCreated)
+	if err != nil {
+		return nil, err
+	}
+	return &enqueueResult{ReviewJob: job}, nil
+}
