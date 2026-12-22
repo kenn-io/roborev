@@ -189,7 +189,7 @@ func (hr *HookRunner) handleEvent(event Event) {
 			continue
 		}
 
-		if event.PanelFailureSummary && hook.Type != "kata" {
+		if event.PanelFailureSummary && hook.Type != "kata" && hook.Type != "beads" {
 			continue
 		}
 
