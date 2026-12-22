@@ -1953,7 +1953,7 @@ clients refuse this newer schema.
 - Reviews sync with their producing attempt. A failed, canceled, or skipped
     rerun on another machine leaves the completed review in the shared database
     if that machine runs a version with this protection. That machine shows its
-    own failed attempt until a later rerun succeeds. A failed rerun on the
+    own failed attempt until a newer attempt replaces it. A failed rerun on the
     machine that produced the review still clears it. An older attempt that
     finishes later cannot replace a newer attempt's output. A rerun that
     replaces the shared attempt also updates the agent and start time on other
