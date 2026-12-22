@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -299,19 +300,110 @@ func determineOrigin(key, value, defaultValue string, rawGlobal map[string]any) 
 	return "global", true
 }
 
+// Some settings use an explicit empty value to clear a global choice.
+func overridesGlobal(repo *RepoConfig, key, value string) bool {
+	switch key {
+	case "post_commit_quiet_period", "post_commit_batch_size", "reuse_review_session_lookback",
+		"fix_commit_author", "fix_commit_co_authored_by", "schedule.types", "schedule.paths",
+		"auto_design_review.trigger_paths", "auto_design_review.skip_paths",
+		"auto_design_review.trigger_message_patterns", "auto_design_review.skip_message_patterns":
+		return true
+	case "session_context.mode":
+		return value == "off"
+	case "ci.review_default_branch":
+		return value == "false"
+	}
+	if strings.HasPrefix(key, "acp.") {
+		return true
+	}
+	field, err := FindFieldByTOMLKey(reflect.ValueOf(repo).Elem(), key)
+	if err != nil {
+		return false
+	}
+	switch field.Kind() {
+	case reflect.String:
+		return strings.TrimSpace(value) != ""
+	case reflect.Slice, reflect.Map:
+		return field.Len() > 0
+	case reflect.Int, reflect.Int64:
+		return field.Int() > 0
+	default:
+		return true // Includes pointers explicitly set to zero or false.
+	}
+}
+
+// LocalOnlyValue returns the value of key when the repo config alone decides it,
+// so a merged read can answer without the global config.
+func LocalOnlyValue(repo *RepoConfig, rawRepo map[string]any, key string) (string, bool) {
+	switch key {
+	case "acp", "exclude_patterns", "hooks", "experiments", "review.types", "review.subagents", "review.panels",
+		"ci.reasoning": // A project override can beat the local value.
+		return "", false
+	}
+	if repo == nil || !IsKeyInTOMLFile(rawRepo, key) {
+		return "", false
+	}
+	if key == "review_guidelines" && !repo.ReviewGuidelinesSupersedeGlobal {
+		return "", false
+	}
+	value, err := GetConfigValue(repo, key)
+	return value, err == nil && overridesGlobal(repo, key, value)
+}
+
+func projectValue(p ProjectConfig, key string) string {
+	switch {
+	case key == "review_model" || strings.HasPrefix(key, "review_model_"):
+		return strings.TrimSpace(p.ReviewModel)
+	case key == "review_reasoning":
+		return strings.TrimSpace(p.ReviewReasoning)
+	case key == "ci.synthesis_model":
+		return strings.TrimSpace(p.SynthesisModel)
+	}
+	return ""
+}
+
+func localValue(global *Config, repo *RepoConfig, key, value string) (string, string) {
+	var merged any
+	switch key {
+	case "hooks":
+		if len(global.Hooks) > 0 {
+			merged = slices.Concat(global.Hooks, repo.Hooks)
+		}
+	case "experiments":
+		if len(global.Experiments) > 0 {
+			if defs, err := mergeExperimentDefinitions(global, repo); err == nil {
+				merged = defs
+			}
+		}
+	case "review.types", "review.subagents", "review.panels":
+		review := MergeReviewConfig(repo.Review, global.Review)
+		switch key {
+		case "review.types":
+			if len(review.Types) > len(repo.Review.Types) {
+				merged = review.Types
+			}
+		case "review.subagents":
+			if len(review.Subagents) > len(repo.Review.Subagents) {
+				merged = review.Subagents
+			}
+		case "review.panels":
+			if len(review.Panels) > len(repo.Review.Panels) {
+				merged = review.Panels
+			}
+		}
+	}
+	if merged != nil {
+		return formatValue(reflect.ValueOf(merged)), "local+global"
+	}
+	return value, "local"
+}
+
 // MergedConfigWithOrigin returns all effective config values with their origin.
 // global is the loaded global config (already has defaults applied by LoadGlobal).
 // repo is the loaded repo config (nil if no .roborev.toml).
 // rawGlobal and rawRepo are raw TOML maps for detecting explicit presence of
 // false/0 values. Pass nil if not available.
 func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any) []KeyValueOrigin {
-	if rawGlobal == nil {
-		rawGlobal = make(map[string]any)
-	}
-	if rawRepo == nil {
-		rawRepo = make(map[string]any)
-	}
-
 	defaultMap := kvMap(DefaultConfig())
 	repoValMap := make(map[string]string)
 	if repo != nil {
@@ -321,40 +413,112 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 	globalKVs := listAllFields(reflect.ValueOf(global).Elem(), "")
 
 	var result []KeyValueOrigin
+	globalKeySet := make(map[string]bool)
 	for _, kv := range globalKVs {
-		// Check if repo explicitly sets this key (via raw TOML presence)
-		if IsKeyInTOMLFile(rawRepo, kv.Key) {
-			result = append(result, KeyValueOrigin{Key: kv.Key, Value: repoValMap[kv.Key], Origin: "local"})
+		key, value := kv.Key, kv.Value
+		globalKeySet[key] = true
+		origin, show := determineOrigin(key, value, defaultMap[key], rawGlobal)
+		project := projectValue(global.project, key)
+		local := cmp.Or(localWorkflowAgent(repo, key), localWorkflowModel(repo, key))
+		acpKey, acp := acpAgentTableKey(key)
+		switch {
+		case local != "":
+			value, origin = local, "local"
+		case key == "review_model" || strings.HasPrefix(key, "review_model_"):
+			level := strings.TrimPrefix(strings.TrimPrefix(key, "review_model"), "_")
+			if project != "" {
+				value, origin = project, "project"
+			} else if model := getWorkflowValue(nil, global, "review", level, false); model != "" {
+				value, origin = model, "global"
+			} else if !show {
+				continue
+			}
+		case key == "exclude_patterns":
+			var local []string
+			if repo != nil {
+				local = mergePatterns(repo.ExcludePatterns, nil)
+			}
+			patterns := mergePatterns(local, global.ExcludePatterns)
+			if len(local) > 0 {
+				origin = "local"
+				if len(mergePatterns(global.ExcludePatterns, nil)) > 0 {
+					origin = "local+global"
+				}
+			} else if !show {
+				continue
+			}
+			value = strings.Join(patterns, ",")
+		case repo != nil && IsKeyInTOMLFile(rawRepo, key) && overridesGlobal(repo, key, repoValMap[key]):
+			value, origin = localValue(global, repo, key, repoValMap[key])
+		case acp && IsKeyInTOMLFile(rawRepo, acpKey):
+			// Local ACP tables replace the whole agent, including omitted fields.
+			continue
+		case project != "":
+			value, origin = project, "project"
+		case (key == "tui.filter_repo" || key == "tui.filter_branch") && value == "":
+			value, origin = "true", "default"
+		case key == "review_reasoning" && strings.TrimSpace(value) == "":
+			origin = "default"
+		case (key == "fix_reasoning" || key == "refine_reasoning") && strings.TrimSpace(value) == "":
+			value, origin = "standard", "default"
+		case !show:
 			continue
 		}
-		// A repo ACP table replaces the complete same-name global entry, so
-		// omitted fields must not leak through from the global agent.
-		if acpAgentKey, ok := acpAgentTableKey(kv.Key); ok && IsKeyInTOMLFile(rawRepo, acpAgentKey) {
-			continue
+		if key == "review_reasoning" {
+			if resolved, err := ResolveReviewReasoningFromConfig("", repo, global); err == nil {
+				value = resolved
+			}
 		}
-
-		if origin, ok := determineOrigin(kv.Key, kv.Value, defaultMap[kv.Key], rawGlobal); ok {
-			result = append(result, KeyValueOrigin{Key: kv.Key, Value: kv.Value, Origin: origin})
-		}
+		result = append(result, KeyValueOrigin{Key: key, Value: value, Origin: origin})
 	}
 
 	// Add repo-only keys not in global (e.g., "agent", "review_guidelines")
-	globalKeySet := make(map[string]bool)
-	for _, kv := range globalKVs {
-		globalKeySet[kv.Key] = true
+	if row, ok := projectCIReasoning(global, repo); ok {
+		result = append(result, row)
+		globalKeySet[row.Key] = true
 	}
-	var repoOnlyKeys []string
-	for key := range repoValMap {
+	for _, key := range slices.Sorted(maps.Keys(repoValMap)) {
 		if !globalKeySet[key] && IsKeyInTOMLFile(rawRepo, key) {
-			repoOnlyKeys = append(repoOnlyKeys, key)
+			result = append(result, KeyValueOrigin{Key: key, Value: repoValMap[key], Origin: "local"})
 		}
-	}
-	sort.Strings(repoOnlyKeys)
-	for _, key := range repoOnlyKeys {
-		result = append(result, KeyValueOrigin{Key: key, Value: repoValMap[key], Origin: "local"})
 	}
 
 	return result
+}
+
+func localWorkflowAgent(repo *RepoConfig, key string) string {
+	workflow, suffix, ok := strings.Cut(key, "_agent")
+	if repo == nil || !ok {
+		return ""
+	}
+	switch workflow {
+	case "review", "fix", "refine", "security", "design", "analyze":
+		return getWorkflowValue(repo, nil, workflow, strings.TrimPrefix(suffix, "_"), true)
+	}
+	return ""
+}
+
+// The classifier is left out of both: it never falls back to the repo's generic agent or model.
+func localWorkflowModel(repo *RepoConfig, key string) string {
+	workflow, suffix, ok := strings.Cut(key, "_model")
+	if repo == nil || !ok {
+		return ""
+	}
+	switch workflow {
+	case "review", "fix", "refine", "security", "design", "analyze":
+		return getWorkflowValue(repo, nil, workflow, strings.TrimPrefix(suffix, "_"), false)
+	}
+	return ""
+}
+
+// projectCIReasoning returns the ci.reasoning row when the project table decides it.
+func projectCIReasoning(global *Config, repo *RepoConfig) (KeyValueOrigin, bool) {
+	localWins := repo != nil && strings.TrimSpace(repo.CI.Reasoning) != "" && global.PanelReasoningOverride() == ""
+	if localWins || strings.TrimSpace(global.project.ReviewReasoning) == "" {
+		return KeyValueOrigin{}, false
+	}
+	value, err := ResolveCIReasoning("", repo, global)
+	return KeyValueOrigin{Key: "ci.reasoning", Value: value, Origin: "project"}, err == nil
 }
 
 func acpAgentTableKey(key string) (string, bool) {

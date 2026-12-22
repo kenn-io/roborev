@@ -59,15 +59,23 @@ config files.
 ### Get a value
 
 ```bash
-roborev config get default_agent              # merged: tries local, then global
+roborev config get default_agent              # merged value for this repo
 roborev config get default_agent --global     # global config only
 roborev config get review_agent --local       # repo config only
 roborev config get sync.enabled               # nested keys use dot notation
 ```
 
-Without `--global` or `--local`, `get` uses merged scope: it checks the repo
-config first, then falls back to global. The raw value is printed to stdout for
-easy piping, except `auth_key`, which is masked.
+Without `--global` or `--local`, `get` prints the merged value, the same one
+`config list` shows, resolved in the order at the top of this page. `get acp`
+and `get budget.agent_costs` print the whole table; `list` shows individual
+entries.
+
+Most empty values in `.roborev.toml` count as unset. `exclude_patterns`,
+`review_guidelines`, `hooks`, `experiments`, `review.types`, `review.subagents`,
+and `review.panels` combine the repo and global values.
+
+The raw value is printed to stdout for easy piping, except `auth_key`, which is
+masked.
 
 ### Set a value
 
@@ -109,14 +117,25 @@ roborev config list --local            # repo config only
 roborev config list --show-origin      # show where each value comes from
 ```
 
-The `--show-origin` flag adds a column showing whether each value comes from
-`global`, `local`, or `default`:
+The `--show-origin` flag adds a column showing where each value comes from:
+`local`, `project`, `global`, `default`, or `local+global` when both files
+contribute:
 
 ```
-global  default_agent   codex
-local   review_agent    claude-code
-default max_workers     4
+global        default_agent     codex
+local         review_agent      claude-code
+project       review_model      gpt-5.6-sol
+local+global  exclude_patterns  vendor/,dist/
+default       max_workers       4
 ```
+
+!!! note
+
+    Merged `get` and `list` read the checked-out `.roborev.toml` and `REVIEW.md`.
+    Commit and range reviews can differ: they read `exclude_patterns` and
+    `review_guidelines` from the default branch's `.roborev.toml`, or the
+    checked-out one if that branch has none, and `REVIEW.md` from the default
+    branch.
 
 Sensitive values (API keys, database URLs) are automatically masked in list
 output, showing only the last 4 characters.
