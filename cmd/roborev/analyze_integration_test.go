@@ -118,17 +118,22 @@ func TestWaitForAnalysisJob(t *testing.T) {
 
 func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 	setupFastPolling(t)
-	for _, outcome := range []string{"no change", "quiet no change", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
+	for _, outcome := range []string{"no change", "quiet no change", "unborn no change", "first commit", "retry", "snapshot error", "restored", "commit", "quiet commit"} {
 		t.Run(outcome, func(t *testing.T) {
-			committed := outcome == "commit" || outcome == "quiet commit"
-			noChange := outcome == "no change" || outcome == "quiet no change"
+			unborn := outcome == "unborn no change" || outcome == "first commit"
+			committed := outcome == "first commit" || outcome == "commit" || outcome == "quiet commit"
+			noChange := outcome == "unborn no change" || outcome == "no change" || outcome == "quiet no change"
 			quiet := outcome == "quiet commit" || outcome == "quiet no change"
 			resetCLIUse(t)
 			cliOutputIsTerminal = func(w io.Writer) bool {
 				return w == os.Stderr
 			}
 			t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-			repo := createTestRepo(t, map[string]string{"main.go": "package main\n"})
+			repo := newTestGitRepo(t)
+			var before string
+			if !unborn {
+				before = repo.CommitFile("main.go", "package main\n", "initial")
+			}
 			if outcome == "restored" {
 				repo.WriteFile("main.go", "edited")
 			}
@@ -136,7 +141,6 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				repo.WriteFile("private-notes.py", "notes")
 			}
 			calls := 0
-			before := repo.HeadSHA()
 			ts, state := newMockServer(t, MockServerOpts{
 				JobIDStart:     99,
 				ReviewOutput:   "## CODE SMELLS\n- Found duplicated code in main.go",
@@ -199,13 +203,13 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				assert.Contains(t, confirmation, "snapshot after fix:")
 			}
 			if !committed {
-				assert.Equal(t, before, repo.HeadSHA())
+				assert.Equal(t, before, repo.Run("log", "-1", "--format=%H", "--all"))
 			} else {
 				assert.NotEqual(t, before, repo.HeadSHA())
 			}
 			assert.GreaterOrEqual(t, atomic.LoadInt32(&state.JobsCount), int32(2))
 			assert.NotZero(t, atomic.LoadInt32(&state.ReviewCount))
-			if noChange {
+			if noChange || outcome == "snapshot error" {
 				assert.Zero(t, atomic.LoadInt32(&state.CloseCount))
 			} else {
 				assert.Equal(t, int32(1), atomic.LoadInt32(&state.CloseCount))
@@ -217,11 +221,14 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 				assert.Contains(t, confirmation, "CODE SMELLS")
 				if noChange {
 					assert.Contains(t, confirmation, "No changes were made by the fix agent.\nAnalysis job 99 left open")
+				} else if outcome == "snapshot error" {
+					assert.Contains(t, confirmation, "Analysis job 99 left open")
+					assert.NotContains(t, confirmation, "No changes")
 				} else {
 					assert.Contains(t, confirmation, "Analysis job 99 closed")
 				}
 			}
-			if outcome == "commit" {
+			if committed && !quiet {
 				// The action report crosses the mock daemon socket.
 				require.Eventually(t, func() bool { return len(bodies) == 1 }, 5*time.Second, 10*time.Millisecond)
 				require.Len(t, bodies, 1)
