@@ -3910,7 +3910,7 @@ func (s *Server) humaFixJob(
 		return errorJSON(http.StatusBadRequest, "parent job must be a review, not a fix job"), nil
 	}
 	req.GitRef = strings.TrimSpace(req.GitRef)
-	if parentJob.GitRef == "dirty" && req.StaleJobID == 0 && (req.GitRef == "" || req.GitRef == "dirty") {
+	if parentJob.GitRef == "dirty" && req.StaleJobID <= 0 && (req.GitRef == "" || req.GitRef == "dirty") {
 		return errorJSON(http.StatusBadRequest, DirtyFixHint(req.ParentJobID)), nil
 	}
 

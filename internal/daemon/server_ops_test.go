@@ -427,6 +427,12 @@ func TestHandleFixJobDirtyReview(t *testing.T) {
 	assertHandlerStatus(t, w, http.StatusBadRequest)
 	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
 
+	req.StaleJobID = -1
+	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
+	assertHandlerStatus(t, w, http.StatusBadRequest)
+	assert.Contains(t, w.Body.String(), fmt.Sprintf("roborev fix %d in your checkout", req.ParentJobID))
+
+	req.StaleJobID = 0
 	req.GitRef = "HEAD"
 	w = serve(fixture.server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/fix", req))
 	assertHandlerStatus(t, w, http.StatusCreated)
