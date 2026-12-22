@@ -223,11 +223,11 @@ Examples:
 				targetRef := "HEAD"
 				targetTip := targetRef
 				if branch != "HEAD" {
-					branchName, targetTip, err = git.ResolveBranchTarget(ctx, root, branch)
+					targetRef, targetTip, err = git.ResolveBranchTarget(ctx, root, branch)
 					if err != nil {
 						return fmt.Errorf("cannot resolve branch %q: %w", branch, err)
 					}
-					targetRef = branchName
+					branchName = strings.TrimPrefix(targetRef, "refs/heads/")
 				}
 
 				base := baseBranch
@@ -269,11 +269,8 @@ Examples:
 				// With UpstreamIsTrunk gating, `base` is either the user's --base
 				// override, a trunk-shaped upstream, or GetDefaultBranch — never a
 				// self-counterpart, so this check fires only for true trunk cases.
-				if targetRef == "HEAD" {
-					currentBranch := gitrepo.CurrentBranch(ctx, root)
-					if git.IsOnBaseBranch(root, currentBranch, base) {
-						return fmt.Errorf("already on %s - create a feature branch first", currentBranch)
-					}
+				if targetRef == "HEAD" && git.IsOnBaseBranch(root, branchName, base) {
+					return fmt.Errorf("already on %s - create a feature branch first", branchName)
 				}
 
 				// Get merge-base
@@ -362,7 +359,7 @@ Examples:
 
 			// Only --dirty may send the daemon's working-tree sentinel.
 			if !dirty && gitRef == "dirty" {
-				_, gitRef, err = git.ResolveBranchTarget(ctx, root, gitRef)
+				gitRef, err = gitrepo.Resolve(ctx, root, gitRef)
 				if err != nil {
 					return fmt.Errorf("cannot resolve ref dirty: %w", err)
 				}

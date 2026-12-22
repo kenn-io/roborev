@@ -167,11 +167,16 @@ func TestEnqueueCmdPositionalArg(t *testing.T) {
 		reqCh := mockEnqueue(t, mux)
 		first := repo.CommitFile("file.txt", "first", "initial")
 		repo.Run("branch", "dirty")
-		repo.CommitFile("file.txt", "second", "advance HEAD")
+		second := repo.CommitFile("file.txt", "second", "advance HEAD")
 
 		_, _, err := executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
 		require.NoError(t, err)
 		assert.Equal(t, first, (<-reqCh).GitRef)
+
+		repo.Run("tag", "dirty")
+		_, _, err = executeReviewCmd("--repo", repo.Dir, "dirty", "--quiet")
+		require.NoError(t, err)
+		assert.Equal(t, second, (<-reqCh).GitRef)
 	})
 
 	t.Run("positional arg overrides default HEAD", func(t *testing.T) {
@@ -507,12 +512,46 @@ func TestReviewBranchFlag(t *testing.T) {
 		tip := repo.CommitFile("file.txt", "tip", "tip")
 		repo.Run("checkout", "main")
 
-		for _, name := range []string{"feature/parse", "refs/heads/feature/parse"} {
+		for _, name := range []string{"feature/parse", "refs/heads/feature/parse", "heads/feature/parse"} {
 			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch="+name, "--quiet")
 			require.NoError(t, err)
 			req := <-reqCh
 			assert.Equal(t, base+".."+tip, req.GitRef)
 			assert.Equal(t, "feature/parse", req.Branch)
+		}
+	})
+
+	t.Run("local branch name begins with refs/heads", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		repo.CommitFile("file.txt", "initial", "initial")
+		repo.CheckoutNewBranch("refs/heads/topic")
+		base := repo.CommitFile("file.txt", "common", "common")
+		repo.Run("branch", "baseline")
+		repo.SetBranchConfig("refs/heads/topic", "base", "baseline")
+		tip := repo.CommitFile("file.txt", "tip", "tip")
+		repo.Run("checkout", "main")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch=refs/heads/refs/heads/topic", "--quiet")
+		require.NoError(t, err)
+		req := <-reqCh
+		assert.Equal(t, base+".."+tip, req.GitRef)
+		assert.Equal(t, "refs/heads/topic", req.Branch)
+	})
+
+	t.Run("search revisions and remote refs with tracing", func(t *testing.T) {
+		repo, mux := setupTestEnvironment(t)
+		reqCh := mockEnqueue(t, mux)
+		base := repo.CommitFile("file.txt", "base", "initial")
+		repo.CheckoutNewBranch("feature")
+		tip := repo.CommitFile("file.txt", "tip", "fix parser")
+		repo.SetRef("refs/remotes/origin/topic", tip)
+		repo.Run("config", "trace2.normalTarget", "2")
+
+		for _, name := range []string{":/fix parser", "origin/topic"} {
+			_, _, err := executeReviewCmd("--repo", repo.Dir, "--branch="+name, "--base", "main", "--quiet")
+			require.NoError(t, err)
+			assert.Equal(t, base+".."+tip, (<-reqCh).GitRef)
 		}
 	})
 

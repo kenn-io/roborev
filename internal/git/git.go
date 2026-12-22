@@ -953,7 +953,7 @@ func ResolveSHA(repoPath, ref string) (string, error) {
 	return ResolveSHACtx(context.Background(), repoPath, ref)
 }
 
-// ResolveBranchTarget prefers an exact local branch and returns its short
+// ResolveBranchTarget prefers an exact local branch and returns its full
 // name for branch configuration and history, plus the commit to review.
 func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, string, error) {
 	ref := name
@@ -966,22 +966,40 @@ func ResolveBranchTarget(ctx context.Context, repoPath, name string) (string, st
 			return "", "", err
 		}
 	}
-	if branch, local := strings.CutPrefix(ref, "refs/heads/"); local {
+	if strings.HasPrefix(ref, "refs/heads/") {
 		out, err := gitRunner.Output(ctx, repoPath, "show-ref", "--verify", "--hash", ref)
-		return branch, strings.TrimSpace(string(out)), err
+		return ref, strings.TrimSpace(string(out)), err
 	}
 
 	// Preserve other revisions, but don't accept Git's choice when it
 	// warns about competing refs and still exits successfully.
-	out, stderr, err := gitRunner.Run(ctx, repoPath, nil, "-c", "core.warnAmbiguousRefs=true",
-		"rev-parse", "--verify", "--end-of-options", name+"^{commit}")
+	runner := gitRunner
+	runner.Env = append(os.Environ(), "LC_ALL=C")
+	out, stderr, err := runner.Run(ctx, repoPath, nil, "-c", "core.warnAmbiguousRefs=true",
+		"rev-parse", "--verify", "--end-of-options", name)
 	if err != nil {
 		return "", "", err
 	}
-	if len(stderr) != 0 {
-		return "", "", fmt.Errorf("%s To choose one, specify a full ref such as refs/remotes/origin/main, or a commit SHA", bytes.TrimSpace(stderr))
+	for line := range bytes.Lines(stderr) {
+		if !bytes.HasPrefix(line, []byte("warning: refname ")) || !bytes.HasSuffix(bytes.TrimSpace(line), []byte(" is ambiguous.")) {
+			continue
+		}
+		return "", "", fmt.Errorf("%s To choose one, specify a full ref such as refs/remotes/origin/main, or a commit SHA", bytes.TrimSpace(line))
 	}
-	return name, strings.TrimSpace(string(out)), nil
+	// Peel the resolved object, since appending a suffix to a search
+	// revision like :/fix parser would change the search pattern.
+	commit, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--verify", "--end-of-options", strings.TrimSpace(string(out))+"^{commit}")
+	if err != nil {
+		return "", "", err
+	}
+	full, err := gitRunner.Output(ctx, repoPath, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", name)
+	if err != nil {
+		return "", "", err
+	}
+	if resolved := strings.TrimSpace(string(full)); strings.HasPrefix(resolved, "refs/heads/") {
+		name = resolved
+	}
+	return name, strings.TrimSpace(string(commit)), nil
 }
 
 // ResolveSHACtx is ResolveSHA with a cancellable context.
