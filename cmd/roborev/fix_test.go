@@ -4100,6 +4100,7 @@ func TestIncompletePanelFix(t *testing.T) {
 	counting := &agent.FakeAgent{NameStr: "test-incomplete", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { calls.Add(1); return "", nil }}
 	opts := fixOptions{agentName: counting.Name()}
 	tracker := &fixSessionTracker{base: counting, out: io.Discard}
+	command := followupCommand(getDaemonEndpoint())
 	for _, mode := range []string{"single", "batch", "list", "quiet"} {
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
 			switch mode {
@@ -4112,7 +4113,7 @@ func TestIncompletePanelFix(t *testing.T) {
 			}
 		})
 		require.NoError(t, err, mode)
-		assert.Equal(t, mode != "quiet", strings.Contains(out, "To rerun the panel, press r on it in roborev tui. After the rerun, close this one: roborev close 42"), mode+": "+out)
+		assert.Equal(t, mode != "quiet", strings.Contains(out, fmt.Sprintf("To rerun the panel, press r on it in %s tui. After the rerun, close this one: %s close 42", command, command)), mode+": "+out)
 		assert.NotContains(t, out, "Job #42")
 	}
 	assert.Zero(t, writes.Load())

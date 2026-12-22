@@ -46,7 +46,7 @@ func openReviewHint(review storage.Review, synthesis *storage.ReviewJob, command
 			return nil
 		}
 		if review.IncompletePanel() {
-			return rerunPanelHint(review.JobID)
+			return rerunPanelHint(review.JobID, command)
 		}
 		return closeReviewHint(review.JobID,
 			fmt.Sprintf("review %d is open. After its findings are fixed or answered, record what changed and close it", review.JobID),
@@ -57,15 +57,15 @@ func openReviewHint(review storage.Review, synthesis *storage.ReviewJob, command
 		return nil
 	}
 	if synthesis.IncompletePanel() {
-		return rerunPanelHint(synthesis.ID)
+		return rerunPanelHint(synthesis.ID, command)
 	}
 	return closeReviewHint(synthesis.ID,
 		fmt.Sprintf("review %d is a panel member; its combined review %d is open and can hold findings from other reviewers. Read review %d, and after all its findings are fixed or answered, record what changed and close it", review.JobID, synthesis.ID, synthesis.ID),
 		command)
 }
 
-func rerunPanelHint(id int64) *cliHint {
-	return &cliHint{Code: "review_open", Message: fmt.Sprintf("panel %d has no findings to fix", id), Next: fmt.Sprintf("press r on it in roborev tui, then close the old panel after the rerun with roborev close %d", id)}
+func rerunPanelHint(id int64, command string) *cliHint {
+	return &cliHint{Code: "review_open", Message: fmt.Sprintf("panel %d has no findings to fix", id), Next: fmt.Sprintf("press r on it in %s tui, then close the old panel after the rerun with %s close %d", command, command, id)}
 }
 
 func closeReviewHint(jobID int64, message, command string) *cliHint {

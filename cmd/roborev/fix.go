@@ -982,7 +982,10 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
-const incompletePanelMessage = "Job %d: a required reviewer failed and there are no findings to fix. To rerun the panel, press r on it in roborev tui. After the rerun, close this one: roborev close %[1]d"
+func incompletePanelMessage(id int64) string {
+	command := followupCommand(getDaemonEndpoint())
+	return fmt.Sprintf("Job %d: a required reviewer failed and there are no findings to fix. To rerun the panel, press r on it in %s tui. After the rerun, close this one: %s close %d", id, command, command, id)
+}
 
 // runFixList prints open jobs with detailed information without running any agent.
 func runFixList(
@@ -1030,7 +1033,7 @@ func runFixList(
 
 		if review.IncompletePanel() {
 			if !quiet {
-				cmd.Printf(incompletePanelMessage+"\n", id)
+				cmd.Println(incompletePanelMessage(id))
 			}
 			continue
 		}
@@ -1145,7 +1148,7 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 
 	if review.IncompletePanel() {
 		if !opts.quiet {
-			cmd.Printf(incompletePanelMessage+"\n", jobID)
+			cmd.Println(incompletePanelMessage(jobID))
 		}
 		return nil
 	}
@@ -1477,7 +1480,7 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 		}
 		if review.IncompletePanel() {
 			if !opts.quiet {
-				cmd.Printf(incompletePanelMessage+"\n", id)
+				cmd.Println(incompletePanelMessage(id))
 			}
 			continue
 		}

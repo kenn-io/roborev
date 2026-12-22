@@ -1089,9 +1089,9 @@ func TestShowIncompletePanelHint(t *testing.T) {
 	markIncompletePanel(&panel)
 	member := storage.Review{JobID: 5, VerdictBool: new(0), Job: &storage.ReviewJob{ID: 5, JobType: storage.JobTypeRange, PanelRole: storage.PanelRoleMember}}
 	for _, review := range []storage.Review{panel, member} {
-		hint := openReviewHint(review, panel.Job, "roborev")
+		hint := openReviewHint(review, panel.Job, "roborev --server example.test")
 		require.NotNil(t, hint)
 		assert.Contains(t, hint.Message, "panel 42 has no findings to fix")
-		assert.Equal(t, "press r on it in roborev tui, then close the old panel after the rerun with roborev close 42", hint.Next)
+		assert.Equal(t, "press r on it in roborev --server example.test tui, then close the old panel after the rerun with roborev --server example.test close 42", hint.Next)
 	}
 }

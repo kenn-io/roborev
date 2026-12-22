@@ -738,7 +738,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 						return fmt.Errorf("branch review failed: %w", err)
 					}
 					if review.IncompletePanel() {
-						return fmt.Errorf("branch review failed: "+incompletePanelMessage, review.JobID)
+						return fmt.Errorf("branch review failed: %s", incompletePanelMessage(review.JobID))
 					}
 				}
 
@@ -758,7 +758,7 @@ func runRefine(ctx context.Context, runCtx RunContext, opts refineOptions) error
 		}
 
 		if currentFailedReview.IncompletePanel() {
-			fmt.Printf(incompletePanelMessage+"\n", currentFailedReview.JobID)
+			fmt.Println(incompletePanelMessage(currentFailedReview.JobID))
 			skippedReviews[currentFailedReview.ID] = true
 			currentFailedReview = nil
 			stall.reset()
