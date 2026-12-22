@@ -13,6 +13,10 @@ func encodeEnqueueRequest(req daemon.EnqueueRequest) ([]byte, error) {
 	req.CustomPrompt = strings.ToValidUTF8(req.CustomPrompt, "\uFFFD")
 	for i, path := range req.AnalysisFiles {
 		req.AnalysisFiles[i] = strings.ToValidUTF8(path, "\uFFFD")
+		if req.AnalysisFiles[i] != path {
+			// The repaired name may belong to a different file at this commit.
+			req.AnalysisCommitSHA = ""
+		}
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
