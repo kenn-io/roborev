@@ -355,9 +355,7 @@ func validateRefineContext(
 			)
 		}
 
-		mergeBase, err = git.GetMergeBase(
-			repoPath, base, "HEAD",
-		)
+		mergeBase, err = branchMergeBase(ctx, repoPath, base, "HEAD")
 		if err != nil {
 			return "", "", "", "",
 				fmt.Errorf(

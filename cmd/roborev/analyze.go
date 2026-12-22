@@ -314,7 +314,11 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 
 	if opts.branch != "" {
 		// Branch mode: discover changed files from git
-		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, opts)
+		var branch string
+		files, opts.analysisCommitSHA, branch, err = getBranchFiles(ctx, cmd, repoRoot, opts)
+		if err == nil && opts.branch != "HEAD" {
+			opts.branch = branch
+		}
 	} else {
 		// File pattern mode
 		files, err = expandAndReadFiles(ctx, workDir, repoRoot, filePatterns)
@@ -1245,23 +1249,22 @@ func analysisCommitSHAForFiles(ctx context.Context, repoRoot string, files map[s
 
 // getBranchFiles discovers files changed on a branch and reads their contents.
 // When opts.branch is "HEAD", uses the current branch. Otherwise uses the named branch.
-func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, opts analyzeOptions) (map[string]string, string, error) {
+func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, opts analyzeOptions) (map[string]string, string, string, error) {
 	// Determine which branch to analyze
 	targetRef := "HEAD"
 	branchLabel := gitrepo.CurrentBranch(ctx, repoRoot)
 	var targetSHA string
 	if opts.branch != "HEAD" {
-		targetRef = opts.branch
-		if opts.fix && opts.branch != branchLabel {
-			return nil, "", fmt.Errorf("not on branch %q (currently on %q) -- check out a local branch and pass its name to --branch", opts.branch, branchLabel)
-		}
-		branchLabel = opts.branch
-		// Verify the ref exists
 		var err error
-		targetSHA, err = gitrepo.Resolve(ctx, repoRoot, targetRef)
+		targetRef, targetSHA, err = git.ResolveBranchTarget(ctx, repoRoot, opts.branch)
 		if err != nil {
-			return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
+			return nil, "", "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
 		}
+		name := strings.TrimPrefix(targetRef, "refs/heads/")
+		if opts.fix && name != branchLabel {
+			return nil, "", "", fmt.Errorf("not on branch %q (currently on %q) -- check out a local branch and pass its name to --branch", opts.branch, branchLabel)
+		}
+		branchLabel = name
 	} else {
 		targetSHA, _ = gitrepo.Resolve(ctx, repoRoot, targetRef)
 	}
@@ -1280,10 +1283,10 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 		// all commits since trunk".
 		upstream, uerr := git.GetUpstream(repoRoot, targetRef)
 		if missing, ok := errors.AsType[*git.UpstreamMissingError](uerr); ok {
-			return nil, "", fmt.Errorf("%w (or pass --base <ref>)", missing)
+			return nil, "", "", fmt.Errorf("%w (or pass --base <ref>)", missing)
 		}
 		if uerr != nil {
-			return nil, "", fmt.Errorf("resolve upstream for %s: %w (pass --base <ref> to skip)", targetRef, uerr)
+			return nil, "", "", fmt.Errorf("resolve upstream for %s: %w (pass --base <ref> to skip)", targetRef, uerr)
 		}
 		if upstream != "" && git.UpstreamIsTrunk(repoRoot, targetRef) {
 			base = upstream
@@ -1293,7 +1296,7 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 		var err error
 		base, err = gitrepo.DefaultBranch(ctx, repoRoot)
 		if err != nil {
-			return nil, "", fmt.Errorf("cannot determine base branch: %w", err)
+			return nil, "", "", fmt.Errorf("cannot determine base branch: %w", err)
 		}
 	}
 
@@ -1301,39 +1304,39 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	if targetRef == "HEAD" {
 		currentBranch := gitrepo.CurrentBranch(ctx, repoRoot)
 		if git.IsOnBaseBranch(repoRoot, currentBranch, base) {
-			return nil, "", fmt.Errorf("already on %s - switch to a feature branch first", currentBranch)
+			return nil, "", "", fmt.Errorf("already on %s - switch to a feature branch first", currentBranch)
 		}
 	}
 
 	// Get merge-base
-	mergeBase, err := git.GetMergeBase(repoRoot, base, targetSHA)
+	mergeBase, err := branchMergeBase(ctx, repoRoot, base, targetSHA)
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot find merge-base with %s: %w", base, err)
+		return nil, "", "", fmt.Errorf("cannot find merge-base with %s: %w", base, err)
 	}
 
 	// Validate has commits
 	rangeRef := mergeBase + ".." + targetSHA
 	commits, err := git.GetRangeCommitsCtx(ctx, repoRoot, rangeRef)
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot get commits: %w", err)
+		return nil, "", "", fmt.Errorf("cannot get commits: %w", err)
 	}
 	if len(commits) == 0 {
-		return nil, "", fmt.Errorf("no commits on branch since %s", base)
+		return nil, "", "", fmt.Errorf("no commits on branch since %s", base)
 	}
 
 	// Get changed files
 	changedFiles, err := git.GetRangeFilesChangedCtx(ctx, repoRoot, rangeRef)
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot get changed files: %w", err)
+		return nil, "", "", fmt.Errorf("cannot get changed files: %w", err)
 	}
 
 	codeFiles, err := codeFilePaths(changedFiles)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 
 	if len(codeFiles) == 0 {
-		return nil, "", fmt.Errorf("no code files changed on branch (found %d non-code files)", len(changedFiles))
+		return nil, "", "", fmt.Errorf("no code files changed on branch (found %d non-code files)", len(changedFiles))
 	}
 
 	if !opts.quiet && !opts.jsonOutput {
@@ -1350,12 +1353,12 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 			if strings.Contains(readErr.Error(), "bad object") {
 				continue
 			}
-			return nil, "", fmt.Errorf("read %s at %s: %w", f, targetRef, readErr)
+			return nil, "", "", fmt.Errorf("read %s at %s: %w", f, targetRef, readErr)
 		}
 		files[f] = string(content)
 	}
 
-	return files, targetSHA, nil
+	return files, targetSHA, branchLabel, nil
 }
 
 // codeFilePaths filters paths to code files. It rejects a non-UTF-8 path

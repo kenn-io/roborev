@@ -3027,6 +3027,19 @@ func TestGetBranchBase(t *testing.T) {
 		assert.Equal(t, "origin/main", GetBranchBase(repo.Dir, "HEAD"))
 	})
 
+	t.Run("ignores a tag named after the remote base", func(t *testing.T) {
+		repo := newMainRepo(t)
+		repo.SetRef("refs/tags/origin/main", repo.HeadSHA())
+		repo.CommitFile("local.txt", "local", "advance main")
+		repo.CheckoutNewBranch("feature", repo.HeadSHA())
+		repo.CommitFile("trunk.txt", "trunk", "advance remote trunk")
+		repo.AddRemote("origin", "/dev/null")
+		repo.SetRef("refs/remotes/origin/main", repo.HeadSHA())
+		repo.SetBranchBase("feature", "main")
+
+		assert.Equal(t, "origin/main", GetBranchBase(repo.Dir, "HEAD"))
+	})
+
 	t.Run("keeps local name when local has diverged from origin", func(t *testing.T) {
 		// Divergence (local main has commits not on origin/main) means the
 		// user's local branch is not just stale — respect their config
@@ -3039,6 +3052,7 @@ func TestGetBranchBase(t *testing.T) {
 		repo.SetRef("refs/heads/main", baseSHA)
 		repo.CheckoutBranch("main")
 		repo.CommitFile("local.txt", "local", "local-only commit")
+		repo.SetRef("refs/tags/main", baseSHA)
 		repo.AddRemote("origin", "/dev/null")
 		repo.SetRef("refs/remotes/origin/main", originMainSHA)
 		repo.CheckoutNewBranch("feature")

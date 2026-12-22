@@ -319,7 +319,7 @@ Examples:
 				}
 
 				// Get merge-base
-				mergeBase, err := git.GetMergeBase(root, base, targetTip)
+				mergeBase, err := branchMergeBase(ctx, root, base, targetTip)
 				if err != nil {
 					return fmt.Errorf("cannot find merge-base with %s: %w", base, err)
 				}
@@ -726,6 +726,14 @@ func findChildGitRepos(dir string) []string {
 	return repos
 }
 
+func branchMergeBase(ctx context.Context, root, base, tip string) (string, error) {
+	_, sha, err := git.ResolveBranchTarget(ctx, root, base)
+	if err != nil {
+		return "", err
+	}
+	return git.GetMergeBase(root, sha, tip)
+}
+
 // tryBranchReviewForRef checks the repo config for
 // post_commit_review = "branch". When set, it returns a merge-base..head
 // range ref for the named branch. Returns ("", false) silently on any
@@ -770,7 +778,7 @@ func tryBranchReviewForRef(
 		return "", false
 	}
 
-	mergeBase, err := git.GetMergeBase(root, base, headRef)
+	mergeBase, err := branchMergeBase(ctx, root, base, headRef)
 	if err != nil {
 		return "", false
 	}
