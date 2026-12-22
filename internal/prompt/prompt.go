@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -668,19 +669,20 @@ func (b *Builder) BuildDirty(diff string, contextCount int, agentName, reviewTyp
 // dirty file names for dependency metadata summaries. The diff itself may have
 // review exclusions applied.
 func (b *Builder) BuildDirtyWithFiles(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity string) (string, error) {
-	result, err := b.BuildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity)
+	result, err := b.BuildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity, "")
 	return result.Prompt, err
 }
 
-// BuildDirtyResult retains the custom rubric used for a dirty review.
-func (b *Builder) BuildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity string) (BuildResult, error) {
+// BuildDirtyResult retains the custom rubric used for a dirty review. Earlier
+// reviews are listed from historyStart, or from HEAD when it is empty.
+func (b *Builder) BuildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity, historyStart string) (BuildResult, error) {
 	var result BuildResult
-	text, err := b.buildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity, &result)
+	text, err := b.buildDirtyResult(diff, changedFiles, contextCount, agentName, reviewType, minSeverity, historyStart, &result)
 	result.Prompt = text
 	return result, err
 }
 
-func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity string, result *BuildResult) (string, error) {
+func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCount int, agentName, reviewType, minSeverity, historyStart string, result *BuildResult) (string, error) {
 	if b.binaryEvidence {
 		return "", ErrBinaryEvidenceDirty
 	}
@@ -703,14 +705,11 @@ func (b *Builder) buildDirtyResult(diff string, changedFiles []string, contextCo
 	}
 	ctx.optional.KataContext = kataView
 
-	// Get previous reviews for context (use HEAD as reference point)
+	// Get previous reviews for context
 	if contextCount > 0 && b.db != nil {
-		headSHA, err := gitrepo.Resolve(b.context(), b.repoPath, "HEAD")
-		if err == nil {
-			contexts, err := b.getPreviousReviewContexts(headSHA, contextCount, 0)
-			if err == nil && len(contexts) > 0 {
-				ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
-			}
+		contexts, err := b.getPreviousReviewContexts(cmp.Or(historyStart, "HEAD"), contextCount, 0)
+		if err == nil && len(contexts) > 0 {
+			ctx.optional.PreviousReviews = orderedPreviousReviewViews(contexts)
 		}
 	}
 
