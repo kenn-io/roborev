@@ -10,11 +10,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -1027,6 +1029,34 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
+// boldLabel matches a line that only introduces what follows, such as
+// "**CODE SMELLS:**".
+var boldLabel = regexp.MustCompile(`(?m)^\s*(- )?\*\*[^*\n]+(:\*\*|\*\*:)\s*$`)
+
+// analysisFileNames returns the files an analysis job covered. The output
+// prefix stands in for older jobs, which saved no names, and for names that
+// are not valid UTF-8, which the daemon's JSON cannot carry.
+func analysisFileNames(job storage.ReviewJob) []string {
+	lossy := slices.ContainsFunc(job.AnalysisFiles, func(name string) bool {
+		return strings.ContainsRune(name, utf8.RuneError)
+	})
+	if len(job.AnalysisFiles) > 0 && !lossy {
+		return job.AnalysisFiles
+	}
+	return analysisPrefixFiles(job.OutputPrefix)
+}
+
+// analysisPrefixFiles returns the file names listed in an analysis output prefix.
+func analysisPrefixFiles(prefix string) []string {
+	var files []string
+	for line := range strings.SplitSeq(prefix, "\n") {
+		if name, ok := strings.CutPrefix(line, "- "); ok {
+			files = append(files, name)
+		}
+	}
+	return files
+}
+
 // runFixList prints open jobs with detailed information without running any agent.
 func runFixList(
 	cmd *cobra.Command,
@@ -1073,7 +1103,16 @@ func runFixList(
 
 		// Format the output with all available information
 		cmd.Printf("Job #%d\n", id)
-		cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
+		// An analysis job stores its type where a review stores its commit.
+		isAnalysis := isAnalyzeTaskJob(*job)
+		if isAnalysis {
+			cmd.Printf("  Analysis: %s\n", job.GitRef)
+			if files := analysisFileNames(*job); len(files) > 0 {
+				cmd.Printf("  Files:    %s\n", strings.Join(files, ", "))
+			}
+		} else {
+			cmd.Printf("  Git Ref:  %s\n", gitrepo.ShortSHA(job.GitRef))
+		}
 		if job.Branch != "" {
 			cmd.Printf("  Branch:   %s\n", job.Branch)
 		}
@@ -1090,7 +1129,13 @@ func runFixList(
 		if job.Verdict != nil && *job.Verdict != "" {
 			cmd.Printf("  Verdict:  %s\n", *job.Verdict)
 		}
-		summary := firstLine(review.Output)
+		output := review.Output
+		if isAnalysis {
+			// The output prefix is a header, not a finding.
+			output = strings.TrimPrefix(output, job.OutputPrefix)
+			output = strings.TrimSpace(boldLabel.ReplaceAllString(output, ""))
+		}
+		summary := firstLine(output)
 		if summary != "" {
 			cmd.Printf("  Summary:  %s\n", summary)
 		}

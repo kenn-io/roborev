@@ -2717,6 +2717,89 @@ func TestRunFixList(t *testing.T) {
 		assert.Contains(t, out, "roborev fix\n")
 	})
 
+	t.Run("names the type and files of analysis jobs", func(t *testing.T) {
+		// Older jobs have no saved analysis type or files.
+		prefix := analyze.BuildOutputPrefix("refactor", []string{"a.go", "pkg/b.go"})
+		_ = newMockDaemonBuilder(t).
+			WithJobs([]storage.ReviewJob{{
+				ID:           43,
+				GitRef:       "refactor",
+				Agent:        "test",
+				Status:       storage.JobStatusDone,
+				JobType:      storage.JobTypeTask,
+				OutputPrefix: prefix,
+			}}).
+			WithReview(43, prefix+"**CODE SMELLS:**\n\n- **Severity**:\n\n**Unchecked error in save() loses data**\n\nReturn it.").
+			Build()
+
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", true, false, false)
+		})
+		require.NoError(t, err)
+
+		assert.Contains(t, out, "Analysis: refactor\n")
+		assert.Contains(t, out, "Files:    a.go, pkg/b.go\n")
+		assert.Contains(t, out, "Summary:  **Unchecked error in save() loses data**\n")
+		assert.NotContains(t, out, "Git Ref:")
+	})
+
+	t.Run("summarizes compact jobs from their header", func(t *testing.T) {
+		verdict := "F"
+		prefix := buildCompactOutputPrefix(2, "", []int64{1, 2})
+		_ = newMockDaemonBuilder(t).
+			WithJobs([]storage.ReviewJob{{
+				ID:           44,
+				GitRef:       "compact",
+				Agent:        "test",
+				Status:       storage.JobStatusDone,
+				JobType:      storage.JobTypeCompact,
+				OutputPrefix: prefix,
+				Verdict:      &verdict,
+			}}).
+			WithReview(44, prefix+"Remaining finding.").
+			Build()
+
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", true, false, false)
+		})
+		require.NoError(t, err)
+
+		assert.Contains(t, out, "Summary:  Verified and consolidated 2 open reviews\n")
+	})
+
+	t.Run("prints analyzed file names exactly", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, file, sent, want string
+		}{
+			{"newline", "a\nb.go", "a\nb.go", "a\nb.go"},
+			// The daemon's JSON replaces invalid bytes; the header quotes them.
+			{"invalid UTF-8", "a\xff.go", "a\ufffd.go", `"a\xff.go"`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prefix := analyze.BuildOutputPrefix("refactor", []string{tc.file})
+				_ = newMockDaemonBuilder(t).
+					WithJobs([]storage.ReviewJob{{
+						ID:            45,
+						GitRef:        "refactor",
+						Agent:         "test",
+						Status:        storage.JobStatusDone,
+						JobType:       storage.JobTypeTask,
+						AnalysisFiles: []string{tc.sent},
+						OutputPrefix:  prefix,
+					}}).
+					WithReview(45, prefix+"Finding.").
+					Build()
+
+				out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+					return runFixList(cmd, "", true, false, false)
+				})
+				require.NoError(t, err)
+
+				assert.Contains(t, out, "Files:    "+tc.want+"\n")
+			})
+		}
+	})
+
 	t.Run("no open jobs", func(t *testing.T) {
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{}).
