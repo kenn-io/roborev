@@ -299,8 +299,15 @@ func TestIgnoredHooksWarning(t *testing.T) {
 }
 
 func TestHooksPathCommandWindows(t *testing.T) {
-	assert.Equal(t, `git config --local core.hooksPath "C:\my repo\hooks"`,
-		hooksPathCommand("windows", `C:\my repo\hooks`))
-	assert.Equal(t, `& 'git' 'config' '--local' 'core.hooksPath' 'C:\$repo\hooks'`,
-		hooksPathCommand("windows", `C:\$repo\hooks`))
+	assert.Equal(t, `git -C "C:\my repo" config --local core.hooksPath "C:\my repo\hooks"`,
+		hooksPathCommand("windows", `C:\my repo`, `C:\my repo\hooks`))
+	assert.Equal(t, `& 'git' '-C' 'C:\$repo' 'config' '--local' 'core.hooksPath' 'C:\hooks'`,
+		hooksPathCommand("windows", `C:\$repo`, `C:\hooks`))
+	assert.Equal(t, "& 'git' '-C' 'C:\\repo' 'config' '--local' 'core.hooksPath' 'C:\\a`b'",
+		hooksPathCommand("windows", `C:\repo`, "C:\\a`b"))
+}
+
+func TestHooksPathCommandPOSIX(t *testing.T) {
+	assert.Equal(t, `git -C "/src/\$repo" config --local core.hooksPath "/src/\$repo/hooks"`,
+		hooksPathCommand("linux", "/src/$repo", "/src/$repo/hooks"))
 }

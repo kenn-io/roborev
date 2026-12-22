@@ -35,21 +35,25 @@ func IgnoredHooksWarning(ctx context.Context, root string) string {
 	return fmt.Sprintf("Warning: Reviews may not run. roborev installed hooks in %s, but core.hooksPath points Git to %s.\n"+
 		"Ignore this warning if the hooks there already run roborev or this repo's hooks.\n"+
 		"To use this repo's own hooks, run: %s\n"+
-		"Hooks in %s will then stop running in this repo.", installed, effective, hooksPathCommand(runtime.GOOS, installed), effective)
+		"Hooks in %s will then stop running in this repo.", installed, effective, hooksPathCommand(runtime.GOOS, root, installed), effective)
 }
 
-// hooksPathCommand builds the command that points core.hooksPath at dir.
-func hooksPathCommand(goos, dir string) string {
+// posixQuoted escapes a string for use inside POSIX double quotes.
+var posixQuoted = strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"")
+
+// hooksPathCommand builds the command that points core.hooksPath at dir in the
+// repository at root.
+func hooksPathCommand(goos, root, dir string) string {
 	// PowerShell expands $ and backticks inside double quotes.
-	if goos == "windows" && strings.ContainsAny(dir, "$`") {
+	if goos == "windows" && strings.ContainsAny(root+dir, "$`") {
 		// BuildCommand fails only for a blank executable.
-		commands, _ := agenthook.BuildCommand("git", "config", "--local", "core.hooksPath", dir)
+		commands, _ := agenthook.BuildCommand("git", "-C", root, "config", "--local", "core.hooksPath", dir)
 		return commands.PowerShell
 	}
 	if goos != "windows" {
-		dir = strings.NewReplacer("\\", "\\\\", "$", "\\$", "`", "\\`", "\"", "\\\"").Replace(dir)
+		root, dir = posixQuoted.Replace(root), posixQuoted.Replace(dir)
 	}
-	return fmt.Sprintf("git config --local core.hooksPath \"%s\"", dir)
+	return fmt.Sprintf("git -C \"%s\" config --local core.hooksPath \"%s\"", root, dir)
 }
 
 // RepairRepoHooks rewrites roborev-managed hooks in repoPath so they invoke

@@ -440,9 +440,9 @@ func TestInitNoDaemon(t *testing.T) {
 			expectContains: []string{
 				"Repo registered with running daemon",
 				"Not reviewing yet: the review agent (codex) can't run.",
-				"Once it can, new commits will be reviewed. Run 'roborev doctor' to see why.",
+				"Run 'roborev doctor' to see why.",
 			},
-			expectNot: []string{"Ready!", "Setup incomplete"},
+			expectNot: []string{"Ready!", "Setup incomplete", "new commits will be reviewed"},
 		},
 		{
 			name: "Review Config Cannot Run",
@@ -452,9 +452,9 @@ func TestInitNoDaemon(t *testing.T) {
 			},
 			expectContains: []string{
 				`Not reviewing yet: panel team: panel member "security": agent "codex": no agents available`,
-				"Once this is fixed, new commits will be reviewed. Run 'roborev doctor' to see why.",
+				"Run 'roborev doctor' to see why.",
 			},
-			expectNot: []string{"Ready!", "Setup incomplete"},
+			expectNot: []string{"Ready!", "Setup incomplete", "new commits will be reviewed"},
 		},
 		{
 			name:          "Connection Error",
@@ -848,7 +848,7 @@ func TestInitIgnoredHooks(t *testing.T) {
 	}
 	output := run()
 	assert.Contains(t, output, global)
-	assert.Contains(t, output, fmt.Sprintf("git config --local core.hooksPath \"%s\"", repo.HooksDir))
+	assert.Contains(t, output, fmt.Sprintf("git -C \"%s\" config --local core.hooksPath \"%s\"", repo.Root, repo.HooksDir))
 	assert.Contains(t, output, "Reviews may not run: Git")
 	assert.NotContains(t, output, "Ready!")
 	setupMockServer(t, func(w http.ResponseWriter, _ *http.Request) {

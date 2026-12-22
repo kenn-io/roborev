@@ -288,9 +288,9 @@ other directory's hooks already run roborev or forward to this repository's
 hooks. Otherwise, choose one of these options:
 
 - **Use this repository's own hooks.** Run the
-    `git config --local core.hooksPath` command from the warning. Hooks in the
-    other directory, such as a secret scan, then stop running in this
-    repository.
+    `git -C "<repository>" config --local core.hooksPath "<hooks directory>"`
+    command from the warning. Hooks in the other directory, such as a secret
+    scan, then stop running in this repository.
 
 - **Keep the other directory's hooks.** Add these commands to the matching
     hooks. They run in every repository that uses that directory.
