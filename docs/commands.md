@@ -427,8 +427,9 @@ the daemon has an active browser listener. See
 
 A local Git ref takes precedence when it has a review. If a positive numeric
 argument resolves to a ref with no review, `show` retries it as a job ID and
-prints a note on stderr that names the commit and the job. Use `--job` to skip
-the ref lookup.
+prints a note on stderr that names the commit and the job. With `--json`, a
+failed command leaves out the note so stderr holds only the JSON error. Use
+`--job` to skip the ref lookup.
 
 When the argument is a numeric job ID, `--prompt` can display the stored prompt
 while the job is queued or running; review output does not exist until the job
