@@ -194,8 +194,13 @@ func BuildInsightsPrompt(data InsightsData) string {
 
 	reviewSectionStart := sb.Len()
 	sb.WriteString("## Failing Reviews\n\n")
-	fmt.Fprintf(&sb, "Showing %d failing review(s) since %s.\n\n",
-		len(selected), data.Since.Format("2006-01-02"))
+	// The heading states how many excerpts fit, so it is inserted after the loop.
+	// Its budget is reserved here using the selected count.
+	const headingFormat = "Showing %d failing review(s) since %s.\n\n"
+	since := data.Since.Format("2006-01-02")
+	headingStart := sb.Len()
+	fmt.Fprintf(&sb, headingFormat, len(selected), since)
+	headingEnd := sb.Len()
 
 	included, truncated := 0, 0
 	for i, r := range selected {
@@ -264,11 +269,19 @@ func BuildInsightsPrompt(data InsightsData) string {
 	}
 
 	if len(data.Reviews) > len(selected) {
-		fmt.Fprintf(&sb, "\nNote: %d additional failing reviews were omitted (showing most recent %d, prioritizing unaddressed findings).\n",
-			len(data.Reviews)-len(selected), len(selected))
+		fmt.Fprintf(&sb, "\nNote: %d additional failing reviews were omitted", len(data.Reviews)-len(selected))
+		if included > 0 {
+			fmt.Fprintf(&sb, " (showing most recent %d, prioritizing unaddressed findings)", included)
+		}
+		sb.WriteString(".\n")
 	}
 
+	heading := fmt.Sprintf(headingFormat, included, since)
+	if included == 0 && len(selected) > 0 {
+		heading = fmt.Sprintf("No failing review excerpts since %s fit within the prompt size limit; only aggregate evidence is available.\n\n", since)
+	}
 	body := sb.String()
+	body = body[:headingStart] + heading + body[headingEnd:]
 	extra := formatInsightsContext(data, included, truncated)
 	if extra != "" {
 		body = body[:reviewSectionStart] + extra + body[reviewSectionStart:]
