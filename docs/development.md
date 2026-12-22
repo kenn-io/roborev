@@ -302,6 +302,11 @@ That profile uses Namespace's
 which disables workload access to Namespace features and APIs; GitHub fork
 approvals, token permissions, and secrets are separate controls.
 
+Merge queue runs also use Namespace, so that a shortage of GitHub-hosted runners
+cannot hold the queue past its time limit. When the event is `merge_group`, jobs
+use `namespace-profile-linux-4cpu`. Give each new job that runs in the queue the
+same `runs-on` expression. Pull request checks do not test that path.
+
 Runner selection lives in `.github/workflows/ci.yml` and
 `.github/workflows/windows-migration.yml`. The PR dispatchers call the workflow
 files from the same commit, so workflow changes run before merging. Run
