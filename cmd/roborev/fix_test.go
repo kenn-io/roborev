@@ -2152,31 +2152,26 @@ func TestFormatJobIDs(t *testing.T) {
 	}
 }
 
-func TestEnqueueIfNeededLeavesReviewToHook(t *testing.T) {
-	repo := testutil.NewGitRepo(t)
-	repo.WriteNamedHook("post-commit", githook.GeneratePostCommit())
-	var enqueues atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/jobs":
-			writeJobs(w, []storage.ReviewJob{})
-		case "/api/enqueue":
-			enqueues.Add(1)
-			w.WriteHeader(http.StatusCreated)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer ts.Close()
-	patchServerAddr(t, ts.URL)
+func TestEnqueueIfNeededBatchesWhenHookBypassed(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	writeRoborevConfig(t, repo, "post_commit_batch_size = 5")
+	repo.CommitFile("base.txt", "base", "base")
+	head := repo.CommitFile("fix.txt", "fix", "fix")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "post-commit"), []byte(githook.GeneratePostCommit()), 0o755))
+	mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
+		writeJobs(w, []storage.ReviewJob{})
+	})
+	reqs := mockEnqueueCapture(t, mux)
 
-	require.NoError(t, enqueueIfNeeded(t.Context(), ts.URL, repo.Path(), "abc123def456"))
-	assert.Zero(t, enqueues.Load())
+	require.NoError(t, enqueueIfNeeded(t.Context(), serverAddr, repo.Dir, head))
+	assert.Empty(t, reqs)
+	assert.Contains(t, loadBatchState(t, repo.Dir).Branches, repo.Run("branch", "--show-current"))
 }
 
 func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
 	sha := "abc123def456"
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, ".git", "hooks", "post-commit"), []byte(githook.GeneratePostCommit()), 0o755))
 
 	var enqueueCalls atomic.Int32
 
@@ -2184,9 +2179,10 @@ func TestEnqueueIfNeededSkipsWhenJobExists(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/jobs":
 			assert.Equal(t, "true", r.URL.Query().Get("omit_stats"))
+			assert.Equal(t, sha, r.URL.Query().Get("git_ref"))
 			// Return an existing job — hook already fired
 			json.NewEncoder(w).Encode(map[string]any{
-				"jobs": []map[string]any{{"id": 42}},
+				"jobs": []map[string]any{{"id": 42, "status": "done"}},
 			})
 		case "/api/enqueue":
 			enqueueCalls.Add(1)
