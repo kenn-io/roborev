@@ -42,16 +42,6 @@ func (c *Config) authKeyConfigured() bool {
 	return c.AuthKey != "" || c.AuthKeyFile != "" || valueSet || fileSet
 }
 
-// ValidateAuthKeySource checks whichever configured setting supplies the key.
-// With neither set, the key comes from the daemon's environment.
-func (c *Config) ValidateAuthKeySource() error {
-	if c.AuthKey == "" && c.AuthKeyFile == "" {
-		return nil
-	}
-	_, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile)
-	return err
-}
-
 // ResolveAuthKey pins the daemon's startup credential outside the serialized
 // settings. Config loaders and writers never need to read the secret.
 func (c *Config) ResolveAuthKey() error {

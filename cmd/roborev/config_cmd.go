@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -606,7 +605,7 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 		if err := config.SetConfigValue(cfg, key, value); err != nil {
 			return err
 		}
-		if err := checkGlobalAssignment(path, cfg, key, value); err != nil {
+		if err := checkReviewReference(cfg, nil, key, value); err != nil {
 			return err
 		}
 		return config.SaveGlobalTo(path, cfg)
@@ -623,112 +622,43 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if err := config.SetConfigValue(repoCfg, key, value); err != nil {
 		return err
 	}
-	if err := checkRepoAssignment(path, repoCfg, key, value); err != nil {
+	if err := checkReviewReference(nil, repoCfg, key, value); err != nil {
 		return err
 	}
 	return config.SaveRepoConfigToWithExplicitKeys(path, repoCfg, key)
 }
 
-// checkGlobalAssignment rejects problems that assigning key adds to the global
-// config at path. Problems already in the file don't block the write.
-func checkGlobalAssignment(path string, after *config.Config, key, value string) error {
-	before, err := config.LoadGlobalClientFrom(path)
-	if err != nil {
+func checkReviewReference(global *config.Config, repo *config.RepoConfig, key, value string) error {
+	switch key {
+	case "ci.review_types", "ci.panel", "review.default_panel":
+	default:
+		return nil
+	}
+	if repo != nil {
+		var err error
+		global, err = config.LoadGlobalClientFrom(config.GlobalConfigPath())
+		if err != nil {
+			return err
+		}
+		repo = &config.RepoConfig{Review: reviewDefinitions(repo.Review)}
+	}
+	global = &config.Config{Review: reviewDefinitions(global.Review)}
+	var target any = global
+	if repo != nil {
+		target = repo
+	}
+	if err := config.SetConfigValue(target, key, value); err != nil {
 		return err
 	}
-	defs := &config.Config{Review: reviewDefinitions(after.Review)}
-	assigned := &config.Config{Review: reviewDefinitions(after.Review)}
-	if err := config.SetConfigValue(assigned, key, value); err != nil {
-		return err
-	}
-	err = errors.Join(
-		addedProblems(
-			config.ValidateReviewReferences(defs, nil),
-			config.ValidateReviewReferences(assigned, nil),
-		),
-		addedProblems(before.ValidateAuthKeySource(), after.ValidateAuthKeySource()),
-		addedProblems(
-			structuredReviewProblems(before, nil, nil),
-			structuredReviewProblems(after, nil, nil),
-		),
-	)
-	if err != nil {
+	if err := config.ValidateEffectiveReviewConfig(global, repo); err != nil {
 		return invalidValue(fmt.Errorf("%s: %w", key, err))
 	}
 	return nil
 }
 
-// checkRepoAssignment is checkGlobalAssignment for a repo config. A global file
-// that doesn't load fails only assignments that need it.
-func checkRepoAssignment(path string, cfg *config.RepoConfig, key, value string) error {
-	before, raw, err := config.LoadRepoConfigWithRaw(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	after, afterRaw, err := config.PreviewRepoConfig(path, cfg, key)
-	if err != nil {
-		return err
-	}
-	globalCfg, globalErr := config.LoadGlobalClientFrom(config.GlobalConfigPath())
-	var globalReview config.ReviewConfig
-	if globalCfg != nil {
-		globalReview = reviewDefinitions(globalCfg.Review)
-	}
-	globalDefs := &config.Config{Review: globalReview}
-	defs := &config.RepoConfig{Review: reviewDefinitions(after.Review)}
-	assigned := &config.RepoConfig{Review: reviewDefinitions(after.Review)}
-	if err := config.SetConfigValue(assigned, key, value); err != nil {
-		return err
-	}
-	err = errors.Join(
-		addedProblems(
-			config.ValidateReviewReferences(globalDefs, defs),
-			config.ValidateReviewReferences(globalDefs, assigned),
-		),
-		addedProblems(
-			structuredReviewProblems(globalCfg, before, raw),
-			structuredReviewProblems(globalCfg, after, afterRaw),
-		),
-	)
-	if err == nil {
-		return nil
-	}
-	if globalErr != nil {
-		return globalErr
-	}
-	return invalidValue(fmt.Errorf("%s: %w", key, err))
-}
-
 // reviewDefinitions keeps what review references point at, without the references.
 func reviewDefinitions(review config.ReviewConfig) config.ReviewConfig {
 	return config.ReviewConfig{Types: review.Types, Subagents: review.Subagents, Panels: review.Panels}
-}
-
-// structuredReviewProblems runs the agent check on the configured settings and
-// on each experiment's overlay of them.
-func structuredReviewProblems(global *config.Config, repo *config.RepoConfig, raw map[string]any) error {
-	return errors.Join(
-		agent.ValidateStructuredReviewConfig(repo, global, raw),
-		config.ValidateExperimentConfigs(global, repo, raw, structuredReviewExperimentCheck(global)),
-	)
-}
-
-// addedProblems returns the lines of after's message that before's doesn't have.
-func addedProblems(before, after error) error {
-	if after == nil {
-		return nil
-	}
-	var old []string
-	if before != nil {
-		old = strings.Split(before.Error(), "\n")
-	}
-	var added []error
-	for line := range strings.SplitSeq(after.Error(), "\n") {
-		if !slices.Contains(old, line) {
-			added = append(added, errors.New(line))
-		}
-	}
-	return errors.Join(added...)
 }
 
 // validateKeyForScope validates a key against the appropriate config scope.

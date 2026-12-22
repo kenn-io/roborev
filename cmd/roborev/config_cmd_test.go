@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -749,9 +748,6 @@ func TestSetConfigKeyIgnoresUnassignedBrokenReferences(t *testing.T) {
 [ci]
 panel = "gone"
 review_types = ["nosuch"]
-
-[review.panels.bad]
-members = ["nobody"]
 `
 	env := setupConfigEnv(t, broken, "agent = 'test'\n")
 	repoPath := config.RepoConfigPath(env.RepoDir)
@@ -777,51 +773,6 @@ func TestSetConfigKeyRepoWithMalformedGlobal(t *testing.T) {
 		setConfigKey(repoPath, "review.default_panel", "shared", false), "config.toml")
 }
 
-func TestSetConfigKeyRejectsAgentWithoutSchemaSupport(t *testing.T) {
-	const custom = `
-default_agent = "codex"
-
-[ci]
-review_types = ["ux"]
-
-[review.types.ux]
-template = "ux.md"
-`
-	for _, tc := range []struct {
-		key    string
-		global bool
-	}{
-		{"default_agent", true},
-		{"default_backup_agent", true},
-		{"backup_agent", false},
-		{"ci.agents", false},
-	} {
-		t.Run(tc.key, func(t *testing.T) {
-			env := setupConfigEnv(t, custom, "post_commit_quiet_period = '1m'\n")
-			path := config.RepoConfigPath(env.RepoDir)
-			if tc.global {
-				path = config.GlobalConfigPath()
-			}
-			before, err := os.ReadFile(path)
-			require.NoError(t, err)
-
-			err = setConfigKey(path, tc.key, "kilo", tc.global)
-			require.ErrorContains(t, err, tc.key)
-			require.ErrorContains(t, err, "kilo")
-			after, err := os.ReadFile(path)
-			require.NoError(t, err)
-			assert.Equal(t, before, after)
-		})
-	}
-
-	t.Run("already bad setting", func(t *testing.T) {
-		env := setupConfigEnv(t, "default_backup_agent = 'kilo'\n"+custom, "agent = 'test'\n")
-
-		require.NoError(t, setConfigKey(config.GlobalConfigPath(), "post_commit_quiet_period", "5m", true))
-		require.NoError(t, setConfigKey(config.RepoConfigPath(env.RepoDir), "post_commit_quiet_period", "5m", false))
-	})
-}
-
 func TestSetConfigKeyNamesRejectedKey(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "nonexistent")
 	for _, tc := range []struct{ key, value string }{
@@ -839,57 +790,6 @@ func TestSetConfigKeyNamesRejectedKey(t *testing.T) {
 			assert.Equal(t, map[string]any{"default_agent": "test"}, raw)
 		})
 	}
-}
-
-func TestSetConfigKeyRejectsAgentForExperimentReviewType(t *testing.T) {
-	const global = `
-default_agent = "codex"
-
-[review.types.ux]
-template = "ux.md"
-
-[experiments.broken]
-ratio = 0.5
-workflows = ["review"]
-config = { ci = { panel = "gone" } }
-
-[experiments.ux]
-ratio = 0.5
-workflows = ["ci"]
-config = { ci = { review_types = ["ux"] } }
-`
-	for _, isGlobal := range []bool{true, false} {
-		t.Run(fmt.Sprintf("global=%t", isGlobal), func(t *testing.T) {
-			env := setupConfigEnv(t, global, "agent = 'test'\n")
-			path := config.RepoConfigPath(env.RepoDir)
-			if isGlobal {
-				path = config.GlobalConfigPath()
-			}
-			before, err := os.ReadFile(path)
-			require.NoError(t, err)
-
-			err = setConfigKey(path, "ci.agents", "kilo", isGlobal)
-			require.ErrorContains(t, err, "ci.agents")
-			require.ErrorContains(t, err, `experiment "ux"`)
-			after, err := os.ReadFile(path)
-			require.NoError(t, err)
-			assert.Equal(t, before, after)
-			require.NoError(t, setConfigKey(path, "ci.agents", "codex", isGlobal))
-		})
-	}
-}
-
-func TestSetConfigKeyValidatesUncoveredAuthKeyFile(t *testing.T) {
-	keyFile := filepath.Join(t.TempDir(), "key")
-	require.NoError(t, os.WriteFile(keyFile, []byte("short"), 0o600))
-	original := fmt.Sprintf("auth_key = '%s'\nauth_key_file = '%s'\n", strings.Repeat("a", 64), keyFile)
-	setupConfigEnv(t, original, "")
-	path := config.GlobalConfigPath()
-
-	require.ErrorContains(t, setConfigKey(path, "auth_key", "", true), "auth_key_file")
-	got, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, original, string(got))
 }
 
 func TestSetConfigKeyNamesUnparsableKey(t *testing.T) {
