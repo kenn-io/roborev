@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -392,13 +393,12 @@ func (h *mockServerHandler) handleReview(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	atomic.AddInt32(&h.state.ReviewCount, 1)
-	output := h.opts.ReviewOutput
-	if output == "" {
-		output = "review output"
-	}
+	output := cmp.Or(h.opts.ReviewOutput, "review output")
+	id := atomic.LoadInt64(&h.jobID)
 	json.NewEncoder(w).Encode(storage.Review{
 		VerdictBool: testutil.ReviewFixtureVerdict(output),
-		JobID:       atomic.LoadInt64(&h.jobID),
+		JobID:       id,
+		Job:         &storage.ReviewJob{ID: id},
 		Agent:       h.opts.Agent,
 		Output:      output,
 	})

@@ -275,21 +275,16 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	}
 
 	var files map[string]string
-
 	if opts.branch != "" {
-		// Branch mode: discover changed files from git
-		var err error
-		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, opts)
-		if err != nil {
-			return err
+		if opts.fix {
+			opts.branch = strings.TrimPrefix(opts.branch, "refs/heads/")
 		}
+		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, &opts)
 	} else {
-		// File pattern mode
-		var err error
 		files, err = expandAndReadFiles(workDir, repoRoot, filePatterns)
-		if err != nil {
-			return err
-		}
+	}
+	if err != nil {
+		return err
 	}
 
 	if len(files) == 0 {
@@ -483,9 +478,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 				cmd.Printf("\n=== Fixing job %d (%d/%d) ===\n", info.ID, i+1, len(jobInfos))
 			}
 			if err := runAnalyzeAndFix(cmd, ep, repoRoot, info.ID, analysisType, opts); err != nil {
-				if !opts.quiet {
-					cmd.Printf("Warning: fix for job %d failed: %v\n", info.ID, err)
-				}
+				cmd.Printf("Warning: fix for job %d failed: %v\n", info.ID, err)
 				// Continue with other jobs
 			}
 		}
@@ -577,10 +570,6 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	if err != nil {
 		return fmt.Errorf("analysis failed: %w", err)
 	}
-	if err := validateCurrentBranch(review.Job.Branch, gitrepo.CurrentBranch(ctx, repoRoot)); err != nil {
-		return err
-	}
-
 	if !opts.quiet {
 		cmd.Printf(" done!\n\n")
 		cmd.Println("Analysis result:")
@@ -588,6 +577,10 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Println(review.Output)
 		cmd.Println(strings.Repeat("-", 60))
 		cmd.Println()
+	}
+
+	if err := validateCurrentBranch(review.Job.Branch, gitrepo.CurrentBranch(ctx, repoRoot)); err != nil {
+		return err
 	}
 
 	cfg, _ := loadClientConfig()
@@ -716,12 +709,7 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 		}
 		switch job.Status {
 		case storage.JobStatusDone:
-			review, err := api.getReview(ctx, jobID, "review")
-			if err != nil {
-				return nil, err
-			}
-			review.Job = job
-			return review, nil
+			return api.getReview(ctx, jobID, "review")
 		case storage.JobStatusFailed:
 			return nil, fmt.Errorf("job failed: %s", job.Error)
 		case storage.JobStatusCanceled:
@@ -1024,30 +1012,26 @@ func analysisCommitSHAForFiles(ctx context.Context, repoRoot string, files map[s
 
 // getBranchFiles discovers files changed on a branch and reads their contents.
 // When opts.branch is "HEAD", uses the current branch. Otherwise uses the named branch.
-func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, opts analyzeOptions) (map[string]string, string, error) {
-	// Determine which branch to analyze
-	targetRef := "HEAD"
+func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, opts *analyzeOptions) (map[string]string, string, error) {
 	branchLabel := gitrepo.CurrentBranch(ctx, repoRoot)
-	var targetSHA string
-	if opts.fix && opts.branch == branchLabel {
-		opts.branch = "HEAD"
+	targetRef := opts.branch
+	commitRef := targetRef
+	if opts.fix && branchLabel != "" && (targetRef == branchLabel || targetRef == "HEAD") {
+		commitRef = "refs/heads/" + branchLabel
 	}
-	if opts.branch != "HEAD" {
-		targetRef = opts.branch
-		// Verify the ref exists
-		var err error
-		targetSHA, err = gitrepo.Resolve(ctx, repoRoot, targetRef)
-		if err != nil {
-			return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
-		}
+	targetSHA, err := gitrepo.Resolve(ctx, repoRoot, commitRef)
+	if err != nil {
+		return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
+	}
+	if targetRef != "HEAD" {
 		if opts.fix {
 			if err := validateCurrentBranch(opts.branch, branchLabel); err != nil {
 				return nil, "", err
 			}
 		}
 		branchLabel = opts.branch
-	} else {
-		targetSHA, _ = gitrepo.Resolve(ctx, repoRoot, targetRef)
+	} else if opts.fix && branchLabel != "" {
+		opts.branch = branchLabel
 	}
 
 	// Determine base branch
