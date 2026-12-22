@@ -2520,7 +2520,7 @@ func resolveConfiguredBase(repoPath, configValue string) string {
 	if !refExists(repoPath, "refs/heads/"+configValue) {
 		return remoteTracking
 	}
-	isAncestor, err := IsAncestor(repoPath, "refs/heads/"+configValue, remoteTracking)
+	isAncestor, err := IsAncestor(repoPath, "refs/heads/"+configValue, "refs/remotes/"+remoteTracking)
 	if err != nil || !isAncestor {
 		return configValue
 	}
