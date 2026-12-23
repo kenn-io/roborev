@@ -17,6 +17,7 @@ import (
 	"github.com/muesli/termenv"
 	"go.kenn.io/kit/tui/helplayout"
 	"go.kenn.io/kit/tui/helprender"
+	"go.kenn.io/kit/tui/splitlayout"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/config"
@@ -57,6 +58,11 @@ func anyPanelRow(rows []queueRow) bool {
 		}
 	}
 	return false
+}
+
+// anyMemberRow reports whether an expanded panel's reviewer rows are showing.
+func anyMemberRow(rows []queueRow) bool {
+	return slices.ContainsFunc(rows, func(row queueRow) bool { return row.depth == 1 })
 }
 
 // queueColorEnabled reports whether the queue should render the unicode tree
@@ -762,6 +768,10 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 		colFindings:          max(contentWidth[colFindings], 5), // "H/M/L" header = 5
 	}
 
+	if m.layout == splitlayout.Split {
+		fixedWidth[colStatus] = min(fixedWidth[colStatus], splitStatusWidth)
+	}
+
 	// Flexible columns absorb excess space
 	flexCols := []int{colRef, colBranch, colRepo}
 
@@ -777,9 +787,13 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	remaining := width - totalFixed
-	// Expanded panels force Review Type to stay, so long reviewer names give
-	// up width before Ref truncates the commit hash.
-	if hasAnyPanel && slices.Contains(visCols, colRef) && slices.Contains(visCols, colReviewType) {
+	// Expanded reviewer rows force Review Type to stay beside the verdict
+	// columns, so long reviewer names give up width before Ref truncates the
+	// commit hash.
+	keepsVerdict := m.keepsVerdictColumns() &&
+		(slices.Contains(visCols, colStatus) || slices.Contains(visCols, colPF))
+	if keepsVerdict && anyMemberRow(rows) &&
+		slices.Contains(visCols, colRef) && slices.Contains(visCols, colReviewType) {
 		const treeAndHash = 3 + 7 // disclosure slot and short SHA
 		const minReviewType = 6   // enough to tell reviewers apart
 		short := min(contentWidth[colRef], treeAndHash) - remaining

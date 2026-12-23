@@ -1221,6 +1221,62 @@ func TestSplitQueueExpandedPanelKeepsRefReadable(t *testing.T) {
 	}
 }
 
+// One skipped job's long reason must not squeeze the other rows' ref and verdict.
+func TestSplitQueueCapsLongStatus(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	skipped := makeJob(2, withRef("abc1234"), withStatus(storage.JobStatusSkipped))
+	skipped.SkipReason = strings.Repeat("trivial diff ", 4)
+	m := initTestModel(withCurrentView(viewQueue),
+		withTestJobs(skipped, makeJob(1, withRef("def5678"), withVerdict("F"))),
+		withSelection(0, 2))
+	res, _ := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 140, Height: 36})
+	m = res.(model)
+	require.Equal(t, splitlayout.Split, m.layout)
+
+	queue := stripANSI(m.renderSplit())
+	assert.Contains(queue, "abc1234")
+	assert.Regexp(`JobID.*Status.*P/F`, queue)
+	assert.Regexp(`def5678.*\bF\b`, queue)
+	assert.Contains(queue, "skipped: trivi")
+
+	m.layout = splitlayout.Stacked
+	m.width = 200
+	assert.Contains(stripANSI(m.renderQueueView()), statusLabel(skipped))
+}
+
+// Reviewer names only give up width where the side-by-side view keeps verdicts.
+func TestQueueExpandedPanelKeepsReviewerNames(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		layout splitlayout.Mode
+		order  []int
+	}{
+		{"full_screen", splitlayout.Stacked, toggleableColumns},
+		{"custom_order", splitlayout.Split, []int{colRef, colReviewType, colStatus, colPF}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := seededPanelModel(t)
+			m.layout = tt.layout
+			m.columnOrder = tt.order
+			m.hiddenColumns = map[int]bool{}
+			for _, c := range toggleableColumns {
+				m.hiddenColumns[c] = c != colRef && c != colReviewType
+			}
+			m.expandedPanels[testUUID("R")] = true
+			m.panelMembers[testUUID("R")] = []storage.ReviewJob{
+				makeJob(11, withRef("abc1234"), withPanelMember("R", "bugs-reviewer-codex", 0)),
+			}
+
+			pane := stripANSI(strings.Join(m.renderQueuePaneBody(36, 20), "\n"))
+			assert.Contains(t, pane, "bugs-reviewer-codex")
+		})
+	}
+}
+
 // A column order the user set decides what drops, verdict columns included.
 func TestQueuePaneColumnsUserOrderDropsVerdict(t *testing.T) {
 	t.Parallel()
