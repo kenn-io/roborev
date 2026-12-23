@@ -38,8 +38,9 @@ type branchStatus struct {
 	SHA, State, Description string
 }
 
-// branchReviewHarness polls a real clone of a local origin repository. Only
-// GitHub writes, PR listing, and the review agent are fakes.
+// branchReviewHarness polls a checkout of a local origin repository. GitHub
+// writes, PR listing, and the review agent are fakes. Fetching is a fake too,
+// unless the test uses newFetchingBranchReviewHarness.
 type branchReviewHarness struct {
 	origin *testutil.TestRepo
 	clone  string
@@ -56,19 +57,61 @@ type branchReviewHarness struct {
 	reviewed    []string
 }
 
+// newFetchingBranchReviewHarness polls a real clone and asks its origin for the
+// default branch with Git, for tests about what a fetch brings in.
+func newFetchingBranchReviewHarness(t *testing.T) *branchReviewHarness {
+	t.Helper()
+	origin := newBranchReviewOrigin(t)
+	clone := filepath.Join(t.TempDir(), "clone")
+	out, err := exec.CommandContext(t.Context(), "git", "clone", "--quiet", origin.Path(), clone).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	return startBranchReviewHarness(t, origin, clone)
+}
+
+// newBranchReviewHarness polls a checkout that shares the origin's objects, so
+// a fetch only has to move origin's branch and needs no Git process.
 func newBranchReviewHarness(t *testing.T) *branchReviewHarness {
 	t.Helper()
-	testenv.SetDataDir(t)
-	h := &branchReviewHarness{origin: testutil.NewGitRepo(t)}
-	h.origin.CommitFile("app.txt", "start\n", "initial")
+	origin := newBranchReviewOrigin(t)
+	clone := testutil.NewGitRepo(t)
+	objects := filepath.ToSlash(filepath.Join(origin.GitDir, "objects")) + "\n"
+	clone.WriteFile(".git/objects/info/alternates", objects)
+	clone.WriteFile(".git/refs/heads/main", origin.HeadSHA()+"\n")
+	for _, name := range []string{"app.txt", ".git/index"} {
+		data, err := os.ReadFile(filepath.Join(origin.Root, name))
+		require.NoError(t, err)
+		clone.WriteFile(name, string(data))
+	}
 
-	clone := filepath.Join(t.TempDir(), "clone")
-	h.clone = clone
-	out, err := exec.CommandContext(t.Context(), "git", "clone", "--quiet", h.origin.Path(), clone).CombinedOutput()
-	require.NoError(t, err, "%s", out)
+	h := startBranchReviewHarness(t, origin, clone.Path())
+	h.poller.gitFetchFn = func(context.Context, string, []string) error { return nil }
+	h.poller.defaultBranchFn = func(context.Context, string, string) (string, error) {
+		head, err := os.ReadFile(filepath.Join(origin.GitDir, "HEAD"))
+		if err != nil {
+			return "", err
+		}
+		branch := strings.TrimPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/")
+		clone.WriteFile(".git/refs/remotes/origin/"+branch, origin.HeadSHA()+"\n")
+		clone.WriteFile(".git/refs/remotes/origin/HEAD", "ref: refs/remotes/origin/"+branch+"\n")
+		return branch, nil
+	}
+	return h
+}
+
+func newBranchReviewOrigin(t *testing.T) *testutil.TestRepo {
+	t.Helper()
+	origin := testutil.NewGitRepo(t)
+	origin.CommitFile("app.txt", "start\n", "initial")
+	return origin
+}
+
+func startBranchReviewHarness(t *testing.T, origin *testutil.TestRepo, clone string) *branchReviewHarness {
+	t.Helper()
+	testenv.SetDataDir(t)
+	h := &branchReviewHarness{origin: origin, clone: clone}
 
 	h.db = testutil.OpenTestDB(t)
-	_, err = h.db.GetOrCreateRepo(clone, "git@github.com:"+branchReviewRepo+".git")
+	_, err := h.db.GetOrCreateRepo(clone, "git@github.com:"+branchReviewRepo+".git")
 	require.NoError(t, err)
 
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "branch-reviewer", ReviewFn: func(_ context.Context, _, gitRef, _ string, _ io.Writer) (string, error) {
@@ -151,7 +194,7 @@ func (h *branchReviewHarness) takeStatuses() []branchStatus {
 
 func TestCIDefaultBranchReviewsEachLandedCommitOnce(t *testing.T) {
 	assert := assert.New(t)
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	start := h.origin.HeadSHA()
 
 	h.poll(t)
@@ -219,7 +262,7 @@ func TestCIDefaultBranchReviewStatusReportsFindings(t *testing.T) {
 }
 
 func TestCIDefaultBranchReviewsSkipRewrittenHistory(t *testing.T) {
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.origin.CommitFile("app.txt", "reviewed\n", "reviewed")
 	h.poll(t)
 	h.origin.Run("reset", "--hard", "HEAD~1")
@@ -588,7 +631,7 @@ func TestCIDefaultBranchReviewsRestartWhenLastReviewedCommitIsMissing(t *testing
 }
 
 func TestCIDefaultBranchReviewsFollowRenamedDefaultBranch(t *testing.T) {
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
 	h.origin.Run("branch", "-m", "main", "trunk")
 	renamed := h.origin.CommitFile("app.txt", "renamed\n", "landed after the rename")
@@ -609,7 +652,7 @@ func TestCIDefaultBranchReviewsFollowRenamedDefaultBranch(t *testing.T) {
 
 func TestCIDefaultBranchReviewsFollowNewDefaultBranchWhenOldOneRemains(t *testing.T) {
 	assert := assert.New(t)
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
 	// The origin's checked-out branch is its default. main stays in place.
 	h.origin.CheckoutNewBranch("develop")
@@ -643,7 +686,7 @@ func TestCIDefaultBranchReviewsFollowMovedDefaultBranchInSingleBranchCheckout(t 
 		{"renamed default branch", "trunk", func(origin *testutil.TestRepo) { origin.Run("branch", "-m", "main", "trunk") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newBranchReviewHarness(t)
+			h := newFetchingBranchReviewHarness(t)
 			// A registered checkout can fetch only the branch it was cloned from.
 			out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "config",
 				"remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main").CombinedOutput()
@@ -668,7 +711,7 @@ func TestCIDefaultBranchReviewsFollowMovedDefaultBranchInSingleBranchCheckout(t 
 }
 
 func TestCIDefaultBranchReviewsReportFetchFailures(t *testing.T) {
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
 	h.poller.gitFetchFn = func(context.Context, string, []string) error {
 		return errors.New("connection refused")
@@ -913,7 +956,7 @@ func TestCIDefaultBranchStatusFailureIsTriedOncePerResultEachPoll(t *testing.T) 
 }
 
 func TestCIDefaultBranchReviewsIgnoreLocalBranchNamedLikeOrigin(t *testing.T) {
-	h := newBranchReviewHarness(t)
+	h := newFetchingBranchReviewHarness(t)
 	h.poll(t)
 	out, err := exec.CommandContext(t.Context(), "git", "-C", h.clone, "branch", "origin/main", "main").CombinedOutput()
 	require.NoError(t, err, "%s", out)
