@@ -46,8 +46,8 @@ func openDBAtVersion(t *testing.T, version int) *DB {
 		if err != nil {
 			return nil, err
 		}
-		// Later tests share the result, so it must not depend on this test's context.
-		err = (&DB{DB: raw}).runSchemaMigrations(context.Background(), schemaMigrations[:version])
+		// Later tests share the result, so this test's end must not cancel it.
+		err = (&DB{DB: raw}).runSchemaMigrations(context.WithoutCancel(t.Context()), schemaMigrations[:version])
 		if err := errors.Join(err, raw.Close()); err != nil {
 			return nil, err
 		}
