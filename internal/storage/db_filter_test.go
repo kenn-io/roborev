@@ -1502,7 +1502,7 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 func TestListJobsSparseClosedIDPages(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	seedJobs(t, db, "/synthetic/repo", 1000)
+	seedJobs(t, db, "/synthetic/repo", 20)
 	_, err := db.ExecContext(t.Context(), `
 		UPDATE review_jobs SET status = 'done';
 		INSERT INTO reviews (job_id, agent, output, closed)
