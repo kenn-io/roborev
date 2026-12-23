@@ -70,7 +70,7 @@ Examples:
 			}
 			defer resp.Body.Close()
 			if rawOutput && resp.StatusCode == http.StatusNotFound {
-				return fmt.Errorf("no log file stored for job %d; 'roborev job log clean' or job_log_retention_days may have removed it", jobID)
+				return missingJobLog(jobID)
 			}
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("fetch log for job %d: daemon returned %s", jobID, resp.Status)
@@ -100,14 +100,34 @@ Examples:
 	return cmd
 }
 
+func missingJobLog(jobID int64) error {
+	return fmt.Errorf("no log file stored for job %d; it may not have been written yet, or 'roborev job log clean' or job_log_retention_days may have removed it", jobID)
+}
+
 func renderJobLog(ctx context.Context, jobID int64, out io.Writer, isTTY bool, api *roborevclient.Client) error {
 	resp, err := api.GetJobLogRaw(ctx, &generated.GetJobLogRequestOptions{Query: &generated.GetJobLogQuery{JobID: new(strconv.FormatInt(jobID, 10))}})
 	if err != nil {
 		return fmt.Errorf("fetch job log: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// A formatted lookup also returns 404 when only the metadata is missing.
+		raw, err := api.GetJobLogRaw(ctx, &generated.GetJobLogRequestOptions{Query: &generated.GetJobLogQuery{JobID: new(strconv.FormatInt(jobID, 10)), Raw: new(true)}})
+		if err != nil {
+			return fmt.Errorf("fetch job log: %w", err)
+		}
+		defer raw.Body.Close()
+		switch raw.StatusCode {
+		case http.StatusOK:
+			return fmt.Errorf("no metadata for job %d; use --raw to read its log", jobID)
+		case http.StatusNotFound:
+			return missingJobLog(jobID)
+		default:
+			return fmt.Errorf("fetch log for job %d: daemon returned %s", jobID, raw.Status)
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("no log for job %d; load metadata for formatted log (use --raw for an orphaned log): daemon returned %s", jobID, resp.Status)
+		return fmt.Errorf("fetch log for job %d: daemon returned %s", jobID, resp.Status)
 	}
 	return renderLogResponse(resp, out, isTTY)
 }

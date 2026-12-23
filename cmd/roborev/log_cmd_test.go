@@ -67,7 +67,8 @@ func TestLogCmd_MissingLogFile(t *testing.T) {
 	cmd.SilenceUsage = true
 	err := cmd.Execute()
 	require.Error(t, err, "expected error for missing log file")
-	assert.Contains(err.Error(), "no log for job")
+	assert.Contains(err.Error(), "no log file stored for job")
+	assert.NotContains(err.Error(), "--raw")
 }
 
 func TestLogCmd_PathFlag(t *testing.T) {
@@ -357,6 +358,7 @@ func TestLogCmd_MissingRaw(t *testing.T) {
 	cmd.SetArgs([]string{"--raw", "99999"})
 	err := cmd.Execute()
 	require.ErrorContains(t, err, "no log file stored for job 99999")
+	assert.Contains(t, err.Error(), "not have been written yet")
 	assert.Contains(t, err.Error(), "job log clean")
 	assert.Contains(t, err.Error(), "job_log_retention_days")
 	assert.NotContains(t, err.Error(), "--raw")
