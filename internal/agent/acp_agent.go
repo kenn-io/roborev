@@ -86,9 +86,11 @@ func NewACPAgentFromConfig(name string, config *config.ACPAgentConfig) *ACPAgent
 	}
 	if config.DisableModeNegotiation {
 		agent.Mode = ""
-	} else if mode := strings.TrimSpace(config.Mode); mode != "" {
-		agent.Mode = mode
 	} else {
+		// A review mode must never select the mode that permits edits.
+		if mode := strings.TrimSpace(config.Mode); mode != "" && mode != agent.AutoApproveMode {
+			agent.ReadOnlyMode = mode
+		}
 		agent.Mode = agent.ReadOnlyMode
 	}
 
