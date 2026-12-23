@@ -770,7 +770,7 @@ func formatValue(v reflect.Value) string {
 			}
 			return strings.Join(strs, ",")
 		}
-		if hooks, ok := v.Interface().([]HookConfig); ok {
+		if hooks, ok := reflect.TypeAssert[[]HookConfig](v); ok {
 			masked := slices.Clone(hooks)
 			for i, hook := range masked {
 				if hook.URL != "" {
