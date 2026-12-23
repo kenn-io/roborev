@@ -536,6 +536,10 @@ func (m model) handleReposMsg(
 			}
 		}
 	foundTarget:
+		// The row may also group other repositories with the same name.
+		if slices.Contains(m.filterTree[targetIdx].rootPaths, msg.checkoutPath) {
+			m.filterTree[targetIdx].checkoutPaths = []string{m.cwdRepoRoot}
+		}
 		m.filterTree[targetIdx].loading = true
 		for i, entry := range m.filterFlatList {
 			if entry.repoIdx == targetIdx &&
@@ -545,7 +549,7 @@ func (m model) handleReposMsg(
 			}
 		}
 		return m, m.fetchBranchesForRepo(
-			m.filterTree[targetIdx].rootPaths,
+			m.filterTree[targetIdx].branchScope(),
 			targetIdx, true, m.filterSearchSeq,
 		)
 	}
@@ -563,7 +567,7 @@ func (m model) handleRepoBranchesMsg(
 		if msg.repoIdx >= 0 &&
 			msg.repoIdx < len(m.filterTree) &&
 			rootPathsMatch(
-				m.filterTree[msg.repoIdx].rootPaths,
+				m.filterTree[msg.repoIdx].branchScope(),
 				msg.rootPaths,
 			) {
 			m.filterTree[msg.repoIdx].loading = false
@@ -582,7 +586,7 @@ func (m model) handleRepoBranchesMsg(
 		msg.repoIdx >= 0 &&
 		msg.repoIdx < len(m.filterTree) &&
 		rootPathsMatch(
-			m.filterTree[msg.repoIdx].rootPaths,
+			m.filterTree[msg.repoIdx].branchScope(),
 			msg.rootPaths,
 		) {
 		m.consecutiveErrors = 0

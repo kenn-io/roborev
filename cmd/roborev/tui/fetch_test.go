@@ -249,7 +249,7 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	t.Cleanup(srv.Close)
 	m := newModel(testEndpointFromURL(srv.URL), withExternalIODisabled(), withAutoFilterRepo(fresh.Root))
 	m, _ = updateModel(t, m, m.fetchRepoNames()())
-	check := func(want ...int64) {
+	check := func(m model, want ...int64) {
 		t.Helper()
 		_, err := db.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked = 1")
 		require.NoError(t, err)
@@ -267,8 +267,11 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 		require.NotNil(t, cost.cost)
 		assert.Equal(t, len(want), cost.cost.JobsTotal)
 	}
-	check(shared.ID)
+	check(m, shared.ID)
 	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = 'synced' WHERE id = ?", shared.ID)
+	require.NoError(t, err)
+	clone := testutil.CreateCompletedReview(t, db, exact.ID, sha, "test", "other clone")
+	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = 'synced' WHERE id = ?", clone.ID)
 	require.NoError(t, err)
 	unrelated, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/team/aaa.git", "remote")
 	require.NoError(t, err)
@@ -287,10 +290,10 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	picker, _ = updateModel(t, picker, load())
 	picker, _ = pressSpecial(picker, tea.KeyEnter)
 	assert.Equal(t, "synced", picker.activeBranchFilter)
-	assert.ElementsMatch(t, []string{other.RootPath, exact.RootPath, sameName.RootPath}, picker.activeRepoFilter)
+	check(picker, shared.ID, clone.ID)
 	local, err := db.GetOrCreateRepo(fresh.Root, origin, "remote")
 	require.NoError(t, err)
 	dirty := testutil.CreateCompletedReview(t, db, local.ID, "dirty", "test", "this checkout")
 	m, _ = updateModel(t, m, m.fetchRepos()())
-	check(shared.ID, dirty.ID)
+	check(m, shared.ID, clone.ID, dirty.ID)
 }

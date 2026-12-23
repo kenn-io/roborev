@@ -56,12 +56,21 @@ type branchFilterItem struct {
 type treeFilterNode struct {
 	name          string             // Display name
 	rootPaths     []string           // Repo paths (for API calls)
+	checkoutPaths []string           // Set when 'b' scopes this row's branches to the checkout
 	count         int                // Total job count
 	expanded      bool               // Whether children are visible
 	userCollapsed bool               // User explicitly collapsed during search
 	children      []branchFilterItem // Branch children (lazy-loaded)
 	loading       bool               // True while branch fetch is in-flight
 	fetchFailed   bool               // True after a search-triggered fetch failed
+}
+
+// branchScope returns the repo paths a branch of this row is listed and filtered by.
+func (n treeFilterNode) branchScope() []string {
+	if n.checkoutPaths != nil {
+		return n.checkoutPaths
+	}
+	return n.rootPaths
 }
 
 // flatFilterEntry represents a single row in the flattened tree filter view
