@@ -5035,6 +5035,20 @@ repos = ["acme/api"]
 	})
 }
 
+// Workers authenticate git through the poller even when it never starts.
+func TestCIPollerNeverStartedUsesConfiguredGitHubAPIURL(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	t.Setenv("GH_TOKEN", "test-token")
+	cfg := config.DefaultConfig()
+	cfg.CI.Enabled = false
+	cfg.CI.GitHubAPIURL = "https://github.example.com/api/v3"
+	p := NewCIPoller(nil, NewStaticConfig(cfg), nil)
+
+	env := strings.Join(p.gitEnvForRepo("acme/api"), "\n")
+
+	assert.Contains(t, env, "=http.https://github.example.com/.extraheader")
+}
+
 type configGetterFunc func() *config.Config
 
 func (f configGetterFunc) Config() *config.Config { return f() }

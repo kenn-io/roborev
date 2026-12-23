@@ -115,7 +115,7 @@ type CIPoller struct {
 	cfgGetter     ConfigGetter
 	broadcaster   Broadcaster
 	tokenProvider *GitHubAppTokenProvider
-	githubAPIURL  string // Set by Start; changing hosts requires a daemon restart.
+	githubAPIURL  string // Set at construction and by Start; changing hosts requires a daemon restart.
 	appAtStartup  bool   // The daemon started with a GitHub App configured.
 	prListHTTP    *http.Client
 
@@ -217,6 +217,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 		db:                 db,
 		cfgGetter:          cfgGetter,
 		broadcaster:        broadcaster,
+		githubAPIURL:       resolveGitHubAPIURL(cfg),
 		appAtStartup:       cfg.CI.GitHubAppConfigured(),
 		prListHTTP:         ghpkg.NewConditionalHTTPClient(),
 		discordQuotaDedupe: make(map[string]time.Time),
@@ -240,7 +241,7 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.loadRepoConfigFn = loadCIRepoConfig
 	p.postPRCommentFn = p.postPRComment
 
-	p.repoResolver = &RepoResolver{}
+	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
 	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
 		owner, _, _ := strings.Cut(ghRepo, "/")
 		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL, p.repoResolver.httpClientForOwner(owner))
@@ -269,13 +270,18 @@ func (p *CIPoller) loadTokenProvider(cfg *config.Config) error {
 	return nil
 }
 
+// resolveGitHubAPIURL prefers ci.github_api_url over GITHUB_API_URL.
+func resolveGitHubAPIURL(cfg *config.Config) string {
+	if apiURL := strings.TrimSpace(cfg.CI.GitHubAPIURL); apiURL != "" {
+		return apiURL
+	}
+	return strings.TrimSpace(os.Getenv("GITHUB_API_URL"))
+}
+
 // connectGitHub fixes the API URL for this run, then loads GitHub App
 // authentication against it. The config may have changed since construction.
 func (p *CIPoller) connectGitHub(cfg *config.Config) error {
-	p.githubAPIURL = strings.TrimSpace(cfg.CI.GitHubAPIURL)
-	if p.githubAPIURL == "" {
-		p.githubAPIURL = strings.TrimSpace(os.Getenv("GITHUB_API_URL"))
-	}
+	p.githubAPIURL = resolveGitHubAPIURL(cfg)
 	p.repoResolver.baseURL = p.githubAPIURL
 	// Polling without the App would post with the user's own credentials.
 	if cfg.CI.GitHubAppConfigured() && p.tokenProvider == nil {
