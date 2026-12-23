@@ -1431,5 +1431,5 @@ func TestRepairHuskyWrapper(t *testing.T) {
 	data, err = os.ReadFile(user)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "echo existing")
-	assert.Contains(t, string(data), binary)
+	assert.True(t, hookUsesBinary(string(data), binary))
 }
