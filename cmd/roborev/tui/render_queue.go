@@ -1729,7 +1729,7 @@ func (c columnTable) cellStyle(row, col int) (s lipgloss.Style, logicalCol int, 
 		s = s.Align(lipgloss.Right)
 	}
 	if row == table.HeaderRow {
-		return s.Foreground(adaptiveColor("242", "246")), logicalCol, true
+		return s.Foreground(adaptiveColor("242", "246")).MaxHeight(1), logicalCol, true
 	}
 	if row == c.selectedRow {
 		bg := adaptiveColor("153", "24")

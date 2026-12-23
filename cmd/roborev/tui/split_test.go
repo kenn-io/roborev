@@ -1295,18 +1295,29 @@ func TestSplitQueueHiddenRefKeepsVerdict(t *testing.T) {
 	assert.Regexp(t, `\bF\b`, queue)
 }
 
-// Column borders take a second cell per column, which the fit check must count.
-func TestSplitQueueBordersKeepCommitHash(t *testing.T) {
+// Borders must not make the full-screen queue drop P/F at 120 wide.
+func TestQueueBordersKeepVerdict(t *testing.T) {
 	t.Parallel()
-	m := initTestModel(withCurrentView(viewQueue),
-		withTestJobs(makeJob(1, withRef("abc1234"), withBranch("main"),
-			withRepoName("api"), withAgent("codex"), withVerdict("F"))),
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(120, 30),
+		withTestJobs(makeJob(1, withRef("abc1234"), withBranch("feature/retry-logic"),
+			withRepoName("payments-service"), withAgent("codex"), withVerdict("F"))),
 		withSelection(0, 1))
-	m.layout = splitlayout.Split
 	m.colBordersOn = true
 
-	queue := stripANSI(strings.Join(m.renderQueuePaneBody(48, 20), "\n"))
-	assert.Regexp(t, `abc1234.*\bF\b`, queue)
+	assert.Contains(t, stripANSI(m.renderQueueView()), "P/F")
+}
+
+// A narrowed header must not wrap and push the bottom row out of the pane.
+func TestSplitQueueBordersKeepBottomRow(t *testing.T) {
+	t.Parallel()
+	m := seededPanelModel(t)
+	m.layout = splitlayout.Split
+	m.colBordersOn = true
+	m.expandedPanels[testUUID("R")] = true
+
+	rows := len(m.visibleQueueRows())
+	pane := stripANSI(strings.Join(m.renderQueuePaneBody(44, rows+2), "\n"))
+	assert.Contains(t, pane, "m1")
 }
 
 // Reviewer names only give up width where the side-by-side view keeps verdicts.

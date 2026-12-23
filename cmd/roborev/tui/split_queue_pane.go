@@ -21,8 +21,8 @@ func (m model) keepsVerdictColumns() bool {
 // Expanded panel members also retain colReviewType to identify each reviewer.
 // Estimation: fixed columns use their minimum widths; Ref, Branch, and Repo
 // use caps of 22, 20, and 15 characters, and Status is capped in the split view
-// while the column order is the default; spacing matches the renderer's.
-// renderQueueTable performs the exact layout after this fit check.
+// while the column order is the default; +1 spacing applies per non-first
+// column. renderQueueTable performs the exact layout after this fit check.
 func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 	core := map[int]bool{colSel: true, colJobID: true, colRef: true}
 	if m.keepsVerdictColumns() {
@@ -39,8 +39,6 @@ func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 		switch c {
 		case colSel:
 			return 2
-		case colJobID:
-			return max(w, 5)
 		case colStatus:
 			if m.keepsVerdictColumns() {
 				return min(w, splitStatusWidth)
@@ -60,11 +58,13 @@ func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 			return w
 		}
 	}
-	tbl := columnTable{selCol: colSel, bordersOn: m.colBordersOn}
 	fits := func(cols []int) bool {
 		total := 0
 		for i, c := range cols {
-			total += estimate(c) + tbl.spacing(i, c)
+			total += estimate(c)
+			if i > 0 && c != colSel {
+				total++
+			}
 		}
 		return total <= paneW
 	}
