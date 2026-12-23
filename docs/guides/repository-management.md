@@ -54,6 +54,14 @@ confirmation shows both paths. `--yes` skips confirmation only; it does not
 allow ambiguous names. Renaming one checkout to an existing display name is
 allowed, but subsequent commands must use paths to distinguish those records.
 
+Bare arguments such as `web` never climb into an enclosing repository when a
+subfolder or file shares that name. To target the enclosing repository by path,
+pass an explicit path such as `.`, `./web`, or `/path/to/app/web`. When a bare
+argument names a local directory that is a Git repository root or outside any
+Git repository, roborev checks both the name and that path: if only one is
+tracked (or both refer to the same repository), it uses that match; if they
+refer to different tracked repositories, the command stops and lists both paths.
+
 The web repository filter shows checkout paths beneath repeated names. Search
 matches both names and paths, and selecting an entry filters that checkout's
 reviews and branches. Review search through HTTP or MCP also reports ambiguous
