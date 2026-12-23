@@ -138,6 +138,12 @@ func TestBuildInsightsPrompt(t *testing.T) {
 			notContains: []string{"Showing ", "showing most recent", "### Review 1"},
 		},
 		{
+			name:        "keeps guidelines within ten percent of the budget",
+			data:        InsightsData{Guidelines: strings.Repeat("rule ", 300) + "last rule", MaxPromptSize: 20000},
+			contains:    []string{"last rule"},
+			notContains: []string{"guidelines truncated"},
+		},
+		{
 			name: "truncates large guidelines",
 			data: InsightsData{
 				Reviews:       []InsightsReview{{JobID: 1, Agent: "test", Output: "a finding"}},

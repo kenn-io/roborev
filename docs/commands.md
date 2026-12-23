@@ -1681,7 +1681,10 @@ same completion-time window to identify recurring patterns and recommend at most
 one concrete improvement to review guidelines. The command loads the currently
 resolved `review_guidelines` from global and repo config, full-window finding
 counts, validated rebuttal labels (including labels on passing reviews), and any
-prior completed insights run for the same repository and branch scope.
+prior completed insights run for the same repository and branch scope. If your
+guidelines are longer than 10% of
+[`max_prompt_size`](/docs/configuration/#prompt-size-budget), the agent sees
+only the beginning, and roborev prints a warning to stderr (with `--json` too).
 
 Each review panel contributes its synthesis review once; individual panel
 members are excluded. Panel entries include the panel name and configured member
