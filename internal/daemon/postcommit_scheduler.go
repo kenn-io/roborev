@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"sync"
@@ -84,7 +86,11 @@ func (s *postCommitScheduler) schedule(repository, root, branch, head string, qu
 			if ctx.Err() != nil {
 				return
 			}
-			if err := s.flush(ctx, root, branch, head); err == nil || ctx.Err() != nil {
+			flushRoot := root
+			if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+				flushRoot = repository
+			}
+			if err := s.flush(ctx, flushRoot, branch, head); err == nil || ctx.Err() != nil {
 				return
 			}
 			wait *= 2

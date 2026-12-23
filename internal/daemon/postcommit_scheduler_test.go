@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +13,7 @@ import (
 )
 
 func TestPostCommitSchedulerDebouncesPerBranch(t *testing.T) {
+	checkout, other := t.TempDir(), t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		calls := make(chan string, 10)
 		scheduler := newPostCommitScheduler(func(_ context.Context, root, branch, head string) error {
@@ -19,23 +21,42 @@ func TestPostCommitSchedulerDebouncesPerBranch(t *testing.T) {
 			return nil
 		})
 		defer scheduler.stop()
-		require.NoError(t, scheduler.schedule("repo", "checkout", "feature", "first", time.Minute))
+		require.NoError(t, scheduler.schedule("repo", checkout, "feature", "first", time.Minute))
 		synctest.Wait()
 		time.Sleep(40 * time.Second)
-		require.NoError(t, scheduler.schedule("repo", "other-checkout", "feature", "second", time.Minute))
-		require.NoError(t, scheduler.schedule("repo", "checkout", "other", "third", 20*time.Second))
+		require.NoError(t, scheduler.schedule("repo", other, "feature", "second", time.Minute))
+		require.NoError(t, scheduler.schedule("repo", checkout, "other", "third", 20*time.Second))
 		synctest.Wait()
 		time.Sleep(20 * time.Second)
 		synctest.Wait()
 		require.Len(t, calls, 1)
-		assert.Equal(t, "checkout:other:third", <-calls)
+		assert.Equal(t, checkout+":other:third", <-calls)
 		time.Sleep(39 * time.Second)
 		synctest.Wait()
 		assert.Empty(t, calls)
 		time.Sleep(time.Second)
 		synctest.Wait()
 		require.Len(t, calls, 1)
-		assert.Equal(t, "other-checkout:feature:second", <-calls)
+		assert.Equal(t, other+":feature:second", <-calls)
+	})
+}
+
+func TestPostCommitSchedulerRemovedWorktree(t *testing.T) {
+	repository, checkout := t.TempDir(), t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		calls := make(chan string, 1)
+		scheduler := newPostCommitScheduler(func(_ context.Context, root, branch, head string) error {
+			calls <- root + ":" + branch + ":" + head
+			return nil
+		})
+		defer scheduler.stop()
+		require.NoError(t, scheduler.schedule(repository, checkout, "feature", "tip", time.Minute))
+		require.NoError(t, os.Remove(checkout))
+		synctest.Wait()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Len(t, calls, 1)
+		assert.Equal(t, repository+":feature:tip", <-calls)
 	})
 }
 
