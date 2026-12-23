@@ -227,14 +227,15 @@ Embedded agent skills live under `internal/skills/`.
     `refine`, `review`, `respond`, `snooze`), keep flags, default values (such
     as `--max-iterations`), and review/fix/commit/re-review loop semantics in
     sync.
-- **Source of truth and generation**: `internal/skills/derive.go` generates
-    `droid/`, `grok/`, and the derived `claude/` skills (`roborev-fix`,
-    `roborev-kata-swarm`, `roborev-refine`, `roborev-respond`,
-    `roborev-setup-review`, `roborev-snooze`, `roborev-superpowers`) from
+- **Source of truth and generation**: `internal/skills/derive.go` derives the
+    Droid and Grok skills in memory, and writes the derived `claude/` skills
+    (`roborev-fix`, `roborev-kata-swarm`, `roborev-refine`, `roborev-respond`,
+    `roborev-setup-review`, `roborev-snooze`, `roborev-superpowers`), all from
     `internal/skills/codex/`. Edit `internal/skills/codex/` for derived skills
     (and both `codex/` and `claude/` for hand-maintained `roborev-review*`,
     `roborev-design-review*`, and `roborev-lookahead-review*` skills), then run
-    `go generate ./internal/skills/` to regenerate the derived variants.
+    `go generate ./internal/skills/` to regenerate the checked-in `claude/`
+    variants.
 
 ## Conventions
 
@@ -255,6 +256,37 @@ go test ./internal/agent/  # Test specific package
 Ordinary unit tests are deterministic and offline. They do not authenticate to
 Codex, contact a model, or run the live skill conformance evaluation.
 
+### CI on pull requests and on main
+
+A pull request runs the logic tests once on Linux, plus lint, the API checks,
+and the web checks when web files change. Every push to main also runs:
+
+- race detection and coverage
+- Windows and macOS tests
+- tests behind the `integration` build tag, which start real daemons and
+    services
+- PostgreSQL tests
+
+The merge queue runs the Linux race tests except `internal/daemon`, coverage,
+and the PostgreSQL tests. Windows, macOS, and daemon race failures can first
+show up on main.
+
+CodeQL runs on main and weekly.
+
+A pull request adds a suite only when it changes files that suite covers:
+
+- Windows or macOS Go files: the Windows and macOS tests
+- files with the `integration` tag: those tests, on Linux
+- `internal/storage` or daemon sync files: the PostgreSQL tests
+
+To run everything for a branch, start the CI workflow by hand:
+`gh workflow run ci.yml --ref <branch>`. Do this after you change a job in
+`ci.yml` that pull requests skip.
+
+Put a test behind the `integration` tag when it builds the roborev binary or
+starts a daemon, service, or container. Run the pull request tests locally with
+`./scripts/ci-test-fast.sh <report-dir>`.
+
 ### CI runners
 
 CI uses GitHub-hosted `ubuntu-latest`, `macos-latest`, and `windows-2025`
@@ -269,6 +301,11 @@ That profile uses Namespace's
 [Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
 which disables workload access to Namespace features and APIs; GitHub fork
 approvals, token permissions, and secrets are separate controls.
+
+Merge queue runs also use Namespace, so that a shortage of GitHub-hosted runners
+cannot hold the queue past its time limit. When the event is `merge_group`, jobs
+use `namespace-profile-linux-4cpu`. Give each new job that runs in the queue the
+same `runs-on` expression. Pull request checks do not test that path.
 
 Runner selection lives in `.github/workflows/ci.yml` and
 `.github/workflows/windows-migration.yml`. The PR dispatchers call the workflow

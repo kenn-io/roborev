@@ -68,32 +68,7 @@ func TestTUICloseReviewNotFound(t *testing.T) {
 	msg := cmd()
 
 	result := assertMsgType[closedResultMsg](t, msg)
-	if result.err == nil || result.err.Error() != "review not found" {
-		assert.True(t, result.err != nil && result.err.Error() == "review not found", "Expected 'review not found' error, got: %v", result.err)
-	}
-}
-
-func TestTUIToggleClosedForJobSuccess(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, expectJSONPost(t, "/api/review/close", closeRequest{JobID: 1, Closed: true}, map[string]bool{"success": true}))
-	currentState := false
-	cmd := m.toggleClosedForJob(1, &currentState)
-	msg := cmd()
-
-	closed := assertMsgType[closedMsg](t, msg)
-	require.True(t, bool(closed), "Expected closed to be true")
-}
-
-func TestTUIToggleClosedNoReview(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-	cmd := m.toggleClosedForJob(999, nil)
-	msg := cmd()
-
-	errMsg := assertMsgType[errMsg](t, msg)
-	assert.Equal(t, "no review for this job", errMsg.Error(), "Expected 'no review for this job', got: %v", errMsg)
+	assert.EqualError(t, result.err, "review not found")
 }
 
 func TestTUICloseFromReviewView_Navigation(t *testing.T) {
@@ -207,90 +182,32 @@ func TestTUICloseReviewInBackgroundSuccess(t *testing.T) {
 	require.False(t, result.reviewView, "Expected reviewView to be false")
 }
 
-func TestTUICloseReviewInBackgroundNotFound(t *testing.T) {
+func TestTUICloseReviewInBackgroundFailure(t *testing.T) {
 	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/review/close" || r.Method != http.MethodPost {
-			assert.Equal(t, "/api/review/close", r.URL.Path, "Unexpected request path, got: %s", r.URL.Path)
-			assert.Equal(t, http.MethodPost, r.Method, "Unexpected request method: %s", r.Method)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	})
-	cmd := m.closeReviewInBackground(closedResultMsg{jobID: 42, newState: true, seq: 1})
-	msg := cmd()
-
-	result := assertMsgType[closedResultMsg](t, msg)
-	if result.err == nil || !strings.Contains(result.err.Error(), "no review") {
-		assert.False(t, result.err == nil || !strings.Contains(result.err.Error(), "no review"), "Expected error containing 'no review', got: %v", result.err)
+	tests := []struct {
+		name    string
+		status  int
+		wantErr string
+	}{
+		{name: "not found", status: http.StatusNotFound, wantErr: "no review"},
+		{name: "server error", status: http.StatusInternalServerError},
 	}
-	assert.EqualValues(t, 42, result.jobID, "Expected jobID=42 for rollback, got %d", result.jobID)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/review/close", r.URL.Path)
+				assert.Equal(t, http.MethodPost, r.Method)
+				w.WriteHeader(tt.status)
+			})
+			result := assertMsgType[closedResultMsg](t, m.closeReviewInBackground(closedResultMsg{jobID: 42, newState: true, seq: 1})())
 
-	if result.oldState != false {
-		assert.False(t, result.oldState, "Expected oldState=false for rollback, got %v", result.oldState)
+			require.Error(t, result.err)
+			assert.Contains(t, result.err.Error(), tt.wantErr)
+			assert.EqualValues(t, 42, result.jobID, "jobID kept for rollback")
+			assert.False(t, result.oldState, "oldState kept for rollback")
+		})
 	}
-}
-
-func TestTUICloseReviewInBackgroundServerError(t *testing.T) {
-	t.Parallel()
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/review/close" || r.Method != http.MethodPost {
-			assert.Equal(t, "/api/review/close", r.URL.Path, "Unexpected request: %s %s", r.Method, r.URL.Path)
-			assert.Equal(t, http.MethodPost, r.Method, "Unexpected request: %s %s", r.Method, r.URL.Path)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	cmd := m.closeReviewInBackground(closedResultMsg{jobID: 42, newState: true, seq: 1})
-	msg := cmd()
-
-	result := assertMsgType[closedResultMsg](t, msg)
-	require.Error(t, result.err,
-		"expected error from server failure")
-	assert.EqualValues(t, 42, result.jobID, "Expected jobID=42 for rollback, got %d", result.jobID)
-
-	if result.oldState != false {
-		assert.False(t, result.oldState, "Expected oldState=false for rollback, got %v", result.oldState)
-	}
-}
-
-func TestTUIClosedRollbackOnError(t *testing.T) {
-	t.Parallel()
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(42, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.selectedIdx = 0
-		m.selectedJobID = 42
-		m.jobStats = storage.JobStats{Done: 1, Closed: 1, Open: 0}
-	})
-
-	*m.jobs[0].Closed = true
-	m.pendingClosed[42] = pendingState{newState: true, seq: 1}
-
-	errMsg := closedResultMsg{
-		jobID:            42,
-		restoreSelection: false,
-		oldState:         false,
-		newState:         true,
-		seq:              1,
-		err:              fmt.Errorf("server error"),
-	}
-
-	m, _ = updateModel(t, m, errMsg)
-
-	if m.jobs[0].Closed == nil || *m.jobs[0].Closed != false {
-		if m.jobs[0].Closed == nil {
-			assert.NotNil(t, m.jobs[0].Closed, "Expected closed=false after rollback, got nil")
-		} else {
-			assert.False(t, *m.jobs[0].Closed, "Expected closed=false after rollback, got %v", m.jobs[0].Closed)
-		}
-	}
-	require.Error(t, m.err,
-		"expected server error for rollback")
-
-	assertJobStats(t, m, 0, 1)
 }
 
 func TestTUIClosedRollbackAfterPollRefresh(t *testing.T) {
@@ -330,6 +247,9 @@ func TestTUIClosedRollbackAfterPollRefresh(t *testing.T) {
 	}
 	m, _ = updateModel(t, m, errMsg)
 	assertJobStats(t, m, 0, 1)
+	require.NotNil(t, m.jobs[0].Closed)
+	assert.False(t, *m.jobs[0].Closed, "closed flag rolled back")
+	require.Error(t, m.err, "expected server error for rollback")
 }
 
 func TestTUIClosedPollConfirmsNoDoubleCount(t *testing.T) {
@@ -378,14 +298,9 @@ func TestTUIClosedSuccessNoRollback(t *testing.T) {
 
 	m, _ = updateModel(t, m, successMsg)
 
-	if m.jobs[0].Closed == nil || *m.jobs[0].Closed != true {
-		if m.jobs[0].Closed == nil {
-			assert.NotNil(t, m.jobs[0].Closed, "Expected closed=true after success, got nil")
-		} else {
-			assert.True(t, *m.jobs[0].Closed, "Expected closed=true after success, got %v", m.jobs[0].Closed)
-		}
-	}
-	require.NoError(t, m.err, "Expected no error, got %v", m.err)
+	require.NotNil(t, m.jobs[0].Closed)
+	assert.True(t, *m.jobs[0].Closed, "closed stays true after success")
+	require.NoError(t, m.err)
 }
 
 func TestTUIClosedToggleMovesSelectionWithHideActive(t *testing.T) {
@@ -410,121 +325,85 @@ func TestTUIClosedToggleMovesSelectionWithHideActive(t *testing.T) {
 	assert.Equal(t, 2, prevIdx, "Expected prev visible job at index 2, got %d", prevIdx)
 }
 
-func TestTUIClosedRollbackRestoresSelectionAfterHideClosedMove(t *testing.T) {
+func TestTUIClosedRollbackRestoresSelection(t *testing.T) {
 	t.Parallel()
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewQueue
-		m.hideClosed = true
-		m.selectedIdx = 1
-		m.selectedJobID = 2
-		m.jobStats = storage.JobStats{Done: 3, Closed: 0, Open: 3}
-		m.pendingClosed = make(map[int64]pendingState)
-	})
-
-	result, _ := m.handleCloseKey()
-	m = result.(model)
-	assertSelection(t, m, 2, 3)
-
-	m, _ = updateModel(t, m, closedResultMsg{
-		jobID:            2,
-		restoreSelection: true,
-		oldState:         false,
-		newState:         true,
-		seq:              1,
-		err:              fmt.Errorf("server error"),
-	})
-
-	assertSelection(t, m, 1, 2)
-	if m.jobs[1].Closed == nil || *m.jobs[1].Closed {
-		require.False(t, m.jobs[1].Closed == nil || *m.jobs[1].Closed, "Expected job 2 to be rolled back to open, got %v", m.jobs[1].Closed)
-	}
-	require.Equal(t, "server error", m.flashMessage, "Expected warning flash for rollback, got %q", m.flashMessage)
-	require.Equal(t, viewQueue, m.flashView, "Expected queue flash view, got %v", m.flashView)
-
-	assert.True(t, m.flashWarning, "Expected rollback flash to use warning styling")
-}
-
-func TestTUIClosedRollbackAfterPollRefreshRestoresSelection(t *testing.T) {
-	t.Parallel()
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewQueue
-		m.hideClosed = true
-		m.selectedIdx = 1
-		m.selectedJobID = 2
-		m.jobStats = storage.JobStats{Done: 3, Closed: 0, Open: 3}
-		m.pendingClosed = make(map[int64]pendingState)
-	})
-
-	result, _ := m.handleCloseKey()
-	m = result.(model)
-	assertSelection(t, m, 2, 3)
-
-	m, _ = updateModel(t, m, jobsMsg{
-		jobs: []storage.ReviewJob{
+	threeOpen := func() []storage.ReviewJob {
+		return []storage.ReviewJob{
 			makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
 			makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
 			makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
+		}
+	}
+	tests := []struct {
+		name string
+		// between runs after the close moved the selection and before the
+		// failed result arrives.
+		between  func(t *testing.T, m model) model
+		wantView viewKind
+	}{
+		{name: "after hide-closed move", wantView: viewQueue},
+		{
+			name: "after poll refresh",
+			between: func(t *testing.T, m model) model {
+				m, _ = updateModel(t, m, jobsMsg{
+					jobs:  threeOpen(),
+					stats: storage.JobStats{Done: 3, Closed: 0, Open: 3},
+				})
+				assertSelection(t, m, 2, 3)
+				return m
+			},
+			wantView: viewQueue,
 		},
-		stats: storage.JobStats{Done: 3, Closed: 0, Open: 3},
-	})
-	assertSelection(t, m, 2, 3)
+		{
+			name: "after leaving queue",
+			between: func(_ *testing.T, m model) model {
+				m.currentView = viewReview
+				// viewReview requires a loaded review (normalizeSplitState
+				// repairs a dangling viewReview/nil-currentReview pair back
+				// to viewQueue in every layout).
+				m.currentReview = &storage.Review{JobID: 3, Job: &m.jobs[2]}
+				return m
+			},
+			wantView: viewReview,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := setupTestModel(threeOpen(), func(m *model) {
+				m.currentView = viewQueue
+				m.hideClosed = true
+				m.selectedIdx = 1
+				m.selectedJobID = 2
+				m.jobStats = storage.JobStats{Done: 3, Closed: 0, Open: 3}
+				m.pendingClosed = make(map[int64]pendingState)
+			})
 
-	m, _ = updateModel(t, m, closedResultMsg{
-		jobID:            2,
-		restoreSelection: true,
-		oldState:         false,
-		newState:         true,
-		seq:              1,
-		err:              fmt.Errorf("server error"),
-	})
+			result, _ := m.handleCloseKey()
+			m = result.(model)
+			assertSelection(t, m, 2, 3)
+			if tt.between != nil {
+				m = tt.between(t, m)
+			}
 
-	assertSelection(t, m, 1, 2)
-}
+			m, _ = updateModel(t, m, closedResultMsg{
+				jobID:            2,
+				restoreSelection: true,
+				oldState:         false,
+				newState:         true,
+				seq:              1,
+				err:              fmt.Errorf("server error"),
+			})
 
-func TestTUIClosedRollbackRestoresSelectionAfterLeavingQueue(t *testing.T) {
-	t.Parallel()
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewQueue
-		m.hideClosed = true
-		m.selectedIdx = 1
-		m.selectedJobID = 2
-		m.jobStats = storage.JobStats{Done: 3, Closed: 0, Open: 3}
-		m.pendingClosed = make(map[int64]pendingState)
-	})
-
-	result, _ := m.handleCloseKey()
-	m = result.(model)
-	assertSelection(t, m, 2, 3)
-
-	m.currentView = viewReview
-	// viewReview requires a loaded review (normalizeSplitState repairs a
-	// dangling viewReview/nil-currentReview pair back to viewQueue in
-	// every layout); this test only cares about selection rollback.
-	m.currentReview = &storage.Review{JobID: 3, Job: &m.jobs[2]}
-
-	m, _ = updateModel(t, m, closedResultMsg{
-		jobID:            2,
-		restoreSelection: true,
-		oldState:         false,
-		newState:         true,
-		seq:              1,
-		err:              fmt.Errorf("server error"),
-	})
-
-	require.Equal(t, viewReview, m.currentView, "Expected to remain in review view, got %v", m.currentView)
-	assertSelection(t, m, 1, 2)
+			assert.Equal(t, tt.wantView, m.currentView)
+			assertSelection(t, m, 1, 2)
+			require.NotNil(t, m.jobs[1].Closed)
+			assert.False(t, *m.jobs[1].Closed, "job 2 should be rolled back to open")
+			assert.Equal(t, "server error", m.flashMessage)
+			assert.Equal(t, viewQueue, m.flashView)
+			assert.True(t, m.flashWarning, "rollback flash should use warning styling")
+		})
+	}
 }
 
 // Regression: closing the last open job from review view, then
@@ -645,194 +524,116 @@ func TestNormalizeResyncsStaleJobID(t *testing.T) {
 		"selectedJobID should be resynced to match jobs[selectedIdx]")
 }
 
-// Regression: prompt view opened from review should preserve the anchor
-// so esc back to review keeps ←/→ navigation correct.
-func TestPromptFromReviewRefreshPreservesAnchor(t *testing.T) {
+// A jobs refresh that drops the viewed job (or returns none) must keep the
+// anchor in review-rooted views, so ←/→ and esc back to the review keep
+// their context, and must clamp the selection in queue-rooted views, so
+// esc/q does not leave a stale selectedIdx.
+func TestRefreshWhileViewingJobSelection(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewKindPrompt
-		m.promptFromQueue = false // opened from review
-		m.hideClosed = true
-		m.selectedIdx = 2
-		m.selectedJobID = 1
-		m.currentReview = &storage.Review{
-			ID:  10,
-			Job: &storage.ReviewJob{ID: 1, Status: storage.JobStatusDone},
-		}
-	})
-
-	// Refresh removes Job 1.
-	m, _ = updateModel(t, m, jobsMsg{
-		jobs: []storage.ReviewJob{
-			makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-			makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
+	reviewOfJob1 := func() *storage.Review {
+		return &storage.Review{ID: 10, Job: &storage.ReviewJob{ID: 1, Status: storage.JobStatusDone}}
+	}
+	tests := []struct {
+		name  string
+		setup func(m *model)
+		// empty refreshes a one-job list to no jobs; otherwise the refresh
+		// drops job 1 from three.
+		empty    bool
+		anchored bool
+	}{
+		{
+			name: "prompt from review",
+			setup: func(m *model) {
+				m.currentView = viewKindPrompt
+				m.promptFromQueue = false
+				m.currentReview = reviewOfJob1()
+			},
+			anchored: true,
 		},
-	})
-
-	// Anchor should be preserved (review-rooted prompt).
-	assert.Equal(2, m.selectedIdx,
-		"selectedIdx should be unchanged in prompt-from-review")
-	assert.Equal(int64(1), m.selectedJobID,
-		"selectedJobID should be unchanged in prompt-from-review")
-
-	// → from this position should find the adjacent review (Job 2).
-	nextIdx := m.stepVisibleJobIndex(-1, eligibleReviewRow)
-	assert.Equal(1, nextIdx,
-		"next viewable should be Job 2 (adjacent to removed Job 1)")
-}
-
-// Regression: log view opened from a review-rooted context (e.g.,
-// review → prompt → log) should preserve the anchor. logReviewAnchored
-// is set by openLogView based on the calling view's isReviewAnchored().
-func TestLogFromReviewRefreshPreservesAnchor(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewLog
-		m.logFromView = viewQueue // real value from review→prompt→log
-		m.logReviewAnchored = true
-		m.hideClosed = true
-		m.selectedIdx = 2
-		m.selectedJobID = 1
-	})
-
-	// Refresh removes Job 1.
-	m, _ = updateModel(t, m, jobsMsg{
-		jobs: []storage.ReviewJob{
-			makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-			makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
+		{
+			// logReviewAnchored is set by openLogView from the calling
+			// view's isReviewAnchored(), e.g. review -> prompt -> log.
+			name: "log from review",
+			setup: func(m *model) {
+				m.currentView = viewLog
+				m.logFromView = viewQueue
+				m.logReviewAnchored = true
+			},
+			anchored: true,
 		},
-	})
-
-	assert.Equal(2, m.selectedIdx,
-		"selectedIdx should be unchanged in log-from-review")
-	assert.Equal(int64(1), m.selectedJobID,
-		"selectedJobID should be unchanged in log-from-review")
-}
-
-// Regression: empty-list refresh in a review-anchored view should
-// preserve selectedJobID so esc back to review doesn't lose context.
-func TestReviewAnchoredEmptyRefreshPreservesJobID(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewKindPrompt
-		m.promptFromQueue = false
-		m.hideClosed = true
-		m.selectedIdx = 0
-		m.selectedJobID = 1
-		m.currentReview = &storage.Review{
-			ID:  10,
-			Job: &storage.ReviewJob{ID: 1, Status: storage.JobStatusDone},
-		}
-	})
-
-	// Refresh returns empty list.
-	m, _ = updateModel(t, m, jobsMsg{jobs: []storage.ReviewJob{}})
-
-	assert.Equal(-1, m.selectedIdx)
-	assert.Equal(int64(1), m.selectedJobID,
-		"selectedJobID should be preserved in review-anchored prompt view")
-}
-
-// Regression: review-anchored log view without currentReview should
-// still preserve selectedJobID on empty-list refresh.
-func TestLogReviewAnchoredEmptyRefreshPreservesJobID(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewLog
-		m.logReviewAnchored = true
-		m.hideClosed = true
-		m.selectedIdx = 0
-		m.selectedJobID = 1
-		// No currentReview — log view doesn't require it.
-	})
-
-	m, _ = updateModel(t, m, jobsMsg{jobs: []storage.ReviewJob{}})
-
-	assert.Equal(-1, m.selectedIdx)
-	assert.Equal(int64(1), m.selectedJobID,
-		"selectedJobID should be preserved in review-anchored log view")
-}
-
-// Regression: prompt view opened from queue should normalize selection
-// when a refresh removes the viewed job, so esc/q doesn't leave stale
-// selectedIdx.
-func TestPromptFromQueueRefreshNormalizesSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewKindPrompt
-		m.promptFromQueue = true
-		m.hideClosed = true
-		m.selectedIdx = 2
-		m.selectedJobID = 1
-	})
-
-	// Refresh removes Job 1 (server-side filter).
-	m, _ = updateModel(t, m, jobsMsg{
-		jobs: []storage.ReviewJob{
-			makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-			makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
+		{
+			name: "prompt from review, empty refresh",
+			setup: func(m *model) {
+				m.currentView = viewKindPrompt
+				m.promptFromQueue = false
+				m.currentReview = reviewOfJob1()
+			},
+			empty:    true,
+			anchored: true,
 		},
-	})
-
-	// Unlike viewReview, prompt view should clamp selection.
-	assert.True(m.selectedIdx >= 0 && m.selectedIdx < len(m.jobs),
-		"selectedIdx should be in bounds after refresh in prompt view")
-}
-
-// Regression: log view should normalize selection when a refresh removes
-// the viewed job, so esc/q doesn't leave stale selectedIdx.
-func TestLogViewRefreshNormalizesSelection(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
-		makeJob(1, withStatus(storage.JobStatusDone), withClosed(new(false))),
-	}, func(m *model) {
-		m.currentView = viewLog
-		m.logFromView = viewQueue
-		m.hideClosed = true
-		m.selectedIdx = 2
-		m.selectedJobID = 1
-	})
-
-	// Refresh removes Job 1.
-	m, _ = updateModel(t, m, jobsMsg{
-		jobs: []storage.ReviewJob{
-			makeJob(3, withStatus(storage.JobStatusDone), withClosed(new(false))),
-			makeJob(2, withStatus(storage.JobStatusDone), withClosed(new(false))),
+		{
+			// The log view does not require a loaded review.
+			name: "log from review, empty refresh",
+			setup: func(m *model) {
+				m.currentView = viewLog
+				m.logReviewAnchored = true
+			},
+			empty:    true,
+			anchored: true,
 		},
-	})
+		{
+			name: "prompt from queue",
+			setup: func(m *model) {
+				m.currentView = viewKindPrompt
+				m.promptFromQueue = true
+			},
+		},
+		{
+			name: "log from queue",
+			setup: func(m *model) {
+				m.currentView = viewLog
+				m.logFromView = viewQueue
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			open := func(id int64) storage.ReviewJob {
+				return makeJob(id, withStatus(storage.JobStatusDone), withClosed(new(false)))
+			}
+			jobs := []storage.ReviewJob{open(3), open(2), open(1)}
+			refreshed := []storage.ReviewJob{open(3), open(2)}
+			selectedIdx := 2
+			if tt.empty {
+				jobs, refreshed, selectedIdx = []storage.ReviewJob{open(1)}, []storage.ReviewJob{}, 0
+			}
+			m := setupTestModel(jobs, func(m *model) {
+				m.hideClosed = true
+				m.selectedIdx = selectedIdx
+				m.selectedJobID = 1
+				tt.setup(m)
+			})
 
-	assert.True(m.selectedIdx >= 0 && m.selectedIdx < len(m.jobs),
-		"selectedIdx should be in bounds after refresh in log view")
+			m, _ = updateModel(t, m, jobsMsg{jobs: refreshed})
+
+			if !tt.anchored {
+				assert.True(t, m.selectedIdx >= 0 && m.selectedIdx < len(m.jobs),
+					"selectedIdx should be in bounds after refresh")
+				return
+			}
+			wantIdx := selectedIdx
+			if tt.empty {
+				wantIdx = -1
+			}
+			assert.Equal(t, wantIdx, m.selectedIdx)
+			assert.Equal(t, int64(1), m.selectedJobID, "selectedJobID should be preserved")
+			if !tt.empty {
+				// -> from the anchor finds the review adjacent to removed Job 1.
+				assert.Equal(t, 1, m.stepVisibleJobIndex(-1, eligibleReviewRow))
+			}
+		})
+	}
 }
 
 func TestTUISetJobClosedHelper(t *testing.T) {
@@ -845,20 +646,14 @@ func TestTUISetJobClosedHelper(t *testing.T) {
 
 	m.setJobClosed(100, true)
 
-	assert.NotNil(t, m.jobs[0].Closed, "Expected Closed to be allocated")
-	if *m.jobs[0].Closed != true {
-		assert.True(t, *m.jobs[0].Closed, "Expected Closed=true, got %v", *m.jobs[0].Closed)
-	}
+	require.NotNil(t, m.jobs[0].Closed, "Expected Closed to be allocated")
+	assert.True(t, *m.jobs[0].Closed)
 
 	m.setJobClosed(100, false)
-	if *m.jobs[0].Closed != false {
-		assert.False(t, *m.jobs[0].Closed, "Expected Closed=false, got %v", *m.jobs[0].Closed)
-	}
+	assert.False(t, *m.jobs[0].Closed)
 
 	m.setJobClosed(999, true)
-	if *m.jobs[0].Closed != false {
-		assert.False(t, *m.jobs[0].Closed, "Non-existent job should not affect existing job")
-	}
+	assert.False(t, *m.jobs[0].Closed, "Non-existent job should not affect existing job")
 }
 
 func TestTUICancelJobSuccess(t *testing.T) {
@@ -876,9 +671,7 @@ func TestTUICancelJobSuccess(t *testing.T) {
 	assert.EqualValues(t, 42, result.jobID, "Expected jobID=42, got %d", result.jobID)
 	assert.Equal(t, storage.JobStatusRunning, result.oldState, "Expected oldState=running, got %s", result.oldState)
 
-	if result.oldFinishedAt == nil || !result.oldFinishedAt.Equal(oldFinishedAt) {
-		assert.True(t, result.oldFinishedAt != nil && result.oldFinishedAt.Equal(oldFinishedAt), "Expected oldFinishedAt to be preserved")
-	}
+	assert.True(t, result.oldFinishedAt != nil && result.oldFinishedAt.Equal(oldFinishedAt), "Expected oldFinishedAt to be preserved")
 }
 
 func TestTUICancelJobNotFound(t *testing.T) {
@@ -899,62 +692,41 @@ func TestTUICancelJobNotFound(t *testing.T) {
 
 func TestTUICancelRollbackOnError(t *testing.T) {
 	t.Parallel()
-	startTime := time.Now().Add(-5 * time.Minute)
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(42, withStatus(storage.JobStatusRunning), withStartedAt(startTime), withFinishedAt(nil)),
-	}, func(m *model) {
-		m.selectedIdx = 0
-		m.selectedJobID = 42
-	})
-
-	now := time.Now()
-	m.jobs[0].Status = storage.JobStatusCanceled
-	m.jobs[0].FinishedAt = &now
-
-	errResult := cancelResultMsg{
-		jobID:         42,
-		oldState:      storage.JobStatusRunning,
-		oldFinishedAt: nil,
-		err:           fmt.Errorf("server error"),
-	}
-
-	m2, _ := updateModel(t, m, errResult)
-	assert.Equal(t, storage.JobStatusRunning, m2.jobs[0].Status, "Expected status to rollback to 'running', got '%s'", m2.jobs[0].Status)
-	assert.Nil(t, m2.jobs[0].FinishedAt, "Expected FinishedAt to rollback to nil, got %v", m2.jobs[0].FinishedAt)
-
-	require.Error(t, m2.err,
-		"expected cancel error on rollback")
-}
-
-func TestTUICancelRollbackWithNonNilFinishedAt(t *testing.T) {
-	t.Parallel()
-	startTime := time.Now().Add(-5 * time.Minute)
 	originalFinished := time.Now().Add(-2 * time.Minute)
-	m := setupTestModel([]storage.ReviewJob{
-		makeJob(42, withStatus(storage.JobStatusQueued), withStartedAt(startTime), withFinishedAt(&originalFinished)),
-	}, func(m *model) {
-		m.selectedIdx = 0
-		m.selectedJobID = 42
-	})
-
-	now := time.Now()
-	m.jobs[0].Status = storage.JobStatusCanceled
-	m.jobs[0].FinishedAt = &now
-
-	errResult := cancelResultMsg{
-		jobID:         42,
-		oldState:      storage.JobStatusQueued,
-		oldFinishedAt: &originalFinished,
-		err:           fmt.Errorf("server error"),
+	tests := []struct {
+		name        string
+		oldStatus   storage.JobStatus
+		oldFinished *time.Time
+	}{
+		{"running without finishedAt", storage.JobStatusRunning, nil},
+		{"queued with finishedAt", storage.JobStatusQueued, &originalFinished},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := setupTestModel([]storage.ReviewJob{
+				makeJob(42, withStatus(tt.oldStatus),
+					withStartedAt(time.Now().Add(-5*time.Minute)),
+					withFinishedAt(tt.oldFinished)),
+			}, func(m *model) {
+				m.selectedIdx = 0
+				m.selectedJobID = 42
+			})
+			now := time.Now()
+			m.jobs[0].Status = storage.JobStatusCanceled
+			m.jobs[0].FinishedAt = &now
 
-	m2, _ := updateModel(t, m, errResult)
-	assert.Equal(t, storage.JobStatusQueued, m2.jobs[0].Status, "Expected status to rollback to 'queued', got '%s'", m2.jobs[0].Status)
-
-	assert.NotNil(t, m2.jobs[0].FinishedAt,
-		"expected finishedAt to be restored")
-	require.Error(t, m2.err,
-		"expected rollback error on save failure")
+			m2, _ := updateModel(t, m, cancelResultMsg{
+				jobID:         42,
+				oldState:      tt.oldStatus,
+				oldFinishedAt: tt.oldFinished,
+				err:           fmt.Errorf("server error"),
+			})
+			assert.Equal(t, tt.oldStatus, m2.jobs[0].Status)
+			assert.Equal(t, tt.oldFinished, m2.jobs[0].FinishedAt)
+			require.Error(t, m2.err, "expected cancel error on rollback")
+		})
+	}
 }
 
 func TestTUICancelOptimisticUpdate(t *testing.T) {
@@ -997,9 +769,7 @@ func TestTUICancelOnlyRunningOrQueued(t *testing.T) {
 			m2, cmd := pressKey(m, 'x')
 			assert.Equal(t, status, m2.jobs[0].Status, "Expected status to remain '%s', got '%s'", status, m2.jobs[0].Status)
 
-			if m2.jobs[0].FinishedAt == nil || !m2.jobs[0].FinishedAt.Equal(finishedAt) {
-				assert.True(t, m2.jobs[0].FinishedAt != nil && m2.jobs[0].FinishedAt.Equal(finishedAt), "Expected FinishedAt to remain unchanged")
-			}
+			assert.True(t, m2.jobs[0].FinishedAt != nil && m2.jobs[0].FinishedAt.Equal(finishedAt), "Expected FinishedAt to remain unchanged")
 			assert.Nil(t, cmd, "Expected no command for non-cancellable job, got %v", cmd)
 		})
 	}
@@ -1040,9 +810,7 @@ func TestTUIRespondTextPreservation(t *testing.T) {
 	m.selectedJobID = 2
 	m, _ = pressKey(m, 'c')
 
-	if m.commentText != "" {
-		assert.Empty(t, m.commentText, "Expected text cleared for different job, got %q", m.commentText)
-	}
+	assert.Empty(t, m.commentText, "Expected text cleared for different job")
 	assert.Equal(t, int64(2), m.commentJobID, "Expected commentJobID=2, got %d", m.commentJobID)
 }
 
@@ -1064,9 +832,7 @@ func TestTUIRespondSuccessClearsOnlyMatchingJob(t *testing.T) {
 	successMsg = commentResultMsg{jobID: 2, err: nil}
 	m, _ = updateModel(t, m, successMsg)
 
-	if m.commentText != "" {
-		assert.Empty(t, m.commentText, "Expected text cleared for matching job, got %q", m.commentText)
-	}
+	assert.Empty(t, m.commentText, "Expected text cleared for matching job")
 	assert.Equal(t, int64(0), m.commentJobID, "Expected commentJobID=0 after success, got %d", m.commentJobID)
 }
 
@@ -1210,13 +976,8 @@ func TestClosedKeyUpdatesStatsFromReviewView(t *testing.T) {
 	assertJobStats(t, m2, 1, 0)
 }
 
-func setupTestModel(jobs []storage.ReviewJob, opts ...func(*model)) model {
-	m := newModel(localhostEndpoint, withExternalIODisabled())
-	m.jobs = jobs
-	for _, opt := range opts {
-		opt(&m)
-	}
-	return m
+func setupTestModel(jobs []storage.ReviewJob, opts ...testModelOption) model {
+	return initTestModel(append([]testModelOption{withTestJobs(jobs...)}, opts...)...)
 }
 
 func assertSelection(t *testing.T, m model, idx int, jobID int64) {

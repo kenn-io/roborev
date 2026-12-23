@@ -89,51 +89,33 @@ exit 0
 		"runner waited for a descendant-held stdout pipe")
 }
 
+// The parser reads only after the command has exited, so the runner must
+// hold output that fills one pipe buffer and output much larger than one.
 func TestRunStreamingCLIPreservesOutputWhenParserIsSlow(t *testing.T) {
 	skipIfWindows(t)
 
-	cmdPath := writeTempCommand(t, `#!/bin/sh
+	for _, size := range []int{65536, 2097152} {
+		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) {
+			cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
 case "$1" in *etxtbsy*) exit 0;; esac
-dd if=/dev/zero bs=65536 count=1 2>/dev/null
-`)
-	result, err := runStreamingCLI(t.Context(), streamingCLISpec{
-		Name:    "test",
-		Command: cmdPath,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
-			waitForStreamClose(t, r)
-			data, readErr := io.ReadAll(r)
-			return string(data), readErr
-		},
-	})
+dd if=/dev/zero bs=%d count=1 2>/dev/null
+`, size))
+			result, err := runStreamingCLI(t.Context(), streamingCLISpec{
+				Name:    "test",
+				Command: cmdPath,
+				Parse: func(r io.Reader, sw *syncWriter) (string, error) {
+					waitForStreamClose(t, r)
+					data, readErr := io.ReadAll(r)
+					return string(data), readErr
+				},
+			})
 
-	require.NoError(t, err)
-	require.NoError(t, result.WaitErr)
-	require.NoError(t, result.ParseErr)
-	resultLen := len(result.Result)
-	assert.Equal(t, 65536, resultLen)
-}
-
-func TestRunStreamingCLIPreservesLargeOutputBurst(t *testing.T) {
-	skipIfWindows(t)
-
-	cmdPath := writeTempCommand(t, `#!/bin/sh
-case "$1" in *etxtbsy*) exit 0;; esac
-dd if=/dev/zero bs=2097152 count=1 2>/dev/null
-`)
-	result, err := runStreamingCLI(t.Context(), streamingCLISpec{
-		Name:    "test",
-		Command: cmdPath,
-		Parse: func(r io.Reader, sw *syncWriter) (string, error) {
-			waitForStreamClose(t, r)
-			data, readErr := io.ReadAll(r)
-			return string(data), readErr
-		},
-	})
-
-	require.NoError(t, err)
-	require.NoError(t, result.WaitErr)
-	require.NoError(t, result.ParseErr)
-	assert.Equal(t, string(make([]byte, 2097152)), result.Result)
+			require.NoError(t, err)
+			require.NoError(t, result.WaitErr)
+			require.NoError(t, result.ParseErr)
+			assert.Equal(t, string(make([]byte, size)), result.Result)
+		})
+	}
 }
 
 func TestRunStreamingCLIPreservesWaitErrWhenContextCancelsAfterParse(t *testing.T) {

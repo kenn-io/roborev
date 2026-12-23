@@ -10,15 +10,15 @@ import (
 // Heuristics holds the thresholds and patterns consulted before falling back
 // to the classifier.
 type Heuristics struct {
-	MinDiffLines   int
-	LargeDiffLines int
-	LargeFileCount int
+	MinDiffLines   int `toml:"min_diff_lines" comment:"Diffs below this line count skip design review automatically."`
+	LargeDiffLines int `toml:"large_diff_lines" comment:"Diffs at or above this line count trigger a design review automatically."`
+	LargeFileCount int `toml:"large_file_count" comment:"Commits touching at least this many files trigger a design review automatically."`
 
-	TriggerPaths []string
-	SkipPaths    []string
+	TriggerPaths []string `toml:"trigger_paths" comment:"Doublestar globs; any changed file matching triggers a design review."`
+	SkipPaths    []string `toml:"skip_paths" comment:"Doublestar globs; a commit whose changed files all match is skipped."`
 
-	TriggerMessagePatterns []string
-	SkipMessagePatterns    []string
+	TriggerMessagePatterns []string `toml:"trigger_message_patterns" comment:"Regexes over the commit subject; a match triggers a design review."`
+	SkipMessagePatterns    []string `toml:"skip_message_patterns" comment:"Regexes over the commit subject; a match skips the design review."`
 }
 
 // DefaultHeuristics returns the baked-in defaults that ship when the user

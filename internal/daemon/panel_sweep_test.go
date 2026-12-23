@@ -20,22 +20,6 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
-// stuckPanelMember builds an EnqueueOpts for a panel member targeting the
-// given repo/commit, all sharing runUUID.
-func stuckPanelMember(repoID, commitID int64, runUUID *uuid.UUID, index int) storage.EnqueueOpts {
-	return storage.EnqueueOpts{
-		RepoID:           repoID,
-		CommitID:         commitID,
-		GitRef:           "deadbeef",
-		Agent:            "test",
-		JobType:          storage.JobTypeReview,
-		PanelRunUUID:     runUUID,
-		PanelRole:        storage.PanelRoleMember,
-		PanelName:        "sweep-panel",
-		PanelMemberIndex: index,
-	}
-}
-
 func TestPanelSweepReleasesStuck(t *testing.T) {
 	assert := assert.New(t)
 	server, db, tmpDir := newTestServer(t)
@@ -45,20 +29,11 @@ func TestPanelSweepReleasesStuck(t *testing.T) {
 	commit, err := db.GetOrCreateCommit(repo.ID, "deadbeef", "Author", "Subject", time.Now())
 	require.NoError(t, err)
 
-	runUUID := uuid.New()
-	members := []storage.EnqueueOpts{
-		stuckPanelMember(repo.ID, commit.ID, &runUUID, 0),
-		stuckPanelMember(repo.ID, commit.ID, &runUUID, 1),
-	}
-	synthesis := storage.EnqueueOpts{
-		RepoID:       repo.ID,
-		CommitID:     commit.ID,
-		GitRef:       "deadbeef",
-		Agent:        "test",
-		PanelRunUUID: &runUUID,
-		PanelRole:    storage.PanelRoleSynthesis,
-		PanelName:    "sweep-panel",
-	}
+	members, synthesis := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: "deadbeef", Agent: "test",
+		JobType: storage.JobTypeReview, PanelName: "sweep-panel",
+	}, 2)
+	runUUID := *synthesis.PanelRunUUID
 	memberJobs, synthJob, err := db.EnqueuePanelRun(members, synthesis)
 	require.NoError(t, err)
 	require.Len(t, memberJobs, 2)

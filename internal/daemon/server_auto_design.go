@@ -81,11 +81,6 @@ func (m *AutoDesignMetrics) Snapshot() storage.AutoDesignStatus {
 	}
 }
 
-// AutoDesignMetricsSnapshot returns the package-global metrics snapshot.
-func AutoDesignMetricsSnapshot() storage.AutoDesignStatus {
-	return autoDesignMetrics.Snapshot()
-}
-
 // autoDesignStatusForResponse returns a populated AutoDesignStatus when
 // auto-design is effectively enabled (globally, or by at least one
 // registered repo). Returns nil otherwise so the JSON omits the field.
@@ -151,15 +146,6 @@ func anyRepoEnablesAutoDesign(repos []storage.Repo) bool {
 	return false
 }
 
-// ResetAutoDesignMetricsForTest zeroes the global counters. Tests only.
-func ResetAutoDesignMetricsForTest() {
-	autoDesignMetrics.triggeredHeuristic.Store(0)
-	autoDesignMetrics.skippedHeuristic.Store(0)
-	autoDesignMetrics.triggeredClassifier.Store(0)
-	autoDesignMetrics.skippedClassifier.Store(0)
-	autoDesignMetrics.classifierFailed.Store(0)
-}
-
 // maybeDispatchAutoDesign decides whether to enqueue a follow-up design
 // review (or a classify job) for the just-enqueued primary review job.
 // Opportunistic: errors are logged but never bubble up to the caller's HTTP
@@ -183,15 +169,6 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 	if err := h.Validate(); err != nil {
 		log.Printf("auto-design: invalid heuristics config for %s, skipping dispatch: %v", parent.RepoPath, err)
 		return nil
-	}
-	hh := autotype.Heuristics{
-		MinDiffLines:           h.MinDiffLines,
-		LargeDiffLines:         h.LargeDiffLines,
-		LargeFileCount:         h.LargeFileCount,
-		TriggerPaths:           h.TriggerPaths,
-		SkipPaths:              h.SkipPaths,
-		TriggerMessagePatterns: h.TriggerMessagePatterns,
-		SkipMessagePatterns:    h.SkipMessagePatterns,
 	}
 
 	// Resolve heuristic inputs. Per spec policy, git-lookup failures
@@ -234,7 +211,7 @@ func (s *Server) maybeDispatchAutoDesign(ctx context.Context, parent *storage.Re
 		ChangedFiles: files,
 	}
 
-	d, err := autotype.Classify(ctx, in, hh, autotype.ErrOnClassifier{})
+	d, err := autotype.Classify(ctx, in, h, autotype.ErrOnClassifier{})
 	switch {
 	case err == nil && d.Method == autotype.MethodHeuristic:
 		autoDesignMetrics.RecordHeuristic(d.Run)

@@ -10,7 +10,6 @@ import (
 func TestJobStatsQueryReadsMetadataIndexes(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
 	t.Run("fresh", func(t *testing.T) {
 		// Counting the queue must not read past each historical job/review's
@@ -48,7 +47,6 @@ func TestJobStatsQueryReadsMetadataIndexes(t *testing.T) {
 func TestJobStatsTotalAndRepos(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	var firstRepoPath string
 	for i, path := range []string{"/repos/a", "/repos/b"} {
 		repo, err := db.GetOrCreateRepo(path)

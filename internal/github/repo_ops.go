@@ -291,10 +291,6 @@ func (c *Client) EnsureSkippedCheckRun(ctx context.Context, ghRepo, sha, summary
 	return nil
 }
 
-func CloneURL(ghRepo string) (string, error) {
-	return CloneURLForBase(ghRepo, "")
-}
-
 func CloneURLForBase(ghRepo, rawBase string) (string, error) {
 	if _, _, err := parseRepo(ghRepo); err != nil {
 		return "", err
@@ -304,10 +300,6 @@ func CloneURLForBase(ghRepo, rawBase string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%s%s.git", webBase, ghRepo), nil
-}
-
-func GitAuthEnv(baseEnv []string, token string) []string {
-	return GitAuthEnvForBase(baseEnv, token, "")
 }
 
 func GitAuthEnvForBase(baseEnv []string, token, rawBase string) []string {

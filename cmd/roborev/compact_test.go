@@ -188,10 +188,7 @@ func TestCompactWorktreeBranchResolution(t *testing.T) {
 	_ = newMockDaemonBuilder(t).
 		WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 			receivedRepo = r.URL.Query().Get("repo")
-			writeJSON(w, map[string]any{
-				"jobs":     []storage.ReviewJob{},
-				"has_more": false,
-			})
+			writeJobs(w, nil)
 		}).
 		Build()
 
@@ -244,7 +241,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 						metadata[i].FindingCounts = &storage.FindingCounts{Low: 1}
 					}
 				}
-				writeJSON(w, map[string]any{"jobs": metadata, "has_more": false})
+				writeJobs(w, metadata)
 			}).
 			WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
@@ -315,9 +312,7 @@ func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 		verdict := "F"
 		jobs := []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeCompact, GitRef: "compact-fixture", Verdict: &verdict}}
 		var enqueued []daemon.EnqueueRequest
-		_ = newMockDaemonBuilder(t).WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]any{"jobs": jobs, "has_more": false})
-		}).WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+		_ = newMockDaemonBuilder(t).WithJobs(jobs).WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
 				JobIDs []int64 `json:"job_ids"`
 			}
@@ -378,7 +373,7 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					id := r.URL.Query().Get("id")
 					if id == "" {
-						writeJSON(w, map[string]any{"jobs": jobs, "has_more": false})
+						writeJobs(w, jobs)
 						return
 					}
 					observed = append(observed, id)
@@ -390,7 +385,7 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 							job.Error = "synthetic failure"
 						}
 					}
-					writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{job}})
+					writeJobs(w, []storage.ReviewJob{job})
 				}).
 				WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
 					var req struct {

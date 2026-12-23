@@ -111,33 +111,31 @@ func TestDecoderAliasesRenderCompatibleProviders(t *testing.T) {
 		{
 			name:  "ClaudeAlias",
 			agent: "claude",
-			line:  eventAssistantText("claude alias output"),
+			line:  `{"type":"assistant","message":{"content":[{"type":"text","text":"claude alias output"}]}}`,
 			want:  "claude alias output",
 		},
 		{
 			name:  "Cursor",
 			agent: "cursor",
-			line:  eventAssistantText("cursor output"),
+			line:  `{"type":"assistant","message":{"content":[{"type":"text","text":"cursor output"}]}}`,
 			want:  "cursor output",
 		},
 		{
 			name:  "Kilo",
 			agent: "kilo",
-			line: eventOpenCode("text", openCodePart{
-				Type: "text", Text: "kilo output",
-			}),
-			want: "kilo output",
+			line:  `{"type":"text","part":{"type":"text","text":"kilo output"}}`,
+			want:  "kilo output",
 		},
 		{
 			name:  "AgentAliasIsCursor",
 			agent: "agent",
-			line:  eventAssistantText("agent alias output"),
+			line:  `{"type":"assistant","message":{"content":[{"type":"text","text":"agent alias output"}]}}`,
 			want:  "agent alias output",
 		},
 		{
 			name:  "UppercasePadded",
 			agent: "  Claude-Code ",
-			line:  eventAssistantText("padded output"),
+			line:  `{"type":"assistant","message":{"content":[{"type":"text","text":"padded output"}]}}`,
 			want:  "padded output",
 		},
 		{
@@ -167,15 +165,7 @@ func TestDecoderAliasesRenderCompatibleProviders(t *testing.T) {
 // If decoder factories reuse mutable protocol state, one formatter can
 // suppress a tool event that belongs to a separate run.
 func TestDecoderForAgentReturnsFreshState(t *testing.T) {
-	line := eventOpenCode("tool", openCodePart{
-		Type: "tool",
-		Tool: "Read",
-		ID:   "shared-id",
-		State: &openCodeState{
-			Status: "running",
-			Input:  filePathInput("fresh.go"),
-		},
-	})
+	line := `{"type":"tool","part":{"type":"tool","tool":"Read","id":"shared-id","state":{"status":"running","input":{"file_path":"fresh.go"}}}}`
 
 	var first bytes.Buffer
 	firstFormatter := New(&first, true, DecoderForAgent("opencode"))

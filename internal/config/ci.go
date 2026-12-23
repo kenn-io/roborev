@@ -101,6 +101,9 @@ type CIConfig struct {
 	CheckLogDir    string `toml:"check_log_dir"`
 	CheckModel     string `toml:"check_model"`
 	CheckReasoning string `toml:"check_reasoning"`
+	Label          bool   `toml:"label"`
+	LabelModel     string `toml:"label_model"`
+	LabelReasoning string `toml:"label_reasoning"`
 	Rewrite        bool   `toml:"rewrite"`
 
 	// Enabled enables the CI poller
@@ -108,6 +111,11 @@ type CIConfig struct {
 
 	// PollInterval is how often to poll for PRs (e.g., "5m", "10m"). Default: 5m
 	PollInterval string `toml:"poll_interval"`
+
+	// RepoRefreshInterval is how often wildcard repository discovery and
+	// exact-repo canonicalization re-query GitHub (e.g., "5m", "15m").
+	// Default: "5m" (minimum "30s").
+	RepoRefreshInterval string `toml:"repo_refresh_interval"`
 
 	// Repos is the list of GitHub repos to poll in "owner/repo" format.
 	// Supports glob patterns (e.g., "myorg/*", "myorg/api-*") using path.Match syntax.
@@ -651,10 +659,30 @@ func (c *CIConfig) ResolvedMaxRepos() int {
 	return 100
 }
 
+const (
+	defaultRepoRefreshInterval = 5 * time.Minute
+	minRepoRefreshInterval     = 30 * time.Second
+)
+
+// ResolvedRepoRefreshInterval returns how often wildcard repository discovery
+// and exact-repo canonicalization re-query GitHub. Defaults to 5m if empty,
+// unparseable, or below the 30s minimum.
+func (c *CIConfig) ResolvedRepoRefreshInterval() time.Duration {
+	if c == nil || c.RepoRefreshInterval == "" {
+		return defaultRepoRefreshInterval
+	}
+	d, err := time.ParseDuration(c.RepoRefreshInterval)
+	if err != nil || d < minRepoRefreshInterval {
+		return defaultRepoRefreshInterval
+	}
+	return d
+}
+
 // RepoCIConfig holds per-repo CI overrides (used by the CI poller for this repo).
 // These override the global [ci] settings when reviewing this specific repo.
 type RepoCIConfig struct {
 	Check   *bool `toml:"check" comment:"Check CI findings before posting."`
+	Label   *bool `toml:"label" comment:"Label checked CI findings for folding."`
 	Rewrite *bool `toml:"rewrite" comment:"Rewrite checked CI findings in plain words."`
 
 	// ReviewDefaultBranch can turn off default-branch commit reviews for this repo.
@@ -896,38 +924,37 @@ func ResolveCISynthesisModel(explicit string, globalCfg *Config) string {
 		strings.TrimSpace(globalCfg.CI.SynthesisModel))
 }
 
-// ResolveCIUpsertComments determines whether CI should update an existing PR comment.
-// Priority: repo [ci].upsert_comments > global [ci].upsert_comments > false.
-func ResolveCIUpsertComments(
+func resolveCIBool(
+	defaultVal bool,
 	repoCfg *RepoConfig,
 	globalCfg *Config,
+	repoField func(*RepoCIConfig) *bool,
+	globalField func(*CIConfig) *bool,
 ) bool {
-	var repoVal *bool
+	var repoVal, globalVal *bool
 	if repoCfg != nil {
-		repoVal = repoCfg.CI.UpsertComments
+		repoVal = repoField(&repoCfg.CI)
 	}
-	var globalVal *bool
 	if globalCfg != nil {
-		globalVal = &globalCfg.CI.UpsertComments
+		globalVal = globalField(&globalCfg.CI)
 	}
-	return resolveBool(false, repoVal, globalVal)
+	return resolveBool(defaultVal, repoVal, globalVal)
+}
+
+// ResolveCIUpsertComments determines whether CI should update an existing PR comment.
+// Priority: repo [ci].upsert_comments > global [ci].upsert_comments > false.
+func ResolveCIUpsertComments(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.UpsertComments },
+		func(c *CIConfig) *bool { return &c.UpsertComments })
 }
 
 // ResolveCIIncludeCosts determines whether CI PR comments should include costs.
 // Priority: repo [ci].include_costs > global [ci].include_costs > false.
-func ResolveCIIncludeCosts(
-	repoCfg *RepoConfig,
-	globalCfg *Config,
-) bool {
-	var repoVal *bool
-	if repoCfg != nil {
-		repoVal = repoCfg.CI.IncludeCosts
-	}
-	var globalVal *bool
-	if globalCfg != nil {
-		globalVal = &globalCfg.CI.IncludeCosts
-	}
-	return resolveBool(false, repoVal, globalVal)
+func ResolveCIIncludeCosts(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.IncludeCosts },
+		func(c *CIConfig) *bool { return &c.IncludeCosts })
 }
 
 // ResolveCIWorkflowAgents determines which agents to encode into a generated CI workflow.
@@ -963,14 +990,9 @@ func ResolveCIWorkflowAgents(
 
 // ResolveCICheck lets the repository override the global checker switch.
 func ResolveCICheck(repoCfg *RepoConfig, globalCfg *Config) bool {
-	var repoVal, globalVal *bool
-	if repoCfg != nil {
-		repoVal = repoCfg.CI.Check
-	}
-	if globalCfg != nil {
-		globalVal = &globalCfg.CI.Check
-	}
-	return resolveBool(false, repoVal, globalVal)
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.Check },
+		func(c *CIConfig) *bool { return &c.Check })
 }
 
 // ResolveCIReviewDefaultBranch reports whether the CI poller reviews commits
@@ -988,14 +1010,16 @@ func ResolveCIReviewDefaultBranch(repoCfg *RepoConfig, globalCfg *Config) bool {
 
 // ResolveCIRewrite lets the repository override the global rewrite switch.
 func ResolveCIRewrite(repoCfg *RepoConfig, globalCfg *Config) bool {
-	var repoVal, globalVal *bool
-	if repoCfg != nil {
-		repoVal = repoCfg.CI.Rewrite
-	}
-	if globalCfg != nil {
-		globalVal = &globalCfg.CI.Rewrite
-	}
-	return resolveBool(false, repoVal, globalVal)
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.Rewrite },
+		func(c *CIConfig) *bool { return &c.Rewrite })
+}
+
+// ResolveCILabel lets the repository override the global label switch.
+func ResolveCILabel(repoCfg *RepoConfig, globalCfg *Config) bool {
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.Label },
+		func(c *CIConfig) *bool { return &c.Label })
 }
 
 // ResolveCICommentMaxFindings resolves the display cap. A repository zero
@@ -1012,14 +1036,9 @@ func ResolveCICommentMaxFindings(repoCfg *RepoConfig, globalCfg *Config) int {
 
 // ResolveCICommentWhenClean resolves the display-clean publication policy.
 func ResolveCICommentWhenClean(repoCfg *RepoConfig, globalCfg *Config) bool {
-	var repoVal, globalVal *bool
-	if repoCfg != nil {
-		repoVal = repoCfg.CI.CommentWhenClean
-	}
-	if globalCfg != nil {
-		globalVal = globalCfg.CI.CommentWhenClean
-	}
-	return resolveBool(true, repoVal, globalVal)
+	return resolveCIBool(true, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.CommentWhenClean },
+		func(c *CIConfig) *bool { return c.CommentWhenClean })
 }
 
 // validateCICommentMaxFindings is shared by explicit validation and global
@@ -1051,8 +1070,7 @@ func validateCICommentMinConfidence(value *float64) error {
 
 // ResolveCICommentShowAll resolves the comment display override.
 func ResolveCICommentShowAll(repoCfg *RepoConfig, globalCfg *Config) bool {
-	if repoCfg != nil && repoCfg.CI.CommentShowAll != nil {
-		return *repoCfg.CI.CommentShowAll
-	}
-	return globalCfg != nil && globalCfg.CI.CommentShowAll
+	return resolveCIBool(false, repoCfg, globalCfg,
+		func(c *RepoCIConfig) *bool { return c.CommentShowAll },
+		func(c *CIConfig) *bool { return &c.CommentShowAll })
 }

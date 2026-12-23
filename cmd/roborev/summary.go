@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -104,15 +103,9 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon: %w", err)
 			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("daemon returned %s", resp.Status)
-			}
-
-			var summary storage.Summary
-			if err := json.UnmarshalRead(resp.Body, &summary); err != nil {
-				return fmt.Errorf("failed to parse response: %w", err)
+			summary, err := decodeDaemonResponse[storage.Summary](resp, "fetch summary")
+			if err != nil {
+				return err
 			}
 
 			if jsonOutput {
@@ -158,8 +151,8 @@ func printSummary(cmd *cobra.Command, s storage.Summary) {
 	// Overview
 	cmd.Println("Overview")
 	o := s.Overview
-	cmd.Printf("  Total: %d | Done: %d | Failed: %d | Canceled: %d | Queued: %d | Running: %d\n",
-		o.Total, o.Done+o.Applied+o.Rebased, o.Failed, o.Canceled, o.Queued, o.Running)
+	cmd.Printf("  Total: %d | Done: %d | Failed: %d | Canceled: %d | Skipped: %d | Queued: %d | Running: %d\n",
+		o.Total, o.Done+o.Applied+o.Rebased, o.Failed, o.Canceled, o.Skipped, o.Queued, o.Running)
 	if o.Applied > 0 || o.Rebased > 0 {
 		cmd.Printf("  Fix patches: %d applied, %d rebased\n", o.Applied, o.Rebased)
 	}

@@ -1,16 +1,11 @@
 package tui
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
 )
@@ -99,45 +94,4 @@ func TestTUIFindingsSplitWidth(t *testing.T) { //nolint:paralleltest // t.Setenv
 			assert.Contains(t, strings.Join(lines, "\n"), "H/M/L")
 		}
 	}
-}
-
-func TestTUIJobsRequestOptions(t *testing.T) {
-	t.Parallel()
-	queries := map[string]url.Values{}
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/jobs" {
-			key := "list"
-			switch {
-			case r.URL.Query().Get("panel_run") != "":
-				key = "panel"
-			case r.URL.Query().Get("job_type") == "fix":
-				key = "fix"
-			case r.URL.Query().Get("offset") != "":
-				key = "more"
-			}
-			queries[key] = r.URL.Query()
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []any{}, "has_more": false})
-	}))
-	defer ts.Close()
-
-	m := newModel(testEndpointFromURL(ts.URL), withExternalIODisabled())
-	_, ok := fetchJobsMessage(t, m).(jobsMsg)
-	require.True(t, ok)
-	m.jobs = []storage.ReviewJob{{ID: 1}}
-	_, ok = m.fetchMoreJobs()().(jobsMsg)
-	require.True(t, ok)
-	_, ok = m.fetchFixJobs()().(fixJobsMsg)
-	require.True(t, ok)
-	_, ok = m.fetchPanelMembers(testUUID("findings-panel"))().(panelMembersMsg)
-	require.True(t, ok)
-
-	assert.Equal(t, "true", queries["list"].Get("include_findings"))
-	assert.Equal(t, "true", queries["more"].Get("include_findings"))
-	assert.Equal(t, "true", queries["panel"].Get("include_findings"))
-	assert.Empty(t, queries["fix"].Get("include_findings"))
-	assert.Equal(t, "true", queries["more"].Get("omit_stats"))
-	assert.Equal(t, "true", queries["fix"].Get("omit_stats"))
-	assert.Empty(t, queries["list"].Get("omit_stats"))
 }

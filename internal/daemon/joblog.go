@@ -182,18 +182,6 @@ func openJobLogFile(jobID int64, flags int) (*os.File, error) {
 	return f, nil
 }
 
-// openJobLog creates the log directory and opens a log file for the
-// given job. Returns nil if the file cannot be created (logged, not
-// fatal — the review still runs without disk logging).
-func openJobLog(jobID int64) *os.File {
-	f, err := openJobLogFile(jobID, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
-	if err != nil {
-		log.Printf("Warning: cannot create job log file for job %d: %v", jobID, err)
-		return nil
-	}
-	return f
-}
-
 // CleanJobLogs removes log files older than maxAge and returns the
 // number of files removed.
 func CleanJobLogs(maxAge time.Duration) int {
@@ -227,12 +215,6 @@ func CleanJobLogs(maxAge time.Duration) int {
 		}
 	}
 	return removed
-}
-
-// ReadJobLog returns the contents of the log file for a job, or an
-// error if the file doesn't exist.
-func ReadJobLog(jobID int64) ([]byte, error) {
-	return os.ReadFile(JobLogPath(jobID))
 }
 
 // readNormalizedJobOutput returns the tail of a persisted job log in the same
@@ -302,26 +284,6 @@ func JobLogIsCurrentAttempt(jobID int64, startedAt *time.Time) (bool, error) {
 		return false, err
 	}
 	return !info.ModTime().Before(*startedAt), nil
-}
-
-// JobLogExists reports whether a log file exists for the given job.
-func JobLogExists(jobID int64) bool {
-	_, err := os.Stat(JobLogPath(jobID))
-	return err == nil
-}
-
-// ParseJobIDFromLogName extracts the job ID from a log file name
-// like "42.log". Returns 0, false if the name doesn't match.
-func ParseJobIDFromLogName(name string) (int64, bool) {
-	base, ok := strings.CutSuffix(name, ".log")
-	if !ok {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(base, 10, 64)
-	if err != nil || id <= 0 {
-		return 0, false
-	}
-	return id, true
 }
 
 type jobLogOpenMode int

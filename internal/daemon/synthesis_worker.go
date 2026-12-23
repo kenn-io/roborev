@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strings"
 
 	"go.kenn.io/roborev/internal/agent"
@@ -107,10 +108,18 @@ func (wp *WorkerPool) processSynthesisJob(
 		wp.checkAndCompleteSynthesis(ctx, workerID, job, synthesisResult{review: single, blocked: outcome.blocked}, doc, cfg.Check)
 	default:
 		if allMembersPassed(results, succeeded) && !anyRetainedFindings(succeeded) {
-			wp.completeSynthesisDocument(workerID, job, structuredreview.Document{
+			doc := structuredreview.Document{
 				SchemaVersion: structuredreview.SchemaVersion, Summary: "No issues found.",
 				Verdict: structuredreview.VerdictPass, Findings: []structuredreview.Finding{},
-			}, outcome)
+			}
+			// Member statistics credit a clean panel from its members alone,
+			// which a split member's skip would block. Name the reviews used.
+			if slices.ContainsFunc(results, func(r reviewpkg.ReviewResult) bool {
+				return isSplitMember(r.Status, r.SkipReason)
+			}) {
+				doc.SourceLabels = reviewpkg.SynthesisSourceLabels(succeeded)
+			}
+			wp.completeSynthesisDocument(workerID, job, doc, outcome)
 			return
 		}
 		// Combine and deduplicate via one agent call.
@@ -364,6 +373,8 @@ func reviewerStatusLine(results []reviewpkg.ReviewResult, labels []string) strin
 			status = "skipped (timeout)"
 		case reviewpkg.IsTransientFailure(r):
 			status = "skipped (unavailable)"
+		case reviewpkg.IsTooLargeFailure(r):
+			status = "failed (change too large to read)"
 		case r.Status == string(storage.JobStatusCanceled):
 			status = "canceled"
 		case r.Status == reviewpkg.ResultDone:
@@ -423,7 +434,9 @@ func allMembersPassed(
 	}
 	ignored := 0
 	for _, r := range results {
-		if r.AllowFailure && (r.Status == reviewpkg.ResultFailed || r.Status == "canceled") {
+		// A member split into smaller ranges is represented by those reviews.
+		if (r.AllowFailure && (r.Status == reviewpkg.ResultFailed || r.Status == "canceled")) ||
+			isSplitMember(r.Status, r.SkipReason) {
 			ignored++
 		}
 	}
@@ -775,15 +788,9 @@ func (wp *WorkerPool) runSynthesisAgent(
 	return doc, agentName, collected, nil
 }
 
-// configureSynthesisAgent resolves and configures the read-only synthesis agent,
-// returning the agent and its resolved name. Failures route through
-// failOrRetryAgent before returning the error.
-func (wp *WorkerPool) configureSynthesisAgent(
-	workerID string, job *storage.ReviewJob,
-) (agent.Agent, string, error) {
-	return wp.configureSynthesisAgentContext(context.Background(), workerID, job)
-}
-
+// configureSynthesisAgentContext resolves and configures the read-only
+// synthesis agent, returning the agent and its resolved name. Failures route
+// through failOrRetryAgentContext before returning the error.
 func (wp *WorkerPool) configureSynthesisAgentContext(
 	ctx context.Context, workerID string, job *storage.ReviewJob,
 ) (agent.Agent, string, error) {

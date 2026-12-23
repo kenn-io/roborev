@@ -28,9 +28,7 @@ func createRepoWithConfig(t *testing.T, configContent string) string {
 	t.Helper()
 	repoPath := t.TempDir()
 	if configContent != "" {
-		if err := os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(configContent), 0o644); err != nil {
-			require.NoError(t, err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".roborev.toml"), []byte(configContent), 0o644))
 	}
 	return repoPath
 }
@@ -459,21 +457,9 @@ func TestRunLabelFlag(t *testing.T) {
 		label       string
 		expectedRef string
 	}{
-		{
-			name:        "no label defaults to run",
-			label:       "",
-			expectedRef: "run",
-		},
-		{
-			name:        "custom label is used",
-			label:       "my-task",
-			expectedRef: "my-task",
-		},
-		{
-			name:        "analyze label",
-			label:       "analyze",
-			expectedRef: "analyze",
-		},
+		{name: "no label defaults to run", label: "", expectedRef: "run"},
+		{name: "custom label is used", label: "my-task", expectedRef: "my-task"},
+		{name: "analyze label", label: "analyze", expectedRef: "analyze"},
 	}
 
 	for _, tt := range tests {
@@ -554,6 +540,17 @@ func TestWaitForPromptJob(t *testing.T) {
 			name:        "job not found",
 			jobs:        []storage.ReviewJob{},
 			expectError: "not found",
+		},
+		{
+			// No review is served, so fetching one would fail the wait.
+			name:      "skipped job",
+			jobs:      []storage.ReviewJob{{ID: 123, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+			expectOut: []string{"Skipped: no changes"},
+		},
+		{
+			name:  "quiet mode skipped job",
+			jobs:  []storage.ReviewJob{{ID: 123, Status: storage.JobStatusSkipped, SkipReason: "no changes"}},
+			quiet: true,
 		},
 		{
 			name:      "quiet mode success",

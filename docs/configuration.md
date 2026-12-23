@@ -1322,8 +1322,11 @@ exclude_patterns = ["*.min.js", "dist/"]
 ```
 
 Patterns can be filenames, directory names (with trailing `/`), or glob patterns
-(including `**`). Both global and repo-level patterns are merged. User patterns
-are appended to the built-in exclusion list.
+(including `**`). A pattern with a trailing `/` that matches a parent folder,
+such as `vendor/` or `v*/`, also excludes git submodules inside it. To exclude
+only the submodule, use its exact path from the repo root, such as
+`vendor/dep/`; `dep/` or `vendor/d*/` won't match it. Both global and repo-level
+patterns are merged. User patterns are appended to the built-in exclusion list.
 
 A commit or range review whose changed files are all excluded is skipped with a
 "nothing to review" reason, without a verdict, because no reviewer saw any code.

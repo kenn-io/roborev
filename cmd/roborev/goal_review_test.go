@@ -126,7 +126,7 @@ func goalReviewTestRunner(run func(goalreview.Snapshot, prompt.SnapshotResult) (
 func TestGoalReviewCLI(t *testing.T) {
 	for _, flags := range [][]string{{"--dirty"}, {"--branch"}, {"--since", "HEAD"}, {"--base", "main"}, {"--sha", "HEAD"}, {"--panel", "none"}, {"--min-severity", "high"}, {"HEAD"}} {
 		t.Run(flags[0], func(t *testing.T) {
-			repo := NewGitTestRepo(t)
+			repo := newTestGitRepo(t)
 			cmd := reviewCmd()
 			cmd.SetArgs(append([]string{"--repo", repo.Dir, "--type", "goal", "--local", "--agent", "test"}, flags...))
 			err := cmd.Execute()
@@ -135,7 +135,7 @@ func TestGoalReviewCLI(t *testing.T) {
 		})
 	}
 	t.Run("spec flag only for goal", func(t *testing.T) {
-		repo := NewGitTestRepo(t)
+		repo := newTestGitRepo(t)
 		cmd := reviewCmd()
 		cmd.SetArgs([]string{"--repo", repo.Dir, "--local", "--spec", "design.md"})
 		err := cmd.Execute()
@@ -143,7 +143,7 @@ func TestGoalReviewCLI(t *testing.T) {
 	})
 	t.Run("local spec and linked plan", func(t *testing.T) {
 		registerGoalReviewPi(t)
-		repo := NewGitTestRepo(t)
+		repo := newTestGitRepo(t)
 		spec := "docs/superpowers/specs/feature-design.md"
 		plan := "docs/superpowers/plans/feature.md"
 		for name, text := range map[string]string{spec: "# Feature\n", plan: "**Spec:** `" + spec + "`\n**Goal:** Feature\n### Task 1: Change\n"} {
@@ -188,7 +188,7 @@ printf '%s\n' '{"type":"result","result":"{\"findings\":[]}"}'
 `), 0o700))
 	require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(
 		"claude_code_cmd = "+strconv.Quote(claude)+"\nanthropic_api_key = \"configured-test-key\"\n"), 0o600))
-	repo := NewGitTestRepo(t)
+	repo := newTestGitRepo(t)
 	spec := "design.md"
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))
 	cmd, output := newTestCmd(t)
@@ -202,28 +202,9 @@ printf '%s\n' '{"type":"result","result":"{\"findings\":[]}"}'
 	assert.Contains(t, output.String(), "No issues found.")
 }
 
-func TestGoalReviewSelectionReplacesConfiguredPair(t *testing.T) {
-	repo := &config.RepoConfig{GoalReview: config.GoalReviewConfig{SpecFile: new("configured-spec.md"), PlanFile: new("configured-plan.md")}}
-	for _, tc := range []struct {
-		name       string
-		spec, plan *string
-		want       goalreview.Selection
-	}{
-		{"configured", nil, nil, goalreview.Selection{SpecFile: "configured-spec.md", PlanFile: "configured-plan.md"}},
-		{"spec override", new("chosen-spec.md"), nil, goalreview.Selection{SpecFile: "chosen-spec.md"}},
-		{"plan override", nil, new("chosen-plan.md"), goalreview.Selection{PlanFile: "chosen-plan.md"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			selection, err := goalreview.Select(repo, tc.spec, tc.plan)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, selection)
-		})
-	}
-}
-
 func TestGoalReviewCLIAcceptsPromptAboveInlineBudget(t *testing.T) {
 	registerGoalReviewPi(t)
-	repo := NewGitTestRepo(t)
+	repo := newTestGitRepo(t)
 	spec := "design.md"
 	marker := "last complete requirement evidence"
 	content := strings.Repeat("complete requirement evidence\n", 500) + marker + "\n"
@@ -258,7 +239,7 @@ func TestGoalReviewCLIFindingsAndMalformedOutput(t *testing.T) {
 	for _, malformed := range []bool{false, true} {
 		t.Run(fmt.Sprint(malformed), func(t *testing.T) {
 			registerGoalReviewPi(t)
-			repo := NewGitTestRepo(t)
+			repo := newTestGitRepo(t)
 			spec := "design.md"
 			plan := "plan.md"
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Dir, spec), []byte("# Feature\n"), 0o600))

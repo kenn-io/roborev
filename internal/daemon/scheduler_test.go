@@ -48,13 +48,13 @@ func TestScheduledAnalysis(t *testing.T) {
 }
 
 func TestScheduledAnalysisRespectsRepositoryState(t *testing.T) {
-	for _, state := range []string{storage.RepoReviewsRemoved, storage.RepoReviewsPaused} {
-		t.Run(state, func(t *testing.T) {
+	for _, tc := range repositoryStateCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			state := tc.state
 			server, db, _ := newTestServer(t)
 			repo := testutil.NewGitRepo(t)
 			repo.CommitFile("a.go", "package a\n", "source")
-			_, err := db.GetOrCreateRepo(repo.Path())
-			require.NoError(t, err)
+			registered := registerStateTestRepo(t, db, repo, tc.remote)
 			require.NoError(t, os.WriteFile(filepath.Join(repo.Path(), ".roborev.toml"), []byte("analyze_agent = 'test'\n[schedule]\nenabled = true\ninterval = '1h'\ntypes = ['refactor']\n"), 0o644))
 			watcher := &analysisScheduler{server: server, lastRun: map[int64]time.Time{}}
 			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), state))
@@ -66,6 +66,11 @@ func TestScheduledAnalysisRespectsRepositoryState(t *testing.T) {
 				return
 			}
 			require.Empty(t, jobs)
+			// A removed repository is skipped before scheduling, so no
+			// refused work is queued for retry.
+			retry, err := db.AnalysisScheduleRetry(t.Context(), registered.ID)
+			require.NoError(t, err)
+			require.Empty(t, retry)
 			require.NoError(t, db.SetRepoReviewState(t.Context(), repo.Path(), ""))
 			watcher.poll(t.Context(), time.Now())
 			jobs, err = db.ListJobs("", "", 0, 0)
@@ -874,4 +879,36 @@ func partialClone(t *testing.T, source *testutil.TestRepo) string {
 	clone := filepath.Join(dir, "clone")
 	runGit(t, t.TempDir(), "clone", "--no-checkout", "--filter=blob:none", "file://"+source.Path(), clone)
 	return clone
+}
+
+type repositoryStateCase struct {
+	name   string
+	state  string
+	remote bool
+}
+
+func repositoryStateCases() []repositoryStateCase {
+	var cases []repositoryStateCase
+	for _, state := range []string{storage.RepoReviewsRemoved, storage.RepoReviewsPaused} {
+		cases = append(cases,
+			repositoryStateCase{name: state, state: state},
+			repositoryStateCase{name: state + "/remote", state: state, remote: true})
+	}
+	return cases
+}
+
+// registerStateTestRepo registers repo; with a remote its review state is
+// stored under the remote origin instead of the checkout path.
+func registerStateTestRepo(t *testing.T, db *storage.DB, repo *testutil.TestRepo, remote bool) storage.Repo {
+	t.Helper()
+	if remote {
+		repo.AddRemote("origin", "https://example.com/team/app.git")
+	}
+	identity, source := config.ResolveRepoIdentitySource(repo.Path(), nil)
+	registered, err := db.GetOrCreateRepo(repo.Path(), identity, source)
+	require.NoError(t, err)
+	if remote {
+		require.NotEqual(t, registered.RootPath, registered.ReviewOrigin())
+	}
+	return *registered
 }

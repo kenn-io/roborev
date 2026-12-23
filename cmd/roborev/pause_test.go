@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -35,48 +36,36 @@ func TestDaemonRunAppliesInitialPauseBeforeWorkers(t *testing.T) {
 	}
 }
 
-func TestPauseCmdPostsQueuePause(t *testing.T) {
-	var called bool
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.Method != http.MethodPost || r.URL.Path != "/api/queue/pause" {
-				return false
-			}
-			called = true
-			_ = json.NewEncoder(w).Encode(map[string]bool{"queue_paused": true})
-			return true
-		},
-	})
-	defer md.Close()
+func TestPauseAndUnpauseCmdsPostQueueState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cmd    func() *cobra.Command
+		paused bool
+		want   string
+	}{
+		{"pause", pauseCmd, true, "Queue paused"},
+		{"unpause", unpauseCmd, false, "Queue unpaused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var called bool
+			md := NewMockDaemon(t, MockRefineHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
+					if r.Method != http.MethodPost || r.URL.Path != "/api/queue/"+tc.name {
+						return false
+					}
+					called = true
+					_ = json.NewEncoder(w).Encode(map[string]bool{"queue_paused": tc.paused})
+					return true
+				},
+			})
+			defer md.Close()
 
-	output := captureStdout(t, func() {
-		cmd := pauseCmd()
-		require.NoError(t, cmd.Execute())
-	})
+			output := captureStdout(t, func() {
+				require.NoError(t, tc.cmd().Execute())
+			})
 
-	assert.True(t, called)
-	assert.Contains(t, output, "Queue paused")
-}
-
-func TestUnpauseCmdPostsQueueUnpause(t *testing.T) {
-	var called bool
-	md := NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			if r.Method != http.MethodPost || r.URL.Path != "/api/queue/unpause" {
-				return false
-			}
-			called = true
-			_ = json.NewEncoder(w).Encode(map[string]bool{"queue_paused": false})
-			return true
-		},
-	})
-	defer md.Close()
-
-	output := captureStdout(t, func() {
-		cmd := unpauseCmd()
-		require.NoError(t, cmd.Execute())
-	})
-
-	assert.True(t, called)
-	assert.Contains(t, output, "Queue unpaused")
+			assert.True(t, called)
+			assert.Contains(t, output, tc.want)
+		})
+	}
 }

@@ -3,12 +3,10 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,11 +20,7 @@ func createTestErrorLog(t *testing.T) (*ErrorLog, string) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "errors.log")
 	el, err := NewErrorLog(path)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "NewErrorLog failed: %v", err)
-	}
+	require.NoError(t, err, "NewErrorLog failed")
 	t.Cleanup(func() { el.Close() })
 	return el, path
 }
@@ -41,11 +35,7 @@ func TestNewErrorLog(t *testing.T) {
 	_, path := createTestErrorLog(t)
 
 	// Verify file was created
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Error log file was not created")
-	}
+	assert.FileExists(t, path, "Error log file was not created")
 }
 
 func TestErrorLogLog(t *testing.T) {
@@ -57,26 +47,14 @@ func TestErrorLogLog(t *testing.T) {
 
 	// Verify file content
 	content, err := os.ReadFile(path)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to read error log: %v", err)
-	}
+	require.NoError(t, err, "Failed to read error log")
 
 	var entry ErrorEntry
 	decoder := json.NewDecoder(bytes.NewReader(content))
-	if err := decoder.Decode(&entry); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to parse error entry: %v", err)
-	}
+	require.NoError(t, decoder.Decode(&entry))
 
 	// Verify no trailing data
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected EOF after first entry, got %v", err)
-	}
+	require.ErrorIs(t, decoder.Decode(&struct{}{}), io.EOF, "expected EOF after first entry")
 
 	entry.Timestamp = time.Time{} // Clear timestamp for comparison
 	expected := ErrorEntry{
@@ -85,11 +63,7 @@ func TestErrorLogLog(t *testing.T) {
 		Message:   "test error message",
 		JobID:     123,
 	}
-	if entry != expected {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected entry %+v, got %+v", expected, entry)
-	}
+	assert.Equal(t, expected, entry)
 }
 
 func TestErrorLogRecent(t *testing.T) {
@@ -102,24 +76,12 @@ func TestErrorLogRecent(t *testing.T) {
 
 	// Get recent errors - should be in reverse order (newest first)
 	recent := el.Recent()
-	if len(recent) != 5 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected 5 recent errors, got %d", len(recent))
-	}
+	require.Len(t, recent, 5, "Expected 5 recent errors, got %d", len(recent))
 
 	// First entry should be the most recent (error 5)
-	if !strings.Contains(recent[0].Message, "error 5") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected first error to be 'error 5', got %q", recent[0].Message)
-	}
+	assert.Contains(t, recent[0].Message, "error 5")
 	// Last entry should be the oldest (error 1)
-	if !strings.Contains(recent[4].Message, "error 1") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected last error to be 'error 1', got %q", recent[4].Message)
-	}
+	assert.Contains(t, recent[4].Message, "error 1")
 }
 
 func TestErrorLogRecentN(t *testing.T) {
@@ -129,20 +91,12 @@ func TestErrorLogRecentN(t *testing.T) {
 
 	// Get only 3 recent errors
 	recent := el.RecentN(3)
-	if len(recent) != 3 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected 3 recent errors, got %d", len(recent))
-	}
+	require.Len(t, recent, 3, "Expected 3 recent errors, got %d", len(recent))
 
 	// Should be 10, 9, 8
 	expectedIDs := []int64{10, 9, 8}
 	for i, entry := range recent {
-		if entry.JobID != expectedIDs[i] {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected index %d to be JobID %d, got %d", i, expectedIDs[i], entry.JobID)
-		}
+		assert.Equal(t, expectedIDs[i], entry.JobID)
 	}
 }
 
@@ -152,11 +106,7 @@ func TestErrorLogCount24h(t *testing.T) {
 	seedErrorLog(el, 5)
 
 	count := el.Count24h()
-	if count != 5 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected count 5, got %d", count)
-	}
+	assert.Equal(t, 5, count)
 }
 
 func TestErrorLogRingBuffer(t *testing.T) {
@@ -167,18 +117,10 @@ func TestErrorLogRingBuffer(t *testing.T) {
 
 	// Should only have the last MaxErrorLogEntries errors
 	recent := el.Recent()
-	if len(recent) != MaxErrorLogEntries {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected %d recent errors (ring buffer limit), got %d", MaxErrorLogEntries, len(recent))
-	}
+	assert.Len(t, recent, MaxErrorLogEntries, "Expected %d recent errors (ring buffer limit), got %d", MaxErrorLogEntries, len(recent))
 
 	// The oldest should be #51 (first 50 were evicted)
-	if recent[MaxErrorLogEntries-1].JobID != 51 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected oldest error to be #51, got #%d", recent[MaxErrorLogEntries-1].JobID)
-	}
+	assert.Equal(t, int64(51), recent[MaxErrorLogEntries-1].JobID)
 }
 
 func TestErrorLogConcurrency(t *testing.T) {
@@ -213,9 +155,5 @@ func TestErrorLogConcurrency(t *testing.T) {
 
 	// Should have MaxErrorLogEntries entries
 	recent := el.Recent()
-	if len(recent) != MaxErrorLogEntries {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected %d entries, got %d", MaxErrorLogEntries, len(recent))
-	}
+	assert.Len(t, recent, MaxErrorLogEntries, "Expected %d entries, got %d", MaxErrorLogEntries, len(recent))
 }

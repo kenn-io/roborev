@@ -66,21 +66,13 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 	}()
 
 	// Wait for daemon to start (check if DB file is created)
-	if !waitFor(t, 5*time.Second, func() bool {
+	require.True(t, waitFor(t, 5*time.Second, func() bool {
 		_, err := os.Stat(dbPath)
 		return err == nil
-	}) {
-		require.Condition(t, func() bool {
-			return false
-		}, "timed out waiting for database creation")
-	}
+	}), "timed out waiting for database creation")
 
 	// Verify DB was created (redundant with waitFor success, but keeps original intent)
-	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected database to be created")
-	}
+	require.FileExists(t, dbPath, "expected database to be created")
 
 	// Check that daemon didn't exit early with an error
 	select {
@@ -111,11 +103,7 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 	select {
 	case <-errCh:
 		// Daemon exited - good
-		if !cleanupCalled {
-			assert.Condition(t, func() bool {
-				return false
-			}, "expected signal.Stop (cleanup) to be called")
-		}
+		assert.True(t, cleanupCalled, "expected signal.Stop (cleanup) to be called")
 	case <-time.After(10 * time.Second):
 		require.Condition(t, func() bool {
 			return false
@@ -135,11 +123,7 @@ func setupTestDaemon(t *testing.T) (string, string) {
 	t.Setenv("ROBOREV_DATA_DIR", tmpDir)
 
 	// Write minimal config
-	if err := os.WriteFile(configPath, []byte(`max_workers = 1`), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "write config: %v", err)
-	}
+	require.NoError(t, os.WriteFile(configPath, []byte(`max_workers = 1`), 0o644), "write config")
 
 	return dbPath, configPath
 }
@@ -184,11 +168,8 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	// Use "." since we are in cmd/roborev package. The built daemon runs in a
 	// subprocess, so compile kit's test telemetry disable tag into that binary.
 	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to build test binary: %v\n%s", err, out)
-	}
+	out, err := buildCmd.CombinedOutput()
+	require.NoError(t, err, "failed to build test binary:\n%s", out)
 
 	// 2. Start daemon in subprocess
 	// Use an ephemeral port (0) to avoid conflicts
@@ -206,11 +187,7 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	cmd.Stdout = outputBuffer
 	cmd.Stderr = outputBuffer
 
-	if err := cmd.Start(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to start daemon: %v", err)
-	}
+	require.NoError(t, cmd.Start(), "failed to start daemon")
 
 	// Ensure cleanup in case of failure
 	done := make(chan error, 1)
@@ -246,11 +223,7 @@ func TestDaemonShutdownBySignal(t *testing.T) {
 	}
 
 	// 4. Send SIGINT
-	if err := cmd.Process.Signal(os.Interrupt); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to send SIGINT: %v", err)
-	}
+	require.NoError(t, cmd.Process.Signal(os.Interrupt), "failed to send SIGINT")
 
 	// 5. Wait for exit
 

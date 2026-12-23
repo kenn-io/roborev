@@ -16,7 +16,6 @@ import (
 func setupDBAndRepo(t *testing.T, name string) (*DB, *Repo) {
 	t.Helper()
 	db := openTestDB(t)
-	t.Cleanup(func() { db.Close() })
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), name))
 	return db, repo
 }
@@ -25,9 +24,7 @@ func setupDBAndRepo(t *testing.T, name string) (*DB, *Repo) {
 func completeTestJob(t *testing.T, db *DB, jobID int64, output string) {
 	t.Helper()
 	claimJob(t, db, "worker-1")
-	if err := completeReviewFixture(db, jobID, "codex", "prompt", output); err != nil {
-		require.NoError(t, err, "CompleteJob failed: %v")
-	}
+	require.NoError(t, completeReviewFixture(db, jobID, "codex", "prompt", output), "CompleteJob failed")
 }
 
 func TestEnqueuePromptJob(t *testing.T) {
@@ -312,7 +309,6 @@ func TestRenameRepo(t *testing.T) {
 func TestListReposWithReviewCountsIncludesIdentity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	identity := "https://github.com/test/renamed-repo.git"
 	repo, err := db.GetOrCreateRepo(
@@ -364,7 +360,6 @@ func TestMoveRepo(t *testing.T) {
 
 	t.Run("preserves the source of an unchanged identity", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		repo, err := db.GetOrCreateRepo(t.TempDir(), "git@example.com:org/project.git", "remote")
 		require.NoError(t, err)
 		require.NoError(t, db.MoveRepo(repo.ID, t.TempDir(), repo.Identity))
@@ -398,7 +393,6 @@ func TestMoveRepo(t *testing.T) {
 
 	t.Run("returns ErrRepoPathConflict when another repo has the target path", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { db.Close() })
 
 		repoA := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
 		repoB := createRepo(t, db, filepath.Join(t.TempDir(), "repo-b"))
@@ -414,7 +408,6 @@ func TestMoveRepo(t *testing.T) {
 
 	t.Run("returns ErrRepoPathConflict for normalized Windows target path", func(t *testing.T) {
 		db := openTestDB(t)
-		t.Cleanup(func() { db.Close() })
 
 		repoA := createRepo(t, db, filepath.Join(t.TempDir(), "repo-a"))
 		_, err := db.ExecContext(t.Context(),
@@ -450,7 +443,6 @@ func TestRepoReviewStateLifecycle(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
 			db := openTestDB(t)
-			defer db.Close()
 			ctx := t.Context()
 			source := createRepo(t, db, filepath.Join(t.TempDir(), "source"))
 			require.NoError(t, db.SetRepoReviewState(ctx, source.RootPath, RepoReviewsPaused))
@@ -478,7 +470,6 @@ func TestRepoReviewStateLifecycle(t *testing.T) {
 func TestListRepos(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("empty database", func(t *testing.T) {
 		repos, err := db.ListRepos()
@@ -542,41 +533,18 @@ func TestGetRepoByName(t *testing.T) {
 	})
 }
 
-func TestFindRepo(t *testing.T) {
+func TestGetRepoByPathParsesCreatedAt(t *testing.T) {
 	t.Parallel()
 	// SQLite CURRENT_TIMESTAMP has 1-second UTC resolution.
 	before := time.Now().UTC().Truncate(time.Second)
-	db, repo := setupDBAndRepo(t, "findrepo-test")
+	db, repo := setupDBAndRepo(t, "created-at-test")
 	after := time.Now().UTC()
-	initialPath := repo.RootPath
 
-	t.Run("find by path", func(t *testing.T) {
-		found, err := db.FindRepo(initialPath)
-		require.NoError(t, err, "FindRepo by path failed: %v")
-
-		assert.Equal(t, found.ID, repo.ID)
-	})
-
-	t.Run("find by name", func(t *testing.T) {
-		found, err := db.FindRepo("findrepo-test")
-		require.NoError(t, err, "FindRepo by name failed: %v")
-
-		assert.Equal(t, found.ID, repo.ID)
-	})
-
-	t.Run("created_at is populated", func(t *testing.T) {
-		found, err := db.FindRepo(initialPath)
-		require.NoError(t, err, "FindRepo failed: %v")
-
-		assert.False(t, found.CreatedAt.IsZero(), "CreatedAt should not be zero (SQLite CURRENT_TIMESTAMP must be parsed)")
-		assert.False(t, found.CreatedAt.Before(before), "CreatedAt %v should not predate repo creation %v", found.CreatedAt, before)
-		assert.False(t, found.CreatedAt.After(after), "CreatedAt %v should not postdate repo creation %v", found.CreatedAt, after)
-	})
-
-	t.Run("not found", func(t *testing.T) {
-		_, err := db.FindRepo("nonexistent")
-		require.Error(t, err)
-	})
+	found, err := db.GetRepoByPath(repo.RootPath)
+	require.NoError(t, err)
+	assert.False(t, found.CreatedAt.IsZero(), "CreatedAt should not be zero (SQLite CURRENT_TIMESTAMP must be parsed)")
+	assert.False(t, found.CreatedAt.Before(before), "CreatedAt %v should not predate repo creation %v", found.CreatedAt, before)
+	assert.False(t, found.CreatedAt.After(after), "CreatedAt %v should not postdate repo creation %v", found.CreatedAt, after)
 }
 
 func TestGetRepoStats(t *testing.T) {
@@ -654,9 +622,7 @@ func TestGetRepoStats(t *testing.T) {
 		review, err := db.GetReviewByJobID(job1.ID)
 		require.NoError(t, err, "GetReviewByJobID failed: %v")
 
-		if err := db.MarkReviewClosed(review.ID, true); err != nil {
-			require.NoError(t, err, "MarkReviewClosed failed: %v")
-		}
+		require.NoError(t, db.MarkReviewClosed(review.ID, true), "MarkReviewClosed failed")
 
 		// Create a second job that will be open
 		commit2 := createCommit(t, db, repo.ID, "stats-sha2")
@@ -674,7 +640,6 @@ func TestGetRepoStats(t *testing.T) {
 
 	t.Run("nonexistent repo", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 		_, err := db.GetRepoStats(99999)
 		require.Error(t, err)
 	})
@@ -823,7 +788,6 @@ func TestDeleteRepo(t *testing.T) {
 
 	t.Run("delete nonexistent repo", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		err := db.DeleteRepo(99999, false)
 		require.Error(t, err)
@@ -835,7 +799,6 @@ func TestMergeRepos(t *testing.T) {
 	t.Parallel()
 	t.Run("merge repos moves jobs", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-target"))
@@ -879,7 +842,6 @@ func TestMergeRepos(t *testing.T) {
 
 	t.Run("merge empty source", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-empty-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-empty-target"))
@@ -896,7 +858,6 @@ func TestMergeRepos(t *testing.T) {
 
 	t.Run("merge moves commits to target", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-commits-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-commits-target"))
@@ -928,7 +889,6 @@ func TestMergeRepos(t *testing.T) {
 
 	t.Run("merge preserves source snoozes and later conflict deadline", func(t *testing.T) {
 		db := openTestDB(t)
-		defer db.Close()
 
 		source := createRepo(t, db, filepath.Join(t.TempDir(), "merge-snooze-source"))
 		target := createRepo(t, db, filepath.Join(t.TempDir(), "merge-snooze-target"))
@@ -1215,9 +1175,7 @@ func TestRetriedReviewJobNotRoutedAsPromptJob(t *testing.T) {
 			claimed := claimJob(t, db, "worker-1")
 
 			if tt.manuallySavePrompt {
-				if err := db.SaveJobPrompt(claimed.ID, "Saved prompt..."); err != nil {
-					require.NoError(t, err, "SaveJobPrompt failed: %v")
-				}
+				require.NoError(t, db.SaveJobPrompt(claimed.ID, "Saved prompt..."), "SaveJobPrompt failed")
 			}
 
 			retried, err := db.RetryJob(claimed.ID, "", 3, 0)
@@ -1235,7 +1193,6 @@ func TestRetriedReviewJobNotRoutedAsPromptJob(t *testing.T) {
 func TestRepoNameAmbiguity(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	root := t.TempDir()
 	var repos []*Repo
 	for _, checkout := range []string{"z-checkout", "a-checkout", "m-checkout"} {
@@ -1245,24 +1202,19 @@ func TestRepoNameAmbiguity(t *testing.T) {
 		repos = append(repos, repo)
 	}
 
-	for _, lookup := range []func(string) (*Repo, error){db.GetRepoByName, db.FindRepo} {
-		found, err := lookup("widgets")
-		require.Error(t, err)
-		assert.Nil(t, found)
-		ambiguity, ok := errors.AsType[*AmbiguousRepoNameError](err)
-		require.True(t, ok)
-		assert.Equal(t, []string{repos[1].RootPath, repos[2].RootPath, repos[0].RootPath}, ambiguity.Paths)
-		assert.Contains(t, err.Error(), "ambiguous")
-		assert.Contains(t, err.Error(), "use a repository path")
-		for _, repo := range repos {
-			assert.Contains(t, err.Error(), repo.RootPath)
-		}
-		assert.Less(t, strings.Index(err.Error(), repos[1].RootPath), strings.Index(err.Error(), repos[2].RootPath))
-		assert.Less(t, strings.Index(err.Error(), repos[2].RootPath), strings.Index(err.Error(), repos[0].RootPath))
+	found, err := db.GetRepoByName("widgets")
+	require.Error(t, err)
+	assert.Nil(t, found)
+	ambiguity, ok := errors.AsType[*AmbiguousRepoNameError](err)
+	require.True(t, ok)
+	assert.Equal(t, []string{repos[1].RootPath, repos[2].RootPath, repos[0].RootPath}, ambiguity.Paths)
+	assert.Contains(t, err.Error(), "ambiguous")
+	assert.Contains(t, err.Error(), "use a repository path")
+	for _, repo := range repos {
+		assert.Contains(t, err.Error(), repo.RootPath)
 	}
-	found, err := db.FindRepo(repos[0].RootPath)
-	require.NoError(t, err)
-	assert.Equal(t, repos[0].ID, found.ID)
+	assert.Less(t, strings.Index(err.Error(), repos[1].RootPath), strings.Index(err.Error(), repos[2].RootPath))
+	assert.Less(t, strings.Index(err.Error(), repos[2].RootPath), strings.Index(err.Error(), repos[0].RootPath))
 
 	for _, newName := range []string{"friendly", "widgets"} {
 		renamed, err := db.RenameRepoByName("widgets", newName)
@@ -1337,7 +1289,6 @@ func TestRepoReviewCountsMatchExport(t *testing.T) {
 func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ctx := t.Context()
 	var clones []int64
 	for _, remote := range []string{"https://example.com/org/widgets.git", "git@example.com:org/widgets", "ssh://git@EXAMPLE.com:22/org/widgets.git"} {
@@ -1371,7 +1322,6 @@ func TestReviewHistorySeparatesCheckoutState(t *testing.T) {
 func TestRemoteHistoryIsSeparateFromIdenticalExplicitID(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ctx := t.Context()
 	const origin = "http://example.com/team/project.git"
 	legacy, err := db.GetOrCreateRepoByIdentity(origin, "")

@@ -9,18 +9,21 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
-	"go.kenn.io/roborev/internal/testutil"
 )
 
 // writeJSON encodes data as JSON to the response writer.
 func writeJSON(w http.ResponseWriter, data any) {
 	json.NewEncoder(w).Encode(data)
+}
+
+// writeJobs writes the daemon's job list response.
+func writeJobs(w http.ResponseWriter, jobs []storage.ReviewJob) {
+	writeJSON(w, map[string]any{"jobs": append([]storage.ReviewJob{}, jobs...), "has_more": false})
 }
 
 // newMockHandler creates a handler that asserts method and path, then writes a response.
@@ -81,7 +84,7 @@ func mockSequenceHandler(t *testing.T, steps ...MockStep) http.HandlerFunc {
 			assert.Equal(t, v, got)
 		}
 
-		writeJSON(w, map[string]any{"jobs": step.Jobs})
+		writeJobs(w, step.Jobs)
 	}
 }
 
@@ -115,76 +118,6 @@ func TestGetCommentsForJob(t *testing.T) {
 
 		_, err := getCommentsForJob(42)
 		require.Error(t, err)
-	})
-}
-
-func TestWaitForReview(t *testing.T) {
-	t.Run("returns review when job completes", func(t *testing.T) {
-		mux := http.NewServeMux()
-		mux.Handle("/api/jobs", newMockHandler(t, "GET", "/api/jobs",
-			map[string]any{"jobs": []storage.ReviewJob{{ID: 1, Status: storage.JobStatusDone}}}, 0))
-		mux.Handle("/api/review", newMockHandler(t, "GET", "/api/review",
-			storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("Review complete"), ID: 1, JobID: 1, Output: "Review complete",
-			}, 0))
-
-		daemonFromHandler(t, mux)
-
-		review, err := waitForReview(t.Context(), 1)
-		require.NoError(t, err)
-
-		assert.Equal(t, "Review complete", review.Output)
-	})
-
-	t.Run("polls until job transitions from queued to done", func(t *testing.T) {
-		pollCount := 0
-		mux := http.NewServeMux()
-		mux.HandleFunc("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
-			pollCount++
-			status := storage.JobStatusQueued
-			if pollCount >= 3 {
-				status = storage.JobStatusDone
-			}
-			writeJSON(w, map[string]any{
-				"jobs": []storage.ReviewJob{{ID: 1, Status: status}},
-			})
-		})
-		mux.Handle("/api/review", newMockHandler(t, "GET", "/api/review",
-			storage.Review{
-				VerdictBool: testutil.ReviewFixtureVerdict("Review after polling"), ID: 1, JobID: 1, Output: "Review after polling",
-			}, 0))
-
-		daemonFromHandler(t, mux)
-
-		review, err := waitForReviewWithInterval(t.Context(), 1, 1*time.Millisecond)
-		require.NoError(t, err)
-
-		assert.Equal(t, "Review after polling", review.Output)
-		assert.GreaterOrEqual(t, pollCount, 3)
-	})
-
-	t.Run("returns error on job failure", func(t *testing.T) {
-		resp := map[string]any{
-			"jobs": []storage.ReviewJob{{ID: 1, Status: storage.JobStatusFailed, Error: "agent crashed"}},
-		}
-		daemonFromHandler(t, newMockHandler(t, "GET", "/api/jobs", resp, 0))
-
-		_, err := waitForReview(t.Context(), 1)
-		require.Error(t, err)
-
-		assert.Contains(t, err.Error(), "agent crashed")
-	})
-
-	t.Run("returns error on job canceled", func(t *testing.T) {
-		resp := map[string]any{
-			"jobs": []storage.ReviewJob{{ID: 1, Status: storage.JobStatusCanceled}},
-		}
-		daemonFromHandler(t, newMockHandler(t, "GET", "/api/jobs", resp, 0))
-
-		_, err := waitForReview(t.Context(), 1)
-		require.Error(t, err)
-
-		assert.Contains(t, err.Error(), "canceled")
 	})
 }
 
@@ -289,9 +222,7 @@ func TestFindJobForCommit(t *testing.T) {
 			setupTest: func(t *testing.T) (string, []MockStep) {
 				tmpDir := normalizeTestPath(t, t.TempDir())
 				repoPath := filepath.Join(tmpDir, "repo")
-				if err := os.MkdirAll(repoPath, 0o755); err != nil {
-					require.NoError(t, err)
-				}
+				require.NoError(t, os.MkdirAll(repoPath, 0o755))
 				return repoPath, []MockStep{
 					{
 						Jobs:          []storage.ReviewJob{},

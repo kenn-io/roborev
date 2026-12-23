@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,10 +32,7 @@ func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-metrics" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal(http.MethodGet, r.Method)
 			switch len(calls) {
@@ -52,8 +51,7 @@ func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 			default:
 				http.Error(w, "too many calls", http.StatusInternalServerError)
 			}
-			return true
-		},
+		}},
 	})
 
 	output := runExportCmd(t, "ci-metrics", "--since", "2026-07-01")
@@ -66,20 +64,40 @@ func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 	assert.Equal(false, doc["truncated"])
 }
 
+func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
+	var daemonHit atomic.Bool
+	NewMockDaemon(t, MockRefineHooks{
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
+			daemonHit.Store(true)
+			writeCIMetricsTestPage(t, w, false, new("cursor-1"), []map[string]any{})
+		}},
+	})
+
+	for _, args := range [][]string{{"--cursor", ""}, {"--cursor="}} {
+		var out, diagnostics bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&diagnostics)
+
+		code := executeCLI(root, append([]string{"export", "ci-metrics"}, args...))
+
+		assert.Equal(t, 1, code)
+		assert.Contains(t, diagnostics.String(), "invalid export cursor")
+		assert.Empty(t, out.String())
+	}
+	assert.False(t, daemonHit.Load(), "empty cursor reached the daemon")
+}
+
 func TestExportCIMetricsCmdLegacyFlagSetsQueryParam(t *testing.T) {
 	assert := assert.New(t)
 	var sawLegacy string
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-metrics" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			sawLegacy = r.URL.Query().Get("legacy")
 			writeCIMetricsTestPage(t, w, false, nil, []map[string]any{
 				{"github_repo": "o/r", "pr_number": 1, "head_sha": "a", "outcome": "legacy_review", "jobs": []any{}},
 			})
-			return true
-		},
+		}},
 	})
 
 	runExportCmd(t, "ci-metrics", "--legacy")
@@ -92,17 +110,13 @@ func TestExportCIMetricsCmdWithoutLegacyFlagOmitsQueryParam(t *testing.T) {
 	var sawLegacy string
 	sawParam := false
 	NewMockDaemon(t, MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, state *mockRefineState) bool {
-			if r.URL.Path != "/api/export/ci-metrics" {
-				return false
-			}
+		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			sawParam = r.URL.Query().Has("legacy")
 			sawLegacy = r.URL.Query().Get("legacy")
 			writeCIMetricsTestPage(t, w, false, nil, []map[string]any{
 				{"github_repo": "o/r", "pr_number": 1, "head_sha": "a", "outcome": "review_posted", "jobs": []any{}},
 			})
-			return true
-		},
+		}},
 	})
 
 	runExportCmd(t, "ci-metrics")

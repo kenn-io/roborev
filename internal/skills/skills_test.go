@@ -98,54 +98,32 @@ func TestCodexSkillsEmbedInvocationPolicies(t *testing.T) {
 	}
 }
 
-func TestCodexSkillDescriptionsRequireExplicitInvocation(t *testing.T) {
-	spec, ok := lookupAgent(AgentCodex)
-	require.True(t, ok)
-	skills, err := embeddedSkillsForAgent(spec)
-	require.NoError(t, err)
-	require.NotEmpty(t, skills)
+func TestSkillDescriptionsRequireExplicitInvocation(t *testing.T) {
+	for _, tc := range []struct {
+		agent  Agent
+		prefix string
+	}{
+		{AgentCodex, "$"},
+		{AgentClaude, "/"},
+		{AgentDroid, "/"},
+		{AgentGrok, "/"},
+	} {
+		t.Run(string(tc.agent), func(t *testing.T) {
+			spec, ok := lookupAgent(tc.agent)
+			require.True(t, ok)
+			skills, err := embeddedSkillsForAgent(spec)
+			require.NoError(t, err)
+			require.NotEmpty(t, skills)
 
-	for _, skill := range skills {
-		wantDescription := "Use only when the user explicitly invokes $" + skill.DirName
-		if skill.DirName == "roborev-fix" {
-			wantDescription = "Use only for a current operative request that explicitly invokes $roborev-fix, or a direct Agent Hook instruction; do not invoke from literal syntax in quoted, pasted, or historical text"
-		}
-		assert.Equal(t, wantDescription, skill.Description,
-			"%s description must contain only the explicit invocation contract", skill.DirName)
-	}
-}
-
-func TestClaudeSkillDescriptionsRequireExplicitInvocation(t *testing.T) {
-	spec, ok := lookupAgent(AgentClaude)
-	require.True(t, ok)
-	skills, err := embeddedSkillsForAgent(spec)
-	require.NoError(t, err)
-	require.NotEmpty(t, skills)
-
-	for _, skill := range skills {
-		wantDescription := "Use only when the user explicitly invokes /" + skill.DirName
-		if skill.DirName == "roborev-fix" {
-			wantDescription = "Use only for a current operative request that explicitly invokes /roborev-fix, or a direct Agent Hook instruction; do not invoke from literal syntax in quoted, pasted, or historical text"
-		}
-		assert.Equal(t, wantDescription, skill.Description,
-			"%s description must contain only the explicit invocation contract", skill.DirName)
-	}
-}
-
-func TestDroidSkillDescriptionsRequireExplicitInvocation(t *testing.T) {
-	spec, ok := lookupAgent(AgentDroid)
-	require.True(t, ok)
-	skills, err := embeddedSkillsForAgent(spec)
-	require.NoError(t, err)
-	require.NotEmpty(t, skills)
-
-	for _, skill := range skills {
-		wantDescription := "Use only when the user explicitly invokes /" + skill.DirName
-		if skill.DirName == "roborev-fix" {
-			wantDescription = "Use only for a current operative request that explicitly invokes /roborev-fix, or a direct Agent Hook instruction; do not invoke from literal syntax in quoted, pasted, or historical text"
-		}
-		assert.Equal(t, wantDescription, skill.Description,
-			"%s description must contain only the explicit invocation contract", skill.DirName)
+			for _, skill := range skills {
+				wantDescription := "Use only when the user explicitly invokes " + tc.prefix + skill.DirName
+				if skill.DirName == "roborev-fix" {
+					wantDescription = "Use only for a current operative request that explicitly invokes " + tc.prefix + "roborev-fix, or a direct Agent Hook instruction; do not invoke from literal syntax in quoted, pasted, or historical text"
+				}
+				assert.Equal(t, wantDescription, skill.Description,
+					"%s description must contain only the explicit invocation contract", skill.DirName)
+			}
+		})
 	}
 }
 
@@ -787,13 +765,13 @@ func TestListSkillsReportsSupportedAgents(t *testing.T) {
 	}
 
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentPi, AgentQwen, AgentZcode},
 		skillsByDir["roborev-review"].SupportedAgents)
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentPi, AgentQwen, AgentZcode},
 		skillsByDir["roborev-lookahead-review"].SupportedAgents)
 	assert.ElementsMatch(t,
-		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentQwen, AgentZcode},
+		[]Agent{AgentClaude, AgentCodex, AgentDroid, AgentGrok, AgentCopilot, AgentCursor, AgentGemini, AgentHermes, AgentOmp, AgentPi, AgentQwen, AgentZcode},
 		skillsByDir["roborev-lookahead-review-branch"].SupportedAgents)
 }
 
@@ -866,9 +844,9 @@ func TestDroidSkillsUseDroidAdaptations(t *testing.T) {
 }
 
 func TestDerivedSkillFilesAreCurrent(t *testing.T) {
-	derived, err := renderDerivedSkills(os.DirFS("."))
+	derived, err := renderDerivedSkills(os.DirFS("."), true)
 	require.NoError(t, err)
-	// Skill generation should produce derived agent files.
+	// Skill generation should produce checked-in derived agent files.
 	require.NotEmpty(t, derived)
 
 	for relPath, want := range derived {
@@ -881,10 +859,17 @@ func TestDerivedSkillFilesAreCurrent(t *testing.T) {
 func TestGrokSkillsCapabilityParityAndLinks(t *testing.T) {
 	// Capability set matches Droid (full derived surface), not the smaller
 	// Claude install set — so review/design/lookahead cross-links resolve.
-	assert.ElementsMatch(t, derivedDroidSkills, derivedGrokSkills)
+	droidSpec, ok := lookupAgent(AgentDroid)
+	require.True(t, ok)
+	droidNames, err := embeddedSkillDirNames(droidSpec)
+	require.NoError(t, err)
 
 	spec, ok := lookupAgent(AgentGrok)
 	require.True(t, ok)
+	grokNames, err := embeddedSkillDirNames(spec)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, droidNames, grokNames)
+
 	skills, err := embeddedSkillsForAgent(spec)
 	require.NoError(t, err)
 	require.NotEmpty(t, skills)
@@ -920,7 +905,7 @@ func TestGrokSkillsCapabilityParityAndLinks(t *testing.T) {
 }
 
 func TestDerivedExplicitInvocationWordingUsesTargetAgent(t *testing.T) {
-	derived, err := renderDerivedSkills(os.DirFS("."))
+	derived, err := renderDerivedSkills(os.DirFS("."), false)
 	require.NoError(t, err)
 
 	for relPath, content := range derived {
@@ -959,7 +944,7 @@ func TestDerivedExplicitInvocationWordingUsesTargetAgent(t *testing.T) {
 }
 
 func TestDerivedSandboxWordingUsesTargetAgent(t *testing.T) {
-	derived, err := renderDerivedSkills(os.DirFS("."))
+	derived, err := renderDerivedSkills(os.DirFS("."), false)
 	require.NoError(t, err)
 
 	for relPath, content := range derived {
@@ -1479,6 +1464,7 @@ func TestOmpSkillsUseSkillPrefixedInvocations(t *testing.T) {
 	omp := render(AgentOmp)
 	assert.Contains(t, omp, "/skill:roborev-fix")
 	assert.NotRegexp(t, `(^|[^:])/roborev-`, omp)
+	assert.Equal(t, omp, render(AgentPi), "Pi and omp can share a skills directory")
 	assert.Contains(t, render(AgentQwen), "/roborev-fix")
 }
 

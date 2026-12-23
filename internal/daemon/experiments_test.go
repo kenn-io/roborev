@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json/v2"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -33,14 +32,12 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 
 	repo := testutil.NewGitRepo(t)
 	repo.CommitFile("review.go", "package review\n", "add review")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repo.Path(),
 		GitRef:   "HEAD",
 		Branch:   "feature/experiment",
 		Agent:    "test",
-	})
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	}))
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 
 	var job storage.ReviewJob
@@ -66,15 +63,13 @@ func TestEnqueueSingleReviewPersistsExperiment(t *testing.T) {
 	assert.True(t, settings.BinaryEvidence)
 
 	repo.CommitFile("review.go", "package review\n\nfunc changed() {}\n", "change review")
-	req = testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	recorder = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath:    repo.Path(),
 		GitRef:      "HEAD",
 		Branch:      "feature/experiment",
 		Agent:       "test",
 		MinSeverity: "low",
-	})
-	recorder = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	}))
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 	testutil.DecodeJSON(t, recorder, &job)
 	assert.Equal(t, "low", job.MinSeverity)
@@ -297,7 +292,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	ratio := 1.0
 	cfg := server.configWatcher.Config()
 	// Pair review_model with the job's agent so the experiment model applies.
-	cfg.ReviewAgent = "test"
+	cfg.ReviewAgent = "codex"
 	cfg.Experiments = map[string]config.ExperimentDefinition{
 		"frozen-plan-v1": {
 			Enabled: &enabled, Ratio: &ratio,
@@ -316,7 +311,7 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	repo.CommitFile("review.go", "package review\n", "add review")
 	job := enqueueViaHTTP(t, server, EnqueueRequest{
 		RepoPath: repo.Path(), GitRef: "HEAD", Branch: "feature/frozen-rerun",
-		Agent: "test", Provider: "openai", Panel: config.PanelNone,
+		Agent: "codex", Provider: "openai", Panel: config.PanelNone,
 	})
 	require.Len(t, job.Experiments, 1)
 	frozenExperiments := job.Experiments
@@ -343,15 +338,13 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	cfg.ReviewBackupAgent = ""
 	cfg.ReviewBackupModel = ""
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 	rerun, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
-	assert.Equal(t, "test", rerun.Agent)
+	assert.Equal(t, "codex", rerun.Agent)
 	assert.Equal(t, "frozen-model", rerun.Model)
 	assert.Equal(t, "openai", rerun.Provider)
 	assert.Equal(t, "high", rerun.Reasoning)

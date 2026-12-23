@@ -160,6 +160,8 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*Re
 			)
 		}
 	}
+	// A split member reruns as the configured member, not as its parts.
+	members = configuredPanelMembers(members)
 	source, err := s.panelRerunSource(job)
 	if err != nil {
 		return nil, huma.Error500InternalServerError(

@@ -17,6 +17,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 // TestRepo encapsulates a temporary git repository for tests.
@@ -45,8 +47,9 @@ var (
 
 // templateFor returns the path to a cached template repository for key,
 // building it once via build the first time it is requested. The template
-// persists for the process lifetime (the OS reclaims the temp dir); it is only
-// ever read from after creation, so concurrent callers safely share it.
+// persists until the package's tests finish, when testenv.RunIsolatedMain
+// removes it; it is only ever read from after creation, so concurrent callers
+// safely share it.
 func templateFor(key string, build func(dir string)) string {
 	templateMu.Lock()
 	defer templateMu.Unlock()
@@ -57,6 +60,7 @@ func templateFor(key string, build func(dir string)) string {
 	if err != nil {
 		panic("testutil: create template dir: " + err.Error())
 	}
+	testenv.RemoveAfterMain(dir)
 	build(dir)
 	templateDirs[key] = dir
 	return dir
@@ -184,16 +188,23 @@ func NewTestRepo(t *testing.T) *TestRepo {
 	})
 }
 
+func initTemplateWithCommit(ctx context.Context, dir, branch, file, content, msg string) {
+	mustGit(ctx, dir, "init")
+	configureTemplateUser(ctx, dir)
+	if branch != "" {
+		mustGit(ctx, dir, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	}
+	mustWrite(dir, file, content)
+	mustGit(ctx, dir, "add", file)
+	mustGit(ctx, dir, "commit", "-m", msg)
+}
+
 // NewTestRepoWithCommit creates a temporary git repository with a file and
 // initial commit, suitable for tests that need a valid git history.
 func NewTestRepoWithCommit(t *testing.T) *TestRepo {
 	t.Helper()
 	return newRepoFromTemplate(t, "with-commit", false, func(dir string) {
-		mustGit(t.Context(), dir, "init")
-		configureTemplateUser(t.Context(), dir)
-		mustWrite(dir, "main.go", mainGoContent)
-		mustGit(t.Context(), dir, "add", "main.go")
-		mustGit(t.Context(), dir, "commit", "-m", "initial commit")
+		initTemplateWithCommit(t.Context(), dir, "", "main.go", mainGoContent, "initial commit")
 	})
 }
 
@@ -201,12 +212,7 @@ func NewTestRepoWithCommit(t *testing.T) *TestRepo {
 func InitTestRepo(t *testing.T) *TestRepo {
 	t.Helper()
 	return newRepoFromTemplate(t, "main-base", false, func(dir string) {
-		mustGit(t.Context(), dir, "init")
-		configureTemplateUser(t.Context(), dir)
-		mustGit(t.Context(), dir, "symbolic-ref", "HEAD", "refs/heads/main")
-		mustWrite(dir, "base.txt", "base")
-		mustGit(t.Context(), dir, "add", "base.txt")
-		mustGit(t.Context(), dir, "commit", "-m", "base commit")
+		initTemplateWithCommit(t.Context(), dir, "main", "base.txt", "base", "base commit")
 	})
 }
 
@@ -479,25 +485,6 @@ func (r *TestRepo) CheckoutDetached(start ...string) {
 	require.NoError(r.t, err, "checkout detached %q", hash.String())
 }
 
-// AmendCommit stages paths, amends HEAD, and returns the new HEAD SHA.
-func (r *TestRepo) AmendCommit(msg string, paths ...string) string {
-	r.t.Helper()
-	repo, err := gogit.PlainOpen(r.Root)
-	require.NoError(r.t, err, "open repo %q", r.Root)
-	wt, err := repo.Worktree()
-	require.NoError(r.t, err, "worktree")
-	for _, path := range paths {
-		_, err := wt.Add(filepath.ToSlash(path))
-		require.NoError(r.t, err, "git add %s", path)
-	}
-	hash, err := wt.Commit(msg, &gogit.CommitOptions{
-		Amend:  true,
-		Author: testSignature(),
-	})
-	require.NoError(r.t, err, "amend commit")
-	return hash.String()
-}
-
 // SetRef writes a hash ref directly.
 func (r *TestRepo) SetRef(ref, sha string) {
 	r.t.Helper()
@@ -578,12 +565,6 @@ func (r *TestRepo) Checkout(args ...string) {
 	r.RunGit(allArgs...)
 }
 
-// SymbolicRef runs git symbolic-ref.
-func (r *TestRepo) SymbolicRef(ref, target string) {
-	r.t.Helper()
-	r.RunGit("symbolic-ref", ref, target)
-}
-
 func NewGitRepo(t *testing.T) *TestRepo {
 	t.Helper()
 	return newRepoFromTemplate(t, "init-main", true, func(dir string) {
@@ -631,11 +612,7 @@ func InitTestGitRepo(t *testing.T, dir string) *TestRepo {
 		t.Fatalf("create repo dir %q: %v", dir, err)
 	}
 	instantiateInto(t, dir, "test-commit", func(d string) {
-		mustGit(t.Context(), d, "init")
-		configureTemplateUser(t.Context(), d)
-		mustWrite(d, "test.txt", "test content")
-		mustGit(t.Context(), d, "add", "test.txt")
-		mustGit(t.Context(), d, "commit", "-m", "initial commit")
+		initTemplateWithCommit(t.Context(), d, "", "test.txt", "test content", "initial commit")
 	})
 	return &TestRepo{
 		Root:     dir,

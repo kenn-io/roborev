@@ -144,7 +144,8 @@ Job IDs are displayed in review notifications and the TUI.
 
 In a git repo, the argument is first tried as a git ref. A positive numeric
 argument is tried as a job ID if the ref cannot be resolved or has no review.
-When the ref has no review, a note on stderr reports the retry.
+When the ref has no review, a note on stderr reports the retry. With --json, a
+failed command leaves out the note so stderr holds only the JSON error.
 Use --job to force job ID.
 
 Examples:
@@ -281,7 +282,9 @@ Examples:
 				resp.Body.Close()
 				// Say which lookup missed, so a reader of the job review (or of
 				// the job error below) knows the commit was tried first.
-				fmt.Fprintf(cmd.ErrOrStderr(), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
+				// Under --json the note is held back, so a failure leaves the
+				// JSON error alone on stderr.
+				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				query.Del("sha")
 				query.Del("repo")
 				query.Set("job_id", numericRefArg)
@@ -533,15 +536,8 @@ func fetchPanelRun(ctx context.Context, client *http.Client, addr string, runUUI
 	if err != nil {
 		return nil, nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("list panel run: server returned %s", resp.Status)
-	}
-
-	var result struct {
-		Jobs []storage.ReviewJob `json:"jobs"`
-	}
-	if err := json.UnmarshalRead(resp.Body, &result); err != nil {
+	result, err := decodeDaemonResponse[jobsResponse](resp, "list panel run")
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -569,16 +565,8 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 	// Fetch by job ID
 	if resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: &generated.ListCommentsQuery{JobID: &review.JobID}}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not fetch comments for job %d: %v\n", review.JobID, err)
-	} else if resp != nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			var result struct {
-				Responses []storage.Response `json:"responses"`
-			}
-			if json.UnmarshalRead(resp.Body, &result) == nil {
-				responses = result.Responses
-			}
-		}
+	} else if result, err := decodeDaemonResponse[commentsResponse](resp, "fetch comments"); err == nil {
+		responses = result.Responses
 	}
 
 	// Also fetch legacy commit-based comments and merge.
@@ -595,16 +583,8 @@ func fetchShowComments(client *http.Client, addr string, review storage.Review) 
 	if legacyQuery != nil {
 		if resp, err := newDaemonAPI(addr, client).ListCommentsRaw(context.Background(), &generated.ListCommentsRequestOptions{Query: legacyQuery}); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not fetch legacy comments: %v\n", err)
-		} else if resp != nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var result struct {
-					Responses []storage.Response `json:"responses"`
-				}
-				if json.UnmarshalRead(resp.Body, &result) == nil {
-					responses = storage.MergeResponses(responses, result.Responses)
-				}
-			}
+		} else if result, err := decodeDaemonResponse[commentsResponse](resp, "fetch legacy comments"); err == nil {
+			responses = storage.MergeResponses(responses, result.Responses)
 		}
 	}
 

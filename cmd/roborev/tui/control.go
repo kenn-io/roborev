@@ -175,54 +175,18 @@ func handleControlConn(
 		return
 	}
 
-	resp := dispatchCommand(ctx, req, p)
-	writeResponse(conn, resp)
+	writeResponse(conn, sendViaProgram(ctx, p, req))
 }
 
-func dispatchCommand(
-	ctx context.Context, req controlRequest, p *tea.Program,
-) controlResponse {
-	isQuery, isMutation := isControlCommand(req.Command)
-
-	switch {
-	case isQuery:
-		return queryViaProgram(ctx, p, req)
-	case isMutation:
-		return mutateViaProgram(ctx, p, req)
-	default:
-		return controlResponse{
-			Error: fmt.Sprintf("unknown command: %s", req.Command),
-		}
-	}
-}
-
-// queryViaProgram sends a controlQueryMsg through the program and
-// waits for the Update handler to write the response. The control
-// listener is only started after the event loop is running (via the
-// ready channel in Run), so p.Send will not block here.
-func queryViaProgram(
+// sendViaProgram sends a controlMsg through the program and waits for the
+// Update handler to write the response. The control listener is only
+// started after the event loop is running (via the ready channel in Run),
+// so p.Send will not block here.
+func sendViaProgram(
 	ctx context.Context, p *tea.Program, req controlRequest,
 ) controlResponse {
 	respCh := make(chan controlResponse, 1)
-	p.Send(controlQueryMsg{req: req, respCh: respCh})
-
-	select {
-	case resp := <-respCh:
-		return resp
-	case <-ctx.Done():
-		return controlResponse{Error: "TUI is shutting down"}
-	case <-time.After(controlResponseTimeout):
-		return controlResponse{Error: "response timeout"}
-	}
-}
-
-// mutateViaProgram sends a controlMutationMsg through the program
-// and waits for the Update handler to write the response.
-func mutateViaProgram(
-	ctx context.Context, p *tea.Program, req controlRequest,
-) controlResponse {
-	respCh := make(chan controlResponse, 1)
-	p.Send(controlMutationMsg{req: req, respCh: respCh})
+	p.Send(controlMsg{req: req, respCh: respCh})
 
 	select {
 	case resp := <-respCh:

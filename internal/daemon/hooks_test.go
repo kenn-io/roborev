@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -287,11 +286,7 @@ func TestMatchEvent(t *testing.T) {
 
 	for _, tt := range tests {
 		got := matchEvent(tt.pattern, tt.eventType)
-		if got != tt.want {
-			assert.Condition(t, func() bool {
-				return false
-			}, "matchEvent(%q, %q) = %v, want %v", tt.pattern, tt.eventType, got, tt.want)
-		}
+		assert.Equal(t, tt.want, got, "matchEvent(%q, %q) = %v, want %v", tt.pattern, tt.eventType, got, tt.want)
 	}
 }
 
@@ -393,23 +388,11 @@ func TestInterpolateShellInjection(t *testing.T) {
 
 		for _, result := range []string{got, gotFindings} {
 			prefix := "echo "
-			if !strings.HasPrefix(result, prefix) || len(result) <= len(prefix)+1 {
-				require.Condition(t, func() bool {
-					return false
-				}, "payload %q: unexpected format (too short or wrong prefix): %q", payload, result)
-			}
+			require.False(t, !strings.HasPrefix(result, prefix) || len(result) <= len(prefix)+1, "payload %q: unexpected format (too short or wrong prefix): %q", payload, result)
 			val := result[len(prefix):]
-			if val[0] != '\'' || val[len(val)-1] != '\'' {
-				assert.Condition(t, func() bool {
-					return false
-				}, "payload %q: not single-quoted: %q", payload, result)
-			}
+			assert.False(t, val[0] != '\'' || val[len(val)-1] != '\'', "payload %q: not single-quoted: %q", payload, result)
 			substr := payload[:4]
-			if !strings.Contains(val, substr) {
-				assert.Condition(t, func() bool {
-					return false
-				}, "payload %q: escaped value doesn't contain expected substring %q: %q", payload, substr, val)
-			}
+			assert.Contains(t, val, substr, "payload %q: escaped value doesn't contain expected substring %q: %q", payload, substr, val)
 		}
 	}
 }
@@ -444,11 +427,7 @@ func TestShellEscape(t *testing.T) {
 	}
 	for _, tt := range tests {
 		got := ShellEscape(tt.in)
-		if got != tt.want {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ShellEscape(%q) = %q, want %q", tt.in, got, tt.want)
-		}
+		assert.Equal(t, tt.want, got, "ShellEscape(%q) = %q, want %q", tt.in, got, tt.want)
 	}
 
 	// Verify injection payloads are properly enclosed in quotes on all platforms
@@ -460,16 +439,8 @@ func TestShellEscape(t *testing.T) {
 	}
 	for _, payload := range injections {
 		got := ShellEscape(payload)
-		if len(got) < 2 {
-			require.Condition(t, func() bool {
-				return false
-			}, "ShellEscape(%q) too short: %q", payload, got)
-		}
-		if got[0] != '\'' || got[len(got)-1] != '\'' {
-			assert.Condition(t, func() bool {
-				return false
-			}, "ShellEscape(%q) not single-quoted: %q", payload, got)
-		}
+		require.GreaterOrEqual(t, len(got), 2, "ShellEscape(%q) too short: %q", payload, got)
+		assert.False(t, got[0] != '\'' || got[len(got)-1] != '\'', "ShellEscape(%q) not single-quoted: %q", payload, got)
 	}
 }
 
@@ -485,50 +456,22 @@ func TestBeadsCommand(t *testing.T) {
 	}
 
 	cmd := beadsCommand(event)
-	if cmd == "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected non-empty command for review.failed")
-	}
-	if !strings.Contains(cmd, "bd create") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected bd create in command, got %q", cmd)
-	}
-	if !strings.Contains(cmd, "roborev show 7") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 'roborev show 7' in command, got %q", cmd)
-	}
+	require.NotEmpty(t, cmd)
+	assert.Contains(t, cmd, "bd create")
+	assert.Contains(t, cmd, "roborev show 7")
 
 	// Completed with pass should return empty
 	event.Type = "review.completed"
 	event.Verdict = "P"
 	cmd = beadsCommand(event)
-	if cmd != "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected empty command for passing review, got %q", cmd)
-	}
+	assert.Empty(t, cmd)
 
 	// Completed with fail should return a command
 	event.Verdict = "F"
 	cmd = beadsCommand(event)
-	if cmd == "" {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected non-empty command for failing review")
-	}
-	if !strings.Contains(cmd, "-p 2") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected priority 2 for failing review, got %q", cmd)
-	}
-	if !strings.Contains(cmd, "roborev fix 7") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected 'roborev fix' hint in failing review command, got %q", cmd)
-	}
+	require.NotEmpty(t, cmd)
+	assert.Contains(t, cmd, "-p 2")
+	assert.Contains(t, cmd, "roborev fix 7")
 }
 
 func TestBeadsCommandShortSHA(t *testing.T) {
@@ -540,16 +483,8 @@ func TestBeadsCommandShortSHA(t *testing.T) {
 		SHA:      "abcdef1234567890",
 	}
 	cmd := beadsCommand(event)
-	if !strings.Contains(cmd, "abcdef1") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected truncated SHA in command, got %q", cmd)
-	}
-	if strings.Contains(cmd, "abcdef1234567890") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected SHA to be truncated, got %q", cmd)
-	}
+	assert.Contains(t, cmd, "abcdef1")
+	assert.NotContains(t, cmd, "abcdef1234567890")
 }
 
 func TestBeadsCommandShellEscape(t *testing.T) {
@@ -562,16 +497,8 @@ func TestBeadsCommandShellEscape(t *testing.T) {
 	}
 	cmd := beadsCommand(event)
 	// Must use single quotes so the shell does not expand $()
-	if strings.Contains(cmd, `"$(curl`) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "title must not be double-quoted; got %q", cmd)
-	}
-	if !strings.Contains(cmd, "'") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "title should be single-quoted; got %q", cmd)
-	}
+	assert.NotContains(t, cmd, `"$(curl`, "title must not be double-quoted; got %q", cmd)
+	assert.Contains(t, cmd, "'", "title should be single-quoted; got %q", cmd)
 }
 
 func TestResolveCommand(t *testing.T) {
@@ -589,12 +516,8 @@ func TestResolveCommand(t *testing.T) {
 		Command: "echo {job_id}",
 	}
 	cmd := resolveCommand(hook, event)
-	if cmd != "echo 5" {
-		assert. // job_id is numeric, not shell-escaped
-			Condition(t, func() bool {
-				return false
-			}, "expected 'echo 5', got %q", cmd)
-	}
+	// job_id is numeric, not shell-escaped
+	assert.Equal(t, "echo 5", cmd)
 
 	// Beads type
 	hook = config.HookConfig{
@@ -602,41 +525,40 @@ func TestResolveCommand(t *testing.T) {
 		Type:  "beads",
 	}
 	cmd = resolveCommand(hook, event)
-	if cmd == "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected non-empty beads command")
-	}
+	assert.NotEmpty(t, cmd)
 }
 
-func TestHookRunnerFiresHooks(t *testing.T) {
-	tmpDir := t.TempDir()
-	markerFile := filepath.Join(tmpDir, "hook-fired")
+func TestHookRunnerFiresOnlyMatchingHooks(t *testing.T) {
+	for _, tc := range []struct {
+		eventType string
+		wantFired bool
+	}{
+		{"review.completed", true},
+		{"review.failed", false},
+	} {
+		t.Run(tc.eventType, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			markerFile := filepath.Join(tmpDir, "hook-fired")
+			cfg := &config.Config{
+				Hooks: []config.HookConfig{
+					{Event: "review.completed", Command: touchCmd(markerFile)},
+				},
+			}
+			hr, broadcaster := setupRunner(t, cfg)
 
-	cfg := &config.Config{
-		Hooks: []config.HookConfig{
-			{
-				Event:   "review.completed",
-				Command: touchCmd(markerFile),
-			},
-		},
+			broadcaster.Broadcast(Event{
+				Type: tc.eventType, TS: time.Now(), JobID: 1, Repo: tmpDir,
+				RepoName: "test", SHA: "abc123", Agent: "test", Verdict: "P",
+			})
+
+			hr.WaitUntilIdle()
+			if tc.wantFired {
+				assert.FileExists(t, markerFile)
+			} else {
+				assert.NoFileExists(t, markerFile, "hook should not fire for a non-matching event")
+			}
+		})
 	}
-
-	hr, broadcaster := setupRunner(t, cfg)
-
-	broadcaster.Broadcast(Event{
-		Type:     "review.completed",
-		TS:       time.Now(),
-		JobID:    1,
-		Repo:     tmpDir,
-		RepoName: "test",
-		SHA:      "abc123",
-		Agent:    "test",
-		Verdict:  "P",
-	})
-
-	hr.WaitUntilIdle()
-	assert.FileExists(t, markerFile)
 }
 
 func TestHookRunnerGoalReviewEvents(t *testing.T) {
@@ -681,10 +603,7 @@ func TestHookRunnerWorkingDirectory(t *testing.T) {
 
 	cfg := &config.Config{
 		Hooks: []config.HookConfig{
-			{
-				Event:   "review.failed",
-				Command: pwdCmd(markerFile),
-			},
+			{Event: "review.failed", Command: pwdCmd(markerFile)},
 		},
 	}
 
@@ -722,46 +641,7 @@ func TestHookRunnerWorkingDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		equal = strings.EqualFold(got, want)
 	}
-	if !equal {
-		assert.Condition(t, func() bool {
-			return false
-		}, "hook ran in %q, want %q", got, want)
-	}
-}
-
-func TestHookRunnerNoMatchDoesNotFire(t *testing.T) {
-	tmpDir := t.TempDir()
-	markerFile := filepath.Join(tmpDir, "should-not-exist")
-
-	cfg := &config.Config{
-		Hooks: []config.HookConfig{
-			{
-				Event:   "review.completed",
-				Command: touchCmd(markerFile),
-			},
-		},
-	}
-
-	hr, broadcaster := setupRunner(t, cfg)
-
-	// Send a failed event - hook is only for completed
-	broadcaster.Broadcast(Event{
-		Type:     "review.failed",
-		TS:       time.Now(),
-		JobID:    1,
-		Repo:     tmpDir,
-		RepoName: "test",
-		SHA:      "abc",
-		Agent:    "test",
-		Error:    "fail",
-	})
-
-	hr.WaitUntilIdle()
-	if _, err := os.Stat(markerFile); err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "hook should not have fired for non-matching event")
-	}
+	assert.True(t, equal, "hook ran in %q, want %q", got, want)
 }
 
 func TestHookRunnerBranchFilter(t *testing.T) {
@@ -770,11 +650,7 @@ func TestHookRunnerBranchFilter(t *testing.T) {
 
 	cfg := &config.Config{
 		Hooks: []config.HookConfig{
-			{
-				Event:    "review.completed",
-				Branches: []string{"main"},
-				Command:  touchCmd(markerFile),
-			},
+			{Event: "review.completed", Branches: []string{"main"}, Command: touchCmd(markerFile)},
 		},
 	}
 
@@ -822,10 +698,7 @@ func TestHookRunnerWebhookPostsEventJSON(t *testing.T) {
 		defer r.Body.Close()
 
 		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "decode webhook payload: %v", err)
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload), "decode webhook payload") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -858,31 +731,11 @@ func TestHookRunnerWebhookPostsEventJSON(t *testing.T) {
 
 	select {
 	case req := <-reqCh:
-		if got := req.header.Get("Content-Type"); got != "application/json" {
-			require.Condition(t, func() bool {
-				return false
-			}, "content-type = %q, want application/json", got)
-		}
-		if got := req.event["type"]; got != "review.completed" {
-			require.Condition(t, func() bool {
-				return false
-			}, "type = %v, want review.completed", got)
-		}
-		if got := req.event["ts"]; got != "2026-02-25T14:30:00Z" {
-			require.Condition(t, func() bool {
-				return false
-			}, "ts = %v, want 2026-02-25T14:30:00Z", got)
-		}
-		if got := req.event["job_id"]; got != float64(42) {
-			require.Condition(t, func() bool {
-				return false
-			}, "job_id = %v, want 42", got)
-		}
-		if got := req.event["findings"]; got != "Missing validation in handler" {
-			require.Condition(t, func() bool {
-				return false
-			}, "findings = %v, want webhook payload to include findings", got)
-		}
+		require.Equal(t, "application/json", req.header.Get("Content-Type"))
+		require.Equal(t, "review.completed", req.event["type"])
+		require.Equal(t, "2026-02-25T14:30:00Z", req.event["ts"])
+		require.InDelta(t, 42, req.event["job_id"], 0)
+		require.Equal(t, "Missing validation in handler", req.event["findings"])
 	case <-time.After(2 * time.Second):
 		require.Condition(t, func() bool {
 			return false
@@ -900,11 +753,7 @@ func TestHookRunnerWebhookLogsHTTPError(t *testing.T) {
 	defer server.Close()
 
 	webhookURL, err := neturl.Parse(server.URL)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "parse server URL: %v", err)
-	}
+	require.NoError(t, err, "parse server URL")
 	webhookURL.User = neturl.UserPassword("token", "secret")
 	webhookURL.Path = "/services/team/webhook"
 	webhookURL.RawQuery = "api_key=12345"
@@ -927,36 +776,12 @@ func TestHookRunnerWebhookLogsHTTPError(t *testing.T) {
 	hr.wg.Wait()
 
 	logOutput := buf.String()
-	if !strings.Contains(logOutput, "Webhook error") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected webhook error log, got %q", logOutput)
-	}
-	if !strings.Contains(logOutput, "502 Bad Gateway") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected HTTP status in log, got %q", logOutput)
-	}
-	if strings.Contains(logOutput, "token") || strings.Contains(logOutput, "secret") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected credentials to be redacted from log, got %q", logOutput)
-	}
-	if strings.Contains(logOutput, "api_key") || strings.Contains(logOutput, "12345") || strings.Contains(logOutput, "frag") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected query string and fragment to be redacted from log, got %q", logOutput)
-	}
-	if !strings.Contains(logOutput, "/...") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected redacted path in log, got %q", logOutput)
-	}
-	if strings.Contains(logOutput, "/services") {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected path segments to be fully redacted, got %q", logOutput)
-	}
+	require.Contains(t, logOutput, "Webhook error")
+	require.Contains(t, logOutput, "502 Bad Gateway")
+	require.False(t, strings.Contains(logOutput, "token") || strings.Contains(logOutput, "secret"), "expected credentials to be redacted from log, got %q", logOutput)
+	require.False(t, strings.Contains(logOutput, "api_key") || strings.Contains(logOutput, "12345") || strings.Contains(logOutput, "frag"), "expected query string and fragment to be redacted from log, got %q", logOutput)
+	require.Contains(t, logOutput, "/...")
+	require.NotContains(t, logOutput, "/services")
 }
 
 func TestRedactWebhookURL(t *testing.T) {
@@ -989,11 +814,7 @@ func TestRedactWebhookURL(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := redactWebhookURL(tt.in); got != tt.want {
-				require.Condition(t, func() bool {
-					return false
-				}, "redactWebhookURL(%q) = %q, want %q", tt.in, got, tt.want)
-			}
+			require.Equal(t, tt.want, redactWebhookURL(tt.in))
 		})
 	}
 }
@@ -1007,23 +828,11 @@ func TestRedactURLError(t *testing.T) {
 	}
 
 	got := redactURLError(urlErr)
-	if !errors.Is(got, inner) {
-		require.Condition(t, func() bool {
-			return false
-		}, "expected inner error, got %v", got)
-	}
-	if strings.Contains(got.Error(), "secret-token") {
-		require.Condition(t, func() bool {
-			return false
-		}, "redacted error still contains secret")
-	}
+	require.ErrorIs(t, got, inner)
+	require.NotContains(t, got.Error(), "secret-token", "redacted error still contains secret")
 
 	plain := fmt.Errorf("some other error")
-	if !errors.Is(redactURLError(plain), plain) {
-		require.Condition(t, func() bool {
-			return false
-		}, "non-url.Error should be returned as-is")
-	}
+	require.ErrorIs(t, redactURLError(plain), plain, "non-url.Error should be returned as-is")
 }
 
 func TestHooksSliceNotAliased(t *testing.T) {
@@ -1064,11 +873,7 @@ command = "`+touchCmd(markerRepo)+`"
 	require.FileExists(t, markerRepo)
 
 	// The global config's Hooks slice must still have exactly 1 element
-	if len(cfg.Hooks) != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "global Hooks slice was mutated: len=%d, want 1", len(cfg.Hooks))
-	}
+	assert.Len(t, cfg.Hooks, 1, "global Hooks slice was mutated: len=%d, want 1", len(cfg.Hooks))
 }
 
 func TestHookRunnerGlobalAndRepoHooksBothFire(t *testing.T) {
@@ -1166,11 +971,7 @@ command = "`+touchCmd(markerFile)+`"
 	})
 
 	hr.WaitUntilIdle()
-	if _, err := os.Stat(markerFile); err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "repo hook fired for a different repo's event")
-	}
+	require.NoFileExists(t, markerFile, "repo hook fired for a different repo's event")
 }
 
 func TestHookRunnerStopUnsubscribes(t *testing.T) {
@@ -1196,11 +997,7 @@ func TestHookRunnerStopUnsubscribes(t *testing.T) {
 // writeRepoConfig writes a .roborev.toml file into repoDir, failing the test on error.
 func writeRepoConfig(t *testing.T, repoDir, content string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(content), 0o644); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "failed to write .roborev.toml: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".roborev.toml"), []byte(content), 0o644))
 }
 
 func TestHandleEventLogsWhenHooksFired(t *testing.T) {
@@ -1227,21 +1024,9 @@ func TestHandleEventLogsWhenHooksFired(t *testing.T) {
 	hr.wg.Wait() // Wait for async goroutines
 
 	logOutput := buf.String()
-	if !strings.Contains(logOutput, "fired 2 hook(s)") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected log to contain 'fired 2 hook(s)', got %q", logOutput)
-	}
-	if !strings.Contains(logOutput, "review.completed") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected log to contain event type, got %q", logOutput)
-	}
-	if !strings.Contains(logOutput, "job 42") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected log to contain job ID, got %q", logOutput)
-	}
+	assert.Contains(t, logOutput, "fired 2 hook(s)")
+	assert.Contains(t, logOutput, "review.completed")
+	assert.Contains(t, logOutput, "job 42")
 }
 
 func TestHandleEventNoLogWhenNoHooksMatch(t *testing.T) {
@@ -1262,11 +1047,7 @@ func TestHandleEventNoLogWhenNoHooksMatch(t *testing.T) {
 		SHA:   "abc",
 	})
 
-	if strings.Contains(buf.String(), "fired") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "expected no log output when no hooks match, got %q", buf.String())
-	}
+	assert.NotContains(t, buf.String(), "fired")
 }
 
 func TestWaitUntilIdle_ConcurrentEvents(t *testing.T) {
@@ -1325,11 +1106,8 @@ func TestWaitUntilIdle_ConcurrentEvents(t *testing.T) {
 		// Verify all hook marker files were created
 		for j := range numEvents {
 			markerFile := filepath.Join(tmpDir, fmt.Sprintf("job-%d", i*100+j))
-			if _, err := os.Stat(markerFile); err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "iteration %d: marker file for job %d was not created before WaitUntilIdle returned", i, i*100+j)
-			}
+			_, err := os.Stat(markerFile)
+			require.NoError(t, err)
 		}
 	}
 }

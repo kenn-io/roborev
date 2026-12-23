@@ -35,16 +35,18 @@ func TestIntegration_SetupFinishedAfterSyncPull(t *testing.T) { //nolint:paralle
 	now := time.Now().UTC().Truncate(time.Second)
 	for range 500 {
 		jobID := uuid.New()
-		require.NoError(t, pool.UpsertJob(t.Context(), storage.SyncableJob{
+		_, err := pool.BatchUpsertJobs(t.Context(), []storage.JobWithPgIDs{{Job: storage.SyncableJob{
 			UUID: jobID, GitRef: "main", Agent: "test", JobType: storage.JobTypeReview,
 			ReviewType: "code", Status: "done", EnqueuedAt: now, FinishedAt: &now,
 			SourceMachineID: machineID,
-		}, repoID, nil))
-		require.NoError(t, pool.UpsertReview(t.Context(), storage.SyncableReview{
+		}, PgRepoID: repoID}})
+		require.NoError(t, err)
+		_, err = pool.BatchUpsertReviews(t.Context(), []storage.SyncableReview{{
 			UUID: uuid.New(), JobUUID: jobID, JobEnqueuedAt: now, JobSourceMachineID: machineID,
 			Agent: "test", StructuredOutput: testutil.ReviewFixtureJSON("No issues found."),
 			UpdatedByMachineID: machineID, CreatedAt: now, UpdatedAt: now,
-		}))
+		}})
+		require.NoError(t, err)
 	}
 	server, db, tmpDir := newTestServer(t)
 	reconciler := newRecordingSearchReconciler()

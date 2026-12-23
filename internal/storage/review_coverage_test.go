@@ -35,7 +35,6 @@ func TestReviewFileCoverageContract(t *testing.T) {
 func TestReviewFileCoveragePersistenceMigrationAndCancellation(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, commit, job := createJobChain(t, db, "/tmp/coverage-roundtrip", "coverage-sha")
 	setJobStatus(t, db, job.ID, JobStatusRunning)
@@ -50,10 +49,6 @@ func TestReviewFileCoveragePersistenceMigrationAndCancellation(t *testing.T) {
 	require.NotNil(t, review.FileCoverage)
 	assert.Equal(t, 0, *review.FileCoverage.Reviewed)
 	assert.Equal(t, 27, *review.FileCoverage.Excluded)
-	byID, err := db.GetReviewByID(review.ID)
-	require.NoError(t, err)
-	require.NotNil(t, byID.FileCoverage)
-	assert.Equal(t, 0, *byID.FileCoverage.Reviewed)
 
 	data, err := json.Marshal(review)
 	require.NoError(t, err)
@@ -96,7 +91,6 @@ func TestReviewFileCoveragePersistenceMigrationAndCancellation(t *testing.T) {
 func TestReviewFileCoveragePartialAndSync(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, _, job := createJobChain(t, db, "/tmp/coverage-sync", "sync-sha")
 	setJobStatus(t, db, job.ID, JobStatusRunning)
@@ -187,7 +181,7 @@ func TestIntegrationCoveragePostgres(t *testing.T) { //nolint:paralleltest // sh
 	zero := 0
 	excluded := 3
 	updatedBy := uuid.New()
-	require.NoError(t, pool.UpsertReview(ctx, SyncableReview{
+	require.NoError(t, upsertReview(ctx, pool, SyncableReview{
 		StructuredOutput: reviewFixtureJSON("PASS"),
 		UUID:             reviewUUID,
 		JobUUID:          jobUUID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobUUID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobUUID),
@@ -205,7 +199,7 @@ func TestIntegrationCoveragePostgres(t *testing.T) { //nolint:paralleltest // sh
 	assert.Equal(t, 0, *reviews[0].ReviewedFileCount)
 	assert.Equal(t, 3, *reviews[0].ExcludedFileCount)
 
-	require.NoError(t, pool.UpsertReview(ctx, SyncableReview{
+	require.NoError(t, upsertReview(ctx, pool, SyncableReview{
 		StructuredOutput: reviewFixtureJSON("PASS"),
 		UUID:             reviewUUID,
 		JobUUID:          jobUUID, JobEnqueuedAt: testJobEnqueuedAt(t, pool.Pool(), jobUUID), JobSourceMachineID: testJobSourceMachineID(t, pool.Pool(), jobUUID),

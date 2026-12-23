@@ -44,10 +44,7 @@ func newWaitMockHandler(cfg mockConfig) http.HandlerFunc {
 		if jobs == nil {
 			jobs = []storage.ReviewJob{}
 		}
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     jobs,
-			"has_more": false,
-		})
+		writeJobs(w, jobs)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.Review != nil {
@@ -123,28 +120,16 @@ func TestWaitArgValidation(t *testing.T) {
 			args:    []string{"not-a-ref-or-number"},
 			wantErr: "not a valid git ref or job ID",
 		},
-		{
-			name:    "positional zero is invalid",
-			args:    []string{"0"},
-			wantErr: "not a valid git ref or job ID",
-		},
-		{
-			name:    "invalid sha ref",
-			args:    []string{"--sha", "not-a-valid-ref"},
-			wantErr: "invalid git ref",
-		},
-		{
-			name:    "job flag rejects non-positive ID",
-			args:    []string{"--job", "0"},
-			wantErr: "invalid job ID",
-		},
+		{name: "positional zero is invalid", args: []string{"0"}, wantErr: "not a valid git ref or job ID"},
+		{name: "invalid sha ref", args: []string{"--sha", "not-a-valid-ref"}, wantErr: "invalid git ref"},
+		{name: "job flag rejects non-positive ID", args: []string{"--job", "0"}, wantErr: "invalid job ID"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			newWaitEnv(t, newWaitMockHandler(mockConfig{}))
 			_, err := runWait(t, tc.args...)
-			assertErrorContains(t, err, tc.wantErr)
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }
@@ -157,10 +142,10 @@ func TestWaitArgValidationWithoutDaemon(t *testing.T) {
 	chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--job", "0")
-	assertErrorContains(t, err, "invalid job ID")
+	require.ErrorContains(t, err, "invalid job ID")
 
 	_, err = runWait(t, "--sha", "not-a-valid-ref")
-	assertErrorContains(t, err, "invalid git ref")
+	require.ErrorContains(t, err, "invalid git ref")
 }
 
 func TestWait_Scenarios(t *testing.T) {
@@ -259,7 +244,7 @@ func TestWaitJobIDPollingNon200Response(t *testing.T) {
 	}))
 
 	_, err := runWait(t, "--job", "42")
-	assertErrorContains(t, err, "400")
+	require.ErrorContains(t, err, "400")
 }
 
 func TestWaitNumericFallbackToJobID(t *testing.T) {
@@ -437,10 +422,10 @@ func TestWaitMultipleValidationBeforeDaemon(t *testing.T) {
 	chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--job", "10", "abc")
-	assertErrorContains(t, err, "invalid job ID")
+	require.ErrorContains(t, err, "invalid job ID")
 
 	_, err = runWait(t, "--job", "10", "0")
-	assertErrorContains(t, err, "invalid job ID")
+	require.ErrorContains(t, err, "invalid job ID")
 }
 
 func TestWaitMultipleJobIDsValidation(t *testing.T) {
@@ -450,7 +435,7 @@ func TestWaitMultipleJobIDsValidation(t *testing.T) {
 	chdir(t, repo.Dir)
 
 	_, err := runWait(t, "--sha", "HEAD", "10", "20")
-	assertErrorContains(t, err, "cannot use both")
+	require.ErrorContains(t, err, "cannot use both")
 }
 
 // mockJobResult holds per-job mock data for multi-job tests.
@@ -468,18 +453,12 @@ func newMultiJobMockHandler(jobs map[int64]mockJobResult) http.HandlerFunc {
 			id, _ := strconv.ParseInt(idStr, 10, 64)
 			if result, ok := jobs[id]; ok {
 				w.WriteHeader(http.StatusOK)
-				json.NewEncoder(w).Encode(map[string]any{
-					"jobs":     []storage.ReviewJob{result.job},
-					"has_more": false,
-				})
+				writeJobs(w, []storage.ReviewJob{result.job})
 				return
 			}
 		}
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]any{
-			"jobs":     []storage.ReviewJob{},
-			"has_more": false,
-		})
+		writeJobs(w, nil)
 	})
 	mux.HandleFunc("/api/review", func(w http.ResponseWriter, r *http.Request) {
 		jobIDStr := r.URL.Query().Get("job_id")
@@ -521,7 +500,7 @@ func TestWaitLookupNon200Response(t *testing.T) {
 	}))
 
 	_, err := runWait(t, "--sha", "HEAD")
-	assertErrorContains(t, err, "500 Internal Server Error")
+	require.ErrorContains(t, err, "500 Internal Server Error")
 }
 
 // setupRepoWithWorktree creates a repo, a worktree, and commits in both.

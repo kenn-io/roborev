@@ -103,13 +103,7 @@ func TestKataRubricsConfigSetAndRoundTrip(t *testing.T) {
 }
 
 func TestLoadRepoKataRubricsFromRef(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, ".roborev.toml", "[kata_rubrics]\nmode = ''\n")
-	execGit(t, dir, "init")
-	execGit(t, dir, "config", "user.email", "test@example.com")
-	execGit(t, dir, "config", "user.name", "Test")
-	execGit(t, dir, "add", ".roborev.toml")
-	execGit(t, dir, "commit", "-m", "config")
+	dir := newCommittedRepo(t, ".roborev.toml", "[kata_rubrics]\nmode = ''\n")
 	_, err := LoadRepoConfigFromRef(dir, "HEAD")
 	require.ErrorContains(t, err, "kata_rubrics.mode")
 }

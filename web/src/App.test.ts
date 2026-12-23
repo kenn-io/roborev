@@ -141,9 +141,22 @@ describe("App", () => {
     expect(location.pathname).toBe("/settings");
   });
 
-  test("keeps a settings draft when navigating away and back", async () => {
+  function renderWithSettings() {
     let settingsLoads = 0;
     renderAuthenticatedApp("/reviews", (url) => {
+      if (url.pathname === "/api/ui/repositories") {
+        return response(200, {
+          repositories: [
+            {
+              name: "app",
+              root_path: "/work/app",
+              review_origin: "example.com/team/app",
+              post_commit_hook: true,
+              paused: false,
+            },
+          ],
+        });
+      }
       if (url.pathname !== "/api/ui/settings") return;
       settingsLoads++;
       return response(200, {
@@ -172,6 +185,30 @@ describe("App", () => {
       });
     });
 
+    return () => settingsLoads;
+  }
+
+  test("allows review shortcuts after going back from a removal dialog", async () => {
+    renderWithSettings();
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Settings" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Repositories" }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Remove app" }),
+    );
+    expect(await screen.findByText(/Past reviews stay/)).toBeVisible();
+
+    history.back();
+    await screen.findByRole("region", { name: "Review jobs" });
+    await fireEvent.keyDown(document.body, { key: "?" });
+    expect(screen.getByText("Keyboard shortcuts")).toBeVisible();
+  });
+
+  test("keeps a settings draft when navigating away and back", async () => {
+    const settingsLoads = renderWithSettings();
     await fireEvent.click(
       await screen.findByRole("button", { name: "Settings" }),
     );
@@ -197,7 +234,7 @@ describe("App", () => {
       "Draft instructions",
     );
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
-    expect(settingsLoads).toBe(1);
+    expect(settingsLoads()).toBe(1);
   });
 
   test.each([
@@ -328,6 +365,69 @@ describe("App", () => {
     );
     expect(token).toHaveValue("");
     expect(JSON.stringify(fetchMock.mock.calls)).toContain("one-time-secret");
+  });
+
+  test("reports a submitted empty search once without replacing its request", async () => {
+    const searches: {
+      signal: AbortSignal | undefined;
+      respond: (value: Response) => void;
+    }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          input instanceof Request ? input.url : input,
+          location.origin,
+        );
+        if (url.pathname === "/api/ui/session/bootstrap") {
+          return Promise.resolve(response(200, credentials));
+        }
+        if (url.pathname === "/api/jobs" && url.searchParams.has("search")) {
+          return new Promise<Response>((respond) => {
+            searches.push({
+              signal:
+                input instanceof Request
+                  ? input.signal
+                  : (init?.signal ?? undefined),
+              respond,
+            });
+          });
+        }
+        return Promise.resolve(applicationResponse(input));
+      }),
+    );
+    try {
+      history.replaceState(null, "", "/reviews");
+      render(App);
+      await screen.findByRole("region", { name: "Review jobs" });
+
+      const search = screen.getByRole("searchbox", {
+        name: "Search by ref, branch, or pull request",
+      });
+      await fireEvent.input(search, { target: { value: "feature/missing" } });
+      await fireEvent.keyDown(search, { key: "Enter" });
+      await vi.waitFor(() => expect(searches).toHaveLength(1));
+      await tick();
+      expect(searches.map(({ signal }) => signal?.aborted)).toEqual([false]);
+      for (const pending of searches) {
+        pending.respond(
+          response(200, {
+            jobs: [],
+            has_more: false,
+            stats: { done: 0, closed: 0, open: 0 },
+          }),
+        );
+      }
+
+      await vi.waitFor(() =>
+        expect(appOpened.reportCoreAction).toHaveBeenCalledExactlyOnceWith(
+          "search_empty",
+        ),
+      );
+      expect(searches).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   test("starts app_opened reporting only after login renders the review workspace", async () => {
@@ -552,12 +652,10 @@ describe("App", () => {
   test("refreshes an off-page deep-linked review from matching events", async () => {
     const createReviewStore = reviewModule.createReviewStore;
     let refresh: ReturnType<typeof vi.spyOn> | undefined;
-    let commands: ReturnType<typeof vi.spyOn> | undefined;
     vi.spyOn(reviewModule, "createReviewStore").mockImplementation(
       (options) => {
-        commands = vi.spyOn(options.runtime, "runCommand");
         const store = createReviewStore(options);
-        refresh = vi.spyOn(store, "loadReviewEffect");
+        refresh = vi.spyOn(store, "loadReview");
         return store;
       },
     );
@@ -566,11 +664,13 @@ describe("App", () => {
     let refreshed = false;
     let release: ((value: Response) => void) | undefined;
     const reviewExecutions = () =>
-      commands!.mock.calls.flatMap(
-        (call: [unknown, { operation: string }], index: number) =>
-          call[1].operation === "hydrate mounted Roborev review"
-            ? [commands!.mock.results[index]!.value.exit]
-            : [],
+      (
+        (refresh?.mock.results ?? []) as Array<{
+          type: string;
+          value: unknown;
+        }>
+      ).flatMap((result) =>
+        result.type === "return" ? [result.value as Promise<void>] : [],
       );
     history.replaceState(null, "", "/reviews/42");
     const encoder = new TextEncoder();

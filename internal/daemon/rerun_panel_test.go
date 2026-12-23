@@ -388,25 +388,15 @@ func TestRerunPanelRejectsStaleWorktrees(t *testing.T) {
 			require.NoError(t, err)
 
 			stalePath := filepath.Join(tempDir, "removed-worktree")
-			runUUID := uuid.New()
-			member := storage.EnqueueOpts{
-				RepoID: repo.ID, GitRef: "HEAD", Agent: "test",
-				PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember,
-				PanelName: "panel", PanelMemberName: "member",
-			}
-			synthesis := storage.EnqueueOpts{
-				RepoID: repo.ID, GitRef: "HEAD", Agent: "test",
-				PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis,
-				PanelName: "panel",
-			}
+			members, synthesis := panelRunOpts(storage.EnqueueOpts{
+				RepoID: repo.ID, GitRef: "HEAD", Agent: "test", PanelName: "panel",
+			}, 1)
 			if target == "member" {
-				member.WorktreePath = stalePath
+				members[0].WorktreePath = stalePath
 			} else {
 				synthesis.WorktreePath = stalePath
 			}
-			createdMembers, synthJob, err := db.EnqueuePanelRun(
-				[]storage.EnqueueOpts{member}, synthesis,
-			)
+			createdMembers, synthJob, err := db.EnqueuePanelRun(members, synthesis)
 			require.NoError(t, err)
 			require.Len(t, createdMembers, 1)
 			markJobStatus(t, db, createdMembers[0].ID, storage.JobStatusDone)
@@ -595,31 +585,14 @@ func TestRerunPanelPreservesStoredPrompt(t *testing.T) {
 	// fans the prompt out onto each member. The worker hard-fails a stored-prompt
 	// job whose prompt is empty, so the rerun must carry the prompt across.
 	const prompt = "Custom task: analyze the migration plan."
-	runUUID := uuid.New()
-	mkMember := func(name string, idx int) storage.EnqueueOpts {
-		return storage.EnqueueOpts{
-			RepoID:           repo.ID,
-			GitRef:           "task",
-			JobType:          storage.JobTypeTask,
-			Prompt:           prompt,
-			Agent:            "test",
-			PanelRunUUID:     &runUUID,
-			PanelRole:        storage.PanelRoleMember,
-			PanelName:        "p",
-			PanelMemberName:  name,
-			PanelMemberIndex: idx,
-		}
-	}
-	members := []storage.EnqueueOpts{mkMember("m0", 0), mkMember("m1", 1)}
-	synth := storage.EnqueueOpts{
+	members, synth := panelRunOpts(storage.EnqueueOpts{
 		RepoID: repo.ID, GitRef: "task", JobType: storage.JobTypeTask,
-		Prompt: prompt, Agent: "test", PanelRunUUID: &runUUID,
-		PanelRole: storage.PanelRoleSynthesis, PanelName: "p",
-	}
+		Prompt: prompt, Agent: "test", PanelName: "p",
+	}, 2)
 	_, synthJob, err := db.EnqueuePanelRun(members, synth)
 	require.NoError(t, err)
 
-	_, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+	_, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 	require.Len(t, newMembers, 2)
 	for _, m := range newMembers {
 		assert.Equal(prompt, m.Prompt, "stored prompt copied to rerun member")
@@ -634,23 +607,15 @@ func TestRerunPanelClearsPrebuiltReviewPrompt(t *testing.T) {
 	require.NoError(t, err)
 
 	const prompt = "prebuilt CI prompt with PR context"
-	runUUID := uuid.New()
-	members := []storage.EnqueueOpts{
-		{
-			RepoID: repo.ID, GitRef: "base..head", JobType: storage.JobTypeRange,
-			Prompt: prompt, PromptPrebuilt: true, Agent: "test",
-			PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember,
-			PanelName: "ci", PanelMemberName: "bug", PanelMemberIndex: 0,
-		},
-	}
-	synth := storage.EnqueueOpts{
-		RepoID: repo.ID, GitRef: "base..head", Agent: "test",
-		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "ci",
-	}
+	members, synth := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "base..head", Agent: "test", PanelName: "ci",
+	}, 1)
+	members[0].JobType = storage.JobTypeRange
+	members[0].Prompt, members[0].PromptPrebuilt = prompt, true
 	_, synthJob, err := db.EnqueuePanelRun(members, synth)
 	require.NoError(t, err)
 
-	_, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+	_, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 	require.Len(t, newMembers, 1)
 	assert.Empty(newMembers[0].Prompt, "review prompt should be rebuilt on rerun")
 	assert.False(newMembers[0].PromptPrebuilt, "prebuilt prompt flag should be cleared")
@@ -662,24 +627,15 @@ func TestRerunPanelPreservesSynthesisBackup(t *testing.T) {
 	repo, err := db.GetOrCreateRepo(t.TempDir())
 	require.NoError(t, err)
 
-	runUUID := uuid.New()
-	members := []storage.EnqueueOpts{
-		{
-			RepoID: repo.ID, GitRef: "abc123", Agent: "test",
-			PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember,
-			PanelName: "p", PanelMemberName: "m0", PanelMemberIndex: 0,
-		},
-	}
-	synth := storage.EnqueueOpts{
-		RepoID: repo.ID, GitRef: "abc123", Agent: "primary",
-		BackupAgent: "backup", BackupModel: "backup-model",
-		PanelMemberConfigJSON: `{"acp":{"primary":{"command":"frozen-primary"}}}`,
-		PanelRunUUID:          &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "p",
-	}
+	members, synth := panelRunOpts(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "abc123", Agent: "test", PanelName: "p",
+	}, 1)
+	synth.Agent, synth.BackupAgent, synth.BackupModel = "primary", "backup", "backup-model"
+	synth.PanelMemberConfigJSON = `{"acp":{"primary":{"command":"frozen-primary"}}}`
 	_, synthJob, err := db.EnqueuePanelRun(members, synth)
 	require.NoError(t, err)
 
-	newUUID, _ := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+	newUUID, _ := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 	newSynth, err := db.GetSynthesisJob(newUUID)
 	require.NoError(t, err)
 	assert.Equal("backup", newSynth.BackupAgent)
@@ -731,7 +687,7 @@ func TestRerunCIPanelPreservesSynthesisACPSnapshot(t *testing.T) {
 	assert.JSONEq(t, string(snapshot), newSynth.PanelMemberConfigJSON)
 
 	pool := NewWorkerPool(db, NewStaticConfig(config.DefaultConfig()), 1, NewBroadcaster(), nil, nil)
-	configured, agentName, err := pool.configureSynthesisAgent(testWorkerID, newSynth)
+	configured, agentName, err := pool.configureSynthesisAgentContext(t.Context(), testWorkerID, newSynth)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)
 	configuredACP, ok := configured.(*agent.ACPAgent)
@@ -751,25 +707,15 @@ func TestRerunPanelPreservesOutputPrefix(t *testing.T) {
 
 	const memberPrefix = "Member context header\n\n"
 	const synthPrefix = "Synthesis context header\n\n"
-	runUUID := uuid.New()
-	mkMember := func(name string, idx int) storage.EnqueueOpts {
-		return storage.EnqueueOpts{
-			RepoID: repo.ID, GitRef: "task", JobType: storage.JobTypeTask,
-			Prompt: "p", OutputPrefix: memberPrefix, Agent: "test",
-			PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember,
-			PanelName: "p", PanelMemberName: name, PanelMemberIndex: idx,
-		}
-	}
-	members := []storage.EnqueueOpts{mkMember("m0", 0), mkMember("m1", 1)}
-	synth := storage.EnqueueOpts{
+	members, synth := panelRunOpts(storage.EnqueueOpts{
 		RepoID: repo.ID, GitRef: "task", JobType: storage.JobTypeTask,
-		Prompt: "p", OutputPrefix: synthPrefix, Agent: "test",
-		PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis, PanelName: "p",
-	}
+		Prompt: "p", OutputPrefix: memberPrefix, Agent: "test", PanelName: "p",
+	}, 2)
+	synth.OutputPrefix = synthPrefix
 	_, synthJob, err := db.EnqueuePanelRun(members, synth)
 	require.NoError(t, err)
 
-	newUUID, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+	newUUID, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 	require.Len(t, newMembers, 2)
 	for _, m := range newMembers {
 		assert.Equal(memberPrefix, m.OutputPrefix, "member output_prefix copied to rerun")
@@ -787,25 +733,14 @@ func TestRerunPanelPreservesTarget(t *testing.T) {
 		require.NoError(t, err)
 
 		const diff = "diff --git a/x b/x\n+dirty change\n"
-		runUUID := uuid.New()
-		mkMember := func(name string, idx int) storage.EnqueueOpts {
-			return storage.EnqueueOpts{
-				RepoID: repo.ID, GitRef: "dirty", JobType: storage.JobTypeDirty,
-				DiffContent: diff, Agent: "test", PanelRunUUID: &runUUID,
-				PanelRole: storage.PanelRoleMember, PanelName: "p",
-				PanelMemberName: name, PanelMemberIndex: idx,
-			}
-		}
-		members := []storage.EnqueueOpts{mkMember("m0", 0), mkMember("m1", 1)}
-		synth := storage.EnqueueOpts{
+		members, synth := panelRunOpts(storage.EnqueueOpts{
 			RepoID: repo.ID, GitRef: "dirty", JobType: storage.JobTypeDirty,
-			DiffContent: diff, Agent: "test", PanelRunUUID: &runUUID,
-			PanelRole: storage.PanelRoleSynthesis, PanelName: "p",
-		}
+			DiffContent: diff, Agent: "test", PanelName: "p",
+		}, 2)
 		_, synthJob, err := db.EnqueuePanelRun(members, synth)
 		require.NoError(t, err)
 
-		newUUID, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+		newUUID, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 		require.Len(t, newMembers, 2)
 		for _, m := range newMembers {
 			gotDiff, err := db.GetJobDiffContent(m.ID)
@@ -829,25 +764,14 @@ func TestRerunPanelPreservesTarget(t *testing.T) {
 		require.NoError(t, err)
 
 		const patchID = "patch-abc"
-		runUUID := uuid.New()
-		mkMember := func(name string, idx int) storage.EnqueueOpts {
-			return storage.EnqueueOpts{
-				RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123",
-				PatchID: patchID, JobType: storage.JobTypeReview, Agent: "test",
-				PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleMember,
-				PanelName: "p", PanelMemberName: name, PanelMemberIndex: idx,
-			}
-		}
-		members := []storage.EnqueueOpts{mkMember("m0", 0), mkMember("m1", 1)}
-		synth := storage.EnqueueOpts{
-			RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", PatchID: patchID,
-			Agent: "test", PanelRunUUID: &runUUID, PanelRole: storage.PanelRoleSynthesis,
-			PanelName: "p",
-		}
+		members, synth := panelRunOpts(storage.EnqueueOpts{
+			RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123",
+			PatchID: patchID, JobType: storage.JobTypeReview, Agent: "test", PanelName: "p",
+		}, 2)
 		_, synthJob, err := db.EnqueuePanelRun(members, synth)
 		require.NoError(t, err)
 
-		_, newMembers := rerunAndLoadNewRun(t, server, db, runUUID, synthJob.ID)
+		_, newMembers := rerunAndLoadNewRun(t, server, db, *synth.PanelRunUUID, synthJob.ID)
 		require.Len(t, newMembers, 2)
 		for _, m := range newMembers {
 			assert.Equal(commit.ID, m.CommitIDValue(), "commit id copied to rerun member")

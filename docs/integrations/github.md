@@ -472,6 +472,25 @@ Without GitHub credentials, status checks are skipped. Status write failures,
 including missing permissions, are logged and do not reopen finalized panels. PR
 comments are still posted when a reviewer produces usable output.
 
+### Pull requests too large to read
+
+Each member reviews the whole pull request in one prompt. When that prompt is
+too large to pass inline, the reviewer gets it as a file and must read it in
+full. If the reviewer reports that it could not, roborev does not retry the same
+prompt. It replaces the member with two members that each get the same prompt
+with half of the changed files in the diff, and a note saying the other files
+are reviewed separately. A part that is still too large splits again. Every
+file's diff goes to exactly one part, so the whole change is still reviewed with
+the same instructions, pull request description, and discussion, and synthesis
+combines the parts into one PR comment. The PR comment lists the replaced member
+as `split`.
+
+A part with a single file cannot be split further. If its reviewer still cannot
+read it, the member fails over to its backup agent, then fails as `too large`.
+When every failing member failed this way, the commit status says so instead of
+reporting a generic job failure. If no member produced a review, the poller does
+not retry the run, because the same change would fail the same way.
+
 !!! note
 
     Status checks are posted per commit, not per member job. The status reflects
@@ -617,7 +636,9 @@ Patterns use Go's `path.Match` syntax (`*` matches any sequence of characters,
 `?` matches a single character, `[...]` matches character classes). Matching is
 case-insensitive.
 
-Wildcard expansion calls the GitHub API and caches results for one hour. For an
+Wildcard expansion calls the GitHub API and caches results for
+`repo_refresh_interval` (default `5m`, minimum `30s`), revalidating unchanged
+responses with conditional `If-None-Match` (`304 Not Modified`) requests. For an
 organization, it lists every repository the token can reach. For a personal
 account, it lists the public repositories plus the private ones the token can
 reach: with a GitHub App, the repositories the app is installed on; with a user
@@ -627,12 +648,14 @@ API omits the pull-request setting. If you enable pull requests later, the next
 discovery refresh includes the repo again. Explicit (non-wildcard) repos always
 take priority when `max_repos` is reached.
 
-Failed repository lookups retry on the first poll after 15 minutes, then after
-30 minutes, and then hourly. Other lookups keep their hourly cache, and the
-poller keeps polling known repositories while discovery is incomplete. Config
-edits, including GitHub App installations, force fresh discovery on the next
-poll. Token or access fixes take effect on the first poll after the failed
-lookup's retry window.
+Failed repository lookups retry with exponential backoff starting at the lesser
+of `repo_refresh_interval` and `15m` (default `5m`, then `10m`, `20m`, `40m`) up
+to at least one hour (`max(repo_refresh_interval, 1h)`). Healthy lookups keep
+their normal refresh cache, and the poller keeps polling known repositories
+while discovery is incomplete. Config edits to `repos`, `exclude_repos`,
+`max_repos`, or GitHub App installations force fresh discovery on the next poll.
+Token or access fixes take effect on the first poll after the failed lookup's
+retry window.
 
 Exclusion patterns in `exclude_repos` apply to both exact entries and
 wildcard-expanded entries.
@@ -1068,6 +1091,54 @@ finding was kept or dropped, with the checker's evidence and reason. Sync,
 does not. See the [review document format](/docs/commands/#exporting-reviews).
 The job log also records each verdict.
 
+## Labeling checked findings
+
+Reviewers rarely mark their own findings as nits or unlikely. Set
+`[ci] label = true` alongside `check = true` to have a separate Codex run decide
+which checked findings the PR comment folds:
+
+```toml
+[ci]
+check = true
+label = true
+label_model = "gpt-6.1-sol"
+label_reasoning = "high"
+```
+
+Labeling is off by default. A repository can override `label` in its
+`.roborev.toml` on the default branch, but only global config can set the model
+and reasoning. Enabling labeling alone leaves checking disabled.
+
+After checking and before any rewrite, one additional Codex call reads the code
+in a fresh clone of the committed PR head, in the same kind of sandbox as the
+checker. It gives each kept finding a label and a reason:
+
+| Label | Meaning | In the comment |
+|-------|---------|----------------|
+| `real` | Normal use reaches the problem, and it is worth fixing before merging | Main list |
+| `nit` | True, but it can safely wait | Folded as a nit |
+| `unlikely` | True, but normal use does not reach it | Folded as unlikely |
+| `wrong` | The code disproves it, or the PR did not cause it | Folded as unlikely |
+
+The label replaces the reviewers' `nit` and `unlikely` marks. High, Critical,
+and security findings are labeled but never fold, and `comment_show_all = true`
+still shows everything inline. Labels never remove a finding or change the
+verdict.
+
+A finding with no label or more than one keeps the reviewers' marks. If the
+labeling run fails, every finding keeps them and the checked review continues to
+the rewrite or the comment.
+
+The stored `check` record holds each label and reason beside the checker's
+verdicts, and the job log records them too. See the
+[review document format](/docs/commands/#exporting-reviews).
+
+Before enabling labeling, upgrade every roborev installation that reads these
+reviews, such as other machines syncing through PostgreSQL, and any Go module
+that decodes them with `structuredreview.Decode`. Older versions cannot read a
+labeled review. An older installation syncing through PostgreSQL stops receiving
+reviews and comments at the first one until you upgrade it.
+
 ## Rewriting checked findings
 
 Set `[ci] rewrite = true` alongside `check = true` to post checked findings in
@@ -1232,6 +1303,7 @@ set, it takes priority over the matrix fields for that repo.
 | `upsert_comments` | bool | global `upsert_comments` | Override global comment upsert setting for this repo |
 | `include_costs` | bool | global `include_costs` | Include token cost estimates in PR comment footers for this repo |
 | `check` | bool | global `check` | Try synthesized findings before posting and keep those that hold up |
+| `label` | bool | global `label` | Label checked findings to decide which ones fold; requires `check` |
 | `rewrite` | bool | global `rewrite` | Rewrite checked findings in plain words; requires `check` |
 | `review_default_branch` | bool | `true` when on globally | Set `false` to skip default-branch reviews for this repo. It cannot turn them on when the global option is off. |
 
@@ -1243,6 +1315,7 @@ set, it takes priority over the matrix fields for that repo.
 |--------|------|---------|-------------|
 | `enabled` | bool | `false` | Enable the CI poller |
 | `poll_interval` | string | `"5m"` | How often to check for PRs (minimum 30s, invalid values default to 5m) |
+| `repo_refresh_interval` | string | `"5m"` | How often wildcard discovery and exact-repo canonicalization re-query GitHub using conditional ETags (minimum 30s, invalid values default to 5m) |
 | `repos` | array | `[]` | GitHub repos to poll in `"owner/repo"` format. Supports glob patterns (e.g. `"myorg/*"`, `"myorg/api-*"`). |
 | `exclude_repos` | array | `[]` | Glob patterns to exclude from the resolved repo list |
 | `skip_labels` | array | `[]` | GitHub PR labels that skip CI reviews (case-insensitive) |
@@ -1266,10 +1339,13 @@ set, it takes priority over the matrix fields for that repo.
 | `synthesis_backup_agent` | string | | Backup agent for implicit matrix synthesis when the primary fails |
 | `synthesis_model` | string | | Model override for implicit matrix synthesis |
 | `check` | bool | `false` | Try synthesized findings before posting |
+| `label` | bool | `false` | Label checked findings to decide which ones fold; requires `check`. See [Labeling checked findings](#labeling-checked-findings). |
 | `rewrite` | bool | `false` | Rewrite checked findings in plain words; requires `check` |
 | `check_log_dir` | string | | Absolute directory for sandboxed Codex session logs. Global only |
 | `check_model` | string | | Model override for the checker. Global only |
 | `check_reasoning` | string | `"standard"` | Reasoning level for the checker. Global only |
+| `label_model` | string | | Model override for the labeling run. Global only |
+| `label_reasoning` | string | `"standard"` | Reasoning level for the labeling run. Global only |
 | `comment_min_confidence` | float | unset | Minimum recorded synthesis confidence in GitHub daemon comments. Finite `0`–`1`. Unset disables filtering. |
 | `comment_max_findings` | int | `0` | Maximum structured findings in synthesized GitHub daemon comments; `0` is unlimited |
 | `comment_show_all` | bool | `false` | Show all findings inline in CI comments |

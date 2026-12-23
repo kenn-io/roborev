@@ -408,6 +408,44 @@ func isHomebrewBin(path string) bool {
 			strings.HasPrefix(path, "/home/linuxbrew/.linuxbrew/"))
 }
 
+type hookTemplate struct {
+	marker         string
+	comment        string
+	funcName       string
+	standaloneBody string
+	embeddableBody string
+	endMarker      string
+}
+
+var hookTemplates = map[string]hookTemplate{
+	"post-commit": {
+		marker:         PostCommitVersionMarker,
+		comment:        "auto-reviews every commit",
+		funcName:       "_roborev_hook",
+		standaloneBody: `"$ROBOREV" post-commit`,
+		embeddableBody: `"$ROBOREV" post-commit`,
+	},
+	"post-rewrite": {
+		marker:         PostRewriteVersionMarker,
+		comment:        "remaps reviews after rebase/amend",
+		funcName:       "_roborev_remap",
+		standaloneBody: `"$ROBOREV" remap --quiet 2>/dev/null`,
+		embeddableBody: `"$ROBOREV" remap --quiet 2>/dev/null`,
+	},
+	"pre-push": {
+		marker:         PrePushVersionMarker,
+		comment:        "flushes pending post-commit batches before push",
+		funcName:       "_roborev_flush",
+		standaloneBody: `"$ROBOREV" post-commit --flush-push 2>/dev/null || true`,
+		embeddableBody: `_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-pre-push.XXXXXX") || return 0
+cat > "$_roborev_input"
+"$ROBOREV" post-commit --flush-push < "$_roborev_input" 2>/dev/null || true
+exec 0< "$_roborev_input"
+rm -f "$_roborev_input"`,
+		endMarker: roborevHookEndMarker + "\n",
+	},
+}
+
 // GeneratePostCommit returns a standalone post-commit hook
 // (with shebang, suitable for fresh installs).
 func GeneratePostCommit() string {
@@ -416,15 +454,7 @@ func GeneratePostCommit() string {
 
 // GeneratePostCommitWithBinary returns a post-commit hook using roborevPath.
 func GeneratePostCommitWithBinary(roborevPath string) string {
-	return fmt.Sprintf(`#!/bin/sh
-# roborev %s - auto-reviews every commit
-ROBOREV=%q
-if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
-    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
-fi
-"$ROBOREV" post-commit
-`, PostCommitVersionMarker, roborevPath)
+	return generateContentWithBinary("post-commit", roborevPath)
 }
 
 // GeneratePostRewrite returns a standalone post-rewrite hook
@@ -435,121 +465,46 @@ func GeneratePostRewrite() string {
 
 // GeneratePostRewriteWithBinary returns a post-rewrite hook using roborevPath.
 func GeneratePostRewriteWithBinary(roborevPath string) string {
-	return fmt.Sprintf(`#!/bin/sh
-# roborev %s - remaps reviews after rebase/amend
-ROBOREV=%q
-if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
-    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
-fi
-"$ROBOREV" remap --quiet 2>/dev/null
-`, PostRewriteVersionMarker, roborevPath)
-}
-
-// GeneratePrePush returns a standalone pre-push hook that flushes a pending
-// post-commit batch before commits leave the local repository.
-func GeneratePrePush() string {
-	return GeneratePrePushWithBinary(resolveRoborevPath())
+	return generateContentWithBinary("post-rewrite", roborevPath)
 }
 
 // GeneratePrePushWithBinary returns a pre-push hook using roborevPath.
 func GeneratePrePushWithBinary(roborevPath string) string {
+	return generateContentWithBinary("pre-push", roborevPath)
+}
+
+func generateContentWithBinary(hookName, roborevPath string) string {
+	tmpl, ok := hookTemplates[hookName]
+	if !ok {
+		return ""
+	}
 	return fmt.Sprintf(`#!/bin/sh
-# roborev %s - flushes pending post-commit batches before push
+# roborev %s - %s
 ROBOREV=%q
 if [ ! -x "$ROBOREV" ]; then
     ROBOREV=$(command -v roborev 2>/dev/null)
     [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
 fi
-"$ROBOREV" post-commit --flush-push 2>/dev/null || true
-`, PrePushVersionMarker, roborevPath)
-}
-
-// generateEmbeddablePostCommit returns a function-wrapped
-// snippet without shebang, for embedding in existing hooks.
-// Uses return instead of exit so it doesn't terminate the
-// parent script.
-func generateEmbeddablePostCommit() string {
-	return generateEmbeddablePostCommitWithBinary(resolveRoborevPath())
-}
-
-func generateEmbeddablePostCommitWithBinary(roborevPath string) string {
-	return fmt.Sprintf(`# roborev %s - auto-reviews every commit
-_roborev_hook() {
-ROBOREV=%q
-if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
-    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
-fi
-"$ROBOREV" post-commit
-}
-_roborev_hook
-`, PostCommitVersionMarker, roborevPath)
-}
-
-// generateEmbeddablePostRewrite returns a function-wrapped
-// snippet without shebang, for embedding in existing hooks.
-func generateEmbeddablePostRewrite() string {
-	return generateEmbeddablePostRewriteWithBinary(resolveRoborevPath())
-}
-
-func generateEmbeddablePostRewriteWithBinary(roborevPath string) string {
-	return fmt.Sprintf(`# roborev %s - remaps reviews after rebase/amend
-_roborev_remap() {
-ROBOREV=%q
-if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
-    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
-fi
-"$ROBOREV" remap --quiet 2>/dev/null
-}
-_roborev_remap
-`, PostRewriteVersionMarker, roborevPath)
-}
-
-func generateEmbeddablePrePushWithBinary(roborevPath string) string {
-	return fmt.Sprintf(`# roborev %s - flushes pending post-commit batches before push
-_roborev_flush() {
-ROBOREV=%q
-if [ ! -x "$ROBOREV" ]; then
-    ROBOREV=$(command -v roborev 2>/dev/null)
-    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
-fi
-_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-pre-push.XXXXXX") || return 0
-cat > "$_roborev_input"
-"$ROBOREV" post-commit --flush-push < "$_roborev_input" 2>/dev/null || true
-exec 0< "$_roborev_input"
-rm -f "$_roborev_input"
-}
-_roborev_flush
 %s
-`, PrePushVersionMarker, roborevPath, roborevHookEndMarker)
-}
-
-func generateContentWithBinary(hookName, roborevPath string) string {
-	switch hookName {
-	case "post-commit":
-		return GeneratePostCommitWithBinary(roborevPath)
-	case "post-rewrite":
-		return GeneratePostRewriteWithBinary(roborevPath)
-	case "pre-push":
-		return GeneratePrePushWithBinary(roborevPath)
-	default:
-		return ""
-	}
+`, tmpl.marker, tmpl.comment, roborevPath, tmpl.standaloneBody)
 }
 
 func generateEmbeddableWithBinary(hookName, roborevPath string) string {
-	switch hookName {
-	case "post-commit":
-		return generateEmbeddablePostCommitWithBinary(roborevPath)
-	case "post-rewrite":
-		return generateEmbeddablePostRewriteWithBinary(roborevPath)
-	case "pre-push":
-		return generateEmbeddablePrePushWithBinary(roborevPath)
-	default:
+	tmpl, ok := hookTemplates[hookName]
+	if !ok {
 		return ""
 	}
+	return fmt.Sprintf(`# roborev %s - %s
+%s() {
+ROBOREV=%q
+if [ ! -x "$ROBOREV" ]; then
+    ROBOREV=$(command -v roborev 2>/dev/null)
+    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && return 0
+fi
+%s
+}
+%s
+%s`, tmpl.marker, tmpl.comment, tmpl.funcName, roborevPath, tmpl.embeddableBody, tmpl.funcName, tmpl.endMarker)
 }
 
 // embedSnippet inserts snippet after the shebang line of
@@ -685,14 +640,6 @@ func renderUpdatedHookContent(
 	}
 	// If the old roborev block was the whole file, Uninstall removes it.
 	return generateContentWithBinary(hookName, roborevPath), nil
-}
-
-// InstallAll installs all roborev hooks.
-// It attempts all hooks and returns a joined error if any fail.
-func InstallAll(hooksDir string, force bool) error {
-	return InstallAllWithOptions(hooksDir, InstallOptions{
-		Force: force,
-	})
 }
 
 // InstallAllWithOptions installs all roborev hooks.

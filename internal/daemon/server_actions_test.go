@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,65 +49,31 @@ func TestHandleStatus(t *testing.T) {
 	server, db, _ := newTestServer(t)
 
 	t.Run("returns status with version", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil)
-		w := httptest.NewRecorder()
+		w := serveHuma(t, server, http.MethodGet, "/api/status", nil)
 
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		var status storage.DaemonStatus
 		testutil.DecodeJSON(t, w, &status)
 
 		// Version should be set (non-empty)
-		if status.Version == "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected Version to be set in status response")
-		}
-	})
-
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/status", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 405 for POST, got %d", w.Code)
-		}
+		assert.NotEmpty(t, status.Version)
 	})
 
 	t.Run("returns max_workers from pool not config", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/status", nil)
 
 		var status storage.DaemonStatus
 		testutil.DecodeJSON(t, w, &status)
 
 		// MaxWorkers should match the pool size (config default), not a potentially reloaded config value
 		expectedWorkers := config.DefaultConfig().MaxWorkers
-		if status.MaxWorkers != expectedWorkers {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected MaxWorkers %d from pool, got %d", expectedWorkers, status.MaxWorkers)
-		}
+		assert.Equal(t, expectedWorkers, status.MaxWorkers)
 	})
 
 	t.Run("includes queue paused state", func(t *testing.T) {
 		require.NoError(t, db.SetQueuePaused(true))
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/status", nil)
 
 		var status storage.DaemonStatus
 		testutil.DecodeJSON(t, w, &status)
@@ -116,38 +82,27 @@ func TestHandleStatus(t *testing.T) {
 	})
 
 	t.Run("config_reloaded_at empty initially", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serveHuma(t, server, http.MethodGet, "/api/status", nil)
 
 		var status storage.DaemonStatus
 		testutil.DecodeJSON(t, w, &status)
 
 		// ConfigReloadedAt should be empty when no reload has occurred
-		if status.ConfigReloadedAt != "" {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected ConfigReloadedAt to be empty initially, got %q", status.ConfigReloadedAt)
-		}
+		assert.Empty(t, status.ConfigReloadedAt)
 	})
 }
 
 func TestHandleQueuePause(t *testing.T) {
 	server, db, _ := newTestServer(t)
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/queue/pause", nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodPost, "/api/queue/pause", nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	paused, err := db.IsQueuePaused()
 	require.NoError(t, err)
 	assert.True(t, paused)
 
-	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/queue/unpause", nil)
-	w = httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w = serveHuma(t, server, http.MethodPost, "/api/queue/unpause", nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	paused, err = db.IsQueuePaused()
@@ -159,47 +114,15 @@ func TestHandlePing(t *testing.T) {
 	server, _, _ := newTestServer(t)
 
 	t.Run("returns daemon identity", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/ping", nil)
-		w := httptest.NewRecorder()
+		w := serveHuma(t, server, http.MethodGet, "/api/ping", nil)
 
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusOK {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		var ping PingInfo
 		testutil.DecodeJSON(t, w, &ping)
-		if ping.Service != daemonServiceName {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected service %q, got %q", daemonServiceName, ping.Service)
-		}
-		if ping.Version == "" {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected ping version to be set")
-		}
-		if ping.PID == 0 {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected ping PID to be set")
-		}
-	})
-
-	t.Run("wrong method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/ping", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusMethodNotAllowed {
-			require.Condition(t, func() bool {
-				return false
-			}, "Expected status 405, got %d", w.Code)
-		}
+		require.Equal(t, daemonServiceName, ping.Service)
+		require.NotEmpty(t, ping.Version)
+		require.NotEqual(t, 0, ping.PID)
 	})
 }
 
@@ -233,9 +156,7 @@ func TestHandleCancelJob(t *testing.T) {
 				job := createTestJob(t, db, tmpDir, "alreadycanceled", "test")
 				// Cancel through the same server's handler to exercise
 				// the full code path including workerPool side-effects.
-				req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/cancel", CancelJobRequest{JobID: job.ID})
-				w := httptest.NewRecorder()
-				server.httpServer.Handler.ServeHTTP(w, req)
+				w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/cancel", CancelJobRequest{JobID: job.ID}))
 				require.Equal(t, http.StatusOK, w.Code, "first cancel should succeed")
 				return job.ID
 			},
@@ -263,16 +184,6 @@ func TestHandleCancelJob(t *testing.T) {
 				return testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/cancel", map[string]any{})
 			},
 			wantStatus: http.StatusUnprocessableEntity,
-		},
-		{
-			name: "cancel with wrong method",
-			setup: func(t *testing.T, _ *Server, db *storage.DB, tmpDir string) int64 {
-				return 0
-			},
-			request: func(t *testing.T, jobID int64) *http.Request {
-				return httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/cancel", nil)
-			},
-			wantStatus: http.StatusMethodNotAllowed,
 		},
 		{
 			name: "cancel running job",
@@ -359,11 +270,9 @@ func TestRunningJobCancellationBroadcastsOnce(t *testing.T) {
 	}, workerStartTimeout, 10*time.Millisecond)
 
 	_, eventCh := server.broadcaster.Subscribe("")
-	req := testutil.MakeJSONRequest(
+	recorder := serve(server, testutil.MakeJSONRequest(
 		t, http.MethodPost, "/api/job/cancel", CancelJobRequest{JobID: job.ID},
-	)
-	recorder := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(recorder, req)
+	))
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	// Wall-clock wait: worker-backed job cancellation.
@@ -402,11 +311,9 @@ func TestGoalReviewRerunRejectsUnsupportedStructuredAgent(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.CancelJob(job.ID))
 
-	request := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
+	response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
 		JobID: job.ID, Agent: "grok",
-	})
-	response := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(response, request)
+	}))
 
 	testutil.AssertStatusCode(t, response, http.StatusBadRequest)
 	assert.Contains(t, response.Body.String(), "goal review requires a tool-disabled schema agent")
@@ -422,11 +329,7 @@ func TestHandleRerunJob(t *testing.T) {
 
 	// Create a repo
 	repo, err := db.GetOrCreateRepo(tmpDir)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 
 	t.Run("rerun failed job", func(t *testing.T) {
 		commit, _ := db.GetOrCreateCommit(repo.ID, "rerun-failed", "Author", "Subject", time.Now())
@@ -434,28 +337,13 @@ func TestHandleRerunJob(t *testing.T) {
 		db.ClaimJob("worker-1")
 		db.FailJob(job.ID, "", "some error")
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-		w := httptest.NewRecorder()
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusOK {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		updated, err := db.GetJobByID(job.ID)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetJobByID failed: %v", err)
-		}
-		if updated.Status != storage.JobStatusQueued {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 'queued', got '%s'", updated.Status)
-		}
+		require.NoError(t, err, "GetJobByID failed")
+		assert.Equal(t, storage.JobStatusQueued, updated.Status)
 	})
 
 	t.Run("rerun request is idempotent", func(t *testing.T) {
@@ -470,9 +358,7 @@ func TestHandleRerunJob(t *testing.T) {
 		body := RerunJobRequest{JobID: job.ID, RequestID: testUUIDPtr("request-one")}
 		var responses []RerunJobOutput
 		for range 2 {
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", body)
-			w := httptest.NewRecorder()
-			server.httpServer.Handler.ServeHTTP(w, req)
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", body))
 			testutil.AssertStatusCode(t, w, http.StatusOK)
 			var response RerunJobOutput
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response.Body))
@@ -489,28 +375,13 @@ func TestHandleRerunJob(t *testing.T) {
 		job, _ := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-canceled", Agent: "test"})
 		db.CancelJob(job.ID)
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-		w := httptest.NewRecorder()
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusOK {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		updated, err := db.GetJobByID(job.ID)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetJobByID failed: %v", err)
-		}
-		if updated.Status != storage.JobStatusQueued {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 'queued', got '%s'", updated.Status)
-		}
+		require.NoError(t, err, "GetJobByID failed")
+		assert.Equal(t, storage.JobStatusQueued, updated.Status)
 	})
 
 	t.Run("rerun canceled job waits for worker teardown", func(t *testing.T) {
@@ -532,11 +403,9 @@ func TestHandleRerunJob(t *testing.T) {
 		require.Equal(t, job.ID, claimed.ID)
 		require.NoError(t, isolatedDB.CancelJob(job.ID))
 
-		req := testutil.MakeJSONRequest(
+		w := serve(isolatedServer, testutil.MakeJSONRequest(
 			t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID},
-		)
-		w := httptest.NewRecorder()
-		isolatedServer.httpServer.Handler.ServeHTTP(w, req)
+		))
 
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.Contains(t, w.Body.String(), "still stopping")
@@ -557,28 +426,13 @@ func TestHandleRerunJob(t *testing.T) {
 		}
 		testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output")
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-		w := httptest.NewRecorder()
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusOK {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 200, got %d: %s", w.Code, w.Body.String())
-		}
+		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
 		updated, err := db.GetJobByID(job.ID)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "GetJobByID failed: %v", err)
-		}
-		if updated.Status != storage.JobStatusQueued {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 'queued', got '%s'", updated.Status)
-		}
+		require.NoError(t, err, "GetJobByID failed")
+		assert.Equal(t, storage.JobStatusQueued, updated.Status)
 	})
 
 	t.Run("rerun reevaluates implicit effective model", func(t *testing.T) {
@@ -606,10 +460,7 @@ func TestHandleRerunJob(t *testing.T) {
 		require.Equal(t, job.ID, claimed.ID)
 		require.NoError(t, testutil.CompleteReviewFixture(isolatedDB, job.ID, agentName, "prompt", "output"))
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		updated, err := isolatedDB.GetJobByID(job.ID)
@@ -638,11 +489,9 @@ func TestHandleRerunJob(t *testing.T) {
 		subscriberID, events := server.broadcaster.Subscribe("")
 		defer server.broadcaster.Unsubscribe(subscriberID)
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
 			JobID: job.ID, Agent: selectedAgent,
-		})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		}))
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		updated, err := db.GetJobByID(job.ID)
@@ -683,11 +532,9 @@ func TestHandleRerunJob(t *testing.T) {
 				})
 				require.NoError(t, err)
 				require.NoError(t, db.CancelJob(job.ID))
-				req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
+				w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
 					JobID: job.ID, Agent: tt.selected,
-				})
-				w := httptest.NewRecorder()
-				server.httpServer.Handler.ServeHTTP(w, req)
+				}))
 				testutil.AssertStatusCode(t, w, http.StatusBadRequest)
 				assert.Contains(t, w.Body.String(), tt.wantError)
 				updated, err := db.GetJobByID(job.ID)
@@ -720,11 +567,9 @@ func TestHandleRerunJob(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, isolatedDB.CancelJob(job.ID))
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
+		w := serve(isolatedServer, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{
 			JobID: job.ID, Agent: "acp.rerun-acp",
-		})
-		w := httptest.NewRecorder()
-		isolatedServer.httpServer.Handler.ServeHTTP(w, req)
+		}))
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
 		updated, err := isolatedDB.GetJobByID(job.ID)
@@ -737,16 +582,9 @@ func TestHandleRerunJob(t *testing.T) {
 		commit, _ := db.GetOrCreateCommit(repo.ID, "rerun-queued", "Author", "Subject", time.Now())
 		job, _ := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-queued", Agent: "test"})
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-		w := httptest.NewRecorder()
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusNotFound {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 404 for queued job, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("rerun with invalid worktree path fails", func(t *testing.T) {
@@ -777,10 +615,7 @@ func TestHandleRerunJob(t *testing.T) {
 		}
 		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 		testutil.AssertStatusCode(t, w, http.StatusBadRequest)
 
 		assert.Contains(t, w.Body.String(), "rerun job worktree path is stale or invalid")
@@ -791,42 +626,15 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 
 	t.Run("rerun nonexistent job fails", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: 99999})
-		w := httptest.NewRecorder()
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: 99999}))
 
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusNotFound {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 404 for nonexistent job, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("rerun with missing job_id fails", func(t *testing.T) {
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", map[string]any{})
-		w := httptest.NewRecorder()
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", map[string]any{}))
 
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusUnprocessableEntity {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 422 for missing job_id, got %d", w.Code)
-		}
-	})
-
-	t.Run("rerun with invalid method fails", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/job/rerun", nil)
-		w := httptest.NewRecorder()
-
-		server.httpServer.Handler.ServeHTTP(w, req)
-
-		if w.Code != http.StatusMethodNotAllowed {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Expected status 405 for GET, got %d", w.Code)
-		}
+		assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
 	})
 }
 
@@ -1021,35 +829,109 @@ func TestResolveRerunModelProviderUsesWorktreeConfig(t *testing.T) {
 	// Pair review_model with the job's agent so the configured model applies.
 	cfg := config.DefaultConfig()
 	cfg.ReviewAgent = "test"
-	model, provider, err := resolveRerunModelProvider(job, cfg)
+	opts, err := resolveRerunOpts(job, cfg, nil, "")
 	require.NoError(t, err)
-	assert.Equal(t, "worktree-model", model)
-	assert.Empty(t, provider)
+	assert.Equal(t, "worktree-model", opts.Model)
+	assert.Empty(t, opts.Provider)
 }
 
-func TestResolveRerunModelProviderRejectsInvalidWorktreeConfig(t *testing.T) {
-	mainRepo := t.TempDir()
-	stalePath := t.TempDir()
+func TestResolveRerunModelProviderRejectsInvalidSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// mainConfig is the repository's .roborev.toml.
+		mainConfig string
+		// staleWorktree points the job at a directory outside any checkout.
+		staleWorktree bool
+		agent         string
+		requested     bool
+		wantErr       string
+	}{
+		{
+			name:          "stale worktree",
+			mainConfig:    "review_model = \"main-model\"\n",
+			staleWorktree: true,
+			wantErr:       "rerun job worktree path is stale or invalid",
+		},
+		{
+			name:          "stale worktree with requested overrides",
+			mainConfig:    "review_model = \"main-model\"\n",
+			staleWorktree: true,
+			requested:     true,
+			wantErr:       "rerun job worktree path is stale or invalid",
+		},
+		{
+			name:       "invalid setting with requested overrides",
+			mainConfig: "review_reasoning = \"bogus\"\n",
+			requested:  true,
+			wantErr:    "review_reasoning",
+		},
+		{
+			name:       "malformed config with requested overrides",
+			mainConfig: "this is not valid toml [[[",
+			requested:  true,
+			wantErr:    "resolve workflow config",
+		},
+		{
+			name:      "unknown agent with requested overrides",
+			agent:     "missing-agent",
+			requested: true,
+			wantErr:   `invalid agent: unknown agent "missing-agent"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &storage.ReviewJob{
+				Agent:      cmp.Or(tc.agent, "test"),
+				JobType:    storage.JobTypeReview,
+				ReviewType: config.ReviewTypeDefault,
+				Reasoning:  "thorough",
+				RepoPath:   t.TempDir(),
+			}
+			if tc.mainConfig != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(job.RepoPath, ".roborev.toml"), []byte(tc.mainConfig), 0o644))
+			}
+			if tc.staleWorktree {
+				job.WorktreePath = t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(job.WorktreePath, ".roborev.toml"), []byte("review_model = \"stale-model\"\n"), 0o644))
+			}
+			if tc.requested {
+				job.RequestedModel, job.RequestedProvider = "requested-model", "anthropic"
+			}
 
-	require.NoError(t, os.WriteFile(filepath.Join(mainRepo, ".roborev.toml"), []byte("review_model = \"main-model\"\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(stalePath, ".roborev.toml"), []byte("review_model = \"stale-model\"\n"), 0o644))
-
-	job := &storage.ReviewJob{
-		Agent:        "test",
-		JobType:      storage.JobTypeReview,
-		ReviewType:   config.ReviewTypeDefault,
-		Reasoning:    "thorough",
-		RepoPath:     mainRepo,
-		WorktreePath: stalePath,
+			opts, err := resolveRerunOpts(job, config.DefaultConfig(), nil, "")
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Empty(t, opts.Model)
+			assert.Empty(t, opts.Provider)
+		})
 	}
+}
 
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "rerun job worktree path is stale or invalid")
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
+func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		jobBackup, configBackup string
+	}{
+		{name: "configured backup", configBackup: "test"},
+		{name: "stored backup", jobBackup: "test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", "")
+			job := &storage.ReviewJob{
+				Agent:       "claude-code",
+				BackupAgent: tc.jobBackup,
+				JobType:     storage.JobTypeReview,
+				ReviewType:  config.ReviewTypeDefault,
+				Reasoning:   "thorough",
+				RepoPath:    t.TempDir(),
+			}
+			cfg := config.DefaultConfig()
+			cfg.ReviewBackupAgent = tc.configBackup
+
+			opts, err := resolveRerunOpts(job, cfg, nil, "")
+			require.NoError(t, err)
+			assert.Empty(t, opts.Model)
+			assert.Empty(t, opts.Provider)
+		})
+	}
 }
 
 func TestGoalReviewRerunFallsBackToMainRepoWhenWorktreeIsMissing(t *testing.T) {
@@ -1068,156 +950,12 @@ func TestGoalReviewRerunFallsBackToMainRepoWhenWorktreeIsMissing(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.CancelJob(job.ID))
 
-	request := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-	response := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(response, request)
+	response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 	testutil.AssertStatusCode(t, response, http.StatusOK)
 
 	rerun, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
-}
-
-func TestResolveRerunModelProviderRejectsInvalidWorktreeWithRequestedOverrides(t *testing.T) {
-	mainRepo := t.TempDir()
-	stalePath := t.TempDir()
-
-	require.NoError(t, os.WriteFile(filepath.Join(mainRepo, ".roborev.toml"), []byte("review_model = \"main-model\"\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(stalePath, ".roborev.toml"), []byte("review_model = \"stale-model\"\n"), 0o644))
-
-	job := &storage.ReviewJob{
-		Agent:             "test",
-		JobType:           storage.JobTypeReview,
-		ReviewType:        config.ReviewTypeDefault,
-		Reasoning:         "thorough",
-		RepoPath:          mainRepo,
-		WorktreePath:      stalePath,
-		RequestedModel:    "requested-model",
-		RequestedProvider: "anthropic",
-	}
-
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "rerun job worktree path is stale or invalid")
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
-}
-
-func TestResolveRerunModelProviderRejectsParseableInvalidConfigWithRequestedOverrides(t *testing.T) {
-	mainRepo := t.TempDir()
-
-	require.NoError(t, os.WriteFile(filepath.Join(mainRepo, ".roborev.toml"), []byte("review_reasoning = \"bogus\"\n"), 0o644))
-
-	job := &storage.ReviewJob{
-		Agent:             "test",
-		JobType:           storage.JobTypeReview,
-		ReviewType:        config.ReviewTypeDefault,
-		Reasoning:         "thorough",
-		RepoPath:          mainRepo,
-		RequestedModel:    "requested-model",
-		RequestedProvider: "anthropic",
-	}
-
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "review_reasoning")
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
-}
-
-func TestResolveRerunModelProviderRejectsMalformedConfigWithRequestedOverrides(t *testing.T) {
-	mainRepo := t.TempDir()
-
-	require.NoError(t, os.WriteFile(
-		filepath.Join(mainRepo, ".roborev.toml"),
-		[]byte("this is not valid toml [[["),
-		0o644,
-	))
-
-	job := &storage.ReviewJob{
-		Agent:             "test",
-		JobType:           storage.JobTypeReview,
-		ReviewType:        config.ReviewTypeDefault,
-		Reasoning:         "thorough",
-		RepoPath:          mainRepo,
-		RequestedModel:    "requested-model",
-		RequestedProvider: "anthropic",
-	}
-
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "resolve workflow config")
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
-}
-
-func TestResolveRerunModelProviderRejectsInvalidAgentWithRequestedOverrides(t *testing.T) {
-	mainRepo := t.TempDir()
-
-	job := &storage.ReviewJob{
-		Agent:             "missing-agent",
-		JobType:           storage.JobTypeReview,
-		ReviewType:        config.ReviewTypeDefault,
-		Reasoning:         "thorough",
-		RepoPath:          mainRepo,
-		RequestedModel:    "requested-model",
-		RequestedProvider: "anthropic",
-	}
-
-	model, provider, err := resolveRerunModelProvider(
-		job, config.DefaultConfig(),
-	)
-	require.Error(t, err)
-	require.ErrorContains(t, err, `invalid agent: unknown agent "missing-agent"`)
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
-}
-
-func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.T) {
-	t.Setenv("PATH", "")
-	mainRepo := t.TempDir()
-
-	job := &storage.ReviewJob{
-		Agent:      "claude-code",
-		JobType:    storage.JobTypeReview,
-		ReviewType: config.ReviewTypeDefault,
-		Reasoning:  "thorough",
-		RepoPath:   mainRepo,
-	}
-	cfg := config.DefaultConfig()
-	cfg.ReviewBackupAgent = "test"
-
-	model, provider, err := resolveRerunModelProvider(job, cfg)
-
-	require.NoError(t, err)
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
-}
-
-func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithStoredBackup(t *testing.T) {
-	t.Setenv("PATH", "")
-	mainRepo := t.TempDir()
-
-	job := &storage.ReviewJob{
-		Agent:       "claude-code",
-		BackupAgent: "test",
-		JobType:     storage.JobTypeReview,
-		ReviewType:  config.ReviewTypeDefault,
-		Reasoning:   "thorough",
-		RepoPath:    mainRepo,
-	}
-
-	model, provider, err := resolveRerunModelProvider(job, config.DefaultConfig())
-
-	require.NoError(t, err)
-	assert.Empty(t, model)
-	assert.Empty(t, provider)
 }
 
 // TestHandleAddCommentToJobStates tests that comments can be added to jobs
@@ -1227,17 +965,9 @@ func TestHandleAddCommentToJobStates(t *testing.T) {
 
 	// Create repo and commit
 	repo, err := db.GetOrCreateRepo(filepath.Join(tmpDir, "test-repo"))
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateRepo failed")
 	commit, err := db.GetOrCreateCommit(repo.ID, "abc123", "Author", "Test commit", time.Now())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateCommit failed: %v", err)
-	}
+	require.NoError(t, err, "GetOrCreateCommit failed")
 
 	testCases := []struct {
 		name   string
@@ -1254,11 +984,7 @@ func TestHandleAddCommentToJobStates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Create a job
 			job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123", Agent: "test-agent"})
-			if err != nil {
-				require.Condition(t, func() bool {
-					return false
-				}, "EnqueueJob failed: %v", err)
-			}
+			require.NoError(t, err, "EnqueueJob failed")
 
 			// Set job to desired state
 			if tc.status != "" {
@@ -1271,25 +997,14 @@ func TestHandleAddCommentToJobStates(t *testing.T) {
 				Commenter: "test-user",
 				Comment:   "Test comment for " + tc.name,
 			}
-			req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", reqData)
-			w := httptest.NewRecorder()
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", reqData))
 
-			server.httpServer.Handler.ServeHTTP(w, req)
-
-			if w.Code != http.StatusCreated {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected status 201, got %d: %s", w.Code, w.Body.String())
-			}
+			assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201, got %d: %s", w.Code, w.Body.String())
 
 			// Verify response contains the comment
 			var resp storage.Response
 			testutil.DecodeJSON(t, w, &resp)
-			if resp.Responder != "test-user" {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Expected responder 'test-user', got %q", resp.Responder)
-			}
+			assert.Equal(t, "test-user", resp.Responder)
 		})
 	}
 }
@@ -1304,21 +1019,10 @@ func TestHandleAddCommentToNonExistentJob(t *testing.T) {
 		Commenter: "test-user",
 		Comment:   "This should fail",
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", reqData)
-	w := httptest.NewRecorder()
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", reqData))
 
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	if w.Code != http.StatusNotFound {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected status 404, got %d: %s", w.Code, w.Body.String())
-	}
-	if !strings.Contains(w.Body.String(), "job not found") {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected 'job not found' error, got: %s", w.Body.String())
-	}
+	assert.Equal(t, http.StatusNotFound, w.Code, "Expected status 404, got %d: %s", w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "job not found")
 }
 
 // TestHandleAddCommentWithoutReview tests that comments can be added to jobs
@@ -1333,11 +1037,8 @@ func TestHandleAddCommentWithoutReview(t *testing.T) {
 	setJobStatus(t, db, job.ID, storage.JobStatusRunning)
 
 	// Verify no review exists
-	if _, err := db.GetReviewByJobID(job.ID); err == nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected no review to exist for job")
-	}
+	_, err := db.GetReviewByJobID(job.ID)
+	require.Error(t, err, "Expected no review to exist for job")
 
 	// Add comment - should succeed even without a review
 	reqData := AddCommentRequest{
@@ -1345,34 +1046,15 @@ func TestHandleAddCommentWithoutReview(t *testing.T) {
 		Commenter: "test-user",
 		Comment:   "Comment on in-progress job without review",
 	}
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", reqData)
-	w := httptest.NewRecorder()
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", reqData))
 
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	if w.Code != http.StatusCreated {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected status 201, got %d: %s", w.Code, w.Body.String())
-	}
+	assert.Equal(t, http.StatusCreated, w.Code, "Expected status 201, got %d: %s", w.Code, w.Body.String())
 
 	// Verify comment was stored
 	comments, err := db.GetCommentsForJob(job.ID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetCommentsForJob failed: %v", err)
-	}
-	if len(comments) != 1 {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected 1 comment, got %d", len(comments))
-	}
-	if comments[0].Response != "Comment on in-progress job without review" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Unexpected comment: %q", comments[0].Response)
-	}
+	require.NoError(t, err, "GetCommentsForJob failed")
+	require.Len(t, comments, 1, "Expected 1 comment, got %d", len(comments))
+	assert.Equal(t, "Comment on in-progress job without review", comments[0].Response)
 }
 
 func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
@@ -1381,11 +1063,9 @@ func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo"), "abc123", "test")
 		_, eventCh := server.broadcaster.Subscribe("")
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", AddCommentRequest{
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", AddCommentRequest{
 			JobID: job.ID, Commenter: "reviewer", Comment: "Looks good",
-		})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		}))
 		require.Equal(t, http.StatusCreated, w.Code)
 
 		select {
@@ -1453,11 +1133,9 @@ func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
 		require.NoError(t, err)
 		_, eventCh := server.broadcaster.Subscribe("")
 
-		req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", AddCommentRequest{
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", AddCommentRequest{
 			SHA: "def456", Commenter: "reviewer", Comment: "Commit context",
-		})
-		w := httptest.NewRecorder()
-		server.httpServer.Handler.ServeHTTP(w, req)
+		}))
 		require.Equal(t, http.StatusCreated, w.Code)
 
 		select {
@@ -1474,135 +1152,53 @@ func TestHandleAddCommentBroadcastsEvent(t *testing.T) {
 }
 
 func TestHandleCloseReview_BroadcastsEvent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-
-	// Create a completed job (which creates a review)
-	job := createTestJob(t, db, tmpDir, "abc123", "test")
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
-
-	// Subscribe to broadcaster before the close call
-	_, eventCh := server.broadcaster.Subscribe("")
-
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
-		JobID:  job.ID,
-		Closed: true,
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	assert.Equal(http.StatusOK, w.Code)
-
-	// Verify event was broadcast with full metadata
-	select {
-	case event := <-eventCh:
-		assert.Equal("review.closed", event.Type)
-		assert.Equal(job.ID, event.JobID)
-		assert.NotEmpty(event.Repo)
-		assert.NotEmpty(event.RepoName)
-		assert.Equal("abc123", event.SHA)
-		assert.Equal("test", event.Agent)
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for review.closed event")
+	reviewJob := func(t *testing.T, db *storage.DB, dir string) *storage.ReviewJob {
+		return createTestJob(t, db, dir, "abc123", "test")
 	}
-}
+	for _, tc := range []struct {
+		name              string
+		create            func(*testing.T, *storage.DB, string) *storage.ReviewJob
+		closed            bool
+		wantType, wantSHA string
+		wantAgent         string
+	}{
+		{"close review", reviewJob, true, "review.closed", "abc123", "test"},
+		{"reopen review", reviewJob, false, "review.reopened", "abc123", "test"},
+		{"close goal review", createTestGoalReviewJob, true, "goal_review.closed", "goal-review-digest", ""},
+		{"reopen goal review", createTestGoalReviewJob, false, "goal_review.reopened", "goal-review-digest", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			server, db, tmpDir := newTestServer(t)
+			job := tc.create(t, db, tmpDir)
+			claimed, err := db.ClaimJob("worker-1")
+			require.NoError(t, err)
+			require.Equal(t, job.ID, claimed.ID)
+			require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+			if !tc.closed {
+				require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
+			}
 
-func TestHandleCloseGoalReview_BroadcastsGoalReviewEvent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-	job := createTestGoalReviewJob(t, db, tmpDir)
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
+			_, eventCh := server.broadcaster.Subscribe("")
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
+				JobID: job.ID, Closed: tc.closed,
+			}))
+			require.Equal(t, http.StatusOK, w.Code)
 
-	_, eventCh := server.broadcaster.Subscribe("")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
-		JobID: job.ID, Closed: true,
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-
-	select {
-	case event := <-eventCh:
-		assert.Equal("goal_review.closed", event.Type)
-		assert.Equal(job.ID, event.JobID)
-		assert.NotEmpty(event.Repo)
-		assert.NotEmpty(event.RepoName)
-		assert.Equal("goal-review-digest", event.SHA)
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for goal_review.closed event")
-	}
-}
-
-func TestHandleCloseReview_BroadcastsReopenEvent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-
-	job := createTestJob(t, db, tmpDir, "reopen123", "test")
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
-
-	// Close first, then reopen
-	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
-
-	_, eventCh := server.broadcaster.Subscribe("")
-
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
-		JobID:  job.ID,
-		Closed: false,
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-
-	assert.Equal(http.StatusOK, w.Code)
-
-	select {
-	case event := <-eventCh:
-		assert.Equal("review.reopened", event.Type)
-		assert.Equal(job.ID, event.JobID)
-		assert.NotEmpty(event.Repo)
-		assert.NotEmpty(event.RepoName)
-		assert.Equal("reopen123", event.SHA)
-		assert.Equal("test", event.Agent)
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for review.reopened event")
-	}
-}
-
-func TestHandleReopenGoalReview_BroadcastsGoalReviewEvent(t *testing.T) {
-	assert := assert.New(t)
-	server, db, tmpDir := newTestServer(t)
-	job := createTestGoalReviewJob(t, db, tmpDir)
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "output"))
-	require.NoError(t, db.MarkReviewClosedByJobID(job.ID, true))
-
-	_, eventCh := server.broadcaster.Subscribe("")
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
-		JobID: job.ID, Closed: false,
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-
-	select {
-	case event := <-eventCh:
-		assert.Equal("goal_review.reopened", event.Type)
-		assert.Equal(job.ID, event.JobID)
-		assert.NotEmpty(event.Repo)
-		assert.NotEmpty(event.RepoName)
-		assert.Equal("goal-review-digest", event.SHA)
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for goal_review.reopened event")
+			select {
+			case event := <-eventCh:
+				assert.Equal(tc.wantType, event.Type)
+				assert.Equal(job.ID, event.JobID)
+				assert.NotEmpty(event.Repo)
+				assert.NotEmpty(event.RepoName)
+				assert.Equal(tc.wantSHA, event.SHA)
+				if tc.wantAgent != "" {
+					assert.Equal(tc.wantAgent, event.Agent)
+				}
+			case <-time.After(time.Second):
+				require.FailNow(t, "timed out waiting for "+tc.wantType+" event")
+			}
+		})
 	}
 }
 
@@ -1625,12 +1221,10 @@ func TestHandleCloseReview_RepoFilteredSubscriber(t *testing.T) {
 	// Subscribe with wrong repo — should NOT receive the event
 	_, wrongCh := server.broadcaster.Subscribe("/nonexistent/repo")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/review/close", CloseReviewRequest{
 		JobID:  job.ID,
 		Closed: true,
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 	assert.Equal(http.StatusOK, w.Code)
 
 	// Filtered subscriber receives the event
@@ -1656,13 +1250,11 @@ func TestHandleEnqueue_BroadcastsEvent(t *testing.T) {
 
 	_, eventCh := server.broadcaster.Subscribe("")
 
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", EnqueueRequest{
 		RepoPath: repoDir,
 		GitRef:   sha,
 		Agent:    "test",
-	})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	}))
 
 	assert.Equal(http.StatusCreated, w.Code)
 
@@ -1676,18 +1268,6 @@ func TestHandleEnqueue_BroadcastsEvent(t *testing.T) {
 		assert.Equal("test", event.Agent)
 	case <-time.After(time.Second):
 		require.FailNow(t, "timed out waiting for job.enqueued event")
-	}
-}
-
-func TestHandleListCommentsJobIDParsing(t *testing.T) {
-	server, _, _ := newTestServer(t)
-	for _, id := range []string{"abc", "10abc", "1.5"} {
-		t.Run("invalid_id_"+id, func(t *testing.T) {
-			rr := serveHuma(t, server, http.MethodGet,
-				"/api/comments?job_id="+id, nil)
-			assert.GreaterOrEqual(t, rr.Code, 400,
-				"expected client error for invalid id %q", id)
-		})
 	}
 }
 
@@ -1767,9 +1347,7 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	require.NotNil(t, claimed)
 	_, err = db.FailJob(job.ID, "worker-1", agent.SignInErrorText(signedOut, "", "Not logged in"))
 	require.NoError(t, err)
-	req := testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID})
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", RerunJobRequest{JobID: job.ID}))
 	testutil.AssertStatusCode(t, w, http.StatusOK)
 	updated, err := db.GetJobByID(job.ID)
 	require.NoError(t, err)

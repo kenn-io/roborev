@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,19 +75,11 @@ func newIntegrationEnv(t testing.TB) *integrationEnv {
 	ctx := t.Context()
 
 	pool, err := NewPgPool(ctx, url, DefaultPgPoolConfig())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to connect to postgres: %v (is docker-compose running?)", err)
-	}
+	require.NoError(t, err, "Failed to connect to postgres: %v (is docker-compose running?)", err)
+	t.Cleanup(pool.Close)
 
 	_, _ = pool.pool.Exec(ctx, "DROP SCHEMA IF EXISTS roborev CASCADE")
-	if err := pool.EnsureSchema(ctx); err != nil {
-		pool.Close()
-		require.Condition(t, func() bool {
-			return false
-		}, "EnsureSchema failed: %v", err)
-	}
+	require.NoError(t, pool.EnsureSchema(ctx), "EnsureSchema failed")
 
 	env := &integrationEnv{
 		T:      t,
@@ -94,9 +87,6 @@ func newIntegrationEnv(t testing.TB) *integrationEnv {
 		TmpDir: t.TempDir(),
 		pgURL:  url,
 	}
-	t.Cleanup(func() {
-		pool.Close()
-	})
 	t.Cleanup(func() {
 		// Drop the schema after test-specific cleanups (stopping workers,
 		// rolling back transactions) finish so injected triggers, functions,
@@ -123,9 +113,7 @@ func (e *integrationEnv) waitForLocalJobs(t *testing.T, db *DB, expected int, ti
 func (e *integrationEnv) openDB(name string) *DB {
 	e.T.Helper()
 	db, err := Open(filepath.Join(e.TmpDir, name))
-	if err != nil {
-		e.T.Fatalf("Failed to open SQLite %s: %v", name, err)
-	}
+	require.NoError(e.T, err, "Failed to open SQLite %s", name)
 	e.T.Cleanup(func() { db.Close() })
 	return db
 }
@@ -140,9 +128,7 @@ func (e *integrationEnv) setupNode(name, repoIdentity, syncInterval string) test
 	e.T.Helper()
 	db := e.openDB(name + ".db")
 	repo, err := db.GetOrCreateRepo(filepath.Join(e.TmpDir, "repo_"+name), repoIdentity)
-	if err != nil {
-		e.T.Fatalf("%s: GetOrCreateRepo failed: %v", name, err)
-	}
+	require.NoError(e.T, err, "%s: GetOrCreateRepo failed", name)
 	worker := startSyncWorker(e.T, db, e.pgURL, name, syncInterval)
 	return testNode{DB: db, Repo: repo, Worker: worker}
 }
@@ -167,48 +153,20 @@ var validPgTables = map[string]bool{
 }
 
 // assertPgCount asserts the row count of a table in Postgres.
-// The table parameter is validated against an allowlist to prevent SQL injection.
 func (e *integrationEnv) assertPgCount(table string, expected int) {
 	e.T.Helper()
-	if !validPgTables[table] {
-		e.T.Fatalf("assertPgCount: invalid table name %q", table)
-	}
-	var count int
-	err := e.Pool.pool.QueryRow(e.T.Context(), fmt.Sprintf("SELECT COUNT(*) FROM roborev.%s", table)).Scan(&count)
-	if err != nil {
-		e.T.Fatalf("Failed to query postgres %s count: %v", table, err)
-	}
-	if count != expected {
-		e.T.Errorf("Expected %d rows in %s, got %d", expected, table, count)
-	}
+	e.assertPgCountWhere(table, "TRUE", nil, expected)
 }
 
 // assertPgCountWhere asserts the row count with a WHERE clause.
 // The table parameter is validated against an allowlist to prevent SQL injection.
 func (e *integrationEnv) assertPgCountWhere(table, where string, args []any, expected int) {
 	e.T.Helper()
-	if !validPgTables[table] {
-		e.T.Fatalf("assertPgCountWhere: invalid table name %q", table)
-	}
+	require.True(e.T, validPgTables[table], "assertPgCountWhere: invalid table name %q", table)
 	var count int
 	query := fmt.Sprintf("SELECT COUNT(*) FROM roborev.%s WHERE %s", table, where)
-	err := e.Pool.pool.QueryRow(e.T.Context(), query, args...).Scan(&count)
-	if err != nil {
-		e.T.Fatalf("Failed to query postgres %s: %v", table, err)
-	}
-	if count != expected {
-		e.T.Errorf("Expected %d rows in %s WHERE %s, got %d", expected, table, where, count)
-	}
-}
-
-// pgQueryUUID returns a single UUID value from a Postgres query.
-func (e *integrationEnv) pgQueryUUID(query string, args ...any) uuid.UUID {
-	e.T.Helper()
-	var val uuid.UUID
-	if err := e.Pool.pool.QueryRow(e.T.Context(), query, args...).Scan(&val); err != nil {
-		e.T.Fatalf("pgQueryUUID failed: %v", err)
-	}
-	return val
+	require.NoError(e.T, e.Pool.pool.QueryRow(e.T.Context(), query, args...).Scan(&count), "Failed to query postgres %s", table)
+	assert.Equal(e.T, expected, count, "rows in %s WHERE %s", table, where)
 }
 
 // tryCreateCompletedReview creates a repo, commit, enqueues a job, marks it running, and completes it.
@@ -266,11 +224,7 @@ func tryCreateCompletedReviewWithoutCommit(ctx context.Context, db *DB, repoID i
 func createCompletedReview(t *testing.T, db *DB, repoID int64, sha, author, subject, prompt, output string) (*ReviewJob, *Review) {
 	t.Helper()
 	job, review, err := tryCreateCompletedReview(t.Context(), db, repoID, sha, author, subject, prompt, output)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "createCompletedReview failed: %v", err)
-	}
+	require.NoError(t, err, "createCompletedReview failed")
 	return job, review
 }
 
@@ -289,18 +243,10 @@ func startSyncWorker(t testing.TB, db *DB, pgURL, machineName, interval string) 
 		ConnectTimeout: "5s",
 	}
 	worker := NewSyncWorker(db, cfg)
-	if err := worker.Start(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "SyncWorker.Start failed for %s: %v", machineName, err)
-	}
+	require.NoError(t, worker.Start(), "SyncWorker.Start failed for %s", machineName)
 	t.Cleanup(func() { worker.Stop() })
 
-	if err := waitForSyncWorkerConnection(worker, 10*time.Second); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to connect for %s: %v", machineName, err)
-	}
+	require.NoError(t, waitForSyncWorkerConnection(worker, 10*time.Second), "Failed to connect for %s", machineName)
 	return worker
 }
 
@@ -343,34 +289,17 @@ func startSyncWorkerNoSync(
 		ConnectTimeout: "5s",
 	}
 	worker := NewSyncWorker(db, cfg)
-	if err := worker.SetSkipInitialSync(true); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "SetSkipInitialSync failed for %s: %v", machineName, err)
-	}
-	if err := worker.Start(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "SyncWorker.Start failed for %s: %v",
-			machineName, err)
-	}
+	require.NoError(t, worker.SetSkipInitialSync(true), "SetSkipInitialSync failed for %s", machineName)
+	require.NoError(t, worker.Start(), "SyncWorker.Start failed for %s", machineName)
 	t.Cleanup(func() { worker.Stop() })
 
-	// Poll HealthCheck until connected (no sync triggered)
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	// Poll HealthCheck until connected (no sync triggered). Wall-clock
+	// polling: the connection is made to a real PostgreSQL server.
+	require.Eventually(t, func() bool {
 		healthy, _ := worker.HealthCheck()
-		if healthy {
-			return worker
-		}
-		time.Sleep(50 * time.Millisecond) //nolint:kennlint // sleeptest: waits for the sync worker to reach PostgreSQL
-	}
-	require.Condition(t, func() bool {
-		return false
-	}, "Timeout waiting for %s to connect via HealthCheck",
-		machineName)
-
-	return nil
+		return healthy
+	}, 10*time.Second, 50*time.Millisecond, "Timeout waiting for %s to connect via HealthCheck", machineName)
+	return worker
 }
 
 // createBatchReviews creates N completed reviews and returns their UUIDs.
@@ -387,29 +316,14 @@ func createBatchReviews(t *testing.T, db *DB, repoID int64, count int, shaPrefix
 	return uuids
 }
 
-// waitCondition waits for a condition to be true or times out.
+// waitCondition waits for a condition to be true or times out, reporting the
+// last poll's error. Wall-clock polling: the state syncs through PostgreSQL.
 func waitCondition(t *testing.T, timeout time.Duration, msg string, condition func() (bool, error)) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	var lastErr error
-	for time.Now().Before(deadline) {
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		ok, err := condition()
-		if err != nil {
-			lastErr = err
-		}
-		if ok {
-			return
-		}
-		time.Sleep(50 * time.Millisecond) //nolint:kennlint // sleeptest: polls state that syncs through PostgreSQL
-	}
-	if lastErr != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Timeout waiting for: %s (last error: %v)", msg, lastErr)
-	}
-	require.Condition(t, func() bool {
-		return false
-	}, "Timeout waiting for: %s", msg)
+		assert.True(c, ok, "last error: %v", err)
+	}, timeout, 50*time.Millisecond, "Timeout waiting for: %s", msg)
 }
 
 func jobUUIDSet(jobs []ReviewJob) map[uuid.UUID]bool {
@@ -447,11 +361,7 @@ func TestIntegration_MigrationV6Idempotent(t *testing.T) { //nolint:paralleltest
 	defer cancel()
 
 	pool, err := NewPgPool(ctx, url, DefaultPgPoolConfig())
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to connect: %v", err)
-	}
+	require.NoError(t, err, "Failed to connect")
 	defer pool.Close()
 
 	// Start clean
@@ -459,34 +369,18 @@ func TestIntegration_MigrationV6Idempotent(t *testing.T) { //nolint:paralleltest
 
 	// Create schema and run EnsureSchema to get fresh tables
 	// (with closed column, not addressed)
-	if err := pool.EnsureSchema(ctx); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Initial EnsureSchema failed: %v", err)
-	}
+	require.NoError(t, pool.EnsureSchema(ctx), "Initial EnsureSchema failed")
 
 	// Simulate legacy state: downgrade version to 5 so the
 	// v5→v6 migration will run again, but the table already
 	// has closed (not addressed).
 	_, err = pool.pool.Exec(ctx, `DELETE FROM schema_version`)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to clear schema_version: %v", err)
-	}
+	require.NoError(t, err, "Failed to clear schema_version")
 	_, err = pool.pool.Exec(ctx, `INSERT INTO schema_version (version) VALUES (5)`)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to insert version 5: %v", err)
-	}
+	require.NoError(t, err, "Failed to insert version 5")
 
 	// This should succeed — the migration must be idempotent
-	if err := pool.EnsureSchema(ctx); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "EnsureSchema with v5→v6 on fresh table failed: %v", err)
-	}
+	require.NoError(t, pool.EnsureSchema(ctx), "EnsureSchema with v5→v6 on fresh table failed")
 
 	// Verify the column is named closed
 	var colName string
@@ -496,11 +390,7 @@ func TestIntegration_MigrationV6Idempotent(t *testing.T) { //nolint:paralleltest
 		AND table_name = 'reviews'
 		AND column_name = 'closed'
 	`).Scan(&colName)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "closed column not found: %v", err)
-	}
+	require.NoError(t, err, "closed column not found")
 }
 
 func TestIntegration_SyncOutageFromSwallowedWrite(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -783,46 +673,24 @@ func TestIntegration_SyncFullCycle(t *testing.T) { //nolint:paralleltest // shar
 	env := newIntegrationEnv(t)
 	db := env.openDB("test.db")
 
-	repo, err := db.GetOrCreateRepo(env.TmpDir, "git@github.com:test/integration.git")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetOrCreateRepo failed: %v", err)
-	}
+	repo1, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo1"), "git@github.com:test/repo1.git")
+	require.NoError(t, err)
+	repo2, err := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo2"), "git@github.com:test/repo2.git")
+	require.NoError(t, err)
 
-	_, review := createCompletedReview(t, db, repo.ID, "abc123def456", "Test Author", "Test subject", "Test prompt", "Test review output")
-
-	worker := startSyncWorker(t, db, env.pgURL, "integration-test", "1s")
-	_ = worker
-
-	env.assertPgCount("repos", 1)
-	env.assertPgCount("review_jobs", 1)
-	env.assertPgCount("reviews", 1)
-
-	pgReviewUUID := env.pgQueryUUID("SELECT uuid FROM roborev.reviews")
-	require.NotNil(t, review.UUID)
-	if pgReviewUUID != *review.UUID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Review UUID mismatch: postgres=%s, local=%s", pgReviewUUID, review.UUID)
-	}
-}
-
-func TestIntegration_SyncMultipleRepos(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	env := newIntegrationEnv(t)
-	db := env.openDB("test.db")
-
-	repo1, _ := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo1"), "git@github.com:test/repo1.git")
-	repo2, _ := db.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo2"), "git@github.com:test/repo2.git")
-
+	// The same commit SHA in two repositories syncs as two commits.
 	sameSHA := "deadbeef12345678"
-	createCompletedReview(t, db, repo1.ID, sameSHA, "Author", "Subject", "prompt", "output")
+	_, review := createCompletedReview(t, db, repo1.ID, sameSHA, "Test Author", "Test subject", "Test prompt", "Test review output")
 	createCompletedReview(t, db, repo2.ID, sameSHA, "Author", "Subject", "prompt", "output")
 
-	startSyncWorker(t, db, env.pgURL, "multi-repo-test", "1s")
+	startSyncWorker(t, db, env.pgURL, "integration-test", "1s")
 
 	env.assertPgCount("repos", 2)
 	env.assertPgCountWhere("commits", "sha = $1", []any{sameSHA}, 2)
+	env.assertPgCount("review_jobs", 2)
+	env.assertPgCount("reviews", 2)
+	require.NotNil(t, review.UUID)
+	env.assertPgCountWhere("reviews", "uuid = $1", []any{*review.UUID}, 1)
 }
 
 func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
@@ -834,21 +702,13 @@ func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // sha
 		INSERT INTO roborev.machines (machine_id, name, last_seen_at)
 		VALUES ($1, 'remote-test', NOW())
 	`, remoteMachineUUID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to insert machine: %v", err)
-	}
+	require.NoError(t, err, "Failed to insert machine")
 
 	_, err = env.Pool.pool.Exec(env.T.Context(), `
 		INSERT INTO roborev.repos (identity, created_at)
 		VALUES ('git@github.com:test/pull-test.git', NOW())
 	`)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to insert repo: %v", err)
-	}
+	require.NoError(t, err, "Failed to insert repo")
 
 	var pgRepoID int64
 	env.Pool.pool.QueryRow(env.T.Context(), "SELECT id FROM roborev.repos WHERE identity = $1", "git@github.com:test/pull-test.git").Scan(&pgRepoID)
@@ -858,37 +718,19 @@ func TestIntegration_PullFromRemote(t *testing.T) { //nolint:paralleltest // sha
 		INSERT INTO roborev.review_jobs (uuid, repo_id, git_ref, status, agent, reasoning, job_type, review_type, source_machine_id, enqueued_at, created_at, updated_at)
 		VALUES ($1, $2, 'main', 'done', 'test', '', 'review', '', $3, NOW(), NOW(), NOW())
 	`, remoteJobUUID, pgRepoID, remoteMachineUUID)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to insert job: %v", err)
-	}
+	require.NoError(t, err, "Failed to insert job")
 
 	db := env.openDB("test.db")
 	worker := startSyncWorker(t, db, env.pgURL, "local-test", "1s")
 
-	if _, err := worker.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "SyncNow failed: %v", err)
-	}
+	_, err = worker.SyncNow()
+	require.NoError(t, err, "SyncNow failed")
 
 	jobs, err := db.ListJobs("", "", 100, 0)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "ListJobs failed: %v", err)
-	}
-	if len(jobs) != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected 1 job in local DB, got %d", len(jobs))
-	}
-	if len(jobs) > 0 && (jobs[0].UUID == nil || *jobs[0].UUID != remoteJobUUID) {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected job UUID '%s', got %s", remoteJobUUID, jobs[0].UUID)
-	}
+	require.NoError(t, err, "ListJobs failed")
+	require.Len(t, jobs, 1)
+	require.NotNil(t, jobs[0].UUID)
+	assert.Equal(t, remoteJobUUID, *jobs[0].UUID)
 }
 
 func TestIntegration_SyncNowBackfillsVerifiedJobIdentity(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL test schema
@@ -1349,20 +1191,13 @@ func TestIntegration_FinalPush(t *testing.T) { //nolint:paralleltest // shares t
 	// One more than a full batch proves FinalPush drains multiple batches.
 	jobCount := syncBatchSize + 1
 	for range jobCount {
-		if _, err := tryCreateCompletedReviewWithoutCommit(t.Context(), db, repo.ID); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "tryCreateCompletedReviewWithoutCommit failed: %v", err)
-		}
+		_, err := tryCreateCompletedReviewWithoutCommit(t.Context(), db, repo.ID)
+		require.NoError(t, err, "tryCreateCompletedReviewWithoutCommit failed")
 	}
 
 	worker := startSyncWorkerNoSync(t, db, env.pgURL, "finalpush-test", "1h")
 
-	if err := worker.FinalPush(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "FinalPush failed: %v", err)
-	}
+	require.NoError(t, worker.FinalPush(), "FinalPush failed")
 
 	env.assertPgCount("review_jobs", jobCount)
 	env.assertPgCountWhere(
@@ -1381,6 +1216,7 @@ func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares
 	env := newIntegrationEnv(t)
 
 	sharedRepoIdentity := "git@github.com:test/multiplayer-repo.git"
+	sharedCommitSHA := "cccc3333"
 
 	nodeA := env.setupNode("machine-a", sharedRepoIdentity, "100ms")
 	nodeB := env.setupNode("machine-b", sharedRepoIdentity, "100ms")
@@ -1390,8 +1226,13 @@ func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares
 
 	jobA, reviewA := createCompletedReview(t, dbA, nodeA.Repo.ID, "aaaa1111", "Alice", "Feature A", "prompt A", "Review from Machine A")
 	jobB, reviewB := createCompletedReview(t, dbB, nodeB.Repo.ID, "bbbb2222", "Bob", "Feature B", "prompt B", "Review from Machine B")
-	require.NotNil(t, jobA.UUID)
-	require.NotNil(t, jobB.UUID)
+	// Both machines also review the same commit; each review keeps its own UUID.
+	sharedJobA, sharedReviewA := createCompletedReview(t, dbA, nodeA.Repo.ID, sharedCommitSHA, "Charlie", "Shared commit", "prompt", "Machine A's review of shared commit")
+	sharedJobB, sharedReviewB := createCompletedReview(t, dbB, nodeB.Repo.ID, sharedCommitSHA, "Charlie", "Shared commit", "prompt", "Machine B's review of shared commit")
+	for _, j := range []*ReviewJob{jobA, jobB, sharedJobA, sharedJobB} {
+		require.NotNil(t, j.UUID)
+	}
+	require.NotEqual(t, *sharedJobA.UUID, *sharedJobB.UUID, "Jobs from different machines should have different UUIDs")
 	_, err := dbB.ExecContext(t.Context(),
 		`UPDATE reviews
 		 SET verdict_bool = 0, structured_output = ?, synced_at = NULL,
@@ -1403,280 +1244,50 @@ func TestIntegration_Multiplayer(t *testing.T) { //nolint:paralleltest // shares
 	require.NoError(t, err)
 
 	// Sync to push, then sync again to pull each other's data
-	if _, err := workerA.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: SyncNow failed: %v", err)
-	}
-	if _, err := workerB.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: SyncNow failed: %v", err)
-	}
-	if _, err := workerA.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: Second SyncNow failed: %v", err)
-	}
-	if _, err := workerB.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: Second SyncNow failed: %v", err)
-	}
+	_, err = workerA.SyncNow()
+	require.NoError(t, err, "Machine A: SyncNow failed")
+	_, err = workerB.SyncNow()
+	require.NoError(t, err, "Machine B: SyncNow failed")
+	_, err = workerA.SyncNow()
+	require.NoError(t, err, "Machine A: Second SyncNow failed")
+	_, err = workerB.SyncNow()
+	require.NoError(t, err, "Machine B: Second SyncNow failed")
 
-	env.waitForLocalJobs(t, dbA, 2, 10*time.Second)
-	env.waitForLocalJobs(t, dbB, 2, 10*time.Second)
+	env.waitForLocalJobs(t, dbA, 4, 10*time.Second)
+	env.waitForLocalJobs(t, dbB, 4, 10*time.Second)
 
-	env.assertPgCount("review_jobs", 2)
-	env.assertPgCount("reviews", 2)
+	env.assertPgCount("review_jobs", 4)
+	env.assertPgCount("reviews", 4)
 
-	// Verify Machine A can see Machine B's review
-	jobsA, err := dbA.ListJobs("", "", 100, 0)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: ListJobs failed: %v", err)
-	}
-	if len(jobsA) != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine A should see 2 jobs (own + pulled), got %d", len(jobsA))
-	}
-
-	var foundBinA bool
-	for _, j := range jobsA {
-		if j.UUID != nil && *j.UUID == *jobB.UUID {
-			foundBinA = true
-			break
+	// Each machine sees its own and the pulled jobs, each with its review.
+	for _, node := range []struct {
+		machine string
+		db      *DB
+	}{{"Machine A", dbA}, {"Machine B", dbB}} {
+		jobs, err := node.db.ListJobs("", "", 100, 0)
+		require.NoError(t, err, "%s: ListJobs failed", node.machine)
+		assert.Len(t, jobs, 4, "%s should see own and pulled jobs", node.machine)
+		for _, want := range []struct {
+			job    *ReviewJob
+			review *Review
+		}{{jobA, reviewA}, {jobB, reviewB}, {sharedJobA, sharedReviewA}, {sharedJobB, sharedReviewB}} {
+			idx := slices.IndexFunc(jobs, func(j ReviewJob) bool { return j.UUID != nil && *j.UUID == *want.job.UUID })
+			if !assert.GreaterOrEqual(t, idx, 0, "%s: could not find job %s by UUID", node.machine, *want.job.UUID) {
+				continue
+			}
+			got, err := node.db.GetReviewByJobID(jobs[idx].ID)
+			if assert.NoError(t, err, "%s: failed to get review", node.machine) {
+				assert.Equal(t, want.review.UUID, got.UUID, "%s: review UUID mismatch", node.machine)
+			}
 		}
 	}
-	if !foundBinA {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine A should have pulled Machine B's job")
-	}
 
-	// Verify Machine B can see Machine A's review
-	jobsB, err := dbB.ListJobs("", "", 100, 0)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: ListJobs failed: %v", err)
-	}
-	if len(jobsB) != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine B should see 2 jobs (own + pulled), got %d", len(jobsB))
-	}
-
-	var foundAinB bool
-	for _, j := range jobsB {
-		if j.UUID != nil && *j.UUID == *jobA.UUID {
-			foundAinB = true
-			break
-		}
-	}
-	if !foundAinB {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine B should have pulled Machine A's job")
-	}
-
-	// Verify review content was pulled correctly
+	// The pulled review carries the remote verdict and structured output.
 	reviewBinA, err := dbA.GetReviewByCommitSHA("bbbb2222")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: GetReviewByCommitSHA for B's commit failed: %v", err)
-	}
-	if reviewBinA.UUID == nil || reviewB.UUID == nil || *reviewBinA.UUID != *reviewB.UUID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine A: pulled review UUID mismatch: got %s, want %s", reviewBinA.UUID, reviewB.UUID)
-	}
+	require.NoError(t, err, "Machine A: GetReviewByCommitSHA for B's commit failed")
 	require.NotNil(t, reviewBinA.VerdictBool)
 	assert.Equal(t, 0, *reviewBinA.VerdictBool)
 	assert.Equal(t, "Canonical remote result.", reviewBinA.StructuredOutput["summary"])
-
-	reviewAinB, err := dbB.GetReviewByCommitSHA("aaaa1111")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: GetReviewByCommitSHA for A's commit failed: %v", err)
-	}
-	if reviewAinB.UUID == nil || reviewA.UUID == nil || *reviewAinB.UUID != *reviewA.UUID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine B: pulled review UUID mismatch: got %s, want %s", reviewAinB.UUID, reviewA.UUID)
-	}
-
-	t.Log("Multiplayer sync verified: both machines can see each other's reviews")
-}
-
-func TestIntegration_MultiplayerSameCommit(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL
-	env := newIntegrationEnv(t)
-
-	sharedRepoIdentity := "git@github.com:test/same-commit-repo.git"
-	sharedCommitSHA := "cccc3333"
-
-	nodeA := env.setupNode("machine-a", sharedRepoIdentity, "100ms")
-	nodeB := env.setupNode("machine-b", sharedRepoIdentity, "100ms")
-	dbA, dbB := nodeA.DB, nodeB.DB
-	workerA, workerB := nodeA.Worker, nodeB.Worker
-
-	jobA, reviewA := createCompletedReview(t, dbA, nodeA.Repo.ID, sharedCommitSHA, "Charlie", "Shared commit", "prompt", "Machine A's review of shared commit")
-	jobB, reviewB := createCompletedReview(t, dbB, nodeB.Repo.ID, sharedCommitSHA, "Charlie", "Shared commit", "prompt", "Machine B's review of shared commit")
-	require.NotNil(t, jobA.UUID)
-	require.NotNil(t, jobB.UUID)
-
-	if *jobA.UUID == *jobB.UUID {
-		require.Condition(t, func() bool {
-			return false
-		}, "Jobs from different machines should have different UUIDs")
-	}
-
-	// Sync both, then pull each other's data
-	if _, err := workerA.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: SyncNow failed: %v", err)
-	}
-	if _, err := workerB.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: SyncNow failed: %v", err)
-	}
-	if _, err := workerA.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: Second SyncNow failed: %v", err)
-	}
-	if _, err := workerB.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: Second SyncNow failed: %v", err)
-	}
-
-	env.waitForLocalJobs(t, dbA, 2, 10*time.Second)
-	env.waitForLocalJobs(t, dbB, 2, 10*time.Second)
-
-	env.assertPgCount("review_jobs", 2)
-	env.assertPgCount("reviews", 2)
-
-	// Both machines should now have both jobs
-	jobsA, err := dbA.ListJobs("", "", 100, 0)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: ListJobs failed: %v", err)
-	}
-	jobsB, err := dbB.ListJobs("", "", 100, 0)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: ListJobs failed: %v", err)
-	}
-
-	if len(jobsA) != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine A should have 2 jobs, got %d", len(jobsA))
-	}
-	if len(jobsB) != 2 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine B should have 2 jobs, got %d", len(jobsB))
-	}
-
-	// Verify both job UUIDs are present in each machine's database
-	jobsAMap := make(map[uuid.UUID]bool)
-	for _, j := range jobsA {
-		jobsAMap[*j.UUID] = true
-	}
-	if !jobsAMap[*jobA.UUID] || !jobsAMap[*jobB.UUID] {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine A missing expected job UUIDs: has A=%v, has B=%v", jobsAMap[*jobA.UUID], jobsAMap[*jobB.UUID])
-	}
-
-	jobsBMap := make(map[uuid.UUID]bool)
-	for _, j := range jobsB {
-		jobsBMap[*j.UUID] = true
-	}
-	if !jobsBMap[*jobA.UUID] || !jobsBMap[*jobB.UUID] {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine B missing expected job UUIDs: has A=%v, has B=%v", jobsBMap[*jobA.UUID], jobsBMap[*jobB.UUID])
-	}
-
-	// Verify reviews are present on both machines
-	reviewAonA, err := dbA.GetReviewByJobID(jobA.ID)
-	if err != nil {
-		t.Logf("Machine A: local review A query by job ID: %v (expected for pulled jobs)", err)
-	} else if reviewAonA.UUID == nil || reviewA.UUID == nil || *reviewAonA.UUID != *reviewA.UUID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine A: review A UUID mismatch")
-	}
-
-	var jobBIDonA int64
-	for _, j := range jobsA {
-		if j.UUID != nil && *j.UUID == *jobB.UUID {
-			jobBIDonA = j.ID
-			break
-		}
-	}
-	if jobBIDonA == 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine A: could not find job B by UUID")
-	} else {
-		reviewBonA, err := dbA.GetReviewByJobID(jobBIDonA)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Machine A: failed to get review B: %v", err)
-		} else if reviewBonA.UUID == nil || reviewB.UUID == nil || *reviewBonA.UUID != *reviewB.UUID {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Machine A: review B UUID mismatch: got %s, want %s", reviewBonA.UUID, reviewB.UUID)
-		}
-	}
-
-	var jobAIDonB int64
-	for _, j := range jobsB {
-		if j.UUID != nil && *j.UUID == *jobA.UUID {
-			jobAIDonB = j.ID
-			break
-		}
-	}
-	if jobAIDonB == 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine B: could not find job A by UUID")
-	} else {
-		reviewAonB, err := dbB.GetReviewByJobID(jobAIDonB)
-		if err != nil {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Machine B: failed to get review A: %v", err)
-		} else if reviewAonB.UUID == nil || reviewA.UUID == nil || *reviewAonB.UUID != *reviewA.UUID {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Machine B: review A UUID mismatch: got %s, want %s", reviewAonB.UUID, reviewA.UUID)
-		}
-	}
-
-	reviewBonB, err := dbB.GetReviewByJobID(jobB.ID)
-	if err != nil {
-		t.Logf("Machine B: local review B query by job ID: %v (expected for pulled jobs)", err)
-	} else if reviewBonB.UUID == nil || reviewB.UUID == nil || *reviewBonB.UUID != *reviewB.UUID {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine B: review B UUID mismatch")
-	}
-
-	t.Log("Same-commit multiplayer verified: both reviews preserved with unique UUIDs")
 }
 
 func runConcurrentReviewsAndSync(ctx context.Context, start <-chan struct{}, db *DB, repoID int64, worker *SyncWorker, prefix, author string, count int, results chan<- uuid.UUID, errs chan<- error, done chan<- bool) {
@@ -1716,21 +1327,12 @@ func TestIntegration_MultiplayerRealistic(t *testing.T) { //nolint:paralleltest 
 
 	syncAll := func(t *testing.T) {
 		t.Helper()
-		if _, err := workerA.SyncNow(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine A sync failed: %v", err)
-		}
-		if _, err := workerB.SyncNow(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine B sync failed: %v", err)
-		}
-		if _, err := workerC.SyncNow(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine C sync failed: %v", err)
-		}
+		_, err := workerA.SyncNow()
+		require.NoError(t, err, "Machine A sync failed")
+		_, err = workerB.SyncNow()
+		require.NoError(t, err, "Machine B sync failed")
+		_, err = workerC.SyncNow()
+		require.NoError(t, err, "Machine C sync failed")
 	}
 
 	t.Run("Round 1: Sequential", func(t *testing.T) {
@@ -1750,25 +1352,16 @@ func TestIntegration_MultiplayerRealistic(t *testing.T) { //nolint:paralleltest 
 	t.Run("Round 2: Interleaved", func(t *testing.T) {
 		t.Log("Round 2: Interleaved creation and syncing")
 		jobsCreatedByA = append(jobsCreatedByA, createBatchReviews(t, dbA, repoA.ID, 5, "a2", "Alice", "Alice round2")...)
-		if _, err := workerA.SyncNow(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine A round 2: SyncNow failed: %v", err)
-		}
+		_, err := workerA.SyncNow()
+		require.NoError(t, err, "Machine A round 2: SyncNow failed")
 
 		jobsCreatedByB = append(jobsCreatedByB, createBatchReviews(t, dbB, repoB.ID, 5, "b2", "Bob", "Bob round2")...)
-		if _, err := workerB.SyncNow(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine B round 2: SyncNow failed: %v", err)
-		}
+		_, err = workerB.SyncNow()
+		require.NoError(t, err, "Machine B round 2: SyncNow failed")
 
 		jobsCreatedByC = append(jobsCreatedByC, createBatchReviews(t, dbC, repoC.ID, 5, "c2", "Carol", "Carol round2")...)
-		if _, err := workerC.SyncNow(); err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine C round 2: SyncNow failed: %v", err)
-		}
+		_, err = workerC.SyncNow()
+		require.NoError(t, err, "Machine C round 2: SyncNow failed")
 
 		// All machines sync again
 		syncAll(t)
@@ -1816,20 +1409,10 @@ func TestIntegration_MultiplayerRealistic(t *testing.T) { //nolint:paralleltest 
 			jobsCreatedByC = append(jobsCreatedByC, uuid)
 		}
 
-		for err := range syncErrsA {
-			assert.Condition(t, func() bool {
-				return false
-			}, "%v", err)
-		}
-		for err := range syncErrsB {
-			assert.Condition(t, func() bool {
-				return false
-			}, "%v", err)
-		}
-		for err := range syncErrsC {
-			assert.Condition(t, func() bool {
-				return false
-			}, "%v", err)
+		for _, errs := range []chan error{syncErrsA, syncErrsB, syncErrsC} {
+			for err := range errs {
+				require.NoError(t, err)
+			}
 		}
 
 		expectedTotal := 75
@@ -1869,39 +1452,15 @@ func TestIntegration_MultiplayerRealistic(t *testing.T) { //nolint:paralleltest 
 
 		// Verify each machine can see all jobs
 		jobsA, err := dbA.ListJobs("", "", 1000, 0)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine A: ListJobs failed: %v", err)
-		}
+		require.NoError(t, err, "Machine A: ListJobs failed")
 		jobsB, err := dbB.ListJobs("", "", 1000, 0)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine B: ListJobs failed: %v", err)
-		}
+		require.NoError(t, err, "Machine B: ListJobs failed")
 		jobsC, err := dbC.ListJobs("", "", 1000, 0)
-		if err != nil {
-			require.Condition(t, func() bool {
-				return false
-			}, "Machine C: ListJobs failed: %v", err)
-		}
+		require.NoError(t, err, "Machine C: ListJobs failed")
 
-		if len(jobsA) != expectedTotal {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Machine A should see %d jobs, got %d", expectedTotal, len(jobsA))
-		}
-		if len(jobsB) != expectedTotal {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Machine B should see %d jobs, got %d", expectedTotal, len(jobsB))
-		}
-		if len(jobsC) != expectedTotal {
-			assert.Condition(t, func() bool {
-				return false
-			}, "Machine C should see %d jobs, got %d", expectedTotal, len(jobsC))
-		}
+		assert.Len(t, jobsA, expectedTotal, "Machine A should see %d jobs, got %d", expectedTotal, len(jobsA))
+		assert.Len(t, jobsB, expectedTotal, "Machine B should see %d jobs, got %d", expectedTotal, len(jobsB))
+		assert.Len(t, jobsC, expectedTotal, "Machine C should see %d jobs, got %d", expectedTotal, len(jobsC))
 
 		// Verify each machine has the others' specific jobs
 		jobsAMap := make(map[uuid.UUID]bool)
@@ -1918,46 +1477,22 @@ func TestIntegration_MultiplayerRealistic(t *testing.T) { //nolint:paralleltest 
 		}
 
 		for _, uuid := range jobsCreatedByB {
-			if !jobsAMap[uuid] {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Machine A missing job %s created by B", uuid)
-			}
+			assert.True(t, jobsAMap[uuid], "Machine A missing job %s created by B", uuid)
 		}
 		for _, uuid := range jobsCreatedByC {
-			if !jobsAMap[uuid] {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Machine A missing job %s created by C", uuid)
-			}
+			assert.True(t, jobsAMap[uuid], "Machine A missing job %s created by C", uuid)
 		}
 		for _, uuid := range jobsCreatedByA {
-			if !jobsBMap[uuid] {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Machine B missing job %s created by A", uuid)
-			}
+			assert.True(t, jobsBMap[uuid], "Machine B missing job %s created by A", uuid)
 		}
 		for _, uuid := range jobsCreatedByC {
-			if !jobsBMap[uuid] {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Machine B missing job %s created by C", uuid)
-			}
+			assert.True(t, jobsBMap[uuid], "Machine B missing job %s created by C", uuid)
 		}
 		for _, uuid := range jobsCreatedByA {
-			if !jobsCMap[uuid] {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Machine C missing job %s created by A", uuid)
-			}
+			assert.True(t, jobsCMap[uuid], "Machine C missing job %s created by A", uuid)
 		}
 		for _, uuid := range jobsCreatedByB {
-			if !jobsCMap[uuid] {
-				assert.Condition(t, func() bool {
-					return false
-				}, "Machine C missing job %s created by B", uuid)
-			}
+			assert.True(t, jobsCMap[uuid], "Machine C missing job %s created by B", uuid)
 		}
 	})
 
@@ -1972,39 +1507,13 @@ func TestIntegration_MultiplayerOfflineReconnect(t *testing.T) { //nolint:parall
 	dbA := env.openDB("machine_a.db")
 
 	repoA, err := dbA.GetOrCreateRepo(filepath.Join(env.TmpDir, "repo_a"), "git@github.com:test/offline-repo.git")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "Machine A: GetOrCreateRepo failed")
 	createCompletedReview(t, dbA, repoA.ID, "dddd4444", "Dave", "Commit 1", "prompt", "Online review")
 
 	// Start worker, sync, then stop (simulate going offline)
-	cfgA := config.SyncConfig{
-		Enabled:        true,
-		PostgresURL:    env.pgURL,
-		Interval:       "100ms",
-		MachineName:    "machine-a",
-		ConnectTimeout: "5s",
-	}
-	workerA := NewSyncWorker(dbA, cfgA)
-	if err := workerA.Start(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: SyncWorker.Start failed: %v", err)
-	}
-	if err := waitForSyncWorkerConnection(workerA, 10*time.Second); err != nil {
-		workerA.Stop()
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: Failed to connect: %v", err)
-	}
-	if _, err := workerA.SyncNow(); err != nil {
-		workerA.Stop()
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: SyncNow failed: %v", err)
-	}
+	workerA := startSyncWorker(t, dbA, env.pgURL, "machine-a", "100ms")
+	_, err = workerA.SyncNow()
+	require.NoError(t, err, "Machine A: SyncNow failed")
 	workerA.Stop()
 
 	// Machine A creates more reviews while "offline"
@@ -2015,36 +1524,22 @@ func TestIntegration_MultiplayerOfflineReconnect(t *testing.T) { //nolint:parall
 
 	// Machine A reconnects
 	workerA2 := startSyncWorker(t, dbA, env.pgURL, "machine-a", "100ms")
-	if _, err := workerA2.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A reconnect: SyncNow failed: %v", err)
-	}
+	_, err = workerA2.SyncNow()
+	require.NoError(t, err, "Machine A reconnect: SyncNow failed")
 
 	env.assertPgCount("review_jobs", 3)
 
 	// Machine B connects and should see all of Machine A's reviews
 	dbB := env.openDB("machine_b.db")
 	workerB := startSyncWorker(t, dbB, env.pgURL, "machine-b", "100ms")
-	if _, err := workerB.SyncNow(); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: SyncNow failed: %v", err)
-	}
+	_, err = workerB.SyncNow()
+	require.NoError(t, err, "Machine B: SyncNow failed")
 
 	env.waitForLocalJobs(t, dbB, 3, 10*time.Second)
 
 	jobsB, err := dbB.ListJobs("", "", 100, 0)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: ListJobs failed: %v", err)
-	}
-	if len(jobsB) != 3 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Machine B should see all 3 jobs from Machine A, got %d", len(jobsB))
-	}
+	require.NoError(t, err, "Machine B: ListJobs failed")
+	assert.Len(t, jobsB, 3, "Machine B should see all 3 jobs from Machine A, got %d", len(jobsB))
 
 	t.Log("Offline/reconnect verified: reviews created offline sync correctly after reconnect")
 }
@@ -2147,92 +1642,40 @@ func TestIntegration_SyncNowPushesAllBatches(t *testing.T) { //nolint:parallelte
 	worker := startSyncWorker(t, db, env.pgURL, "", "1h")
 
 	repo, err := db.GetOrCreateRepo("/test/batch-sync-repo", "batch-sync-test-identity")
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to create repo: %v", err)
-	}
+	require.NoError(t, err, "Failed to create repo")
 
 	numJobs := 80
 	t.Logf("Creating %d jobs to test batch syncing", numJobs)
 	createBatchReviews(t, db, repo.ID, numJobs, "commit", "Author", "Message")
 
 	machineID, err := db.GetMachineID()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to get machine ID: %v", err)
-	}
+	require.NoError(t, err, "Failed to get machine ID")
 	pendingJobs, err := db.GetJobsToSync(machineID, 1000)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to get pending jobs: %v", err)
-	}
+	require.NoError(t, err, "Failed to get pending jobs")
 	t.Logf("Pending jobs before sync: %d", len(pendingJobs))
-	if len(pendingJobs) < numJobs {
-		require.Condition(t, func() bool {
-			return false
-		}, "Expected %d pending jobs, got %d", numJobs, len(pendingJobs))
-	}
+	require.GreaterOrEqual(t, len(pendingJobs), numJobs)
 
 	t.Log("Calling SyncNow to push all batches")
 	stats, err := worker.SyncNow()
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "SyncNow failed: %v", err)
-	}
+	require.NoError(t, err, "SyncNow failed")
 
 	t.Logf("SyncNow stats: pushed %d jobs, %d reviews, %d responses",
 		stats.PushedJobs, stats.PushedReviews, stats.PushedResponses)
 
-	if stats.PushedJobs < numJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected SyncNow to push %d jobs, only pushed %d", numJobs, stats.PushedJobs)
-	}
-	if stats.PushedReviews < numJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected SyncNow to push %d reviews, only pushed %d", numJobs, stats.PushedReviews)
-	}
+	assert.GreaterOrEqual(t, stats.PushedJobs, numJobs)
+	assert.GreaterOrEqual(t, stats.PushedReviews, numJobs)
 
 	var pgJobCount int
-	if err := env.Pool.pool.QueryRow(env.T.Context(), "SELECT COUNT(*) FROM roborev.review_jobs").Scan(&pgJobCount); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to count jobs in postgres: %v", err)
-	}
-	if pgJobCount < numJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected %d jobs in postgres, got %d", numJobs, pgJobCount)
-	}
+	require.NoError(t, env.Pool.pool.QueryRow(env.T.Context(), "SELECT COUNT(*) FROM roborev.review_jobs").Scan(&pgJobCount), "Failed to count jobs in postgres")
+	assert.GreaterOrEqual(t, pgJobCount, numJobs)
 
 	var pgReviewCount int
-	if err := env.Pool.pool.QueryRow(env.T.Context(), "SELECT COUNT(*) FROM roborev.reviews").Scan(&pgReviewCount); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to count reviews in postgres: %v", err)
-	}
-	if pgReviewCount < numJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected %d reviews in postgres, got %d", numJobs, pgReviewCount)
-	}
+	require.NoError(t, env.Pool.pool.QueryRow(env.T.Context(), "SELECT COUNT(*) FROM roborev.reviews").Scan(&pgReviewCount), "Failed to count reviews in postgres")
+	assert.GreaterOrEqual(t, pgReviewCount, numJobs)
 
 	pendingJobsAfter, err := db.GetJobsToSync(machineID, 1000)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to get pending jobs after sync: %v", err)
-	}
-	if len(pendingJobsAfter) > 0 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected 0 pending jobs after sync, got %d", len(pendingJobsAfter))
-	}
+	require.NoError(t, err, "Failed to get pending jobs after sync")
+	assert.Empty(t, pendingJobsAfter)
 
 	t.Logf("Batch sync test passed: %d jobs and %d reviews pushed in batches of %d",
 		stats.PushedJobs, stats.PushedReviews, syncBatchSize)
@@ -2247,11 +1690,7 @@ func TestIntegration_SyncNowWithProgressAbort(t *testing.T) { //nolint:parallelt
 	repo, err := db.GetOrCreateRepo(
 		"/test/progress-abort-repo", "progress-abort-identity",
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Failed to create repo: %v", err)
-	}
+	require.NoError(t, err, "Failed to create repo")
 
 	// Create enough jobs to require multiple push batches
 	numJobs := 80
@@ -2266,26 +1705,13 @@ func TestIntegration_SyncNowWithProgressAbort(t *testing.T) { //nolint:parallelt
 			return false
 		},
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "SyncNowWithProgress failed: %v", err)
-	}
+	require.NoError(t, err, "SyncNowWithProgress failed")
 
-	if calls != 1 {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected progressFn called once, got %d", calls)
-	}
+	assert.Equal(t, 1, calls)
 
 	// Should have pushed only one batch worth, not all jobs
-	if stats.PushedJobs >= numJobs {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected partial push (abort after 1 batch), "+
-			"but pushed %d/%d jobs",
-			stats.PushedJobs, numJobs)
-	}
+	assert.Less(t, stats.PushedJobs, numJobs, "Expected partial push (abort after 1 batch), "+
+		"but pushed %d/%d jobs", stats.PushedJobs, numJobs)
 
 	t.Logf("Progress abort test passed: pushed %d/%d jobs "+
 		"before abort (1 callback call)",
@@ -2303,20 +1729,12 @@ func TestIntegration_TickerSync(t *testing.T) { //nolint:paralleltest // shares 
 	repoA, err := dbA.GetOrCreateRepo(
 		filepath.Join(env.TmpDir, "repo_a"), identity,
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine A: GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "Machine A: GetOrCreateRepo failed")
 
 	_, err = dbB.GetOrCreateRepo(
 		filepath.Join(env.TmpDir, "repo_b"), identity,
 	)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "Machine B: GetOrCreateRepo failed: %v", err)
-	}
+	require.NoError(t, err, "Machine B: GetOrCreateRepo failed")
 
 	// Start both workers using startSyncWorkerNoSync, which
 	// waits for connection via HealthCheck without calling

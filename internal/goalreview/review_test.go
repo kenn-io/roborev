@@ -106,7 +106,7 @@ func TestGoalSafeInvocation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, findings)
 	assert.Equal(t, 1, calls)
-	_, err = Run(ctx, &agent.FakeAgent{NameStr: "pi"}, t.TempDir(), snapshot, nil)
+	_, err = RunPrepared(ctx, &agent.FakeAgent{NameStr: "pi"}, t.TempDir(), snapshot, prompt.SnapshotResult{Prompt: BuildPrompt(snapshot)}, nil)
 	require.Error(t, err)
 	generic := &unverifiedGoalSchema{TestAgent: agent.NewTestAgent()}
 	require.True(t, agent.IsSchemaAgent(generic))

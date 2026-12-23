@@ -26,7 +26,7 @@ import (
 
 func TestServiceSearchModesAndCoverage(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "group", "literal needle", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestServiceSearchModesAndCoverage(t *testing.T) {
 
 func TestServiceReportsUnavailableVectorLegAndAutoDegrades(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "group", "literal needle", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestServiceReportsUnavailableVectorLegAndAutoDegrades(t *testing.T) {
 
 func TestServiceCoverageMarksAnIncompleteMirrorPartial(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "group", "needle", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -110,7 +110,7 @@ func TestServiceCoverageMarksAnIncompleteMirrorPartial(t *testing.T) {
 
 func TestServiceSemanticUsesCosineFloorAndVersionedChunkExcerpt(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	longOutput := strings.Repeat("x", 2100) + " semantic-target \x1b[31mcolored\x1b[0m \x01end"
 	matching := queryTestDocument(1, "match", longOutput, queryDocOptions{})
 	belowFloor := queryTestDocument(2, "below", "unrelated", queryDocOptions{})
@@ -143,7 +143,7 @@ func TestServiceSemanticUsesCosineFloorAndVersionedChunkExcerpt(t *testing.T) {
 
 func TestServiceLexicalExcerptIsEscapedSanitizedAndRuneBounded(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	output := "<script>alert(1)</script> needle \x1b[31mcolored\x1b[0m \x02 " + strings.Repeat("tail ", 300)
 	doc := queryTestDocument(1, "group", output, queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
@@ -213,7 +213,7 @@ func lexicalExcerptContentRunes(excerpt string) int {
 
 func TestServiceHybridGroupsPanelMembersBeforeFusionAndFiltersMembers(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	panel := "00000000-0000-4000-8000-000000009999"
 	lexicalMember := queryTestDocument(1, panel, "retry-safe lexical winner", queryDocOptions{verdict: "pass"})
 	semanticMember := queryTestDocument(2, panel, "wording independent match", queryDocOptions{verdict: "pass"})
@@ -278,10 +278,13 @@ func TestServicePageDropsReviewsThatNoLongerMatchCanonically(t *testing.T) {
 			source.Verdict = "fail"
 			store.docs[base.DocKey] = source
 		},
+		"missing repository": func(store *serviceStore) {
+			delete(store.repos, base.Source.RepoID)
+		},
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
-			index := openQueryTestIndex(t)
+			index := openGenerationTestIndex(t)
 			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{base}, nil)
 			require.NoError(t, err)
 			store := newServiceStore(base)
@@ -294,7 +297,12 @@ func TestServicePageDropsReviewsThatNoLongerMatchCanonically(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.Empty(t, result.Hits)
-			assert.Equal(t, 1, runtime.wakes)
+			assert.Equal(t, map[int64]struct{}{base.Source.JobID: {}}, runtime.wokenJobs)
+			if name == "missing repository" {
+				assert.Equal(t, 1, runtime.changeWakes)
+			} else {
+				assert.Zero(t, runtime.changeWakes)
+			}
 		})
 	}
 }
@@ -306,7 +314,7 @@ func TestServiceKeepsPanelAlternateWhenTopCandidateWasDeleted(t *testing.T) {
 	newer := queryTestDocument(2, panel, "newer panel member", queryDocOptions{})
 
 	t.Run("lexical", func(t *testing.T) {
-		index := openQueryTestIndex(t)
+		index := openGenerationTestIndex(t)
 		_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{older, newer}, nil)
 		require.NoError(t, err)
 		store := newServiceStore(older, newer)
@@ -321,7 +329,7 @@ func TestServiceKeepsPanelAlternateWhenTopCandidateWasDeleted(t *testing.T) {
 	})
 
 	t.Run("semantic", func(t *testing.T) {
-		index := openQueryTestIndex(t)
+		index := openGenerationTestIndex(t)
 		_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{older, newer}, nil)
 		require.NoError(t, err)
 		model := testSpace("panel-alternate", 2)
@@ -345,7 +353,7 @@ func TestServiceKeepsPanelAlternateWhenTopCandidateWasDeleted(t *testing.T) {
 
 func TestServiceSemanticCandidateCeiling(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	const deepLimit = 5
 	const count = deepLimit + 1
 	docs := make([]searchdoc.Document, 0, count)
@@ -400,7 +408,7 @@ func TestServiceSemanticCandidateCeiling(t *testing.T) {
 
 func TestServiceSemanticRefillsAfterCanonicalDeletions(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	target := candidateTarget(1)
 	stale := make([]searchdoc.Document, 0, target)
 	all := make([]searchdoc.Document, 0, target+1)
@@ -434,7 +442,12 @@ func TestServiceSemanticRefillsAfterCanonicalDeletions(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Hits, 1)
 	assert.Equal(t, fresh.Source.ReviewID, result.Hits[0].ReviewID)
-	assert.Positive(t, runtime.wakes, "deleted reviews still in the sidecar wake the reconciler")
+	wantJobs := make(map[int64]struct{}, len(stale))
+	for _, doc := range stale {
+		wantJobs[doc.Source.JobID] = struct{}{}
+	}
+	assert.Equal(t, wantJobs, runtime.wokenJobs, "deleted reviews still in the sidecar wake their reconciler jobs")
+	assert.Zero(t, runtime.changeWakes)
 }
 
 func TestSemanticCeilingRequiresShortPageAndAboveFloorProbe(t *testing.T) {
@@ -449,7 +462,7 @@ func TestSemanticCeilingRequiresShortPageAndAboveFloorProbe(t *testing.T) {
 func TestServiceQueryEmbeddingHasIndependentThreeSecondTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		index := openQueryTestIndex(t)
+		index := openGenerationTestIndex(t)
 		doc := queryTestDocument(1, "group", "literal needle", queryDocOptions{})
 		_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 		require.NoError(t, err)
@@ -515,9 +528,10 @@ func (s *serviceStore) GetRepoByID(id int64) (*storage.Repo, error) {
 }
 
 type serviceRuntime struct {
-	mu     sync.Mutex
-	health HealthSnapshot
-	wakes  int
+	mu          sync.Mutex
+	health      HealthSnapshot
+	wokenJobs   map[int64]struct{}
+	changeWakes int
 }
 
 func (r *serviceRuntime) Health() HealthSnapshot {
@@ -526,10 +540,19 @@ func (r *serviceRuntime) Health() HealthSnapshot {
 	return cloneHealth(r.health)
 }
 
-func (r *serviceRuntime) Wake() {
+func (r *serviceRuntime) WakeJob(jobID int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.wakes++
+	if r.wokenJobs == nil {
+		r.wokenJobs = map[int64]struct{}{}
+	}
+	r.wokenJobs[jobID] = struct{}{}
+}
+
+func (r *serviceRuntime) WakeChanges() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.changeWakes++
 }
 
 type serviceEmbedder struct {
@@ -596,7 +619,7 @@ func TestSemanticLegIgnoresVectorsForReplacedContent(t *testing.T) {
 	for _, reembed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reembed=%t", reembed), func(t *testing.T) {
 			ctx := t.Context()
-			index := openQueryTestIndex(t)
+			index := openGenerationTestIndex(t)
 			original := queryTestDocument(1, "group", "original matching content", queryDocOptions{})
 			_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{original}, nil)
 			require.NoError(t, err)
@@ -633,7 +656,7 @@ func TestSemanticLegIgnoresVectorsForReplacedContent(t *testing.T) {
 
 func TestServiceHybridBreaksEqualFusedScoresByRecencyAndLoadsThePageOnce(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	older := queryTestDocument(1, "older-group", "lexical needle only", queryDocOptions{
 		finished: time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC),
 	})
@@ -664,7 +687,7 @@ func TestServiceHybridBreaksEqualFusedScoresByRecencyAndLoadsThePageOnce(t *test
 }
 
 func TestServiceHybridWidensLexicalWithoutRepeatingSemanticQuery(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	var docs []searchdoc.Document
 	vectors := make(map[string][]vector.ChunkVector)
 	for i := range 13 {
@@ -709,7 +732,7 @@ func TestServiceHybridWidensLexicalWithoutRepeatingSemanticQuery(t *testing.T) {
 
 func TestServiceSinceFilterIsExactWithinOneSecondOnBothLegs(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	second := time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 	// RFC3339Nano stores these as "...12:00:00Z" and "...12:00:00.9Z"; as
 	// text the later one sorts first.
@@ -750,7 +773,7 @@ func TestServiceSinceFilterIsExactWithinOneSecondOnBothLegs(t *testing.T) {
 }
 
 func TestServiceCredentialRejectedReasonAndRecovery(t *testing.T) {
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	doc := queryTestDocument(1, "group", "literal needle", queryDocOptions{})
 	_, err := index.RefreshMirrorPage(t.Context(), []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -781,7 +804,7 @@ func TestServiceCredentialRejectedReasonAndRecovery(t *testing.T) {
 
 func TestServiceHybridDeletedReviewContributesNoEvidence(t *testing.T) {
 	ctx := t.Context()
-	index := openQueryTestIndex(t)
+	index := openGenerationTestIndex(t)
 	panel := "00000000-0000-4000-8000-000000009999"
 	deleted := queryTestDocument(1, panel, "needle needle needle", queryDocOptions{})
 	survivor := queryTestDocument(2, panel, "unrelated wording", queryDocOptions{})
@@ -813,5 +836,6 @@ func TestServiceHybridDeletedReviewContributesNoEvidence(t *testing.T) {
 	for _, hit := range result.Hits {
 		assert.NotEqual(t, deleted.Source.ReviewID, hit.ReviewID)
 	}
-	assert.Positive(t, runtime.wakes)
+	assert.Equal(t, map[int64]struct{}{deleted.Source.JobID: {}}, runtime.wokenJobs)
+	assert.Zero(t, runtime.changeWakes)
 }

@@ -11,8 +11,11 @@ directly:
 roborev agent skills install
 ```
 
+Installed skills that differ from this release are kept by default; the command
+lists them and the `--replace` command to overwrite them.
+
 Bundled skills support Claude Code, Codex, Factory Droid, Grok Build, Copilot,
-Cursor, Gemini, Hermes, omp, Qwen, and ZCode. Each agent uses its user
+Cursor, Gemini, Hermes, omp, Pi, Qwen, and ZCode. Each agent uses its user
 configuration `skills/` directory, such as `~/.gemini/skills/`. Hermes honors
 `HERMES_HOME`.
 
@@ -31,11 +34,10 @@ skill or authorize its workflow. See
 [MCP guides](../integrations/mcp.md#read-bundled-skills).
 
 To install into a custom final skills directory, use `--path`. This is useful
-for agents such as Pi that load skills from a directory roborev does not
-auto-detect:
+for agents that load skills from a directory roborev does not auto-detect:
 
 ```bash
-roborev agent skills install --path ~/.pi/agent/skills/
+roborev agent skills install --path ~/.example-agent/skills/
 ```
 
 Custom-path installs use the Claude-compatible skill variant by default. Select
@@ -283,7 +285,8 @@ processing or disables post-commit review enqueueing.
 ### Fix all open reviews at once
 
 The most powerful skill is `/roborev-fix`. With no arguments it discovers all
-open failed reviews on recent commits and fixes them in a single pass:
+open failed reviews on recent commits, plus open `roborev analyze` results, and
+fixes them in a single pass:
 
 ```
 /roborev-fix
@@ -419,6 +422,10 @@ Skills are installed as agent-specific configuration:
 - **Hermes**: `$HERMES_HOME/skills/` or `~/.hermes/skills/`
 - **omp**: `~/.omp/agent/skills/`, or the directory chosen by `OMP_PROFILE`,
     `PI_PROFILE`, `PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR`
+- **Pi**: `$PI_CODING_AGENT_DIR/skills/` or `~/.pi/agent/skills/`. If you
+    installed skills here with `--path` before roborev managed this directory,
+    switch to the Pi versions once with
+    `roborev agent skills install --path ~/.pi/agent/skills/ --agent pi --replace`
 - **Qwen**: `$QWEN_HOME/skills/` or `~/.qwen/skills/`
 
 The same resolved directories are used when installing, updating, and checking
@@ -430,9 +437,10 @@ an invalid profile name is an error, not a fallback to `~/.omp/agent`. Without
 `--agent omp`, that error is reported only when the `omp` executable is on
 `PATH` or omp's config root (`~/.omp`) exists. When only `PI_CODING_AGENT_DIR`
 selects the omp directory, `skills install` and `mcp install` detect omp only if
-the `omp` executable is on `PATH`. Custom paths supplied with
-`roborev agent skills install --path` are direct, user-managed destinations and
-are not included in skill status or update operations.
+the `omp` executable is on `PATH`; the same applies to Pi and the `pi`
+executable. Custom paths supplied with `roborev agent skills install --path` are
+direct, user-managed destinations and are not included in skill status or update
+operations.
 
 The review skills use `--wait` internally so the agent can present results
 inline. The fix skills call `roborev job show --job <id> --json` to fetch review

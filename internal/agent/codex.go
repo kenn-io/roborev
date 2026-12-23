@@ -15,7 +15,6 @@ import (
 	"sync"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/procutil"
 )
 
 // CodexAgent runs code reviews using the Codex CLI
@@ -50,13 +49,6 @@ const (
 	codexDisableHooksConfig = "features.hooks=false"
 )
 
-var (
-	codexDangerousSupport        capabilityCache
-	codexAutoApproveSupport      capabilityCache
-	codexIgnoreUserConfigSupport capabilityCache
-	codexThreadSourceSupport     capabilityCache
-)
-
 // errNoCodexJSON indicates no valid codex --json events were parsed.
 var errNoCodexJSON = errors.New("no valid codex --json events parsed from output")
 
@@ -71,47 +63,19 @@ func NewCodexAgent(command string) *CodexAgent {
 	return &CodexAgent{Command: command, Reasoning: ReasoningStandard}
 }
 
-func (a *CodexAgent) clone(opts ...agentCloneOption) *CodexAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	return &CodexAgent{
-		Command:                   cfg.Command,
-		Model:                     cfg.Model,
-		Reasoning:                 cfg.Reasoning,
-		Agentic:                   cfg.Agentic,
-		SessionID:                 cfg.SessionID,
-		SuppressSkillInstructions: a.SuppressSkillInstructions,
-		IgnoreUserConfig:          a.IgnoreUserConfig,
-		ConfigOverrides:           a.ConfigOverrides,
-		providerEnvKey:            a.providerEnvKey,
-		omitThreadSource:          a.omitThreadSource,
-		userAuthOverrides:         a.userAuthOverrides,
-		sandbox:                   a.sandbox,
-	}
-}
-
-// WithReasoning returns a copy of the agent with the specified reasoning level
 func (a *CodexAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return cloneAgent(a, func(c *CodexAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *CodexAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return cloneAgent(a, func(c *CodexAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *CodexAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return cloneAgent(a, func(c *CodexAgent) { c.Model = model })
 }
 
 // WithProvider selects a daemon-owned Codex provider profile for this job.
@@ -130,7 +94,7 @@ func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*Cod
 	if err != nil {
 		return nil, err
 	}
-	clone := a.clone()
+	clone := cloneAgent(a, func(*CodexAgent) {})
 	clone.ConfigOverrides = make([]string, 0, len(a.ConfigOverrides)+len(overrides))
 	for _, override := range a.ConfigOverrides {
 		if !strings.HasPrefix(override, "model_provider=") && !strings.HasPrefix(override, "model_catalog_json=") {
@@ -144,12 +108,11 @@ func (a *CodexAgent) WithProvider(provider string, cfg config.CodexConfig) (*Cod
 
 // WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *CodexAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return cloneAgent(a, func(c *CodexAgent) { c.SessionID = sessionID })
 }
 
-// WithCommand returns a copy of the agent that runs command.
 func (a *CodexAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
+	return cloneAgent(a, func(c *CodexAgent) { c.Command = command })
 }
 
 // WithCodexSkillsDisabled returns a copy of agent with Codex skill instructions
@@ -234,15 +197,6 @@ func (a *CodexAgent) commandLine(agenticMode, sandboxBroken bool) string {
 		preview:       true,
 	}, runtime.GOOS)
 	return a.Command + " " + strings.Join(args, " ")
-}
-
-func (a *CodexAgent) buildArgs(
-	repoPath string,
-	agenticMode, autoApprove, sandboxBroken bool,
-) []string {
-	return a.buildArgsWithSchema(
-		repoPath, agenticMode, autoApprove, sandboxBroken, "",
-	)
 }
 
 func (a *CodexAgent) buildArgsWithSchema(
@@ -380,49 +334,13 @@ func codexUserAuthOverrides() []string {
 }
 
 func codexSupportsDangerousFlag(ctx context.Context, command string, ignoreUserConfig bool) (bool, error) {
-	cacheKey := codexSupportCacheKey(command, ignoreUserConfig)
-	if cached, ok := codexDangerousSupport.Load(cacheKey); ok {
-		return cached.(bool), nil
-	}
-	cmd := procutil.CommandContext(ctx, command, codexExecHelpArgs(ignoreUserConfig)...)
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), codexDangerousFlag)
-	if err != nil && !supported {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
-		}
-		return false, fmt.Errorf("check %s exec --help: %w: %s", command, err, output)
-	}
-	codexDangerousSupport.Store(cacheKey, supported)
-	return supported, nil
+	return probeHelpFlag(ctx, command, codexExecHelpArgs(ignoreUserConfig), codexDangerousFlag)
 }
 
 // codexSupportsNonInteractive checks that codex supports --sandbox,
 // needed for non-agentic review mode (--sandbox read-only).
 func codexSupportsNonInteractive(ctx context.Context, command string, ignoreUserConfig bool) (bool, error) {
-	cacheKey := codexSupportCacheKey(command, ignoreUserConfig)
-	if cached, ok := codexAutoApproveSupport.Load(cacheKey); ok {
-		return cached.(bool), nil
-	}
-	cmd := procutil.CommandContext(ctx, command, codexExecHelpArgs(ignoreUserConfig)...)
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), "--sandbox")
-	if err != nil && !supported {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
-		}
-		return false, fmt.Errorf("check %s exec --help: %w: %s", command, err, output)
-	}
-	codexAutoApproveSupport.Store(cacheKey, supported)
-	return supported, nil
-}
-
-func codexSupportCacheKey(command string, ignoreUserConfig bool) capabilityProbeKey {
-	key := capabilityCacheKey(command)
-	key.ignoreUserConfig = ignoreUserConfig
-	return key
+	return probeHelpFlag(ctx, command, codexExecHelpArgs(ignoreUserConfig), "--sandbox")
 }
 
 func codexExecHelpArgs(ignoreUserConfig bool) []string {
@@ -440,24 +358,7 @@ func codexExecHelpArgs(ignoreUserConfig bool) []string {
 // produce false positives if the flag is listed globally but rejected
 // in the exec subcommand.
 func codexSupportsIgnoreUserConfig(ctx context.Context, command string) (bool, error) {
-	cacheKey := capabilityCacheKey(command)
-	if cached, ok := codexIgnoreUserConfigSupport.Load(cacheKey); ok {
-		return cached.(bool), nil
-	}
-
-	cmd := procutil.CommandContext(ctx, command, "exec", codexIgnoreUserConfigFlag, "--help")
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
-		}
-		codexIgnoreUserConfigSupport.Store(cacheKey, false)
-		return false, nil
-	}
-	supported := strings.Contains(string(output), codexIgnoreUserConfigFlag)
-	codexIgnoreUserConfigSupport.Store(cacheKey, supported)
-	return supported, nil
+	return probeHelpFlagStrict(ctx, command, []string{"exec", codexIgnoreUserConfigFlag, "--help"}, codexIgnoreUserConfigFlag)
 }
 
 // codexSupportsThreadSource reports whether `codex exec` accepts
@@ -465,29 +366,12 @@ func codexSupportsIgnoreUserConfig(ctx context.Context, command string) (bool, e
 func codexSupportsThreadSource(
 	ctx context.Context, command string, ignoreUserConfig bool,
 ) (bool, error) {
-	cacheKey := codexSupportCacheKey(command, ignoreUserConfig)
-	if cached, ok := codexThreadSourceSupport.Load(cacheKey); ok {
-		return cached.(bool), nil
-	}
-
 	args := []string{"exec"}
 	if ignoreUserConfig {
 		args = append(args, codexIgnoreUserConfigFlag)
 	}
 	args = append(args, codexThreadSourceFlag, codexThreadSourceRoborev, "--help")
-	cmd := procutil.CommandContext(ctx, command, args...)
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
-		}
-		codexThreadSourceSupport.Store(cacheKey, false)
-		return false, nil
-	}
-	supported := strings.Contains(string(output), codexThreadSourceFlag)
-	codexThreadSourceSupport.Store(cacheKey, supported)
-	return supported, nil
+	return probeHelpFlagStrict(ctx, command, args, codexThreadSourceFlag)
 }
 
 func (a *CodexAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {

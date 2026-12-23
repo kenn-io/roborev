@@ -1,25 +1,31 @@
-import { type Cause, Duration, Effect, Exit, Result, Schedule } from "effect";
-
-import { executeRoborevRequest, type RoborevHTTPError } from "../../api/client";
 import {
+  abortError,
+  executeRoborevRequest,
+  isAbortError,
   NetworkRequestError,
-  TransientTransportError,
-} from "../../api/effect-errors";
+  RoborevHTTPError,
+  sleepAbortable,
+} from "../../api/client";
 import { getStatus } from "../../api/generated/daemon/daemon";
 import type { DaemonStatus } from "../../api/generated/models";
 import { recheckWebAgents } from "../../api/generated/web-ui/web-ui";
-import type { AppRuntime } from "../../runtime/runtime";
 
 const UNAVAILABLE_POLL_INTERVAL_MS = 1_000;
 const AVAILABLE_POLL_INTERVAL_MS = 30_000;
 // A pending first agent check settles within seconds, so keep asking.
 const CHECKING_POLL_INTERVAL_MS = UNAVAILABLE_POLL_INTERVAL_MS;
-const STATUS_TIMEOUT = "5 seconds";
+const STATUS_TIMEOUT_MS = 5_000;
+
+class StatusTimeoutError extends Error {
+  constructor() {
+    super("Request timed out");
+    this.name = "TimeoutError";
+  }
+}
 
 export interface DaemonStoreOptions {
   getStatus?: typeof getStatus;
   recheckAgents?: typeof recheckWebAgents;
-  runtime: AppRuntime;
   initiallyAvailable?: boolean;
 }
 
@@ -31,26 +37,47 @@ export interface DaemonLoadFailure {
   message?: string;
 }
 
-export function describeFailure(
-  failure: RoborevHTTPError | TransientTransportError | Cause.TimeoutError,
-): DaemonLoadFailure {
-  if (failure._tag === "RoborevHTTPError") {
+export function describeFailure(failure: unknown): DaemonLoadFailure {
+  if (failure instanceof RoborevHTTPError) {
     return {
       code: failure.status,
       unreachable: false,
       ...(failure.detail !== undefined && { message: failure.detail }),
     };
   }
-  if (failure._tag === "TimeoutError") {
+  if (failure instanceof StatusTimeoutError) {
     return { unreachable: true, message: failure.message };
   }
   return {
-    unreachable: failure.cause instanceof NetworkRequestError,
-    ...(failure.cause instanceof Error && { message: failure.cause.message }),
+    unreachable: failure instanceof NetworkRequestError,
+    ...(failure instanceof Error && { message: failure.message }),
   };
 }
 
-export function createDaemonStore(opts: DaemonStoreOptions) {
+function waitUntilVisible(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(abortError());
+  if (!document.hidden) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      document.removeEventListener("visibilitychange", wake);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const wake = () => {
+      if (!document.hidden) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    document.addEventListener("visibilitychange", wake);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function createDaemonStore(opts: DaemonStoreOptions = {}) {
   let available = $state(opts.initiallyAvailable ?? false);
   let reviewAgentsAvailable = $state(true);
   let automaticReviewAgentsAvailable = $state(true);
@@ -102,86 +129,92 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     if (status.version) version = status.version;
   }
 
-  const readStatus = executeRoborevRequest(
-    "GET Roborev daemon status",
-    (signal) => readGeneratedStatus({ signal }),
-  ).pipe(Effect.timeout(STATUS_TIMEOUT));
-
-  const healthProgram = Effect.gen(function* () {
-    const requestGeneration = yield* Effect.sync(() => ++statusGeneration);
-    yield* Effect.sync(() => {
-      loading = true;
-    });
-    const result = yield* readStatus.pipe(Effect.result);
-    if (requestGeneration !== statusGeneration) return false;
-    yield* Effect.sync(() => {
-      loading = false;
-    });
-    if (Result.isFailure(result)) {
-      yield* Effect.sync(() => {
-        available = false;
-        loadFailure = describeFailure(result.failure);
-        clearStatus();
+  async function readStatusWithTimeout(
+    signal?: AbortSignal,
+  ): Promise<DaemonStatus> {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new StatusTimeoutError());
+        }, STATUS_TIMEOUT_MS);
       });
-      return false;
+      return await Promise.race([
+        executeRoborevRequest(
+          "GET Roborev daemon status",
+          (requestSignal) => readGeneratedStatus({ signal: requestSignal }),
+          controller.signal,
+        ),
+        timeout,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
+  }
 
-    const recovered = !available;
-    yield* Effect.sync(() => {
+  async function checkStatus(signal?: AbortSignal): Promise<boolean> {
+    const requestGeneration = ++statusGeneration;
+    loading = true;
+    try {
+      const status = await readStatusWithTimeout(signal);
+      if (requestGeneration !== statusGeneration || signal?.aborted) {
+        return false;
+      }
+      loading = false;
+      const recovered = !available;
       available = true;
       wasEverAvailable = true;
-      applyStatus(result.success);
-    });
-    return recovered;
-  });
+      applyStatus(status);
+      return recovered;
+    } catch (failure) {
+      if (
+        requestGeneration !== statusGeneration ||
+        signal?.aborted ||
+        isAbortError(failure)
+      ) {
+        return false;
+      }
+      loading = false;
+      available = false;
+      loadFailure = describeFailure(failure);
+      clearStatus();
+      return false;
+    }
+  }
 
-  const pollingSchedule = Schedule.forever.pipe(
-    Schedule.addDelay(() =>
-      Effect.succeed(
-        Duration.millis(
-          !available
+  function startPolling(): () => void {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      while (!signal.aborted) {
+        try {
+          await waitUntilVisible(signal);
+          if (signal.aborted) return;
+          await checkStatus(signal);
+          if (signal.aborted) return;
+          const delay = !available
             ? UNAVAILABLE_POLL_INTERVAL_MS
             : reviewAgentsChecking
               ? CHECKING_POLL_INTERVAL_MS
-              : AVAILABLE_POLL_INTERVAL_MS,
-        ),
-      ),
-    ),
-  );
-  // Wait for the tab to return before polling. Explicit checks still run.
-  const visible = Effect.callback<void>((resume, signal) => {
-    if (!document.hidden) return resume(Effect.void);
-    const wake = () => {
-      if (!document.hidden) {
-        document.removeEventListener("visibilitychange", wake);
-        resume(Effect.void);
+              : AVAILABLE_POLL_INTERVAL_MS;
+          await sleepAbortable(delay, signal);
+        } catch {
+          return;
+        }
       }
-    };
-    document.addEventListener("visibilitychange", wake, { signal });
-  });
-  const pollingEffect = visible.pipe(
-    Effect.andThen(healthProgram),
-    Effect.repeat(pollingSchedule),
-  );
-
-  function runStatus(operation: string): void {
-    opts.runtime.runCommand(healthProgram, {
-      operation,
-      safeContext: {},
-      onFailure: () => {},
-    });
+    })();
+    return () => controller.abort();
   }
 
   // Settles when the status is applied, superseded by a newer read, failed,
   // or timed out.
   function readStatusSettled(): Promise<void> {
-    return opts.runtime
-      .runCommand(healthProgram, {
-        operation: "read Roborev daemon status",
-        safeContext: {},
-        onFailure: () => {},
-      })
-      .exit.then(() => undefined);
+    return checkStatus().then(() => undefined);
   }
 
   // Asks the local daemon to look for agents again, then reads status whatever
@@ -189,21 +222,19 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
   function recheckAgents(): Promise<boolean> {
     if (recheckInFlight !== undefined) return recheckInFlight;
     rechecking = true;
-    const post = opts.runtime.runCommand(
-      executeRoborevRequest("recheck review agents", (signal) =>
-        postRecheck({ signal }),
-      ),
-      {
-        operation: "recheck review agents",
-        safeContext: {},
-        onFailure: () => {},
-      },
-    );
-    recheckInFlight = post.exit
-      .then(async (exit) => {
-        await readStatusSettled();
-        return Exit.isSuccess(exit);
-      })
+    recheckInFlight = executeRoborevRequest("recheck review agents", (signal) =>
+      postRecheck({ signal }),
+    )
+      .then(
+        async () => {
+          await readStatusSettled();
+          return true;
+        },
+        async () => {
+          await readStatusSettled();
+          return false;
+        },
+      )
       .finally(() => {
         rechecking = false;
         recheckInFlight = undefined;
@@ -230,12 +261,16 @@ export function createDaemonStore(opts: DaemonStoreOptions) {
     getActiveWorkers: () => activeWorkers,
     getMaxWorkers: () => maxWorkers,
     getWasEverAvailable: () => wasEverAvailable,
-    checkHealth: () => runStatus("check Roborev daemon health"),
-    loadStatus: () => runStatus("load Roborev daemon status"),
+    checkHealth: () => {
+      void checkStatus();
+    },
+    loadStatus: () => {
+      void checkStatus();
+    },
     readStatus: readStatusSettled,
     recheckAgents,
     isRechecking: () => rechecking,
-    pollingEffect,
+    startPolling,
   };
 }
 

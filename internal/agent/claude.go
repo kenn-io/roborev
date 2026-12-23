@@ -5,18 +5,19 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 
 	"go.kenn.io/roborev/internal/config"
-	"go.kenn.io/roborev/internal/proctrack"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -40,13 +41,6 @@ const (
 	claudeEffortFlag    = "--effort"
 )
 
-var (
-	claudeDangerousSupport capabilityCache
-	claudeEffortSupport    capabilityCache
-	claudeToolsSupport     capabilityCache
-	claudeBareSupport      capabilityCache
-)
-
 // NewClaudeAgent creates a new Claude Code agent
 func NewClaudeAgent(command string) *ClaudeAgent {
 	if command == "" {
@@ -55,58 +49,40 @@ func NewClaudeAgent(command string) *ClaudeAgent {
 	return &ClaudeAgent{Command: command, Reasoning: ReasoningStandard}
 }
 
-func (a *ClaudeAgent) clone(opts ...agentCloneOption) *ClaudeAgent {
-	cfg := newAgentCloneConfig(
-		a.Command,
-		a.Model,
-		a.Reasoning,
-		a.Agentic,
-		a.SessionID,
-		opts...,
-	)
-	clone := &ClaudeAgent{
-		Command:            cfg.Command,
-		Model:              cfg.Model,
-		Reasoning:          cfg.Reasoning,
-		Agentic:            cfg.Agentic,
-		SessionID:          cfg.SessionID,
-		strictPolicy:       a.strictPolicy.Clone(),
-		strictMCP:          a.strictMCP,
-		strictSettingsPath: a.strictSettingsPath,
+func (a *ClaudeAgent) clone(mut func(*ClaudeAgent)) *ClaudeAgent {
+	c := *a
+	c.strictPolicy = a.strictPolicy.Clone()
+	if mut != nil {
+		mut(&c)
 	}
-	if clone.strictPolicy != nil {
-		clone.Agentic = false
-		clone.SessionID = ""
+	if c.strictPolicy != nil {
+		c.Agentic = false
+		c.SessionID = ""
 	}
-	return clone
+	return &c
 }
 
-// WithReasoning returns a copy of the agent with the specified reasoning level.
 func (a *ClaudeAgent) WithReasoning(level ReasoningLevel) Agent {
-	return a.clone(withClonedReasoning(level))
+	return a.clone(func(c *ClaudeAgent) { c.Reasoning = level })
 }
 
-// WithAgentic returns a copy of the agent configured for agentic mode.
 func (a *ClaudeAgent) WithAgentic(agentic bool) Agent {
-	return a.clone(withClonedAgentic(agentic))
+	return a.clone(func(c *ClaudeAgent) { c.Agentic = agentic })
 }
 
-// WithModel returns a copy of the agent configured to use the specified model.
 func (a *ClaudeAgent) WithModel(model string) Agent {
 	if model == "" {
 		return a
 	}
-	return a.clone(withClonedModel(model))
+	return a.clone(func(c *ClaudeAgent) { c.Model = model })
 }
 
-// WithSessionID returns a copy of the agent configured to resume a prior session.
 func (a *ClaudeAgent) WithSessionID(sessionID string) Agent {
-	return a.clone(withClonedSessionID(sessionID))
+	return a.clone(func(c *ClaudeAgent) { c.SessionID = sessionID })
 }
 
-// WithCommand returns a copy of the agent that runs command.
 func (a *ClaudeAgent) WithCommand(command string) Agent {
-	return a.clone(withClonedCommand(command))
+	return a.clone(func(c *ClaudeAgent) { c.Command = command })
 }
 
 func (a *ClaudeAgent) Name() string {
@@ -136,7 +112,7 @@ func (a *ClaudeAgent) CommandLine() string {
 
 // PlanningCommandLine returns Claude's representative read-only planning command.
 func (a *ClaudeAgent) PlanningCommandLine() string {
-	return shellCommandLine(a.Command, a.clone(withClonedSessionID("")).buildPlanningArgs(true))
+	return shellCommandLine(a.Command, a.clone(func(c *ClaudeAgent) { c.SessionID = "" }).buildPlanningArgs(true))
 }
 
 func (a *ClaudeAgent) commandLine(agenticMode bool) string {
@@ -330,32 +306,14 @@ func (a *ClaudeAgent) buildPlanningArgs(includeEffort bool) []string {
 }
 
 func claudeSupportsDangerousFlag(ctx context.Context, command string) (bool, error) {
-	cacheKey := capabilityCacheKey(command)
-	if cached, ok := claudeDangerousSupport.Load(cacheKey); ok {
-		return cached.(bool), nil
-	}
-	cmd := procutil.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), claudeDangerousFlag)
-	if err != nil && !supported {
-		return false, fmt.Errorf("check %s --help: %w: %s", command, err, output)
-	}
-	claudeDangerousSupport.Store(cacheKey, supported)
-	return supported, nil
+	return probeHelpFlag(ctx, command, []string{"--help"}, claudeDangerousFlag)
 }
 
 func claudeSupportsEffortFlag(ctx context.Context, command string) bool {
-	cacheKey := capabilityCacheKey(command)
-	if cached, ok := claudeEffortSupport.Load(cacheKey); ok {
-		return cached.(bool)
-	}
-	cmd := procutil.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(ctx, cmd)
-	output, _ := cmd.CombinedOutput()
-	supported := strings.Contains(string(output), claudeEffortFlag)
-	claudeEffortSupport.Store(cacheKey, supported)
-	return supported
+	out, _, _ := probeHelpOutput(ctx, command, []string{"--help"}, func(out string) bool {
+		return strings.Contains(out, claudeEffortFlag)
+	})
+	return strings.Contains(out, claudeEffortFlag)
 }
 
 // claudeSupportsToolsFlag reports whether the installed claude binary
@@ -365,36 +323,13 @@ func claudeSupportsEffortFlag(ctx context.Context, command string) bool {
 // against untrusted commit text. Errors are treated as "unsupported"
 // so the caller fails closed.
 func claudeSupportsToolsFlag(ctx context.Context, command string) bool {
-	cacheKey := capabilityCacheKey(command)
-	if cached, ok := claudeToolsSupport.Load(cacheKey); ok {
-		return cached.(bool)
-	}
-	cmd := procutil.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		// Don't cache transient failures.
-		return false
-	}
-	supported := strings.Contains(string(output), "--tools")
-	claudeToolsSupport.Store(cacheKey, supported)
-	return supported
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
+	return err == nil && exitedZero && strings.Contains(out, "--tools")
 }
 
 func claudeSupportsBareFlag(ctx context.Context, command string) bool {
-	cacheKey := capabilityCacheKey(command)
-	if cached, ok := claudeBareSupport.Load(cacheKey); ok {
-		return cached.(bool)
-	}
-	cmd := procutil.CommandContext(ctx, command, "--help")
-	configureCapabilityProbe(ctx, cmd)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return false
-	}
-	supported := strings.Contains(string(output), "--bare")
-	claudeBareSupport.Store(cacheKey, supported)
-	return supported
+	out, exitedZero, err := probeHelpOutput(ctx, command, []string{"--help"}, nil)
+	return err == nil && exitedZero && strings.Contains(out, "--bare")
 }
 
 func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt string, output io.Writer) (string, error) {
@@ -880,6 +815,35 @@ func (a *ClaudeAgent) schemaEnv(ctx context.Context, baseEnv []string, isolated 
 	return env, nil
 }
 
+// repoEnviron returns the process environment as exec.Cmd.Environ reports it
+// once Dir is repoPath, so PWD names the reviewed repo, not the daemon's cwd.
+func repoEnviron(repoPath string) []string {
+	return (&exec.Cmd{Dir: repoPath}).Environ()
+}
+
+func (a *ClaudeAgent) runSchema(
+	ctx context.Context,
+	repoPath, prompt string,
+	args, env []string,
+	out io.Writer,
+) (jsontext.Value, error) {
+	res := runBufferedCLI(ctx, bufferedCLISpec{
+		Command:      a.runCommand(),
+		Args:         args,
+		Dir:          repoPath,
+		Env:          env,
+		Stdin:        strings.NewReader(prompt),
+		Output:       out,
+		StreamStdout: true,
+	})
+	// ErrWaitDelay means the command succeeded but a descendant kept a
+	// pipe open. Still require a complete schema result below.
+	if res.RunErr != nil && (res.CtxErr != nil || !errors.Is(res.RunErr, exec.ErrWaitDelay)) {
+		return nil, a.schemaWaitError(res.RunErr, []byte(res.Stdout), res.Stderr)
+	}
+	return parseClaudeClassifyStream(strings.NewReader(res.Stdout))
+}
+
 func (a *ClaudeAgent) classifyWithSchema(ctx context.Context, repoPath, gitRef, prompt string, schema jsontext.Value, out io.Writer, isolated bool) (jsontext.Value, error) {
 	args := a.classifyArgs(schema)
 	if isolated {
@@ -887,41 +851,11 @@ func (a *ClaudeAgent) classifyWithSchema(ctx context.Context, repoPath, gitRef, 
 	} else {
 		args = withUntrustedCheckoutArgs(ctx, args)
 	}
-	cmd := procutil.CommandContext(ctx, a.runCommand(), args...)
-	cmd.Dir = repoPath
-	env, err := a.schemaEnv(ctx, cmd.Environ(), isolated)
+	env, err := a.schemaEnv(ctx, repoEnviron(repoPath), isolated)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Env = env
-	configureSubprocess(ctx, cmd)
-	cmd.Stdin = strings.NewReader(prompt)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdout pipe: %w", err)
-	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-
-	proc, err := proctrack.Start(ctx, cmd)
-	if err != nil {
-		return nil, fmt.Errorf("start claude: %w", err)
-	}
-	var stream io.Reader = stdout
-	if out != nil {
-		stream = io.TeeReader(stdout, out)
-	}
-	buf, readErr := io.ReadAll(stream)
-	if readErr != nil {
-		_ = cmd.Process.Kill()
-		_ = proc.Wait()
-		return nil, fmt.Errorf("read stdout: %w", readErr)
-	}
-	if err := proc.Wait(); err != nil {
-		return nil, a.schemaWaitError(err, buf, stderr.String())
-	}
-	return parseClaudeClassifyStream(strings.NewReader(string(buf)))
+	return a.runSchema(ctx, repoPath, prompt, args, env, out)
 }
 
 func (a *ClaudeAgent) ReviewWithSchema(
@@ -963,37 +897,11 @@ func (a *ClaudeAgent) ReviewWithSchema(
 	args = withUntrustedCheckoutArgs(ctx, args)
 	args = append(args, "--json-schema", string(schema))
 
-	cmd := procutil.CommandContext(ctx, a.runCommand(), args...)
-	cmd.Dir = repoPath
-	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
+	env, err := buildClaudeEnv(repoEnviron(repoPath), model, baseURL)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Env = env
-	configureSubprocess(ctx, cmd)
-	cmd.Stdin = strings.NewReader(prompt)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdout pipe: %w", err)
-	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	proc, err := proctrack.Start(ctx, cmd)
-	if err != nil {
-		return nil, fmt.Errorf("start claude: %w", err)
-	}
-	buf, readErr := io.ReadAll(stdout)
-	if readErr != nil {
-		_ = proc.Wait()
-		return nil, fmt.Errorf("read stdout: %w", readErr)
-	}
-	if out != nil {
-		_, _ = out.Write(buf)
-	}
-	if err := proc.Wait(); err != nil {
-		return nil, a.schemaWaitError(err, buf, stderr.String())
-	}
-	return parseClaudeClassifyStream(bytes.NewReader(buf))
+	return a.runSchema(ctx, repoPath, prompt, args, env, out)
 }
 
 // Compile-time assertion that ClaudeAgent implements SchemaAgent.

@@ -387,7 +387,7 @@ func TestStripForgeCredentialsCaseInsensitive(t *testing.T) {
 			envKeysAreCaseInsensitive = tt.caseInsensitive
 			t.Cleanup(func() { envKeysAreCaseInsensitive = original })
 
-			got := StripForgeCredentials(tt.env)
+			got := StripUntrustedEnv(tt.env)
 
 			for _, absent := range tt.absent {
 				assert.NotContains(got, absent)

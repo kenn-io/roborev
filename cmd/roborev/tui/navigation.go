@@ -46,7 +46,7 @@ func (m *model) navigationBounds() (pageSize, maxScroll int) {
 		return visible, 0
 	case viewLog:
 		pageSize = m.logVisibleLines()
-		return pageSize, max(len(m.logLines)-pageSize, 0)
+		return pageSize, max(len(m.fullLog.lines)-pageSize, 0)
 	}
 	return max(m.height-10, 1), 0
 }

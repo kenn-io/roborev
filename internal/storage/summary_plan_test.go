@@ -54,7 +54,6 @@ func TestSummaryAndCostSinceUseEnqueuedIndex(t *testing.T) {
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			index := "idx_review_jobs_enqueued_position"
 			if scope.repo != "" {
 				index = "idx_review_jobs_repo_enqueued"

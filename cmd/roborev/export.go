@@ -45,6 +45,16 @@ type exportReviewsOpts struct {
 	repo             string
 	project          string
 	limit            int
+	// pageCap bounds each daemon request; withExportPageCap lowers it in tests.
+	pageCap int
+}
+
+// exportReviewsOption adjusts the reviews export command before it runs.
+type exportReviewsOption func(*exportReviewsOpts)
+
+// withExportPageCap sets the largest page requested from the daemon.
+func withExportPageCap(n int) exportReviewsOption {
+	return func(opts *exportReviewsOpts) { opts.pageCap = n }
 }
 
 type exportReviewsRawPage struct {
@@ -68,8 +78,11 @@ func exportCmd() *cobra.Command {
 	return cmd
 }
 
-func exportReviewsCmd() *cobra.Command {
-	var opts exportReviewsOpts
+func exportReviewsCmd(options ...exportReviewsOption) *cobra.Command {
+	opts := exportReviewsOpts{pageCap: exportReviewsMaxPageSize}
+	for _, option := range options {
+		option(&opts)
+	}
 	cmd := &cobra.Command{
 		Use:   "reviews",
 		Args:  cobra.NoArgs,
@@ -113,6 +126,9 @@ ignore unknown fields. Export schema_version 2 emits structured document objects
 in document version 3 without unlikely or nit (and version 0 for historical
 unstructured Markdown reviews).`),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.cursor == "" && cmd.Flags().Changed("cursor") {
+				return errors.New("invalid export cursor: empty value")
+			}
 			limitSet := cmd.Flags().Changed("limit")
 			opts.schemaVersionSet = cmd.Flags().Changed("schema-version")
 			if err := validateExportReviewsOpts(&opts, limitSet); err != nil {
@@ -213,7 +229,7 @@ func fetchAllExportReviews(ctx context.Context, ep daemon.DaemonEndpoint, opts e
 	for {
 		pageLimit := 0
 		if limitSet {
-			pageLimit = min(remaining, exportReviewsMaxPageSize)
+			pageLimit = min(remaining, opts.pageCap)
 		}
 		page, err := fetchExportReviewsPage(ctx, ep, opts, cursor, pageLimit)
 		if err != nil {

@@ -15,7 +15,6 @@ import (
 func TestJobCounts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/test-repo")
 
@@ -55,7 +54,6 @@ func TestJobCounts(t *testing.T) {
 func TestListStalledJobIDs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, _, _ := createJobChain(t, db, "/tmp/test-repo", "recent1")
 	_, _ = db.ClaimJob("worker-1")
@@ -94,7 +92,6 @@ func TestListStalledJobIDs(t *testing.T) {
 func TestListReposWithReviewCounts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	t.Run("empty database", func(t *testing.T) {
 		repos, totalCount, err := db.ListReposWithReviewCounts()
@@ -312,7 +309,6 @@ func TestListJobsWithRepoFilter(t *testing.T) {
 func TestListJobsHydratesOutputPrefix(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/output-prefix-list")
 	const outputPrefix = "## refactor Analysis\n\n**Files:**\n- main.go\n\n---\n\n"
@@ -335,7 +331,6 @@ func TestListJobsWithRepoPaths(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1, _ := seedJobs(t, db, "/tmp/repo1", 3)
 	repo2, _ := seedJobs(t, db, "/tmp/repo2", 2)
@@ -390,7 +385,6 @@ func TestListJobsWithRepoPaths(t *testing.T) {
 func TestListJobsWithGitRefFilter(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-gitref")
 
@@ -441,7 +435,6 @@ func TestListJobsWithGitRefFilter(t *testing.T) {
 func TestListJobsWithSearch(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-search")
 	ids := map[string]int64{}
@@ -508,7 +501,6 @@ func TestListJobsWithSearch(t *testing.T) {
 func TestListJobsWithBranchAndClosedFilters(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, err := db.GetOrCreateRepo("/tmp/repo-branch-addr")
 	require.NoError(t, err, "GetOrCreateRepo failed: %v")
@@ -562,7 +554,6 @@ func TestListJobsWithBranchAndClosedFilters(t *testing.T) {
 func TestListJobsWithClosedFalseExcludesJobsWithoutReviews(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-closed-filter")
 	openCommit := createCommit(t, db, repo.ID, "open")
@@ -631,7 +622,6 @@ func TestListJobsWithClosedFalseExcludesJobsWithoutReviews(t *testing.T) {
 func TestCountJobStatsCloseAndReopen(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, "/tmp/repo-closed-filter")
 	openCommit := createCommit(t, db, repo.ID, "open")
@@ -680,7 +670,6 @@ func TestCountJobStatsCloseAndReopen(t *testing.T) {
 func TestWithBranchOrEmpty(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, err := db.GetOrCreateRepo("/tmp/repo-branch-empty")
 	require.NoError(t, err, "GetOrCreateRepo failed: %v")
@@ -747,7 +736,6 @@ func TestWithBranchOrEmpty(t *testing.T) {
 func TestListJobsAndGetJobByIDReturnAgentic(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repoPath := filepath.Join(t.TempDir(), "agentic-test-repo")
 	repo, err := db.GetOrCreateRepo(repoPath)
@@ -818,7 +806,6 @@ func TestListJobsAndGetJobByIDReturnAgentic(t *testing.T) {
 func TestListReposWithReviewCountsByBranch(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1 := createRepo(t, db, "/tmp/repo1")
 	repo2 := createRepo(t, db, "/tmp/repo2")
@@ -884,7 +871,6 @@ func TestListReposWithReviewCountsByBranch(t *testing.T) {
 func TestListBranchesWithCounts(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo1 := createRepo(t, db, "/tmp/repo1")
 	repo2 := createRepo(t, db, "/tmp/repo2")
@@ -943,7 +929,6 @@ func TestListBranchesWithCounts(t *testing.T) {
 func TestListJobsVerdictForBranchRangeReview(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "range-verdict-repo"))
 
@@ -974,7 +959,6 @@ func TestListJobsVerdictForBranchRangeReview(t *testing.T) {
 func TestListJobsUsesStoredVerdictBoolWhenPresent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "stored-verdict-list-repo"))
 
@@ -1001,7 +985,6 @@ func TestListJobsUsesStoredVerdictBoolWhenPresent(t *testing.T) {
 func TestListJobsWithJobTypeFilter(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo, commit, reviewJob := createJobChain(t, db, "/tmp/repo-jobtype", "jt-sha")
 
@@ -1049,7 +1032,6 @@ func TestListJobsWithJobTypeFilter(t *testing.T) {
 func TestListJobsWithHideClassifyJobs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	// Plain queued review — should always be visible.
 	repo, _, _ := createJobChain(t, db, "/tmp/repo-hide-classify", "review-sha")
@@ -1177,7 +1159,6 @@ func TestEscapeLike(t *testing.T) {
 func TestPrefixFilterWithSpecialChars(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	base := t.TempDir()
 	workspace := filepath.Join(base, "workspace")
@@ -1221,9 +1202,7 @@ func TestPrefixFilterWithSpecialChars(t *testing.T) {
 
 	for range 3 {
 		claimed := claimJob(t, db, "w1")
-		if err := completeReviewFixture(db, claimed.ID, "codex", "p", "o"); err != nil {
-			require.NoError(t, err, "CompleteJob failed: %v")
-		}
+		require.NoError(t, completeReviewFixture(db, claimed.ID, "codex", "p", "o"), "CompleteJob failed")
 	}
 
 	t.Run("CountJobStats with special-char prefix", func(t *testing.T) {
@@ -1282,7 +1261,6 @@ func TestPrefixFilterWithSpecialChars(t *testing.T) {
 func TestRootPrefixMatchesAllRepos(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	base := t.TempDir()
 	basePrefix := filepath.ToSlash(base)
@@ -1321,7 +1299,6 @@ func TestRootPrefixMatchesAllRepos(t *testing.T) {
 func TestListReposWithCombinedPrefixAndBranch(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	base := t.TempDir()
 	ws := filepath.Join(base, "ws")
@@ -1385,7 +1362,6 @@ func TestListReposWithCombinedPrefixAndBranch(t *testing.T) {
 func TestListJobsWithBeforeCursor(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	_, jobs := seedJobs(t, db, "/tmp/cursor-repo", 5)
 
@@ -1462,7 +1438,6 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 			name: "fresh schema",
 			open: func(t *testing.T) *DB {
 				db := openTestDB(t)
-				t.Cleanup(func() { require.NoError(t, db.Close()) })
 				return db
 			},
 		},
@@ -1526,7 +1501,6 @@ func TestListJobsSortsReadTheirIndexes(t *testing.T) {
 func TestListJobsSparseClosedIDPages(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	seedJobs(t, db, "/synthetic/repo", 1000)
 	_, err := db.ExecContext(t.Context(), `
 		UPDATE review_jobs SET status = 'done';
@@ -1568,7 +1542,6 @@ func TestListJobsSparseClosedIDPages(t *testing.T) {
 func TestListJobsClosedPages(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo, _ := seedJobs(t, db, "/tmp/closed-page/repo", 76)
 	seedJobs(t, db, "/tmp/other-closed-page-repo", 4)
 	seedJobs(t, db, "/tmp/excluded-closed-page-repo", 4)
@@ -1622,7 +1595,6 @@ func TestListJobsClosedPages(t *testing.T) {
 func TestListJobsPaginatesRerunsByEnqueueTime(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	_, jobs := seedJobs(t, db, "/tmp/rerun-cursor-repo", 3)
 	base := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
 
@@ -1651,7 +1623,6 @@ func TestListJobsWithoutPrompt(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	db := openTestDB(t)
-	defer db.Close()
 	repo, err := db.GetOrCreateRepo("/tmp/without-prompt-repo")
 	require.NoError(t, err)
 
@@ -1709,7 +1680,6 @@ func TestListJobsWithoutPrompt(t *testing.T) {
 func TestListJobsDoesNotParseMarkdownWhenVerdictBoolNull(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 
 	repo := createRepo(t, db, filepath.Join(t.TempDir(), "null-verdict-list-repo"))
 
@@ -1742,7 +1712,6 @@ func TestListJobsClosedFlagUpkeep(t *testing.T) {
 	}{
 		{"fresh schema", func(t *testing.T) *DB {
 			db := openTestDB(t)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			return db
 		}},
 		{"migrated legacy schema", func(t *testing.T) *DB {
@@ -1784,7 +1753,6 @@ func TestListJobsClosedFlagUpkeep(t *testing.T) {
 func TestListJobsClosedPagePlans(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo, _ := seedJobs(t, db, "/synthetic/repo", 2)
 	otherRepo, _ := seedJobs(t, db, "/synthetic/rare", 2)
 	panelRun := uuid.MustParse("11111111-1111-4111-8111-111111111111")
@@ -1843,7 +1811,6 @@ func TestListJobsClosedPagePlans(t *testing.T) {
 func TestListJobsWithGitRefsOrRanges(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	defer db.Close()
 	repo := createRepo(t, db, "/tmp/git-refs-or-ranges-repo")
 	enqueue := func(ref string) *ReviewJob {
 		job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: ref, Agent: "test"})

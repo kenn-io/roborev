@@ -237,17 +237,11 @@ CREATE INDEX IF NOT EXISTS idx_commits_sha ON commits(sha);
 
 type DB struct {
 	*sql.DB
-	analytics     statementCache
 	attempts      jobAttempts
 	onUsageStored func(int64)
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID
-}
-
-// Close closes the cached prepared statements and then the database.
-func (db *DB) Close() error {
-	return errors.Join(db.analytics.close(), db.DB.Close())
 }
 
 // DefaultDBPath returns the default database path

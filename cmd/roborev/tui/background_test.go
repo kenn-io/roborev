@@ -76,11 +76,11 @@ func TestBackgroundColorRefreshesOpenLog(t *testing.T) { //nolint:paralleltest /
 			t.Setenv("NO_COLOR", "")
 			m := newModel(testEndpoint, withExternalIODisabled())
 			m.currentView = viewLog
-			m.logJobID = 1
-			m.logOffset = 20
-			m.logLines = []logLine{{text: "old palette"}}
-			m.logFmtr = streamfmt.NewWithWidth(io.Discard, m.width, m.glamourStyle, nil)
-			oldFormatter := m.logFmtr
+			m.fullLog.jobID = 1
+			m.fullLog.offset = 20
+			m.fullLog.lines = []logLine{{text: "old palette"}}
+			m.fullLog.fmtr = streamfmt.NewWithWidth(io.Discard, m.width, m.glamourStyle, nil)
+			oldFormatter := m.fullLog.fmtr
 			t.Setenv("ROBOREV_COLOR_MODE", "auto")
 			if view == "help" {
 				updated, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
@@ -95,10 +95,10 @@ func TestBackgroundColorRefreshesOpenLog(t *testing.T) { //nolint:paralleltest /
 				m = updated.(model)
 			}
 			assert := assert.New(t)
-			assert.Empty(m.logLines)
-			assert.Zero(m.logOffset)
-			assert.Equal(uint64(1), m.logFetchSeq)
-			assert.NotSame(oldFormatter, m.logFmtr)
+			assert.Empty(m.fullLog.lines)
+			assert.Zero(m.fullLog.offset)
+			assert.Equal(uint64(1), m.fullLog.seq)
+			assert.NotSame(oldFormatter, m.fullLog.fmtr)
 			require.NotNil(t, cmd, "refetch the log using the new palette")
 		})
 	}

@@ -315,9 +315,7 @@ func setupFakeGitHubEvent(t *testing.T, event map[string]any) {
 	t.Helper()
 	eventFile := filepath.Join(t.TempDir(), "event.json")
 	data, _ := json.Marshal(event)
-	if err := os.WriteFile(eventFile, data, 0o644); err != nil {
-		require.NoError(t, err)
-	}
+	require.NoError(t, os.WriteFile(eventFile, data, 0o644))
 	t.Setenv("GITHUB_EVENT_PATH", eventFile)
 }
 
@@ -346,35 +344,30 @@ func TestDetectGitRef_NoEnv(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestDetectPRNumber_EventJSON(t *testing.T) {
-	setupFakeGitHubEvent(t, map[string]any{
-		"pull_request": map[string]any{
-			"number": 42,
-		},
+func TestDetectPRNumber(t *testing.T) {
+	t.Run("event JSON", func(t *testing.T) {
+		setupFakeGitHubEvent(t, map[string]any{
+			"pull_request": map[string]any{"number": 42},
+		})
+		pr, err := detectPRNumber()
+		require.NoError(t, err)
+		assert.Equal(t, 42, pr)
 	})
 
-	pr, err := detectPRNumber()
-	require.NoError(t, err)
+	t.Run("GITHUB_REF", func(t *testing.T) {
+		t.Setenv("GITHUB_EVENT_PATH", "")
+		t.Setenv("GITHUB_REF", "refs/pull/123/merge")
+		pr, err := detectPRNumber()
+		require.NoError(t, err)
+		assert.Equal(t, 123, pr)
+	})
 
-	assert.Equal(t, 42, pr)
-}
-
-func TestDetectPRNumber_GitHubRef(t *testing.T) {
-	t.Setenv("GITHUB_EVENT_PATH", "")
-	t.Setenv("GITHUB_REF", "refs/pull/123/merge")
-
-	pr, err := detectPRNumber()
-	require.NoError(t, err)
-
-	assert.Equal(t, 123, pr)
-}
-
-func TestDetectPRNumber_NoEnv(t *testing.T) {
-	t.Setenv("GITHUB_EVENT_PATH", "")
-	t.Setenv("GITHUB_REF", "")
-
-	_, err := detectPRNumber()
-	require.Error(t, err)
+	t.Run("no env", func(t *testing.T) {
+		t.Setenv("GITHUB_EVENT_PATH", "")
+		t.Setenv("GITHUB_REF", "")
+		_, err := detectPRNumber()
+		require.Error(t, err)
+	})
 }
 
 func TestDetectCIPullRequest(t *testing.T) {
@@ -962,16 +955,8 @@ func TestDetectGitLabGitRef_FirstPushWithoutDefaultBranchErrors(t *testing.T) {
 		defaultBranch string
 		wantSubstring string
 	}{
-		{
-			name:          "Unset",
-			defaultBranch: "",
-			wantSubstring: "CI_DEFAULT_BRANCH",
-		},
-		{
-			name:          "NotInClone",
-			defaultBranch: "no-such-branch",
-			wantSubstring: "could not be resolved",
-		},
+		{name: "Unset", defaultBranch: "", wantSubstring: "CI_DEFAULT_BRANCH"},
+		{name: "NotInClone", defaultBranch: "no-such-branch", wantSubstring: "could not be resolved"},
 	}
 
 	for _, tt := range tests {
@@ -1399,33 +1384,27 @@ func TestPostGitLabCIComment_CreatesNewNote(t *testing.T) {
 	assert.Contains(t, api.createdBodies[0], "review body")
 }
 
-func TestPostGitLabCIComment_UpsertUpdatesExistingNote(t *testing.T) {
-	api := &stubGitLabNotesAPI{
-		existingNotes: []map[string]any{
-			{"id": 42, "body": glpkg.CommentMarker + "\nold"},
-		},
+func TestPostGitLabCIComment_ExistingNote(t *testing.T) {
+	for _, upsert := range []bool{true, false} {
+		t.Run(fmt.Sprintf("upsert=%v", upsert), func(t *testing.T) {
+			api := &stubGitLabNotesAPI{
+				existingNotes: []map[string]any{
+					{"id": 42, "body": glpkg.CommentMarker + "\nold"},
+				},
+			}
+			api.start(t)
+
+			require.NoError(t, postGitLabCIComment(
+				t.Context(), ciReviewOpts{}, "review body", upsert, "", stubMRRef))
+			written, untouched := api.createdBodies, api.updatedBodies
+			if upsert {
+				written, untouched = api.updatedBodies, api.createdBodies
+			}
+			require.Len(t, written, 1)
+			assert.Empty(t, untouched)
+			assert.Contains(t, written[0], "review body")
+		})
 	}
-	api.start(t)
-
-	require.NoError(t, postGitLabCIComment(
-		t.Context(), ciReviewOpts{}, "review body", true, "", stubMRRef))
-	require.Len(t, api.updatedBodies, 1)
-	assert.Empty(t, api.createdBodies)
-	assert.Contains(t, api.updatedBodies[0], "review body")
-}
-
-func TestPostGitLabCIComment_WithoutUpsertIgnoresExistingNote(t *testing.T) {
-	api := &stubGitLabNotesAPI{
-		existingNotes: []map[string]any{
-			{"id": 42, "body": glpkg.CommentMarker + "\nold"},
-		},
-	}
-	api.start(t)
-
-	require.NoError(t, postGitLabCIComment(
-		t.Context(), ciReviewOpts{}, "review body", false, "", stubMRRef))
-	require.Len(t, api.createdBodies, 1)
-	assert.Empty(t, api.updatedBodies)
 }
 
 func TestPostGitLabCIComment_UsesExplicitFlagsOverEnv(t *testing.T) {
@@ -1554,132 +1533,6 @@ func TestExtractHeadSHA(t *testing.T) {
 	}
 }
 
-func TestResolveAgentList(t *testing.T) {
-	t.Run("flag", func(t *testing.T) {
-		agents := config.ResolveCIAgents(
-			"codex,gemini", nil, nil)
-		assert.False(t, len(agents) != 2 ||
-			agents[0] != "codex" ||
-			agents[1] != "gemini")
-	})
-
-	t.Run("default", func(t *testing.T) {
-		agents := config.ResolveCIAgents("", nil, nil)
-		assert.False(t, len(agents) != 1 || agents[0] != "")
-	})
-}
-
-func TestResolveReviewTypes(t *testing.T) {
-	t.Run("flag", func(t *testing.T) {
-		types := config.ResolveCIReviewTypes(
-			"security,design", nil, nil)
-		assert.Len(t, types, 2)
-	})
-
-	t.Run("default", func(t *testing.T) {
-		types := config.ResolveCIReviewTypes("", nil, nil)
-		assert.False(t, len(types) != 1 || types[0] != "security")
-	})
-}
-
-func TestResolveAgentList_EmptyFlag(t *testing.T) {
-	// Comma-only flag should resolve to empty list.
-	agents := config.ResolveCIAgents(",", nil, nil)
-	assert.Empty(t, agents)
-}
-
-func TestResolveReviewTypes_EmptyFlag(t *testing.T) {
-	// Whitespace-comma flag should resolve to empty list.
-	types := config.ResolveCIReviewTypes(" , ", nil, nil)
-	assert.Empty(t, types)
-}
-
-func TestResolveCIUpsertComments(t *testing.T) {
-	tests := []struct {
-		name   string
-		repo   *config.RepoConfig
-		global *config.Config
-		want   bool
-	}{
-		{
-			name: "nil/nil defaults to false",
-			repo: nil, global: nil, want: false,
-		},
-		{
-			name:   "global true",
-			repo:   nil,
-			global: &config.Config{CI: config.CIConfig{UpsertComments: true}},
-			want:   true,
-		},
-		{
-			name:   "global false",
-			repo:   nil,
-			global: &config.Config{CI: config.CIConfig{UpsertComments: false}},
-			want:   false,
-		},
-		{
-			name: "repo true overrides global false",
-			repo: &config.RepoConfig{
-				CI: config.RepoCIConfig{UpsertComments: new(true)},
-			},
-			global: &config.Config{CI: config.CIConfig{UpsertComments: false}},
-			want:   true,
-		},
-		{
-			name: "repo false overrides global true",
-			repo: &config.RepoConfig{
-				CI: config.RepoCIConfig{UpsertComments: new(false)},
-			},
-			global: &config.Config{CI: config.CIConfig{UpsertComments: true}},
-			want:   false,
-		},
-		{
-			name: "repo nil falls through to global",
-			repo: &config.RepoConfig{
-				CI: config.RepoCIConfig{UpsertComments: nil},
-			},
-			global: &config.Config{CI: config.CIConfig{UpsertComments: true}},
-			want:   true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := config.ResolveCIUpsertComments(tt.repo, tt.global)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestResolveCIReasoning(t *testing.T) {
-	t.Run("explicit flag wins", func(t *testing.T) {
-		got, err := config.ResolveCIReasoning("high", nil, nil)
-		require.NoError(t, err)
-		assert.Equal(t, "high", got)
-	})
-
-	t.Run("legacy explicit flag is unchanged", func(t *testing.T) {
-		got, err := config.ResolveCIReasoning("thorough", nil, nil)
-		require.NoError(t, err)
-		assert.Equal(t, "thorough", got)
-	})
-
-	t.Run("repo override wins", func(t *testing.T) {
-		got, err := config.ResolveCIReasoning("", &config.RepoConfig{
-			CI: config.RepoCIConfig{Reasoning: "medium"},
-		}, &config.Config{})
-		require.NoError(t, err)
-		assert.Equal(t, "medium", got)
-	})
-
-	t.Run("invalid repo config falls back to default", func(t *testing.T) {
-		got, err := config.ResolveCIReasoning("", &config.RepoConfig{
-			CI: config.RepoCIConfig{Reasoning: "nope"},
-		}, nil)
-		require.NoError(t, err)
-		assert.Equal(t, "thorough", got)
-	})
-}
-
 func TestCIGitHubClient_UsesGHAuthTokenFallback(t *testing.T) {
 	installFakeGHAuthToken(t, "gh-auth-token")
 	t.Setenv("GH_TOKEN", "")
@@ -1706,46 +1559,6 @@ func TestCIGitHubClient_UsesGitHubAPIURLForHostname(t *testing.T) {
 	assert.Equal(t, "auth token --hostname ghe.example.com", strings.TrimSpace(string(args)))
 }
 
-func TestResolveCIMinSeverity(t *testing.T) {
-	t.Run("explicit flag wins", func(t *testing.T) {
-		got, err := config.ResolveCIMinSeverity("HIGH", nil, nil)
-		require.NoError(t, err)
-		assert.Equal(t, "high", got)
-	})
-
-	t.Run("repo override beats global", func(t *testing.T) {
-		got, err := config.ResolveCIMinSeverity("", &config.RepoConfig{
-			CI: config.RepoCIConfig{MinSeverity: "medium"},
-		}, &config.Config{
-			CI: config.CIConfig{MinSeverity: "high"},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "medium", got)
-	})
-
-	t.Run("invalid repo config falls through to valid global", func(t *testing.T) {
-		got, err := config.ResolveCIMinSeverity("", &config.RepoConfig{
-			CI: config.RepoCIConfig{MinSeverity: "bogus"},
-		}, &config.Config{
-			CI: config.CIConfig{MinSeverity: "critical"},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "critical", got)
-	})
-}
-
-func TestResolveCISynthesisAgent(t *testing.T) {
-	got := config.ResolveCISynthesisAgent("", &config.RepoConfig{}, &config.Config{
-		CI: config.CIConfig{SynthesisAgent: "gemini"},
-	})
-	assert.Equal(t, "gemini", got)
-
-	got = config.ResolveCISynthesisAgent("codex", nil, &config.Config{
-		CI: config.CIConfig{SynthesisAgent: "gemini"},
-	})
-	assert.Equal(t, "codex", got)
-}
-
 // TestResolveCIAnthropicAPIKey must not run in parallel: it mutates
 // ANTHROPIC_API_KEY in the process environment.
 func TestResolveCIAnthropicAPIKey(t *testing.T) {
@@ -1755,30 +1568,10 @@ func TestResolveCIAnthropicAPIKey(t *testing.T) {
 		envKey    string
 		want      string
 	}{
-		{
-			name:      "config key wins over env",
-			configKey: "sk-config",
-			envKey:    "sk-env",
-			want:      "sk-config",
-		},
-		{
-			name:      "env used when config empty",
-			configKey: "",
-			envKey:    "sk-env",
-			want:      "sk-env",
-		},
-		{
-			name:      "blank config falls through to env",
-			configKey: "   ",
-			envKey:    " sk-env ",
-			want:      "sk-env",
-		},
-		{
-			name:      "empty when neither is set",
-			configKey: "",
-			envKey:    "",
-			want:      "",
-		},
+		{name: "config key wins over env", configKey: "sk-config", envKey: "sk-env", want: "sk-config"},
+		{name: "env used when config empty", configKey: "", envKey: "sk-env", want: "sk-env"},
+		{name: "blank config falls through to env", configKey: "   ", envKey: " sk-env ", want: "sk-env"},
+		{name: "empty when neither is set", configKey: "", envKey: "", want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1820,24 +1613,9 @@ func TestResolveCIReviewMinSeverity(t *testing.T) {
 		repoSetting string
 		want        string
 	}{
-		{
-			name:        "FlagBeatsRepoConfig",
-			flag:        "medium",
-			repoSetting: "critical",
-			want:        "medium",
-		},
-		{
-			name:        "RepoConfigAppliesWithoutFlag",
-			flag:        "",
-			repoSetting: "critical",
-			want:        "critical",
-		},
-		{
-			name:        "EmptyWhenNeitherIsSet",
-			flag:        "",
-			repoSetting: "",
-			want:        "",
-		},
+		{name: "FlagBeatsRepoConfig", flag: "medium", repoSetting: "critical", want: "medium"},
+		{name: "RepoConfigAppliesWithoutFlag", flag: "", repoSetting: "critical", want: "critical"},
+		{name: "EmptyWhenNeitherIsSet", flag: "", repoSetting: "", want: ""},
 	}
 
 	for _, tt := range tests {

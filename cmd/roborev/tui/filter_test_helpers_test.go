@@ -1,11 +1,6 @@
 package tui
 
 import (
-	"testing"
-
-	"github.com/stretchr/testify/assert"
-
-	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -50,16 +45,11 @@ func withFilterTree(nodes []treeFilterNode) testModelOption {
 }
 
 func initTestModel(opts ...testModelOption) model {
-	m := newModel(daemon.DaemonEndpoint{Network: "tcp", Address: "localhost"}, withExternalIODisabled())
+	m := newModel(localhostEndpoint, withExternalIODisabled())
 	for _, opt := range opts {
 		opt(&m)
 	}
 	return m
-}
-
-func assertSearch(t *testing.T, m model, expected string) {
-	t.Helper()
-	assert.Equal(t, expected, m.filterSearch)
 }
 
 func countLoading(m *model) int {

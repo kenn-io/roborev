@@ -666,11 +666,11 @@ func (db *DB) ClaimJob(workerID string) (*ReviewJob, error) {
 // retry boundary owns a fresh connection and BEGIN IMMEDIATE transaction so
 // an interrupted SQLite statement cannot be retried on an invalid transaction.
 //
-// Idle workers poll often. A claim with no queued candidate returns before it
-// opens a write transaction, so polling never makes enqueues and other writers
-// wait for the write gate.
+// A claim with no candidate returns before it opens a write transaction, so a
+// woken worker that finds nothing never makes other writers wait for the
+// write gate.
 func (db *DB) ClaimJobContext(ctx context.Context, workerID string) (*ReviewJob, error) {
-	if claimable, err := db.hasClaimableJob(ctx); err != nil || !claimable {
+	if claimable, err := db.HasClaimableJob(ctx); err != nil || !claimable {
 		return nil, err
 	}
 	deadline := time.Now().Add(claimJobRetryWindow)
@@ -682,24 +682,22 @@ func (db *DB) ClaimJobContext(ctx context.Context, workerID string) (*ReviewJob,
 	})
 }
 
-// hasClaimableJob reports whether any queued job could be claimed now. It
-// applies the claim's cheap filters only, so a true result can still claim
-// nothing; a false result means the claim would find no candidate.
-func (db *DB) hasClaimableJob(ctx context.Context) (bool, error) {
+// HasClaimableJob reports whether a claim could take a job now. It tests the
+// claim's own candidate predicate, so it is false while the queue is paused or
+// draining and for jobs blocked by a busy session, a pending synthesis, or a
+// retry delay.
+func (db *DB) HasClaimableJob(ctx context.Context) (bool, error) {
 	var claimable bool
-	err := db.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM review_jobs
-			WHERE status = 'queued' AND claim_blocked = 0
-			  AND (retry_not_before IS NULL OR retry_not_before <= ?)
-		)`, preciseTimestampAt(time.Now())).Scan(&claimable)
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM review_jobs candidate WHERE `+claimCandidate+`)`,
+		claimCandidateArgs(time.Now())...).Scan(&claimable)
 	if err != nil {
-		return false, fmt.Errorf("check for queued jobs: %w", err)
+		return false, fmt.Errorf("check for claimable jobs: %w", err)
 	}
 	return claimable, nil
 }
 
-// claimCandidate is shared by claims and foreground demand checks.
+// claimCandidate is shared by claims, the claimable-job probe, and foreground
+// demand checks.
 const claimCandidate = `candidate.status = 'queued'
  AND candidate.claim_blocked = 0
  AND (candidate.retry_not_before IS NULL OR candidate.retry_not_before <= ?)
@@ -3621,15 +3619,11 @@ func (db *DB) MaybeReleasePanelSynthesisContext(ctx context.Context, panelRunUUI
 	return nil
 }
 
-// ListStuckPanelRuns returns the panel_run_uuid of every run whose synthesis
-// job is still claim_blocked even though all its voting members are terminal,
-// excluding panels held for an explicit synthesis request.
+// ListStuckPanelRunsContext returns the panel_run_uuid of every run whose
+// synthesis job is still claim_blocked even though all its voting members are
+// terminal, excluding panels held for an explicit synthesis request.
 // These are the runs the safety sweep must release. Reuses the same
 // member-terminal predicate as MaybeReleasePanelSynthesis.
-func (db *DB) ListStuckPanelRuns() ([]uuid.UUID, error) {
-	return db.ListStuckPanelRunsContext(context.Background())
-}
-
 func (db *DB) ListStuckPanelRunsContext(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT panel_run_uuid FROM review_jobs

@@ -259,235 +259,182 @@ func TestClaudeBuildArgsFallsBackToRawModelOnParseError(t *testing.T) {
 	assert.Equal(t, "sonnet@", args[idx+1])
 }
 
-func TestClaudeReviewProxyEnv(t *testing.T) {
-	// Clear host env and package state so the proxy auth-token assertion is
-	// deterministic regardless of the operator's shell or prior tests.
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "")
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	assert.Contains(env, "ANTHROPIC_BASE_URL=http://127.0.0.1:11434")
-	assert.Contains(env, "ANTHROPIC_AUTH_TOKEN=proxy")
-	assert.Contains(env, "ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.1:cloud")
-	assert.Contains(env, "ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.1:cloud")
-	assert.Contains(env, "ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.1:cloud")
-	assert.Contains(env, "CLAUDE_CODE_SUBAGENT_MODEL=glm-5.1:cloud")
-	// No ANTHROPIC_API_KEY in proxy mode
-	for _, e := range env {
-		assert.False(strings.HasPrefix(e, "ANTHROPIC_API_KEY="), "unexpected ANTHROPIC_API_KEY in proxy mode: %s", e)
-	}
-}
-
-func TestClaudeReviewProxyTokenOptIn(t *testing.T) {
-	// ROBOREV_CLAUDE_PROXY_TOKEN is the only way to forward a real bearer
-	// token to a proxy. Verifies the strip-then-inject ordering in Review()
-	// doesn't accidentally reintroduce ANTHROPIC_API_KEY as
-	// ANTHROPIC_AUTH_TOKEN — defense-in-depth against a future refactor
-	// that might try to reuse the configured Anthropic key.
-	t.Setenv("ANTHROPIC_API_KEY", "sk-real-anthropic-key")
-	SetAnthropicAPIKey("sk-real-anthropic-key")
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "sk-proxy-only")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@https://proxy.example.com").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	assert.Contains(env, "ANTHROPIC_AUTH_TOKEN=sk-proxy-only")
-	for _, e := range env {
-		assert.NotEqual("ANTHROPIC_AUTH_TOKEN=sk-real-anthropic-key", e, "ANTHROPIC_API_KEY must not be forwarded as proxy auth token")
-		assert.False(strings.HasPrefix(e, "ANTHROPIC_API_KEY="), "ANTHROPIC_API_KEY must not be set in proxy mode")
-	}
-}
-
-func TestClaudeReviewProxyDoesNotForwardAPIKey(t *testing.T) {
-	// Even when a real ANTHROPIC_API_KEY is configured and no explicit proxy
-	// token is set, roborev must NOT fall back to forwarding the API key.
-	// It should use the "proxy" placeholder instead.
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "")
-	SetAnthropicAPIKey("sk-real-anthropic-key")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	assert.Contains(env, "ANTHROPIC_AUTH_TOKEN=proxy")
-	for _, e := range env {
-		assert.NotContains(e, "sk-real-anthropic-key", "real API key leaked into proxy env: %s", e)
-	}
-}
-
-func TestClaudeReviewStripsInheritedProxyEnv(t *testing.T) {
-	// If the user has ANTHROPIC_BASE_URL or tier-alias vars exported in their
-	// shell, native-mode Claude must not inherit them — otherwise roborev
-	// silently routes through someone else's proxy. Covers every key in
-	// the strip list so a future refactor that drops one trips this test.
-	t.Setenv("ANTHROPIC_API_KEY", "stale-api-key")
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-	t.Setenv("ANTHROPIC_BASE_URL", "http://stale.example")
-	t.Setenv("ANTHROPIC_AUTH_TOKEN", "stale-token")
-	t.Setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "stale-opus")
-	t.Setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "stale-sonnet")
-	t.Setenv("ANTHROPIC_DEFAULT_HAIKU_MODEL", "stale-haiku")
-	t.Setenv("CLAUDE_CODE_SUBAGENT_MODEL", "stale-subagent")
-	t.Setenv("CLAUDECODE", "1")
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("sonnet").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	leakyPrefixes := []string{
-		"ANTHROPIC_API_KEY=",
-		"ANTHROPIC_BASE_URL=",
-		"ANTHROPIC_AUTH_TOKEN=",
-		"ANTHROPIC_DEFAULT_OPUS_MODEL=",
-		"ANTHROPIC_DEFAULT_SONNET_MODEL=",
-		"ANTHROPIC_DEFAULT_HAIKU_MODEL=",
-		"CLAUDE_CODE_SUBAGENT_MODEL=",
-		"CLAUDECODE=",
-	}
-	for _, e := range env {
-		for _, p := range leakyPrefixes {
-			assert.False(strings.HasPrefix(e, p), "inherited %s leaked: %s", p, e)
-		}
-	}
-}
-
-func TestClaudeReviewProxyModeOverridesInheritedEnv(t *testing.T) {
-	// Even if the parent env has stale proxy vars, proxy mode must end up
-	// with exactly one entry per key, set to roborev's values.
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "")
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-	t.Setenv("ANTHROPIC_BASE_URL", "http://stale.example")
-	t.Setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "stale-opus")
-	t.Setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "stale-sonnet")
-	t.Setenv("ANTHROPIC_DEFAULT_HAIKU_MODEL", "stale-haiku")
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	assert := assert.New(t)
-	countBaseURL, countSonnet := 0, 0
-	for _, e := range env {
-		if strings.HasPrefix(e, "ANTHROPIC_BASE_URL=") {
-			countBaseURL++
-			assert.Equal("ANTHROPIC_BASE_URL=http://127.0.0.1:11434", e)
-		}
-		if strings.HasPrefix(e, "ANTHROPIC_DEFAULT_SONNET_MODEL=") {
-			countSonnet++
-			assert.Equal("ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.1:cloud", e)
-		}
-	}
-	assert.Equal(1, countBaseURL, "expected exactly one ANTHROPIC_BASE_URL")
-	assert.Equal(1, countSonnet, "expected exactly one ANTHROPIC_DEFAULT_SONNET_MODEL")
-}
-
-func TestClaudeReviewSetsRoborevEntrypoint(t *testing.T) {
-	// Even when roborev is launched from inside another Claude wrapper
-	// (such as an IDE or T3 Code), Claude subprocesses must receive a
-	// single CLAUDE_CODE_ENTRYPOINT=roborev entry.
-	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
-
-	mock := mockAgentCLI(t, MockCLIOpts{
-		CaptureEnv: true,
-		StdoutLines: []string{
-			`{"type":"result","result":"ok"}`,
-		},
-	})
-
-	a := NewClaudeAgent(mock.CmdPath).WithModel("sonnet").(*ClaudeAgent)
-	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-	require.NoError(t, err)
-
-	env := readMockEnv(t, mock.EnvFile)
-	var entrypoints []string
-	for _, e := range env {
-		if strings.HasPrefix(e, "CLAUDE_CODE_ENTRYPOINT=") {
-			entrypoints = append(entrypoints, e)
-		}
-	}
-	assert.Equal(t, []string{"CLAUDE_CODE_ENTRYPOINT=roborev"}, entrypoints)
-}
-
-func TestClaudeReviewProxyTokenRejectsControlChars(t *testing.T) {
-	// Tokens containing embedded control characters would either be rejected
-	// by exec (NUL) or produce malformed HTTP headers. Fail fast with a clear
-	// error rather than passing them through to the proxy.
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	// NUL is rejected by os.Setenv itself so it's unreachable via the env-var
-	// path, but the validation defends against it for completeness.
+func TestBuildClaudeEnv(t *testing.T) {
 	tests := []struct {
-		name  string
-		token string
+		name          string
+		baseEnv       []string
+		apiKey        string
+		proxyToken    string
+		model         string
+		baseURL       string
+		wantContains  []string
+		wantNoPrefix  []string
+		wantSingle    map[string]string
+		wantErrSubstr string
 	}{
-		{"EmbeddedNewline", "sk-proxy\nbad"},
-		{"EmbeddedCarriageReturn", "sk-proxy\rbad"},
+		{
+			name:    "proxy mode pins tier aliases and defaults token",
+			model:   "glm-5.1:cloud",
+			baseURL: "http://127.0.0.1:11434",
+			wantContains: []string{
+				"ANTHROPIC_BASE_URL=http://127.0.0.1:11434",
+				"ANTHROPIC_AUTH_TOKEN=proxy",
+				"ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.1:cloud",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.1:cloud",
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.1:cloud",
+				"CLAUDE_CODE_SUBAGENT_MODEL=glm-5.1:cloud",
+			},
+			wantNoPrefix: []string{"ANTHROPIC_API_KEY="},
+		},
+		{
+			name:         "proxy token opt-in does not leak ANTHROPIC_API_KEY",
+			baseEnv:      []string{"ANTHROPIC_API_KEY=sk-real-anthropic-key"},
+			apiKey:       "sk-real-anthropic-key",
+			proxyToken:   "sk-proxy-only",
+			model:        "glm-5.1:cloud",
+			baseURL:      "https://proxy.example.com",
+			wantContains: []string{"ANTHROPIC_AUTH_TOKEN=sk-proxy-only"},
+			wantNoPrefix: []string{"ANTHROPIC_API_KEY="},
+		},
+		{
+			name:         "proxy mode does not forward configured API key",
+			apiKey:       "sk-real-anthropic-key",
+			model:        "glm-5.1:cloud",
+			baseURL:      "http://127.0.0.1:11434",
+			wantContains: []string{"ANTHROPIC_AUTH_TOKEN=proxy"},
+			wantNoPrefix: []string{"ANTHROPIC_API_KEY="},
+		},
+		{
+			name: "native mode strips inherited proxy and session vars",
+			baseEnv: []string{
+				"ANTHROPIC_API_KEY=stale-api-key",
+				"ANTHROPIC_BASE_URL=http://stale.example",
+				"ANTHROPIC_AUTH_TOKEN=stale-token",
+				"ANTHROPIC_DEFAULT_OPUS_MODEL=stale-opus",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=stale-sonnet",
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL=stale-haiku",
+				"CLAUDE_CODE_SUBAGENT_MODEL=stale-subagent",
+				"CLAUDECODE=1",
+			},
+			model: "sonnet",
+			wantNoPrefix: []string{
+				"ANTHROPIC_API_KEY=",
+				"ANTHROPIC_BASE_URL=",
+				"ANTHROPIC_AUTH_TOKEN=",
+				"ANTHROPIC_DEFAULT_OPUS_MODEL=",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=",
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL=",
+				"CLAUDE_CODE_SUBAGENT_MODEL=",
+				"CLAUDECODE=",
+			},
+		},
+		{
+			name: "proxy mode replaces inherited stale proxy vars with single entries",
+			baseEnv: []string{
+				"ANTHROPIC_BASE_URL=http://stale.example",
+				"ANTHROPIC_DEFAULT_OPUS_MODEL=stale-opus",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=stale-sonnet",
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL=stale-haiku",
+			},
+			model:   "glm-5.1:cloud",
+			baseURL: "http://127.0.0.1:11434",
+			wantSingle: map[string]string{
+				"ANTHROPIC_BASE_URL=":             "ANTHROPIC_BASE_URL=http://127.0.0.1:11434",
+				"ANTHROPIC_DEFAULT_SONNET_MODEL=": "ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.1:cloud",
+			},
+		},
+		{
+			name:    "sets single roborev entrypoint overriding inherited cli",
+			baseEnv: []string{"CLAUDE_CODE_ENTRYPOINT=cli"},
+			model:   "sonnet",
+			wantSingle: map[string]string{
+				"CLAUDE_CODE_ENTRYPOINT=": "CLAUDE_CODE_ENTRYPOINT=roborev",
+			},
+		},
+		{
+			name:          "rejects newline in proxy token",
+			proxyToken:    "sk-proxy\nbad",
+			model:         "glm-5.1:cloud",
+			baseURL:       "http://127.0.0.1:11434",
+			wantErrSubstr: "control characters",
+		},
+		{
+			name:          "rejects carriage return in proxy token",
+			proxyToken:    "sk-proxy\rbad",
+			model:         "glm-5.1:cloud",
+			baseURL:       "http://127.0.0.1:11434",
+			wantErrSubstr: "control characters",
+		},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", tt.token)
-			a := NewClaudeAgent("claude").WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-			_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "control characters")
+			t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", tt.proxyToken)
+			SetAnthropicAPIKey(tt.apiKey)
+			t.Cleanup(func() { SetAnthropicAPIKey("") })
+
+			env, err := buildClaudeEnv(tt.baseEnv, tt.model, tt.baseURL)
+			if tt.wantErrSubstr != "" {
+				require.ErrorContains(t, err, tt.wantErrSubstr)
+				return
+			}
+			require.NoError(t, err)
+			assert := assert.New(t)
+			for _, want := range tt.wantContains {
+				assert.Contains(env, want)
+			}
+			for _, e := range env {
+				for _, prefix := range tt.wantNoPrefix {
+					assert.False(strings.HasPrefix(e, prefix), "unexpected %s in env: %s", prefix, e)
+				}
+				if tt.apiKey != "" && tt.baseURL != "" {
+					assert.NotContains(e, tt.apiKey, "real API key leaked into proxy env: %s", e)
+				}
+			}
+			for prefix, want := range tt.wantSingle {
+				var matches []string
+				for _, e := range env {
+					if strings.HasPrefix(e, prefix) {
+						matches = append(matches, e)
+					}
+				}
+				assert.Equal([]string{want}, matches)
+			}
 		})
 	}
+}
+
+func TestClaudeReviewWiresBuildClaudeEnv(t *testing.T) {
+	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	SetAnthropicAPIKey("")
+	t.Cleanup(func() { SetAnthropicAPIKey("") })
+
+	mock := mockAgentCLI(t, MockCLIOpts{
+		CaptureEnv:  true,
+		StdoutLines: []string{`{"type":"result","result":"ok"}`},
+	})
+	a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
+	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
+	require.NoError(t, err)
+
+	env := readMockEnv(t, mock.EnvFile)
+	assert.Contains(t, env, "ANTHROPIC_BASE_URL=http://127.0.0.1:11434")
+	assert.Contains(t, env, "ANTHROPIC_AUTH_TOKEN=proxy")
+	assert.Contains(t, env, "CLAUDE_CODE_ENTRYPOINT=roborev")
+}
+
+func TestClaudeReviewRejectsProxyTokenControlChars(t *testing.T) {
+	// Review must fail before launching claude when the proxy token would
+	// produce a malformed auth header.
+	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "sk-proxy\nbad")
+	SetAnthropicAPIKey("")
+	t.Cleanup(func() { SetAnthropicAPIKey("") })
+
+	missing := filepath.Join(t.TempDir(), "claude")
+	a := NewClaudeAgent(missing).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
+	_, err := a.Review(t.Context(), t.TempDir(), "deadbeef", "prompt", nil)
+	require.ErrorContains(t, err, "control characters")
 }
 
 func TestClaudeReviewRejectsInvalidSpecs(t *testing.T) {
@@ -925,48 +872,32 @@ exit 0
 	assert.Contains(output.String(), `"Reviewing..."`)
 }
 
+// An is_error result fails the review whether or not Claude also exits
+// non-zero. With a non-zero exit the error carries the exit status too.
 func TestClaudeReviewErrorResult(t *testing.T) {
-	assert := assert.New(t)
-
-	// When Claude exits with code 0 but emits is_error result,
-	// the error should propagate as a failure.
-	script := `#!/bin/sh
+	for _, tt := range []struct {
+		name, message string
+		exitCode      int
+		want          []string
+	}{
+		{name: "exit zero", message: "Invalid API key", want: []string{"Invalid API key"}},
+		{name: "non-zero exit", message: "quota exceeded", exitCode: 1, want: []string{"quota exceeded", "failed"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmdPath := writeTempCommand(t, fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "--help" ]; then echo "usage"; exit 0; fi
 echo '{"type":"system","subtype":"init"}'
-echo '{"type":"result","is_error":true,"result":"","error":{"message":"Invalid API key"}}'
-exit 0
-`
-	cmdPath := writeTempCommand(t, script)
+echo '{"type":"result","is_error":true,"result":"","error":{"message":"%s"}}'
+exit %d
+`, tt.message, tt.exitCode))
 
-	a := NewClaudeAgent(cmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "abc123", "review this", nil,
-	)
-	require.Error(t, err)
-	assert.Contains(err.Error(), "Invalid API key")
-}
-
-func TestClaudeReviewErrorResultNonZeroExit(t *testing.T) {
-	assert := assert.New(t)
-
-	// When Claude emits is_error result AND exits non-zero,
-	// the error should include both stream error and exit status.
-	script := `#!/bin/sh
-if [ "$1" = "--help" ]; then echo "usage"; exit 0; fi
-echo '{"type":"system","subtype":"init"}'
-echo '{"type":"result","is_error":true,"result":"","error":{"message":"quota exceeded"}}'
-exit 1
-`
-	cmdPath := writeTempCommand(t, script)
-
-	a := NewClaudeAgent(cmdPath)
-	_, err := a.Review(
-		t.Context(), t.TempDir(), "abc123", "review this", nil,
-	)
-	require.Error(t, err)
-	errStr := err.Error()
-	assert.Contains(errStr, "quota exceeded")
-	assert.Contains(errStr, "failed")
+			_, err := NewClaudeAgent(cmdPath).Review(t.Context(), t.TempDir(), "abc123", "review this", nil)
+			require.Error(t, err)
+			for _, want := range tt.want {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
+	}
 }
 
 func TestClaudeReviewWithSchemaWeeklyLimitIsQuota(t *testing.T) {
@@ -1164,6 +1095,37 @@ func TestClaudeClassify_BuildsArgs(t *testing.T) {
 	assert.Empty(got[idx+1], "classify must pass --tools \"\" to disable file/tool access")
 }
 
+func TestClaudeToolsRetriesFailedEffortProbe(t *testing.T) {
+	command := writeTempCommand(t, `#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; esac
+if [ ! -f "$0.probed" ]; then
+    : > "$0.probed"
+    echo '--effort'
+    exit 1
+fi
+echo '--tools'
+`)
+	require.True(t, claudeSupportsEffortFlag(t.Context(), command))
+	assert.True(t, claudeSupportsToolsFlag(t.Context(), command))
+}
+
+func TestClaudeSchemaWithInheritedStdout(t *testing.T) {
+	// A wrapper exits successfully while its child still holds the output pipe.
+	command := writeTempCommand(t, `#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; esac
+sleep 1 2>/dev/null &
+printf '%s\n' '{"type":"result","result":"{\"ok\":true}"}'
+`)
+	prev := subprocessWaitDelay
+	subprocessWaitDelay = 50 * time.Millisecond
+	t.Cleanup(func() { subprocessWaitDelay = prev })
+
+	agent := &ClaudeAgent{Command: command}
+	got, err := agent.runSchema(t.Context(), t.TempDir(), "prompt", nil, nil, nil)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ok":true}`, string(got))
+}
+
 func TestClaudeClassify_ParseResult_OldResultEvent(t *testing.T) {
 	stream := `{"type":"system","subtype":"init"}
 {"type":"assistant","message":{"content":[{"type":"text","text":"partial"}]}}
@@ -1276,4 +1238,40 @@ func TestNpmClaudeExe(t *testing.T) {
 	require.NoError(t, os.WriteFile(bare, []byte(npmClaudeShim), 0o644))
 	assert.Equal(t, bare, npmClaudeExe(bare), "shim without layout")
 	assert.Equal(t, exe, npmClaudeExe(exe), "exe")
+}
+
+func TestClaudeSchemaRunsSetPWDToRepo(t *testing.T) {
+	skipIfWindows(t)
+	tests := []struct {
+		name string
+		call func(context.Context, *ClaudeAgent, string) error
+	}{
+		{name: "classify", call: func(ctx context.Context, a *ClaudeAgent, repo string) error {
+			_, err := a.ClassifyWithSchema(ctx, repo, "HEAD", "classify", jsontext.Value(`{"type":"object"}`), nil)
+			return err
+		}},
+		{name: "review", call: func(ctx context.Context, a *ClaudeAgent, repo string) error {
+			_, err := a.ReviewWithSchema(ctx, repo, "HEAD", "review", jsontext.Value(`{"type":"object"}`), nil)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pwdFile := filepath.Join(t.TempDir(), "pwd")
+			script := fmt.Sprintf(`#!/bin/sh
+case "$1" in *etxtbsy*) exit 0;; --help) echo 'usage: claude --tools'; exit 0;; esac
+printf '%%s' "$PWD" > %q
+echo '{"type":"result","result":"{}"}'
+`, pwdFile)
+			// The shell keeps an inherited PWD only when it names its cwd, and
+			// otherwise falls back to the resolved path. Reaching the repo
+			// through a symlink makes only a PWD of repoPath survive.
+			repo := filepath.Join(t.TempDir(), "repo-link")
+			require.NoError(t, os.Symlink(t.TempDir(), repo))
+			require.NoError(t, tt.call(t.Context(), NewClaudeAgent(writeTempCommand(t, script)), repo))
+			got, err := os.ReadFile(pwdFile)
+			require.NoError(t, err)
+			assert.Equal(t, repo, string(got))
+		})
+	}
 }

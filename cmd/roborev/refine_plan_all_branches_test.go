@@ -46,10 +46,10 @@ func TestRefineAllBranchesRestoresBranchAfterWaitOutage(t *testing.T) {
 				return
 			}
 			if r.URL.Query().Get("git_ref") == first {
-				writeJSON(w, map[string]any{"jobs": []storage.ReviewJob{pending}})
+				writeJobs(w, []storage.ReviewJob{pending})
 				return
 			}
-			writeJSON(w, map[string]any{"jobs": jobs})
+			writeJobs(w, jobs)
 		}).
 		WithHandler("/api/review", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }).Build()
 	old := daemon.WaitOutageLimit

@@ -9,6 +9,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func formatComment(comment PreparedComment) string {
+	body, _ := FormatCommentWithFold(comment)
+	return body
+}
+
 func TestProseCommentSeverityFiltering(t *testing.T) {
 	for _, prose := range []string{
 		"## Summary\nNaming and persistence changes.\n\n## Review Findings\n\n- **Severity**: Low\n- **Problem**: Minor naming issue.\n- **Fix**: Rename it.\n\n---\n\n- **Severity**: High\n- **Problem**: State is lost.\n- **Fix**: Persist it.\n\n## Summary\nThe naming issue remains.",
@@ -45,13 +50,13 @@ func TestProseCommentAllFindingsBelowThreshold(t *testing.T) {
 func TestProseCommentKeepsFindingCodeAndUnlabelledText(t *testing.T) {
 	prose := "### High\nState is lost.\n\n```text\nLow: this is example data\n---\n```\nPersist it.\n\n---\n\nAn unlabelled finding.\n\n---\n\n### Low\nMinor naming issue."
 	result := ReviewResult{Output: prose, MinSeverity: "high"}
-	comment := FormatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
+	comment := formatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
 	assert := assert.New(t)
 	assert.Contains(comment, "```text\nLow: this is example data\n---\n```\nPersist it.")
 	assert.Contains(comment, "An unlabelled finding.")
 	assert.NotContains(comment, "Minor naming issue.")
 	assert.Equal(prose, result.Output)
-	assert.Equal("Unlabelled review text.", FormatComment(PrepareComment(CommentConfig{MinSeverity: "high"}, ReviewResult{Output: "Unlabelled review text.", MinSeverity: "high"})))
+	assert.Equal("Unlabelled review text.", formatComment(PrepareComment(CommentConfig{MinSeverity: "high"}, ReviewResult{Output: "Unlabelled review text.", MinSeverity: "high"})))
 }
 
 func TestProseCommentSectionBoundaries(t *testing.T) {
@@ -85,7 +90,7 @@ func TestProseCommentSectionBoundaries(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result := ReviewResult{Output: tt.output, MinSeverity: tt.minSeverity}
-			comment := FormatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
+			comment := formatComment(PrepareComment(CommentConfig{MinSeverity: result.MinSeverity}, result))
 			assert.Contains(t, comment, "An unlabelled concern.")
 			assert.NotContains(t, comment, "Minor naming issue.")
 		})
@@ -101,7 +106,7 @@ func TestLegacyCommentPreservesMarkdownAndDisplayFilter(t *testing.T) {
 		{StructuredOutput: stored},
 		{Structured: &doc},
 	} {
-		assert.Equal(t, prose, FormatComment(PrepareComment(CommentConfig{}, result)))
-		assert.Equal(t, "### High\nState is lost. Persist it.", FormatComment(PrepareComment(CommentConfig{MinSeverity: "high"}, result)))
+		assert.Equal(t, prose, formatComment(PrepareComment(CommentConfig{}, result)))
+		assert.Equal(t, "### High\nState is lost. Persist it.", formatComment(PrepareComment(CommentConfig{MinSeverity: "high"}, result)))
 	}
 }

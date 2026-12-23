@@ -203,6 +203,32 @@ func TestHTTPClientWaitForReviewStopsWhenCanceled(t *testing.T) {
 	assert.Equal(t, int32(1), polls.Load())
 }
 
+func TestHTTPClientWaitForReviewStopsOnTerminalFailure(t *testing.T) {
+	for _, tc := range []struct {
+		job     storage.ReviewJob
+		wantErr string
+	}{
+		{storage.ReviewJob{ID: 1, Status: storage.JobStatusFailed, Error: "agent crashed"}, "job 1 failed: agent crashed"},
+		{storage.ReviewJob{ID: 1, Status: storage.JobStatusCanceled}, "job 1 was canceled"},
+	} {
+		t.Run(string(tc.job.Status), func(t *testing.T) {
+			var polls atomic.Int32
+			client := mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				assertRequest(t, r, http.MethodGet, "/api/jobs")
+				polls.Add(1)
+				writeTestJSON(t, w, map[string]any{"jobs": []storage.ReviewJob{tc.job}})
+			})
+			client.SetPollInterval(time.Hour)
+
+			review, err := client.WaitForReview(t.Context(), 1)
+
+			require.EqualError(t, err, tc.wantErr)
+			assert.Nil(t, review)
+			assert.Equal(t, int32(1), polls.Load())
+		})
+	}
+}
+
 // A skipped job has no review to wait for. WaitForReview ends with the skip
 // reason instead of polling until the caller gives up.
 func TestHTTPClientWaitForReviewReturnsSkip(t *testing.T) {

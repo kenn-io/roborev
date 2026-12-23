@@ -5,6 +5,7 @@
     panelCostUsd,
     panelElapsedStart,
     panelStatusLabel,
+    shortRef,
   } from "../../utils/roborev-panel";
   import {
     displayedJobType,
@@ -12,8 +13,8 @@
     reviewTypeLabel,
   } from "../../utils/roborev-review-type";
   import { formatRelativeTime } from "@kenn-io/kit-ui";
-  import StatusBadge from "./StatusBadge.svelte";
-  import VerdictBadge from "./VerdictBadge.svelte";
+  import StatusBadge from "@kenn-io/roborev-ui/status-badge";
+  import VerdictBadge from "@kenn-io/roborev-ui/verdict-badge";
 
   interface Props {
     job: ReviewJob;
@@ -62,11 +63,6 @@
     const cost = panelCostUsd(j, members);
     if (cost === null) return "--";
     return `~$${cost.toFixed(2)}`;
-  }
-
-  function shortRef(ref: string): string {
-    if (ref.length > 10) return ref.slice(0, 8);
-    return ref;
   }
 
   // Grouped like the TUI's findings column: critical and high together,

@@ -131,8 +131,8 @@ func agentHealthMessage(problems []string) string {
 // identify it, and that can hang, while roborev status stops waiting for
 // health after two seconds. At most one background check runs at a time. A
 // request returns the last result, or a pending observation before the first
-// one exists. Health requests always ask for a refresh. Stopping the cache
-// cancels its context and waits for the running check.
+// one exists, and asks for a refresh unless that result is positive and recent.
+// Stopping the cache cancels its context and waits for the running check.
 type agentHealthCache struct {
 	ctx    context.Context //nolint:containedctx // cache lifetime; Stop cancels it and waits for the check
 	cancel context.CancelFunc
@@ -239,13 +239,18 @@ func (c *agentHealthCache) refresh(cfg *config.Config) {
 	c.refreshLocked(cfg)
 }
 
-// observe waits briefly for the first check, then returns the last result and
-// starts a refresh. If the first check is still running, it reports healthy.
+// observe waits briefly for the first check, then returns the last result
+// while a stale or unhealthy one refreshes. If the first check is still
+// running, it reports healthy.
 func (c *agentHealthCache) observe(cfg *config.Config) storage.ComponentHealth {
 	c.settleSignIn(cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.refreshLocked(cfg)
+	// checkedConfig follows repository availability, which can be complete
+	// while the global config still has a problem to report.
+	if !c.latest.Healthy || c.staleLocked(cfg) {
+		c.refreshLocked(cfg)
+	}
 	if !c.checked {
 		return storage.ComponentHealth{Name: "agents", Healthy: true, Message: "first agent check is still running"}
 	}
@@ -296,6 +301,12 @@ func (c *agentHealthCache) settleSignIn(cfg *config.Config) {
 // cfg, and explicit repository changes call refresh directly.
 const availabilityFreshFor = 2 * time.Minute
 
+// staleLocked reports whether the last fully positive result cannot be reused
+// for cfg. The caller holds c.mu.
+func (c *agentHealthCache) staleLocked(cfg *config.Config) bool {
+	return c.checkedConfig != cfg || c.epoch != agent.SignInEpoch() || time.Since(c.checkedAt) >= availabilityFreshFor
+}
+
 // observeAvailability waits briefly for the first check, then reports the last
 // result while a stale check refreshes. If the first check is still running,
 // the result is marked checking.
@@ -303,7 +314,7 @@ func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailabi
 	c.settleSignIn(cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.checkedConfig != cfg || c.epoch != agent.SignInEpoch() || time.Since(c.checkedAt) >= availabilityFreshFor {
+	if c.staleLocked(cfg) {
 		c.refreshLocked(cfg)
 	}
 	if !c.checked || c.resultConfig != cfg || c.epoch != agent.SignInEpoch() {
@@ -311,9 +322,6 @@ func (c *agentHealthCache) observeAvailability(cfg *config.Config) agentAvailabi
 	}
 	return c.availability
 }
-
-// wait blocks until a running background check finishes.
-func (c *agentHealthCache) wait() { c.wg.Wait() }
 
 // stop cancels the context, which ends the running check between routes, and
 // waits for it. A probe in progress ends at its own deadline.

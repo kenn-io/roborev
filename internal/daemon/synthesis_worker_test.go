@@ -124,16 +124,27 @@ func registerNeverCalledAgent(t *testing.T, name string, called *bool) {
 
 func TestAllMembersPassedIgnoresAllowedFailure(t *testing.T) {
 	results := []reviewpkg.ReviewResult{
-		{
-			Status:  reviewpkg.ResultDone,
-			Output:  "High: no actionable findings.",
-			Verdict: storage.VerdictPass,
-		},
+		{Status: reviewpkg.ResultDone, Output: "High: no actionable findings.", Verdict: storage.VerdictPass},
 		{Status: reviewpkg.ResultFailed, Error: "pi host disappeared", AllowFailure: true},
 	}
 	succeeded := filterSucceeded(results)
 
 	assert.True(t, allMembersPassed(results, succeeded))
+}
+
+// A member split into smaller ranges is represented by its halves, so a panel
+// whose halves all passed still skips the synthesis agent.
+func TestAllMembersPassedIgnoresSplitMember(t *testing.T) {
+	passed := reviewpkg.ReviewResult{Status: reviewpkg.ResultDone, Output: "No issues found.", Verdict: storage.VerdictPass}
+	results := []reviewpkg.ReviewResult{
+		{Status: reviewpkg.ResultSkipped, Skipped: true, SkipReason: splitReviewReason},
+		passed,
+		passed,
+	}
+	assert.True(t, allMembersPassed(results, filterSucceeded(results)))
+
+	results[0].SkipReason = "nothing to review"
+	assert.False(t, allMembersPassed(results, filterSucceeded(results)))
 }
 
 // TestSynthesisExcludesNonVotingMember verifies a non_voting member's findings
@@ -338,6 +349,25 @@ func TestHeadOf(t *testing.T) {
 	assert.Empty(headOf(""), "empty ref stays empty")
 }
 
+// runningSynthesisJob enqueues a one-member panel and returns its synthesis
+// job running on testWorkerID with the given execution and backup agents.
+func runningSynthesisJob(
+	t *testing.T, tc *workerTestContext, panel, agentName, model, backupAgent, backupModel string,
+) *storage.ReviewJob {
+	t.Helper()
+	_, _, synthJob := enqueuePanelRun(t, tc, panel, []memberSpec{{name: "m0", agent: "test"}})
+	_, err := tc.DB.ExecContext(t.Context(),
+		`UPDATE review_jobs
+		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
+		 WHERE id = ?`,
+		testWorkerID, agentName, model, backupAgent, backupModel, synthJob.ID,
+	)
+	require.NoError(t, err)
+	job, err := tc.DB.GetJobByID(synthJob.ID)
+	require.NoError(t, err)
+	return job
+}
+
 func TestConfigureSynthesisAgentUsesStoredBackupWhenPrimaryUnavailable(t *testing.T) {
 	assert := assert.New(t)
 	tc := newWorkerTestContext(t, 1)
@@ -352,28 +382,15 @@ func TestConfigureSynthesisAgentUsesStoredBackupWhenPrimaryUnavailable(t *testin
 	backup := &synthesisEntrypointTestAgent{name: backupAgent}
 	agent.RegisterForTest(t, backup)
 
-	_, _, synthJob := enqueuePanelRun(t, tc, "backup-panel", []memberSpec{
-		{name: "m0", agent: "test"},
-	})
 	t.Setenv("PATH", t.TempDir())
 	originalCodex, err := agent.Get("codex")
 	require.NoError(t, err)
 	agent.Register(&agent.FakeAgent{NameStr: "codex"})
 	t.Cleanup(func() { agent.Register(originalCodex) })
 
-	_, err = tc.DB.ExecContext(t.Context(),
-		`UPDATE review_jobs
-		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
-		 WHERE id = ?`,
-		testWorkerID, primaryAgent, "primary-model", backupAgent, "backup-model", synthJob.ID,
-	)
-	require.NoError(t, err)
-	synth, err := tc.DB.GetJobByID(synthJob.ID)
-	require.NoError(t, err)
-	require.Equal(t, primaryAgent, synth.Agent)
-	require.Equal(t, backupAgent, synth.BackupAgent)
+	synth := runningSynthesisJob(t, tc, "backup-panel", primaryAgent, "primary-model", backupAgent, "backup-model")
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, synth)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, synth)
 	require.NoError(t, err)
 
 	assert.Equal(backupAgent, agentName)
@@ -450,20 +467,9 @@ func TestConfigureSynthesisAgentKeepsPrimaryModelWhenBackupMatchesPrimary(t *tes
 	synth := &synthesisEntrypointTestAgent{name: synthAgent}
 	agent.RegisterForTest(t, synth)
 
-	_, _, synthJob := enqueuePanelRun(t, tc, "same-agent-backup-panel", []memberSpec{
-		{name: "m0", agent: "test"},
-	})
-	_, err := tc.DB.ExecContext(t.Context(),
-		`UPDATE review_jobs
-		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
-		 WHERE id = ?`,
-		testWorkerID, synthAgent, "primary-model", synthAgent, "backup-model", synthJob.ID,
-	)
-	require.NoError(t, err)
-	job, err := tc.DB.GetJobByID(synthJob.ID)
-	require.NoError(t, err)
+	job := runningSynthesisJob(t, tc, "same-agent-backup-panel", synthAgent, "primary-model", synthAgent, "backup-model")
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, job)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
 
 	assert.Equal(synthAgent, agentName)
@@ -473,81 +479,44 @@ func TestConfigureSynthesisAgentKeepsPrimaryModelWhenBackupMatchesPrimary(t *tes
 	assert.Equal("primary-model", configuredSynth.model)
 }
 
-func TestConfigureSynthesisAgentKeepsPrimaryModelForConfiguredACPAlias(t *testing.T) {
-	assert := assert.New(t)
-	tc := newWorkerTestContext(t, 1)
+func TestConfigureSynthesisAgentACPModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, acpName, command, primary, backup string
+		// onlyACPOnPath hides every other binary so the primary is unavailable.
+		onlyACPOnPath        bool
+		wantAgent, wantModel string
+	}{
+		{"configured ACP alias keeps primary model", "primary-acp", "primary-acp", "acp.primary-acp", "acp", false, "acp.primary-acp", "primary-model"},
+		{"named ACP backup uses backup model", "goose", "backup-acp", "codex", "acp.goose", true, "acp.goose", "backup-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			wc := newWorkerTestContext(t, 1)
 
-	binDir := t.TempDir()
-	const acpCommand = "primary-acp"
-	acpBinary := acpCommand
-	if runtime.GOOS == "windows" {
-		acpBinary += ".exe"
+			binDir := t.TempDir()
+			acpBinary := tc.command
+			if runtime.GOOS == "windows" {
+				acpBinary += ".exe"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, acpBinary), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+			path := binDir
+			if !tc.onlyACPOnPath {
+				path += string(os.PathListSeparator) + os.Getenv("PATH")
+			}
+			t.Setenv("PATH", path)
+			wc.Pool.cfgGetter.Config().ACP = config.ACPAgentConfigs{tc.acpName: {Command: tc.command}}
+
+			job := runningSynthesisJob(t, wc, tc.acpName+"-panel", tc.primary, "primary-model", tc.backup, "backup-model")
+
+			configured, agentName, err := wc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
+			require.NoError(t, err)
+
+			assert.Equal(tc.wantAgent, agentName)
+			configuredACP, ok := configured.(*agent.ACPAgent)
+			require.True(t, ok)
+			assert.Equal(tc.wantModel, configuredACP.Model)
+		})
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, acpBinary), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	tc.Pool.cfgGetter.Config().ACP = config.ACPAgentConfigs{
-		"primary-acp": {Command: acpCommand},
-	}
-
-	_, _, synthJob := enqueuePanelRun(t, tc, "configured-acp-panel", []memberSpec{
-		{name: "m0", agent: "test"},
-	})
-	_, err := tc.DB.ExecContext(t.Context(),
-		`UPDATE review_jobs
-		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
-		 WHERE id = ?`,
-		testWorkerID, "acp.primary-acp", "primary-model", "acp", "backup-model", synthJob.ID,
-	)
-	require.NoError(t, err)
-	job, err := tc.DB.GetJobByID(synthJob.ID)
-	require.NoError(t, err)
-
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, job)
-	require.NoError(t, err)
-
-	assert.Equal("acp.primary-acp", agentName)
-	configuredACP, ok := configured.(*agent.ACPAgent)
-	require.True(t, ok)
-	assert.Equal("primary-model", configuredACP.Model)
-}
-
-func TestConfigureSynthesisAgentUsesBackupModelForNamedACPBackup(t *testing.T) {
-	assert := assert.New(t)
-	tc := newWorkerTestContext(t, 1)
-
-	binDir := t.TempDir()
-	const acpCommand = "backup-acp"
-	acpBinary := acpCommand
-	if runtime.GOOS == "windows" {
-		acpBinary += ".exe"
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, acpBinary), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", binDir)
-	tc.Pool.cfgGetter.Config().ACP = config.ACPAgentConfigs{
-		"goose": {Command: acpCommand},
-	}
-
-	_, _, synthJob := enqueuePanelRun(t, tc, "named-acp-backup-panel", []memberSpec{
-		{name: "m0", agent: "test"},
-	})
-	_, err := tc.DB.ExecContext(t.Context(),
-		`UPDATE review_jobs
-		 SET status = 'running', worker_id = ?, agent = ?, model = ?, backup_agent = ?, backup_model = ?
-		 WHERE id = ?`,
-		testWorkerID, "codex", "primary-model", "acp.goose", "backup-model", synthJob.ID,
-	)
-	require.NoError(t, err)
-	job, err := tc.DB.GetJobByID(synthJob.ID)
-	require.NoError(t, err)
-
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, job)
-	require.NoError(t, err)
-
-	assert.Equal("acp.goose", agentName)
-	configuredACP, ok := configured.(*agent.ACPAgent)
-	require.True(t, ok)
-	assert.Equal("backup-model", configuredACP.Model)
 }
 
 func TestConfigureSynthesisAgentUsesCISnapshottedACPConfig(t *testing.T) {
@@ -582,7 +551,7 @@ func TestConfigureSynthesisAgentUsesCISnapshottedACPConfig(t *testing.T) {
 	job, err := tc.DB.GetJobByID(synthJob.ID)
 	require.NoError(t, err)
 
-	configured, agentName, err := tc.Pool.configureSynthesisAgent(testWorkerID, job)
+	configured, agentName, err := tc.Pool.configureSynthesisAgentContext(t.Context(), testWorkerID, job)
 	require.NoError(t, err)
 	assert.Equal(t, "acp.goose", agentName)
 	configuredACP, ok := configured.(*agent.ACPAgent)
@@ -1945,4 +1914,32 @@ func TestSynthesisSignInFailureMarksAgentAndSuccessClearsIt(t *testing.T) {
 	_, _, _, runErr = tc.Pool.runSynthesisAgent(t.Context(), testWorkerID, job, nil, "prompt")
 	require.NoError(t, runErr)
 	assert.False(t, agent.SignInNeeded(synthAgent))
+}
+
+// A clean panel whose member was split names the reviews it used, so member
+// statistics can credit the parts instead of reading the split as a skip.
+func TestSynthesisCleanSplitPanelNamesSources(t *testing.T) {
+	assert := assert.New(t)
+	tc := newWorkerTestContext(t, 1)
+	const memberAgent = "split-clean-member"
+	registerPassingAgent(t, memberAgent)
+	runUUID, members, _ := enqueuePanelRun(t, tc, "split-clean", []memberSpec{
+		{name: "m0", agent: memberAgent},
+		{name: "m1", agent: memberAgent},
+		{name: "m2", agent: memberAgent},
+	})
+	markMemberRunning(t, tc, members[0].ID)
+	_, err := tc.DB.SkipJob(t.Context(), members[0].ID, testWorkerID, splitReviewReason)
+	require.NoError(t, err)
+	completeMember(t, tc, members[1].ID, memberAgent, "No issues found.")
+	completeMember(t, tc, members[2].ID, memberAgent, "No issues found.")
+
+	synth := releaseAndClaimSynthesis(t, tc, runUUID)
+	tc.Pool.processSynthesisJob(t.Context(), testWorkerID, synth)
+
+	tc.assertJobStatus(t, synth.ID, storage.JobStatusDone)
+	review, err := tc.DB.GetReviewByJobID(synth.ID)
+	require.NoError(t, err)
+	assert.Equal("pass", review.StructuredOutput["verdict"])
+	assert.Equal([]any{memberAgent, memberAgent}, review.StructuredOutput["source_labels"])
 }

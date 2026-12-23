@@ -227,16 +227,12 @@ func classifyAgentDefaulted(repoPath string, globalCfg *config.Config) bool {
 	return globalCfg == nil || globalCfg.ClassifyAgent == ""
 }
 
-// applyClassifyVerdict converts the classify row in place — a separate
+// applyClassifyVerdictContext converts the classify row in place — a separate
 // INSERT for the follow-up design/skipped row would conflict with the
 // auto-design partial unique index. On promote, the row's agent/model
 // must be rewritten from the auto-design sentinel to a real
 // design-workflow agent so the worker that picks the row up next can
 // actually run the review.
-func (wp *WorkerPool) applyClassifyVerdict(workerID string, job *storage.ReviewJob, yes bool, reason string) {
-	wp.applyClassifyVerdictContext(context.Background(), workerID, job, yes, reason)
-}
-
 func (wp *WorkerPool) applyClassifyVerdictContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, yes bool, reason string,
 ) {
@@ -288,7 +284,7 @@ func (wp *WorkerPool) resolveDesignFollowUp(repoPath string) (string, string) {
 	)
 }
 
-// completeClassifyAsSkip is the failure path: the classifier couldn't
+// completeClassifyAsSkipContext is the failure path: the classifier couldn't
 // produce a verdict, so we degrade to skip with a reason. Marks the
 // classify row 'skipped' (not 'failed') so CI batch accounting stays
 // accurate.
@@ -299,10 +295,6 @@ func (wp *WorkerPool) resolveDesignFollowUp(repoPath string) (string, string) {
 // failed even after the daemon log rotates. Pass "" for errorDetail
 // when the skip has no underlying error (setup-time config-missing
 // paths that don't actually raise an err).
-func (wp *WorkerPool) completeClassifyAsSkip(workerID string, job *storage.ReviewJob, reason, errorDetail string) {
-	wp.completeClassifyAsSkipContext(context.Background(), workerID, job, reason, errorDetail)
-}
-
 func (wp *WorkerPool) completeClassifyAsSkipContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, reason, errorDetail string,
 ) {

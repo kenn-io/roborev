@@ -11,7 +11,6 @@ import (
 func TestListJobsFailedReviewsInWindow(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repo := createRepo(t, db, "/synthetic/repo")
 	other := createRepo(t, db, "/synthetic/other")
 	commit := createCommit(t, db, repo.ID, "abc123")

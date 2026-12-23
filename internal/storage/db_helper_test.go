@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/roborev/internal/testenv"
 )
 
 func beginSeedTx(t *testing.T, db *DB) *sql.Tx {
@@ -35,6 +37,7 @@ func getTemplatePath() (string, error) {
 			templateErr = err
 			return
 		}
+		testenv.RemoveAfterMain(dir)
 		p := filepath.Join(dir, "template.db")
 		db, err := Open(p)
 		if err != nil {
@@ -61,6 +64,8 @@ func openTestDB(t testing.TB) *DB {
 
 	db, err := Open(dbPath)
 	require.NoError(t, err, "Failed to open test DB: %v")
+	// Registered after t.TempDir, so the DB closes before its directory is removed.
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
 
 	return db
 }
@@ -121,23 +126,15 @@ func mustEnqueuePromptJob(t *testing.T, db *DB, opts EnqueueOpts) *ReviewJob {
 
 func setJobStatus(t *testing.T, db *DB, jobID int64, status JobStatus) {
 	t.Helper()
-	var query string
-	switch status {
-	case JobStatusQueued:
-		query = `UPDATE review_jobs SET status = 'queued', started_at = NULL, finished_at = NULL, error = NULL WHERE id = ?`
-	case JobStatusRunning:
-		query = `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`
-	case JobStatusDone:
-		query = `UPDATE review_jobs SET status = 'done', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`
-	case JobStatusFailed:
-		query = `UPDATE review_jobs SET status = 'failed', started_at = datetime('now'), finished_at = datetime('now'), error = 'test error' WHERE id = ?`
-	case JobStatusCanceled:
-		query = `UPDATE review_jobs SET status = 'canceled', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`
-	default:
-		require.Condition(t, func() bool {
-			return false
-		}, "Unknown job status: %s", status)
-	}
+	query, ok := map[JobStatus]string{
+		JobStatusQueued:   `UPDATE review_jobs SET status = 'queued', started_at = NULL, finished_at = NULL, error = NULL WHERE id = ?`,
+		JobStatusRunning:  `UPDATE review_jobs SET status = 'running', started_at = datetime('now') WHERE id = ?`,
+		JobStatusDone:     `UPDATE review_jobs SET status = 'done', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`,
+		JobStatusFailed:   `UPDATE review_jobs SET status = 'failed', started_at = datetime('now'), finished_at = datetime('now'), error = 'test error' WHERE id = ?`,
+		JobStatusCanceled: `UPDATE review_jobs SET status = 'canceled', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`,
+		JobStatusSkipped:  `UPDATE review_jobs SET status = 'skipped', finished_at = datetime('now') WHERE id = ?`,
+	}[status]
+	require.True(t, ok, "Unknown job status: %s", status)
 	res, err := db.ExecContext(t.Context(), query, jobID)
 	require.NoError(t, err, "Failed to set job status to %s: %v", status)
 
@@ -254,4 +251,12 @@ func enqueueJobBeforeSessionCLIMigration(t *testing.T, db *DB, repoID, commitID 
 		ID: id, RepoID: repoID, CommitID: &commitID, GitRef: sha,
 		Agent: "codex", Status: JobStatusQueued, UUID: &jobUUID, SourceMachineID: &machineID,
 	}
+}
+
+// markReviewSynced acknowledges a review as pushed without the snapshot
+// checks MarkReviewsSynced applies.
+func markReviewSynced(t *testing.T, db *DB, reviewID int64) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET synced_at = ? WHERE id = ?`, preciseTimestampAt(time.Now()), reviewID)
+	require.NoError(t, err)
 }

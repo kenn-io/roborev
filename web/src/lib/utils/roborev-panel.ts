@@ -13,6 +13,10 @@ const TERMINAL_STATUSES = new Set([
 
 const RERUNNABLE_STATUSES = new Set(["done", "failed", "canceled", "skipped"]);
 
+export function shortRef(ref: string): string {
+  return ref.length > 10 ? ref.slice(0, 8) : ref;
+}
+
 export function isTerminalStatus(status: string): boolean {
   return TERMINAL_STATUSES.has(status);
 }

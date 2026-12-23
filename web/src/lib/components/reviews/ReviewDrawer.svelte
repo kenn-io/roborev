@@ -8,8 +8,8 @@
   import { reportCoreAction } from "../../utils/app-opened";
   import { getSelectedJob } from "../../stores/composition.svelte";
   import { getReviewStores } from "../../stores/context";
-  import StatusBadge from "./StatusBadge.svelte";
-  import VerdictBadge from "./VerdictBadge.svelte";
+  import StatusBadge from "@kenn-io/roborev-ui/status-badge";
+  import VerdictBadge from "@kenn-io/roborev-ui/verdict-badge";
   import ReviewContent from "./ReviewContent.svelte";
   import ResponseList from "./ResponseList.svelte";
   import LogViewer from "./LogViewer.svelte";
@@ -20,6 +20,7 @@
     isPanelParent,
     isTerminalStatus,
     panelReviewHeader,
+    shortRef,
   } from "../../utils/roborev-panel";
   import {
     parseTokenUsage,
@@ -75,11 +76,6 @@
 
   function close(): void {
     stores.roborevJobs?.deselectJob();
-  }
-
-  function shortRef(ref: string): string {
-    if (ref.length > 10) return ref.slice(0, 8);
-    return ref;
   }
 
   function handleCloseReview(): void {

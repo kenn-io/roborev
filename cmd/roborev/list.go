@@ -6,8 +6,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,19 +150,12 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to connect to daemon (is it running?)")
 			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
-				body, _ := io.ReadAll(resp.Body)
-				return fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
-			}
-
-			var jobsResp struct {
+			jobsResp, err := decodeDaemonResponse[struct {
 				Jobs    []storage.ReviewJob `json:"jobs"`
 				HasMore bool                `json:"has_more"`
-			}
-			if err := json.UnmarshalRead(resp.Body, &jobsResp); err != nil {
-				return fmt.Errorf("failed to parse response: %w", err)
+			}](resp, "list jobs")
+			if err != nil {
+				return err
 			}
 
 			if jsonOutput {

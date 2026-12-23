@@ -42,21 +42,9 @@ func TestWorkerPoolE2E(t *testing.T) {
 	tc.assertJobStatus(t, job.ID, storage.JobStatusDone)
 
 	review, err := tc.DB.GetReviewByCommitSHA(sha)
-	if err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "GetReviewByCommitSHA failed: %v", err)
-	}
-	if review.Agent != "test" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected agent 'test', got '%s'", review.Agent)
-	}
-	if review.Output == "" {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Review output should not be empty")
-	}
+	require.NoError(t, err, "GetReviewByCommitSHA failed")
+	assert.Equal(t, "test", review.Agent)
+	assert.NotEqual(t, "", review.Output, "Review output should not be empty")
 }
 
 func TestWorkerPoolCancelRunningJob(t *testing.T) {
@@ -85,11 +73,7 @@ func TestWorkerPoolCancelRunningJob(t *testing.T) {
 	tc.assertJobStatus(t, job.ID, storage.JobStatusRunning)
 
 	// Cancel the job
-	if err := tc.DB.CancelJob(job.ID); err != nil {
-		require.Condition(t, func() bool {
-			return false
-		}, "CancelJob failed: %v", err)
-	}
+	require.NoError(t, tc.DB.CancelJob(job.ID), "CancelJob failed")
 	tc.Pool.CancelJob(job.ID)
 
 	// Stop waits for the worker to finish handling the canceled job.
@@ -97,9 +81,5 @@ func TestWorkerPoolCancelRunningJob(t *testing.T) {
 	tc.assertJobStatus(t, job.ID, storage.JobStatusCanceled)
 
 	_, err = tc.DB.GetReviewByJobID(job.ID)
-	if err == nil {
-		assert.Condition(t, func() bool {
-			return false
-		}, "Expected no review for canceled job, but found one")
-	}
+	assert.Error(t, err)
 }

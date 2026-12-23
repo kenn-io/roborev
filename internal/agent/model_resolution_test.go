@@ -312,236 +312,62 @@ func TestModelForSelectedAgentNativeWorkflowModelPairing(t *testing.T) {
 func TestResolveWorkflowModelForAgentSkipsGenericDefaultModel(t *testing.T) {
 	t.Parallel()
 
-	mkCfg := func(workflow string, workflowAgent string, workflowModel string) *config.Config {
-		cfg := &config.Config{
-			DefaultAgent: "codex",
-			DefaultModel: "gpt-5.4",
-		}
+	mkCfg := func(workflow, workflowAgent, workflowModel string) *config.Config {
+		cfg := &config.Config{DefaultAgent: "codex", DefaultModel: "gpt-5.4"}
 		switch workflow {
 		case "fix":
-			cfg.FixAgent = workflowAgent
-			cfg.FixModel = workflowModel
+			cfg.FixAgent, cfg.FixModel = workflowAgent, workflowModel
 		case "review":
-			cfg.ReviewAgent = workflowAgent
-			cfg.ReviewModel = workflowModel
+			cfg.ReviewAgent, cfg.ReviewModel = workflowAgent, workflowModel
 		case "refine":
-			cfg.RefineAgent = workflowAgent
-			cfg.RefineModel = workflowModel
+			cfg.RefineAgent, cfg.RefineModel = workflowAgent, workflowModel
 		case "security":
-			cfg.SecurityAgent = workflowAgent
-			cfg.SecurityModel = workflowModel
+			cfg.SecurityAgent, cfg.SecurityModel = workflowAgent, workflowModel
 		case "design":
-			cfg.DesignAgent = workflowAgent
-			cfg.DesignModel = workflowModel
+			cfg.DesignAgent, cfg.DesignModel = workflowAgent, workflowModel
 		default:
 			require.Condition(t, func() bool { return false }, "unsupported workflow %q", workflow)
 		}
 		return cfg
 	}
 
-	tests := []struct {
+	scenarios := []struct {
 		name          string
-		workflow      string
 		selectedAgent string
-		cfg           *config.Config
+		workflowModel string
 		want          string
 	}{
-		{
-			name:          "fix skips default model for configured non-default agent",
-			workflow:      "fix",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("fix", "claude", ""),
-			want:          "",
-		},
-		{
-			name:          "fix uses workflow model for configured non-default agent",
-			workflow:      "fix",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("fix", "claude", "claude-sonnet"),
-			want:          "claude-sonnet",
-		},
-		{
-			name:          "fix uses default model for actual fallback default agent",
-			workflow:      "fix",
-			selectedAgent: "codex",
-			cfg:           mkCfg("fix", "claude", ""),
-			want:          "gpt-5.4",
-		},
-		{
-			name:          "review skips default model for configured non-default agent",
-			workflow:      "review",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("review", "claude", ""),
-			want:          "",
-		},
-		{
-			name:          "review uses workflow model for configured non-default agent",
-			workflow:      "review",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("review", "claude", "claude-sonnet"),
-			want:          "claude-sonnet",
-		},
-		{
-			name:          "review uses default model for actual fallback default agent",
-			workflow:      "review",
-			selectedAgent: "codex",
-			cfg:           mkCfg("review", "claude", ""),
-			want:          "gpt-5.4",
-		},
-		{
-			name:          "refine skips default model for configured non-default agent",
-			workflow:      "refine",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("refine", "claude", ""),
-			want:          "",
-		},
-		{
-			name:          "refine uses workflow model for configured non-default agent",
-			workflow:      "refine",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("refine", "claude", "claude-sonnet"),
-			want:          "claude-sonnet",
-		},
-		{
-			name:          "refine uses default model for actual fallback default agent",
-			workflow:      "refine",
-			selectedAgent: "codex",
-			cfg:           mkCfg("refine", "claude", ""),
-			want:          "gpt-5.4",
-		},
-		{
-			name:          "security skips default model for configured non-default agent",
-			workflow:      "security",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("security", "claude", ""),
-			want:          "",
-		},
-		{
-			name:          "security uses workflow model for configured non-default agent",
-			workflow:      "security",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("security", "claude", "claude-sonnet"),
-			want:          "claude-sonnet",
-		},
-		{
-			name:          "security uses default model for actual fallback default agent",
-			workflow:      "security",
-			selectedAgent: "codex",
-			cfg:           mkCfg("security", "claude", ""),
-			want:          "gpt-5.4",
-		},
-		{
-			name:          "design skips default model for configured non-default agent",
-			workflow:      "design",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("design", "claude", ""),
-			want:          "",
-		},
-		{
-			name:          "design uses workflow model for configured non-default agent",
-			workflow:      "design",
-			selectedAgent: "claude-code",
-			cfg:           mkCfg("design", "claude", "claude-sonnet"),
-			want:          "claude-sonnet",
-		},
-		{
-			name:          "design uses default model for actual fallback default agent",
-			workflow:      "design",
-			selectedAgent: "codex",
-			cfg:           mkCfg("design", "claude", ""),
-			want:          "gpt-5.4",
-		},
+		{"skips default model for configured non-default agent", "claude-code", "", ""},
+		{"uses workflow model for configured non-default agent", "claude-code", "claude-sonnet", "claude-sonnet"},
+		{"uses default model for actual fallback default agent", "codex", "", "gpt-5.4"},
 	}
 
 	repoPath := t.TempDir()
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ResolveWorkflowModelForAgent(
-				tt.selectedAgent,
-				"",
-				repoPath,
-				tt.cfg,
-				tt.workflow,
-				"standard",
-			)
-			require.Equal(t, tt.want, got, "ResolveWorkflowModelForAgent() = %q, want %q", got, tt.want)
-		})
+	for _, workflow := range []string{"fix", "review", "refine", "security", "design"} {
+		for _, sc := range scenarios {
+			t.Run(workflow+" "+sc.name, func(t *testing.T) {
+				got := ResolveWorkflowModelForAgent(
+					sc.selectedAgent, "", repoPath, mkCfg(workflow, "claude", sc.workflowModel), workflow, "standard",
+				)
+				require.Equal(t, sc.want, got, "ResolveWorkflowModelForAgent() = %q, want %q", got, sc.want)
+			})
+		}
 	}
 }
 
 func TestResolveWorkflowModelForAgentACPDefaultIdentity(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name     string
-		workflow string
-		cfg      *config.Config
-		want     string
-	}{
-		{
-			name:     "fix keeps default model for acp default alias",
-			workflow: "fix",
-			cfg: &config.Config{
-				DefaultAgent: "acp.custom-acp",
-				DefaultModel: "gpt-5.4",
-				ACP:          config.ACPAgentConfigs{"custom-acp": {}},
-			},
-			want: "gpt-5.4",
-		},
-		{
-			name:     "review keeps default model for acp default alias",
-			workflow: "review",
-			cfg: &config.Config{
-				DefaultAgent: "acp.custom-acp",
-				DefaultModel: "gpt-5.4",
-				ACP:          config.ACPAgentConfigs{"custom-acp": {}},
-			},
-			want: "gpt-5.4",
-		},
-		{
-			name:     "refine keeps default model for acp default alias",
-			workflow: "refine",
-			cfg: &config.Config{
-				DefaultAgent: "acp.custom-acp",
-				DefaultModel: "gpt-5.4",
-				ACP:          config.ACPAgentConfigs{"custom-acp": {}},
-			},
-			want: "gpt-5.4",
-		},
-		{
-			name:     "security keeps default model for acp default alias",
-			workflow: "security",
-			cfg: &config.Config{
-				DefaultAgent: "acp.custom-acp",
-				DefaultModel: "gpt-5.4",
-				ACP:          config.ACPAgentConfigs{"custom-acp": {}},
-			},
-			want: "gpt-5.4",
-		},
-		{
-			name:     "design keeps default model for acp default alias",
-			workflow: "design",
-			cfg: &config.Config{
-				DefaultAgent: "acp.custom-acp",
-				DefaultModel: "gpt-5.4",
-				ACP:          config.ACPAgentConfigs{"custom-acp": {}},
-			},
-			want: "gpt-5.4",
-		},
+	cfg := &config.Config{
+		DefaultAgent: "acp.custom-acp",
+		DefaultModel: "gpt-5.4",
+		ACP:          config.ACPAgentConfigs{"custom-acp": {}},
 	}
-
 	repoPath := t.TempDir()
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ResolveWorkflowModelForAgent(
-				"acp.custom-acp",
-				"",
-				repoPath,
-				tt.cfg,
-				tt.workflow,
-				"standard",
-			)
-			require.Equal(t, tt.want, got, "ResolveWorkflowModelForAgent() = %q, want %q", got, tt.want)
+	for _, workflow := range []string{"fix", "review", "refine", "security", "design"} {
+		t.Run(workflow+" keeps default model for acp default alias", func(t *testing.T) {
+			got := ResolveWorkflowModelForAgent("acp.custom-acp", "", repoPath, cfg, workflow, "standard")
+			require.Equal(t, "gpt-5.4", got)
 		})
 	}
 }

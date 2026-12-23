@@ -124,6 +124,13 @@ func TestReviewTypeDefinitionsValidateNamesAndTemplates(t *testing.T) {
 			wantErr: "reserved",
 		},
 		{
+			name: "goal command reserved",
+			types: map[string]ReviewTypeSpec{
+				"goal": {Template: "review.md"},
+			},
+			wantErr: "reserved",
+		},
+		{
 			name: "missing template",
 			types: map[string]ReviewTypeSpec{
 				"api-contract": {},

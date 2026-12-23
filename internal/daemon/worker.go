@@ -203,6 +203,26 @@ func NewWorkerPool(db *storage.DB, cfgGetter ConfigGetter, numWorkers int, broad
 	return pool
 }
 
+// pollQueue wakes idle workers when a job has become claimable without a
+// wake: a retry delay expired, a session or synthesis was released, a pause
+// or drain was cleared, or another path inserted a job directly. One probe
+// for the pool replaces a claim check per idle worker.
+func (wp *WorkerPool) pollQueue() {
+	claimable, err := wp.db.HasClaimableJob(wp.stopCtx)
+	if err != nil {
+		if wp.stopCtx.Err() == nil {
+			wp.noteClaimError("pool", err)
+		}
+		wp.balanceScheduledWork()
+		return
+	}
+	if claimable {
+		wp.wake()
+		return
+	}
+	wp.balanceScheduledWork()
+}
+
 // wake prompts every idle worker to check for newly claimable jobs.
 func (wp *WorkerPool) wake() {
 	wp.balanceScheduledWork()
@@ -241,7 +261,7 @@ func (wp *WorkerPool) Start() {
 				case <-wp.stopCh:
 					return
 				case <-ticker.C:
-					wp.balanceScheduledWork()
+					wp.pollQueue()
 				}
 			}
 		})
@@ -754,14 +774,6 @@ func (wp *WorkerPool) ownsJob(workerID string, jobID int64) bool {
 	return ownedJobID == workerClaimingJobID || ownedJobID == jobID || pendingRequeue
 }
 
-// unregisterRunningJob removes a job from the running jobs map
-func (wp *WorkerPool) unregisterRunningJob(jobID int64) {
-	wp.runningJobsMu.Lock()
-	delete(wp.runningJobs, jobID)
-	delete(wp.pendingCancels, jobID) // Clean up any stale pending cancel
-	wp.runningJobsMu.Unlock()
-}
-
 // resolveEffectiveRepoPath returns the non-CI checkout a job should run
 // against: its worktree when set and still a valid checkout of the same repo,
 // otherwise the main repo path.
@@ -1049,17 +1061,6 @@ func (wp *WorkerPool) worker(id int) {
 			if err := claimCtx.Err(); err != nil {
 				return nil, backoff.Permanent(err)
 			}
-			paused, err := wp.db.IsQueuePaused()
-			if err != nil {
-				log.Printf("[%s] Error checking queue pause state: %v", workerID, err)
-				if wp.errorLog != nil {
-					wp.errorLog.LogError("worker", fmt.Sprintf("check queue pause state: %v", err), 0)
-				}
-				return nil, err
-			}
-			if paused {
-				return nil, nil
-			}
 			wp.runningJobsMu.Lock()
 			wp.workerJobs[workerID] = workerClaimingJobID
 			wp.runningJobsMu.Unlock()
@@ -1088,13 +1089,13 @@ func (wp *WorkerPool) worker(id int) {
 			continue
 		}
 		if job == nil {
-			// Queue paused or no job available: poll again rather than retry a failure.
+			// Nothing claimable, or the queue is paused or draining. Wait for
+			// a wake; pollQueue wakes the pool when work appears without one.
 			select {
 			case <-wp.stopCh:
 				log.Printf("[%s] Shutting down", workerID)
 				return
 			case <-wakeCh:
-			case <-time.After(2 * time.Second):
 			}
 			continue
 		}
@@ -1569,6 +1570,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("build prompt: %v", err))
 		return
 	}
+	// splitSource is the complete prompt before per-attempt additions: binary
+	// evidence files, member instructions, and prior-review files. A member
+	// too large to review is split from it, and its parts get those additions
+	// again when they run.
+	splitSource := reviewPrompt
 	// Each attempt writes fresh committed binary evidence into the agent's
 	// checkout; it is removed when the attempt ends.
 	if !job.IsDirtyJob() && !job.UsesStoredPrompt() && job.Source != storage.JobSourceRebuttal {
@@ -1647,7 +1653,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	// A queued session ID only works with the CLI that created it.
 	_, isCodex := a.(*agent.CodexAgent)
-	if isCodex && job.Provider == "" {
+	// An implicit OpenAI default must not replace the operator's configured
+	// Codex provider. An explicitly requested job provider still takes priority.
+	configuredProvider := cfg.Agent.Codex.Config["model_provider"] != nil
+	useConfiguredProvider := isCodex && configuredProvider && job.RequestedProvider == "" && (job.Provider == "" || job.Provider == "openai")
+	if isCodex && job.Provider == "" && !useConfiguredProvider {
 		if err := wp.db.SetJobProvider(job.ID, workerID, "openai"); err != nil {
 			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("record provider: %v", err))
 			return
@@ -1666,7 +1676,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
-	a, err = applyJobProvider(a, job.Provider, cfg)
+	provider := job.Provider
+	if useConfiguredProvider {
+		provider = ""
+	}
+	a, err = applyJobProvider(a, provider, cfg)
 	if err != nil {
 		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, a.Name(), err.Error()) })
 		return
@@ -1874,6 +1888,9 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}, err != nil)
 	}
 	var invocation *storage.ReviewInvocation
+	// promptFileSize is the length of a prompt delivered as a file, or 0 when
+	// the agent got it inline.
+	var promptFileSize int
 	if err == nil {
 		preparedPrompt, prepareErr := pb.Prepare(reviewPrompt, snapshotTarget)
 		if prepareErr != nil {
@@ -1882,6 +1899,9 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		if preparedPrompt.Cleanup != nil {
 			defer preparedPrompt.Cleanup()
+		}
+		if preparedPrompt.FilePath != "" {
+			promptFileSize = len(reviewPrompt)
 		}
 		reviewPrompt = preparedPrompt.Prompt
 		preparedAgent, toolCleanup, toolErr := agent.PrepareReviewToolPolicy(a, tools, cfg)
@@ -2005,6 +2025,13 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 		log.Printf("[%s] Agent error on job %d: %v",
 			workerID, job.ID, err)
+		// An agent that could not review a prompt too large to pass inline
+		// would fail the same way on every retry.
+		if unable, ok := errors.AsType[*review.UnableToReviewError](err); ok && promptFileSize > 0 {
+			wp.failPromptTooLarge(ctx, workerID, job, agentName,
+				review.PromptTooLargeMessage(promptFileSize, unable), splitSource)
+			return
+		}
 		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
 		return
 	}
@@ -2372,12 +2399,7 @@ func clearSignInOnSuccess(agentName, provider string) {
 	}
 }
 
-// failOrRetry attempts to retry the job, or marks it as failed if max retries reached.
-// This is used for non-agent errors (e.g., prompt build failures) where switching agents won't help.
-func (wp *WorkerPool) failOrRetry(workerID string, job *storage.ReviewJob, agentName string, errorMsg string) {
-	wp.failOrRetryContext(context.Background(), workerID, job, agentName, errorMsg)
-}
-
+// failOrRetryContext retries a non-agent error or marks the job as failed.
 func (wp *WorkerPool) failOrRetryContext(
 	_ context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
@@ -2397,13 +2419,9 @@ func agentTimeoutMessage(ctx context.Context) string {
 	return fmt.Sprintf("%s %s", agentTimeoutErrorPrefix, timeout.Round(time.Second))
 }
 
-// failOrRetryAgent is like failOrRetry but allows failover to a backup agent
-// when retries are exhausted. Used for agent-execution errors where switching
-// agents may resolve the issue.
-func (wp *WorkerPool) failOrRetryAgent(workerID string, job *storage.ReviewJob, agentName string, errorMsg string) {
-	wp.failOrRetryAgentContext(context.Background(), workerID, job, agentName, errorMsg)
-}
-
+// failOrRetryAgentContext is like failOrRetryContext but allows failover to a
+// backup agent when retries are exhausted. Used for agent-execution errors
+// where switching agents may resolve the issue.
 func (wp *WorkerPool) failOrRetryAgentContext(
 	ctx context.Context, workerID string, job *storage.ReviewJob, agentName string, errorMsg string,
 ) {
@@ -2492,12 +2510,6 @@ func (wp *WorkerPool) finalErrorMsg(agentName, errorMsg string, agentError bool)
 	default:
 		return errorMsg
 	}
-}
-
-func (wp *WorkerPool) failOrRetryInner(workerID string, job *storage.ReviewJob, agentName string, errorMsg string, agentError bool) {
-	wp.runAttemptTransition(workerID, job, func() {
-		wp.failOrRetryInnerLocked(workerID, job, agentName, errorMsg, agentError, nil)
-	})
 }
 
 func (wp *WorkerPool) cooldownAgentForLimit(
@@ -3152,14 +3164,6 @@ func (wp *WorkerPool) clampAgentCooldownExpiry(expiry, now time.Time) time.Time 
 
 func (wp *WorkerPool) failCooldownOrFailoverContext(
 	_ context.Context,
-	workerID string, job *storage.ReviewJob,
-	agentName, errorMsg string,
-) {
-	wp.failoverOrFailWithPrefixContext(workerID, job, agentName, errorMsg, review.QuotaErrorPrefix, "quota")
-}
-
-// failoverOrFail attempts failover to a configured backup agent.
-func (wp *WorkerPool) failoverOrFail(
 	workerID string, job *storage.ReviewJob,
 	agentName, errorMsg string,
 ) {

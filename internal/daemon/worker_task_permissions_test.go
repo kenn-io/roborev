@@ -27,11 +27,13 @@ func TestProcessJob_TaskAgentPermissions(t *testing.T) {
 		jobType    string
 		agentic    bool
 		loadConfig bool
+		provider   string
 	}{
 		{name: "Codex analysis", agent: "codex", jobType: storage.JobTypeTask},
 		{name: "Claude analysis", agent: "claude-code", jobType: storage.JobTypeTask},
 		{name: "Codex insights", agent: "codex", jobType: storage.JobTypeInsights},
 		{name: "Codex config opt-out", agent: "codex", jobType: storage.JobTypeTask, loadConfig: true},
+		{name: "Codex explicit provider", agent: "codex", jobType: storage.JobTypeTask, provider: "openai"},
 		{name: "Codex agentic task", agent: "codex", jobType: storage.JobTypeTask, agentic: true},
 		{name: "Claude agentic task", agent: "claude-code", jobType: storage.JobTypeTask, agentic: true},
 	} {
@@ -58,7 +60,8 @@ echo '{"type":"result","result":"Analysis complete."}'
 			job, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
 				RepoID: tc.Repo.ID, GitRef: "refactor", Agent: tt.agent,
 				Prompt: "Analyze the source files.", JobType: tt.jobType,
-				Agentic: tt.agentic,
+				Agentic:  tt.agentic,
+				Provider: tt.provider, RequestedProvider: tt.provider,
 			})
 			require.NoError(t, err)
 			claimed, err := tc.DB.ClaimJob(testWorkerID)
@@ -75,7 +78,12 @@ echo '{"type":"result","result":"Analysis complete."}'
 			assert.Contains(string(prompt), "Analyze the source files.")
 
 			if tt.agent == "codex" {
-				assert.Contains(args, `model_provider="custom-provider"`)
+				if tt.provider == "" {
+					assert.Contains(args, `model_provider="custom-provider"`)
+				} else {
+					assert.Contains(args, `model_provider="openai"`)
+					assert.NotContains(args, `model_provider="custom-provider"`)
+				}
 				if tt.agentic {
 					assert.Contains(args, "--dangerously-bypass-approvals-and-sandbox")
 					assert.NotContains(args, "--ignore-user-config")

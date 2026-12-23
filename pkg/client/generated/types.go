@@ -3767,6 +3767,7 @@ type OverviewStats struct {
 	Queued   int64 `json:"queued"`
 	Rebased  int64 `json:"rebased"`
 	Running  int64 `json:"running"`
+	Skipped  int64 `json:"skipped"`
 	Total    int64 `json:"total"`
 }
 
@@ -5266,6 +5267,9 @@ type StructuredReviewCheckedFinding struct {
 	// Finding One finding in a structured review document.
 	Finding StructuredReviewFinding `json:"finding"`
 
+	// Labels Independent classifications of a kept finding.
+	Labels *StructuredReviewCheckedFinding_Labels `json:"labels,omitempty"`
+
 	// Outcome kept when the finding stayed in the review, or dropped when the checker refuted it and roborev removed it.
 	Outcome string `json:"outcome" validate:"required"`
 
@@ -5278,6 +5282,13 @@ func (s StructuredReviewCheckedFinding) Validate() error {
 	if v, ok := any(s.Finding).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Finding", err)
+		}
+	}
+	if s.Labels != nil {
+		if v, ok := any(s.Labels).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Labels", err)
+			}
 		}
 	}
 	if err := typesValidator.Var(s.Outcome, "required"); err != nil {
@@ -5297,6 +5308,36 @@ func (s StructuredReviewCheckedFinding) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+// StructuredReviewCheckedFinding_Labels Independent classifications of a kept finding.
+type StructuredReviewCheckedFinding_Labels []StructuredReviewCheckedFinding_Labels_Item
+
+func (s StructuredReviewCheckedFinding_Labels) Validate() error {
+	if s == nil {
+		return nil
+	}
+	var errors runtime.ValidationErrors
+	for i, item := range s {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type StructuredReviewCheckedFinding_Labels_Item struct {
+	Label  string `json:"label" validate:"required"`
+	Reason string `json:"reason" validate:"required"`
+}
+
+func (s StructuredReviewCheckedFinding_Labels_Item) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
 }
 
 // StructuredReviewDocument The canonical JSON review document. The Go package go.kenn.io/roborev/pkg/structuredreview decodes and renders it.

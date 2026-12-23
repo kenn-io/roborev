@@ -247,7 +247,8 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 
 	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
 	p.repoResolver.canonicalRepoFn = func(ctx context.Context, ghRepo, token string) (string, error) {
-		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL)
+		owner, _, _ := strings.Cut(ghRepo, "/")
+		return ghCanonicalRepo(ctx, ghRepo, token, p.repoResolver.baseURL, p.repoResolver.httpClientForOwner(owner))
 	}
 
 	return p
@@ -1891,6 +1892,13 @@ func (p *CIPoller) buildPanelOpts(ctx context.Context, in buildPanelOptsInput) (
 			return nil, storage.EnqueueOpts{}, fmt.Errorf("resolve CI checker reasoning: %w", err)
 		}
 		check = &ciCheckConfig{Model: in.cfg.CI.CheckModel, Reasoning: reasoning}
+		if config.ResolveCILabel(in.repoCfg, in.cfg) {
+			reasoning, err := config.NormalizeReasoning(in.cfg.CI.LabelReasoning)
+			if err != nil {
+				return nil, storage.EnqueueOpts{}, fmt.Errorf("resolve CI label reasoning: %w", err)
+			}
+			check.Label = &ciLabelConfig{Model: in.cfg.CI.LabelModel, Reasoning: reasoning}
+		}
 		if config.ResolveCIRewrite(in.repoCfg, in.cfg) {
 			check.Rewrite = true
 			check.PullRequest = prompt.PullRequestBlock(in.pullRequest)
@@ -2202,13 +2210,9 @@ func ensureCloneRemoteURL(ctx context.Context, path, ghRepo, rawBaseURL string) 
 	return nil
 }
 
-// ownerRepoFromURL extracts "owner/repo" from a GitHub remote URL.
+// ownerRepoFromURLForBase extracts "owner/repo" from a GitHub remote URL.
 // Handles HTTPS, SSH (scp-style), and ssh:// forms. Returns "" if
 // the URL doesn't point to the configured GitHub host.
-func ownerRepoFromURL(raw string) string {
-	return ownerRepoFromURLForBase(raw, "")
-}
-
 func ownerRepoFromURLForBase(raw, rawBaseURL string) string {
 	host, err := gitHostForBaseURL(rawBaseURL)
 	if err != nil {
@@ -2874,6 +2878,8 @@ func (p *CIPoller) finalizePanelRun(row *storage.CIPanel, members []storage.Batc
 		p.finalizePanelWithoutReview(row, "No review output")
 	case OutcomeGenuineGiveUp:
 		p.finalizePanelWithoutReview(row, "All reviews failed")
+	case OutcomeTooLarge:
+		p.finalizePanelWithoutReview(row, tooLargeStatus)
 	case OutcomeDeferTransient:
 		p.deferTransientPanel(row, attempt, out.LastErrorExcerpt)
 	case OutcomeDeferGenuine:
@@ -3122,8 +3128,13 @@ func (p *CIPoller) releasePanelClaim(id int64) {
 // It counts genuine member failures, not findings or synthesis failures.
 // Availability skips add a note without failing the status. Panels without
 // usable output are deferred or finalized by finalizePanelRun before posting.
+// tooLargeStatus is the commit status of a run whose every reviewer failed
+// because the change was too large for it to read.
+const tooLargeStatus = "Change too large for reviewers to read"
+
 func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string) {
-	realFailures, skippedTotal := requiredMemberFailures(toReviewResults(members))
+	results := toReviewResults(members)
+	realFailures, skippedTotal := requiredMemberFailures(results)
 
 	state = "success"
 	desc = "Review complete"
@@ -3131,20 +3142,32 @@ func panelCommitStatus(members []storage.BatchReviewResult) (state, desc string)
 	case realFailures > 0:
 		state = "failure"
 		desc = fmt.Sprintf("Review complete (%d/%d jobs failed)", realFailures, len(members))
+		if tooLarge := countRequiredTooLarge(results); tooLarge == realFailures {
+			desc = fmt.Sprintf("Review complete (%d/%d jobs could not read the whole change)", realFailures, len(members))
+		}
 	case skippedTotal > 0:
 		desc = fmt.Sprintf("Review complete (%d agent(s) skipped)", skippedTotal)
 	}
 	return state, desc
 }
 
-// supersedePriorPanels finishes cancellation of retired runs. With includeActive,
-// it also retires and cancels active runs for older heads before their replacement
-// enqueues. Mappings remain non-postable throttle memory, and failures remain
-// eligible for later polls. Current-head attempts retain their retry backoff.
-func (p *CIPoller) supersedePriorPanels(ghRepo string, prNumber int, newHeadSHA string, includeActive bool) error {
-	return p.supersedePriorPanelsContext(context.Background(), ghRepo, prNumber, newHeadSHA, includeActive)
+// countRequiredTooLarge counts required members that failed because the change
+// was too large for their agent to read.
+func countRequiredTooLarge(results []reviewpkg.ReviewResult) int {
+	n := 0
+	for _, r := range results {
+		if !r.AllowFailure && reviewpkg.IsTooLargeFailure(r) {
+			n++
+		}
+	}
+	return n
 }
 
+// supersedePriorPanelsContext finishes cancellation of retired runs. With
+// includeActive, it also retires and cancels active runs for older heads before
+// their replacement enqueues. Mappings remain non-postable throttle memory, and
+// failures remain eligible for later polls. Current-head attempts retain their
+// retry backoff.
 func (p *CIPoller) supersedePriorPanelsContext(ctx context.Context, ghRepo string, prNumber int, newHeadSHA string, includeActive bool) error {
 	rows, err := p.db.GetUnpostedPanelsForPR(ghRepo, prNumber)
 	if err != nil {
@@ -3944,13 +3967,6 @@ func (p *CIPoller) callBuildReviewPromptResult(ctx context.Context, repoPath, gi
 	)
 }
 
-// callBuildReviewPrompt preserves the prompt-only test and helper API while
-// the CI path also retains the rendered rubric digest.
-func (p *CIPoller) callBuildReviewPrompt(ctx context.Context, repoPath, gitRef string, repoID int64, contextCount int, agentName, reviewType, minSeverity, additionalContext string, pr prompt.PullRequest, repoCfg *config.RepoConfig, repoCfgRef string, cfg *config.Config) (string, error) {
-	result, err := p.callBuildReviewPromptResult(ctx, repoPath, gitRef, repoID, contextCount, agentName, reviewType, minSeverity, additionalContext, pr, repoCfg, repoCfgRef, cfg)
-	return result.Prompt, err
-}
-
 func (p *CIPoller) callPostPRComment(ghRepo string, prNumber int, body string) error {
 	if p.postPRCommentFn != nil {
 		return p.postPRCommentFn(ghRepo, prNumber, body)
@@ -4327,14 +4343,6 @@ func toReviewResult(
 	return result
 }
 
-func formatPanelPRComment(cfg reviewpkg.CommentConfig, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool) string {
-	return formatPanelPRCommentWithHead(cfg, review, verdict, members, includeCosts, "")
-}
-
-func formatPanelPRCommentWithHead(cfg reviewpkg.CommentConfig, review *storage.Review, verdict string, members []storage.BatchReviewResult, includeCosts bool, headSHA string) string {
-	return formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(cfg, review), review, verdict, members, includeCosts, headSHA)
-}
-
 func preparePanelReviewComment(cfg reviewpkg.CommentConfig, review *storage.Review) reviewpkg.PreparedComment {
 	result := reviewpkg.ReviewResult{Output: review.Output}
 	if len(review.StructuredOutput) > 0 {
@@ -4381,10 +4389,6 @@ func formatPreparedPanelPRCommentWithHead(prepared reviewpkg.PreparedComment, re
 }
 
 const panelCommentTruncSuffix = "\n\n...(truncated)"
-
-func appendPanelPRFooter(body string, review *storage.Review, members []storage.BatchReviewResult, includeCosts bool) string {
-	return appendPanelPRFooterWithNotice(body, nil, "", review, members, includeCosts)
-}
 
 func appendPanelPRFooterWithNotice(body string, foldAt *reviewpkg.CommentFold, notice string, review *storage.Review, members []storage.BatchReviewResult, includeCosts bool) string {
 	var footer string
@@ -4507,7 +4511,7 @@ func formatPanelReviewerCounts(members []storage.BatchReviewResult) []string {
 	for _, m := range members {
 		counts[formatPanelReviewerStatus(m)]++
 	}
-	statuses := []string{"done", "failed", "canceled", "skipped", "running", "queued", "unknown"}
+	statuses := []string{"done", "split", "failed", "too large", "canceled", "skipped", "running", "queued", "unknown"}
 	seen := make(map[string]struct{}, len(statuses))
 	parts := make([]string, 0, len(counts))
 	for _, status := range statuses {
@@ -4532,6 +4536,8 @@ func formatPanelReviewerCounts(members []storage.BatchReviewResult) []string {
 func formatPanelReviewerStatus(member storage.BatchReviewResult) string {
 	result := toReviewResult(member)
 	switch {
+	case isSplitMember(member.Status, member.SkipReason):
+		return "split"
 	case result.Skipped || result.Status == reviewpkg.ResultSkipped:
 		return "skipped"
 	case reviewpkg.IsQuotaFailure(result):
@@ -4542,6 +4548,8 @@ func formatPanelReviewerStatus(member storage.BatchReviewResult) string {
 		return "skipped"
 	case reviewpkg.IsNoVerdictFailure(result):
 		return "no verdict"
+	case reviewpkg.IsTooLargeFailure(result):
+		return "too large"
 	}
 	status := strings.TrimSpace(member.Status)
 	if status == "" {

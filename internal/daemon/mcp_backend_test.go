@@ -58,9 +58,7 @@ func seedCompletedReview(t *testing.T, db *storage.DB, repoPath string) *storage
 
 func TestMCPEndpointIsOffByDefault(t *testing.T) {
 	server, _ := newMCPTestServer(t, false)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, mcpserver.HTTPPath, nil)
-	w := httptest.NewRecorder()
-	server.httpServer.Handler.ServeHTTP(w, req)
+	w := serveHuma(t, server, http.MethodPost, mcpserver.HTTPPath, nil)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
@@ -537,9 +535,7 @@ func TestReviewBrowserURLsInAPIResponses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server.browserRuntime = tc.runtime
 			for _, path := range []string{"/api/jobs", "/api/jobs?id=1", "/api/review?job_id=1"} {
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
-				w := httptest.NewRecorder()
-				server.httpServer.Handler.ServeHTTP(w, req)
+				w := serveHuma(t, server, http.MethodGet, path, nil)
 				require.Equal(t, http.StatusOK, w.Code)
 				var out map[string]any
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))

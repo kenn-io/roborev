@@ -37,7 +37,7 @@ func TestPanelPRCommentFiltersStructuredFindingsWithoutChangingReview(t *testing
 		{Agent: "gemini", Status: "failed"},
 		{Agent: "codex", Status: "done", Output: "Found issues."},
 	}
-	comment := formatPanelPRCommentWithHead(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev, "F", members, false, "abc1234")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev), rev, "F", members, false, "abc1234")
 	assert := assert.New(t)
 	assert.Contains(comment, "### High\n\n- `worker.go:10`: State is lost.\n\n  **Fix:** Persist it.")
 	assert.NotContains(comment, "Reported by")
@@ -56,7 +56,7 @@ func TestPanelPRCommentFiltersProseWithoutChangingReview(t *testing.T) {
 		Output:      prose,
 		Job:         &storage.ReviewJob{MinSeverity: "low"},
 	}
-	comment := formatPanelPRCommentWithHead(reviewpkg.CommentConfig{MinSeverity: "high"}, rev, "F", nil, false, "abc1234")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "high"}, rev), rev, "F", nil, false, "abc1234")
 	assert.NotContains(t, comment, "Minor naming issue.")
 	assert.Contains(t, comment, "State is lost. Persist it.")
 	assert.Equal(t, prose, rev.Output)
@@ -130,6 +130,16 @@ func (h *ciPollerHarness) seedCIPanelRun(
 	panel, err := h.DB.GetCIPanelByPRSHA(ghRepo, pr, headSHA)
 	require.NoError(t, err)
 	return panel, synthJob, memberJobs
+}
+
+// postCompletedSynthesis delivers the synthesis job's review.completed event
+// and returns the one PR comment the poller posts for it.
+func (h *ciPollerHarness) postCompletedSynthesis(t *testing.T, synthID int64) string {
+	t.Helper()
+	comments := h.CaptureComments()
+	h.Poller.handleReviewCompleted(ciEvent(synthID, "review.completed"))
+	require.Len(t, *comments, 1)
+	return (*comments)[0].Body
 }
 
 // completeSynthesisWithReview drives the synthesis job to done with a stored
@@ -218,6 +228,36 @@ func TestPanelCommitStatus(t *testing.T) {
 					Error:                 "pi host disappeared",
 					PanelMemberConfigJSON: `{"allow_failure":true}`,
 				},
+			},
+			wantState: "success",
+			wantDesc:  "Review complete",
+		},
+		{
+			name: "too-large failures name the cause",
+			members: []storage.BatchReviewResult{
+				member("codex", "review", "done", ""),
+				member("codex", "review", "failed", reviewpkg.TooLargeErrorPrefix+"too big"),
+				member("codex", "security", "failed", reviewpkg.TooLargeErrorPrefix+"too big"),
+			},
+			wantState: "failure",
+			wantDesc:  "Review complete (2/3 jobs could not read the whole change)",
+		},
+		{
+			name: "too-large beside another failure stays generic",
+			members: []storage.BatchReviewResult{
+				member("codex", "review", "done", ""),
+				member("codex", "review", "failed", reviewpkg.TooLargeErrorPrefix+"too big"),
+				member("gemini", "security", "failed", "boom"),
+			},
+			wantState: "failure",
+			wantDesc:  "Review complete (2/3 jobs failed)",
+		},
+		{
+			name: "split member is not a failure",
+			members: []storage.BatchReviewResult{
+				{Agent: "codex", ReviewType: "review", Status: "skipped", SkipReason: splitReviewReason},
+				member("codex", "review", "done", ""),
+				member("codex", "review", "done", ""),
 			},
 			wantState: "success",
 			wantDesc:  "Review complete",
@@ -374,17 +414,13 @@ func TestSynthesisCompletedReportsMemberExecutionStatus(t *testing.T) {
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			comments := h.CaptureComments()
 			statuses := h.CaptureCommitStatuses()
 			headSHA := fmt.Sprintf("status-%d", i)
 
 			_, synth, _ := h.seedCIPanelRun(t, "acme/api", 100+i, headSHA, "base.."+headSHA, tc.members)
 			h.completeSynthesisWithReview(t, synth.ID, "## Combined findings\nMember finding")
 
-			h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-			require.Len(t, *comments, 1, "synthesis result posts once")
-			assert.Contains(t, (*comments)[0].Body, "Member finding")
+			assert.Contains(t, h.postCompletedSynthesis(t, synth.ID), "Member finding")
 			require.Len(t, *statuses, 1, "posting sets one commit status")
 			assert.Equal(t, headSHA, (*statuses)[0].SHA)
 			assert.Equal(t, tc.wantState, (*statuses)[0].State)
@@ -524,57 +560,42 @@ func TestPanelClosedPRPostsNothing(t *testing.T) {
 	assert.False(reviewed, "same-HEAD reopen must be reviewable")
 }
 
-func TestPanelStalePRHeadPostsNothing(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
+func TestPanelUndeliverableTargetPostsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name, targetHead, repoIdentity, reason string
+	}{
+		{"stale head", "new-headsha", "", "stale_head"},
+		{"repo identity mismatch", "headsha", "https://github.com/other/private.git", "repo_mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			comments := h.CaptureComments()
+			statuses := h.CaptureCommitStatuses()
 
-	const reviewedHead = "headsha-stale"
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{Open: true, HeadSHA: "new-headsha"}, nil
+			const reviewedHead = "headsha"
+			h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+				return panelPostTarget{Open: true, HeadSHA: tc.targetHead}, nil
+			}
+			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 18, reviewedHead, "base.."+reviewedHead,
+				[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Private finding"}})
+			if tc.repoIdentity != "" {
+				require.NoError(t, h.DB.SetRepoIdentity(h.Repo.ID, tc.repoIdentity))
+			}
+			h.completeSynthesisWithReview(t, synth.ID, "## Combined\nprivate finding")
+
+			h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
+			assertPanelRetireReason(t, h.DB, panel.ID, tc.reason)
+
+			assert.Empty(*comments, "must not post a PR comment")
+			assert.Empty(*statuses, "must not set commit status")
+			assert.False(h.panelPostedAt(t, panel.ID), "panel is not marked posted")
+			assert.True(h.panelRetiredAt(t, panel.ID), "panel is retired")
+			attempt, err := h.DB.GetReviewAttempt("acme/api", 18, reviewedHead)
+			require.NoError(t, err)
+			assert.Nil(attempt, "panel deletes its attempt row")
+		})
 	}
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 18, reviewedHead, "base.."+reviewedHead,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Stale finding"}})
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nstale finding")
-
-	h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-	assertPanelRetireReason(t, h.DB, panel.ID, "stale_head")
-
-	assert.Empty(*comments, "stale-head panel must not post a PR comment")
-	assert.Empty(*statuses, "stale-head panel must not set commit status")
-	assert.False(h.panelPostedAt(t, panel.ID), "stale-head panel is not marked posted")
-	assert.True(h.panelRetiredAt(t, panel.ID), "stale-head panel is retired")
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 18, reviewedHead)
-	require.NoError(t, err)
-	assert.Nil(attempt, "stale-head panel deletes its attempt row")
-}
-
-func TestPanelRepoIdentityMismatchPostsNothing(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
-
-	const headSHA = "headsha-mismatch"
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{Open: true, HeadSHA: headSHA}, nil
-	}
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 19, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Private finding"}})
-	require.NoError(t, h.DB.SetRepoIdentity(h.Repo.ID, "https://github.com/other/private.git"))
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nprivate finding")
-
-	h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-	assertPanelRetireReason(t, h.DB, panel.ID, "repo_mismatch")
-
-	assert.Empty(*comments, "repo mismatch must not post a PR comment")
-	assert.Empty(*statuses, "repo mismatch must not set commit status")
-	assert.False(h.panelPostedAt(t, panel.ID), "repo mismatch panel is not marked posted")
-	assert.True(h.panelRetiredAt(t, panel.ID), "repo mismatch panel is retired")
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 19, headSHA)
-	require.NoError(t, err)
-	assert.Nil(attempt, "repo mismatch deletes its attempt row")
 }
 
 func TestPanelRefusedCommentAbandons(t *testing.T) {
@@ -663,84 +684,65 @@ func TestPanelTransientPostErrorReleasesClaim(t *testing.T) {
 	}
 }
 
-// TestPanelPermanentPostErrorAbandons covers inaccessible repos and PRs.
+// TestPanelPermanentPostErrorAbandons covers inaccessible repos and PRs, both
+// when posting the comment and during target validation before it: the panel
+// is abandoned instead of releasing the claim for endless retry.
 func TestPanelPermanentPostErrorAbandons(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	statuses := h.CaptureCommitStatuses()
-	h.Poller.postPRCommentFn = func(string, int, string) error {
-		return &googlegithub.ErrorResponse{
-			Response: &http.Response{StatusCode: http.StatusNotFound},
-			Message:  "Not Found",
-		}
+	for _, tc := range []struct {
+		name    string
+		install func(*CIPoller)
+	}{
+		{"comment post", func(p *CIPoller) {
+			p.postPRCommentFn = func(string, int, string) error {
+				return &googlegithub.ErrorResponse{
+					Response: &http.Response{StatusCode: http.StatusNotFound},
+					Message:  "Not Found",
+				}
+			}
+		}},
+		{"target preflight", func(p *CIPoller) {
+			p.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
+				return panelPostTarget{}, &googlegithub.ErrorResponse{
+					Response: &http.Response{StatusCode: http.StatusForbidden},
+					Message:  "Resource not accessible by integration",
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			comments := h.CaptureComments()
+			statuses := h.CaptureCommitStatuses()
+			tc.install(h.Poller)
+
+			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 8, "headsha444", "base..headsha444",
+				[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "private finding"}})
+			h.completeSynthesisWithReview(t, synth.ID, "## Combined\nprivate finding")
+
+			h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
+
+			assert.Empty(*comments, "permanent failure must not post a PR comment")
+			require.NotEmpty(t, *statuses, "error status set on permanent failure")
+			assert.Equal("error", (*statuses)[len(*statuses)-1].State, "permanent error status")
+			assert.True(h.panelPostedAt(t, panel.ID), "permanent error abandons (posted_at set)")
+			attempt, err := h.DB.GetReviewAttempt("acme/api", 8, "headsha444")
+			require.NoError(t, err)
+			require.NotNil(t, attempt)
+			assert.Equal("done", attempt.State, "permanent error marks attempt terminal")
+
+			got, err := h.DB.GetCIPanelByPRSHA("acme/api", 8, "headsha444")
+			require.NoError(t, err)
+			require.NotNil(t, got.Outcome)
+			assert.Equal(storage.PanelOutcomeAbandoned, *got.Outcome)
+
+			// posted_at is set, so the CAS (posted_at IS NULL) bars any retry even
+			// though the claim is intentionally left in place.
+			won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
+			require.NoError(t, err)
+			assert.False(won, "abandoned panel cannot be reclaimed for posting")
+		})
 	}
-
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 8, "headsha444", "base..headsha444",
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "F"}})
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nfindings")
-
-	h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-	require.NotEmpty(t, *statuses, "error status set on permanent failure")
-	assert.Equal("error", (*statuses)[len(*statuses)-1].State, "permanent error status")
-	assert.True(h.panelPostedAt(t, panel.ID), "permanent error abandons (posted_at set)")
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 8, "headsha444")
-	require.NoError(t, err)
-	require.NotNil(t, attempt)
-	assert.Equal("done", attempt.State, "permanent error marks attempt terminal")
-
-	got, err := h.DB.GetCIPanelByPRSHA("acme/api", 8, "headsha444")
-	require.NoError(t, err)
-	require.NotNil(t, got.Outcome)
-	assert.Equal(storage.PanelOutcomeAbandoned, *got.Outcome)
-
-	// posted_at is set, so the CAS (posted_at IS NULL) bars any retry even though
-	// the claim is intentionally left in place.
-	won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
-	require.NoError(t, err)
-	assert.False(won, "abandoned panel cannot be reclaimed for posting")
-}
-
-// TestPanelPermanentPreflightErrorAbandons covers the permanent-GitHub-error
-// path before posting: an inaccessible repo/PR during target validation must
-// abandon the panel instead of releasing the claim for endless retry.
-func TestPanelPermanentPreflightErrorAbandons(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
-	h.Poller.prPostTargetFn = func(context.Context, string, int) (panelPostTarget, error) {
-		return panelPostTarget{}, &googlegithub.ErrorResponse{
-			Response: &http.Response{StatusCode: http.StatusForbidden},
-			Message:  "Resource not accessible by integration",
-		}
-	}
-
-	const headSHA = "headsha-preflight"
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "private finding"}})
-	h.completeSynthesisWithReview(t, synth.ID, "## Combined\nprivate finding")
-
-	h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-	assert.Empty(*comments, "permanent preflight failure must not post a PR comment")
-	require.NotEmpty(t, *statuses, "error status set on permanent preflight failure")
-	assert.Equal("error", (*statuses)[len(*statuses)-1].State, "permanent preflight status")
-	assert.True(h.panelPostedAt(t, panel.ID), "permanent preflight error abandons (posted_at set)")
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 20, headSHA)
-	require.NoError(t, err)
-	require.NotNil(t, attempt)
-	assert.Equal("done", attempt.State, "permanent preflight error marks attempt terminal")
-
-	got, err := h.DB.GetCIPanelByPRSHA("acme/api", 20, headSHA)
-	require.NoError(t, err)
-	require.NotNil(t, got.Outcome)
-	assert.Equal(storage.PanelOutcomeAbandoned, *got.Outcome)
-
-	won, err := h.DB.ClaimPanelForPosting(panel.ID, panelPostingStaleWindow)
-	require.NoError(t, err)
-	assert.False(won, "abandoned panel cannot be reclaimed for posting")
 }
 
 // TestPanelWrapperNoDoubleHeader checks that JSON-backed synthesis output
@@ -750,29 +752,21 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("plain output gets one header", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 9, "headsha555", "base..headsha555",
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "x"}})
 		h.completeSynthesisWithReview(t, synth.ID, "Consolidated review body without a header.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Equal(t, 1, strings.Count(body, "## roborev:"), "exactly one roborev header")
 	})
 
 	t.Run("plain output is not collapsed", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 13, "headsha888", "base..headsha888",
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "x"}})
 		h.completeSynthesisWithReview(t, synth.ID, "Panel review fanout needs fixes before merge.\n\n## Review Findings\n\n- Medium finding")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.NotContains(t, body, "<details>", "panel synthesis findings should be visible by default")
 		assert.NotContains(t, body, "<summary>Review findings</summary>", "panel synthesis findings should not be hidden behind a disclosure")
 		assert.Contains(t, body, "Panel review fanout needs fixes before merge.")
@@ -781,22 +775,17 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("stored verdict controls plain output", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 24, "headsha999", "base..headsha999",
 			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "x"}})
 		h.completeSynthesisWithReview(t, synth.ID, `{"schema_version":2,"summary":"No issues found in the summary.","verdict":"fail","findings":[{"severity":"high","problem":"- High finding","fix":"Correct the issue.","location":null,"sources":[1]}],"source_labels":["test"]}`)
 		_, err := h.DB.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = 0 WHERE job_id = ?`, synth.ID)
 		require.NoError(t, err)
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		assert.Contains(t, (*comments)[0].Body, "- High finding")
+		assert.Contains(t, h.postCompletedSynthesis(t, synth.ID), "- High finding")
 	})
 
 	t.Run("plain output footer includes reviewer summary", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		const headSHA = "9999999cccccc"
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 14, headSHA, "base.."+headSHA,
 			[]jobSpec{
@@ -805,10 +794,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 			})
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "## roborev: Combined Review (`"+git.ShortSHA(headSHA)+"`)")
 		assert.Contains(t, body, "Reviewers: codex, codex (security)")
 		assert.Contains(t, body, "Synthesis: test")
@@ -823,7 +809,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("clean synthesis body gets one panel footer", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		const headSHA = "b00cdbf1234567"
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 22, headSHA, "base.."+headSHA,
 			[]jobSpec{
@@ -832,10 +817,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 			})
 		h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "## roborev: Combined Review (`"+git.ShortSHA(headSHA)+"`)")
 		assert.Contains(t, body, "No issues found.")
 		assert.NotContains(t, body, "Synthesized from", "persisted synthesis output is body-only")
@@ -847,7 +829,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("public footer omits reviewer role names", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		const headSHA = "5ec0fed1234567"
 		_, synth, members := h.seedCIPanelRun(t, "acme/api", 23, headSHA, "base.."+headSHA,
 			[]jobSpec{
@@ -862,10 +843,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 		require.NoError(t, err)
 		h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "No issues found.")
 		assert.Contains(t, body, "Reviewers: codex, codex (security)")
 		assert.NotContains(t, body, "ci_default_security")
@@ -877,7 +855,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("footer uses synthesis review agent", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		const headSHA = "facefeed1234567"
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, headSHA, "base.."+headSHA,
 			[]jobSpec{{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"}})
@@ -885,73 +862,51 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 		require.NoError(t, err)
 		h.markJobDoneWithReview(t, synth.ID, "claude-code", "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "Synthesis: claude-code")
 		assert.NotContains(t, body, "Synthesis: codex")
 	})
 
-	t.Run("plain output footer hides cost by default", func(t *testing.T) {
-		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
-		_, synth, members := h.seedCIPanelRun(t, "acme/api", 18, "headsha3333", "base..headsha3333",
-			[]jobSpec{
-				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
-				{Agent: "codex", ReviewType: "security", Status: "done", Output: "y"},
-			})
-		setJobTiming(t, h.DB, members[0].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:04:32Z")
-		setJobTiming(t, h.DB, members[1].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:02:08Z")
-		setJobTiming(t, h.DB, synth.ID, "2026-06-01T18:04:40Z", "2026-06-01T18:04:58Z")
-		seedJobCost(t, h.DB, members[0].ID, `{"cost_usd":0.11,"has_cost":true}`)
-		seedJobCost(t, h.DB, members[1].ID, `{"cost_usd":0.06,"has_cost":true}`)
-		seedJobCost(t, h.DB, synth.ID, `{"cost_usd":0.03,"has_cost":true}`)
-		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
+	for _, tc := range []struct {
+		name             string
+		includeCosts     bool
+		pr               int
+		synthesis, total string
+	}{
+		{"plain output footer hides cost by default", false, 18, "Synthesis: test, 18s", "Total: 6m58s"},
+		{"plain output footer includes runtime and cost when enabled", true, 16, "Synthesis: test, 18s, ~$0.03", "Total: 6m58s, ~$0.20"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.Cfg.CI.IncludeCosts = tc.includeCosts
+			headSHA := fmt.Sprintf("headsha%d", tc.pr)
+			_, synth, members := h.seedCIPanelRun(t, "acme/api", tc.pr, headSHA, "base.."+headSHA,
+				[]jobSpec{
+					{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
+					{Agent: "codex", ReviewType: "security", Status: "done", Output: "y"},
+				})
+			setJobTiming(t, h.DB, members[0].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:04:32Z")
+			setJobTiming(t, h.DB, members[1].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:02:08Z")
+			setJobTiming(t, h.DB, synth.ID, "2026-06-01T18:04:40Z", "2026-06-01T18:04:58Z")
+			seedJobCost(t, h.DB, members[0].ID, `{"cost_usd":0.11,"has_cost":true}`)
+			seedJobCost(t, h.DB, members[1].ID, `{"cost_usd":0.06,"has_cost":true}`)
+			seedJobCost(t, h.DB, synth.ID, `{"cost_usd":0.03,"has_cost":true}`)
+			h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
-		assert.Contains(t, body, "Reviewers: codex, codex (security)")
-		assert.Contains(t, body, "Synthesis: test, 18s")
-		assert.Contains(t, body, "Total: 6m58s")
-		assert.NotContains(t, body, "~$")
-		assert.NotContains(t, body, "cost partial")
-		assert.NotContains(t, body, "codex/default")
-		assert.NotContains(t, body, "codex/security")
-	})
-
-	t.Run("plain output footer includes runtime and cost when enabled", func(t *testing.T) {
-		h.Cfg.CI.IncludeCosts = true
-		comments := h.CaptureComments()
-		_, synth, members := h.seedCIPanelRun(t, "acme/api", 16, "headsha1111", "base..headsha1111",
-			[]jobSpec{
-				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
-				{Agent: "codex", ReviewType: "security", Status: "done", Output: "y"},
-			})
-		setJobTiming(t, h.DB, members[0].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:04:32Z")
-		setJobTiming(t, h.DB, members[1].ID, "2026-06-01T18:00:00Z", "2026-06-01T18:02:08Z")
-		setJobTiming(t, h.DB, synth.ID, "2026-06-01T18:04:40Z", "2026-06-01T18:04:58Z")
-		seedJobCost(t, h.DB, members[0].ID, `{"cost_usd":0.11,"has_cost":true}`)
-		seedJobCost(t, h.DB, members[1].ID, `{"cost_usd":0.06,"has_cost":true}`)
-		seedJobCost(t, h.DB, synth.ID, `{"cost_usd":0.03,"has_cost":true}`)
-		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
-
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
-		assert.Contains(t, body, "Reviewers: codex, codex (security)")
-		assert.Contains(t, body, "Synthesis: test, 18s, ~$0.03")
-		assert.Contains(t, body, "Total: 6m58s, ~$0.20")
-		assert.NotContains(t, body, "codex/default")
-		assert.NotContains(t, body, "codex/security")
-	})
+			body := h.postCompletedSynthesis(t, synth.ID)
+			assert.Contains(t, body, "Reviewers: codex, codex (security)")
+			assert.Contains(t, body, tc.synthesis)
+			assert.Contains(t, body, tc.total)
+			assert.NotContains(t, body, "codex/default")
+			assert.NotContains(t, body, "codex/security")
+			if !tc.includeCosts {
+				assert.NotContains(t, body, "~$")
+				assert.NotContains(t, body, "cost partial")
+			}
+		})
+	}
 
 	t.Run("plain output footer shows partial cost when enabled", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = true
-		comments := h.CaptureComments()
 		_, synth, members := h.seedCIPanelRun(t, "acme/api", 17, "headsha2222", "base..headsha2222",
 			[]jobSpec{
 				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
@@ -962,10 +917,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 		seedJobCost(t, h.DB, members[0].ID, `{"cost_usd":0.11,"has_cost":true}`)
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "Reviewers: codex; 1 canceled")
 		assert.Contains(t, body, "Total: 5m46s, cost partial ~$0.11")
 		assert.NotContains(t, body, "codex/default")
@@ -974,7 +926,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("plain output footer includes failed and canceled members", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 15, "headsha000", "base..headsha000",
 			[]jobSpec{
 				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
@@ -983,10 +934,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 			})
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "Reviewers: codex; 1 failed, 1 canceled")
 		assert.NotContains(t, body, "codex/default")
 		assert.NotContains(t, body, "claude/security")
@@ -995,7 +943,6 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 
 	t.Run("plain output footer counts quota timeout and outage members as skipped", func(t *testing.T) {
 		h.Cfg.CI.IncludeCosts = false
-		comments := h.CaptureComments()
 		_, synth, _ := h.seedCIPanelRun(t, "acme/api", 24, "headsha4444", "base..headsha4444",
 			[]jobSpec{
 				{Agent: "codex", ReviewType: "default", Status: "done", Output: "x"},
@@ -1005,10 +952,7 @@ func TestPanelWrapperNoDoubleHeader(t *testing.T) {
 			})
 		h.completeSynthesisWithReview(t, synth.ID, "Medium issue found.")
 
-		h.Poller.handleReviewCompleted(ciEvent(synth.ID, "review.completed"))
-
-		require.Len(t, *comments, 1)
-		body := (*comments)[0].Body
+		body := h.postCompletedSynthesis(t, synth.ID)
 		assert.Contains(t, body, "Reviewers: codex; 3 skipped")
 		assert.NotContains(t, body, "1 failed")
 		assert.NotContains(t, body, "1 canceled")
@@ -1072,112 +1016,49 @@ func (h *ciPollerHarness) panelRetiredAt(t *testing.T, id int64) bool {
 	return retiredAt != nil
 }
 
-// TestPostPanelRunDefersTransient covers the non-blocking transient policy: an
-// all-transient panel (no member succeeded; every failure is a provider outage)
-// posts NO comment, sets a pending status, defers the attempt, and retires the
-// panel run so a later sweep re-enqueues — never a terminal "Review Failed".
-func TestPostPanelRunDefersTransient(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
+// TestPostPanelRunDefers covers member failures that schedule another attempt
+// instead of posting: the status stays pending and the panel is retired.
+func TestPostPanelRunDefers(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, memberErr, wantClass string
+		wantGenuineStreak                 int
+	}{
+		{"transient", "test", reviewpkg.OutageErrorPrefix + "429 Too Many Requests", "transient", 0},
+		{"quota only", "codex", reviewpkg.QuotaErrorPrefix + "agent codex quota cooldown active", "transient", 0},
+		{"genuine", "test", "bad model config", "genuine", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			comments := h.CaptureComments()
+			statuses := h.CaptureCommitStatuses()
 
-	const headSHA = "transient1234567"
-	created, err := h.DB.ReserveReviewAttempt("acme/api", 80, headSHA, time.Now())
-	require.NoError(t, err)
-	require.True(t, created, "attempt row reserved")
+			const headSHA = "deferred1234567"
+			created, err := h.DB.ReserveReviewAttempt("acme/api", 80, headSHA, time.Now())
+			require.NoError(t, err)
+			require.True(t, created, "attempt row reserved")
+			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 80, headSHA, "base.."+headSHA,
+				[]jobSpec{{Agent: tc.agent, ReviewType: "review", Status: "failed", Error: tc.memberErr}})
+			h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
 
-	outage := reviewpkg.OutageErrorPrefix + "429 Too Many Requests"
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 80, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: outage}})
-	h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
+			h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
+			assertPanelRetireReason(t, h.DB, panel.ID, "deferred_retry")
 
-	h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
-	assertPanelRetireReason(t, h.DB, panel.ID, "deferred_retry")
+			assert.Empty(*comments, "a deferred panel posts no comment")
+			require.Len(t, *statuses, 1)
+			assert.Equal("pending", (*statuses)[0].State, "a deferred panel is pending, never failure")
+			assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
+			assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired from the active set")
 
-	assert.Empty(*comments, "transient defer must not post a comment")
-	require.Len(t, *statuses, 1, "transient defer sets exactly one status")
-	assert.Equal("pending", (*statuses)[0].State, "transient defer status is pending, never failure")
-	assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
-	assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired (removed from active set)")
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 80, headSHA)
-	require.NoError(t, err)
-	require.NotNil(t, attempt)
-	assert.Equal("deferred", attempt.State, "attempt deferred for retry")
-	assert.Equal("transient", attempt.LastErrorClass, "deferral records the transient class")
-	assert.Equal(0, attempt.ConsecutiveGenuineAttempts, "transient defer does not bump the genuine streak")
-	assert.NotNil(attempt.NextAttemptAt, "transient defer schedules a next attempt")
-}
-
-// TestPostPanelRunDefersQuotaOnly covers the agent-unavailable policy: when
-// every member is skipped because the configured agent is quota/session limited,
-// the panel is deferred for the retry sweep instead of posting an all-skipped
-// result and marking the HEAD terminal.
-func TestPostPanelRunDefersQuotaOnly(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
-
-	const headSHA = "quotaonly123456"
-	created, err := h.DB.ReserveReviewAttempt("acme/api", 86, headSHA, time.Now())
-	require.NoError(t, err)
-	require.True(t, created, "attempt row reserved")
-
-	quota := reviewpkg.QuotaErrorPrefix + "agent codex quota cooldown active"
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 86, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "codex", ReviewType: "review", Status: "failed", Error: quota}})
-	h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
-
-	h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
-
-	assert.Empty(*comments, "quota-only defer must not post a comment")
-	require.Len(t, *statuses, 1, "quota-only defer sets exactly one status")
-	assert.Equal("pending", (*statuses)[0].State, "quota-only defer status is pending")
-	assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
-	assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired for retry")
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 86, headSHA)
-	require.NoError(t, err)
-	require.NotNil(t, attempt)
-	assert.Equal("deferred", attempt.State)
-	assert.Equal("transient", attempt.LastErrorClass)
-	assert.Equal(0, attempt.ConsecutiveGenuineAttempts)
-	assert.NotNil(attempt.NextAttemptAt, "quota-only defer schedules a next attempt")
-}
-
-// TestPostPanelRunDefersGenuine covers the genuine-failure defer: a genuine
-// failure below the give-up cap posts nothing, sets pending, bumps the
-// consecutive-genuine streak, and retires the run.
-func TestPostPanelRunDefersGenuine(t *testing.T) {
-	assert := assert.New(t)
-	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
-	comments := h.CaptureComments()
-	statuses := h.CaptureCommitStatuses()
-
-	const headSHA = "genuine12345678"
-	_, err := h.DB.ReserveReviewAttempt("acme/api", 81, headSHA, time.Now())
-	require.NoError(t, err)
-
-	panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 81, headSHA, "base.."+headSHA,
-		[]jobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "bad model config"}})
-	h.markJobFailed(t, synth.ID, "synthesis released after all members failed")
-
-	h.Poller.handleReviewFailed(ciEvent(synth.ID, "review.failed"))
-	assertPanelRetireReason(t, h.DB, panel.ID, "deferred_retry")
-
-	assert.Empty(*comments, "genuine defer must not post a comment")
-	require.Len(t, *statuses, 1)
-	assert.Equal("pending", (*statuses)[0].State, "genuine defer status is pending")
-	assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired")
-
-	attempt, err := h.DB.GetReviewAttempt("acme/api", 81, headSHA)
-	require.NoError(t, err)
-	require.NotNil(t, attempt)
-	assert.Equal("deferred", attempt.State)
-	assert.Equal("genuine", attempt.LastErrorClass)
-	assert.Equal(1, attempt.ConsecutiveGenuineAttempts, "genuine defer bumps the streak")
+			attempt, err := h.DB.GetReviewAttempt("acme/api", 80, headSHA)
+			require.NoError(t, err)
+			require.NotNil(t, attempt)
+			assert.Equal("deferred", attempt.State)
+			assert.Equal(tc.wantClass, attempt.LastErrorClass)
+			assert.Equal(tc.wantGenuineStreak, attempt.ConsecutiveGenuineAttempts)
+			assert.NotNil(attempt.NextAttemptAt, "deferral schedules a next attempt")
+		})
+	}
 }
 
 // Once genuine retries are exhausted, finalize with an error and no comment.

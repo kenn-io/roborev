@@ -281,14 +281,14 @@ func (c CostConfig) ResolvedTimeout() time.Duration {
 // Config holds the daemon configuration
 type Config struct {
 	// project holds the remote-specific defaults selected by ForRepo.
-	project                   ProjectConfig
-	daemonErrs                []error
-	resolvedAuthKey           string
-	legacyAPIKeyEnv           string
-	legacyAPIKeyEnvNote       string
-	legacyAPIKeyEnvRaw        any
-	hasLegacyInvalidAPIKeyEnv bool
-	deprecationWarnings       []string
+	project                       ProjectConfig
+	daemonErrs                    []error
+	resolvedAuthKey               string
+	legacyEmbeddingsEnvName       string
+	legacyEmbeddingsEnvNote       string
+	legacyEmbeddingsEnvRaw        any
+	hasInvalidLegacyEmbeddingsEnv bool
+	deprecationWarnings           []string
 
 	Projects                   map[string]ProjectConfig        `toml:"projects"`
 	AuthKey                    string                          `toml:"auth_key" json:"-" sensitive:"true" comment:"Shared daemon key (64 lowercase hex characters). Takes precedence over auth_key_file, then ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE. Requires daemon restart."`
@@ -838,6 +838,7 @@ func (c *Config) Validate() (err error) {
 	}
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
+		{key: "ci.label_reasoning", value: c.CI.LabelReasoning},
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
 		{key: "review_reasoning", value: c.ReviewReasoning},
 		{key: "refine_reasoning", value: c.RefineReasoning},
@@ -1334,7 +1335,7 @@ func (c *Config) DeprecationWarnings() []string {
 // deprecated api_key_env key, returning the promoted env var name or a note when
 // the legacy value had no usable variable name.
 func (c *Config) SearchEmbeddingsLegacyAPIKeyEnv() (envName, invalidNote string) {
-	return c.legacyAPIKeyEnv, c.legacyAPIKeyEnvNote
+	return c.legacyEmbeddingsEnvName, c.legacyEmbeddingsEnvNote
 }
 
 func applyDaemonSections(c *Config) []error {
@@ -1647,16 +1648,16 @@ func (c *Config) migrateSearchEmbeddingsAPIKeyEnv(path string, md toml.MetaData)
 		)
 		if !hasExplicitAPIKey && c.Search.Embeddings != nil && c.Search.Embeddings.APIKey.IsZero() {
 			c.Search.Embeddings.APIKey = secretref.Ref{Env: envName}
-			c.legacyAPIKeyEnv = envName
+			c.legacyEmbeddingsEnvName = envName
 		}
 		return nil
 	}
 	const note = `search.embeddings.api_key_env is deprecated and has no valid variable name; set api_key = { env = "NAME" }`
 	c.deprecationWarnings = append(c.deprecationWarnings, note)
 	if !hasExplicitAPIKey {
-		c.legacyAPIKeyEnvNote = note
-		c.legacyAPIKeyEnvRaw = rawVal
-		c.hasLegacyInvalidAPIKeyEnv = true
+		c.legacyEmbeddingsEnvNote = note
+		c.legacyEmbeddingsEnvRaw = rawVal
+		c.hasInvalidLegacyEmbeddingsEnv = true
 	}
 	return nil
 }
@@ -1690,6 +1691,12 @@ func RepoConfigPathCtx(ctx context.Context, repoPath string) string {
 		return local
 	}
 	if info, err := os.Stat(filepath.Join(repoPath, ".git")); err == nil && info.IsDir() {
+		return local
+	}
+	// Git cannot run in a missing directory, so the lookup below would fail
+	// and fall back to local anyway. Skip the subprocesses. An empty path is
+	// excluded because git runs in the current directory for it.
+	if _, err := os.Stat(repoPath); err != nil && repoPath != "" {
 		return local
 	}
 
@@ -1737,7 +1744,12 @@ func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig
 	if err != nil {
 		return nil, nil, err
 	}
+	return parseRepoConfig(data)
+}
 
+// parseRepoConfig decodes and validates repository config file contents. It
+// depends on nothing but data, so equal bytes always give an equal result.
+func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 	raw := make(map[string]any)
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return nil, nil, err
@@ -1794,7 +1806,7 @@ func validateRepoConfigScope(md toml.MetaData) error {
 			"goal_review.kata_gate",
 		)
 	}
-	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir"} {
+	for _, key := range []string{"check_model", "check_reasoning", "check_log_dir", "label_model", "label_reasoning"} {
 		if md.IsDefined("ci", key) {
 			return fmt.Errorf(
 				"repository config key %q is global-only; move it to ~/.roborev/config.toml",
@@ -1930,13 +1942,6 @@ func parsePostCommitQuietPeriod(value string) (time.Duration, error) {
 	return period, nil
 }
 
-// ResolveReuseReviewSession returns whether reviews should try to resume a
-// prior session from the same branch. Priority: repo > global > default false.
-func ResolveReuseReviewSession(repoPath string, globalCfg *Config) bool {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	return ResolveReuseReviewSessionFromConfig(repoCfg, globalCfg)
-}
-
 // ResolveReuseReviewSessionFromConfig is the config-taking core used by
 // experiment-aware enqueue paths.
 func ResolveReuseReviewSessionFromConfig(repoCfg *RepoConfig, globalCfg *Config) bool {
@@ -1965,15 +1970,6 @@ func ResolveIgnoreCodexReviewUserConfig(_ string, globalCfg *Config) bool {
 		return globalCfg.Agent.Codex.IgnoreReviewUserConfig
 	}
 	return true
-}
-
-// ResolveReuseReviewSessionLookback returns how many recent reusable-session
-// candidates should be considered. Priority: repo > global > default unlimited.
-// Non-positive values disable the cap.
-func ResolveReuseReviewSessionLookback(repoPath string, globalCfg *Config) int {
-	repoCfg, _ := LoadRepoConfig(repoPath)
-	rawRepo, _ := LoadRawRepo(repoPath)
-	return ResolveReuseReviewSessionLookbackFromConfig(repoCfg, rawRepo, globalCfg)
 }
 
 // ResolveReuseReviewSessionLookbackFromConfig preserves explicit zero values
@@ -2161,25 +2157,8 @@ func resolveNormalized(
 	return defaultVal, nil
 }
 
-// ResolveAgent determines which agent to use based on config priority:
-// 1. Explicit agent parameter (if non-empty)
-// 2. Per-repo config
-// 3. Global config
-// 4. Default ("codex")
-func ResolveAgent(explicit string, repoPath string, globalCfg *Config) string {
-	var repoVal string
-	if repoCfg, err := LoadRepoConfig(repoPath); err == nil && repoCfg != nil {
-		repoVal = repoCfg.Agent
-	}
-	var globalVal string
-	if globalCfg != nil {
-		globalVal = globalCfg.DefaultAgent
-	}
-	return resolve("codex", explicit, repoVal, globalVal)
-}
-
-// ResolveAgentFromConfig is the config-taking core of ResolveAgent: it resolves
-// entirely from the passed repoCfg and globalCfg, never reading the working tree.
+// ResolveAgentFromConfig resolves the agent from the passed repoCfg and
+// globalCfg, never reading the working tree.
 func ResolveAgentFromConfig(explicit string, repoCfg *RepoConfig, globalCfg *Config) string {
 	if value, ok := experimentOverlayString(repoCfg, "agent"); ok {
 		return resolve("codex", explicit, value)
@@ -2487,22 +2466,8 @@ func GetDisplayName(repoPath string, globalCfg *Config) string {
 	return ""
 }
 
-// ResolveModel determines which model to use based on config priority:
-// 1. Explicit model parameter (if non-empty)
-// 2. Per-repo config (model in .roborev.toml)
-// 3. Global config (default_model in config.toml)
-// 4. Default (empty string, agent uses its default)
-func ResolveModel(explicit string, repoPath string, globalCfg *Config) string {
-	repoCfg, err := LoadRepoConfig(repoPath)
-	if err != nil {
-		repoCfg = nil
-	}
-	return ResolveModelFromConfig(explicit, repoCfg, globalCfg)
-}
-
-// ResolveModelFromConfig is the config-taking core of ResolveModel: it
-// resolves entirely from the passed repoCfg and globalCfg, never reading the
-// working tree.
+// ResolveModelFromConfig resolves the model from the passed repoCfg and
+// globalCfg, never reading the working tree.
 func ResolveModelFromConfig(explicit string, repoCfg *RepoConfig, globalCfg *Config) string {
 	if value, ok := experimentOverlayString(repoCfg, "model"); ok {
 		return resolve("", strings.TrimSpace(explicit), value)
@@ -2758,7 +2723,7 @@ func SaveGlobalTo(path string, cfg *Config) error {
 }
 
 func preserveLegacyEmbeddingAPIKeyEnvTOML(data []byte, cfg *Config) ([]byte, error) {
-	if !cfg.hasLegacyInvalidAPIKeyEnv || cfg.Search.Embeddings == nil || !cfg.Search.Embeddings.APIKey.IsZero() {
+	if !cfg.hasInvalidLegacyEmbeddingsEnv || cfg.Search.Embeddings == nil || !cfg.Search.Embeddings.APIKey.IsZero() {
 		return data, nil
 	}
 	var wrapper struct {
@@ -2768,7 +2733,7 @@ func preserveLegacyEmbeddingAPIKeyEnvTOML(data []byte, cfg *Config) ([]byte, err
 			} `toml:"embeddings"`
 		} `toml:"search"`
 	}
-	wrapper.Search.Embeddings.APIKeyEnv = cfg.legacyAPIKeyEnvRaw
+	wrapper.Search.Embeddings.APIKeyEnv = cfg.legacyEmbeddingsEnvRaw
 	wrapped, err := tomlv2.Marshal(wrapper)
 	if err != nil {
 		return nil, err

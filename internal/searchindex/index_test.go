@@ -219,57 +219,55 @@ func TestRecoveryRecreatesSchemaMismatchAndCleansJournalFiles(t *testing.T) {
 	assertJournalMarkerRemoved(t, path+"-shm", staleJournal)
 }
 
-func TestRecoveryRecreatesStructurallyIncompleteSidecar(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "reviews.search.db")
-	index, err := Open(ctx, path)
-	require.NoError(t, err)
-	require.NoError(t, index.Close())
+// A sidecar whose tables no longer have the expected shape is rebuilt.
+func TestRecoveryRecreatesStructurallyDamagedSidecar(t *testing.T) {
+	for name, damage := range map[string]string{
+		"table missing": `DROP TABLE review_mirror;`,
+		"FTS index is an ordinary table": `
+			DROP TABLE review_fts;
+			CREATE TABLE review_fts(doc_key TEXT, content TEXT, identifiers TEXT);`,
+		"same columns without required keys": `
+			DROP TABLE review_mirror;
+			CREATE TABLE review_mirror (
+			  doc_key TEXT,
+			  review_id INTEGER NOT NULL,
+			  review_uuid TEXT,
+			  job_id INTEGER NOT NULL,
+			  job_uuid TEXT,
+			  group_key TEXT NOT NULL,
+			  repo_id INTEGER NOT NULL,
+			  repo_name TEXT NOT NULL,
+			  branch TEXT,
+			  git_ref TEXT NOT NULL,
+			  commit_sha TEXT,
+			  finished_at TEXT,
+			  verdict TEXT,
+			  closed INTEGER NOT NULL,
+			  panel_role TEXT,
+			  content TEXT NOT NULL,
+			  content_hash TEXT NOT NULL,
+			  embed_gen TEXT
+			);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "reviews.search.db")
+			index, err := Open(ctx, path)
+			require.NoError(t, err)
+			require.NoError(t, index.Close())
 
-	db, err := sql.Open(sidecarDriver, path)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `
-		DROP TABLE review_mirror;
-		CREATE TABLE obsolete_sidecar_data(value TEXT);`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
+			db, err := sql.Open(sidecarDriver, path)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, damage+`CREATE TABLE obsolete_sidecar_data(value TEXT);`)
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
 
-	index, err = Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-
-	var obsolete int
-	err = index.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM sqlite_master WHERE name = 'obsolete_sidecar_data'`).Scan(&obsolete)
-	require.NoError(t, err)
-	assert.Zero(t, obsolete)
-}
-
-func TestRecoveryRecreatesSidecarWhenFTSHasOrdinaryTableShape(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "reviews.search.db")
-	index, err := Open(ctx, path)
-	require.NoError(t, err)
-	require.NoError(t, index.Close())
-
-	db, err := sql.Open(sidecarDriver, path)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `
-		DROP TABLE review_fts;
-		CREATE TABLE review_fts(doc_key TEXT, content TEXT, identifiers TEXT);
-		CREATE TABLE obsolete_sidecar_data(value TEXT);`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-
-	index, err = Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-
-	var obsolete int
-	err = index.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM sqlite_master WHERE name = 'obsolete_sidecar_data'`).Scan(&obsolete)
-	require.NoError(t, err)
-	assert.Zero(t, obsolete)
+			index, err = Open(ctx, path)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, index.Close()) })
+			assertSidecarWasRebuilt(t, index.db)
+		})
+	}
 }
 
 func TestRecoveryRecreatesCorruptSidecarWithoutTouchingCanonicalDatabase(t *testing.T) {
@@ -362,47 +360,6 @@ func TestRecoveryPreservesFilesForOperationalSchemaValidationError(t *testing.T)
 		require.NoError(t, readErr)
 		assert.Equal(t, want, got)
 	}
-}
-
-func TestRecoveryRecreatesSameColumnTablesMissingRequiredKeys(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "reviews.search.db")
-	index, err := Open(ctx, path)
-	require.NoError(t, err)
-	require.NoError(t, index.Close())
-
-	db, err := sql.Open(sidecarDriver, path)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `
-		DROP TABLE review_mirror;
-		CREATE TABLE review_mirror (
-		  doc_key TEXT,
-		  review_id INTEGER NOT NULL,
-		  review_uuid TEXT,
-		  job_id INTEGER NOT NULL,
-		  job_uuid TEXT,
-		  group_key TEXT NOT NULL,
-		  repo_id INTEGER NOT NULL,
-		  repo_name TEXT NOT NULL,
-		  branch TEXT,
-		  git_ref TEXT NOT NULL,
-		  commit_sha TEXT,
-		  finished_at TEXT,
-		  verdict TEXT,
-		  closed INTEGER NOT NULL,
-		  panel_role TEXT,
-		  content TEXT NOT NULL,
-		  content_hash TEXT NOT NULL,
-		  embed_gen TEXT
-		);
-		CREATE TABLE obsolete_sidecar_data(value TEXT);`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-
-	index, err = Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, index.Close()) })
-	assertSidecarWasRebuilt(t, index.db)
 }
 
 func assertSidecarWasRebuilt(t *testing.T, db *sql.DB) {

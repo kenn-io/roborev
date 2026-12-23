@@ -21,26 +21,10 @@ const (
 
 func authTestPermissionOptions() []acp.PermissionOption {
 	return []acp.PermissionOption{
-		{
-			OptionId: authAllowOnceOptionID,
-			Kind:     acp.PermissionOptionKindAllowOnce,
-			Name:     "Allow once",
-		},
-		{
-			OptionId: authAllowAlwaysOptionID,
-			Kind:     acp.PermissionOptionKindAllowAlways,
-			Name:     "Allow always",
-		},
-		{
-			OptionId: authRejectOnceOptionID,
-			Kind:     acp.PermissionOptionKindRejectOnce,
-			Name:     "Reject once",
-		},
-		{
-			OptionId: authRejectAlwaysOptionID,
-			Kind:     acp.PermissionOptionKindRejectAlways,
-			Name:     "Reject always",
-		},
+		{OptionId: authAllowOnceOptionID, Kind: acp.PermissionOptionKindAllowOnce, Name: "Allow once"},
+		{OptionId: authAllowAlwaysOptionID, Kind: acp.PermissionOptionKindAllowAlways, Name: "Allow always"},
+		{OptionId: authRejectOnceOptionID, Kind: acp.PermissionOptionKindRejectOnce, Name: "Reject once"},
+		{OptionId: authRejectAlwaysOptionID, Kind: acp.PermissionOptionKindRejectAlways, Name: "Reject always"},
 	}
 }
 
@@ -92,58 +76,31 @@ func toolKindPtr(kind string) *acp.ToolKind {
 func TestACPAuthPermissionModes(t *testing.T) {
 	t.Parallel()
 
-	t.Run("RequestPermission: ReadOnlyMode denies destructive operations", func(t *testing.T) {
-		client := setupTestClient("plan", "")
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: ReadOnlyMode allows non-destructive operations", func(t *testing.T) {
-		client := setupTestClient("plan", "")
-		assertPermissionOutcome(t, client, toolKindPtr("read"), authAllowAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: Empty mode defaults to read-only behavior for permissions", func(t *testing.T) {
-		client := setupTestClient("", "")
-		assertPermissionOutcome(t, client, toolKindPtr("read"), authAllowAlwaysOptionID)
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: AutoApproveMode allows all known operations", func(t *testing.T) {
-		client := setupTestClient("auto-approve", "")
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authAllowAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: Unknown tool kinds are always denied", func(t *testing.T) {
-		client := setupTestClient("auto-approve", "")
-		assertPermissionOutcome(t, client, toolKindPtr("unknown-operation"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: Known destructive operations are denied outside explicit auto-approve mode", func(t *testing.T) {
-		client := setupTestClient("custom-mode", "")
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-	})
-
-	t.Run("RequestPermission: Nil ToolCall.Kind is denied", func(t *testing.T) {
-		client := setupTestClient("auto-approve", "")
-		assertPermissionOutcome(t, client, nil, authRejectAlwaysOptionID)
-	})
+	permissionCases := []struct {
+		name     string
+		mode     string
+		toolKind *acp.ToolKind
+		want     acp.PermissionOptionId
+	}{
+		{"ReadOnlyMode denies destructive operations", "plan", toolKindPtr("edit"), authRejectAlwaysOptionID},
+		{"ReadOnlyMode allows non-destructive operations", "plan", toolKindPtr("read"), authAllowAlwaysOptionID},
+		{"Empty mode allows read", "", toolKindPtr("read"), authAllowAlwaysOptionID},
+		{"Empty mode denies edit", "", toolKindPtr("edit"), authRejectAlwaysOptionID},
+		{"AutoApproveMode allows all known operations", "auto-approve", toolKindPtr("edit"), authAllowAlwaysOptionID},
+		{"Unknown tool kinds are always denied", "auto-approve", toolKindPtr("unknown-operation"), authRejectAlwaysOptionID},
+		{"Known destructive operations are denied outside explicit auto-approve mode", "custom-mode", toolKindPtr("edit"), authRejectAlwaysOptionID},
+		{"Nil ToolCall.Kind is denied", "auto-approve", nil, authRejectAlwaysOptionID},
+	}
+	for _, tc := range permissionCases {
+		t.Run("RequestPermission: "+tc.name, func(t *testing.T) {
+			assertPermissionOutcome(t, setupTestClient(tc.mode, ""), tc.toolKind, tc.want)
+		})
+	}
 
 	t.Run("Mode switching: WithAgentic sets correct mode", func(t *testing.T) {
-		baseAgent := &ACPAgent{
-			agentName:       "test-acp",
-			Command:         "test-command",
-			ReadOnlyMode:    "plan",
-			AutoApproveMode: "auto-approve",
-			Mode:            "plan",
-			Model:           "test-model",
-			Timeout:         30 * time.Second,
-		}
-
-		nonAgenticAgent := baseAgent.WithAgentic(false).(*ACPAgent)
-		require.Equal(t, "plan", nonAgenticAgent.Mode, "Non-agentic mode should be read-only mode")
-
-		agenticAgent := baseAgent.WithAgentic(true).(*ACPAgent)
-		require.Equal(t, "auto-approve", agenticAgent.Mode, "Agentic mode should be auto-approve mode")
+		baseAgent := setupTestClient("plan", "").agent
+		require.Equal(t, "plan", baseAgent.WithAgentic(false).(*ACPAgent).Mode)
+		require.Equal(t, "auto-approve", baseAgent.WithAgentic(true).(*ACPAgent).Mode)
 	})
 }
 

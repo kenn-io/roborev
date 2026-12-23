@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-19
+last_edited: 2026-12-21
 title: Command Cheat Sheet
 description: Quick reference for all roborev commands and flags
 ---
@@ -180,6 +180,8 @@ output.
 | Variable | Purpose |
 | --- | --- |
 | `ROBOREV_DATA_DIR` | Local config, runtime, database and logs; default `~/.roborev`. |
+| `ROBOREV_AUTH_KEY` | Shared daemon auth key when neither `auth_key` nor `auth_key_file` is set in global config; see [Daemon authentication](/docs/configuration/#daemon-authentication). |
+| `ROBOREV_AUTH_KEY_FILE` | Path to an owner-only file containing the daemon auth key; cannot be set alongside `ROBOREV_AUTH_KEY`. |
 | `ROBOREV_COLOR_MODE` | Color theme: `auto`, `dark`, `light`, or `none`. |
 | `NO_COLOR` | Disable color output. |
 | `ROBOREV_TELEMETRY_ENABLED` | Set to `0` to turn off usage telemetry. |
@@ -427,8 +429,9 @@ the daemon has an active browser listener. See
 
 A local Git ref takes precedence when it has a review. If a positive numeric
 argument resolves to a ref with no review, `show` retries it as a job ID and
-prints a note on stderr that names the commit and the job. Use `--job` to skip
-the ref lookup.
+prints a note on stderr that names the commit and the job. With `--json`, a
+failed command leaves out the note so stderr holds only the JSON error. Use
+`--job` to skip the ref lookup.
 
 When the argument is a numeric job ID, `--prompt` can display the stored prompt
 while the job is queued or running; review output does not exist until the job
@@ -631,6 +634,7 @@ Each entry in `check.findings` has these members:
 | `outcome` | string | `kept` when the finding stayed in the review. `dropped` when the checker refuted it and roborev removed it from `findings`. On a compact review, `dropped` covers fixed, false-positive and duplicate findings |
 | `finding` | object | The finding as the checker received it, in the same form as a member of `findings` |
 | `verdicts` | array | Every verdict the checker returned for this finding. Each has `keep` (boolean), `evidence` (the command it ran and its output, or what refutes the finding), and `reason` (one sentence). A member the checker left blank is omitted. A compact review has one verdict per finding, whose `evidence` holds one `file:start-end: quote` line per accepted reference, or `duplicate of Fn` |
+| `labels` | array | Only on kept findings that [CI labeling](/docs/integrations/github/#labeling-checked-findings) classified. Every label returned for this finding, each with `label` (`real`, `nit`, `unlikely`, or `wrong`) and `reason` |
 
 With the CI checker, a finding drops only when exactly one verdict has `keep`
 set to `false` and both `evidence` and `reason` set. Every other finding is
@@ -723,9 +727,11 @@ empty export.
     `database_id`, or its review was rerun or removed. Discard it and backfill
     with `--since`. A `database_id` change between pages of one export also
     exits `3`.
-- **Exit code `1`:** the cursor is malformed or its version is unsupported. A
-    cursor rejected on a later page was created by this export, so it also exits
-    `1`; retry the original command.
+- **Exit code `1`:** the cursor is empty, malformed, or its version is
+    unsupported. Passing an explicit empty `--cursor` (such as from an empty
+    checkpoint file) fails instead of exporting the full history; omit
+    `--cursor` until a checkpoint exists. A cursor rejected on a later page was
+    created by this export, so it also exits `1`; retry the original command.
 
 Cursor resume is not an overlap scan. A review that completes later with
 `completed_at` earlier than an already consumed cursor position will not be
@@ -752,9 +758,11 @@ With [PostgreSQL sync](/docs/advanced/postgres-sync/), a change pulled from
 another machine keeps the `updated_at` that machine recorded. Overlap the bound
 by more than your sync delay so those changes are not missed.
 
-After upgrading, run one full export without `--updated-since` to correct
-`source_machine_id` on reviews exported by older releases. Reviews already
-stamped with the local machine remain indistinguishable from local reviews.
+After upgrading, run one full export without `--cursor` or `--updated-since` to
+correct reviews exported by older releases: `source_machine_id` on any review,
+and `commit_sha`, which was `null` on panel reviews of a single commit. Reviews
+already stamped with the local machine remain indistinguishable from local
+reviews.
 
 !!! warning "Review content may be sensitive"
 
@@ -1251,7 +1259,8 @@ roborev report summary --findings --by member
 
 The summary includes:
 
-- **Overview**: Job counts by status (done, failed, canceled, queued, running)
+- **Overview**: Job counts by status (done, failed, canceled, skipped, queued,
+    running)
 - **Verdicts**: Pass/fail counts, pass rate, and resolution rate for addressed
     failures
 - **Agent breakdown**: Per-agent job counts, pass rate, and median review
@@ -2070,7 +2079,7 @@ roborev agent setup --mcp               # Also register MCP
 roborev agent setup --check             # Check readiness
 roborev agent setup --print             # Print Claude and Codex MCP commands
 roborev agent hook install              # Install profiles for detected agents
-roborev agent hook install --agent all  # Install all eleven integrations
+roborev agent hook install --agent all  # Install all twelve integrations
 roborev agent hook install --agent hermes --config ~/.hermes/config.yaml
 roborev agent hook install --binary ~/.local/bin/roborev
 roborev agent hook check --agent codex  # Inspect hook registration and trust
@@ -2115,7 +2124,7 @@ modified new hook.
 
 | Flag | Description |
 |------|-------------|
-| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
+| `--agent <name>` | `claude`, `codex`, `copilot`, `cursor`, `droid`, `gemini`, `hermes`, `omp`, `pi`, `qwen`, `grok`, `zcode`, or `all` for install, check, or uninstall |
 | `--dry-run` | Report whether each target needs changes without writing (`install` and `uninstall`) |
 | `--config <path>` | Override the native config path for one explicit profile |
 | `--replace` | Take over foreign roborev hooks only, for one explicit Kit profile (not Grok or ZCode) |
@@ -2234,10 +2243,14 @@ check does not exercise the plain prompt path that fix and refine use.
 ## Agent Skills
 
 ```bash
-roborev agent skills install           # Install skills for agents
-roborev agent skills update            # Update installed skills
+roborev agent skills install            # Install skills for agents
+roborev agent skills install --replace  # Replace skills that differ from this release
+roborev agent skills update             # Update installed skills
+roborev agent skills update --replace   # Replace skills that differ from this release
 ```
 
+Installed skills that differ from this release are kept by default; the command
+lists the kept skills and exits with an error until you rerun with `--replace`.
 Bundled skills pass the hidden `--from-skill` flag on the roborev commands they
 run. Eligible calls count as agent activity instead of app opens.
 
@@ -2340,8 +2353,9 @@ The updater coordinates daemon replacement with the review queue:
     reviews are running. A busy result exits nonzero.
 - Without `--running`, interactive updates prompt when reviews are active.
     `--yes` defaults to `wait`.
-- `--no-restart` skips daemon preparation, restart, hook repair, and skill
-    updates.
+- `--no-restart` skips daemon preparation, restart, and Git hook repair.
+    Installed bundled skills are still updated (keeping skills that differ from
+    this release).
 
 On macOS, `update` restarts an owned daemon through its LaunchAgent; on Linux,
 through its systemd user service. When `daemon_managed = true` (or

@@ -882,13 +882,6 @@ func (db *DB) reviewsToSync(machineID uuid.UUID, afterJobID, throughJobID int64,
 	return reviews, rows.Err()
 }
 
-// MarkReviewSynced updates the synced_at timestamp for a review
-func (db *DB) MarkReviewSynced(reviewID int64) error {
-	now := preciseTimestampAt(time.Now())
-	_, err := db.Exec(`UPDATE reviews SET synced_at = ? WHERE id = ?`, now, reviewID)
-	return err
-}
-
 // MarkReviewsSynced acknowledges only the review snapshots actually pushed.
 // Numeric IDs can be reused after a rerun deletes a review. UUID and edit-state
 // checks prevent an old upload from acknowledging its replacement or a new edit.
@@ -977,13 +970,6 @@ func (db *DB) commentsToSync(machineID uuid.UUID, afterID int64, limit int) ([]S
 	return responses, rows.Err()
 }
 
-// MarkCommentSynced updates the synced_at timestamp for a comment
-func (db *DB) MarkCommentSynced(responseID int64) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := db.Exec(`UPDATE responses SET synced_at = ? WHERE id = ?`, now, responseID)
-	return err
-}
-
 // MarkCommentsSynced updates the synced_at timestamp for multiple comments
 func (db *DB) MarkCommentsSynced(responseIDs []int64) error {
 	if len(responseIDs) == 0 {
@@ -1019,6 +1005,76 @@ func (db *DB) upsertPulledJob(j PulledJob, repoID int64, commitID *int64) (bool,
 	})
 }
 
+// pulledJobFinal matches a pulled status after which a job cannot change.
+const pulledJobFinal = "excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased')"
+
+// pulledJobUpdates lists each column a pulled job overwrites and its new
+// value. upsertPulledJobSQL assigns each value and also skips the update when
+// every column already holds it, so an unchanged replay keeps synced_at.
+var pulledJobUpdates = []struct{ col, expr string }{
+	{"status", "excluded.status"},
+	{"agent", "excluded.agent"},
+	{"started_at", "excluded.started_at"},
+	{"reasoning", "excluded.reasoning"},
+	{"review_type", "excluded.review_type"},
+	{"enqueued_at", "excluded.enqueued_at"},
+	{"source_machine_id", "excluded.source_machine_id"},
+	{"finished_at", "excluded.finished_at"},
+	{"error", "excluded.error"},
+	{"model", "excluded.model"},
+	{"provider", "excluded.provider"},
+	{"requested_model", "excluded.requested_model"},
+	{"requested_provider", "excluded.requested_provider"},
+	{"requested_reasoning", "excluded.requested_reasoning"},
+	{"git_ref", "excluded.git_ref"},
+	{"branch", "excluded.branch"},
+	{"session_id", "CASE WHEN " + pulledJobFinal + " THEN excluded.session_id ELSE COALESCE(excluded.session_id, review_jobs.session_id) END"},
+	{"session_cli", "CASE WHEN " + pulledJobFinal + " THEN excluded.session_cli ELSE COALESCE(excluded.session_cli, review_jobs.session_cli) END"},
+	{"resume_source_job_uuid", "CASE WHEN " + pulledJobFinal + " THEN excluded.resume_source_job_uuid ELSE COALESCE(excluded.resume_source_job_uuid, review_jobs.resume_source_job_uuid) END"},
+	{"commit_id", "excluded.commit_id"},
+	{"patch_id", "excluded.patch_id"},
+	{"dirty_files", "COALESCE(excluded.dirty_files, review_jobs.dirty_files)"},
+	{"token_usage", "CASE WHEN " + pulledJobFinal + " THEN excluded.token_usage ELSE COALESCE(excluded.token_usage, review_jobs.token_usage) END"},
+	{"agent_invoked", "CASE WHEN " + pulledJobFinal + " THEN excluded.agent_invoked ELSE (review_jobs.agent_invoked OR excluded.agent_invoked) END"},
+	{"worktree_path", "COALESCE(excluded.worktree_path, review_jobs.worktree_path)"},
+	{"source", "COALESCE(excluded.source, review_jobs.source)"},
+	{"min_severity", "excluded.min_severity"},
+	{"backup_agent", "excluded.backup_agent"},
+	{"backup_model", "excluded.backup_model"},
+	{"panel_run_uuid", "excluded.panel_run_uuid"},
+	{"panel_role", "excluded.panel_role"},
+	{"panel_name", "excluded.panel_name"},
+	{"panel_member_name", "excluded.panel_member_name"},
+	{"panel_member_index", "excluded.panel_member_index"},
+	{"panel_member_config_json", "excluded.panel_member_config_json"},
+	{"non_voting", "excluded.non_voting"},
+	{"rubric_sha256", "excluded.rubric_sha256"},
+	{"updated_at", "excluded.updated_at"},
+}
+
+var upsertPulledJobSQL = func() string {
+	set := make([]string, 0, len(pulledJobUpdates))
+	unchanged := make([]string, 0, len(pulledJobUpdates))
+	for _, u := range pulledJobUpdates {
+		set = append(set, u.col+" = "+u.expr)
+		unchanged = append(unchanged, "review_jobs."+u.col+" IS "+u.expr)
+	}
+	return `INSERT INTO review_jobs (
+			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic, agent_invoked,
+			enqueued_at, started_at, finished_at, dirty_files, error, token_usage,
+			worktree_path, source, min_severity, backup_agent, backup_model,
+			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, rubric_sha256,
+			source_machine_id, updated_at, synced_at, requested_reasoning
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(uuid) DO UPDATE SET
+			` + strings.Join(set, ",\n\t\t\t") + `,
+			worker_id = CASE WHEN ? THEN review_jobs.worker_id ELSE NULL END,
+			synced_at = ?
+		WHERE (? OR review_jobs.status NOT IN ('applied', 'rebased')
+			OR ` + sqliteNormalizedTimestampExpr("review_jobs.updated_at") + ` < ` + sqliteNormalizedTimestampExpr("excluded.updated_at") + `)
+		AND NOT (` + strings.Join(unchanged, "\n\t\t\tAND ") + `)`
+}()
+
 func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID int64, commitID *int64) (bool, error) {
 	now := preciseTimestampAt(time.Now())
 	dirtyFilesJSON, err := encodeDirtyFiles(j.DirtyFiles)
@@ -1051,104 +1107,13 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		}
 		keepReview = localReviewUUID.Valid && j.CurrentReviewUUID != nil && strings.EqualFold(localReviewUUID.String, j.CurrentReviewUUID.String())
 	}
-	result, err := s.exec(ctx, `
-		INSERT INTO review_jobs (
-			uuid, repo_id, commit_id, git_ref, branch, session_id, session_cli, resume_source_job_uuid, agent, model, provider, requested_model, requested_provider, reasoning, job_type, review_type, patch_id, status, agentic, agent_invoked,
-			enqueued_at, started_at, finished_at, dirty_files, error, token_usage,
-			worktree_path, source, min_severity, backup_agent, backup_model,
-			panel_run_uuid, panel_role, panel_name, panel_member_name, panel_member_index, panel_member_config_json, non_voting, rubric_sha256,
-			source_machine_id, updated_at, synced_at, requested_reasoning
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(uuid) DO UPDATE SET
-			status = excluded.status,
-			worker_id = CASE WHEN ? THEN review_jobs.worker_id ELSE NULL END,
-			agent = excluded.agent,
-			started_at = excluded.started_at,
-			reasoning = excluded.reasoning,
-			review_type = excluded.review_type,
-			enqueued_at = excluded.enqueued_at,
-			source_machine_id = excluded.source_machine_id,
-			finished_at = excluded.finished_at,
-			error = excluded.error,
-			model = excluded.model,
-			provider = excluded.provider,
-			requested_model = excluded.requested_model,
-			requested_provider = excluded.requested_provider,
-			requested_reasoning = excluded.requested_reasoning,
-			git_ref = excluded.git_ref,
-			branch = excluded.branch,
-			session_id = CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.session_id ELSE COALESCE(excluded.session_id, review_jobs.session_id) END,
-			session_cli = CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.session_cli ELSE COALESCE(excluded.session_cli, review_jobs.session_cli) END,
-			resume_source_job_uuid = CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.resume_source_job_uuid ELSE COALESCE(excluded.resume_source_job_uuid, review_jobs.resume_source_job_uuid) END,
-			commit_id = excluded.commit_id,
-			patch_id = excluded.patch_id,
-			dirty_files = COALESCE(excluded.dirty_files, review_jobs.dirty_files),
-			token_usage = CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.token_usage ELSE COALESCE(excluded.token_usage, review_jobs.token_usage) END,
-			agent_invoked = CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.agent_invoked ELSE (review_jobs.agent_invoked OR excluded.agent_invoked) END,
-			worktree_path = COALESCE(excluded.worktree_path, review_jobs.worktree_path),
-			source = COALESCE(excluded.source, review_jobs.source),
-			min_severity = excluded.min_severity,
-			backup_agent = excluded.backup_agent,
-			backup_model = excluded.backup_model,
-			panel_run_uuid = excluded.panel_run_uuid,
-			panel_role = excluded.panel_role,
-			panel_name = excluded.panel_name,
-			panel_member_name = excluded.panel_member_name,
-			panel_member_index = excluded.panel_member_index,
-			panel_member_config_json = excluded.panel_member_config_json,
-			non_voting = excluded.non_voting,
-			rubric_sha256 = excluded.rubric_sha256,
-			updated_at = excluded.updated_at,
-			synced_at = ?
-			WHERE (? OR review_jobs.status NOT IN ('applied', 'rebased')
-				OR `+sqliteNormalizedTimestampExpr("review_jobs.updated_at")+` < `+sqliteNormalizedTimestampExpr("excluded.updated_at")+`)
-			AND NOT (
-				review_jobs.status IS excluded.status
-				AND review_jobs.agent IS excluded.agent
-				AND review_jobs.started_at IS excluded.started_at
-				AND review_jobs.reasoning IS excluded.reasoning
-				AND review_jobs.review_type IS excluded.review_type
-				AND review_jobs.enqueued_at IS excluded.enqueued_at
-				AND review_jobs.source_machine_id IS excluded.source_machine_id
-				AND review_jobs.finished_at IS excluded.finished_at
-				AND review_jobs.error IS excluded.error
-				AND review_jobs.model IS excluded.model
-				AND review_jobs.provider IS excluded.provider
-				AND review_jobs.requested_model IS excluded.requested_model
-				AND review_jobs.requested_provider IS excluded.requested_provider
-				AND review_jobs.requested_reasoning IS excluded.requested_reasoning
-				AND review_jobs.git_ref IS excluded.git_ref
-				AND review_jobs.branch IS excluded.branch
-				AND review_jobs.session_id IS CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.session_id ELSE COALESCE(excluded.session_id, review_jobs.session_id) END
-				AND review_jobs.session_cli IS CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.session_cli ELSE COALESCE(excluded.session_cli, review_jobs.session_cli) END
-				AND review_jobs.resume_source_job_uuid IS CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.resume_source_job_uuid ELSE COALESCE(excluded.resume_source_job_uuid, review_jobs.resume_source_job_uuid) END
-				AND review_jobs.commit_id IS excluded.commit_id
-				AND review_jobs.patch_id IS excluded.patch_id
-				AND review_jobs.dirty_files IS COALESCE(excluded.dirty_files, review_jobs.dirty_files)
-				AND review_jobs.token_usage IS CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.token_usage ELSE COALESCE(excluded.token_usage, review_jobs.token_usage) END
-				AND review_jobs.agent_invoked IS CASE WHEN excluded.status IN ('done', 'failed', 'canceled', 'skipped', 'applied', 'rebased') THEN excluded.agent_invoked ELSE (review_jobs.agent_invoked OR excluded.agent_invoked) END
-				AND review_jobs.worktree_path IS COALESCE(excluded.worktree_path, review_jobs.worktree_path)
-				AND review_jobs.source IS COALESCE(excluded.source, review_jobs.source)
-				AND review_jobs.min_severity IS excluded.min_severity
-				AND review_jobs.backup_agent IS excluded.backup_agent
-				AND review_jobs.backup_model IS excluded.backup_model
-				AND review_jobs.panel_run_uuid IS excluded.panel_run_uuid
-				AND review_jobs.panel_role IS excluded.panel_role
-				AND review_jobs.panel_name IS excluded.panel_name
-				AND review_jobs.panel_member_name IS excluded.panel_member_name
-				AND review_jobs.panel_member_index IS excluded.panel_member_index
-				AND review_jobs.panel_member_config_json IS excluded.panel_member_config_json
-				AND review_jobs.non_voting IS excluded.non_voting
-				AND review_jobs.rubric_sha256 IS excluded.rubric_sha256
-				AND review_jobs.updated_at IS excluded.updated_at
-			)
-	`, j.UUID, repoID, commitID, j.GitRef, nullStr(j.Branch), nullStr(j.SessionID), nullStr(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullStr(j.Model), nullStr(j.Provider), nullStr(j.RequestedModel), nullStr(j.RequestedProvider), j.Reasoning, j.JobType,
-		j.ReviewType, nullStr(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.EnqueuedAt.Format(time.RFC3339Nano),
+	result, err := s.exec(ctx, upsertPulledJobSQL, j.UUID, repoID, commitID, j.GitRef, nullString(j.Branch), nullString(j.SessionID), nullString(j.SessionCLI), j.ResumeSourceJobUUID, j.Agent, nullString(j.Model), nullString(j.Provider), nullString(j.RequestedModel), nullString(j.RequestedProvider), j.Reasoning, j.JobType,
+		j.ReviewType, nullString(j.PatchID), j.Status, j.Agentic, j.AgentInvoked, j.EnqueuedAt.Format(time.RFC3339Nano),
 		nullTimeStr(j.StartedAt), nullTimeStr(j.FinishedAt),
-		nullStr(dirtyFilesJSON), nullStr(j.Error), nullStr(j.TokenUsage),
-		nullStr(j.WorktreePath), nullStr(j.Source), normalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,
-		j.PanelRunUUID, nullStr(j.PanelRole), nullStr(j.PanelName), nullStr(j.PanelMemberName), j.PanelMemberIndex, nullStr(j.PanelMemberConfigJSON), j.NonVoting, j.RubricSHA256,
-		j.SourceMachineID, j.UpdatedAt.Format(time.RFC3339Nano), now, nullStr(j.RequestedReasoning), s.db.attempts.active[localID] != nil, now, attemptOrder < 0)
+		nullString(dirtyFilesJSON), nullString(j.Error), nullString(j.TokenUsage),
+		nullString(j.WorktreePath), nullString(j.Source), normalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,
+		j.PanelRunUUID, nullString(j.PanelRole), nullString(j.PanelName), nullString(j.PanelMemberName), j.PanelMemberIndex, nullString(j.PanelMemberConfigJSON), j.NonVoting, j.RubricSHA256,
+		j.SourceMachineID, j.UpdatedAt.Format(time.RFC3339Nano), now, nullString(j.RequestedReasoning), s.db.attempts.active[localID] != nil, now, attemptOrder < 0)
 	if err != nil {
 		return false, err
 	}
@@ -1337,7 +1302,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			synced_at = ?
 			WHERE (json_extract(excluded.structured_output, '$.legacy') IS NULL OR reviews.structured_output IS NULL OR json_extract(reviews.structured_output, '$.legacy') IS NOT NULL)
 	`, r.UUID, jobID, r.Agent, r.Output, r.Closed,
-		verdictBool, nullStr(string(r.StructuredOutput)), r.ReviewedFileCount, r.ExcludedFileCount,
+		verdictBool, nullString(string(r.StructuredOutput)), r.ReviewedFileCount, r.ExcludedFileCount,
 		r.UpdatedByMachineID, r.CreatedAt.Format(time.RFC3339), r.UpdatedAt.Format(time.RFC3339Nano), now, now)
 	if err != nil {
 		return false, err
@@ -1590,14 +1555,6 @@ func ExtractRepoNameFromIdentity(identity string) string {
 	return name
 }
 
-// GetOrCreateCommitByRepoAndSHA finds or creates a commit.
-func (db *DB) GetOrCreateCommitByRepoAndSHA(repoID int64, sha, author, subject string, timestamp time.Time) (int64, error) {
-	return pullOne(db, false, func(ctx context.Context, s *pullSession) (int64, error) {
-		id, _, err := s.getOrCreateCommitByRepoAndSHA(ctx, repoID, sha, author, subject, timestamp)
-		return id, err
-	})
-}
-
 func (s *pullSession) getOrCreateCommitByRepoAndSHA(ctx context.Context, repoID int64, sha, author, subject string, timestamp time.Time) (int64, bool, error) {
 	// Try to find existing
 	var id int64
@@ -1622,14 +1579,6 @@ func (s *pullSession) getOrCreateCommitByRepoAndSHA(ctx context.Context, repoID 
 		return 0, false, fmt.Errorf("read commit ID: %w", err)
 	}
 	return id, true, nil
-}
-
-// nullStr returns nil if s is empty, otherwise returns s
-func nullStr(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }
 
 // nullTimeStr formats a time pointer or returns nil
