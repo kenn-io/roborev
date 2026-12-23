@@ -75,8 +75,7 @@ default_agent = "codex"
 
 ## Model Selection
 
-You can override the default model for any agent using the `--model` / `-m`
-flag:
+You can override the default model for any agent using the `--model` flag:
 
 ```bash
 roborev review --model gpt-4.1 <sha>
@@ -352,25 +351,34 @@ permanent: the job goes to the backup agent, or fails, without retries.
 
 ## Agentic Support
 
-Different agents have different levels of support for agentic mode (file edits
-and commands):
+Agents run in review mode by default and in agentic mode when a job may edit
+files and run commands. This table shows what roborev passes to each agent in
+both modes:
 
-| Agent | Agentic Support |
-|-------|-----------------|
-| Codex | Full (uses `--dangerously-bypass-approvals-and-sandbox`; reviews and other non-agentic runs turn off Codex hooks) |
-| Claude Code | Full (uses `--dangerously-skip-permissions`; reviews, synthesis, and planning load only `Read`, `Glob`, and `Grep`) |
-| Gemini (Antigravity) | Full (uses `--dangerously-skip-permissions`) |
-| Gemini (legacy) | Full (uses `--yolo` and `--allowed-tools`) |
-| Copilot | Limited (requires manual approval for actions) |
-| Cursor | Full (uses `--yolo` flag) |
-| OpenCode | Full (auto-approves in non-interactive mode) |
-| Droid | Full (runs autonomously) |
-| Kilo | Full (runs autonomously) |
-| Kiro | Full (uses `--trust-all-tools`) |
-| Pi | Full (agentic runs use Pi's default tools) |
-| Grok Build | Full (uses `--always-approve` in agentic mode; review uses layered read-only safety — see below) |
-| Muse Code | Full (uses `--yolo`; reviews and planning allow only `read_file` and `search`) |
-| omp | Full (uses `--approval-mode yolo`; reviews and planning allow only `read`, `grep`, and `glob`) |
+| Agent | Review mode | Agentic mode |
+|-------|-------------|--------------|
+| Codex | `--sandbox read-only`, with Codex hooks off | `--dangerously-bypass-approvals-and-sandbox` |
+| Claude Code | Loads only `Read`, `Glob`, and `Grep` | `--dangerously-skip-permissions` |
+| Gemini (Antigravity) | No permission flags; see [allow-rules](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
+| Gemini (legacy) | `--approval-mode plan` | `--approval-mode yolo` |
+| Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and `git push`, `commit`, `checkout`, `reset`, `rebase`, `merge`, `stash`, and `clean` | `--allow-all-tools` |
+| Cursor | `--mode plan` | `--force` |
+| OpenCode | No permission flags | No permission flags |
+| Droid | `--auto low`, which permits file edits | `--auto medium` |
+| Kilo | No permission flags | `--auto` |
+| Kiro | No permission flags | `--trust-all-tools` |
+| Pi | `--tools read,grep,find,ls`, plus `json_output` for structured reviews; see [Pi](#pi) | No tool limits |
+| Grok Build | Layered read-only limits; see [Grok Build](#review-vs-agentic-launch-lines) | `--always-approve` |
+| Muse Code | Allows only `read_file` and `search` | `--yolo` |
+| omp | Allows only `read`, `grep`, and `glob` | `--approval-mode yolo` |
+
+With `disable_codex_sandbox = true`, Codex reviews also run with
+`--dangerously-bypass-approvals-and-sandbox`. Copilot versions without
+`--allow-all-tools` get no permission flags in either mode.
+
+ACP agents aren't in the table because their permissions come from the modes in
+their own `[acp.<name>]` configuration; see
+[ACP modes](/docs/advanced/acp/#modes).
 
 See [Custom Tasks & Agentic Mode](/docs/advanced/custom-tasks/) for details on
 review vs agentic modes.

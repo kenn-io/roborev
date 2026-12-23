@@ -133,13 +133,24 @@ HOOKS="$(git rev-parse --path-format=absolute --git-path hooks)"
 cat "$HOOKS/post-commit"
 ```
 
-A healthy hook contains a `roborev enqueue` call. You should see something like:
+A healthy hook calls `roborev post-commit` through the `ROBOREV` variable. You
+should see something like:
 
 ```bash
 #!/bin/sh
-# roborev post-commit hook - auto-reviews every commit
-roborev enqueue --quiet 2>/dev/null
+# roborev post-commit hook v6 - auto-reviews every commit
+ROBOREV="/usr/local/bin/roborev"
+if [ ! -x "$ROBOREV" ]; then
+    ROBOREV=$(command -v roborev 2>/dev/null) || true
+    [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
+fi
+"$ROBOREV" post-commit
 ```
+
+If you already had a post-commit hook written as a shell script, roborev adds
+the same call to it inside a `_roborev_hook` function. roborev doesn't edit
+hooks in other languages, such as Python or Node.js; make those run
+`roborev post-commit` themselves.
 
 If the file is missing, run `roborev hook install` to create it.
 
@@ -267,18 +278,25 @@ Other tools (Husky, lefthook, pre-commit, overcommit) can overwrite or corrupt
 the post-commit hook. Symptoms include:
 
 - A stray `fi` with no matching `if`
-- Missing `roborev enqueue` line
+- No line that runs `roborev post-commit`, either directly or as
+    `"$ROBOREV" post-commit`
 - The hook file containing only another tool's boilerplate
 
-To diagnose, inspect the hook file and look for the `roborev enqueue` call. If
-it's missing or the file looks wrong, reinstall:
+To diagnose, inspect the hook file and look for either call. Hooks that roborev
+installs use `"$ROBOREV" post-commit`. A hook that calls `roborev post-commit`
+directly, such as one from a hook manager, also works and doesn't need
+reinstalling.
+
+If the call is missing or the file looks wrong, reinstall. This overwrites the
+`post-commit`, `post-rewrite`, and `pre-push` hooks, including commands other
+tools added to them, so save those commands first:
 
 ```bash
 roborev hook install --force
 ```
 
-If your repo uses a hook manager, you may need to add the `roborev enqueue` call
-to your hook manager's post-commit configuration instead. See
+If your repo uses a hook manager, you may need to add a `roborev post-commit`
+call to your hook manager's post-commit configuration instead. See
 [Review Hooks](/docs/guides/hooks/) for details on hook managers and
 `core.hooksPath`.
 
@@ -286,23 +304,26 @@ to your hook manager's post-commit configuration instead. See
 
 If the above steps don't resolve the issue, reset everything:
 
-**Replace just the hook** with a known-good version:
+**Replace just the hooks** with known-good versions:
 
 ```bash
 roborev hook install --force
 ```
 
-This overwrites the existing post-commit hook entirely.
+This overwrites the existing `post-commit`, `post-rewrite`, and `pre-push` hooks
+entirely, including commands other tools added to them.
 
-**Full reset:** re-initialize the repo, daemon, and hook from scratch:
+**Full reset:** replace the hooks, register the repo again, and restart the
+daemon:
 
 ```bash
-roborev init --force
+roborev hook install --force
+roborev init
+roborev daemon restart
 ```
 
-This is the "nuke it from orbit" option: it re-registers the repo with the
-daemon, reinstalls the hook, and restarts the daemon. Use this when you're not
-sure what's wrong and want a clean slate.
+Use this when you're not sure what's wrong and want a clean slate. Your config
+and stored reviews are kept.
 
 ## Automation works in Claude Code CLI but not Claude Desktop
 

@@ -2339,7 +2339,7 @@ browser sessions):
 roborev kata show 42                              # Read-only view of findings and replies
 roborev kata show --issue reviews#abc4 --json     # Inspect an explicit Kata issue as JSON
 roborev kata create 42                            # Publish or resume within the 7-day window
-roborev kata comment 42 --confirm 1 -m 'Reproduced on main with TestSessionNil.'
+roborev kata comment 42 --confirm 1 -m 'Reproduced on main: TestSessionNil panics when the session is nil.'
 roborev kata comment 42 --refute c:000001 --reason false-positive -m 'Guarded in middleware.go:24 before handler runs.'
 ```
 
