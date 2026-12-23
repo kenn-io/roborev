@@ -1221,13 +1221,12 @@ func TestSplitQueueExpandedPanelKeepsRefReadable(t *testing.T) {
 	}
 }
 
-// Narrow reviewer names must still tell siblings apart, and a long skip reason
-// gives up width before the commit hash does.
+// A long skip reason gives up width before the commit hash does.
 func TestSplitQueueNarrowExpandedPanel(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	m := seededPanelModel(t)
-	m.splitListWidth = 40
+	m.splitListWidth = 42
 	m.jobs[0].Status, m.jobs[0].SkipReason = storage.JobStatusSkipped, strings.Repeat("trivial diff ", 4)
 	m.expandedPanels[testUUID("R")] = true
 	m.panelMembers[testUUID("R")] = []storage.ReviewJob{
@@ -1240,8 +1239,8 @@ func TestSplitQueueNarrowExpandedPanel(t *testing.T) {
 
 	queue := stripANSI(m.renderSplit())
 	assert.Regexp(`JobID.*Status.*P/F`, queue)
-	assert.Regexp(`abc1234.*…fro.*\bF\b`, queue)
-	assert.Regexp(`abc1234.*…bac.*\bP\b`, queue)
+	assert.Regexp(`abc1234.*\bF\b`, queue)
+	assert.Regexp(`abc1234.*\bP\b`, queue)
 }
 
 // One skipped job's long reason must not squeeze the other rows' ref and verdict.

@@ -2,7 +2,8 @@ package tui
 
 import "go.kenn.io/kit/tui/splitlayout"
 
-// splitStatusWidth caps the Status column in the split view, so one long skip
+// splitStatusWidth caps the Status column in the split view while the column
+// order is the default, so one long skip
 // reason can't squeeze every row's ref and verdict.
 const splitStatusWidth = 16
 
@@ -19,15 +20,18 @@ func (m model) keepsVerdictColumns() bool {
 // colStatus and colPF in the split view while the column order is the default.
 // Expanded panel members also retain colReviewType to identify each reviewer.
 // Estimation: fixed columns use their minimum widths; Ref, Branch, and Repo
-// use caps of 22, 20, and 15 characters, and Status is capped in the split view;
-// +1 spacing applies per non-first column. renderQueueTable performs the exact layout after this fit check.
+// use caps of 22, 20, and 15 characters, and Status is capped in the split view
+// while the column order is the default; +1 spacing applies per non-first column. renderQueueTable performs the exact layout after this fit check.
 func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 	core := map[int]bool{colSel: true, colJobID: true, colRef: true}
 	if m.keepsVerdictColumns() {
 		core[colStatus], core[colPF] = true, true
 	}
-	if anyMemberRow(m.visibleQueueRows()) {
-		core[colReviewType] = true
+	for _, row := range m.visibleQueueRows() {
+		if row.depth == 1 {
+			core[colReviewType] = true
+			break
+		}
 	}
 	estimate := func(c int) int {
 		w := contentWidth[c]
@@ -35,7 +39,7 @@ func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 		case colSel:
 			return 2
 		case colStatus:
-			if m.layout == splitlayout.Split {
+			if m.keepsVerdictColumns() {
 				return min(w, splitStatusWidth)
 			}
 			return w
