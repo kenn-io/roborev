@@ -789,10 +789,11 @@ func TestShowSkippedCommit(t *testing.T) {
 	const reason = "all changed files are excluded by exclude_patterns"
 	skippedReview := storage.ReviewJob{ID: 1, Agent: "test", JobType: storage.JobTypeReview, Status: storage.JobStatusSkipped, SkipReason: reason}
 	for _, tc := range []struct {
-		name string
-		args []string
-		jobs []storage.ReviewJob
-		want string // empty means the lookup reports no review
+		name    string
+		args    []string
+		jobs    []storage.ReviewJob
+		want    string
+		wantErr string
 	}{
 		{name: "head by default", jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
 		{name: "head ref", args: []string{"HEAD"}, jobs: []storage.ReviewJob{skippedReview}, want: "Job 1 was skipped: " + reason},
@@ -808,8 +809,14 @@ func TestShowSkippedCommit(t *testing.T) {
 			want: "Job 1 was skipped: " + reason,
 		},
 		{
-			name: "newer review still running",
-			jobs: []storage.ReviewJob{{ID: 2, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}, skippedReview},
+			name:    "failed",
+			jobs:    []storage.ReviewJob{{ID: 1, JobType: storage.JobTypeReview, Status: storage.JobStatusFailed, Error: "agent failed"}},
+			wantErr: "job 1 has no review: it failed: agent failed",
+		},
+		{
+			name:    "newer review still running",
+			wantErr: "job 2 has no review yet: it is running",
+			jobs:    []storage.ReviewJob{{ID: 2, JobType: storage.JobTypeReview, Status: storage.JobStatusRunning}, skippedReview},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -836,12 +843,12 @@ func TestShowSkippedCommit(t *testing.T) {
 				}
 			}
 
-			if tc.want == "" {
+			if tc.wantErr != "" {
 				cmd := showCmd()
 				cmd.SetArgs(args)
 				var err error
 				captureStdout(t, func() { err = cmd.Execute() })
-				require.ErrorContains(t, err, "no review found for "+sha[:7])
+				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 
