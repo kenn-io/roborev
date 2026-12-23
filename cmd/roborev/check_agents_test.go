@@ -130,11 +130,12 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 		t.Skip("fixture is a POSIX shell script")
 	}
 	for _, tt := range []struct {
-		name, config string
-		ignore       bool
+		name, config   string
+		ignore, bypass bool
 	}{
-		{"default", "", true},
-		{"use user config", "[agent.codex]\nignore_review_user_config = false\n", false},
+		{"default", "", true, false},
+		{"use user config", "[agent.codex]\nignore_review_user_config = false\n", false, false},
+		{"disable sandbox", "disable_codex_sandbox = true\n", true, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setupConfigEnv(t, tt.config, "")
@@ -160,7 +161,9 @@ esac
 			}
 			args, err := os.ReadFile(log)
 			require.NoError(t, err)
-			assert.Equal(t, tt.ignore, slices.Contains(strings.Fields(string(args)), "--ignore-user-config"))
+			flags := strings.Fields(string(args))
+			assert.Equal(t, tt.ignore, slices.Contains(flags, "--ignore-user-config"))
+			assert.Equal(t, tt.bypass, slices.Contains(flags, "--dangerously-bypass-approvals-and-sandbox"))
 		})
 	}
 }
