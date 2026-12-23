@@ -924,7 +924,10 @@ func TestRunAnalysisFromSymlinkedSubdir(t *testing.T) {
 	var got daemon.EnqueueRequest
 	NewMockDaemon(t, MockRefineHooks{
 		OnEnqueue: func(w http.ResponseWriter, r *http.Request, _ *mockRefineState) bool {
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return true
+			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: 42, Agent: "test", Status: storage.JobStatusQueued})
 			return true
