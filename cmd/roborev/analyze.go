@@ -936,9 +936,16 @@ func matchPattern(workDir, pattern string) ([]string, string, error) {
 	}
 	base := filepath.Dir(pattern[:i])
 	if !filepath.IsAbs(pattern) {
-		base = filepath.Join(workDir, base)
+		base = filepath.Join(escapeGlob(workDir), base)
 	}
-	return matches, base, nil
+	dirs, err := filepath.Glob(base)
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid pattern %q: %w", pattern, err)
+	}
+	if len(dirs) == 0 {
+		return nil, "", fmt.Errorf("no files match pattern %q", pattern)
+	}
+	return matches, dirs[0], nil
 }
 
 // escapeGlob makes filepath.Glob treat every character of path literally.
@@ -1401,11 +1408,11 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 func codeFilePaths(paths []string) ([]string, error) {
 	var codeFiles []string
 	for _, f := range paths {
-		if !utf8.ValidString(f) {
-			return nil, fmt.Errorf("cannot analyze %q: path is not valid UTF-8", f)
-		}
 		if !analyze.IsCodeFile(f) {
 			continue
+		}
+		if !utf8.ValidString(f) {
+			return nil, fmt.Errorf("cannot analyze %q: path is not valid UTF-8", f)
 		}
 		codeFiles = append(codeFiles, f)
 	}

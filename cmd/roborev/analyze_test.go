@@ -417,6 +417,16 @@ func TestExpandAndReadFilesGlobInBracketedDir(t *testing.T) {
 	assert.Equal(t, map[string]string{"index.tsx": "literal"}, files)
 }
 
+func TestExpandAndReadFilesGlobInEscapedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses backslashes as separators")
+	}
+	dir := writeTestFiles(t, map[string]string{"my dir/main.go": "source"})
+	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{`my\ dir/*.go`})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"my dir/main.go": "source"}, files)
+}
+
 func TestExpandAndReadFilesGlobInLiteralDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows forbids these directory names")
@@ -1136,6 +1146,12 @@ func TestGetBranchFilesNonUTF8Path(t *testing.T) {
 			cmd, _ := newTestCmd(t)
 
 			files, _, err := getBranchFiles(t.Context(), cmd, repo.Dir, analyzeOptions{branch: "HEAD", baseBranch: "main"})
+			if ext == ".md" {
+				require.NoError(t, err)
+				assert.Len(t, files, 1)
+				assert.Contains(t, files, "new.go")
+				return
+			}
 			require.ErrorContains(t, err, "UTF-8")
 			require.ErrorContains(t, err, `zz\xff`+ext)
 			assert.Empty(t, files)
