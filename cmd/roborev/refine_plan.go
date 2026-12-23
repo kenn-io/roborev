@@ -86,6 +86,7 @@ func runRefinePlanOnly(cmd *cobra.Command, opts refineOptions) error {
 	if err := ensureDaemon(); err != nil {
 		return err
 	}
+	agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
 	// Select by commit ancestry below; recorded branch names can outlive a rename.
 	jobs, err := queryRefineFailures(ctx, repoPath, "")
 	if err != nil {
