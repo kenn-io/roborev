@@ -429,6 +429,11 @@ These steps leave:
     [skills directory](/docs/guides/agent-skills/), and `roborev` entries in
     agent [MCP settings](/docs/integrations/mcp/#install-for-coding-agents).
     Delete these by hand.
+- Files from the [service setup](/docs/configuration/#persistent-daemon) in the
+    configuration guide. Delete these by hand:
+    - macOS: `~/Library/LaunchAgents/com.roborev.daemon.plist` and the
+        `~/Library/Logs/roborev` folder.
+    - Linux: `~/.config/systemd/user/roborev.service`.
 - `.roborev.toml` files in your repositories.
 
 ## Agent Requirements
