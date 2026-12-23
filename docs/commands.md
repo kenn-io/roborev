@@ -161,9 +161,8 @@ argument (HEAD), `job show` reports the state of the commit's newest review job,
 and `no review found` means the commit has no review job. A job ID the daemon
 does not know reports `job <id> not found`.
 
-With a job ID, `--prompt` prints any stored prompt even when the job has no
-review. With a commit, `--prompt` reports `no review found` until the review
-exists.
+With a job ID, a commit, or no argument, `--prompt` prints the stored prompt
+even when the job has no review yet.
 
 Errors go to stderr and include an actionable recovery hint. Commands supporting
 `--json` emit a JSON error envelope with `error.code`, `error.message`,
@@ -370,9 +369,9 @@ status check temporarily fails or the daemon restarts on the same address. If
 the daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the
 job may still be running.
 
-If the queue is paused while the job is queued, these commands and
-`roborev run --wait` print a line that says to run `roborev daemon resume`, then
-keep waiting. `--quiet` hides the line, and `job wait` with several jobs does
+If the queue is paused while the job is queued, these commands, `run --wait`,
+`compact --wait`, and `analyze --fix` show how to resume the selected daemon
+and keep waiting. `--quiet` hides the line, and `job wait` with several jobs does
 not print it.
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
@@ -454,7 +453,7 @@ prints a note on stderr that names the commit and the job. With `--json`, a
 failed command leaves out the note so stderr holds only the JSON error. Use
 `--job` to skip the ref lookup.
 
-When the argument is a numeric job ID, `--prompt` can display the stored prompt
+`--prompt` can display the stored prompt
 while the job is queued or running; review output does not exist until the job
 completes.
 
@@ -918,8 +917,8 @@ daemon with `--server`; the CLI does not open SQLite.
 
 To remove old logs automatically, set
 [`job_log_retention_days`](/docs/configuration/#stored-prompts-and-retention).
-Once a log file is removed, `job log --raw` reports that no log file is stored
-for the job.
+If a log hasn't been written yet or cleanup removed it, both `job log` and
+`job log --raw` report that no file is stored for the job.
 
 The `clean` subcommand asks the selected daemon to remove log files older than
 the specified number of days (default: 7).
