@@ -872,6 +872,22 @@ func TestMergedConfigWithOriginAdditive(t *testing.T) {
 	}
 }
 
+func TestExperimentsFormatOptionalFieldsAsValues(t *testing.T) {
+	global := DefaultConfig()
+	def := testExpDef(false, 0.5, map[string]any{"reuse_review_session": true})
+	global.Experiments = map[string]ExperimentDefinition{"base": def}
+	repo := &RepoConfig{Experiments: map[string]ExperimentDefinition{"extra": def}}
+	raw := map[string]any{"experiments": true}
+	got := toOriginMap(MergedConfigWithOrigin(global, repo, nil, raw))["experiments"].Value
+	listed, err := GetConfigValue(global, "experiments")
+	require.NoError(t, err)
+	for _, value := range []string{got, listed} {
+		assert.Contains(t, value, "enabled=false")
+		assert.Contains(t, value, "ratio=0.5")
+		assert.NotContains(t, value, "0x")
+	}
+}
+
 func TestMergedConfigWithOriginProjectCIReasoning(t *testing.T) {
 	global := DefaultConfig()
 	global.project = ProjectConfig{ReviewReasoning: "high"}

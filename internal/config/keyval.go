@@ -811,9 +811,22 @@ func formatMap(v reflect.Value) string {
 	})
 	parts := make([]string, 0, len(entries))
 	for _, e := range entries {
-		parts = append(parts, e.str+":"+fmt.Sprintf("%v", e.val.Interface()))
+		parts = append(parts, e.str+":"+formatMapValue(e.val))
 	}
 	return strings.Join(parts, ",")
+}
+
+// formatMapValue shows a struct as its key=value fields, since %v prints
+// optional (pointer) fields as addresses.
+func formatMapValue(v reflect.Value) string {
+	if v.Kind() != reflect.Struct || isSelfEncoded(v.Type()) {
+		return fmt.Sprintf("%v", v.Interface())
+	}
+	var parts []string
+	for _, kv := range listAllFields(v, "") {
+		parts = append(parts, kv.Key+"="+kv.Value)
+	}
+	return "{" + strings.Join(parts, " ") + "}"
 }
 
 // setFieldValue sets a reflect.Value from a string, handling type conversion
