@@ -48,9 +48,6 @@ Examples:
 				return fmt.Errorf("load global config: %w", err)
 			}
 
-			agent.SetAllowUnsafeAgents(cfg.AllowUnsafeAgents != nil && *cfg.AllowUnsafeAgents)
-			agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
-
 			repoCfg, repoPath, err := loadCommandRepoConfig(cmd)
 			if err != nil {
 				return fmt.Errorf("load repo config: %w", err)

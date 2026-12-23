@@ -144,6 +144,14 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setupConfigEnv(t, tt.config, "")
+			cfg, err := loadClientConfig()
+			require.NoError(t, err)
+			agent.SetAllowUnsafeAgents(false)
+			agent.SetCodexSandboxDisabled(false)
+			applyCodexReviewSettings(agent.NewCodexAgent("codex"), t.TempDir(), cfg)
+			assert.Equal(t, tt.bypass, agent.AllowUnsafeAgents() || agent.CodexSandboxDisabled())
+			agent.SetAllowUnsafeAgents(false)
+			agent.SetCodexSandboxDisabled(false)
 			log := filepath.Join(t.TempDir(), "args")
 			t.Setenv("CODEX_ARGS_FILE", log)
 			t.Cleanup(testutil.MockBinaryInPath(t, "codex", `#!/bin/sh
@@ -158,7 +166,7 @@ esac
 `))
 			cmd := checkAgentsCmd()
 			cmd.SetArgs([]string{"--agent", "codex"})
-			err := cmd.Execute()
+			err = cmd.Execute()
 			if tt.ignore {
 				require.NoError(t, err)
 			} else {

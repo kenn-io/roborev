@@ -511,6 +511,8 @@ func freezeReviewRef(ctx context.Context, repoPath, gitRef string) (string, erro
 }
 
 func applyCodexReviewSettings(a agent.Agent, repoPath string, cfg *config.Config) agent.Agent {
+	agent.SetAllowUnsafeAgents(cfg.AllowUnsafeAgents != nil && *cfg.AllowUnsafeAgents)
+	agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 	a = agent.WithCodexSkillsDisabled(a, config.ResolveDisableCodexReviewSkills(repoPath, cfg))
 	return agent.WithCodexUserConfigIgnored(a, config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg))
 }
