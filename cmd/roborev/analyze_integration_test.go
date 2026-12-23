@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -252,80 +251,6 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAnalyzeFixBranchSwitchDuringWait(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	repo := setupBranchTestRepo(t)
-	t.Chdir(repo.Dir)
-	ts, state := newMockServer(t, MockServerOpts{
-		ReviewOutput: "Remove duplicate code",
-		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			if !r.URL.Query().Has("id") {
-				writeJobs(w, nil)
-				return
-			}
-			repo.Run("checkout", "main")
-			writeJobs(w, []storage.ReviewJob{{ID: 1, Branch: "feature", Status: storage.JobStatusDone}})
-		},
-	})
-	daemonFromHandler(t, ts.Config.Handler)
-	calls := 0
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "branch-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-		calls++
-		repo.CommitFile("base.go", "package main\n// fixed\n", "Apply fix")
-		return "Done", nil
-	}})
-	cmd := analyzeCmd()
-	cmd.SetArgs([]string{"refactor", "--fix", "--branch=feature", "--base", "main", "--agent", "test", "--fix-agent", "branch-fix"})
-	err := cmd.ExecuteContext(t.Context())
-	require.Equal(t, "main", repo.Run("branch", "--show-current"))
-	assert.Error(t, err)
-	assert.Zero(t, calls, "fix agent ran on main")
-	assert.Zero(t, state.Closes(), "analysis job was closed")
-}
-
-func TestAnalyzeFixBranchSwitchDuringEnqueue(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	repo := setupBranchTestRepo(t)
-	repo.CommitFile("other.go", "package main\n", "add another go file")
-	t.Chdir(repo.Dir)
-	var jobs []storage.ReviewJob
-	ts, state := newMockServer(t, MockServerOpts{
-		ReviewOutput: "Remove duplicate code",
-		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
-			var req daemon.EnqueueRequest
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-			job := storage.ReviewJob{ID: int64(len(jobs) + 1), Agent: "test", Branch: req.Branch, Status: storage.JobStatusDone}
-			jobs = append(jobs, job)
-			repo.Run("checkout", "main")
-			w.WriteHeader(http.StatusCreated)
-			assert.NoError(t, json.NewEncoder(w).Encode(job))
-		},
-		OnJobs: func(w http.ResponseWriter, r *http.Request) {
-			id, err := strconv.Atoi(r.URL.Query().Get("id"))
-			if err != nil {
-				writeJobs(w, nil)
-				return
-			}
-			writeJobs(w, jobs[id-1:id])
-		},
-	})
-	daemonFromHandler(t, ts.Config.Handler)
-	calls := 0
-	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "branch-fix", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
-		calls++
-		repo.CommitFile("base.go", "package main\n// fixed\n", "Apply fix")
-		return "Done", nil
-	}})
-	cmd := analyzeCmd()
-	cmd.SetArgs([]string{"refactor", "--fix", "--per-file", "--branch", "--base", "main", "--agent", "test", "--fix-agent", "branch-fix"})
-	err := cmd.ExecuteContext(t.Context())
-	require.GreaterOrEqual(t, len(jobs), 2)
-	assert.Equal(t, "feature", jobs[1].Branch)
-	assert.Error(t, err)
-	assert.Zero(t, calls, "fix agent ran on main")
-	assert.Zero(t, state.Closes(), "analysis job was closed")
 }
 
 func TestAnalyzeFixUncommitted(t *testing.T) {
