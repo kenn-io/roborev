@@ -1035,4 +1035,71 @@ describe("App", () => {
     expect(enter.defaultPrevented).toBe(false);
     expect(location.pathname).toBe("/reviews");
   });
+
+  async function showQueue(
+    jobs: Array<typeof job>,
+  ): Promise<{ actions: string[]; row: (id: number) => HTMLElement }> {
+    const actions: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          input instanceof Request ? input.url : input,
+          location.origin,
+        );
+        if (url.pathname === "/api/ui/session/bootstrap") {
+          return response(200, credentials);
+        }
+        if (url.pathname === "/api/jobs") {
+          const id = url.searchParams.get("id");
+          return response(200, {
+            jobs: jobs.filter((each) => id === null || each.id === Number(id)),
+            has_more: false,
+            stats: { queued: jobs.length, done: 0, closed: 0, open: 1 },
+          });
+        }
+        if (url.pathname === "/api/ui/review-projection") {
+          return response(200, { responses: [] });
+        }
+        if (
+          url.pathname === "/api/job/cancel" ||
+          url.pathname === "/api/job/rerun"
+        ) {
+          const body = (
+            input instanceof Request
+              ? await input.clone().json()
+              : JSON.parse(String(init?.body))
+          ) as { job_id: number };
+          actions.push(`${url.pathname.split("/").at(-1)} ${body.job_id}`);
+          return response(200, { success: true });
+        }
+        return applicationResponse(input);
+      }),
+    );
+    render(App);
+    const row = (id: number) =>
+      screen.getByRole("button", { name: new RegExp(`^${id} `) });
+    await screen.findByRole("button", { name: new RegExp(`^${jobs[0]!.id} `) });
+    return { actions, row };
+  }
+
+  test("opens the row j moved to, not the row last clicked, on Enter", async () => {
+    const { row } = await showQueue([
+      job,
+      { ...job, id: 18 },
+      { ...job, id: 19 },
+    ]);
+
+    row(17).focus();
+    await fireEvent.click(row(17));
+    expect(location.pathname).toBe("/reviews/17");
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    for (const key of ["j", "j"]) {
+      await fireEvent.keyDown(document.activeElement!, { key });
+      await tick();
+    }
+    await fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+
+    expect(location.pathname).toBe("/reviews/19");
+  });
 });

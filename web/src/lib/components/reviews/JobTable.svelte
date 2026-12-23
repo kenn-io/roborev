@@ -40,6 +40,7 @@
   let frame = $state<HTMLDivElement>();
   let scroller = $state<HTMLDivElement>();
   let tableHead = $state<HTMLTableSectionElement>();
+  let headHeight = $state(0);
   let sentinel = $state<HTMLDivElement>();
 
   const canLoadMore = $derived(
@@ -138,6 +139,7 @@
     aria-label="Review jobs"
     tabindex="0"
     bind:this={scroller}
+    style:scroll-padding-top="{headHeight}px"
     {@attach overlayScrollbars({
       axis: "both",
       host: frame,
@@ -170,7 +172,7 @@
         class:sorting={jobsStore?.isSortPending()}
         aria-busy={jobsStore?.isSortPending() ?? false}
       >
-        <thead bind:this={tableHead}>
+        <thead bind:this={tableHead} bind:offsetHeight={headHeight}>
           <tr>
             {#each columns as col (col.key)}
               <TableHeaderCell

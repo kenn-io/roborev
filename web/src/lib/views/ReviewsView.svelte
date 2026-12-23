@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     EmptyState,
     IconButton,
@@ -54,6 +54,13 @@
     }
   });
 
+  // Keeps Enter on the highlighted row, not the row last clicked, and scrolls
+  // it into view. Called from the key handler only, so reloads never take focus.
+  async function focusHighlightedRow(): Promise<void> {
+    await tick();
+    document.querySelector<HTMLElement>(".job-row.highlighted")?.focus();
+  }
+
   function handleKeydown(e: KeyboardEvent): void {
     if (!(e.target instanceof HTMLElement)) return;
     const tag = e.target.tagName;
@@ -80,10 +87,12 @@
       case "j":
         e.preventDefault();
         stores.roborevJobs?.highlightNextJob();
+        void focusHighlightedRow();
         break;
       case "k":
         e.preventDefault();
         stores.roborevJobs?.highlightPrevJob();
+        void focusHighlightedRow();
         break;
       case "ArrowRight":
       case "ArrowLeft": {
