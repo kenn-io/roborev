@@ -72,7 +72,7 @@ func TestRepoManagementWaitsForScheduledEnqueue(t *testing.T) {
 			select {
 			case err = <-done:
 				early = true
-			case <-time.After(2 * time.Second):
+			case <-time.After(250 * time.Millisecond):
 			}
 			close(release)
 			released = true
