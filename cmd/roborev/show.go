@@ -182,8 +182,7 @@ Examples:
 			}
 			if len(args) == 0 && !ep.IsRemote() {
 				if _, err := gitrepo.Root(ctx, "."); err != nil {
-					return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev show 42)")),
-						"change into a git repository, or use a job ID: roborev show --job 42")
+					return outsideRepositoryError("show")
 				}
 			}
 			if ep.IsRemote() {
@@ -221,7 +220,7 @@ Examples:
 				sha := "HEAD"
 				root, rootErr := gitrepo.Root(ctx, ".")
 				if rootErr != nil {
-					return fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev show 42)")
+					return outsideRepositoryError("show")
 				}
 				if resolved, err := gitrepo.Resolve(ctx, root, sha); err == nil {
 					sha = resolved

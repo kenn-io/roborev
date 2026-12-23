@@ -69,7 +69,6 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 			switch job.Status {
 			case storage.JobStatusQueued:
 				fmt.Fprint(output, "Waiting for agent to start")
-				pause.check(ctx, getDaemonEndpoint(), output)
 			case storage.JobStatusRunning:
 				fmt.Fprint(output, "\nAgent processing")
 			}
@@ -78,6 +77,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 
 		// Show dots while waiting (before any output appears)
 		if output != nil && job.Status == storage.JobStatusQueued {
+			pause.check(ctx, getDaemonEndpoint(), output)
 			waitDots++
 			if waitDots%2 == 0 { // Show dot every 2 seconds
 				fmt.Fprint(output, ".")
@@ -133,4 +133,9 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 			pollInterval = min(pollInterval*3/2, maxInterval)
 		}
 	}
+}
+
+func outsideRepositoryError(command string) error {
+	return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev %s 42)", command)),
+		fmt.Sprintf("change into a git repository, or use a job ID: roborev %s --job 42", command))
 }

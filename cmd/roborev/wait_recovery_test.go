@@ -274,3 +274,33 @@ func TestWaitPausedQueue(t *testing.T) {
 		})
 	}
 }
+
+func TestCompactPauseAfterQueueing(t *testing.T) {
+	var checks, polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		switch r.URL.Path {
+		case "/api/jobs":
+			status := storage.JobStatusQueued
+			if polls.Add(1) > 2 {
+				status = storage.JobStatusDone
+			}
+			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+		case "/api/status":
+			writeJSON(w, storage.DaemonStatus{QueuePaused: checks.Add(1) > 1})
+		case "/api/review":
+			writeJSON(w, storage.Review{JobID: 7, Output: "No issues found."})
+		}
+	}))
+	defer server.Close()
+	patchServerAddr(t, server.URL)
+	synctest.Test(t, func(t *testing.T) {
+		old := pollStartInterval
+		pollStartInterval = 6 * time.Second
+		defer func() { pollStartInterval = old }()
+		var out strings.Builder
+		_, err := waitForJobCompletion(t.Context(), server.URL, 7, &out)
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), "daemon resume")
+	})
+}

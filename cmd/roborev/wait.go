@@ -109,7 +109,7 @@ Examples:
 						if id, err := strconv.ParseInt(arg, 10, 64); err == nil && id > 0 {
 							jobID = id
 						} else if rootErr != nil && err != nil {
-							return waitOutsideRepositoryError()
+							return outsideRepositoryError("wait")
 						} else {
 							return validationErr(cmd, fmt.Errorf("argument %q is not a valid git ref or job ID", arg))
 						}
@@ -124,7 +124,7 @@ Examples:
 			if ref != "" {
 				repoRoot, err := gitrepo.Root(ctx, ".")
 				if err != nil {
-					return waitOutsideRepositoryError()
+					return outsideRepositoryError("wait")
 				}
 				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
 				if err != nil {
@@ -201,7 +201,7 @@ func waitMultiple(
 	forceJobID, quiet bool,
 ) error {
 	// Phase 1: Local validation (no daemon contact).
-	repoRoot, _ := gitrepo.Root(ctx, ".")
+	repoRoot, rootErr := gitrepo.Root(ctx, ".")
 	resolved := make([]resolvedArg, 0, len(args))
 	for _, arg := range args {
 		if forceJobID {
@@ -222,6 +222,9 @@ func waitMultiple(
 				resolved = append(resolved, resolvedArg{sha: sha, ref: arg})
 			} else {
 				id, err := strconv.ParseInt(arg, 10, 64)
+				if rootErr != nil && err != nil {
+					return outsideRepositoryError("wait")
+				}
 				if err != nil || id <= 0 {
 					return validationErr(cmd, fmt.Errorf(
 						"argument %q is not a valid git ref or job ID", arg))
@@ -329,9 +332,4 @@ func isExitCode(err error, code int) bool {
 		return e.code == code
 	}
 	return false
-}
-
-func waitOutsideRepositoryError() error {
-	return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev wait 42)")),
-		"change into a git repository, or use a job ID: roborev wait --job 42")
 }

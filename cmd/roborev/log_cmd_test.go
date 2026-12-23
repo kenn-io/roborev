@@ -58,6 +58,14 @@ func TestLogCmd_InvalidJobID(t *testing.T) {
 }
 
 func TestLogCmd_MissingLogFile(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	api := logTestAPI(t, &storage.ReviewJob{ID: 42, Agent: "codex", Status: storage.JobStatusDone})
+	err := renderJobLog(t.Context(), 42, io.Discard, false, api)
+	require.ErrorContains(t, err, "no log file stored for job 42")
+	assert.NotContains(t, err.Error(), "--raw")
+}
+
+func TestLogCmd_UnknownJob(t *testing.T) {
 	assert := assert.New(t)
 
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
@@ -67,7 +75,7 @@ func TestLogCmd_MissingLogFile(t *testing.T) {
 	cmd.SilenceUsage = true
 	err := cmd.Execute()
 	require.Error(t, err, "expected error for missing log file")
-	assert.Contains(err.Error(), "no log file stored for job")
+	assert.Contains(err.Error(), "job 99999 not found")
 	assert.NotContains(err.Error(), "--raw")
 }
 
@@ -256,7 +264,7 @@ func TestRenderJobLogOrphanSuggestsRaw(t *testing.T) {
 
 	err := renderJobLog(t.Context(), 42, io.Discard, true, logTestAPI(t, nil))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--raw")
+	assert.Contains(t, err.Error(), "job 42 is not in the database; use --raw")
 }
 
 // The transport supplies the daemon's log bytes and persisted agent identity.
@@ -272,7 +280,8 @@ func logTestAPI(t *testing.T, job *storage.ReviewJob) *roborevclient.Client {
 		}
 		if r.URL.Query().Get("raw") != "true" {
 			if job == nil {
-				http.NotFound(w, r)
+				w.WriteHeader(http.StatusNotFound)
+				writeJSON(w, daemon.ErrorResponse{Error: "job not found"})
 				return
 			}
 			identity, err := daemon.ResolveJobLogIdentity(job)

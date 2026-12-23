@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -121,6 +123,10 @@ func renderJobLog(ctx context.Context, jobID int64, out io.Writer, isTTY bool, a
 		case http.StatusOK:
 			return fmt.Errorf("job %d is not in the database; use --raw to read its log", jobID)
 		case http.StatusNotFound:
+			var detail daemon.ErrorResponse
+			if json.NewDecoder(resp.Body).Decode(&detail) == nil && detail.Error == "job not found" {
+				return fmt.Errorf("job %d not found", jobID)
+			}
 			return missingJobLog(jobID)
 		default:
 			return fmt.Errorf("fetch log for job %d: daemon returned %s", jobID, raw.Status)
