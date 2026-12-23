@@ -1401,13 +1401,17 @@ func findCompatibleReusableSession(
 	if err != nil || machineID == uuid.Nil() {
 		return "", "", nil
 	}
+	provider := opts.Provider
+	if agent.CanonicalName(opts.Agent) == "codex" && provider == "" {
+		provider = implicitCodexProvider(repoPath, globalCfg)
+	}
 	candidates, err := db.FindCompatibleReusableSessionCandidates(storage.ReusableSessionQuery{
 		RepoID:                opts.RepoID,
 		Branch:                opts.Branch,
 		Source:                opts.Source,
 		Agent:                 opts.Agent,
 		Model:                 opts.Model,
-		Provider:              opts.Provider,
+		Provider:              provider,
 		Reasoning:             opts.Reasoning,
 		ReviewType:            opts.ReviewType,
 		WorktreePath:          opts.WorktreePath,
@@ -2951,6 +2955,22 @@ func (s *Server) humaRerunJob(
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 	}
+	if hasSuppliedReviewSettings(job) && overrides {
+		snapshot, err := readSuppliedReviewSnapshot(job)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		snapshot.Execution.Agent, snapshot.Execution.Model, snapshot.Execution.Provider = rerunOpts.Agent, rerunOpts.Model, rerunOpts.Provider
+		if rerunOpts.OverrideReasoning != nil {
+			snapshot.Execution.Reasoning = *rerunOpts.OverrideReasoning
+		}
+		data, err := json.Marshal(snapshot)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		value := string(data)
+		rerunOpts.PanelMemberConfigJSON = &value
+	}
 	if job.Source == storage.JobSourceScheduled && job.AnalysisType != "" {
 		// Keep the scheduler from overwriting the watch added by the rerun.
 		s.scheduleRetryMu.Lock()
@@ -3627,17 +3647,8 @@ func (s *Server) enqueueSingleAgent(
 	if early != nil {
 		return early, nil
 	}
-	if provider := strings.TrimSpace(in.req.Provider); provider != "" {
-		selected, err := agent.GetAvailableExactWithConfigFromConfig(in.repoCfg, execution.Agent, in.cfg)
-		if err == nil {
-			_, err = applyJobProvider(selected, provider, in.cfg)
-		}
-		if err != nil {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
-		}
-		if agent.CanonicalName(execution.Agent) == "codex" && provider != "openai" && in.requestedModel == "" {
-			return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: "a model is required for the selected Codex provider"})
-		}
+	if err := validateExecutionProvider(in.repoCfg, in.cfg, execution.Agent, in.req.Provider, in.requestedModel); err != nil {
+		return rawJSONOutput(http.StatusBadRequest, ErrorResponse{Error: err.Error()})
 	}
 
 	o := in.descriptor.baseOpts()

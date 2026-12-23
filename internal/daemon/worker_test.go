@@ -95,7 +95,7 @@ func TestLegacyCodexJobUsesAndRecordsOpenAI(t *testing.T) {
 	assert.Empty(t, stored.RequestedModel)
 	args, err := os.ReadFile(argsFile)
 	require.NoError(t, err)
-	assert.Contains(t, string(args), `model_provider="openai"`)
+	assert.NotContains(t, string(args), `model_provider="openai"`)
 }
 
 func TestSuccessfulCodexProviderOnlyClearsItsSignInStatus(t *testing.T) {

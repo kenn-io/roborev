@@ -334,6 +334,8 @@ func TestSuppliedPanelRecordsUnavailablePrimarySynthesisModel(t *testing.T) {
 
 func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 	server, db, _ := newTestServer(t)
+	server.configWatcher.Config().CodexCmd = "true"
+	t.Setenv("OPENROUTER_API_KEY", "")
 	repo := testutil.NewGitRepo(t)
 	head := repo.CommitFile("file.txt", "target", "target")
 	for _, tc := range []struct {
@@ -345,6 +347,14 @@ func TestSuppliedPanelRejectsInvalidPlanWithoutQueueingMembers(t *testing.T) {
 		{"empty prompt", func(in *EnqueueSuppliedPanelInput) { in.Body.Members[1].ReviewPrompt = " " }},
 		{"mutable context", func(in *EnqueueSuppliedPanelInput) {
 			in.Body.Members[1].ReviewPrompt = prompt.PriorRangeReviewsFilePathPlaceholder
+		}},
+		{"member unsupported provider", func(in *EnqueueSuppliedPanelInput) { in.Body.Members[1].Provider = "unknown" }},
+		{"synthesis unsupported provider", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.Provider = "unknown" }},
+		{"member unknown profile", func(in *EnqueueSuppliedPanelInput) {
+			in.Body.Members[1].Agent, in.Body.Members[1].Provider = "codex", "unknown"
+		}},
+		{"synthesis missing credentials", func(in *EnqueueSuppliedPanelInput) {
+			in.Body.Synthesis.Agent, in.Body.Synthesis.Provider = "codex", "openrouter"
 		}},
 		{"synthesis agent", func(in *EnqueueSuppliedPanelInput) { in.Body.Synthesis.Agent = "no-such-agent" }},
 		{"synthesis unsupported tools", func(in *EnqueueSuppliedPanelInput) {
@@ -449,4 +459,12 @@ func TestSuppliedPanelRecordsStrictClaudeSynthesisUsage(t *testing.T) {
 			assert.InDelta(t, 0.25, spend.TotalUSD, 1e-9)
 		})
 	}
+}
+
+func TestSuppliedPanelProviderRequiresModel(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "fixture")
+	cfg := config.DefaultConfig()
+	cfg.CodexCmd = "true"
+	_, err := suppliedPanelJobOpts(targetDescriptor{}, EnqueueRequest{Agent: "codex", Provider: "openrouter", ReviewPrompt: "Review.", ReviewSettings: &SuppliedReviewSettings{}}, cfg)
+	require.ErrorContains(t, err, "model is required")
 }

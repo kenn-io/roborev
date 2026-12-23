@@ -1809,19 +1809,20 @@ func (db *DB) MarkJobRebased(jobID int64) error {
 }
 
 type ReenqueueOpts struct {
-	Agent             string
-	Model             string
-	Provider          string
-	Reasoning         string
-	ReviewType        string
-	MinSeverity       string
-	BackupAgent       string
-	BackupModel       string
-	RestorePlan       bool
-	ScheduleRetry     *AnalysisScheduleEntry
-	RequestedModel    *string
-	RequestedProvider *string
-	OverrideReasoning *string
+	Agent                 string
+	Model                 string
+	Provider              string
+	Reasoning             string
+	ReviewType            string
+	MinSeverity           string
+	BackupAgent           string
+	BackupModel           string
+	RestorePlan           bool
+	ScheduleRetry         *AnalysisScheduleEntry
+	RequestedModel        *string
+	RequestedProvider     *string
+	OverrideReasoning     *string
+	PanelMemberConfigJSON *string
 }
 
 // ErrAccountableCompactRerun protects the sole saved compact result after its
@@ -1944,6 +1945,7 @@ func (db *DB) ReenqueueJobWithRequest(
 		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, agent_invoked = 0, rubric_sha256 = NULL, synced_at = NULL,
 		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
 		    model = ?, provider = ?,
+		    panel_member_config_json = CASE WHEN ? THEN ? ELSE panel_member_config_json END,
 		    requested_model = CASE WHEN ? THEN ? ELSE requested_model END,
 		    requested_provider = CASE WHEN ? THEN ? ELSE requested_provider END,
 		    requested_reasoning = CASE WHEN ? THEN ? ELSE requested_reasoning END,
@@ -1964,6 +1966,7 @@ func (db *DB) ReenqueueJobWithRequest(
 	`, enqueuedAt, machineID,
 		opts.RestorePlan || opts.Agent != "", opts.Agent,
 		nullString(opts.Model), nullString(opts.Provider),
+		opts.PanelMemberConfigJSON != nil, opts.PanelMemberConfigJSON,
 		opts.RequestedModel != nil, opts.RequestedModel,
 		opts.RequestedProvider != nil, opts.RequestedProvider,
 		opts.OverrideReasoning != nil, opts.OverrideReasoning,

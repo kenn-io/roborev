@@ -1653,18 +1653,19 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	// A queued session ID only works with the CLI that created it.
 	_, isCodex := a.(*agent.CodexAgent)
-	// An implicit OpenAI default must not replace the operator's configured
-	// Codex provider. An explicitly requested job provider still takes priority.
-	configuredProvider := cfg.Agent.Codex.Config["model_provider"] != nil
-	useConfiguredProvider := isCodex && configuredProvider && job.RequestedProvider == "" && (job.Provider == "" || job.Provider == "openai")
-	if isCodex && job.Provider == "" && !useConfiguredProvider {
-		if err := wp.db.SetJobProvider(job.ID, workerID, "openai"); err != nil {
-			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("record provider: %v", err))
-			return
+	provider := job.Provider
+	if isCodex && job.RequestedProvider == "" && (provider == "" || provider == "openai" || provider == implicitCodexProvider(job.RepoPath, cfg)) {
+		// Recording a default is separate from overriding Codex configuration.
+		provider = ""
+		if recorded := implicitCodexProvider(job.RepoPath, cfg); job.Provider == "" && recorded != "" {
+			if err := wp.db.SetJobProvider(job.ID, workerID, recorded); err != nil {
+				wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("record provider: %v", err))
+				return
+			}
+			job.Provider = recorded
 		}
-		job.Provider = "openai"
 	}
-	if job.SessionID != "" && ((isCodex && job.Provider != "") || job.SessionCLI != sessionCLIForAgent(a)) {
+	if job.SessionID != "" && job.SessionCLI != sessionCLIForAgent(a) {
 		if err := clearSession(); err != nil {
 			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("clear incompatible session: %v", err))
 			return
@@ -1676,10 +1677,6 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
-	provider := job.Provider
-	if useConfiguredProvider {
-		provider = ""
-	}
 	a, err = applyJobProvider(a, provider, cfg)
 	if err != nil {
 		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, a.Name(), err.Error()) })
@@ -2373,6 +2370,21 @@ func applyCodexReviewSettings(a agent.Agent, job *storage.ReviewJob, cfg *config
 		config.ResolveIgnoreCodexReviewUserConfig(job.RepoPath, cfg),
 	)
 	return a
+}
+
+// implicitCodexProvider returns a known default only when user configuration
+// cannot supply a different provider. An empty value represents an unknown one.
+func implicitCodexProvider(repoPath string, cfg *config.Config) string {
+	if value, ok := cfg.Agent.Codex.Config["model_provider"].(string); ok && strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value)
+	}
+	if cfg.Agent.Codex.Config["model_provider"] != nil {
+		return ""
+	}
+	if config.ResolveIgnoreCodexReviewUserConfig(repoPath, cfg) {
+		return "openai"
+	}
+	return ""
 }
 
 func applyJobProvider(a agent.Agent, provider string, cfg *config.Config) (agent.Agent, error) {

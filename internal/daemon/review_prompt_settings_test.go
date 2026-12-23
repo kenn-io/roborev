@@ -301,3 +301,24 @@ func TestSuppliedReviewSettingsSameAgentKeepsPrimaryModel(t *testing.T) {
 	assert.Equal(t, "primary-model", job.Model)
 	assert.Empty(t, job.BackupAgent)
 }
+
+func TestSuppliedReviewRerunPersistsOverrides(t *testing.T) {
+	server, db, repoPath := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(repoPath)
+	require.NoError(t, err)
+	opts := storage.EnqueueOpts{RepoID: repo.ID, GitRef: "fixture", Agent: "test", Model: "old", Reasoning: "medium", Source: storage.JobSourceReviewPrompt}
+	require.NoError(t, snapshotSuppliedReviewSettings(&opts, SuppliedReviewSettings{}))
+	job, err := db.EnqueueJob(opts)
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(job.ID))
+	model, reasoning := "new-model", "high"
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID, Model: &model, Reasoning: &reasoning}})
+	require.NoError(t, err)
+	require.NoError(t, db.CancelJob(job.ID))
+	_, err = server.humaRerunJob(t.Context(), &RerunJobInput{Body: RerunJobRequest{JobID: job.ID}})
+	require.NoError(t, err)
+	updated, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, model, updated.Model)
+	assert.Equal(t, reasoning, updated.Reasoning)
+}

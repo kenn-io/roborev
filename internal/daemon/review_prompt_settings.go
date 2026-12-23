@@ -145,7 +145,7 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 }
 
 func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selectedAgent string) (storage.ReenqueueOpts, error) {
-	if strings.TrimSpace(selectedAgent) != "" {
+	if strings.TrimSpace(selectedAgent) != "" && agent.CanonicalName(selectedAgent) != agent.CanonicalName(job.Agent) {
 		return storage.ReenqueueOpts{}, fmt.Errorf("supplied review settings cannot change agents on rerun; enqueue a new review")
 	}
 	snapshot, err := readSuppliedReviewSnapshot(job)
@@ -160,4 +160,22 @@ func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selecte
 		Agent: plan.Agent, Model: plan.Model, Provider: plan.Provider, Reasoning: plan.Reasoning,
 		ReviewType: plan.ReviewType, MinSeverity: plan.MinSeverity, BackupAgent: plan.BackupAgent, BackupModel: plan.BackupModel, RestorePlan: true,
 	}, nil
+}
+
+func validateExecutionProvider(repoCfg *config.RepoConfig, cfg *config.Config, agentName, provider, model string) error {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return nil
+	}
+	selected, err := agent.GetAvailableExactWithConfigFromConfig(repoCfg, agentName, cfg)
+	if err == nil {
+		_, err = applyJobProvider(selected, provider, cfg)
+	}
+	if err != nil {
+		return err
+	}
+	if provider != "openai" && strings.TrimSpace(model) == "" {
+		return fmt.Errorf("a model is required for the selected provider")
+	}
+	return nil
 }

@@ -75,3 +75,26 @@ func TestFindCompatibleReusableSessionUsesResolvedAgentCLI(t *testing.T) {
 	)
 	assert.Equal(t, "older-gemini-session", sessionID)
 }
+
+func TestCodexReusableSessionProviderNormalization(t *testing.T) {
+	f := newSessionReuseFixture(t)
+	f.cfg.CodexCmd = "true"
+	f.cfg.IsolateReviews = false
+	sha := f.git.HeadSHA()
+	commit, err := f.db.GetOrCreateCommit(f.repo.ID, sha, "Author", "Subject", time.Now())
+	require.NoError(t, err)
+	opts := storage.EnqueueOpts{RepoID: f.repo.ID, CommitID: commit.ID, GitRef: sha, Branch: "feature/session", Agent: "codex", Model: "fixture", Reasoning: "thorough", ReviewType: config.ReviewTypeDefault, Provider: "openai"}
+	job, err := f.db.EnqueueJob(opts)
+	require.NoError(t, err)
+	_, err = f.db.ClaimJob("session-worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(f.db, job.ID, "codex", "prompt", "No issues found."))
+	_, err = f.db.ExecContext(t.Context(), `UPDATE review_jobs SET session_id = ?, session_cli = ? WHERE id = ?`, "fixture-session", "codex", job.ID)
+	require.NoError(t, err)
+	opts.Provider = ""
+	session, _, _ := findCompatibleReusableSession(t.Context(), f.db, f.repo.RootPath, sha, opts, nil, nil, f.cfg, nil, 0)
+	assert.Equal(t, "fixture-session", session)
+	opts.Provider = "openrouter"
+	session, _, _ = findCompatibleReusableSession(t.Context(), f.db, f.repo.RootPath, sha, opts, nil, nil, f.cfg, nil, 0)
+	assert.Empty(t, session)
+}

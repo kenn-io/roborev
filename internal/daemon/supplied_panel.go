@@ -230,6 +230,9 @@ func suppliedPanelJobOpts(descriptor targetDescriptor, req EnqueueRequest, cfg *
 	if err != nil {
 		return storage.EnqueueOpts{}, err
 	}
+	if err := validateExecutionProvider(nil, cfg, execution.Agent, req.Provider, req.Model); err != nil {
+		return storage.EnqueueOpts{}, err
+	}
 	opts := descriptor.baseOpts()
 	opts.Agent, opts.Model, opts.Provider, opts.Reasoning = execution.Agent, execution.Model, strings.TrimSpace(req.Provider), reasoning
 	opts.RequestedModel, opts.RequestedProvider = strings.TrimSpace(req.Model), opts.Provider
