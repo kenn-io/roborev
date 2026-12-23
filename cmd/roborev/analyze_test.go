@@ -148,6 +148,25 @@ func TestExpandAndReadFilesSubmoduleWithoutGit(t *testing.T) {
 	}
 }
 
+func TestExpandAndReadFilesCheckoutInPlainFolder(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{
+		"app/.gitignore":       "credentials.json\n",
+		"app/app.go":           "app",
+		"app/credentials.json": "private",
+		"lib/lib.go":           "lib",
+	})
+	newTestGitRepo(t).Run("init", filepath.Join(dir, "app"))
+
+	for _, pattern := range []string{".", "./..."} {
+		files, err := expandAndReadFiles(t.Context(), dir, dir, []string{pattern})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{
+			filepath.Join("app", "app.go"): "app",
+			filepath.Join("lib", "lib.go"): "lib",
+		}, files, pattern)
+	}
+}
+
 func TestExpandAndReadFilesIgnoredRepoArgument(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.WriteFile(".gitignore", "clone/\n")

@@ -1079,14 +1079,29 @@ func analysisParentFiles(ctx context.Context, dir string, cause error) ([]string
 	return files, nil
 }
 
+// analysisDirFiles lists dir through Git, or its direct entries outside Git.
+// A symlinked folder outside Git has none.
+func analysisDirFiles(ctx context.Context, dir string) ([]string, error) {
+	names, err := analysisGitFiles(ctx, dir)
+	if err != nil || names != nil {
+		return names, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names, err
+}
+
 func readAnalysisDir(ctx context.Context, dir string, recursive bool, read func(string) error) error {
 	dir = filepath.Clean(dir)
-	names, err := analysisGitFiles(ctx, dir)
+	names, err := analysisDirFiles(ctx, dir)
 	if err != nil {
 		return err
-	}
-	if names == nil {
-		return walkAnalysisDir(dir, recursive, read)
 	}
 	for _, name := range names {
 		name = strings.TrimSuffix(name, "/")
@@ -1143,23 +1158,6 @@ func underSymlink(dir, path string) (bool, error) {
 // isMissing also covers a listed path whose folder is now a regular file.
 func isMissing(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
-}
-
-func walkAnalysisDir(dir string, recursive bool, read func(string) error) error {
-	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() && path != dir {
-			if recursive && isCommonDir(entry.Name()) {
-				return filepath.SkipDir
-			}
-		}
-		if entry.Type().IsRegular() {
-			return read(path)
-		}
-		return nil
-	})
 }
 
 func isCommonDir(base string) bool {
