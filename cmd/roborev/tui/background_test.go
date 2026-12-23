@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2/styles"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -153,4 +154,25 @@ func TestBackgroundColorInput(t *testing.T) { //nolint:paralleltest // t.Setenv 
 			})
 		})
 	}
+}
+
+func TestProgramColorModeNone(t *testing.T) { //nolint:paralleltest // t.Setenv
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("ROBOREV_COLOR_MODE", "none")
+	m := newModel(testEndpoint, withExternalIODisabled())
+	var profile colorprofile.Profile
+	opts := []tea.ProgramOption{
+		tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignalHandler(),
+		tea.WithColorProfile(colorprofile.TrueColor),
+		tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+			if colors, ok := msg.(tea.ColorProfileMsg); ok {
+				profile = colors.Profile
+				return tea.Quit()
+			}
+			return nil
+		}),
+	}
+	_, err := tea.NewProgram(m, append(opts, programOptions()...)...).Run()
+	require.NoError(t, err)
+	assert.Equal(t, colorprofile.ASCII, profile)
 }
