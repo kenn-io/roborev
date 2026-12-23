@@ -675,8 +675,10 @@ func reviewProblems(global *config.Config, repo *config.RepoConfig, raw map[stri
 func checkReviewAssignment(global *config.Config, repo *config.RepoConfig, raw map[string]any, key, value string, before []string) error {
 	var err error
 	switch key {
-	case "fix_min_severity", "refine_min_severity", "review_min_severity", "ci.min_severity":
-		// validateKeyForScope already checked this independent threshold.
+	case "fix_min_severity", "refine_min_severity", "review_min_severity", "ci.min_severity",
+		"review_reasoning", "fix_reasoning", "refine_reasoning", "analyze_reasoning", "classify_reasoning", "ci.reasoning",
+		"post_commit_quiet_period", "schedule.interval", "schedule.types", "schedule.paths", "schedule.max_files", "schedule.enabled":
+		// validateKeyForScope already checked this independent value.
 		// Repairing it can expose another error in an experiment's inherited settings.
 		return nil
 	case "ci.review_types":
@@ -742,8 +744,8 @@ func validateRepoKey(key, value string) error {
 		}
 		return err
 	}
-	if err := config.ValidateAgentReferences(repoCfg); err != nil {
-		return err
+	if err := repoCfg.Validate(); err != nil {
+		return assignmentError(key, err)
 	}
 	return assignmentError(key, config.CheckRepoSettings(repoCfg))
 }

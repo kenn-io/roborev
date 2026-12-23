@@ -835,7 +835,7 @@ func setFieldValue(field reflect.Value, value string) error {
 	case reflect.Pointer:
 		// Handle optional scalar values.
 		switch field.Type().Elem().Kind() {
-		case reflect.Bool, reflect.Int, reflect.Float64:
+		case reflect.Bool, reflect.Int, reflect.Float64, reflect.String:
 			elem := reflect.New(field.Type().Elem())
 			if err := setFieldValue(elem.Elem(), value); err != nil {
 				return err

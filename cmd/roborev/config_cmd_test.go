@@ -1637,3 +1637,50 @@ func TestSetConfigKeySnapshotDir(t *testing.T) {
 	}
 	require.NoError(t, setConfigKey(path, "snapshot_dir", "local/snapshots", false))
 }
+
+func TestSetConfigKeyRepairRepoValues(t *testing.T) {
+	for _, order := range [][2]string{
+		{"post_commit_quiet_period", "schedule.interval"},
+		{"schedule.interval", "post_commit_quiet_period"},
+	} {
+		t.Run(order[0], func(t *testing.T) {
+			env := setupConfigEnv(t, "", "post_commit_quiet_period = 'nonsense'\n[schedule]\ninterval = 'nonsense'\n")
+			path := config.RepoConfigPath(env.RepoDir)
+			require.NoError(t, setConfigKey(path, order[0], "5m", false))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "nonsense")
+			require.ErrorContains(t, setConfigKey(path, order[1], "bad", false), order[1])
+			require.NoError(t, setConfigKey(path, order[1], "5m", false))
+			cfg, err := config.LoadRepoConfig(env.RepoDir)
+			require.NoError(t, err)
+			assert.Equal(t, "5m", *cfg.Schedule.Interval)
+			assert.Equal(t, "5m", cfg.PostCommitQuietPeriod)
+		})
+	}
+}
+
+func TestSetConfigKeyRepairExperimentReasoning(t *testing.T) {
+	const local = `review_reasoning = "bad"
+fix_reasoning = "bad"
+[experiments.session]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+[experiments.session.config]
+reuse_review_session = true
+`
+	for _, order := range [][2]string{
+		{"review_reasoning", "fix_reasoning"},
+		{"fix_reasoning", "review_reasoning"},
+	} {
+		t.Run(order[0], func(t *testing.T) {
+			env := setupConfigEnv(t, "", local)
+			path := config.RepoConfigPath(env.RepoDir)
+			for _, key := range order {
+				require.ErrorContains(t, setConfigKey(path, key, "urgent", false), key)
+				require.NoError(t, setConfigKey(path, key, "low", false))
+			}
+		})
+	}
+}

@@ -1132,9 +1132,7 @@ type RepoConfig struct {
 }
 
 // Validate checks values that cannot be constrained by TOML decoding alone.
-func (c *RepoConfig) Validate() error { return c.validate(false) }
-
-func (c *RepoConfig) validate(editing bool) (err error) {
+func (c *RepoConfig) Validate() (err error) {
 	if c == nil {
 		return nil
 	}
@@ -1153,7 +1151,7 @@ func (c *RepoConfig) validate(editing bool) (err error) {
 	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
-	if err := validateConfigFields(c, c.ACP, editing); err != nil {
+	if err := validateConfig(c, c.ACP); err != nil {
 		return err
 	}
 	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
@@ -1164,9 +1162,6 @@ func (c *RepoConfig) validate(editing bool) (err error) {
 	}
 	if c.CI.CommentMaxFindings != nil && *c.CI.CommentMaxFindings < 0 {
 		return fmt.Errorf("ci.comment_max_findings must be non-negative")
-	}
-	if editing {
-		return nil
 	}
 	return c.validateReasoningAndSeverity()
 }
@@ -1854,6 +1849,11 @@ func decodeRepoFile(data []byte, editing bool) (*RepoConfig, map[string]any, err
 	if err != nil {
 		return nil, nil, err
 	}
+	// Single-field edits validate the assignment separately so existing
+	// invalid values can be repaired one at a time.
+	if editing {
+		return &cfg, raw, nil
+	}
 	if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, md.IsDefined("kata_rubrics", "mode")); err != nil {
 		return nil, nil, err
 	}
@@ -1863,7 +1863,7 @@ func decodeRepoFile(data []byte, editing bool) (*RepoConfig, map[string]any, err
 	if err := validateExperimentEntries(cfg.Experiments, false); err != nil {
 		return nil, nil, fmt.Errorf("config: %w", markExperimentConfigError(err))
 	}
-	if err := cfg.validate(editing); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("config: %w", err)
 	}
 
