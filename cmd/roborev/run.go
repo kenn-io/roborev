@@ -46,6 +46,7 @@ work that may not be a traditional code review.
 The task can be provided as:
   1. A positional argument: roborev run "your task here"
   2. Via stdin: echo "your task" | roborev run
+  3. Both: git diff | roborev run "Summarise this change" (appends the diff after the task)
 
 By default, the job is enqueued and the command returns immediately.
 Use --wait to wait for completion and display the result.
@@ -171,20 +172,27 @@ func validateRunFlags(opts runOptions) error {
 
 // readRunPrompt returns the task text from args or piped stdin.
 func readRunPrompt(args []string) (string, error) {
-	if len(args) > 0 {
-		return strings.Join(args, " "), nil
-	}
+	task := strings.Join(args, " ")
 	stat, err := os.Stdin.Stat()
 	if err != nil {
 		return "", fmt.Errorf("unable to read stdin: %w", err)
 	}
 	if (stat.Mode() & os.ModeCharDevice) != 0 {
+		if len(args) > 0 {
+			return task, nil
+		}
 		return "", fmt.Errorf("no prompt provided - pass as argument or pipe via stdin")
 	}
 	// Stdin has data (piped) - use io.ReadAll to handle large prompts
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		return "", fmt.Errorf("reading stdin: %w", err)
+	}
+	if len(data) == 0 {
+		return task, nil
+	}
+	if task != "" {
+		return task + "\n\n" + string(data), nil
 	}
 	return string(data), nil
 }
