@@ -1177,22 +1177,40 @@ describe("App", () => {
     ["status", "Filter reviews by status", ".kit-filter-dropdown__panel"],
     ["repository", "Filter by repository", ".repo-picker .dropdown"],
   ])(
-    "ignores x in the open %s filter dropdown",
+    "ignores queue keys in the open %s filter dropdown",
     async (_name, title, panel) => {
-      await showQueue([{ ...job, status: "running" }]);
+      const running = { ...job, status: "running" };
+      const { actions, row } = await showQueue([
+        running,
+        { ...running, id: 18 },
+        { ...running, id: 19 },
+      ]);
+      await press("j");
       await press("j");
       const trigger = screen.getByTitle(title);
       trigger.focus();
       await fireEvent.click(trigger);
       const option = document.querySelector<HTMLElement>(`${panel} button`)!;
+      option.focus();
 
-      const x = new KeyboardEvent("keydown", {
-        key: "x",
-        bubbles: true,
-        cancelable: true,
-      });
-      option.dispatchEvent(x);
-      expect(x.defaultPrevented).toBe(false);
+      for (const key of ["j", "k", "x"]) {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+        });
+        option.dispatchEvent(event);
+        await tick();
+        expect(event.defaultPrevented, key).toBe(false);
+        expect(option, key).toHaveFocus();
+        expect(row(18), key).toHaveClass("highlighted");
+      }
+
+      // With the dropdown closed, x cancels; nothing was sent before it.
+      await fireEvent.click(trigger);
+      trigger.focus();
+      await press("x");
+      await vi.waitFor(() => expect(actions).toEqual(["cancel 18"]));
     },
   );
 });

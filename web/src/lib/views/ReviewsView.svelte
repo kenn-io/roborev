@@ -71,15 +71,21 @@
       void focusHighlightedRow();
   });
 
+  // Keys that move through or act on the queue. They do nothing while a filter
+  // dropdown is open, so a key pressed there leaves focus and jobs alone.
+  const queueKeys = [
+    "j",
+    "k",
+    "ArrowLeft",
+    "ArrowRight",
+    "Enter",
+    "h",
+    "x",
+    "r",
+  ];
+
   // The job `x` and `r` act on: the open review, else the highlighted row.
-  // None while a filter dropdown is open, so a key pressed there changes no job.
   function actionTarget() {
-    if (
-      document.querySelector(
-        ".kit-filter-dropdown__panel, .repo-picker .dropdown",
-      )
-    )
-      return undefined;
     const jobsStore = stores.roborevJobs;
     const id =
       jobsStore?.getSelectedJobId() ?? jobsStore?.getHighlightedJobId();
@@ -108,6 +114,14 @@
 
     // Settings stays mounted under a hidden container after browser Back.
     if (document.querySelector('[aria-modal="true"]:not([hidden] *)')) return;
+
+    if (
+      queueKeys.includes(e.key) &&
+      document.querySelector(
+        ".kit-filter-dropdown__panel, .repo-picker .dropdown",
+      )
+    )
+      return;
 
     const drawerOpen = stores.roborevJobs?.getSelectedJobId() !== undefined;
 
