@@ -1887,7 +1887,7 @@ func postCommitBatchSize(repoPath string) (int, error) {
 		return DefaultPostCommitBatchSize, err
 	}
 	size := 0
-	if _, explicit := raw["post_commit_batch_size"]; explicit {
+	if IsKeyInTOMLFile(raw, "post_commit_batch_size") {
 		size = cfg.PostCommitBatchSize
 	} else {
 		global, err := LoadGlobal()
@@ -1918,7 +1918,7 @@ func postCommitQuietPeriod(repoPath string) (time.Duration, error) {
 		return 0, err
 	}
 	value := ""
-	if _, explicit := raw["post_commit_quiet_period"]; explicit {
+	if IsKeyInTOMLFile(raw, "post_commit_quiet_period") {
 		value = cfg.PostCommitQuietPeriod
 	} else {
 		global, err := LoadGlobal()
