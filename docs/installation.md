@@ -115,8 +115,9 @@ Repositories must be mounted at the paths the daemon records for them.
 The image includes Git but no review agents, so it rejects reviews until an
 agent can run. It is built on
 [distroless](https://github.com/GoogleContainerTools/distroless) Debian 13 and
-has no package manager, so a derived image cannot run `apt-get` or `npm`. Install
-the [agents](agents/index.md) you use in a Debian 13 image and copy them:
+has no package manager, so a derived image cannot run `apt-get` or `npm`.
+Install the [agents](agents/index.md) you use in a Debian 13 image and copy
+them:
 
 ```dockerfile
 FROM node:26-trixie-slim AS agents
