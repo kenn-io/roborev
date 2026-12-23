@@ -106,7 +106,7 @@ Per-file mode (--per-file):
 Branch mode (--branch):
   Analyzes files changed on the current branch since diverging from the base.
   Non-code files (.md, .yml, .json, .toml, etc.) are excluded automatically.
-  Optionally specify a branch name to analyze a different branch.
+  To analyze a different branch, specify its name. With --fix, check it out first.
 
   roborev analyze refactor --branch                  # Current branch vs auto-detected base
   roborev analyze complexity --branch --per-file     # Per-file analysis of branch changes
@@ -115,7 +115,9 @@ Branch mode (--branch):
 
 Fix mode (--fix):
   Runs analysis, then invokes an agentic agent to apply the suggested changes.
-  The analysis job closes when roborev detects changes and stays open otherwise.
+  The analysis job stays open if the agent makes no changes, leaves changes
+  uncommitted without making any commit, or roborev cannot queue a review of
+  the fix commit. If the agent commits only part of a fix, the job still closes.
 
   roborev analyze refactor --fix ./...
   roborev analyze duplication --fix --fix-agent claude-code *.go
@@ -141,6 +143,9 @@ To fix an existing analysis job, use: roborev fix <job_id>
 				}
 				return nil
 			}
+			if cmd.Flags().Changed("base") {
+				return fmt.Errorf("--base requires --branch and takes no files (to analyze a branch against a base, use roborev analyze <type> --branch --base <base>)")
+			}
 			if len(args) < 2 {
 				return fmt.Errorf("requires analysis type and at least one file")
 			}
@@ -152,6 +157,12 @@ To fix an existing analysis job, use: roborev fix <job_id>
 			}
 			if showPrompt {
 				return showAnalysisPrompt(cmd, args[0])
+			}
+			if jsonOutput && wait {
+				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --wait"))
+			}
+			if jsonOutput && fix {
+				return usageErr(cmd, fmt.Errorf("--json cannot be combined with --fix"))
 			}
 			opts := analyzeOptions{
 				agentName:  agentName,
@@ -186,7 +197,7 @@ To fix an existing analysis job, use: roborev fix <job_id>
 	cmd.Flags().StringVar(&fixAgent, "fix-agent", "", "agent to use for fixes (default: same as --agent)")
 	cmd.Flags().StringVar(&fixModel, "fix-model", "", "model for fix agent (default: same as --model)")
 	cmd.Flags().BoolVar(&perFile, "per-file", false, "create one analysis job per file")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON for programmatic use")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output job info as JSON without waiting (incompatible with --wait and --fix)")
 	cmd.Flags().StringVar(&branch, "branch", "", "analyze files changed on branch (default: current branch, or specify name)")
 	cmd.Flags().Lookup("branch").NoOptDefVal = "HEAD"
 	cmd.Flags().StringVar(&baseBranch, "base", "", "base branch for --branch comparison (default: auto-detect)")
@@ -487,18 +498,19 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		if !opts.quiet {
 			cmd.Println("\nRunning fixes for each job...")
 		}
+		var errs []error
 		for i, info := range jobInfos {
 			if !opts.quiet {
 				cmd.Printf("\n=== Fixing job %d (%d/%d) ===\n", info.ID, i+1, len(jobInfos))
 			}
 			if err := runAnalyzeAndFix(cmd, ep, repoRoot, info.ID, analysisType, opts); err != nil {
+				errs = append(errs, fmt.Errorf("job %d (%s): %w", info.ID, info.File, err))
 				if !opts.quiet {
 					cmd.Printf("Warning: fix for job %d failed: %v\n", info.ID, err)
 				}
-				// Continue with other jobs
 			}
 		}
-		return nil
+		return errors.Join(errs...)
 	}
 
 	// If --wait with per-file, wait for all jobs
@@ -506,16 +518,19 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		if !opts.quiet {
 			cmd.Println("\nWaiting for all jobs to complete...")
 		}
+		var errs []error
 		for i, info := range jobInfos {
 			if !opts.quiet {
 				cmd.Printf("\n=== Job %d (%d/%d) ===\n", info.ID, i+1, len(jobInfos))
 			}
 			if err := waitForPromptJob(cmd, ep, info.ID, opts.quiet, promptPollInterval); err != nil {
+				errs = append(errs, fmt.Errorf("job %d: %w", info.ID, err))
 				if !opts.quiet {
 					cmd.Printf("Warning: job %d failed: %v\n", info.ID, err)
 				}
 			}
 		}
+		return errors.Join(errs...)
 	}
 
 	return nil
@@ -596,10 +611,10 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	}
 
 	// Wait for analysis job to complete (with timeout)
-	ctx, cancel := context.WithTimeout(ctx, analyzeJobTimeout)
+	waitCtx, cancel := context.WithTimeout(ctx, analyzeJobTimeout)
 	defer cancel()
 
-	review, err := waitForAnalysisJob(ctx, ep, jobID)
+	review, err := waitForAnalysisJob(waitCtx, ep, jobID)
 	if err != nil {
 		return fmt.Errorf("analysis failed: %w", err)
 	}
@@ -668,9 +683,13 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			// Check again if commit was created
 			headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
 			if err == nil && headFinal != headAfter {
+				headAfter = headFinal
 				commitCreated = true
 			} else {
 				after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
+				if snapshotErr == nil && len(agentChangedFiles(before, after)) > 0 {
+					return fmt.Errorf("no fix commit was created; review the uncommitted changes (analysis job %d stays open)", jobID)
+				}
 			}
 		}
 	}
@@ -679,13 +698,12 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	if !commitCreated && snapshotErr == nil {
 		unchanged, snapshotErr = git.DirtyFilesUnchanged(ctx, repoRoot, before, after)
 	}
-	if snapshotErr != nil || unchanged {
+	if snapshotErr != nil {
+		return fmt.Errorf("snapshot after fix: %w (analysis job %d stays open)", snapshotErr, jobID)
+	}
+	if unchanged {
 		if !opts.quiet {
-			if snapshotErr != nil {
-				cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)
-			} else {
-				cmd.Println("\nNo changes were made by the fix agent.")
-			}
+			cmd.Println("\nNo changes were made by the fix agent.")
 			cmd.Printf("Analysis job %d left open\n", jobID)
 		}
 		return nil
@@ -706,10 +724,13 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		if !opts.quiet {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD"); err == nil {
-			if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, head); err != nil && !opts.quiet {
-				cmd.Printf("Warning: could not enqueue review for fix commit: %v\n", err)
+		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, headAfter); err != nil {
+			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open\n", gitrepo.ShortSHA(headAfter), err, jobID)
+			response := buildFixOutcomeResponse(&fixJobResult{CommitCreated: true, NewCommitSHA: headAfter}, "`roborev analyze --fix`", "")
+			if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
+				cmd.Printf("Warning: could not add comment: %v\n", err)
 			}
+			return nil
 		}
 	}
 
@@ -1059,6 +1080,9 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	var targetSHA string
 	if opts.branch != "HEAD" {
 		targetRef = opts.branch
+		if opts.fix && opts.branch != branchLabel {
+			return nil, "", fmt.Errorf("not on branch %q (currently on %q) -- check out a local branch and pass its name to --branch", opts.branch, branchLabel)
+		}
 		branchLabel = opts.branch
 		// Verify the ref exists
 		var err error

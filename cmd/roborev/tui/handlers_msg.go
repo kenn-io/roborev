@@ -1775,6 +1775,7 @@ func (m model) handleRerunResultMsg(
 			})
 		}
 		m.err = msg.err
+		m.setFlash(msg.err.Error(), 5*time.Second, m.currentView)
 		return m, nil
 	}
 	// PANEL SYNTHESIS EXCEPTION. Everything below this point
