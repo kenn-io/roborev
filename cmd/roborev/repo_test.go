@@ -370,7 +370,7 @@ func TestRepoCommandsSendResolvedPathKind(t *testing.T) {
 						assert.Equal(t, map[string]any{"identifier": root, "name": "friendly", "by_path": true}, body)
 					}
 					w.Header().Set("Content-Type", "application/json")
-					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 11, "name": "friendly", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}, "review_counts": true}))
+					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 11, "name": "friendly", "root_path": root, "created_at": "2026-01-01T00:00:00+09:00"}, "review_counts": true}))
 					return true
 				},
 			})
@@ -380,7 +380,11 @@ func TestRepoCommandsSendResolvedPathKind(t *testing.T) {
 				args = append(args, "friendly")
 			}
 			command.SetArgs(args)
-			captureStdout(t, func() { require.NoError(t, command.Execute()) })
+			out := captureStdout(t, func() { require.NoError(t, command.Execute()) })
+			if action == "show" {
+				created := time.Date(2025, 12, 31, 15, 0, 0, 0, time.UTC)
+				assert.Contains(t, out, "Created:    "+created.Local().Format(time.DateTime))
+			}
 			assert.Equal(t, 1, calls)
 		})
 	}

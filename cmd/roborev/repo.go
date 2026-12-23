@@ -287,7 +287,7 @@ Examples:
 			}
 			fmt.Printf("Repository: %s\n", stats.Repo.Name)
 			fmt.Printf("Path:       %s\n", stats.Repo.RootPath)
-			fmt.Printf("Created:    %s\n", stats.Repo.CreatedAt.Format("2006-01-02 15:04:05"))
+			fmt.Printf("Created:    %s\n", stats.Repo.CreatedAt.Local().Format("2006-01-02 15:04:05"))
 			fmt.Println()
 			fmt.Printf("Jobs:       %d total\n", stats.TotalJobs)
 			if stats.QueuedJobs > 0 {
