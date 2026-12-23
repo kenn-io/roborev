@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -439,4 +440,15 @@ func TestCompactWaitAndPartialEnqueue(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompactWaitTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := pollStartInterval
+		pollStartInterval = 5 * time.Second
+		defer func() { pollStartInterval = old }()
+		err := waitForConsolidation(t.Context(), &cobra.Command{}, 42, compactOptions{timeout: 2 * time.Second})
+		require.ErrorContains(t, err, "still running")
+		assert.ErrorContains(t, err, "roborev job wait --job 42")
+	})
 }

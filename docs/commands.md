@@ -1175,7 +1175,7 @@ roborev job compact --reasoning thorough         # Use thorough reasoning level
 | `--agent <name>` | Agent for verification |
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
-| `--timeout <duration>` | Timeout per job for `--wait` mode (default: 10m) |
+| `--timeout <duration>` | Limit how long `--wait` waits per job (default: 10m). Jobs continue after timeout. |
 | `--quiet` | Suppress progress output |
 
 Compact discovers open completed reviews, including earlier compact reviews, and

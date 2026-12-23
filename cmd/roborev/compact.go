@@ -291,6 +291,12 @@ func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, 
 
 	review, err := waitForJobCompletion(ctx, getDaemonEndpoint().BaseURL(), jobID, output)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			if output != nil {
+				fmt.Fprintln(output)
+			}
+			return fmt.Errorf("timed out waiting for verification; the job is still running. Follow it with: roborev job wait --job %d", jobID)
+		}
 		return fmt.Errorf("verification failed: %w", err)
 	}
 
