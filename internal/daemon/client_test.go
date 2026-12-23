@@ -468,13 +468,18 @@ func TestFindPendingJobForRef(t *testing.T) {
 	}
 }
 
-func TestReviewMainRoot(t *testing.T) {
+func TestHTTPClientBindCheckout(t *testing.T) {
 	root, run := createTestGitRepo(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	run("worktree", "add", "--detach", linked, "HEAD")
-	for _, checkout := range []string{root, linked} {
-		got, err := reviewMainRoot(t.Context(), checkout)
-		require.NoError(t, err)
-		assert.Equal(t, root, got)
-	}
+	var client HTTPClient
+	client.BindCheckout(t.Context(), linked)
+	run("worktree", "remove", linked)
+	assert.Equal(t, root, client.reviewRoot(t.Context(), linked))
+	assert.Equal(t, linked, new(HTTPClient).reviewRoot(t.Context(), linked))
+
+	other, otherRun := createTestGitRepo(t)
+	otherLinked := filepath.Join(t.TempDir(), "other")
+	otherRun("worktree", "add", "--detach", otherLinked, "HEAD")
+	assert.Equal(t, other, client.reviewRoot(t.Context(), otherLinked))
 }
