@@ -260,7 +260,7 @@ func TestClaudeBuildArgsFallsBackToRawModelOnParseError(t *testing.T) {
 }
 
 func TestBuildClaudeEnv(t *testing.T) {
-	t.Setenv("TEST_CLAUDE_KEY", "expanded")
+	t.Setenv("TEST_CLAUDE_KEY", " ${GITLAB_TOKEN} ")
 	t.Setenv("TEST_BLANK_KEY", "")
 	tests := []struct {
 		name          string
@@ -291,7 +291,7 @@ func TestBuildClaudeEnv(t *testing.T) {
 		{
 			name:         "expanded key",
 			apiKey:       "${TEST_CLAUDE_KEY}",
-			wantContains: []string{"ANTHROPIC_API_KEY=expanded"},
+			wantContains: []string{"ANTHROPIC_API_KEY=${GITLAB_TOKEN}"},
 		},
 		{
 			name:          "empty suffix after literal prefix",

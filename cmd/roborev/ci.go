@@ -552,7 +552,10 @@ func resolveCIAnthropicAPIKey(configKey string) string {
 	if key := strings.TrimSpace(configKey); key != "" {
 		return key
 	}
-	return strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+	if strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" {
+		return "${ANTHROPIC_API_KEY}"
+	}
+	return ""
 }
 
 func ciReviewMatrix(opts ciReviewOpts, repo *config.RepoConfig, raw map[string]any, global *config.Config) ([]config.AgentReviewType, error) {

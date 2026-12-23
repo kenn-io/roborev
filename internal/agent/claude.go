@@ -621,7 +621,8 @@ func buildClaudeEnv(baseEnv []string, model, baseURL string) ([]string, error) {
 		)
 	} else if apiKey := AnthropicAPIKey(); apiKey != "" {
 		apiKey, ok := expandEnvStrict(apiKey)
-		if !ok || strings.TrimSpace(apiKey) == "" {
+		apiKey = strings.TrimSpace(apiKey)
+		if !ok || apiKey == "" {
 			return nil, errors.New("anthropic_api_key names an environment variable that is unset or empty; set it in the environment that starts roborev")
 		}
 		env = append(env, "ANTHROPIC_API_KEY="+apiKey)
