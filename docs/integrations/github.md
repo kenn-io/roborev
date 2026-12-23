@@ -1379,8 +1379,8 @@ singular `github_app_installation_id`, make sure it's set. Owner names are
 matched case-insensitively, so `wesm` and `Wesm` are equivalent.
 
 **No log output at all for CI** Check that `[ci] enabled = true` is in
-`~/.roborev/config.toml`. CI config is hot-reloaded; starting or stopping the
-poller may still require normal daemon lifecycle if CI was never running.
+`~/.roborev/config.toml`. The daemon starts or stops polling when this setting
+changes, without a restart. See [Hot-Reload](/docs/configuration/#hot-reload).
 
 **Reviews enqueue but never complete** Check `roborev daemon status` to see if
 jobs are queued/running. The agent may be failing -- check the daemon logs for

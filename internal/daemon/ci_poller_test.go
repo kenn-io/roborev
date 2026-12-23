@@ -5004,3 +5004,60 @@ func TestPRDiscussionPreservesAllCommentsAndBodies(t *testing.T) {
 		assert.Contains(t, context, comment.Body)
 	}
 }
+
+func TestCIPollerReloadEnabled(t *testing.T) {
+	t.Setenv("GH_TOKEN", "test-token")
+	_, key := testKey(t)
+	keyPath := filepath.Join(t.TempDir(), "app.pem")
+	require.NoError(t, secretref.WriteFile(keyPath, strings.TrimSpace(key)))
+	synctest.Test(t, func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.Enabled = false
+		path := filepath.Join(t.TempDir(), "config.toml")
+		server := newServerWithLogs(h.DB, h.Cfg, path, newTestErrorLog(), newTestActivityLog())
+		t.Cleanup(func() { require.NoError(t, server.Close()) })
+		p := h.Poller
+		p.cfgGetter = server.ConfigWatcher()
+		p.repoResolver.canonicalRepoFn = nil
+		var polls int
+		p.listOpenPRsFn = func(context.Context, string) ([]ghPR, error) {
+			polls++
+			return nil, nil
+		}
+		server.SetCIPoller(p)
+		reload := func(enabled bool) {
+			writeTestFile(t, path, fmt.Sprintf(`[ci]
+enabled = %t
+repos = ["acme/api"]
+poll_interval = "30s"
+github_app_id = 1
+github_app_private_key = %q
+github_app_installations = { other = 2 }
+`, enabled, keyPath))
+			require.NoError(t, server.configWatcher.reloadConfig())
+			synctest.Wait()
+		}
+
+		go p.gitEnvForRepo("acme/api")
+		reload(true)
+		require.NotNil(t, p.tokenProvider)
+		require.Equal(t, 1, polls)
+		panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, "headrec111", "base..headrec111",
+			[]jobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "Finding R"}})
+		reload(false)
+		health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+		for _, component := range health.Components {
+			assert.NotEqual(t, "ci", component.Name)
+		}
+		h.completeSynthesisWithReview(t, synth.ID, "## Combined\nVerified finding R.")
+		h.postCompletedSynthesis(t, synth.ID)
+		time.Sleep(65 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 1, polls)
+		assert.True(t, h.panelPostedAt(t, panel.ID))
+		reload(true)
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 2, polls)
+	})
+}
