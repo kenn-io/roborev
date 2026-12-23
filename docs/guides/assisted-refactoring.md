@@ -180,6 +180,10 @@ roborev analyze refactor --fix ./...
 roborev analyze duplication --fix --fix-agent claude-code src/
 ```
 
+If the agent leaves changes uncommitted without making any commit, roborev exits
+nonzero and leaves the analysis job open. If the agent commits only part of a
+fix, the job still closes, so check `git status` for the rest.
+
 If roborev can't queue a review of the fix commit, it prints a warning, leaves
 the analysis job open, and still exits zero.
 

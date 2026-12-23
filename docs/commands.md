@@ -1891,8 +1891,9 @@ roborev analyze security ./...                     # Security-focused analysis
 roborev analyze --list                             # List analysis types
 ```
 
-With `--fix`, the analysis job closes when roborev detects changes and stays
-open otherwise.
+With `--fix`, the analysis job stays open if the agent makes no changes or
+leaves changes uncommitted without making any commit. If the agent commits only
+part of a fix, the job still closes, so check `git status` for the rest.
 
 | Flag | Description |
 |------|-------------|
