@@ -516,23 +516,40 @@ func managedDaemon() (service string, managed bool) {
 	return service, managed || os.Getenv("ROBOREV_NO_AUTOSTART") == "1"
 }
 
-// awaitManagedDaemon starts the service unit and waits for its daemon,
-// instead of spawning one that would inherit this caller's environment.
-// launchctl kickstart blocks while a job is throttled, so the start shares
-// the wait's deadline.
-func awaitManagedDaemon(service string, wait time.Duration) error {
-	unit := service
-	// A bare launchd label names the job in the user's GUI domain.
-	if runtime.GOOS == "darwin" && service != "" && !strings.Contains(service, "/") {
-		unit = fmt.Sprintf("gui/%d/%s", os.Getuid(), service)
+func daemonStartAdvice() (command, advice string) {
+	if serverAddr != "" {
+		return "", "check the --server address or omit --server"
 	}
+	service, managed := managedDaemon()
+	if !managed {
+		return "roborev daemon start", "run roborev daemon start"
+	}
+	return managedStartAdvice(serviceUnit(service))
+}
+
+func managedStartAdvice(unit string) (string, string) {
+	if unit == "" {
+		return "", "start it through its service manager"
+	}
+	command := serviceStartCommand + " " + unit
+	return command, "run " + command
+}
+
+func serviceUnit(service string) string {
+	if runtime.GOOS == "darwin" && service != "" && !strings.Contains(service, "/") {
+		return fmt.Sprintf("gui/%d/%s", os.Getuid(), service)
+	}
+	return service
+}
+
+// launchctl kickstart can block while throttled, so it shares the wait's deadline.
+func awaitManagedDaemon(service string, wait time.Duration) error {
+	unit := serviceUnit(service)
+	_, hint := managedStartAdvice(unit)
 	if pendingStartPause != nil && *pendingStartPause {
 		// The service starts its daemon unpaused, so its workers could claim
 		// queued jobs before the pause request lands.
-		hint := "start it through its service manager, then retry roborev pause"
-		if unit != "" {
-			hint = "run " + serviceStartCommand + " " + unit + ", then retry roborev pause"
-		}
+		hint += ", then retry roborev pause"
 		return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
 	}
 	// ensureDaemon callers pass no context yet; the wait is bounded here.
@@ -549,10 +566,6 @@ func awaitManagedDaemon(service string, wait time.Duration) error {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
-	}
-	hint := "start it through its service manager"
-	if unit != "" {
-		hint = "run " + serviceStartCommand + " " + unit
 	}
 	return &exitError{code: 1, cause: errManagedDaemonDown, kind: "daemon_unreachable", hint: hint}
 }

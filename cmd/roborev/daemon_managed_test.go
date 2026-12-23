@@ -188,3 +188,30 @@ func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
 	assert.Equal(t, []int{1234}, drained, "the unowned daemon is still stopped")
 	assert.Zero(t, ensures, "no detached replacement in managed mode")
 }
+
+func TestDaemonStartAdvice(t *testing.T) {
+	for _, tc := range []struct{ name, unit, want string }{
+		{"managed", "", "start it through its service manager"},
+		{"unit", "example.service", "example.service"},
+		{"unmanaged", "", "roborev daemon start"},
+		{"server", "", "--server"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			managedNoRuntime(t, tc.unit)
+			if tc.name == "unmanaged" {
+				t.Setenv("ROBOREV_NO_AUTOSTART", "")
+			}
+			if tc.name == "server" {
+				serverAddr = "http://127.0.0.1:1"
+			}
+			err := ErrDaemonNotRunning
+			q := checkDaemon(err)
+			assert.Contains(t, q.Details+q.FixCommand, tc.want)
+			assert.Contains(t, checkDoctorDaemon(&doctorEnv{pingErr: err})[0].Fix, tc.want)
+			if tc.name == "server" || tc.name == "managed" {
+				assert.Empty(t, q.FixCommand)
+			}
+		})
+	}
+	assert.Empty(t, checkDaemon(daemon.ErrDaemonAccessDenied).FixCommand)
+}

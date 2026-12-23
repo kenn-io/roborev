@@ -113,7 +113,8 @@ func statusCmd() *cobra.Command {
 				}
 				fmt.Println("Daemon: not running")
 				fmt.Println()
-				fmt.Println("Start with: roborev daemon start")
+				_, advice := daemonStartAdvice()
+				fmt.Println(advice)
 				return nil
 			}
 			webStatus = discoverWebUI(statusDiscover)

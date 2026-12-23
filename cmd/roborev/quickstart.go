@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"go.kenn.io/roborev/internal/daemon"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -54,13 +56,14 @@ var quickstartCheckIDs = []string{
 }
 
 func detectState(ctx context.Context, repoRoot string, inGitRepo bool) quickstartState {
-	daemonUp := daemonReachable()
+	_, probeErr := probeDaemonWithRetry(getDaemonEndpoint(), time.Second)
+	daemonUp := probeErr == nil
 	global, _ := loadClientConfig()
 	agent := resolveQuickstartReviewAgent(repoRoot, global)
 	grokPath := agenthook.DefaultGrokHooksPath()
 
 	checks := []quickstartCheck{
-		checkDaemon(daemonUp),
+		checkDaemon(probeErr),
 		checkPostCommitHook(ctx, repoRoot, inGitRepo),
 		checkRepoRegistered(repoRoot, inGitRepo, daemonUp),
 		checkRepoConfig(repoRoot, inGitRepo, agent),
@@ -91,19 +94,24 @@ func resolveQuickstartReviewAgent(repoRoot string, global *config.Config) string
 	return config.ResolveAgentForWorkflow("", repoRoot, global, "review", reasoning)
 }
 
-func daemonReachable() bool {
-	_, err := probeDaemonWithRetry(getDaemonEndpoint(), 1*time.Second)
-	return err == nil
-}
-
-func checkDaemon(up bool) quickstartCheck {
-	if up {
+func checkDaemon(err error) quickstartCheck {
+	if err == nil {
 		return quickstartCheck{ID: "daemon_running", Status: statusOK, Details: "daemon is running"}
 	}
-	return quickstartCheck{
-		ID: "daemon_running", Status: statusMissing,
-		Details: "daemon is not reachable", FixCommand: "roborev daemon start",
+	c := quickstartCheck{ID: "daemon_running", Status: statusMissing, Details: "daemon is not reachable"}
+	if daemon.IsDaemonAccessError(err) {
+		c.Details = err.Error()
+		if errors.Is(err, daemon.ErrClientConfig) {
+			c.Details += "; " + clientConfigHint()
+		}
+	} else {
+		command, advice := daemonStartAdvice()
+		c.FixCommand = command
+		if command == "" {
+			c.Details += "; " + advice
+		}
 	}
+	return c
 }
 
 func checkPostCommitHook(ctx context.Context, repoRoot string, inGitRepo bool) quickstartCheck {
