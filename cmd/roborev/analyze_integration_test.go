@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/prompt/analyze"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestWaitForAnalysisJob(t *testing.T) {
@@ -188,13 +189,15 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 					repo.Run("restore", "main.go")
 				}
 				if outcome == "comparison error" {
-					// Hide the path from git status, but make the old file impossible to inspect.
+					// Hide the path from git status, then replace the old file with a
+					// repository whose corrupt index makes the content comparison fail.
+					// A symlink loop can look like a missing file on Windows instead.
 					repo.WriteFile(".git/info/exclude", "/notes\n")
-					dir := filepath.Join(repo.Dir, "notes")
-					require.NoError(t, os.RemoveAll(dir))
-					if err := os.Symlink("notes", dir); err != nil {
-						t.Skipf("symlink unavailable: %v", err)
-					}
+					path := filepath.Join(repo.Dir, "notes", "draft")
+					require.NoError(t, os.Remove(path))
+					nested := testutil.InitTestGitRepo(t, path)
+					nested.WriteFile(".git/index", "invalid")
+					require.Empty(t, repo.Run("status", "--porcelain"))
 				}
 				if outcome == "snapshot error" {
 					repo.WriteFile(".git/index", "invalid")
