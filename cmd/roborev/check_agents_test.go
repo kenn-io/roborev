@@ -124,3 +124,45 @@ func TestCheckAgentsDiscoversRepoACPAgentFromNestedDirectory(t *testing.T) {
 	assert.Regexp(t, `(?m)^  - acp\.goose\s+agent "acp\.goose" command "missing-nested-goose-acp" unavailable:`, output)
 	assert.Contains(t, output, "1 skipped")
 }
+
+func TestCheckAgentsCodexReviewSettings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a POSIX shell script")
+	}
+	for _, tt := range []struct {
+		name, config string
+		ignore       bool
+	}{
+		{"default", "", true},
+		{"use user config", "[agent.codex]\nignore_review_user_config = false\n", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setupConfigEnv(t, tt.config, "")
+			dir := t.TempDir()
+			log := filepath.Join(dir, "args")
+			t.Setenv("CODEX_ARGS_FILE", log)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte(`#!/bin/sh
+case "$*" in
+  *--help*) echo "usage --sandbox --ignore-user-config"; exit 0;;
+esac
+printf '%s\n' "$@" > "$CODEX_ARGS_FILE"
+case "$*" in
+  *--ignore-user-config*) echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"ok\":true}"}}';;
+  *) exit 1;;
+esac
+`), 0o755))
+			cmd := checkAgentsCmd()
+			cmd.SetArgs([]string{"--agent", "codex"})
+			err := cmd.Execute()
+			if tt.ignore {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			args, err := os.ReadFile(log)
+			require.NoError(t, err)
+			assert.Equal(t, tt.ignore, slices.Contains(strings.Fields(string(args)), "--ignore-user-config"))
+		})
+	}
+}
