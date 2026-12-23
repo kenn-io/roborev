@@ -49,13 +49,15 @@ func TestCIReviewJobUsesTheTemplateThatBelongsToItsSettings(t *testing.T) {
 		repo.CommitFiles(map[string]string{
 			file:            text,
 			".roborev.toml": "[review.types.custom]\ntemplate = \"" + file + "\"\n",
-		}, text)
+		}, "Set the rubric")
 	}
 	setRubric("old.md", "Old rubric.")
+	// The reviewed commit is unrelated, so the rubric can only come from the template.
+	reviewed := repo.CommitFile("code.txt", "code\n", "Add code")
 	branch := repo.Run("branch", "--show-current")
 	job := &storage.ReviewJob{
 		RepoID: tc.Repo.ID, JobType: storage.JobTypeReview, Source: storage.JobSourceCI,
-		CIBaseBranch: branch, ReviewType: "custom", GitRef: repo.HeadSHA(),
+		CIBaseBranch: branch, ReviewType: "custom", GitRef: reviewed,
 	}
 	cfg := config.DefaultConfig()
 	build := func(ctx context.Context) string {
