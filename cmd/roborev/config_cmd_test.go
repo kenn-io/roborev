@@ -1224,7 +1224,7 @@ workflows = ["review"]
 reuse_review_session = true`
 	env := setupConfigEnv(t, definition, strings.Replace(definition, "0.5", "0.8", 1))
 	_, err := getValueForScope(t.Context(), env.Resolver, "experiments", scopeMerged)
-	assert.ErrorContains(t, err, "session-v1")
+	require.ErrorContains(t, err, "session-v1")
 	captureOutput(t, func() error {
 		assert.ErrorContains(t, listMergedConfig(t.Context(), env.Resolver, false), "session-v1")
 		return nil
