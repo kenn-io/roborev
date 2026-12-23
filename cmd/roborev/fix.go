@@ -1052,6 +1052,11 @@ func queryOpenJobs(
 	if err != nil {
 		return nil, err
 	}
+	for i := range jobs {
+		if jobs[i].Branch == "(none)" {
+			jobs[i].Branch = ""
+		}
+	}
 	return filterFixCandidateJobs(jobs), nil
 }
 

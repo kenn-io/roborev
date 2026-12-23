@@ -2730,11 +2730,13 @@ func TestRunFixList(t *testing.T) {
 				assert.Equal(t, "true", q.Get("shared_history"))
 			},
 			pages: [][]storage.ReviewJob{{
+				{ID: 49, RepoPath: other, Branch: "(none)", GitRef: repo.HeadSHA(), Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 				{ID: 42, RepoPath: other, GitRef: repo.HeadSHA(), Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
 			}},
 		}
 		newMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
+			WithReview(49, "Missing validation").
 			WithReview(42, "Missing error handling").
 			Build()
 
@@ -2743,6 +2745,7 @@ func TestRunFixList(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Contains(t, out, "Job #42")
+		assert.Contains(t, out, "Job #49")
 	})
 
 	t.Run("all branches excludes commits missing from this clone", func(t *testing.T) {

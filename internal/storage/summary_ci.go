@@ -38,7 +38,7 @@ type CISummary struct {
 // CIPRSummary counts runs and recorded cost for one repository-scoped PR.
 // PRs are ordered by descending Runs, then GithubRepo and PRNumber.
 // PeakHourRuns is the most runs created within any one hour of each other.
-// A Cost with zero JobsWithCost is unavailable, including zero eligible jobs.
+// Cost is unavailable only when no spend is recorded and no jobs are fully priced.
 type CIPRSummary struct {
 	GithubRepo   string        `json:"github_repo"`
 	PRNumber     int           `json:"pr_number"`
@@ -82,7 +82,7 @@ func summaryCI(q querier, opts SummaryOptions) (*CISummary, error) {
  ), costs AS (
   SELECT j.panel_run_uuid,
    SUM(CASE WHEN `+aggregateEligible+` THEN 1 ELSE 0 END) AS eligible,
-   SUM(CASE WHEN `+costEligible+` AND `+costComplete+` THEN 1 ELSE 0 END) AS priced,
+   SUM(CASE WHEN `+costEligible+` AND j.attempt_dropped = 0 AND `+costComplete+` THEN 1 ELSE 0 END) AS priced,
    SUM(CASE WHEN `+costEligible+` AND `+hasCost+` THEN json_extract(j.token_usage, '$.cost_usd') ELSE 0 END) AS usd
   FROM review_jobs j
   WHERE j.panel_run_uuid IN (SELECT panel_run_uuid FROM selected)

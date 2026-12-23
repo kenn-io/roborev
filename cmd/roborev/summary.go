@@ -332,7 +332,7 @@ func printCISummary(cmd *cobra.Command, ci storage.CISummary) {
 
 func formatCICost(cost storage.CostAggregate) string {
 	amount := "unavailable"
-	if cost.JobsWithCost > 0 {
+	if cost.HasUsableSpend() {
 		amount = fmt.Sprintf("$%.2f", cost.TotalUSD)
 	}
 	return fmt.Sprintf("%s (%d/%d eligible jobs priced)", amount, cost.JobsWithCost, cost.JobsTotal)

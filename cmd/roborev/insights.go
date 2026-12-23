@@ -213,9 +213,13 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 
 // parseSinceDuration parses a duration string like "7d", "30d", "90d" into a time.Time.
 func parseSinceDuration(s string) (time.Time, error) {
+	return parseSinceDurationAt(s, time.Now())
+}
+
+func parseSinceDurationAt(s string, now time.Time) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return time.Now().AddDate(0, 0, -30), nil
+		return now.AddDate(0, 0, -30), nil
 	}
 
 	// Try standard Go duration first (e.g., "720h")
@@ -224,12 +228,12 @@ func parseSinceDuration(s string) (time.Time, error) {
 			return time.Time{},
 				fmt.Errorf("duration must be positive, got %s", s)
 		}
-		return time.Now().Add(-d), nil
+		return now.Add(-d), nil
 	}
 
 	d, err := daemon.ParseReportDuration(s)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return time.Now().Add(-d), nil
+	return now.AddDate(0, 0, -int(d/(24*time.Hour))), nil
 }
