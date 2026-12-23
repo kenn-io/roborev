@@ -28,8 +28,8 @@ func ParseRefs(commitMsg string, projectNames ...string) []string {
 	for i, p := range prefixes {
 		quoted[i] = regexp.QuoteMeta(p)
 	}
-	// A slash or hyphen can join the prefix to an owner or a longer project name.
-	re := regexp.MustCompile(`(?i)(?:^|[^\w/-])(?:` + strings.Join(quoted, "|") + `)#([0-9a-hjkmnp-tv-z]{4,26})\b`)
+	// A slash, dot, or hyphen can join the prefix to an owner or a longer project name.
+	re := regexp.MustCompile(`(?i)(?:^|[^\w/.-])(?:` + strings.Join(quoted, "|") + `)#([0-9a-hjkmnp-tv-z]{4,26})\b`)
 
 	var out []string
 	seen := make(map[string]bool)

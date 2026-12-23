@@ -24,6 +24,8 @@ func TestParseRefs(t *testing.T) {
 		{"foreign project ignored", "other#abc4", "roborev", nil},
 		{"owner-qualified repo ignored", "acme/api#2167", "api", nil},
 		{"foreign project suffix ignored", "payments-api#9xyz", "api", nil},
+		{"dotted project suffix ignored", "acme/foo.api#2167 foo.api#9xyz", "api", nil},
+		{"bound dotted project", "foo.api#9xyz", "foo.api", []string{"9xyz"}},
 		{"qualified marker ignored", "acme/kata#2167,tools-kata#9xyz", "api", nil},
 		{"hyphenated project and marker", "payments-api#9xyz,kata#abc4", "payments-api", []string{"9xyz", "abc4"}},
 		{"non-crockford id rejected", "see kata#look", "roborev", nil},
