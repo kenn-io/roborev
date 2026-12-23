@@ -2091,7 +2091,7 @@ func LoadRepoConfigFromRef(repoPath, ref string) (*RepoConfig, error) {
 // settings in the file fail validation. It returns nil when the file or the
 // key is absent, or when the file is not valid TOML.
 func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, ".roborev.toml")
+	data, err := git.ReadPolicyFile(context.Background(), repoPath, ref, ".roborev.toml")
 	if err != nil {
 		return nil
 	}
@@ -2110,9 +2110,12 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
 func LoadRepoConfigFromRefWithRaw(repoPath, ref string) (*RepoConfig, map[string]any, error) {
-	data, err := git.ReadFile(context.Background(), repoPath, ref, ".roborev.toml")
+	data, err := git.ReadPolicyFile(context.Background(), repoPath, ref, ".roborev.toml")
 	if err != nil {
-		if git.IsMissingPathError(err) {
+		if errors.Is(err, git.ErrUnresolvedLink) {
+			return nil, nil, &ConfigParseError{Ref: ref, Err: err}
+		}
+		if errors.Is(err, git.ErrNotFile) {
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("read .roborev.toml at %s: %w", ref, err)

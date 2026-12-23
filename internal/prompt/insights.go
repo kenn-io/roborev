@@ -9,6 +9,8 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+const InsightsGuidelinesTruncated = "... (guidelines truncated; the rest is not shown)"
+
 // InsightsSystemPrompt is the instruction for analyzing review patterns.
 const InsightsSystemPrompt = `You are a code review insights analyst. Analyze the supplied reviews and measured finding outcomes to identify actionable patterns. Keep these five numbered sections; only section 5 may suggest a guideline change.
 
@@ -141,22 +143,16 @@ func BuildInsightsPrompt(data InsightsData) string {
 		promptBudget = MaxPromptSize
 	}
 
-	sb.WriteString(InsightsSystemPrompt)
-	sb.WriteString("\n\n")
-
-	// Current guidelines section — cap at 10% of prompt budget so
-	// oversized guidelines don't crowd out review data.
-	sb.WriteString("## Current Review Guidelines\n\n")
-	if data.Guidelines != "" {
-		guidelines := data.Guidelines
-		guidelineCap := min(promptBudget/10, 1024)
-		if len(guidelines) > guidelineCap {
-			guidelines = guidelines[:guidelineCap] + "\n... (guidelines truncated)"
-		}
-		sb.WriteString(guidelines)
-	} else {
-		sb.WriteString("(No review guidelines configured for this project)")
+	// Keep the warning before the system prompt so quoted text can't trigger it.
+	guidelines := data.Guidelines
+	if guidelineCap := promptBudget / 10; len(guidelines) > guidelineCap {
+		sb.WriteString(InsightsGuidelinesTruncated + "\n\n")
+		guidelines = truncateUTF8(guidelines, guidelineCap)
+	} else if guidelines == "" {
+		guidelines = "(No review guidelines configured for this project)"
 	}
+	sb.WriteString(InsightsSystemPrompt + "\n\n## Current Review Guidelines\n\n")
+	sb.WriteString(guidelines)
 	sb.WriteString("\n\n")
 
 	// Separate into open (unaddressed) and closed (addressed) reviews

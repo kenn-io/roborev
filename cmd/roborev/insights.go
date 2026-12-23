@@ -16,6 +16,7 @@ import (
 	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/daemon"
+	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
@@ -191,6 +192,10 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	var job storage.ReviewJob
 	if err := json.Unmarshal(body, &job); err != nil {
 		return fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	if strings.HasPrefix(prompt.InsightsPromptBody(job.Prompt), prompt.InsightsGuidelinesTruncated+"\n") {
+		cmd.PrintErrln("Warning: Your review guidelines are longer than 10% of max_prompt_size, so the agent will see only the beginning. Raise max_prompt_size to include more.")
 	}
 
 	// JSON output mode

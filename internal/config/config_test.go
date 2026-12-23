@@ -2637,9 +2637,9 @@ func TestLoadRepoConfigFromRef(t *testing.T) {
 		assert.True(t, IsConfigParseError(err))
 	})
 
-	t.Run("returns nil for nonexistent ref", func(t *testing.T) {
+	t.Run("returns an error for nonexistent ref", func(t *testing.T) {
 		cfg, err := LoadRepoConfigFromRef(dir, "0000000000000000000000000000000000000000")
-		require.NoError(t, err)
+		require.Error(t, err)
 		assert.Nil(t, cfg)
 	})
 
