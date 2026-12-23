@@ -144,12 +144,13 @@ func (e *integrationEnv) setupNodeNoSync(name, repoIdentity, syncInterval string
 
 // validPgTables is the allowlist of tables that may be queried by test helpers.
 var validPgTables = map[string]bool{
-	"machines":    true,
-	"repos":       true,
-	"commits":     true,
-	"review_jobs": true,
-	"reviews":     true,
-	"responses":   true,
+	"machines":               true,
+	"repos":                  true,
+	"commits":                true,
+	"review_jobs":            true,
+	"reviews":                true,
+	"responses":              true,
+	"experiment_assignments": true,
 }
 
 // assertPgCount asserts the row count of a table in Postgres.
@@ -1100,18 +1101,23 @@ func TestIntegration_ExperimentAssignmentConflictLeavesOriginalRow(t *testing.T)
 		EffectiveConfigJSON: `{"agent":"codex"}`,
 		AssignedAt:          assignedAt, SourceMachineID: machineID,
 	}
-	require.NoError(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), original))
-	require.NoError(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), original))
+	for range 2 {
+		stored, err := env.Pool.UpsertExperimentAssignments(env.T.Context(), []SyncableExperimentAssignment{original})
+		require.NoError(t, err)
+		require.Equal(t, 1, stored)
+	}
 
 	conflicting := original
 	conflicting.ExperimentID = "model-v1"
 	conflicting.SubjectHash = "subject-b"
 	conflicting.EffectiveConfigHash = "config-b"
-	require.Error(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), conflicting))
+	stored, err := env.Pool.UpsertExperimentAssignments(env.T.Context(), []SyncableExperimentAssignment{conflicting})
+	require.ErrorIs(t, err, errSyncRowRejected)
+	require.Zero(t, stored)
 
 	var experimentID, arm, subjectHash, effectiveConfigHash string
 	var assignmentCount int
-	err := env.Pool.pool.QueryRow(env.T.Context(), `
+	err = env.Pool.pool.QueryRow(env.T.Context(), `
 		SELECT experiment_id, arm, subject_hash, effective_config_hash, COUNT(*) OVER ()
 		FROM roborev.experiment_assignments
 		WHERE review_unit_kind = $1 AND review_unit_uuid = $2`,
@@ -1137,8 +1143,9 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 	}
 	require.NoError(t, env.Pool.UpsertExperimentDefinition(env.T.Context(), definition))
 
+	var assignments []SyncableExperimentAssignment
 	for i := range 3 {
-		assignment := SyncableExperimentAssignment{
+		assignments = append(assignments, SyncableExperimentAssignment{
 			ReviewUnitKind:      ReviewUnitJob,
 			ReviewUnitUUID:      testUUID(fmt.Sprintf("job-unit-%d", i)),
 			ExperimentID:        definition.ExperimentID,
@@ -1147,9 +1154,10 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 			EffectiveConfigHash: fmt.Sprintf("config-%d", i),
 			EffectiveConfigJSON: `{"agent":"codex"}`,
 			AssignedAt:          assignedAt, SourceMachineID: sourceMachineID,
-		}
-		require.NoError(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), assignment))
+		})
 	}
+	_, err := env.Pool.UpsertExperimentAssignments(env.T.Context(), assignments)
+	require.NoError(t, err)
 
 	first, cursor, err := env.Pool.PullExperimentAssignments(
 		env.T.Context(), excludeMachineID, "", 2,
@@ -1172,7 +1180,8 @@ func TestIntegration_PullExperimentAssignmentsUsesInsertionCursor(t *testing.T) 
 		EffectiveConfigJSON: `{"agent":"codex"}`,
 		AssignedAt:          assignedAt.Add(-24 * time.Hour), SourceMachineID: sourceMachineID,
 	}
-	require.NoError(t, env.Pool.UpsertExperimentAssignment(env.T.Context(), late))
+	_, err = env.Pool.UpsertExperimentAssignments(env.T.Context(), []SyncableExperimentAssignment{late})
+	require.NoError(t, err)
 
 	third, _, err := env.Pool.PullExperimentAssignments(
 		env.T.Context(), excludeMachineID, cursor, 2,
