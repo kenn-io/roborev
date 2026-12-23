@@ -76,7 +76,7 @@ func HasRealErrors(err error) bool {
 // upgrade warnings and auto-upgrades.
 const (
 	PostCommitVersionMarker  = "post-commit hook v7"
-	PostRewriteVersionMarker = "post-rewrite hook v3"
+	PostRewriteVersionMarker = "post-rewrite hook v4"
 	PrePushVersionMarker     = "pre-push hook v4"
 	roborevHookEndMarker     = "# roborev hook end"
 )
@@ -427,6 +427,14 @@ const postCommitBody = `if ! _roborev_git_dir=$(git rev-parse --git-dir 2>/dev/n
     "$ROBOREV" post-commit
 fi`
 
+func replayStdin(name, args string) string {
+	return `_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-` + name + `.XXXXXX") || return 0
+cat > "$_roborev_input"
+"$ROBOREV" ` + args + ` < "$_roborev_input" 2>/dev/null || true
+exec 0< "$_roborev_input"
+rm -f "$_roborev_input"`
+}
+
 var hookTemplates = map[string]hookTemplate{
 	"post-commit": {
 		marker:         PostCommitVersionMarker,
@@ -441,19 +449,16 @@ var hookTemplates = map[string]hookTemplate{
 		comment:        "remaps reviews after rebase/amend",
 		funcName:       "_roborev_remap",
 		standaloneBody: `"$ROBOREV" remap --quiet 2>/dev/null`,
-		embeddableBody: `"$ROBOREV" remap --quiet 2>/dev/null`,
+		embeddableBody: replayStdin("post-rewrite", "remap --quiet"),
+		endMarker:      roborevHookEndMarker + "\n",
 	},
 	"pre-push": {
 		marker:         PrePushVersionMarker,
 		comment:        "flushes pending post-commit batches before push",
 		funcName:       "_roborev_flush",
 		standaloneBody: `"$ROBOREV" post-commit --flush-push 2>/dev/null || true`,
-		embeddableBody: `_roborev_input=$(mktemp "${TMPDIR:-/tmp}/roborev-pre-push.XXXXXX") || return 0
-cat > "$_roborev_input"
-"$ROBOREV" post-commit --flush-push < "$_roborev_input" 2>/dev/null || true
-exec 0< "$_roborev_input"
-rm -f "$_roborev_input"`,
-		endMarker: roborevHookEndMarker + "\n",
+		embeddableBody: replayStdin("pre-push", "post-commit --flush-push"),
+		endMarker:      roborevHookEndMarker + "\n",
 	},
 }
 

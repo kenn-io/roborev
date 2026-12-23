@@ -143,41 +143,61 @@ func TestPostCommitSkipsRebase(t *testing.T) {
 	}
 }
 
-func TestEmbeddablePrePushReplaysStdinToExistingHook(t *testing.T) {
+func TestEmbeddableReplaysStdinToExistingHook(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
 	}
 
-	tmpDir := t.TempDir()
-	roborevCapture := filepath.Join(tmpDir, "roborev-input")
-	downstreamCapture := filepath.Join(tmpDir, "downstream-input")
-	fakeRoborev := filepath.Join(tmpDir, "roborev")
-	require.NoError(t, os.WriteFile(fakeRoborev, []byte(
-		"#!/bin/sh\ncat > \"$ROBOREV_CAPTURE\"\n",
-	), 0o755))
+	for _, name := range []string{hookPrePush, hookPostRewrite} {
+		t.Run(name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			roborevCapture := filepath.Join(tmpDir, "roborev-input")
+			downstreamCapture := filepath.Join(tmpDir, "downstream-input")
+			fakeRoborev := filepath.Join(tmpDir, "roborev")
+			require.NoError(t, os.WriteFile(fakeRoborev, []byte(
+				"#!/bin/sh\ncat > \"$ROBOREV_CAPTURE\"\n",
+			), 0o755))
 
-	hook := embedSnippet(
-		"#!/bin/sh\ncat > \"$DOWNSTREAM_CAPTURE\"\n",
-		generateEmbeddableWithBinary(hookPrePush, fakeRoborev),
-	)
-	hookPath := filepath.Join(tmpDir, "pre-push")
-	require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
+			hook := embedSnippet(
+				"#!/bin/sh\ncat > \"$DOWNSTREAM_CAPTURE\"\n",
+				generateEmbeddableWithBinary(name, fakeRoborev),
+			)
+			hookPath := filepath.Join(tmpDir, name)
+			require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
 
-	input := "refs/heads/feature abc refs/heads/feature def\n"
-	cmd := exec.CommandContext(t.Context(), "sh", hookPath)
-	cmd.Stdin = strings.NewReader(input)
-	cmd.Env = append(os.Environ(),
-		"ROBOREV_CAPTURE="+roborevCapture,
-		"DOWNSTREAM_CAPTURE="+downstreamCapture,
-	)
-	require.NoError(t, cmd.Run())
+			input := "refs/heads/feature abc refs/heads/feature def\n"
+			cmd := exec.CommandContext(t.Context(), "sh", hookPath)
+			cmd.Stdin = strings.NewReader(input)
+			cmd.Env = append(os.Environ(),
+				"ROBOREV_CAPTURE="+roborevCapture,
+				"DOWNSTREAM_CAPTURE="+downstreamCapture,
+			)
+			require.NoError(t, cmd.Run())
 
-	roborevInput, err := os.ReadFile(roborevCapture)
+			roborevInput, err := os.ReadFile(roborevCapture)
+			require.NoError(t, err)
+			downstreamInput, err := os.ReadFile(downstreamCapture)
+			require.NoError(t, err)
+			assert.Equal(t, input, string(roborevInput))
+			assert.Equal(t, input, string(downstreamInput))
+		})
+	}
+}
+
+func TestInstallUpgradeRewriteV3(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hookPostRewrite)
+	user := "#!/bin/sh\ncat > rewritten\n"
+	old := embedSnippet(user, "# roborev post-rewrite hook v3\n_roborev_remap() {\n\"$ROBOREV\" remap --quiet 2>/dev/null\n}\n_roborev_remap\n")
+	require.NoError(t, os.WriteFile(path, []byte(old), 0o755))
+	require.NoError(t, Install(dir, hookPostRewrite, false))
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	downstreamInput, err := os.ReadFile(downstreamCapture)
+	assert.Contains(t, string(data), PostRewriteVersionMarker)
+	require.NoError(t, Uninstall(path))
+	data, err = os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, input, string(roborevInput))
-	assert.Equal(t, input, string(downstreamInput))
+	assert.Equal(t, user, string(data))
 }
 
 func TestPrePushHookMasksFlushFailure(t *testing.T) {
