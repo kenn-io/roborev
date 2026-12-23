@@ -67,13 +67,12 @@ roborev config get sync.enabled               # nested keys use dot notation
 
 Without `--global` or `--local`, `config get` and `config list` combine global,
 project, and repo settings for each key. They don't follow fallbacks to other
-keys. For example, if you set only `review_model`, `config get review_model_high`
-prints an empty line and `config list` omits `review_model_high`, even though
-a review may use `review_model`.
+keys. For example, if you set only `review_model`,
+`config get review_model_high` prints an empty line and `config list` omits
+`review_model_high`, even though a review may use `review_model`.
 
-`get acp`
-and `get budget.agent_costs` print the whole table; `list` shows individual
-entries.
+`get acp` and `get budget.agent_costs` print the whole table; `list` shows
+individual entries.
 
 Most empty values in `.roborev.toml` count as unset. `exclude_patterns`,
 `review_guidelines`, `hooks`, `experiments`, `review.types`, `review.subagents`,
