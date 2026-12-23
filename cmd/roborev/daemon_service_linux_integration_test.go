@@ -250,7 +250,7 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 					installRoborev(t, newBinary, link)
 					assertVanishedSocketPauseRefused(t, original, unit, dataDir, releaseReview, queued)
 				} else {
-					assertSocketReplacementKept(t, original, unit, listen, releaseReview, queued)
+					assertSocketReplacementKept(t, original, unit, listen, dataDir, releaseReview, queued)
 				}
 				return
 			}
@@ -449,17 +449,7 @@ func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo
 		if !missed {
 			// The real daemon exits after ownership is captured. Its socket
 			// remains active, and its queued review has not been claimed.
-			killed := make(chan error, 1)
-			go func() { killed <- daemon.KillDaemon(original) }()
-			// The daemon is a separate process that closes its SQLite claim
-			// gate before draining. Release the active review only after
-			// that, so the worker cannot claim the queued review.
-			require.Eventually(t, func() bool {
-				draining, err := db.IsShutdownDraining()
-				return err == nil && draining
-			}, 15*time.Second, 10*time.Millisecond)
-			require.NoError(t, os.WriteFile(releaseReview, nil, 0o600))
-			require.NoError(t, <-killed)
+			stopDuringHeldReview(t, db, original, releaseReview)
 			missed = true
 			return nil, os.ErrNotExist
 		}
@@ -475,10 +465,30 @@ func assertVanishedSocketPauseRefused(t *testing.T, original *daemon.RuntimeInfo
 	assert.Equal(t, storage.JobStatusQueued, job.Status, "pause failure must leave the queued review unclaimed")
 }
 
+// stopDuringHeldReview stops a daemon that is running a held review and leaves
+// its queued reviews unclaimed.
+func stopDuringHeldReview(t *testing.T, db *storage.DB, info *daemon.RuntimeInfo, releaseReview string) {
+	t.Helper()
+	killed := make(chan error, 1)
+	go func() { killed <- daemon.KillDaemon(info) }()
+	// The daemon is a separate process that closes its SQLite claim
+	// gate before draining. Release the active review only after
+	// that, so the worker cannot claim the queued review.
+	require.Eventually(t, func() bool {
+		draining, err := db.IsShutdownDraining()
+		return err == nil && draining
+	}, 15*time.Second, 10*time.Millisecond)
+	require.NoError(t, os.WriteFile(releaseReview, nil, 0o600))
+	require.NoError(t, <-killed)
+}
+
 // assertSocketReplacementKept triggers socket activation after the old daemon
 // exits and before recovery starts the unit.
-func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, unit, listen, releaseReview string, queued storage.ReviewJob) {
+func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, unit, listen, dataDir, releaseReview string, queued storage.ReviewJob) {
 	t.Helper()
+	db, err := storage.OpenReadOnly(filepath.Join(dataDir, "reviews.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
 	// The test binary is not the service executable; accept its installation.
 	oldFind, oldDrain := findDaemonService, drainManagedDaemon
 	t.Cleanup(func() { findDaemonService, drainManagedDaemon = oldFind, oldDrain })
@@ -491,13 +501,10 @@ func assertSocketReplacementKept(t *testing.T, original *daemon.RuntimeInfo, uni
 	}
 	var activated int
 	drainManagedDaemon = func(info *daemon.RuntimeInfo) error {
-		// The review runs until the drain starts. Stopping waits for it.
-		if err := os.WriteFile(releaseReview, nil, 0o600); err != nil {
-			return err
-		}
-		if err := daemon.KillDaemon(info); err != nil {
-			return err
-		}
+		stopDuringHeldReview(t, db, info, releaseReview)
+		job, err := db.GetJobByID(queued.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusQueued, job.Status, "the old daemon must leave the queued review to its replacement")
 		conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", listen)
 		require.NoError(t, err)
 		defer conn.Close()
