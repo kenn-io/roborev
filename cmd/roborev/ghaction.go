@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -13,7 +14,7 @@ import (
 
 func ghActionCmd() *cobra.Command {
 	var (
-		agentFlag      string
+		agentFlags     []string
 		outputPath     string
 		force          bool
 		includeDrafts  bool
@@ -46,7 +47,7 @@ After generating the workflow, add repository secrets ` +
 			}
 
 			cfg := resolveWorkflowConfig(
-				root, agentFlag, roborevVersion, includeDrafts)
+				root, strings.Join(agentFlags, ","), roborevVersion, includeDrafts)
 
 			if outputPath == "" {
 				outputPath = filepath.Join(
@@ -97,10 +98,8 @@ After generating the workflow, add repository secrets ` +
 		},
 	}
 
-	cmd.Flags().StringVar(&agentFlag, "agent", "",
-		"agents to use, comma-separated "+
-			"(codex, claude-code, gemini, copilot, "+
-			"opencode, cursor, kilo, droid, pi, grok)")
+	cmd.Flags().StringArrayVar(&agentFlags, "agent", nil,
+		"agents to use (repeat or separate with commas): "+ghaction.AllowedAgentNames())
 	cmd.Flags().StringVar(&outputPath, "output", "",
 		"output path for workflow file "+
 			"(default: .github/workflows/roborev.yml)")

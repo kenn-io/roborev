@@ -908,7 +908,7 @@ func GetDiff(
 func GetDiffCtx(
 	ctx context.Context, repoPath, sha string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"show", sha, "--format=", "--"}
+	args := []string{"show", "--src-prefix=a/", "--dst-prefix=b/", sha, "--format=", "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)
@@ -1619,7 +1619,7 @@ func GetRangeCommitsCtx(ctx context.Context, repoPath, rangeRef string) ([]strin
 func GetRangeDiffCtx(
 	ctx context.Context, repoPath, rangeRef string, extraExcludes ...string,
 ) (string, error) {
-	args := []string{"diff", rangeRef, "--"}
+	args := []string{"diff", "--src-prefix=a/", "--dst-prefix=b/", rangeRef, "--"}
 	args = append(args, ReviewPathspecArgs(extraExcludes...)...)
 
 	out, err := reviewDiffOutput(ctx, repoPath, args)

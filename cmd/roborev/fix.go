@@ -176,7 +176,7 @@ Examples:
 				)
 				return runFixList(
 					cmd, effectiveBranch,
-					allBranches, branch != "", newestFirst,
+					allBranches, branch != "", newestFirst, quiet,
 				)
 			}
 			opts := fixOptions{
@@ -1133,6 +1133,11 @@ func isAnalyzeTaskJob(job storage.ReviewJob) bool {
 	return strings.HasPrefix(prefix, fmt.Sprintf("## %s Analysis\n\n**Files:**\n", analysisType.Name))
 }
 
+func incompletePanelMessage(id int64) string {
+	command := followupCommand(getDaemonEndpoint())
+	return fmt.Sprintf("Job %d: a required reviewer failed and there are no findings to fix. To rerun the panel, press r on it in %s tui. After the rerun, close this one: %s close %d", id, command, command, id)
+}
+
 // boldLabel matches a line that only introduces what follows, such as
 // "**CODE SMELLS:**".
 var boldLabel = regexp.MustCompile(`(?m)^\s*(- )?\*\*[^*\n]+(:\*\*|\*\*:)\s*$`)
@@ -1165,7 +1170,7 @@ func analysisPrefixFiles(prefix string) []string {
 func runFixList(
 	cmd *cobra.Command,
 	branch string,
-	allBranches, explicitBranch, newestFirst bool,
+	allBranches, explicitBranch, newestFirst, quiet bool,
 ) error {
 	if err := ensureDaemon(); err != nil {
 		return err
@@ -1205,6 +1210,12 @@ func runFixList(
 			continue
 		}
 
+		if review.IncompletePanel() {
+			if !quiet {
+				cmd.Println(incompletePanelMessage(id))
+			}
+			continue
+		}
 		// Format the output with all available information
 		cmd.Printf("Job #%d\n", id)
 		// An analysis job stores its type where a review stores its commit.
@@ -1329,6 +1340,12 @@ func fixSingleJob(cmd *cobra.Command, repoRoot string, jobID int64, opts fixOpti
 		return fmt.Errorf("fetch review: %w", err)
 	}
 
+	if review.IncompletePanel() {
+		if !opts.quiet {
+			cmd.Println(incompletePanelMessage(jobID))
+		}
+		return nil
+	}
 	// Skip reviews that passed — a pass, including a pass under the severity
 	// threshold, has nothing to fix.
 	if review.Verdict() == "P" {
@@ -1676,6 +1693,12 @@ func processFixBatch(ctx context.Context, cmd *cobra.Command, roots currentRepoR
 			}
 			if !opts.quiet {
 				cmd.Printf("Warning: skipping job %d: %v\n", id, err)
+			}
+			continue
+		}
+		if review.IncompletePanel() {
+			if !opts.quiet {
+				cmd.Println(incompletePanelMessage(id))
 			}
 			continue
 		}

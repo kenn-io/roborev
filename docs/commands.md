@@ -1792,7 +1792,7 @@ roborev ci review --comment                  # Post results as PR/MR comment
 
 | Flag | Description |
 |------|-------------|
-| `--ref <range>` | Git ref or range to review (default: auto-detect from `GITHUB_REF` or `CI_COMMIT_SHA`) |
+| `--ref <range>` | Git ref or range to review (default: in GitHub Actions, the PR's merge base to its head, from `GITHUB_EVENT_PATH`; in GitLab CI, the [detected range](/docs/integrations/gitlab/)) |
 | `--comment` | Post results as a PR comment (GitHub) or MR note (GitLab) |
 | `--gh-repo <owner/repo>` | GitHub repo (default: `GITHUB_REPOSITORY` env var) |
 | `--gl-repo <group/project>` | GitLab project path, subgroups allowed (default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
@@ -1826,8 +1826,9 @@ With `--comment`, roborev calls the forge only when at least one completed agent
 produced substantive review output. Empty responses and roborev's empty-output
 placeholder do not qualify. If every agent fails before producing output, the
 command writes its diagnostic summary to the CI log, makes no comment request,
-and exits nonzero for actionable failures. An all-quota batch keeps its existing
-successful exit because there is no actionable review failure.
+and exits nonzero for actionable failures. A batch stopped only by exhausted
+quota or provider outages exits successfully because there is no actionable
+review failure.
 
 In GitHub Actions, `ci review` auto-detects `GITHUB_REPOSITORY`, `GITHUB_REF`,
 and `GITHUB_EVENT_PATH` so you can run it with no flags. Outside GitHub Actions,
@@ -1851,7 +1852,7 @@ script is not. See the [GitLab Integration](/docs/integrations/gitlab/) trust
 model.
 
 Exit codes: `0` on success or when all agents were skipped due to quota
-exhaustion, non-zero on real failures.
+exhaustion or provider outages, non-zero on real failures.
 
 See: [GitHub Integration](/docs/integrations/github/),
 [GitLab Integration](/docs/integrations/gitlab/)

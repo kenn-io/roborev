@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/prompt"
 	reviewpkg "go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -37,7 +38,7 @@ func TestPanelPRCommentFiltersStructuredFindingsWithoutChangingReview(t *testing
 		{Agent: "gemini", Status: "failed"},
 		{Agent: "codex", Status: "done", Output: "Found issues."},
 	}
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev), rev, "F", members, false, "abc1234")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "medium"}, rev), rev, "F", members, false, "abc1234", reviewpkg.UnreadCoverage{})
 	assert := assert.New(t)
 	assert.Contains(comment, "### High\n\n- `worker.go:10`: State is lost.\n\n  **Fix:** Persist it.")
 	assert.NotContains(comment, "Reported by")
@@ -56,7 +57,7 @@ func TestPanelPRCommentFiltersProseWithoutChangingReview(t *testing.T) {
 		Output:      prose,
 		Job:         &storage.ReviewJob{MinSeverity: "low"},
 	}
-	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "high"}, rev), rev, "F", nil, false, "abc1234")
+	comment := formatPreparedPanelPRCommentWithHead(preparePanelReviewComment(reviewpkg.CommentConfig{MinSeverity: "high"}, rev), rev, "F", nil, false, "abc1234", reviewpkg.UnreadCoverage{})
 	assert.NotContains(t, comment, "Minor naming issue.")
 	assert.Contains(t, comment, "State is lost. Persist it.")
 	assert.Equal(t, prose, rev.Output)
@@ -1019,13 +1020,15 @@ func (h *ciPollerHarness) panelRetiredAt(t *testing.T, id int64) bool {
 // TestPostPanelRunDefers covers member failures that schedule another attempt
 // instead of posting: the status stays pending and the panel is retired.
 func TestPostPanelRunDefers(t *testing.T) {
+	const outageDesc = "Review pending — provider unavailable, retrying"
 	for _, tc := range []struct {
 		name, agent, memberErr, wantClass string
 		wantGenuineStreak                 int
+		wantDesc                          string
 	}{
-		{"transient", "test", reviewpkg.OutageErrorPrefix + "429 Too Many Requests", "transient", 0},
-		{"quota only", "codex", reviewpkg.QuotaErrorPrefix + "agent codex quota cooldown active", "transient", 0},
-		{"genuine", "test", "bad model config", "genuine", 1},
+		{"transient", "test", reviewpkg.OutageErrorPrefix + "429 Too Many Requests", "transient", 0, outageDesc},
+		{"quota only", "codex", reviewpkg.QuotaErrorPrefix + "agent codex quota cooldown active", "transient", 0, outageDesc},
+		{"genuine", "test", "bad model config", "genuine", 1, "Review failed, retrying; see the daemon log"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -1047,6 +1050,7 @@ func TestPostPanelRunDefers(t *testing.T) {
 			assert.Empty(*comments, "a deferred panel posts no comment")
 			require.Len(t, *statuses, 1)
 			assert.Equal("pending", (*statuses)[0].State, "a deferred panel is pending, never failure")
+			assert.Equal(tc.wantDesc, (*statuses)[0].Desc)
 			assert.False(h.panelPostedAt(t, panel.ID), "deferred panel is not marked posted")
 			assert.True(h.panelRetiredAt(t, panel.ID), "deferred panel is retired from the active set")
 
@@ -1311,4 +1315,78 @@ func TestPanelMemberEventIgnored(t *testing.T) {
 	h.Poller.handleReviewCompleted(ciEvent(members[0].ID, "review.completed"))
 
 	assert.Empty(*comments, "a member event must not post a PR comment")
+}
+
+func TestPanelCommentUnreadSplit(t *testing.T) {
+	const tooLarge = reviewpkg.TooLargeErrorPrefix + "too big"
+	const notice = "`big.go`"
+	const big = "Review\n```diff\ndiff --git a/big.go b/big.go\n--- a/big.go\n+++ b/big.go\n@@ -0,0 +1 @@\n+line\n```"
+	small := strings.ReplaceAll(big, "big.go", "small.go")
+	parts, ok := prompt.SplitDiffPrompt(strings.TrimSuffix(big, "```") + strings.TrimPrefix(small, "Review\n```diff\n"))
+	require.True(t, ok)
+	cfg, err := json.Marshal(config.ResolvedMember{Instructions: strings.ReplaceAll(big, "big.go", "example.go")})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, prompt, failure, want string
+		whenClean                   bool
+	}{
+		{"hide clean", big, tooLarge, notice, false},
+		{"missing diff", "Review", tooLarge, "part of this change was too large", true},
+		{"other failure", parts[0], "crash", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+			h.Cfg.CI.CommentWhenClean = &tc.whenClean
+			_, synth, _ := h.seedCIPanelRun(t, "acme/api", 5, "abc1234", "base..abc1234", []jobSpec{{Agent: "test", ReviewType: "review", PanelMemberConfigJSON: string(cfg)}})
+			job, err := h.DB.ClaimJob(testWorkerID)
+			require.NoError(t, err)
+			require.NotNil(t, job)
+			suffix := memberInstructionSuffix(job)
+			require.NotEmpty(t, suffix)
+			prompts := []string{tc.prompt + suffix, parts[1] + suffix}
+			split, parts, err := h.DB.SplitPanelMemberJob(t.Context(), job, testWorkerID, prompts, tooLarge)
+			require.NoError(t, err)
+			require.True(t, split)
+			for i, part := range parts {
+				if i == 1 {
+					h.markJobDoneWithReview(t, part.ID, "test", "No issues found.")
+				} else {
+					h.markJobFailed(t, part.ID, tc.failure)
+				}
+			}
+			h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
+			body := h.postCompletedSynthesis(t, synth.ID)
+			if tc.want == "" {
+				assert.NotContains(t, body, "Not fully reviewed")
+				return
+			}
+			before, _, found := strings.Cut(body, "**Verdict:** No issues found.")
+			require.True(t, found)
+			assert.Contains(t, before, "**Not fully reviewed:**")
+			assert.Contains(t, body, tc.want)
+			assert.NotContains(t, body, "small.go")
+			assert.NotContains(t, body, "example.go")
+		})
+	}
+}
+
+func TestUnreadFilesLeaveRoomForFindings(t *testing.T) {
+	files := make([]string, 1000)
+	for i := range files {
+		files[i] = fmt.Sprintf("generated/%060d.go", i)
+	}
+	results := []reviewpkg.ReviewResult{
+		{Status: reviewpkg.ResultFailed, Error: reviewpkg.TooLargeErrorPrefix + "limit", UnreadFiles: files},
+		{Status: reviewpkg.ResultDone, Output: "Lost edits."},
+	}
+	rev := &storage.Review{Output: results[1].Output}
+	prepared := preparePanelReviewComment(reviewpkg.CommentConfig{}, rev)
+	for name, body := range map[string]string{
+		"panel": formatPreparedPanelPRCommentWithHead(prepared, rev, "F", nil, false, "abc1234", reviewpkg.UnreadNotice(results)),
+		"raw":   reviewpkg.TruncateComment(reviewpkg.FormatRawBatchComment(reviewpkg.CommentConfig{}, results, "abc1234")),
+	} {
+		before, _, found := strings.Cut(body, "Lost edits.")
+		assert.True(t, found, "%s lost the finding", name)
+		assert.Contains(t, before, "Not fully reviewed", name)
+	}
 }

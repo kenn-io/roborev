@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -78,25 +79,16 @@ func Synthesize(
 	opts.MinSeverity = ResolveSynthesisMinSeverity(results, opts.MinSeverity)
 	commentConfig := CommentConfig{MinSeverity: opts.MinSeverity, ShowAll: opts.ShowAll}
 
-	successCount := 0
-	for _, r := range results {
-		if IsSubstantiveOutput(r) {
-			successCount++
-		}
-	}
+	successCount := countResults(results, IsSubstantiveOutput)
 
 	// All failed
 	if successCount == 0 {
 		comment := FormatAllFailedComment(
 			results, opts.HeadSHA)
-		// Quota skips and completed reviews without output are not
-		// actionable. Preserve their successful no-output outcome.
-		nonActionable := CountQuotaFailures(results)
-		for _, r := range results {
-			if r.Status == ResultDone && !IsSubstantiveOutput(r) {
-				nonActionable++
-			}
-		}
+		nonActionable := countResults(results, func(r ReviewResult) bool {
+			return r.Skipped || r.Status == ResultSkipped || IsQuotaFailure(r) ||
+				IsTransientFailure(r) || (r.Status == ResultDone && !IsSubstantiveOutput(r))
+		})
 		if len(results) > 0 && nonActionable == len(results) {
 			return SynthesisResult{Output: comment, GitHubComment: comment}, nil
 		}
@@ -204,13 +196,27 @@ func runSynthesis(
 		return SynthesisResult{}, fmt.Errorf("synthesis review: %w", err)
 	}
 
-	body, foldAt := FormatCommentWithFold(PrepareComment(commentConfig, ReviewResult{Structured: &doc}))
+	comment := PrepareComment(commentConfig, ReviewResult{Structured: &doc})
+	failed, _ := RequiredMemberFailures(results)
+	comment.requiredReviewerFailed = failed > 0
+	body, foldAt := FormatCommentWithFold(comment)
 	if foldAt != nil {
 		wrapperLen := len(FormatSynthesizedComment("", results, opts.HeadSHA))
 		body = TruncateCommentTo(body, foldAt, MaxCommentLen-len(CommentMarker)-1-wrapperLen, CommentTruncSuffix)
 	}
+	output := doc.Markdown(opts.MinSeverity)
+	if failed > 0 && !doc.UnableToReview() && doc.Passed(opts.MinSeverity) {
+		switch summary := strings.TrimSpace(doc.Summary); {
+		case len(doc.Findings) > 0:
+			output = failedReviewerVerdict + "\n\n" + output
+		case summary == "" || summary == "No issues found.":
+			output = failedReviewerVerdict + "\n"
+		default:
+			output = failedReviewerVerdict + "\n\n## Summary\n\n" + summary + "\n"
+		}
+	}
 	return SynthesisResult{
-		Output:        FormatSynthesizedComment(doc.Markdown(opts.MinSeverity), results, opts.HeadSHA),
+		Output:        FormatSynthesizedComment(output, results, opts.HeadSHA),
 		GitHubComment: FormatSynthesizedComment(body, results, opts.HeadSHA),
 	}, nil
 }

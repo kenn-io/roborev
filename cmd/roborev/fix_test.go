@@ -2741,7 +2741,7 @@ func TestRunFixList(t *testing.T) {
 			Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", false, false, false)
+			return runFixList(cmd, "", false, false, false, false)
 		})
 		require.NoError(t, err)
 		assert.Contains(t, out, "Job #42")
@@ -2757,7 +2757,7 @@ func TestRunFixList(t *testing.T) {
 		newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false)
+			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
 		assert.Contains(t, out, "No open jobs found")
@@ -2785,7 +2785,7 @@ func TestRunFixList(t *testing.T) {
 			Build()
 
 		_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false)
+			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
 		assert.Equal(t, []int64{46}, jobs.fetchedIDs())
@@ -2801,7 +2801,7 @@ func TestRunFixList(t *testing.T) {
 			Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false)
+			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
 		assert.Contains(t, out, "Job #45")
@@ -2830,7 +2830,7 @@ func TestRunFixList(t *testing.T) {
 			// serverAddr is patched by daemonFromHandler called inside Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false)
+			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err, "runFixList")
 
@@ -2869,7 +2869,7 @@ func TestRunFixList(t *testing.T) {
 			Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false)
+			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
 
@@ -2897,7 +2897,7 @@ func TestRunFixList(t *testing.T) {
 			Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false)
+			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err)
 
@@ -2929,7 +2929,7 @@ func TestRunFixList(t *testing.T) {
 					Build()
 
 				out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-					return runFixList(cmd, "", true, false, false)
+					return runFixList(cmd, "", true, false, false, false)
 				})
 				require.NoError(t, err)
 
@@ -2944,7 +2944,7 @@ func TestRunFixList(t *testing.T) {
 			Build()
 
 		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, false)
+			return runFixList(cmd, "", true, false, false, false)
 		})
 		require.NoError(t, err, "runFixList")
 
@@ -2967,7 +2967,7 @@ func TestRunFixList(t *testing.T) {
 			Build()
 
 		_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
-			return runFixList(cmd, "", true, false, true)
+			return runFixList(cmd, "", true, false, true, false)
 		})
 		require.NoError(t, err, "runFixList: %v")
 
@@ -3042,7 +3042,7 @@ func TestFixWorktreeRepoResolution(t *testing.T) {
 		cmd := &cobra.Command{}
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
-		require.NoError(t, runFixList(cmd, "", true, false, false))
+		require.NoError(t, runFixList(cmd, "", true, false, false, false))
 
 		require.NotEmpty(t, *receivedRepo, "expected repo param to be sent")
 		assert.Equal(t, *receivedRepo, repo.Dir)
@@ -4500,6 +4500,45 @@ func TestOtherCloneJobAppliesSkipsCompact(t *testing.T) {
 	applies, err := otherCloneJobApplies(t.Context(), t.TempDir(), storage.ReviewJob{JobType: storage.JobTypeCompact, GitRef: "compact"})
 	require.NoError(t, err)
 	assert.False(t, applies)
+}
+
+func markIncompletePanel(r *storage.Review) {
+	r.Job.JobType = storage.JobTypeSynthesis
+	r.VerdictBool = new(0)
+	r.StructuredOutput = storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "pass", "findings": []any{}}
+}
+
+func TestIncompletePanelFix(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
+	review := storage.Review{JobID: 42, Job: &storage.ReviewJob{ID: 42, Status: storage.JobStatusDone, Verdict: new("F"), Agent: "test", GitRef: repo.HeadSHA()}}
+	markIncompletePanel(&review)
+	var writes atomic.Int32
+	record := func(w http.ResponseWriter, r *http.Request) { writes.Add(1) }
+	_ = newMockDaemonBuilder(t).WithJobs([]storage.ReviewJob{*review.Job}).
+		WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, review) }).
+		WithHandler("/api/review/close", record).WithHandler("/api/comment", record).Build()
+	var calls atomic.Int32
+	counting := &agent.FakeAgent{NameStr: "test-incomplete", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { calls.Add(1); return "", nil }}
+	opts := fixOptions{agentName: counting.Name()}
+	tracker := &fixSessionTracker{base: counting, out: io.Discard}
+	command := followupCommand(getDaemonEndpoint())
+	for _, mode := range []string{"single", "batch", "list", "quiet"} {
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			switch mode {
+			case "single":
+				return fixSingleJob(cmd, repo.Dir, 42, opts, tracker)
+			case "batch":
+				return runFixBatch(cmd, []int64{42}, "", false, false, false, 0, opts, tracker)
+			default:
+				return runFixList(cmd, "", true, false, false, mode == "quiet")
+			}
+		})
+		require.NoError(t, err, mode)
+		assert.Equal(t, mode != "quiet", strings.Contains(out, fmt.Sprintf("To rerun the panel, press r on it in %s tui. After the rerun, close this one: %s close 42", command, command)), mode+": "+out)
+		assert.NotContains(t, out, "Job #42")
+	}
+	assert.Zero(t, writes.Load())
+	assert.Zero(t, calls.Load())
 }
 
 func registerTestBackup(t *testing.T, a agent.Agent) {

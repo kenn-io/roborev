@@ -3275,6 +3275,20 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 	assert.Contains(t, string(stdout), "password=synthetic-password")
 }
 
+func TestReviewDiffPrefixes(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
+	repo.Run("config", "diff.noprefix", "true")
+	repo.WriteFile("b/file.go", "package b\n")
+	repo.CommitAll("add file")
+
+	commit, err := GetDiff(repo.Dir, repo.HeadSHA())
+	require.NoError(t, err)
+	assert.Contains(t, commit, "+++ b/b/file.go")
+	diff, err := GetRangeDiffCtx(t.Context(), repo.Dir, "HEAD~1..HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+++ b/b/file.go")
+}
+
 func TestSnapshotDirtyFilesDirtySubmodule(t *testing.T) {
 	source := NewTestRepo(t)
 	source.CommitFile("file.txt", "original\n", "initial")

@@ -4024,6 +4024,9 @@ func (s *Server) humaFixJob(
 		if err != nil || review == nil {
 			return errorJSON(http.StatusBadRequest, "parent job has no review to fix"), nil
 		}
+		if review.IncompletePanel() {
+			return errorJSON(http.StatusBadRequest, "panel review is incomplete; rerun the panel instead of fixing it"), nil
+		}
 
 		commitID, fallbackSHA := parentJob.LegacyCommentLookupTarget()
 		comments, commentsErr := s.db.GetAllCommentsForJob(

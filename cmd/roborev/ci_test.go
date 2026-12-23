@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -100,24 +102,16 @@ synthesis_reasoning = %q
 			} else {
 				args = append(args, "--gh-repo", "example/project-a", "--pr", "7", "--comment", "--upsert-comments=false")
 			}
-			posted := make(chan string, 1)
+			var posted <-chan githubPublication
 			if tt.host == "github.com" {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, "/api/v3/repos/example/project-a/issues/7/comments", r.URL.Path)
-					posted <- r.Header.Get("Authorization")
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusCreated)
-					_, _ = w.Write([]byte(`{"id":1}`))
-				}))
-				t.Cleanup(server.Close)
-				t.Setenv("GITHUB_API_URL", server.URL)
+				posted = captureGitHubPublication(t)
 			}
 			cmd := ciCmd()
 			cmd.SetArgs(args)
 			output := captureOutput(t, cmd.Execute)
 			if tt.host == "github.com" {
 				require.Len(t, posted, 1, "parent publishes after the agent completes")
-				assert.Equal(t, "Bearer publisher-sentinel", <-posted)
+				assert.Equal(t, "Bearer publisher-sentinel", (<-posted).authorization)
 			}
 			assert.Contains(t, output, "Combined test reviews")
 			assert.Contains(t, output, "Minor naming issue.", "stdout keeps below-threshold findings")
@@ -319,28 +313,68 @@ func setupFakeGitHubEvent(t *testing.T, event map[string]any) {
 	t.Setenv("GITHUB_EVENT_PATH", eventFile)
 }
 
-func TestDetectGitRef(t *testing.T) {
+func setupGitHubPRRange(t *testing.T, base, head string) {
+	t.Helper()
 	setupFakeGitHubEvent(t, map[string]any{
 		"pull_request": map[string]any{
-			"base": map[string]string{
-				"sha": "aaa111",
-			},
-			"head": map[string]string{
-				"sha": "bbb222",
-			},
+			"base": map[string]string{"sha": base},
+			"head": map[string]string{"sha": head},
 		},
 	})
+}
 
-	ref, err := detectGitRef()
+func divergedCIRepo(t *testing.T) (repo *testutil.TestRepo, base, head, tip string) {
+	t.Helper()
+	repo = testutil.NewTestRepoWithCommit(t)
+	base = repo.HeadSHA()
+	branch := strings.TrimSpace(repo.RevParse("--abbrev-ref", "HEAD"))
+	repo.CheckoutNewBranch("feature")
+	head = repo.CommitFile("feature.txt", "feature", "feature work")
+	repo.CheckoutBranch(branch)
+	tip = repo.CommitFile(".roborev.toml", "[ci]\nmin_severity = \"critical\"\n", "update review policy")
+	return repo, base, head, tip
+}
+
+func TestRunCIReviewUsesDetectedBaseTipPolicy(t *testing.T) {
+	clearForgeCIEnv(t)
+	testenv.SetDataDir(t)
+	repo, _, head, tip := divergedCIRepo(t)
+	repo.CheckoutBranch("feature")
+	t.Chdir(repo.Path())
+	setupGitHubPRRange(t, tip, head)
+
+	reviewer := &agent.FakeAgent{NameStr: "ci-policy-reviewer", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+		return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+	}}
+	agent.RegisterForTest(t, reviewer)
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
+	err := runCIReview(t.Context(), ciReviewOpts{agents: reviewer.Name(), reviewTypes: "default", synthesisAgent: reviewer.Name()})
 	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "ci_min_severity=critical")
+}
 
-	assert.Equal(t, "aaa111..bbb222", ref)
+func TestDetectGitRef(t *testing.T) {
+	repo, base, head, tip := divergedCIRepo(t)
+	setupGitHubPRRange(t, tip, head)
+	ref, configRef, err := detectGitRef(repo.Path())
+	require.NoError(t, err)
+	assert.Equal(t, base+".."+head, ref)
+	require.Equal(t, tip, configRef)
+
+	missing := strings.Repeat("a", 40)
+	setupGitHubPRRange(t, missing, head)
+	_, _, err = detectGitRef(repo.Path())
+	require.ErrorContains(t, err, "fetch-depth: 0")
+	require.ErrorContains(t, err, missing)
+	require.ErrorContains(t, err, head)
 }
 
 func TestDetectGitRef_NoEnv(t *testing.T) {
 	t.Setenv("GITHUB_EVENT_PATH", "")
 
-	_, err := detectGitRef()
+	_, _, err := detectGitRef(t.TempDir())
 	require.Error(t, err)
 }
 
@@ -688,20 +722,18 @@ func TestDetectGitLabGitRef(t *testing.T) {
 
 func TestDetectGitRefForForge_UsesForgeSpecificEnv(t *testing.T) {
 	clearForgeCIEnv(t)
-	setupFakeGitHubEvent(t, map[string]any{
-		"pull_request": map[string]any{
-			"base": map[string]string{"sha": "ghbase"},
-			"head": map[string]string{"sha": "ghhead"},
-		},
-	})
+	repo := testutil.NewTestRepoWithCommit(t)
+	base := repo.HeadSHA()
+	head := repo.CommitFile("feature.txt", "feature", "feature work")
+	setupGitHubPRRange(t, base, head)
 	t.Setenv("CI_COMMIT_SHA", "glhead")
 	t.Setenv("CI_MERGE_REQUEST_DIFF_BASE_SHA", "glbase")
 
-	ghRef, err := detectGitRefForForge(ciForgeGitHub, t.TempDir())
+	ghRef, _, err := detectGitRefForForge(ciForgeGitHub, repo.Path())
 	require.NoError(t, err)
-	assert.Equal(t, "ghbase..ghhead", ghRef)
+	assert.Equal(t, base+".."+head, ghRef)
 
-	glRef, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
+	glRef, _, err := detectGitRefForForge(ciForgeGitLab, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, "glbase..glhead", glRef)
 }
@@ -737,20 +769,7 @@ func TestDetectGitLabGitRef_DivergedBranches(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
 
-			repo := testutil.NewTestRepoWithCommit(t)
-			mergeBase := repo.HeadSHA()
-			defaultBranch := strings.TrimSpace(
-				repo.RevParse("--abbrev-ref", "HEAD"))
-
-			// Source branch: one commit on top of the merge base.
-			repo.CheckoutNewBranch("feature")
-			head := repo.CommitFile("feature.txt", "feature", "feature work")
-
-			// Target branch advances after the divergence.
-			repo.CheckoutBranch(defaultBranch)
-			targetTip := repo.CommitFile("target.txt", "target", "target work")
-			assert.NotEqual(mergeBase, targetTip)
-
+			repo, mergeBase, head, targetTip := divergedCIRepo(t)
 			clearForgeCIEnv(t)
 			t.Setenv("CI_COMMIT_SHA", head)
 			t.Setenv(tt.baseEnv, targetTip)
@@ -2024,6 +2043,67 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		assert.Nil(t, loadCIGlobalConfig(repo.Path()),
 			"an absolute path that resolves into the checkout is still the checkout")
 	})
+}
+
+type githubPublication struct {
+	authorization, body string
+}
+
+func captureGitHubPublication(t *testing.T) <-chan githubPublication {
+	t.Helper()
+	posted := make(chan githubPublication, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v3/repos/example/project-a/issues/7/comments", r.URL.Path)
+		var payload struct{ Body string }
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		posted <- githubPublication{r.Header.Get("Authorization"), payload.Body}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":1}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("GITHUB_API_URL", server.URL)
+	return posted
+}
+
+func TestCIReviewPostsBeforeFailing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status string
+	}{
+		{"required failure", fmt.Errorf("review crashed"), "failed"},
+		{"quota skip", agent.WithLimitClassification(fmt.Errorf("exhausted"), agent.LimitClassification{Kind: agent.LimitKindQuota}), "skipped (quota)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearForgeCIEnv(t)
+			testenv.SetDataDir(t)
+			repo := testutil.NewTestRepoWithCommit(t)
+			t.Chdir(repo.Path())
+			t.Setenv("GH_TOKEN", "test-token")
+			posted := captureGitHubPublication(t)
+			clean := &agent.FakeAgent{NameStr: "ci-clean", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+				return `{"schema_version":4,"summary":"No issues found.","verdict":"pass","findings":[]}`, nil
+			}}
+			other := &agent.FakeAgent{NameStr: "ci-other", ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) { return "", tc.err }}
+			agent.RegisterForTest(t, clean)
+			agent.RegisterForTest(t, other)
+			cmd := ciCmd()
+			cmd.SetArgs([]string{"review", "--ref", "HEAD", "--agent", "ci-clean,ci-other", "--review-types", "default", "--synthesis-agent", clean.Name(), "--gh-repo", "example/project-a", "--pr", "7", "--comment", "--upsert-comments=false"})
+			err := cmd.Execute()
+			require.Len(t, posted, 1)
+			body := (<-posted).body
+			assert.Contains(t, body, "ci-clean completed")
+			assert.Contains(t, body, "ci-other "+tc.status)
+			if tc.status == "failed" {
+				require.ErrorContains(t, err, "a required reviewer failed")
+				assert.Contains(t, body, "**Verdict:** Not passed; a required reviewer failed.")
+				assert.NotContains(t, body, "**Verdict:** No ")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestCIReviewBackupAgent(t *testing.T) {

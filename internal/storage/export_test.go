@@ -1359,3 +1359,18 @@ func TestExportReviewsUnknownLegacyVerdict(t *testing.T) {
 		})
 	}
 }
+
+func TestExportReviewsIncompletePanel(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+	panel := seedPanelExportJob(t, db, repo.ID, testUUID("incomplete"), "synthesis", "", 0, "codex", "", "2026-06-29 00:00:03", "No issues found.")
+	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET verdict_bool = 0, structured_output = '{"schema_version":4,"summary":"No issues found.\n\n**Reviewers:** m0 completed; m1 failed. A required reviewer failed.","verdict":"pass","findings":[]}' WHERE job_id = ?`, panel.JobID)
+	require.NoError(t, err)
+	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Reviews, 1)
+	content := derefString(page.Reviews[0].Content)
+	assert.Contains(t, content, "A required reviewer failed.")
+	assert.NotContains(t, content, "No issues found.")
+}
