@@ -274,7 +274,9 @@ func TestUpdateFieldFollowsSymlink(t *testing.T) {
 			path := filepath.Join(dir, name)
 			target := filepath.Join(dir, "shared.toml")
 			require.NoError(t, os.WriteFile(target, []byte("# shared\nreview_agent = 'codex'\n"), 0o600))
-			require.NoError(t, os.Symlink("shared.toml", path))
+			if err := os.Symlink("shared.toml", path); err != nil {
+				t.Skipf("cannot create symlink: %v", err)
+			}
 			if name == "config.toml" {
 				require.NoError(t, UpdateGlobalField(path, &Config{ReviewAgent: "gemini"}, "review_agent"))
 			} else {

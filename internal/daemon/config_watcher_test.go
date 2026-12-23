@@ -361,12 +361,57 @@ func TestConfigWatcher_ReloadsSymlinkTarget(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "shared.toml")
 	writeTestFile(t, target, `default_agent = "test"`)
 	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.Symlink(target, path))
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
 	cw := setupUnstartedWatcher(t, path)
 	require.NoError(t, cw.Start(t.Context()))
 	t.Cleanup(cw.Stop)
 
 	require.NoError(t, config.UpdateGlobalField(path, &config.Config{DefaultAgent: "gemini"}, "default_agent"))
+	require.Eventually(t, func() bool {
+		return cw.Config().DefaultAgent == "gemini"
+	}, reloadTimeout, 10*time.Millisecond)
+}
+
+func TestConfigWatcher_NewSymlinkTarget(t *testing.T) {
+	t.Parallel()
+	h := newConfigWatcherHarness(t, `default_agent = "codex"`)
+	target := filepath.Join(t.TempDir(), "shared.toml")
+	writeTestFile(t, target, `default_agent = "test"`)
+	require.NoError(t, os.Remove(h.ConfigPath))
+	if err := os.Symlink(target, h.ConfigPath); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	h.waitForReload(t)
+	require.Equal(t, "test", h.Watcher.Config().DefaultAgent)
+
+	writeTestFile(t, target, `default_agent = "gemini"`)
+	// Wait for fsnotify to report the write in the new directory.
+	require.Eventually(t, func() bool {
+		return h.Watcher.Config().DefaultAgent == "gemini"
+	}, reloadTimeout, 10*time.Millisecond)
+}
+
+func TestConfigWatcher_UnwatchableSymlinkTarget(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "shared.toml")
+	writeTestFile(t, target, `default_agent = "test"`)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	require.NoError(t, os.Chmod(dir, 0o300))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o700)) })
+	require.FileExists(t, path)
+	cw := setupUnstartedWatcher(t, path)
+	t.Cleanup(cw.Stop)
+	require.NoError(t, cw.Start(t.Context()))
+
+	require.NoError(t, os.Remove(path))
+	writeTestFile(t, path, `default_agent = "gemini"`)
+	// Wait for fsnotify to report the replacement in the config directory.
 	require.Eventually(t, func() bool {
 		return cw.Config().DefaultAgent == "gemini"
 	}, reloadTimeout, 10*time.Millisecond)

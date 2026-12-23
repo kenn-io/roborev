@@ -95,13 +95,7 @@ func (cw *ConfigWatcher) Start(ctx context.Context) error {
 
 	// Watch the directory containing the config file, not the file itself.
 	// This handles editors that do atomic writes (delete + create).
-	configDir := filepath.Dir(cw.configPath)
-	target, _ := filepath.EvalSymlinks(cw.configPath)
-	err = watcher.Add(configDir)
-	if err == nil && target != "" && filepath.Dir(target) != configDir {
-		err = watcher.Add(filepath.Dir(target))
-	}
-	if err != nil {
+	if err := watcher.Add(filepath.Dir(cw.configPath)); err != nil {
 		watcher.Close()
 		cw.cfgMu.Lock()
 		cw.watcher = nil
@@ -109,7 +103,7 @@ func (cw *ConfigWatcher) Start(ctx context.Context) error {
 		return err
 	}
 
-	go cw.watchLoop(ctx, target)
+	go cw.watchLoop(ctx, cw.watchTarget())
 	return nil
 }
 
@@ -173,6 +167,17 @@ func (cw *ConfigWatcher) ReloadCounter() uint64 {
 	return cw.reloadCounter
 }
 
+func (cw *ConfigWatcher) watchTarget() string {
+	target, err := filepath.EvalSymlinks(cw.configPath)
+	if err != nil || filepath.Dir(target) == filepath.Dir(cw.configPath) {
+		return target
+	}
+	if err := cw.watcher.Add(filepath.Dir(target)); err != nil {
+		log.Printf("Failed to watch config target directory: %v", err)
+	}
+	return target
+}
+
 func (cw *ConfigWatcher) watchLoop(ctx context.Context, target string) {
 	// Debounce timer to handle rapid file changes
 	var debounceTimer *time.Timer
@@ -189,14 +194,13 @@ func (cw *ConfigWatcher) watchLoop(ctx context.Context, target string) {
 				return
 			}
 
-			// Only react to changes to our config file
-			if event.Name != filepath.Clean(cw.configPath) && event.Name != target {
+			// Include renames for editors that save atomically.
+			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
 				continue
 			}
-
-			// React to write, create, or rename events
-			// Rename is needed for editors that do atomic saves via rename (e.g., vim)
-			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
+			if event.Name == filepath.Clean(cw.configPath) {
+				target = cw.watchTarget()
+			} else if event.Name != target {
 				continue
 			}
 
