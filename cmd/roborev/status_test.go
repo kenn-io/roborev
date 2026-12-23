@@ -168,7 +168,7 @@ func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	var err error
 	output := captureStdout(t, func() { err = cmd.Execute() })
-	assert.ErrorIs(t, err, readErr)
+	require.ErrorIs(t, err, readErr)
 	assert.NotContains(t, output, "Daemon: not running")
 }
 
