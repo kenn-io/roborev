@@ -16,11 +16,16 @@ if [[ ${1:-} == --shard ]]; then
   binary=$2 package=$3 index=$4 count=$5 test2json=$6
   shift 6
   tests=$("$binary" -test.list '^(Test|Example|Fuzz)' | grep -E '^(Test|Example|Fuzz)' |
-    awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|')
+    awk -v i="$index" -v n="$count" 'NR % n == i' | paste -sd '|' -)
   # Start the binary from this process, not from a pipeline's new subshell: a
-  # test needs a parent process that is older than itself.
-  exec 3> >("$test2json" -t -p "$package")
+  # test needs a parent process that is older than itself. The named pipe stands
+  # in for >(...), which macOS's bash 3.2 cannot wait for.
+  pipe_dir=$(mktemp -d)
+  trap 'rm -rf "$pipe_dir"' EXIT
+  mkfifo "$pipe_dir/events"
+  "$test2json" -t -p "$package" < "$pipe_dir/events" &
   converter=$!
+  exec 3> "$pipe_dir/events"
   status=0
   "$binary" -test.v=test2json -test.timeout=10m -test.shuffle=on \
     "-test.run=^($tests)\$" ${1:+"$1"} >&3 2>&1 3>&- || status=$?
