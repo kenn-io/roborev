@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -510,32 +513,6 @@ func (m model) fetchRepoNames() tea.Cmd {
 	}
 }
 
-// checkoutRepoPath returns a listed repo holding the checkout's reviews, so the
-// picker can find the checkout's row in a clone the daemon does not track yet.
-func (m model) checkoutRepoPath(result *repoListResult) string {
-	if !m.sharedCheckout(m.activeRepoFilter) {
-		return ""
-	}
-	for _, repo := range result.Repos {
-		if repo.RootPath == m.cwdRepoRoot {
-			return repo.RootPath
-		}
-	}
-	identity, source := config.ResolveRepoIdentitySource(m.cwdRepoRoot, func(root, name string) string {
-		return git.GetRemoteURLCtx(m.apiContext(), root, name)
-	})
-	var remote string
-	if source == "remote" {
-		remote = config.HistoryRemoteIdentity(identity)
-	}
-	for _, repo := range result.Repos {
-		if repo.Identity == identity || remote != "" && config.HistoryRemoteIdentity(repo.Identity) == remote {
-			return repo.RootPath
-		}
-	}
-	return ""
-}
-
 func (m model) fetchRepos() tea.Cmd {
 	activeBranchFilter := m.activeBranchFilter // Constrain repos by active branch filter
 	if m.filterBranchMode {
@@ -568,33 +545,40 @@ func (m model) fetchRepos() tea.Cmd {
 				displayNameOrder = append(displayNameOrder, displayName)
 			}
 		}
-		repos := make([]repoFilterItem, len(displayNameOrder))
-		for i, name := range displayNameOrder {
-			repos[i] = *displayNameMap[name]
-			if !m.sharedCheckout(repos[i].rootPaths) {
-				continue
+		msg := reposMsg{branchFiltered: filtered}
+		var checkout *repoFilterItem
+		for _, item := range displayNameMap {
+			if slices.Contains(item.rootPaths, m.cwdRepoRoot) {
+				checkout = item
 			}
-			history, err := m.loadBranchList(repos[i].rootPaths)
+		}
+		if m.cwdRepoRoot != "" && !m.lockedRepoFilter && (checkout == nil || len(checkout.rootPaths) == 1) {
+			paths := []string{m.cwdRepoRoot}
+			history, err := m.loadBranchList(paths)
 			if err != nil {
 				return errMsg(fmt.Errorf("fetch repos: %w", err))
 			}
-			repos[i].historyCount = history.TotalCount
+			count := history.TotalCount
 			if filtered {
+				count = 0
 				for _, b := range history.Branches {
 					if b.Name == activeBranchFilter {
-						repos[i].historyCount = b.Count
+						count = b.Count
+						break
 					}
 				}
 			}
-		}
-		// The branch filter can omit the checkout, leaving only a weaker match.
-		allRepos := reposResult
-		if filtered {
-			if allRepos, _, err = m.loadRepoList(""); err != nil {
-				return errMsg(fmt.Errorf("fetch repos: %w", err))
+			if checkout != nil {
+				checkout.historyCount = count
+			} else if count > 0 {
+				name := cmp.Or(config.GetDisplayName(m.cwdRepoRoot, m.globalCfg), filepath.Base(m.cwdRepoRoot))
+				msg.checkout = &repoFilterItem{name: name, rootPaths: paths, historyCount: count}
 			}
 		}
-		return reposMsg{repos: repos, checkoutPath: m.checkoutRepoPath(allRepos), branchFiltered: filtered}
+		for _, name := range displayNameOrder {
+			msg.repos = append(msg.repos, *displayNameMap[name])
+		}
+		return msg
 	}
 }
 

@@ -86,7 +86,7 @@ export, or vice versa.`),
 	}
 	cmd.Flags().StringVar(&opts.format, "format", "json", "output format")
 	cmd.Flags().StringVar(&opts.since, "since", "", "inclusive posted_at lower bound (RFC3339 or YYYY-MM-DD)")
-	cmd.Flags().StringVar(&opts.until, "until", "", "exclusive posted_at upper bound (RFC3339 or YYYY-MM-DD)")
+	cmd.Flags().StringVar(&opts.until, "until", "", "posted_at upper bound (RFC3339 exclusive; YYYY-MM-DD includes that UTC day)")
 	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "opaque next_cursor from a previous export; cannot be used with --since")
 	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of panels to emit")
 	cmd.Flags().BoolVar(&opts.legacy, "legacy", false,

@@ -4497,9 +4497,38 @@ func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
 }
 
 func TestOtherCloneJobAppliesSkipsCompact(t *testing.T) {
-	applies, err := otherCloneJobApplies(t.Context(), t.TempDir(), storage.ReviewJob{JobType: storage.JobTypeCompact, GitRef: "compact"})
+	repo := createTestRepo(t, map[string]string{"file": "text"})
+	job := storage.ReviewJob{GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview}
+	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, job)
+	require.NoError(t, err)
+	assert.True(t, applies)
+	job.JobType = storage.JobTypeCompact
+	applies, err = otherCloneJobApplies(t.Context(), repo.Dir, job)
 	require.NoError(t, err)
 	assert.False(t, applies)
+}
+
+func TestDropOtherCloneJobsMatchingPath(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"file": "text"})
+	local, remote := testUUID("local"), testUUID("remote")
+	md := NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			writeJSON(w, storage.DaemonStatus{MachineID: &local})
+			return true
+		},
+	})
+	defer md.Close()
+	roots := currentRepoRoots{mainRepoRoot: repo.Dir, worktreeRoot: repo.Dir}
+	missing := strings.Repeat("a", 40)
+	jobs, err := dropOtherCloneJobsMissingHere(t.Context(), roots, []storage.ReviewJob{
+		{ID: 1, RepoPath: repo.Dir, GitRef: missing, SourceMachineID: &remote},
+		{ID: 2, RepoPath: repo.Dir, GitRef: missing, SourceMachineID: &local},
+		{ID: 3, RepoPath: repo.Dir, GitRef: missing},
+	})
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	assert.Equal(t, int64(2), jobs[0].ID)
+	assert.Equal(t, int64(3), jobs[1].ID)
 }
 
 func markIncompletePanel(r *storage.Review) {

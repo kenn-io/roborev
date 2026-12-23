@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -487,6 +486,9 @@ func (m model) handleReposMsg(
 		m.repoNames = names
 	}
 
+	if msg.checkout != nil {
+		msg.repos = append(msg.repos, *msg.checkout)
+	}
 	// Build filterTree from repos (all collapsed, no children)
 	m.filterTree = make([]treeFilterNode, len(msg.repos))
 	for i, r := range msg.repos {
@@ -503,10 +505,10 @@ func (m model) handleReposMsg(
 	if len(m.activeRepoFilter) > 0 {
 		for i, entry := range m.filterFlatList {
 			if entry.repoIdx >= 0 && entry.branchIdx == -1 &&
-				(rootPathsMatch(
+				rootPathsMatch(
 					m.filterTree[entry.repoIdx].rootPaths,
 					m.activeRepoFilter,
-				) || slices.Contains(m.filterTree[entry.repoIdx].rootPaths, msg.checkoutPath)) {
+				) {
 				m.filterSelectedIdx = i
 				break
 			}
@@ -521,23 +523,12 @@ func (m model) handleReposMsg(
 					node.rootPaths, m.activeRepoFilter,
 				) {
 					targetIdx = i
-					goto foundTarget
+					break
 				}
 			}
 		}
-		if checkout := cmp.Or(msg.checkoutPath, m.cwdRepoRoot); checkout != "" {
-			for i, node := range m.filterTree {
-				for _, p := range node.rootPaths {
-					if p == checkout {
-						targetIdx = i
-						goto foundTarget
-					}
-				}
-			}
-		}
-	foundTarget:
 		// The row may also group other repositories with the same name.
-		if slices.Contains(m.filterTree[targetIdx].rootPaths, msg.checkoutPath) {
+		if !m.lockedRepoFilter && slices.Contains(m.filterTree[targetIdx].rootPaths, m.cwdRepoRoot) {
 			m.filterTree[targetIdx].checkoutPaths = []string{m.cwdRepoRoot}
 		}
 		m.filterTree[targetIdx].loading = true

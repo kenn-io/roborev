@@ -874,13 +874,30 @@ func dropOtherCloneJobsMissingHere(
 	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
 ) ([]storage.ReviewJob, error) {
 	here := filepath.ToSlash(filepath.Clean(roots.mainRepoRoot))
+	var status *generated.DaemonStatus
 	var checkErr error
 	jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
-		if filepath.ToSlash(filepath.Clean(job.RepoPath)) == here {
+		if checkErr != nil {
 			return false
 		}
+		if filepath.ToSlash(filepath.Clean(job.RepoPath)) == here {
+			if job.SourceMachineID == nil {
+				return false
+			}
+			if status == nil {
+				var err error
+				status, err = fetchDaemonStatus(ctx, getDaemonEndpoint())
+				if err != nil {
+					checkErr = err
+					return false
+				}
+			}
+			if status.MachineID != nil && *status.MachineID == *job.SourceMachineID {
+				return false
+			}
+		}
 		applies, err := otherCloneJobApplies(ctx, roots.worktreeRoot, job)
-		checkErr = errors.Join(checkErr, err)
+		checkErr = err
 		return !applies
 	})
 	// A canceled context fails every check, which would look like no jobs.

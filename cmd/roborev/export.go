@@ -160,7 +160,7 @@ unstructured Markdown reviews).`),
 		fmt.Sprintf("export schema version (supported: %s; omit for daemon default %d)", daemon.FormatSupportedExportReviewsSchemaVersions(), daemon.ExportReviewsSchemaVersion),
 	)
 	cmd.Flags().StringVar(&opts.since, "since", "", "inclusive completed_at lower bound (RFC3339 or YYYY-MM-DD)")
-	cmd.Flags().StringVar(&opts.until, "until", "", "exclusive completed_at upper bound (RFC3339 or YYYY-MM-DD)")
+	cmd.Flags().StringVar(&opts.until, "until", "", "completed_at upper bound (RFC3339 exclusive; YYYY-MM-DD includes that UTC day)")
 	cmd.Flags().StringVar(&opts.cursor, "cursor", "", "opaque next_cursor from a previous export; resumes after that cursor and cannot be used with --since")
 	cmd.Flags().BoolVar(&opts.closedOnly, "closed-only", false, "only include reviews marked closed")
 	cmd.Flags().StringVar(&opts.updatedSince, "updated-since", "", "inclusive updated_at lower bound (RFC3339 or YYYY-MM-DD); a filter that combines with --cursor and the other flags")

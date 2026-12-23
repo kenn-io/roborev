@@ -285,7 +285,29 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	namesake := testutil.CreateCompletedReview(t, db, sameName.ID, sha, "test", "same name")
 	_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = 'synced' WHERE id = ?", namesake.ID)
 	require.NoError(t, err)
+	conflict, err := db.GetOrCreateRepo(t.TempDir(), origin, "explicit")
+	require.NoError(t, err)
+	testutil.CreateCompletedReview(t, db, conflict.ID, sha, "test", "explicit identity")
 	picker := m
+	picker.currentView = viewFilter
+	picker, _ = updateModel(t, picker, picker.fetchRepos()())
+	for _, paths := range picker.repoNames {
+		assert.NotContains(t, paths, fresh.Root)
+	}
+	picker, _ = pressSpecial(picker, tea.KeyEnter)
+	check(picker, shared.ID, clone.ID)
+
+	picker = m
+	picker.activeRepoFilter = nil
+	picker.branchBackfillDone = true
+	picker, fetch := pressKey(picker, 'b')
+	picker, expand := updateModel(t, picker, fetch())
+	picker, _ = updateModel(t, picker, expand())
+	picker, _ = pressSpecial(picker, tea.KeyEnter)
+	assert.Equal(t, "synced", picker.activeBranchFilter)
+	check(picker, shared.ID, clone.ID)
+
+	picker = m
 	picker.currentView, picker.filterBranchMode = viewFilter, true
 	picker.activeBranchFilter = "main"
 	picker, load := updateModel(t, picker, picker.fetchRepos()())
@@ -304,7 +326,7 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	m.currentView = viewFilter
 	m, _ = updateModel(t, m, m.fetchRepos()())
 	assert.Contains(t, m.renderFilterView(), "mine (3)")
-	assert.Contains(t, m.renderFilterView(), "All (6)")
+	assert.Contains(t, m.renderFilterView(), "All (7)")
 	m, _ = pressSpecial(m, tea.KeyEnter)
 	check(m, shared.ID, clone.ID, dirty.ID)
 
@@ -340,7 +362,7 @@ func TestRepoPickerCloneWithoutBranchReviews(t *testing.T) {
 	}
 	review(clone.Root, origin, "remote", "other")
 	unrelated := t.TempDir()
-	review(unrelated, origin, "roborev_id", "main")
+	review(unrelated, origin, "explicit", "main")
 	server := daemon.NewServer(db, &config.Config{}, "")
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	srv := httptest.NewServer(server.Handler())

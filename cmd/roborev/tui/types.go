@@ -412,8 +412,8 @@ type releaseNotesErrMsg struct{ err error }
 
 type reposMsg struct {
 	repos          []repoFilterItem
-	checkoutPath   string // Listed repo sharing the checkout's identity, to preselect its row
-	branchFiltered bool   // true if fetched with a branch constraint
+	checkout       *repoFilterItem // Unregistered checkout, excluded from repoNames and the All total
+	branchFiltered bool            // true if fetched with a branch constraint
 }
 
 // repoNamesMsg delivers the display-name-to-root-paths mapping from
