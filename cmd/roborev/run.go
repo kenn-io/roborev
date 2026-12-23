@@ -46,7 +46,7 @@ work that may not be a traditional code review.
 The task can be provided as:
   1. A positional argument: roborev run "your task here"
   2. Via stdin: echo "your task" | roborev run
-  3. Both: git diff | roborev run "Summarise this change" (appends the diff after the task)
+  3. Both: git diff | roborev run "Summarize this change" (the agent gets the task, then the diff)
 
 By default, the job is enqueued and the command returns immediately.
 Use --wait to wait for completion and display the result.

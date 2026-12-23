@@ -1964,7 +1964,7 @@ roborev run "Find simplification opportunities in src/utils/"
 roborev run --agentic "Add input validation to all endpoints"
 roborev run --json "Explain the architecture"
 cat review-checklist.txt | roborev run --wait
-git diff | roborev run --wait "Summarise this change"  # Append stdin after the task
+git diff | roborev run --wait "Summarize this change"  # Task first, then the piped diff
 ```
 
 | Flag | Description |

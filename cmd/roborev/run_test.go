@@ -724,7 +724,7 @@ func TestRunTaskWithPipedDiff(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 
-	task, err := readRunPrompt([]string{"Summarise this change"})
+	task, err := readRunPrompt([]string{"Summarize this change"})
 	require.NoError(t, err)
-	assert.Equal(t, "Summarise this change\n\n"+diff, task)
+	assert.Equal(t, "Summarize this change\n\n"+diff, task)
 }
