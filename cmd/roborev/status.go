@@ -111,6 +111,9 @@ func statusCmd() *cobra.Command {
 					fmt.Println(message)
 					return nil
 				}
+				if serverAddr == "" && !errors.Is(err, ErrDaemonNotRunning) {
+					return err
+				}
 				if jsonOutput {
 					return writeJSONResult(statusJSONResult{Running: false})
 				}

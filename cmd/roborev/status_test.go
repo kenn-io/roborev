@@ -160,6 +160,18 @@ func withStatusWebRuntime(t *testing.T, discover func() (*daemon.RuntimeInfo, er
 	t.Cleanup(func() { statusDiscover = original })
 }
 
+func TestStatusCmdReturnsRuntimeReadError(t *testing.T) {
+	isolateDaemonSelection(t)
+	readErr := &os.PathError{Op: "readdir", Path: "runtime", Err: os.ErrInvalid}
+	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, readErr }
+	cmd := statusCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	var err error
+	output := captureStdout(t, func() { err = cmd.Execute() })
+	assert.ErrorIs(t, err, readErr)
+	assert.NotContains(t, output, "Daemon: not running")
+}
+
 func TestStatusCmdReportsAccessDeniedAsSandboxRestriction(t *testing.T) {
 	isolateDaemonSelection(t)
 	getAnyRunningDaemon = func() (*daemon.RuntimeInfo, error) { return nil, daemon.ErrDaemonAccessDenied }
