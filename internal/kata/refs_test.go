@@ -22,6 +22,10 @@ func TestParseRefs(t *testing.T) {
 		{"word boundary", "mykata#abc4", "roborev", nil},
 		{"empty project only kata", "kata#abc4 roborev#def5", "", []string{"abc4"}},
 		{"foreign project ignored", "other#abc4", "roborev", nil},
+		{"owner-qualified repo ignored", "acme/api#2167", "api", nil},
+		{"foreign project suffix ignored", "payments-api#9xyz", "api", nil},
+		{"qualified marker ignored", "acme/kata#2167,tools-kata#9xyz", "api", nil},
+		{"hyphenated project and marker", "payments-api#9xyz,kata#abc4", "payments-api", []string{"9xyz", "abc4"}},
 		{"non-crockford id rejected", "see kata#look", "roborev", nil},
 		{"crockford boundary chars", "kata#hjkm", "roborev", []string{"hjkm"}},
 	}
