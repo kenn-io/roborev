@@ -120,16 +120,31 @@ func (cw *ConfigWatcher) OnReload(fn func(*config.Config)) {
 
 // Stop stops the config watcher. Safe to call multiple times.
 func (cw *ConfigWatcher) Stop() {
-	cw.stopOnce.Do(func() {
-		cw.cfgMu.Lock()
-		cw.stopped = true
-		w := cw.watcher
-		cw.cfgMu.Unlock()
-		close(cw.stopCh)
-		if w != nil {
-			w.Close()
-		}
-	})
+	cw.stopOnce.Do(cw.shutdown)
+}
+
+// shutdown stops watching and waits for any reload in flight to finish.
+func (cw *ConfigWatcher) shutdown() {
+	cw.cfgMu.Lock()
+	cw.stopped = true
+	w := cw.watcher
+	cw.cfgMu.Unlock()
+	close(cw.stopCh)
+	if w != nil {
+		w.Close()
+	}
+	cw.reloadMu.Lock()
+	defer cw.reloadMu.Unlock()
+}
+
+// loadConfig reads the config file, refusing once the watcher has stopped.
+func (cw *ConfigWatcher) loadConfig() (*config.Config, error) {
+	cw.cfgMu.RLock()
+	defer cw.cfgMu.RUnlock()
+	if cw.stopped {
+		return nil, fmt.Errorf("config watcher stopped")
+	}
+	return config.LoadGlobalFrom(cw.configPath)
 }
 
 // Config returns the current config with read lock
@@ -205,7 +220,7 @@ func (cw *ConfigWatcher) reloadConfig() error {
 	cw.reloadMu.Lock()
 	defer cw.reloadMu.Unlock()
 
-	newCfg, err := config.LoadGlobalFrom(cw.configPath)
+	newCfg, err := cw.loadConfig()
 	if err != nil {
 		return err
 	}

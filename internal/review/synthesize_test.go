@@ -659,3 +659,20 @@ func TestSynthesizedCommentKeepsFoldClosedAtTransportLimit(t *testing.T) {
 	assert.NotContains(t, result.GitHubComment, "<details>")
 	assert.Contains(t, result.GitHubComment, "Synthesized from 2 reviews")
 }
+
+func TestSynthesizeBackup(t *testing.T) {
+	primary := &mockAgent{name: "primary-synth", err: errors.New("offline")}
+	backup := &mockAgent{name: "backup-synth", output: validSynthesisJSON}
+	agent.RegisterForTest(t, primary)
+	agent.RegisterForTest(t, backup)
+	results := []ReviewResult{{Status: ResultDone, Output: "Finding A"}, {Status: ResultDone, Output: "Finding B"}}
+	opts := SynthesizeOpts{Agent: primary.name, Model: "primary-only", BackupAgent: backup.name}
+	got, err := Synthesize(t.Context(), results, opts)
+	require.NoError(t, err)
+	assert.Contains(t, got.Output, "synthesized output")
+	backup.err = errors.New("backup offline")
+	got, err = Synthesize(t.Context(), results, opts)
+	require.NoError(t, err)
+	assert.Contains(t, got.GitHubComment, "Synthesis unavailable")
+	assert.Contains(t, got.Output, "Finding A")
+}

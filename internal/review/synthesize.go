@@ -33,7 +33,8 @@ var getAvailableWithConfig = func(repoPath string, preferred string, cfg *config
 // SynthesizeOpts controls synthesis behavior.
 type SynthesizeOpts struct {
 	// Agent name for synthesis (empty = first available).
-	Agent string
+	Agent       string
+	BackupAgent string
 	// Model override for the synthesis agent.
 	Model string
 	// Reasoning override (empty preserves the agent default).
@@ -58,7 +59,7 @@ type SynthesisResult struct {
 	GitHubComment string
 }
 
-// Synthesize combines reviews once and renders both complete output and the
+// Synthesize combines reviews and renders both complete output and the
 // filtered GitHub comment. Callers choose the appropriate publication channel.
 //
 // Single successful result: returns it directly (no LLM call).
@@ -113,6 +114,11 @@ func Synthesize(
 
 	// Multiple results — synthesize with LLM
 	comment, err := runSynthesis(ctx, results, opts, commentConfig)
+	if err != nil && opts.BackupAgent != "" {
+		log.Printf("ci review: synthesis failed: %v (trying %s)", err, opts.BackupAgent)
+		opts.Agent, opts.Model = opts.BackupAgent, ""
+		comment, err = runSynthesis(ctx, results, opts, commentConfig)
+	}
 	if err != nil {
 		log.Printf(
 			"ci review: synthesis failed: %v "+

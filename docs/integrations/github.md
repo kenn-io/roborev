@@ -887,6 +887,11 @@ panels use their own `synthesis_agent`, `synthesis_model`,
 `synthesis_instructions` fields under `[review.panels.<name>]`. The implicit
 matrix has no synthesis instructions setting; use a named panel for that.
 
+`roborev ci review` tries the global `synthesis_backup_agent` after any
+synthesis failure and posts the raw reviews only if the backup fails too. The
+backup runs with its own default model, not `synthesis_model`. A `kiro` backup
+is ignored because Kiro can't run in `ci review`.
+
 ## Comment display policy
 
 The GitHub daemon poller can cap synthesized comments and stay silent when
@@ -1426,8 +1431,8 @@ singular `github_app_installation_id`, make sure it's set. Owner names are
 matched case-insensitively, so `wesm` and `Wesm` are equivalent.
 
 **No log output at all for CI** Check that `[ci] enabled = true` is in
-`~/.roborev/config.toml`. CI config is hot-reloaded; starting or stopping the
-poller may still require normal daemon lifecycle if CI was never running.
+`~/.roborev/config.toml`. The daemon starts or stops polling when this setting
+changes, without a restart. See [Hot-Reload](/docs/configuration/#hot-reload).
 
 **Reviews enqueue but never complete** Check `roborev daemon status` to see if
 jobs are queued/running. The agent may be failing -- check the daemon logs for
@@ -1837,6 +1842,11 @@ min_severity = "medium"
 | `review_types` | array | `["security"]` | Review types to run |
 | `reasoning` | string | `"thorough"` | Reasoning level |
 | `min_severity` | string | `"low"` | Lowest severity that fails the review; lower findings remain in stored reviews but are hidden in PR comments |
+
+Generated workflows pass `--agent`, so only the agents they name run. Each runs
+its types from `[ci.reviews]`, or every type in the table if it has none there.
+See [`roborev ci review`](/docs/commands/#ci-review) for how the flags combine
+with the config.
 
 ### Manual Workflow Setup
 
