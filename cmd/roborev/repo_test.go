@@ -580,9 +580,10 @@ func TestSearchRepoNameMatchesLocalPath(t *testing.T) {
 	t.Chdir(dir)
 	require.NoError(t, os.WriteFile("widgets", nil, 0o600))
 	require.NoError(t, os.Mkdir("src", 0o755))
-	for _, name := range []string{"widgets", "src"} {
+	for _, name := range []string{"widgets", "src", filepath.Join(dir, "project.git")} {
 		t.Run(name, func(t *testing.T) {
 			NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{
+				"/api/repos/detail": registeredPath("unused", ""),
 				"/api/search": func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, name, r.URL.Query().Get("repo"))
 					writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
@@ -615,6 +616,7 @@ func TestRepoFilterCheckout(t *testing.T) {
 	t.Chdir(linked)
 	src := filepath.Join(linked, "src")
 	require.NoError(t, os.Mkdir(src, 0755))
+	old := filepath.Join(linked, "old")
 	both := []string{main, linked}
 	for _, tc := range []struct {
 		name, path string
@@ -622,6 +624,8 @@ func TestRepoFilterCheckout(t *testing.T) {
 		want       string
 	}{
 		{"dot", ".", both, main},
+		{"dot conflict", ".", []string{src, main, linked}, ""},
+		{"redirected checkout", old, []string{old, main}, old},
 		{"dot fallback", ".", []string{linked}, linked},
 		{"exact", linked, both, linked},
 		{"relative", "./src", both, linked},
@@ -633,6 +637,14 @@ func TestRepoFilterCheckout(t *testing.T) {
 		{"missing below link", "./alias/missing", []string{filepath.Join(main, "missing")}, filepath.Join(main, "missing")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "dot conflict" {
+				t.Chdir(src)
+			}
+			if tc.name == "redirected checkout" {
+				if err := os.Symlink(main, old); err != nil {
+					t.Skip(err)
+				}
+			}
 			if tc.name == "missing below link" {
 				if err := os.Symlink(main, "alias"); err != nil {
 					t.Skip(err)

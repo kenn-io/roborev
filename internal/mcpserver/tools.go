@@ -392,7 +392,7 @@ func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, erro
 }
 
 func (s *Server) registeredCheckout(ctx context.Context, path string) (string, error) {
-	root, err := git.ResolveRepoFilter(ctx, path, false, func(candidate string) (string, error) {
+	root, err := git.ResolveRepoFilter(ctx, path, path, func(candidate string) (string, error) {
 		repo, err := s.backend.GetRepo(ctx, candidate)
 		if errorCode(err) == ErrorCodeNotFound {
 			return "", nil
