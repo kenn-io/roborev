@@ -38,7 +38,6 @@ func setupTestClient(mode string, repoRoot string) *acpClient {
 		ReadOnlyMode:    "plan",
 		AutoApproveMode: "auto-approve",
 		Mode:            mode,
-		Agentic:         mode == "auto-approve",
 		Model:           "test-model",
 		Timeout:         30 * time.Second,
 	}
@@ -103,16 +102,6 @@ func TestACPAuthPermissionModes(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("Matching modes allow edits only during fixes", func(t *testing.T) {
-		client := setupTestClient("plan", t.TempDir())
-		client.agent.AutoApproveMode = "plan"
-		_, err := client.WriteTextFile(t.Context(), acp.WriteTextFileRequest{Path: "review.txt", Content: "edit"})
-		require.ErrorContains(t, err, "write operation not permitted")
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authRejectAlwaysOptionID)
-		client.agent = client.agent.WithAgentic(true).(*ACPAgent)
-		assertPermissionOutcome(t, client, toolKindPtr("edit"), authAllowAlwaysOptionID)
-	})
 
 	t.Run("Mode switching: WithAgentic sets correct mode", func(t *testing.T) {
 		baseAgent := setupTestClient("plan", "").agent
@@ -239,7 +228,6 @@ func TestACPAuthDirectEnforcement(t *testing.T) {
 		require.Error(t, err, "Expected authorization error in read-only mode")
 
 		// Switch to auto-approve mode
-		switchableClient.agent.Agentic = true
 		switchableClient.agent.Mode = "auto-approve"
 
 		// Should now be allowed

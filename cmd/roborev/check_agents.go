@@ -81,6 +81,8 @@ Examples:
 					continue
 				}
 
+				agent.SetAllowUnsafeAgents(cfg.AllowUnsafeAgents != nil && *cfg.AllowUnsafeAgents)
+				agent.SetCodexSandboxDisabled(cfg.DisableCodexSandbox)
 				a = applyCodexReviewSettings(a, repoPath, cfg)
 
 				cmdName := ""

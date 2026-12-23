@@ -50,8 +50,13 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 		}
 	}
 
+	// Apply permission logic based on effective permission mode.
+	// When session mode negotiation is disabled (Mode == ""), keep
+	// permission behavior in read-only mode by default.
+	effectiveMode := c.agent.effectivePermissionMode()
+
 	// In read-only mode, only allow known non-destructive operations.
-	if !c.agent.mutatingOperationsAllowed() {
+	if effectiveMode == c.agent.ReadOnlyMode {
 		if !isKnownKind || isDestructive {
 			c.recordToolRefusal()
 			return acp.RequestPermissionResponse{
@@ -64,9 +69,16 @@ func (c *acpClient) RequestPermission(ctx context.Context, params acp.RequestPer
 		}, nil
 	}
 
+	// Only explicit auto-approve mode allows known operations.
+	if c.agent.mutatingOperationsAllowed() && isKnownKind {
+		return acp.RequestPermissionResponse{
+			Outcome: selectPermissionOutcome(params.Options, true),
+		}, nil
+	}
+
 	// Deny unknown or missing kinds even in auto-approve mode.
 	return acp.RequestPermissionResponse{
-		Outcome: selectPermissionOutcome(params.Options, isKnownKind),
+		Outcome: selectPermissionOutcome(params.Options, false),
 	}, nil
 }
 
@@ -303,7 +315,7 @@ func configuredModelIsAvailable(modelID string, options acp.SessionConfigSelectO
 }
 
 func (a *ACPAgent) mutatingOperationsAllowed() bool {
-	return a.Agentic && a.AutoApproveMode != "" && a.effectivePermissionMode() == a.AutoApproveMode
+	return a.AutoApproveMode != "" && a.effectivePermissionMode() == a.AutoApproveMode
 }
 
 func (a *ACPAgent) effectivePermissionMode() string {
