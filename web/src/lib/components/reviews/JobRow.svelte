@@ -259,10 +259,11 @@
   }
 
   /* The commit cell takes the width the fixed-content columns leave, and
-     its subject truncates instead of widening the table. */
+     its subject truncates instead of widening the table. The minimum leaves
+     room for a short branch beside a commit range. */
   .job-row td.col-ref {
     width: 100%;
-    min-width: 280px;
+    min-width: 300px;
     max-width: 0;
   }
 
