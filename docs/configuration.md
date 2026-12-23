@@ -78,14 +78,10 @@ Most empty values in `.roborev.toml` count as unset. `exclude_patterns`,
 `review_guidelines`, `hooks`, `experiments`, `review.types`, `review.subagents`,
 and `review.panels` combine the repo and global values.
 
-`config get` and `config list` print lists of tables such as `hooks` as inline
-TOML arrays. They print plain values directly for piping and mask sensitive
-values such as `auth_key` and webhook URLs.
+The raw value is printed to stdout for easy piping, except `auth_key`, which is
+masked.
 
 ### Set a value
-
-If the global or repository config is a symlink, `config set` updates its target
-and keeps the link.
 
 ```bash
 roborev config set default_agent codex --global

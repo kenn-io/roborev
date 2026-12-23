@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/bmatcuk/doublestar/v4"
+	tomlv2 "github.com/pelletier/go-toml/v2"
 )
 
 // KeyValue represents a config key and its value
@@ -772,6 +774,16 @@ type mapEntry struct {
 	str string
 	raw string
 	val reflect.Value
+}
+
+func encodeInlineSetting(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	err := tomlv2.NewEncoder(&buf).SetTablesInline(true).Encode(map[string]any{"value": value})
+	if err != nil {
+		return nil, err
+	}
+	_, literal, _ := bytes.Cut(buf.Bytes(), []byte("="))
+	return bytes.TrimSpace(literal), nil
 }
 
 // formatMap returns a deterministic string representation of a map by sorting keys.
