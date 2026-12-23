@@ -130,6 +130,7 @@ type CIPoller struct {
 	gitCloneFn          func(ctx context.Context, ghRepo, targetPath string, env []string) error
 	mergeBaseFn         func(string, string, string) (string, error)
 	loadRepoConfigFn    func(string) (ciRepoConfigSource, error)
+	rememberSettingsFn  func(context.Context) context.Context
 	buildReviewPromptFn func(context.Context, string, string, int64, int, string, string, string, string, prompt.PullRequest, *config.RepoConfig, string, *config.Config) (string, error)
 	postPRCommentFn     func(string, int, string) error
 	setCommitStatusFn   func(ghRepo, sha, state, description string) error
@@ -240,7 +241,6 @@ func NewCIPoller(db *storage.DB, cfgGetter ConfigGetter, broadcaster Broadcaster
 	p.gitFetchPRHeadFn = gitFetchPRHead
 	p.defaultBranchFn = p.remoteDefaultBranch
 	p.mergeBaseFn = gitpkg.GetMergeBase
-	p.loadRepoConfigFn = loadCIRepoConfig
 	p.postPRCommentFn = p.postPRComment
 
 	p.repoResolver = &RepoResolver{baseURL: p.githubAPIBaseURL()}
@@ -878,8 +878,10 @@ func (p *CIPoller) enqueuePanelRun(ctx context.Context, ghRepo string, pr ghPR, 
 	}
 
 	// Load repo config off the PR's default branch (never the working tree, F1).
+	// Every member of the panel uses the settings that the fetch above brought in.
+	ctx = p.rememberSettings(ctx)
 	cfg = cfg.ForRepo(repo.RootPath)
-	repoConfig, err := p.loadCIRepoConfigFor(repo.RootPath, ghRepo)
+	repoConfig, err := p.loadCIRepoConfigFor(ctx, repo.RootPath, ghRepo)
 	if err != nil {
 		if config.IsExperimentConfigError(err) || config.IsConfigValidationError(err) {
 			return false, &ciConfigurationError{err: err}
@@ -1192,14 +1194,25 @@ func (p *CIPoller) skipPR(ghRepo string, pr ghPR, skip ciSkip, expected *storage
 	return nil
 }
 
+// rememberSettings returns a context under which each repository's settings on
+// its default branch are read once.
+func (p *CIPoller) rememberSettings(ctx context.Context) context.Context {
+	if p.rememberSettingsFn != nil {
+		return p.rememberSettingsFn(ctx)
+	}
+	return config.RememberDefaultBranchConfigs(ctx)
+}
+
 // loadCIRepoConfigFor loads typed and raw repo config through one loader. A
 // parse error is non-fatal — CI review falls back to global/default settings so
 // a broken repo override does not disable PR review entirely — but experiment
 // validation and other load failures are returned.
-func (p *CIPoller) loadCIRepoConfigFor(repoPath, ghRepo string) (ciRepoConfigSource, error) {
+func (p *CIPoller) loadCIRepoConfigFor(ctx context.Context, repoPath, ghRepo string) (ciRepoConfigSource, error) {
 	loadRepoConfig := p.loadRepoConfigFn
 	if loadRepoConfig == nil {
-		loadRepoConfig = loadCIRepoConfig
+		loadRepoConfig = func(repoPath string) (ciRepoConfigSource, error) {
+			return loadCIRepoConfigContext(ctx, repoPath)
+		}
 	}
 	repoConfig, err := loadRepoConfig(repoPath)
 	if err != nil {
@@ -2972,7 +2985,7 @@ func (p *CIPoller) postPanelComment(row *storage.CIPanel, members []storage.Batc
 	outcome := storage.PanelOutcomeReviewPosted
 	if publication.silent {
 		updated := false
-		if p.resolveUpsertComments(context.Background(), row.GithubRepo) {
+		if p.resolveUpsertComments(p.rememberSettings(context.Background()), row.GithubRepo) {
 			updated, err = p.updateExistingPRComment(row.GithubRepo, row.PRNumber, publication.body)
 		}
 		if !updated {
@@ -3068,6 +3081,8 @@ type panelCommentPublication struct {
 }
 
 func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.BatchReviewResult) (panelCommentPublication, error) {
+	// One comment follows one version of the settings.
+	ctx := p.rememberSettings(context.Background())
 	results := toReviewResults(members)
 	for i, result := range results {
 		if !reviewpkg.IsTooLargeFailure(result) {
@@ -3091,7 +3106,7 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	}
 	commentConfig := reviewpkg.CommentConfig{MinSeverity: reviewpkg.ResolveSynthesisMinSeverity(results, threshold)}
 	raw := func() panelCommentPublication {
-		_, _, _, commentConfig.ShowAll = p.resolveCommentPolicy(row.GithubRepo)
+		_, _, _, commentConfig.ShowAll = p.resolveCommentPolicy(ctx, row.GithubRepo)
 		return panelCommentPublication{body: reviewpkg.FormatRawBatchComment(commentConfig, results, row.HeadSHA)}
 	}
 	if synth == nil || synth.Status != storage.JobStatusDone {
@@ -3101,7 +3116,7 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 	if err != nil || rev == nil {
 		return raw(), nil
 	}
-	maxFindings, minConfidence, whenClean, showAll := p.resolveCommentPolicy(row.GithubRepo)
+	maxFindings, minConfidence, whenClean, showAll := p.resolveCommentPolicy(ctx, row.GithubRepo)
 	commentConfig.ShowAll = showAll
 	commentConfig.MaxFindings = maxFindings
 	commentConfig.MinConfidence = minConfidence
@@ -3113,7 +3128,7 @@ func (p *CIPoller) preparePanelComment(row *storage.CIPanel, members []storage.B
 		prepared = prepared.WithoutFoldedFindings()
 	}
 	body := formatPreparedPanelPRCommentWithHead(
-		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(context.Background(), row.GithubRepo), row.HeadSHA, unread,
+		prepared, rev, string(rev.Verdict()), members, p.resolveIncludeCosts(ctx, row.GithubRepo), row.HeadSHA, unread,
 	)
 	return panelCommentPublication{body: body, silent: hideFolded && unread.Warning == ""}, nil
 }
@@ -4711,7 +4726,7 @@ func (p *CIPoller) postPRComment(ghRepo string, prNumber int, body string) error
 		return err
 	}
 	key := ciPRKey{ghRepo, prNumber}
-	if p.resolveUpsertComments(ctx, ghRepo) {
+	if p.resolveUpsertComments(p.rememberSettings(ctx), ghRepo) {
 		p.mu.Lock()
 		knownID := p.prCommentIDs[key]
 		p.mu.Unlock()
@@ -4756,11 +4771,11 @@ func (p *CIPoller) updateExistingPRComment(ghRepo string, prNumber int, body str
 
 // resolveCommentPolicy loads publication overrides from the default branch,
 // following the same precedence as existing comment upsert/cost settings.
-func (p *CIPoller) resolveCommentPolicy(ghRepo string) (int, float64, bool, bool) {
+func (p *CIPoller) resolveCommentPolicy(ctx context.Context, ghRepo string) (int, float64, bool, bool) {
 	var repoCfg *config.RepoConfig
-	repo, err := p.findLocalRepo(context.Background(), ghRepo)
+	repo, err := p.findLocalRepo(ctx, ghRepo)
 	if err == nil && repo != nil {
-		if loaded, loadErr := loadCIRepoConfig(repo.RootPath); loadErr == nil {
+		if loaded, loadErr := loadCIRepoConfigContext(ctx, repo.RootPath); loadErr == nil {
 			repoCfg = loaded.Config
 		}
 	}
@@ -4773,7 +4788,7 @@ func (p *CIPoller) resolveCommentPolicy(ghRepo string) (int, float64, bool, bool
 func (p *CIPoller) resolveUpsertComments(ctx context.Context, ghRepo string) bool {
 	repo, err := p.findLocalRepo(ctx, ghRepo)
 	if err == nil && repo != nil {
-		repoConfig, err := loadCIRepoConfig(repo.RootPath)
+		repoConfig, err := loadCIRepoConfigContext(ctx, repo.RootPath)
 		if err == nil && repoConfig.Config != nil &&
 			repoConfig.Config.CI.UpsertComments != nil {
 			return *repoConfig.Config.CI.UpsertComments
@@ -4788,7 +4803,7 @@ func (p *CIPoller) resolveIncludeCosts(ctx context.Context, ghRepo string) bool 
 	var repoCfg *config.RepoConfig
 	repo, err := p.findLocalRepo(ctx, ghRepo)
 	if err == nil && repo != nil {
-		if loaded, loadErr := loadCIRepoConfig(repo.RootPath); loadErr == nil {
+		if loaded, loadErr := loadCIRepoConfigContext(ctx, repo.RootPath); loadErr == nil {
 			repoCfg = loaded.Config
 		}
 	}
