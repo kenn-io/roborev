@@ -1732,6 +1732,37 @@ func TestPostCommitLogsInvalidUTF8Branch(t *testing.T) {
 	assert.Contains(t, string(data), "encode enqueue request")
 }
 
+func TestPostCommitAmendPendingDuringPause(t *testing.T) {
+	repo, mux := setupTestEnvironment(t)
+	var calls atomic.Int32
+	reviews := make(chan string, 1)
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			http.Error(w, "temporary failure", http.StatusInternalServerError)
+		case 2:
+			_ = json.NewEncoder(w).Encode(daemon.EnqueueSkippedResponse{Skipped: true, Reason: daemon.ReviewsPausedReason})
+		default:
+			var req daemon.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			reviews <- req.GitRef
+			w.WriteHeader(http.StatusCreated)
+		}
+	})
+
+	base := repo.CommitFile("base", "base", "base")
+	writeRoborevConfig(t, repo, `post_commit_batch_size = 0`)
+	repo.CommitFile("one", "one", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+	repo.Run("commit", "--amend", "-m", "amended")
+	runPostCommit(t, "--repo", repo.Dir)
+	head := repo.CommitFile("two", "two", "two")
+	runPostCommit(t, "--repo", repo.Dir)
+
+	require.Len(t, reviews, 1)
+	assert.Equal(t, base+".."+head, <-reviews)
+}
+
 func TestPostCommitPauseAfterDisablingBatching(t *testing.T) {
 	repo, mux := setupTestEnvironment(t)
 	var paused atomic.Bool
