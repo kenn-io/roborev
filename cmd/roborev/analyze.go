@@ -883,6 +883,7 @@ func analysisFileRel(root, path string) (string, error) {
 	if err == nil && filepath.IsLocal(rel) {
 		return rel, nil
 	}
+	rootInfo, _ := os.Stat(root)
 	prefix := filepath.VolumeName(path)
 	rest := path[len(prefix):]
 	for i := 1; i <= len(rest); i++ {
@@ -895,6 +896,9 @@ func analysisFileRel(root, path string) (string, error) {
 		}
 		if base, err := filepath.Rel(root, dir); err == nil && filepath.IsLocal(base) {
 			return filepath.Join(base, rest[min(i+1, len(rest)):]), nil
+		}
+		if info, statErr := os.Stat(dir); statErr == nil && os.SameFile(rootInfo, info) {
+			return filepath.Clean(rest[min(i+1, len(rest)):]), nil
 		}
 	}
 	return rel, err

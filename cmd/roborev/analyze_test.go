@@ -36,6 +36,21 @@ func TestExpandAndReadFilesGlobSkipsDirectoryLink(t *testing.T) {
 	assert.Equal(t, []string{"local.go"}, normalizeAnalysisFiles(files))
 }
 
+func TestExpandAndReadFilesCheckoutCase(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("src/sample.go", "package src\n", "add sample")
+	root, err := pathresolve.EvalSymlinks(repo.Dir)
+	require.NoError(t, err)
+	workDir := strings.ToUpper(root)
+	if _, err := os.Stat(workDir); os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem")
+	}
+	files, err := expandAndReadFiles(t.Context(), workDir, root, []string{"src/sample.go"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"src/sample.go"}, normalizeAnalysisFiles(files))
+	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), root, files))
+}
+
 func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 	repo := newTestGitRepo(t)
 	sha := repo.CommitFile("a.go", "package a\n", "add a")
