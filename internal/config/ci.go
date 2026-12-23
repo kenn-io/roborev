@@ -333,7 +333,7 @@ func ResolveCIReviewMatrix(
 			matrix = matrixFromFlatOverrides(repoCfg, globalCfg)
 		}
 	}
-	return canonicalizeMatrix(matrix)
+	return CanonicalizeMatrix(matrix)
 }
 
 // ResolveCIMatrixMemberReasoning returns the reasoning level the CI poller
@@ -368,9 +368,9 @@ func matrixFromFlatOverrides(repoCfg *RepoConfig, globalCfg *Config) []AgentRevi
 	return matrix
 }
 
-// canonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
+// CanonicalizeMatrix canonicalizes review types (e.g. "review" -> "default")
 // and removes entries that collapse to the same (agent, type) pair.
-func canonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
+func CanonicalizeMatrix(matrix []AgentReviewType) []AgentReviewType {
 	seen := make(map[string]bool, len(matrix))
 	canonical := matrix[:0]
 	for _, m := range matrix {

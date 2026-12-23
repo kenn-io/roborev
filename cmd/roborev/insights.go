@@ -136,7 +136,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 		cmd.Printf("Queueing insights analysis since %s...\n", sinceTime.Format("2006-01-02"))
 	}
 
-	reqBody, _ := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:  repoPath,
 		GitRef:    "insights",
 		Branch:    opts.branch,
@@ -146,6 +146,9 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 		Reasoning: opts.reasoning,
 		JobType:   storage.JobTypeInsights,
 	})
+	if err != nil {
+		return err
+	}
 
 	ep := getDaemonEndpoint()
 	resp, err := ep.APIClient(30*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))

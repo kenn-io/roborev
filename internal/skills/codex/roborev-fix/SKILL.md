@@ -18,7 +18,9 @@ $roborev-fix [job_id...]
 
 For an explicit request to run Codex Goal mode in the CLI, use
 `roborev fix --from-skill --agent codex --goal [job_id...]`. The CLI waits for goal
-completion before closing the affected reviews.
+completion before closing the affected reviews. If the goal completes without
+changes, they stay open with a comment containing the agent's report, unless the
+agent reports that every finding is below the minimum severity.
 
 ## Explicit invocation only
 

@@ -584,7 +584,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Repair stale roborev-managed hooks in registered repos (skip in CI
 	// mode where repos are fetch-only and don't need local hooks).
-	if s.ciPoller == nil {
+	if !cfg.CI.Enabled {
 		if repos, err := s.db.ListRepos(); err == nil {
 			go repairRegisteredHooks(ctx, repos)
 		}
@@ -1136,6 +1136,22 @@ func (s *Server) SetCIPoller(cp *CIPoller) {
 	cp.jobCancelFn = func(jobID int64) {
 		s.workerPool.CancelJob(jobID)
 	}
+	s.configWatcher.OnReload(func(cfg *config.Config) {
+		if !cfg.CI.Enabled {
+			return
+		}
+		cp.mu.Lock()
+		running := cp.running
+		cp.mu.Unlock()
+		if running {
+			return
+		}
+		if err := cp.Start(); err != nil {
+			log.Printf("Warning: failed to start CI poller on reload: %v", err)
+		} else {
+			log.Print("CI poller started on reload")
+		}
+	})
 }
 
 func workflowForJob(jobType, reviewType string) string {
@@ -3014,6 +3030,10 @@ func (s *Server) humaCloseReview(
 		)
 	}
 
+	// Let completion publish any automatic close before a manual reopen.
+	s.workerPool.attemptTransitionsMu.Lock()
+	defer s.workerPool.attemptTransitionsMu.Unlock()
+
 	job, jobErr := s.db.GetJobByIDContext(ctx, input.Body.JobID)
 	if jobErr != nil && !errors.Is(jobErr, sql.ErrNoRows) {
 		return nil, huma.Error500InternalServerError(
@@ -4236,7 +4256,7 @@ func (s *Server) humaGetHealth(
 	}
 
 	ready := allHealthy
-	if s.ciPoller != nil {
+	if s.ciPoller != nil && s.ciPoller.cfgGetter.Config().CI.Enabled {
 		ciReady, _ := s.ciPoller.ReadinessCheck()
 		ready = ready && ciReady
 		ci := s.ciPoller.HealthObservation()

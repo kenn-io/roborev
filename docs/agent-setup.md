@@ -227,9 +227,9 @@ user whether to install it. Do not install it by default.
     config, not in this repository. It only acts in repositories registered with
     roborev, but it applies to every registered repository and every session of
     each hooked agent.
-- **Removal is manual.** There is no uninstall command. To remove the hook, edit
-    the agent's hook config and delete the installed `roborev agent-hook run`
-    entry. The installer writes this compatible spelling.
+- **Removal is a separate command.** Run
+    `roborev agent hook uninstall --agent <name>`, or `--agent all`. Skills and
+    MCP settings stay.
 - **Coverage is uneven.** Cursor receives the events but cannot display the
     instruction, so the hook has no visible effect there. Claude Desktop and
     other apps without harness hooks are not supported.

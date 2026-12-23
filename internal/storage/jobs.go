@@ -2622,15 +2622,13 @@ func buildJobFilterClause(statusFilter, repoFilter string, o listJobsOptions, en
 			OR j.branch LIKE ? ESCAPE '!'`
 		args = append(args, escaped+"%", "%.."+escaped+"%", "%"+escaped+"%")
 		if pr := searchPRNumber(o.search); pr > 0 {
+			// Uncorrelated subqueries read the PR tables once per search. A
+			// correlated EXISTS here scans them again for every job.
 			clause += `
-			OR EXISTS (
-				SELECT 1 FROM ci_pr_panels cp
-				WHERE cp.pr_number = ?
-				  AND (cp.synthesis_job_id = j.id OR cp.panel_run_uuid = j.panel_run_uuid))
-			OR EXISTS (
-				SELECT 1 FROM ci_pr_reviews cr
-				WHERE cr.pr_number = ? AND cr.job_id = j.id)`
-			args = append(args, pr, pr)
+			OR j.id IN (SELECT synthesis_job_id FROM ci_pr_panels WHERE pr_number = ?)
+			OR j.panel_run_uuid IN (SELECT panel_run_uuid FROM ci_pr_panels WHERE pr_number = ?)
+			OR j.id IN (SELECT job_id FROM ci_pr_reviews WHERE pr_number = ?)`
+			args = append(args, pr, pr, pr)
 		}
 		conditions = append(conditions, clause+")")
 	}

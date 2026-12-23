@@ -49,7 +49,12 @@ Agent Hook tracks three signals per session:
 - **Commits:** normalized shell `PreToolUse` and `PostToolUse` events. Kit maps
     each harness's native shell tool to the common `Bash` vocabulary. Claude
     also records commit commands through `PostToolUseFailure` when a later
-    command in the same call fails.
+    command in the same call fails. Agent Hook follows literal paths in `cd` and
+    `pushd`, restores the previous directory on `popd`, and applies Git's `-C`
+    options from there. For example, `git status && cd ../topic && git commit`
+    counts the commit in `topic`. If the path depends on a variable, a branch,
+    or a loop, Agent Hook uses the session directory as the starting point for
+    `git -C`.
 - **Failed reviews:** open, non-closed roborev reviews of commits this session
     gained during `git commit`, `git cherry-pick`, or `git revert`, including
     amends and batched reviews whose range contains one of those commits.

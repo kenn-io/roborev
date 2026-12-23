@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-15
+last_edited: 2026-12-22
 title: MCP Server
 description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP
 ---
@@ -28,7 +28,8 @@ Run `roborev agent setup --mcp` to connect Claude Code and Codex with MCP, or
 
 `roborev mcp install` configures agents whose user configuration directories
 exist. Skills, Agent Hooks, and MCP installation support Claude Code, Codex,
-Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, Pi, and Qwen.
+Factory Droid, Grok Build, Copilot, Cursor, Gemini, Hermes, omp, Pi, Qwen, and
+ZCode.
 
 ```bash
 roborev mcp install
@@ -88,6 +89,7 @@ configuration or its managing tool, then run setup again with the same options.
 | omp | `~/.omp/agent/mcp.json` |
 | Pi | `~/.pi/agent/mcp.json` |
 | Qwen | `~/.qwen/settings.json` |
+| ZCode | `~/.zcode/cli/config.json` |
 
 `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and
 `HERMES_HOME` overrides are honored. Gemini uses `$GEMINI_CLI_HOME/.gemini/`
