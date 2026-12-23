@@ -443,7 +443,7 @@ var hookTemplates = map[string]hookTemplate{
 		marker:         PostCommitVersionMarker,
 		comment:        "auto-reviews every commit",
 		funcName:       "_roborev_hook",
-		standaloneBody: postCommitBody,
+		standaloneBody: postCommitBody + "\n" + roborevHookEndMarker,
 		embeddableBody: postCommitBody,
 		endMarker:      roborevHookEndMarker + "\n",
 	},
@@ -500,7 +500,12 @@ func GeneratePrePushWithBinary(roborevPath string) string {
 	return generateContentWithBinary("pre-push", roborevPath)
 }
 
-const standaloneHook = `#!/bin/sh
+func generateContentWithBinary(hookName, roborevPath string) string {
+	tmpl, ok := hookTemplates[hookName]
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf(`#!/bin/sh
 # roborev %s - %s
 ROBOREV=%q
 if [ ! -x "$ROBOREV" ]; then
@@ -508,14 +513,7 @@ if [ ! -x "$ROBOREV" ]; then
     [ -z "$ROBOREV" ] || [ ! -x "$ROBOREV" ] && exit 0
 fi
 %s
-%s`
-
-func generateContentWithBinary(hookName, roborevPath string) string {
-	tmpl, ok := hookTemplates[hookName]
-	if !ok {
-		return ""
-	}
-	return fmt.Sprintf(standaloneHook, tmpl.marker, tmpl.comment, roborevPath, tmpl.standaloneBody, tmpl.endMarker)
+`, tmpl.marker, tmpl.comment, roborevPath, tmpl.standaloneBody)
 }
 
 func generateEmbeddableWithBinary(hookName, roborevPath string) string {

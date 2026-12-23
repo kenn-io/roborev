@@ -539,7 +539,7 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		if err != nil {
 			continue
 		}
-		if peer, err := os.Stat(path); err != nil || !os.SameFile(info, peer) || !Detected(other.agent) {
+		if peer, err := os.Stat(path); err != nil || !os.SameFile(info, peer) {
 			continue
 		}
 		set, err := embeddedSkillsForAgent(other)
