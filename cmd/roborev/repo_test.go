@@ -615,7 +615,7 @@ func TestRepoFilterCheckout(t *testing.T) {
 	require.NoError(t, err)
 	t.Chdir(linked)
 	src := filepath.Join(linked, "src")
-	require.NoError(t, os.Mkdir(src, 0755))
+	require.NoError(t, os.Mkdir(src, 0o755))
 	old := filepath.Join(linked, "old")
 	both := []string{main, linked}
 	for _, tc := range []struct {
@@ -671,8 +671,8 @@ func TestRepoFilterCheckout(t *testing.T) {
 			if tc.want == "" {
 				require.Error(t, err)
 				if tc.name == "conflict" {
-					assert.ErrorContains(t, err, fmt.Sprintf("%q", src))
-					assert.ErrorContains(t, err, fmt.Sprintf("%q", linked))
+					require.ErrorContains(t, err, fmt.Sprintf("%q", src))
+					require.ErrorContains(t, err, fmt.Sprintf("%q", linked))
 				}
 				return
 			}
