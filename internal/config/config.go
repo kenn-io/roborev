@@ -1694,8 +1694,8 @@ func RepoConfigPathCtx(ctx context.Context, repoPath string) string {
 	// Most linked worktrees have no config to inherit. Their Git files name the
 	// main checkout, so that takes no Git process. This runs for every config
 	// read, and a review job reads the config many times.
-	if _, commonDir, err := git.CheckoutGitDirs(repoPath); err == nil && filepath.Base(commonDir) == ".git" {
-		if _, err := os.Stat(filepath.Join(filepath.Dir(commonDir), ".roborev.toml")); errors.Is(err, os.ErrNotExist) {
+	if mainRoot := mainRootFromGitFiles(repoPath); mainRoot != "" {
+		if _, err := os.Stat(filepath.Join(mainRoot, ".roborev.toml")); errors.Is(err, os.ErrNotExist) {
 			return local
 		}
 	}
@@ -1718,6 +1718,24 @@ func RepoConfigPathCtx(ctx context.Context, repoPath string) string {
 		return local
 	}
 	return mainPath
+}
+
+// mainRootFromGitFiles returns the main checkout that a linked worktree's Git
+// files name, or "" when only Git can tell. The files can hold relative paths,
+// which are relative to the real directories, so symlinks are resolved first.
+func mainRootFromGitFiles(worktree string) string {
+	root, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		return ""
+	}
+	gitDir, commonDir, err := git.CheckoutGitDirs(root)
+	if err != nil || filepath.Base(commonDir) != ".git" {
+		return ""
+	}
+	if realGitDir, err := filepath.EvalSymlinks(gitDir); err != nil || realGitDir != gitDir {
+		return ""
+	}
+	return filepath.Dir(commonDir)
 }
 
 // LoadRepoConfig loads per-repo config from .roborev.toml, applying the

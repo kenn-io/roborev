@@ -33,3 +33,26 @@ func TestRepoConfigPathStartsGitOnlyForAConfigToInherit(t *testing.T) {
 	config.RepoConfigPath(worktree)
 	assert.FileExists(t, started, "Git decides whether a config in the main checkout is inherited")
 }
+
+func TestRepoConfigPathFollowsSymlinkedWorktreeWithRelativeGitPaths(t *testing.T) {
+	// The link's neighbor looks like the worktree's main checkout but has no config.
+	actual, decoy := t.TempDir(), t.TempDir()
+	for _, dir := range []string{actual, decoy} {
+		repo := testutil.InitTestGitRepo(t, filepath.Join(dir, "main"))
+		repo.Run("worktree", "add", "--detach", filepath.Join(dir, "wt"))
+	}
+	worktree := filepath.Join(actual, "wt")
+	require.NoError(t, os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: ../main/.git/worktrees/wt\n"), 0o600))
+	inherited := filepath.Join(actual, "main", ".roborev.toml")
+	require.NoError(t, os.WriteFile(inherited, nil, 0o600))
+	link := filepath.Join(decoy, "link")
+	if err := os.Symlink(worktree, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	want, err := os.Stat(inherited)
+	require.NoError(t, err)
+	got, err := os.Stat(config.RepoConfigPath(link))
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(want, got), "the real main checkout's config is inherited")
+}
