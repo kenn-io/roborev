@@ -397,7 +397,7 @@ func checkSettings(warnings io.Writer, repoPath string, repo *config.RepoConfig,
 			return err
 		}
 	}
-	return prompt.CheckCustomReviewTypes(repoPath, repo, global)
+	return prompt.CheckCustomReviewTypes(repoPath, repo, global, warnings)
 }
 
 // checkRepoSnapshotDir applies even without a .roborev.toml, since reviews
@@ -430,7 +430,7 @@ func experimentReviewCheck(repoPath string, global *config.Config) config.Experi
 		if err := agent.ValidateStructuredReviewConfig(effective, global, raw); err != nil {
 			return err
 		}
-		return prompt.CheckCustomReviewTypes(repoPath, effective, global)
+		return prompt.CheckCustomReviewTypes(repoPath, effective, global, io.Discard)
 	}
 }
 

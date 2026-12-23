@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -82,11 +83,11 @@ type customReviewTemplateData struct {
 }
 
 // CheckCustomReviewTypes renders each effective template with its includes.
-func CheckCustomReviewTypes(repoPath string, repoCfg *config.RepoConfig, globalCfg *config.Config) error {
+func CheckCustomReviewTypes(repoPath string, repoCfg *config.RepoConfig, globalCfg *config.Config, warnings io.Writer) error {
 	b := NewBuilderWithConfig(nil, globalCfg).ForRepo(repoPath, 0)
 	for _, name := range config.CustomReviewTypeNamesFromConfig(repoCfg, globalCfg) {
 		resolved, _ := config.ResolveCustomReviewTypeFromConfig(name, repoCfg, globalCfg)
-		if _, _, _, err := b.renderCustomReview(repoCfg, resolved, nil, true); err != nil {
+		if _, _, _, err := b.renderCustomReview(repoCfg, resolved, nil, warnings); err != nil {
 			return err
 		}
 	}
@@ -111,10 +112,10 @@ func (b *Builder) resolveSystemPromptWithRubric(
 			"custom review type %q is not configured", reviewType,
 		)
 	}
-	return b.renderCustomReview(repoCfg, resolved, result, false)
+	return b.renderCustomReview(repoCfg, resolved, result, nil)
 }
 
-func (b *Builder) renderCustomReview(repoCfg *config.RepoConfig, resolved config.ResolvedReviewType, result *BuildResult, validating bool) (string, bool, []byte, error) {
+func (b *Builder) renderCustomReview(repoCfg *config.RepoConfig, resolved config.ResolvedReviewType, result *BuildResult, warnings io.Writer) (string, bool, []byte, error) {
 	reviewType := resolved.Name
 	archiveAllowed := config.ResolveKataRubricsMode(repoCfg, b.globalCfg) == config.KataModeCurrent
 	skipped := false
@@ -122,13 +123,14 @@ func (b *Builder) renderCustomReview(repoCfg *config.RepoConfig, resolved config
 		trimmedPath := strings.TrimSpace(filePath)
 		repoRelative := !isHomeRelativePath(trimmedPath) && !filepath.IsAbs(trimmedPath)
 		// Global experiments also supply types through a repository overlay.
-		if validating && repoRelative && b.resolvedConfigRepoPath() == "" {
+		if warnings != nil && repoRelative && b.resolvedConfigRepoPath() == "" {
 			skipped = true
 			return "", nil
 		}
 		checkContainment := archiveAllowed && (resolved.RepoDefined || repoRelative)
 		data, inside, readErr := b.readCustomReviewFile(trimmedPath, checkContainment)
-		if validating && repoRelative && !resolved.RepoDefined && errors.Is(readErr, os.ErrNotExist) {
+		if warnings != nil && repoRelative && !resolved.RepoDefined && errors.Is(readErr, os.ErrNotExist) {
+			fmt.Fprintf(warnings, "Warning: review type %q: repository file %q is missing\n", reviewType, trimmedPath)
 			skipped = true
 			return "", nil
 		}

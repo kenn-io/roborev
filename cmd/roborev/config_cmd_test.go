@@ -555,8 +555,8 @@ template = "ux.md"
 includes = { notes = "notes.md" }
 `
 	for _, tt := range []struct {
-		name, global, local, template, want string
-		scope                               configScope
+		name, global, local, template, want, missing string
+		scope                                        configScope
 	}{
 		{name: "missing local experiment template", local: experiment, scope: scopeLocal, want: "ux.md"},
 		{name: "malformed experiment template", local: experiment, template: "{{", want: "parse template"},
@@ -566,13 +566,16 @@ template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
 		{name: "local include", local: review, template: "{{.Includes.notes}}"},
 		{name: "bad syntax", local: review, template: "{{", want: "parse template"},
 		{name: "render error", local: review, template: "{{.Includes.typo}}", want: "render template"},
-		{name: "missing global template", global: review},
-		{name: "missing global include", global: review, template: "{{.Includes.notes}}"},
+		{name: "missing global template", global: review, missing: "ux.md"},
+		{name: "missing global include", global: review, missing: "notes.md", template: "{{.Includes.notes}}"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setupConfigEnv(t, tt.global, tt.local)
+			var warnings strings.Builder
 			if tt.global != "" {
-				require.NoError(t, validateConfigForScope(env.Resolver, scopeGlobal, io.Discard))
+				require.NoError(t, validateConfigForScope(env.Resolver, scopeGlobal, &warnings))
+				require.NotContains(t, warnings.String(), "Warning: review type")
+				warnings.Reset()
 			}
 			if tt.template != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "ux.md"), []byte(tt.template), 0o600))
@@ -580,7 +583,11 @@ template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
 			if tt.local != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, "notes.md"), []byte("notes"), 0o600))
 			}
-			err := validateConfigForScope(env.Resolver, tt.scope, io.Discard)
+			err := validateConfigForScope(env.Resolver, tt.scope, &warnings)
+			if tt.missing != "" {
+				require.Contains(t, warnings.String(), `Warning: review type "ux"`)
+				require.Contains(t, warnings.String(), tt.missing)
+			}
 			if tt.want != "" {
 				require.ErrorContains(t, err, tt.want)
 			} else {
