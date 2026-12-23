@@ -627,4 +627,7 @@ func TestWaitOutsideRepository(t *testing.T) {
 	cmd := waitCmd()
 	cmd.SetArgs([]string{})
 	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
+	cmd = waitCmd()
+	cmd.SetArgs([]string{"HEAD"})
+	require.ErrorContains(t, cmd.Execute(), "not in a git repository; use a job ID instead")
 }

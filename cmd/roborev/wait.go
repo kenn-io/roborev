@@ -98,7 +98,8 @@ Examples:
 					jobID = id
 				} else {
 					// Try to resolve as git ref first (handles numeric SHAs like "123456")
-					if repoRoot, err := gitrepo.Root(ctx, "."); err == nil {
+					repoRoot, rootErr := gitrepo.Root(ctx, ".")
+					if rootErr == nil {
 						if _, err := gitrepo.Resolve(ctx, repoRoot, arg); err == nil {
 							ref = arg
 						}
@@ -107,6 +108,8 @@ Examples:
 						// Not a valid git ref — try as numeric job ID
 						if id, err := strconv.ParseInt(arg, 10, 64); err == nil && id > 0 {
 							jobID = id
+						} else if rootErr != nil && err != nil {
+							return waitOutsideRepositoryError()
 						} else {
 							return validationErr(cmd, fmt.Errorf("argument %q is not a valid git ref or job ID", arg))
 						}
@@ -121,8 +124,7 @@ Examples:
 			if ref != "" {
 				repoRoot, err := gitrepo.Root(ctx, ".")
 				if err != nil {
-					return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev wait 42)")),
-						"change into a git repository, or use a job ID: roborev wait --job 42")
+					return waitOutsideRepositoryError()
 				}
 				resolved, err := gitrepo.Resolve(ctx, repoRoot, ref)
 				if err != nil {
@@ -327,4 +329,9 @@ func isExitCode(err error, code int) bool {
 		return e.code == code
 	}
 	return false
+}
+
+func waitOutsideRepositoryError() error {
+	return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev wait 42)")),
+		"change into a git repository, or use a job ID: roborev wait --job 42")
 }
