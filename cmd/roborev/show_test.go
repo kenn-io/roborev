@@ -978,6 +978,26 @@ func TestShowNumericRefFallback(t *testing.T) {
 	}
 }
 
+func TestShowNumericRefMissingJob(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("file.txt", "content", "initial commit")
+	repo.Run("tag", "42")
+	chdir(t, repo.Dir)
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/jobs" {
+			writeJobs(w, nil)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	cmd := showCmd()
+	cmd.SetArgs([]string{"42"})
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
+	require.ErrorContains(t, cmd.Execute(), "no review found for "+repo.Run("rev-parse", "42")[:7])
+	assert.Contains(t, stderr.String(), "; trying job 42\n")
+}
+
 func TestShowNumericRefFallbackJSONStderr(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("file.txt", "content", "initial commit")

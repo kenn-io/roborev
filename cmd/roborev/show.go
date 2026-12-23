@@ -284,16 +284,12 @@ Examples:
 			}
 			var job *storage.ReviewJob
 			if resp.StatusCode == http.StatusNotFound && numericRefJobID > 0 {
+				fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 				job, err = newDaemonReviewAPI(addr, client).getJob(ctx, numericRefJobID)
 				if errors.Is(err, ErrJobNotFound) {
 					err = nil
 				} else {
 					resp.Body.Close()
-					// Say which lookup missed, so a reader of the job review (or of
-					// the job error below) knows the commit was tried first.
-					// Under --json the note is held back, so a failure leaves the
-					// JSON error alone on stderr.
-					fmt.Fprintf(cliWarningWriter(cmd.ErrOrStderr()), "note: no review found for commit %s; trying job %s\n", displayRef, numericRefArg)
 					query.Del("sha")
 					query.Del("repo")
 					query.Set("job_id", numericRefArg)
