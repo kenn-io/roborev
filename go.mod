@@ -44,7 +44,7 @@ require (
 	github.com/yuin/goldmark/v2 v2.1.16
 	gitlab.com/gitlab-org/api/client-go/v3 v3.40.0
 	go.kenn.io/kata v0.27.0
-	go.kenn.io/kit v0.71.1-0.20261222104323-49c34d5ac800
+	go.kenn.io/kit v0.71.1-0.20261223003707-eaee78a88df8
 	golang.org/x/mod v0.43.0
 	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
@@ -175,9 +175,9 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	gotest.tools/gotestsum v1.13.0 // indirect
-	modernc.org/libc v1.80.1 // indirect
+	modernc.org/libc v1.83.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
-	modernc.org/memory v1.12.1 // indirect
+	modernc.org/memory v1.13.1 // indirect
 	mvdan.cc/sh/v3 v3.15.0 // indirect
 )
 

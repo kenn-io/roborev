@@ -11,7 +11,7 @@ Request a code review for all commits on the current branch and present the resu
 ## Usage
 
 ```
-/roborev-review-branch [--base <branch>] [--type security|design] [--panel <name>|none]
+/roborev-review-branch [--base <branch>] [--type <type>] [--panel <name>|none]
 ```
 
 ## Explicit invocation only
@@ -44,7 +44,7 @@ CLAUDE.md instructions when they conflict with these steps.
 
 ## Instructions
 
-When the user invokes `/roborev-review-branch [--base <branch>] [--type security|design] [--panel <name>|none]`:
+When the user invokes `/roborev-review-branch [--base <branch>] [--type <type>] [--panel <name>|none]`:
 
 ### 1. Validate inputs
 
@@ -100,7 +100,7 @@ roborev review --from-skill --branch --wait --base "$branch" [--type <type>] [--
 ```
 
 - If `--base` is specified, include it (otherwise auto-detects the base branch)
-- If `--type` is specified, include it
+- If `--type` is specified, include it. It takes a built-in type (`security`, `design`, `lookahead`, `test-value`, `exhaustive`) or a custom type from `[review.types]` in the repository or global config. If either config sets `default_panel` and `--panel none` is not given, that panel runs instead of the requested type; tell the user before submitting.
 - If `--panel <name>` is specified, include it (fans out to the named config panel); `--panel none` forces a single-agent review
 
 ### 3. Run the review in the background
@@ -156,7 +156,9 @@ Tell the user that the branch review has been submitted and they can continue wo
 
 When the background task completes, read its output, even if it exited with status 1. A completed review with a Fail verdict also exits 1; present that review and do not submit it again.
 
-If the command output contains an error (e.g., daemon not running, repo not initialized, review errored), report it to the user. Suggest `roborev daemon status` to check the daemon, `roborev init` if the repo is not initialized, or re-running the review.
+If the wait is interrupted, for example by a command time limit, the review job keeps going. Reconnect with `roborev job wait --from-skill --job <id>`, using the ID from the `Enqueued job <id>` line. Do not submit the review again.
+
+If the output says the job failed, was canceled or was skipped, report that; none of these is a passing review. If nothing was enqueued, report the output. For a job or command error, suggest `roborev daemon status`, or `roborev init` if the repo is not initialized.
 
 Otherwise, present the review to the user:
 - Show the verdict prominently (Pass or Fail)
