@@ -135,9 +135,9 @@ expanded to show its individual reviewers.
 
 The detail drawer shows the job's recorded reasoning level beside the agent and
 model. In an owner-local browser session, the Prompt tab shows the recorded
-agent command above the prompt; click it to copy. `web.auth_token` and
-proxy sessions omit command lines, even on the daemon's own computer, because
-agent arguments can contain credentials.
+agent command above the prompt; click it to copy. `web.auth_token` and proxy
+sessions omit command lines, even on the daemon's own computer, because agent
+arguments can contain credentials.
 
 With **Follow** enabled in the **Log** tab, the view stays at the bottom as new
 lines arrive. Scroll up to read earlier output without losing your place. Scroll
