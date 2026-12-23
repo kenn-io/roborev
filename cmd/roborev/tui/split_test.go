@@ -1195,6 +1195,32 @@ func TestSplitQueueShowsVerdictColumns(t *testing.T) {
 	}
 }
 
+// Reviewer names give up width before the commit ref does.
+func TestSplitQueueExpandedPanelKeepsRefReadable(t *testing.T) {
+	t.Parallel()
+	for _, listWidth := range []int{0, 40} {
+		t.Run(fmt.Sprintf("list_width_%d", listWidth), func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			m := seededPanelModel(t)
+			m.splitListWidth = listWidth
+			m.expandedPanels[testUUID("R")] = true
+			m.panelMembers[testUUID("R")] = []storage.ReviewJob{
+				makeJob(11, withRef("abc1234"), withPanelMember("R", "bugs-reviewer-codex", 0), withVerdict("F")),
+				makeJob(12, withRef("abc1234"), withPanelMember("R", "security-reviewer", 1), withVerdict("P")),
+			}
+			res, _ := m.handleWindowSizeMsg(tea.WindowSizeMsg{Width: 140, Height: 36})
+			m = res.(model)
+			require.Equal(t, splitlayout.Split, m.layout)
+
+			queue := stripANSI(m.renderSplit())
+			assert.Regexp(`JobID.*Status.*P/F`, queue)
+			assert.Regexp(`abc1234.*bugs-.*\bF\b`, queue)
+			assert.Regexp(`abc1234.*secur.*\bP\b`, queue)
+		})
+	}
+}
+
 // A column order the user set decides what drops, verdict columns included.
 func TestQueuePaneColumnsUserOrderDropsVerdict(t *testing.T) {
 	t.Parallel()

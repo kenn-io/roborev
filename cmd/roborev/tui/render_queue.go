@@ -777,6 +777,17 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	remaining := width - totalFixed
+	// Expanded panels force Review Type to stay, so long reviewer names give
+	// up width before Ref truncates the commit hash.
+	if hasAnyPanel && slices.Contains(visCols, colRef) && slices.Contains(visCols, colReviewType) {
+		const treeAndHash = 3 + 7 // disclosure slot and short SHA
+		const minReviewType = 6   // enough to tell reviewers apart
+		short := min(contentWidth[colRef], treeAndHash) - remaining
+		if give := min(short, fixedWidth[colReviewType]-minReviewType); give > 0 {
+			fixedWidth[colReviewType] -= give
+			remaining += give
+		}
+	}
 	// Distribute remaining space among flex columns.
 	// colWidths stores content-only width; cellStyle adds the
 	// inter-column spacing on top.
