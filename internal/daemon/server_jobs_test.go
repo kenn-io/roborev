@@ -1582,6 +1582,27 @@ func TestHandleListJobsRejectsUnknownStatus(t *testing.T) {
 	}
 }
 
+func TestHandleListJobsRejectsUnknownJobType(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	for _, jobType := range []string{"reviews", "review,range", "Review"} {
+		t.Run(jobType, func(t *testing.T) {
+			rr := serveHuma(t, server, http.MethodGet, "/api/jobs?job_type="+url.QueryEscape(jobType), nil)
+			assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), "unknown job type")
+			assert.Contains(t, rr.Body.String(), "synthesis")
+		})
+	}
+	for _, jobType := range []string{
+		storage.JobTypeReview, storage.JobTypeGoalReview, storage.JobTypeRange, storage.JobTypeDirty,
+		storage.JobTypeTask, storage.JobTypeInsights, storage.JobTypeCompact, storage.JobTypeFix,
+		storage.JobTypeClassify, storage.JobTypeSynthesis,
+	} {
+		t.Run(jobType, func(t *testing.T) {
+			fetchJobs(t, server, "job_type="+jobType)
+		})
+	}
+}
+
 func TestHandleListJobsJobTypeFilter(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 
