@@ -1938,6 +1938,10 @@ See: [Custom Agent Tasks](/docs/advanced/custom-tasks/)
 
 ## Configuration
 
+By default, `config get` and `config list` show each key's own value across
+global, project, and repo settings. They don't substitute another key's value
+when a review would fall back to it.
+
 ```bash
 roborev config get agent             # Get merged value for this repo
 roborev config get default_agent --global    # Get from global config only

@@ -65,8 +65,13 @@ roborev config get review_agent --local       # repo config only
 roborev config get sync.enabled               # nested keys use dot notation
 ```
 
-Without `--global` or `--local`, `get` prints the merged value, the same one
-`config list` shows, resolved in the order at the top of this page. `get acp`
+Without `--global` or `--local`, `config get` and `config list` combine global,
+project, and repo settings for each key. They don't follow fallbacks to other
+keys. For example, if you set only `review_model`, `config get review_model_high`
+prints an empty line and `config list` omits `review_model_high`, even though
+a review may use `review_model`.
+
+`get acp`
 and `get budget.agent_costs` print the whole table; `list` shows individual
 entries.
 
@@ -111,7 +116,7 @@ global config (which may contain secrets) and `0644` for repo config.
 ### List all values
 
 ```bash
-roborev config list                    # merged config (effective values)
+roborev config list                    # merged config
 roborev config list --global           # global config only
 roborev config list --local            # repo config only
 roborev config list --show-origin      # show where each value comes from

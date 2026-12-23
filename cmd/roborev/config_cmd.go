@@ -534,7 +534,10 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 	}
 	rawGlobal, _ := config.LoadRawGlobal()
 	cfg = cfg.ForRepoCtx(ctx, repoPath)
-	rows := config.MergedConfigWithOrigin(cfg, repoCfg, rawGlobal, rawRepo)
+	rows, err := config.MergedConfigWithOrigin(cfg, repoCfg, rawGlobal, rawRepo, key)
+	if err != nil {
+		return nil, nil, err
+	}
 	if repoPath != "" {
 		rows = slices.DeleteFunc(rows, func(row config.KeyValueOrigin) bool {
 			return row.Key == "review_guidelines"

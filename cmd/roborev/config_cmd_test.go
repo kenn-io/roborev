@@ -1153,6 +1153,7 @@ exclude_patterns = ["file.txt"]
 [ci.reviews]
 codex = ["default"]
 [projects."example.invalid/team/repo"]
+display_name = "Team Repo"
 review_model = "project-model"
 synthesis_model = "project-synthesis"
 review_reasoning = "high"
@@ -1172,6 +1173,7 @@ review_reasoning = "high"
 		assert.Contains(t, strings.Join(strings.Fields(out), " "), origin+" "+key+" "+strings.Join(strings.Fields(value), " "))
 	}
 	check("review_model", "project-model", "project")
+	check("display_name", "Team Repo", "project")
 	check("ci.synthesis_model", "project-synthesis", "project")
 	require.NoError(t, setConfigKey(filepath.Join(repo.Root, ".roborev.toml"), "review_context_count", "2", false))
 	check("review_model", "project-model", "project")
@@ -1179,10 +1181,12 @@ review_reasoning = "high"
 	got, err := getValueForScope(t.Context(), env.Resolver, "review_model", scopeGlobal)
 	require.NoError(t, err)
 	assert.Equal(t, "base-model", got)
-	repo.WriteFile(".roborev.toml", `review_model = "local-model"
+	repo.WriteFile(".roborev.toml", `display_name = "Local Repo"
+review_model = "local-model"
 review_reasoning = ""
 exclude_patterns = ["other.txt"]
 [ci.reviews]`)
+	check("display_name", "Local Repo", "local")
 	check("review_model", "local-model", "local")
 	check("ci.reviews", "", "local")
 	check("review_reasoning", "high", "project")
@@ -1211,11 +1215,20 @@ review_guidelines_supersede_global = true`)
 	check("review_guidelines", "Only these", "local")
 }
 
-func TestMergedConfigReviewModelWithInheritedDefaultAgent(t *testing.T) {
-	env := setupConfigEnv(t, `default_agent = "claude-code"
-review_model = "sonnet"`, `review_agent = "claude-code"
-model = "opus"`)
-	got, err := getValueForScope(t.Context(), env.Resolver, "review_model", scopeMerged)
+func TestMergedConfigExperimentConflict(t *testing.T) {
+	const definition = `[experiments.session-v1]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+[experiments.session-v1.config]
+reuse_review_session = true`
+	env := setupConfigEnv(t, definition, strings.Replace(definition, "0.5", "0.8", 1))
+	_, err := getValueForScope(t.Context(), env.Resolver, "experiments", scopeMerged)
+	assert.ErrorContains(t, err, "session-v1")
+	captureOutput(t, func() error {
+		assert.ErrorContains(t, listMergedConfig(t.Context(), env.Resolver, false), "session-v1")
+		return nil
+	})
+	_, err = getValueForScope(t.Context(), env.Resolver, "default_agent", scopeMerged)
 	require.NoError(t, err)
-	assert.Equal(t, "opus", got)
 }

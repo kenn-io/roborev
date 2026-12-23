@@ -13,8 +13,6 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
-
-	"go.kenn.io/roborev/internal/agentname"
 )
 
 // KeyValue represents a config key and its value
@@ -337,12 +335,12 @@ func overridesGlobal(repo *RepoConfig, key, value string) bool {
 }
 
 func projectValue(p ProjectConfig, key string) string {
-	switch {
-	case key == "review_model" || strings.HasPrefix(key, "review_model_"):
+	switch key {
+	case "review_model":
 		return strings.TrimSpace(p.ReviewModel)
-	case key == "review_reasoning":
+	case "review_reasoning":
 		return strings.TrimSpace(p.ReviewReasoning)
-	case key == "ci.synthesis_model":
+	case "ci.synthesis_model":
 		return strings.TrimSpace(p.SynthesisModel)
 	}
 	return ""
@@ -354,12 +352,6 @@ func localValue(global *Config, repo *RepoConfig, key, value string) (string, st
 	case "hooks":
 		if len(global.Hooks) > 0 {
 			merged = slices.Concat(global.Hooks, repo.Hooks)
-		}
-	case "experiments":
-		if len(global.Experiments) > 0 {
-			if defs, err := mergeExperimentDefinitions(global, repo); err == nil {
-				merged = defs
-			}
 		}
 	case "review.types", "review.subagents", "review.panels":
 		review := MergeReviewConfig(repo.Review, global.Review)
@@ -384,12 +376,13 @@ func localValue(global *Config, repo *RepoConfig, key, value string) (string, st
 	return value, "local"
 }
 
-// MergedConfigWithOrigin returns all effective config values with their origin.
+// MergedConfigWithOrigin returns merged settings with their origins.
+// Set requested to the key being read, or leave it empty to list all settings.
 // global is the loaded global config (already has defaults applied by LoadGlobal).
 // repo is the loaded repo config (nil if no .roborev.toml).
 // rawGlobal and rawRepo are raw TOML maps for detecting explicit presence of
 // false/0 values. Pass nil if not available.
-func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any) []KeyValueOrigin {
+func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any, requested string) ([]KeyValueOrigin, error) {
 	defaultMap := kvMap(DefaultConfig())
 	repoValMap := make(map[string]string)
 	if repo != nil {
@@ -405,23 +398,18 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		globalKeySet[key] = true
 		origin, show := determineOrigin(key, value, defaultMap[key], rawGlobal)
 		project := projectValue(global.project, key)
-		visible := show || repoValMap[key] != "" || (project != "" && !strings.HasPrefix(key, "review_model_"))
-		local := ""
-		if visible {
-			local = cmp.Or(localWorkflowAgent(repo, key), localWorkflowModel(repo, global, key), localWorkflowBackup(repo, key))
-		}
 		acpKey, acp := acpAgentTableKey(key)
 		switch {
-		case local != "":
-			value, origin = local, "local"
-		case visible && (key == "review_model" || strings.HasPrefix(key, "review_model_")):
-			level := strings.TrimPrefix(strings.TrimPrefix(key, "review_model"), "_")
-			if project != "" {
-				value, origin = project, "project"
-			} else if model := getWorkflowValue(nil, global, "review", level, false); model != "" {
-				value, origin = model, "global"
-			} else if !show {
-				continue
+		case key == "experiments" && requested != "" && requested != key:
+			continue
+		case key == "experiments" && repo != nil && len(repo.Experiments) > 0:
+			defs, err := mergeExperimentDefinitions(global, repo)
+			if err != nil {
+				return nil, err
+			}
+			value, origin = formatValue(reflect.ValueOf(defs)), "local"
+			if len(global.Experiments) > 0 {
+				origin = "local+global"
 			}
 		case key == "exclude_patterns":
 			var local []string
@@ -443,7 +431,7 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		case acp && IsKeyInTOMLFile(rawRepo, acpKey):
 			// Local ACP tables replace the whole agent, including omitted fields.
 			continue
-		case visible && project != "":
+		case project != "":
 			value, origin = project, "project"
 		case (key == "tui.filter_repo" || key == "tui.filter_branch") && value == "":
 			value, origin = "true", "default"
@@ -458,6 +446,10 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 	}
 
 	// Add repo-only keys not in global (e.g., "agent", "review_guidelines")
+	if name := strings.TrimSpace(global.project.DisplayName); name != "" && strings.TrimSpace(repoValMap["display_name"]) == "" {
+		result = append(result, KeyValueOrigin{Key: "display_name", Value: name, Origin: "project"})
+		globalKeySet["display_name"] = true
+	}
 	if row, ok := projectCIReasoning(global, repo); ok {
 		result = append(result, row)
 		globalKeySet[row.Key] = true
@@ -468,49 +460,7 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		}
 	}
 
-	return result
-}
-
-func localWorkflowAgent(repo *RepoConfig, key string) string {
-	workflow, suffix, ok := strings.Cut(key, "_agent")
-	if repo == nil || !ok {
-		return ""
-	}
-	switch workflow {
-	case "review", "fix", "refine", "security", "design", "analyze":
-		return getWorkflowValue(repo, nil, workflow, strings.TrimPrefix(suffix, "_"), true)
-	}
-	return ""
-}
-
-// The classifier is left out of both: it never falls back to the repo's generic agent or model.
-func localWorkflowModel(repo *RepoConfig, global *Config, key string) string {
-	workflow, suffix, ok := strings.Cut(key, "_model")
-	if repo == nil || !ok {
-		return ""
-	}
-	switch workflow {
-	case "review", "fix", "refine", "security", "design", "analyze":
-		level := strings.TrimPrefix(suffix, "_")
-		agent := ResolveAgentForWorkflowFromConfig("", repo, global, workflow, level)
-		if agentname.Canonical(agent) != agentname.Canonical(ResolveAgentFromConfig("", repo, global)) {
-			return ResolveWorkflowModelFromConfig(repo, nil, workflow, level)
-		}
-		return getWorkflowValue(repo, nil, workflow, level, false)
-	}
-	return ""
-}
-
-func localWorkflowBackup(repo *RepoConfig, key string) string {
-	workflow, kind, ok := strings.Cut(key, "_backup_")
-	if repo == nil || !ok {
-		return ""
-	}
-	switch workflow {
-	case "review", "fix", "refine", "security", "design":
-		return resolveBackupWorkflowValue(repo, nil, workflow, kind == "agent", false)
-	}
-	return ""
+	return result, nil
 }
 
 // projectCIReasoning returns the ci.reasoning row when the project table decides it.

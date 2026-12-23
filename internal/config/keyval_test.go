@@ -361,6 +361,13 @@ func TestListAllFieldsFlattensNamedACPAgents(t *testing.T) {
 	})
 }
 
+func mergedRows(t *testing.T, global *Config, repo *RepoConfig, rawGlobal, rawRepo map[string]any) []KeyValueOrigin {
+	t.Helper()
+	rows, err := MergedConfigWithOrigin(global, repo, rawGlobal, rawRepo, "")
+	require.NoError(t, err)
+	return rows
+}
+
 func TestMergedConfigWithOriginReplacesOneACPAgent(t *testing.T) {
 	global := &Config{ACP: ACPAgentConfigs{
 		"goose": {Command: "global-goose", Model: "global-model"},
@@ -377,7 +384,7 @@ func TestMergedConfigWithOriginReplacesOneACPAgent(t *testing.T) {
 		"goose": map[string]any{"command": "repo-goose"},
 	}}
 
-	got := toOriginMap(MergedConfigWithOrigin(global, repo, rawGlobal, rawRepo))
+	got := toOriginMap(mergedRows(t, global, repo, rawGlobal, rawRepo))
 	assert.Equal(t, "repo-goose", got["acp.goose.command"].Value)
 	assert.Equal(t, "local", got["acp.goose.command"].Origin)
 	assert.NotContains(t, got, "acp.goose.model")
@@ -500,7 +507,7 @@ func TestMergedConfigWithOrigin(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			kvos := MergedConfigWithOrigin(tt.global, tt.repo, tt.rawGlobal, tt.rawRepo)
+			kvos := mergedRows(t, tt.global, tt.repo, tt.rawGlobal, tt.rawRepo)
 			if tt.want != nil {
 				assertOrigins(t, kvos, tt.want)
 			}
@@ -759,61 +766,9 @@ func TestCIConfigSkipDraftsKeys(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestMergedConfigWithOriginEmptyReviewModel(t *testing.T) {
-	repo := &RepoConfig{Model: "local-model"}
-	raw := map[string]any{"model": repo.Model, "review_model": ""}
-	assert.NotContains(t, toOriginMap(MergedConfigWithOrigin(DefaultConfig(), repo, nil, raw)), "review_model")
-}
-
-func TestMergedConfigWithOriginBackupFallbacks(t *testing.T) {
-	global := &Config{ReviewBackupAgent: "global-agent", ReviewBackupModel: "global-model"}
-	repo := &RepoConfig{BackupAgent: "local-agent", BackupModel: "local-model"}
-	raw := map[string]any{"backup_agent": repo.BackupAgent, "backup_model": repo.BackupModel}
-	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
-		"review_backup_agent": {"local-agent", "local"},
-		"review_backup_model": {"local-model", "local"},
-	})
-}
-
-func TestMergedConfigWithOriginAgentAlias(t *testing.T) {
-	global := &Config{DefaultAgent: "claude-code", ReviewModel: "sonnet"}
-	repo := &RepoConfig{ReviewAgent: "claude", Model: "opus"}
-	raw := map[string]any{"review_agent": repo.ReviewAgent, "model": repo.Model}
-	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
-		"review_model": {"opus", "local"},
-	})
-}
-
-func TestMergedConfigWithOriginWorkflowFallbacks(t *testing.T) {
-	global := &Config{
-		JobTimeoutMinutes: 12, HookTimeoutSeconds: 8, ReviewAgent: "global", FixAgentHigh: "global",
-		FixModelHigh: "global", RefineModel: "global", ClassifyModel: "global", ClassifyAgent: "global",
-		project: ProjectConfig{ReviewModel: "project-model"},
-	}
-	repo := &RepoConfig{JobTimeoutMinutes: -1, HookTimeoutSeconds: -1, Agent: "test", Model: "local-model", FixAgent: "local-fix"}
-	raw := map[string]any{"job_timeout_minutes": -1, "hook_timeout_seconds": -1, "agent": "test", "model": "local-model", "fix_agent": "local-fix"}
-	rows := MergedConfigWithOrigin(global, repo, nil, raw)
-	for _, row := range rows {
-		assert.NotContains(t, []string{"review_agent_high", "review_model_high", "fix_model", "design_agent"}, row.Key)
-	}
-	assertOrigins(t, rows, map[string]expectedOrigin{
-		"job_timeout_minutes":  {"12", "global"},
-		"hook_timeout_seconds": {"8", "global"},
-		"review_agent":         {"test", "local"},
-		"fix_agent_high":       {"local-fix", "local"},
-		"review_model":         {"local-model", "local"},
-		"fix_model_high":       {"global", "global"},
-		"refine_model":         {"local-model", "local"},
-		"classify_model":       {"global", "global"},
-		"classify_agent":       {"global", "global"},
-		"fix_reasoning":        {"standard", "default"},
-		"refine_reasoning":     {"standard", "default"},
-	})
-}
-
 func TestMergedConfigWithOriginInheritance(t *testing.T) {
 	global := DefaultConfig()
-	assertOrigins(t, MergedConfigWithOrigin(global, nil, nil, nil), map[string]expectedOrigin{
+	assertOrigins(t, mergedRows(t, global, nil, nil, nil), map[string]expectedOrigin{
 		"review_reasoning": {"thorough", "default"},
 	})
 	global.project = ProjectConfig{ReviewModel: " project ", SynthesisModel: " synthesis "}
@@ -837,7 +792,7 @@ func TestMergedConfigWithOriginInheritance(t *testing.T) {
 		"ci":                 map[string]any{"review_default_branch": true},
 	}
 	want := map[string]expectedOrigin{
-		"review_model_high": {"project", "project"}, "ci.synthesis_model": {"synthesis", "project"},
+		"review_model_high": {"base", "global"}, "ci.synthesis_model": {"synthesis", "project"},
 		"review_reasoning": {" HIGH ", "local"}, "review_context_count": {"0", "local"},
 		"schedule.enabled": {"false", "local"}, "exclude_patterns": {"global", "global"},
 		"auto_design_review.classifier_timeout_seconds": {"12", "global"},
@@ -847,10 +802,10 @@ func TestMergedConfigWithOriginInheritance(t *testing.T) {
 	for _, key := range []string{"post_commit_quiet_period", "fix_commit_author", "fix_commit_co_authored_by", "schedule.types", "schedule.paths", "auto_design_review.trigger_paths", "auto_design_review.skip_paths", "auto_design_review.trigger_message_patterns", "auto_design_review.skip_message_patterns"} {
 		want[key] = expectedOrigin{"", "local"}
 	}
-	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), want)
+	assertOrigins(t, mergedRows(t, global, repo, nil, raw), want)
 	repo.SessionContext.Mode = "off"
 	repo.CI.ReviewDefaultBranch = new(false)
-	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+	assertOrigins(t, mergedRows(t, global, repo, nil, raw), map[string]expectedOrigin{
 		"session_context.mode": {"off", "local"}, "ci.review_default_branch": {"false", "local"},
 	})
 }
@@ -871,7 +826,7 @@ func TestMergedConfigWithOriginAdditive(t *testing.T) {
 	global.Experiments = map[string]ExperimentDefinition{"base": def}
 	repo.Experiments = map[string]ExperimentDefinition{"extra": def}
 	raw := map[string]any{"exclude_patterns": repo.ExcludePatterns, "hooks": true, "experiments": true, "review": map[string]any{"types": true, "panels": true, "subagents": true}}
-	rows := toOriginMap(MergedConfigWithOrigin(global, repo, nil, raw))
+	rows := toOriginMap(mergedRows(t, global, repo, nil, raw))
 	assert.Equal(t, "shared", rows["exclude_patterns"].Value)
 	assert.Equal(t, "local+global", rows["exclude_patterns"].Origin)
 	assert.NotContains(t, rows["hooks"].Value, "secret")
@@ -890,7 +845,7 @@ func TestExperimentsFormatOptionalFieldsAsValues(t *testing.T) {
 	global.Experiments = map[string]ExperimentDefinition{"base": def}
 	repo := &RepoConfig{Experiments: map[string]ExperimentDefinition{"extra": def}}
 	raw := map[string]any{"experiments": true}
-	got := toOriginMap(MergedConfigWithOrigin(global, repo, nil, raw))["experiments"].Value
+	got := toOriginMap(mergedRows(t, global, repo, nil, raw))["experiments"].Value
 	listed, err := GetConfigValue(global, "experiments")
 	require.NoError(t, err)
 	for _, value := range []string{got, listed} {
@@ -904,18 +859,18 @@ func TestMergedConfigWithOriginProjectCIReasoning(t *testing.T) {
 	global := DefaultConfig()
 	global.project = ProjectConfig{ReviewReasoning: "high"}
 	for _, repo := range []*RepoConfig{nil, {}} {
-		assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, nil), map[string]expectedOrigin{
+		assertOrigins(t, mergedRows(t, global, repo, nil, nil), map[string]expectedOrigin{
 			"ci.reasoning": {"high", "project"},
 		})
 	}
 	repo := &RepoConfig{}
 	repo.CI.Reasoning = "low"
 	raw := map[string]any{"ci": map[string]any{"reasoning": "low"}}
-	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+	assertOrigins(t, mergedRows(t, global, repo, nil, raw), map[string]expectedOrigin{
 		"ci.reasoning": {"low", "local"},
 	})
 	global.project.OverridePanelReasoning = true
-	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+	assertOrigins(t, mergedRows(t, global, repo, nil, raw), map[string]expectedOrigin{
 		"ci.reasoning": {"high", "project"},
 	})
 }
