@@ -340,8 +340,12 @@ func TestSystemdCLIRecoveryIntegration(t *testing.T) {
 				require.NoError(t, cli.Wait(), "%s", stderr.String())
 			} else if scenario == "selection advances" {
 				// Observe graceful shutdown before advancing the shared selection again.
+				// With --json the command prints its messages only when it ends.
+				db, err := storage.OpenReadOnly(filepath.Join(dataDir, "reviews.db"))
+				require.NoError(t, err)
+				defer db.Close()
 				require.NoError(t, cli.Start())
-				require.Eventually(t, func() bool { return strings.Contains(stderr.String(), "Waiting for daemon shutdown") }, 10*time.Second, 10*time.Millisecond)
+				waitForShutdownDrain(t, db)
 				installRoborev(t, oldBinary, link)
 				second := exec.CommandContext(t.Context(), link, "status", "--json")
 				require.NoError(t, second.Start())
@@ -471,15 +475,21 @@ func stopDuringHeldReview(t *testing.T, db *storage.DB, info *daemon.RuntimeInfo
 	t.Helper()
 	killed := make(chan error, 1)
 	go func() { killed <- daemon.KillDaemon(info) }()
-	// The daemon is a separate process that closes its SQLite claim
-	// gate before draining. Release the active review only after
-	// that, so the worker cannot claim the queued review.
+	// Release the active review only when the daemon drains, so its worker
+	// cannot claim the queued review.
+	waitForShutdownDrain(t, db)
+	require.NoError(t, os.WriteFile(releaseReview, nil, 0o600))
+	require.NoError(t, <-killed)
+}
+
+// waitForShutdownDrain waits until the daemon, a separate process, has closed
+// its SQLite claim gate, which it does before it waits for running reviews.
+func waitForShutdownDrain(t *testing.T, db *storage.DB) {
+	t.Helper()
 	require.Eventually(t, func() bool {
 		draining, err := db.IsShutdownDraining()
 		return err == nil && draining
 	}, 15*time.Second, 10*time.Millisecond)
-	require.NoError(t, os.WriteFile(releaseReview, nil, 0o600))
-	require.NoError(t, <-killed)
 }
 
 // assertSocketReplacementKept triggers socket activation after the old daemon
