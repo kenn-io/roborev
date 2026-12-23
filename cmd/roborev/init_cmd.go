@@ -22,6 +22,7 @@ func initCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "init",
+		Args:  cobra.NoArgs,
 		Short: "Initialize roborev in current repository",
 		Long: `Initialize roborev with a single command:
   - Creates ~/.roborev/ global config directory
