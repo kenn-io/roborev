@@ -2,9 +2,7 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -98,7 +96,10 @@ func (cw *ConfigWatcher) Start(ctx context.Context) error {
 
 	// Watch the directory containing the config file, not the file itself.
 	// This handles editors that do atomic writes (delete + create).
-	if err := watcher.Add(filepath.Dir(cw.configPath)); err != nil {
+	configDir := filepath.Dir(cw.configPath)
+	configFile := filepath.Base(cw.configPath)
+
+	if err := watcher.Add(configDir); err != nil {
 		watcher.Close()
 		cw.cfgMu.Lock()
 		cw.watcher = nil
@@ -106,7 +107,8 @@ func (cw *ConfigWatcher) Start(ctx context.Context) error {
 		return err
 	}
 
-	go cw.watchLoop(ctx, cw.watchTarget())
+	last, _ := os.Stat(cw.configPath)
+	go cw.watchLoop(ctx, configFile, last)
 	return nil
 }
 
@@ -170,41 +172,22 @@ func (cw *ConfigWatcher) ReloadCounter() uint64 {
 	return cw.reloadCounter
 }
 
-func (cw *ConfigWatcher) watchTarget() string {
-	target, err := resolveTarget(cw.configPath)
-	if err != nil || filepath.Dir(target) == filepath.Dir(cw.configPath) {
-		return target
-	}
-	if err := cw.watcher.Add(filepath.Dir(target)); err != nil {
-		log.Printf("Failed to watch config target directory: %v", err)
-	}
-	return target
-}
-
-// resolveTarget is filepath.EvalSymlinks, except that a link to a file that
-// doesn't exist yet resolves to where that file will appear.
-func resolveTarget(path string) (string, error) {
-	target, err := filepath.EvalSymlinks(path)
-	if !errors.Is(err, fs.ErrNotExist) {
-		return target, err
-	}
-	dest, linkErr := os.Readlink(path)
-	if linkErr != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(dest) {
-		dest = filepath.Join(filepath.Dir(path), dest)
-	}
-	if next, nextErr := resolveTarget(dest); nextErr == nil {
-		return next, nil
-	}
-	return dest, nil
-}
-
-func (cw *ConfigWatcher) watchLoop(ctx context.Context, target string) {
+func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string, last os.FileInfo) {
 	// Debounce timer to handle rapid file changes
 	var debounceTimer *time.Timer
 	debounceDelay := 200 * time.Millisecond
+	scheduleReload := func() {
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+		}
+		debounceTimer = time.AfterFunc(debounceDelay, func() {
+			if err := cw.reloadConfig(); err != nil {
+				log.Printf("Failed to reload config: %v", err)
+			}
+		})
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 
 	for {
 		select {
@@ -217,25 +200,33 @@ func (cw *ConfigWatcher) watchLoop(ctx context.Context, target string) {
 				return
 			}
 
-			// Include renames for editors that save atomically.
-			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
-				continue
-			}
-			if event.Name == filepath.Clean(cw.configPath) {
-				target = cw.watchTarget()
-			} else if event.Name != target {
+			// Only react to changes to our config file
+			if filepath.Base(event.Name) != configFile {
 				continue
 			}
 
-			// Debounce: reset timer on each event
-			if debounceTimer != nil {
-				debounceTimer.Stop()
+			// React to write, create, or rename events
+			// Rename is needed for editors that do atomic saves via rename (e.g., vim)
+			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
+				continue
 			}
-			debounceTimer = time.AfterFunc(debounceDelay, func() {
-				if err := cw.reloadConfig(); err != nil {
-					log.Printf("Failed to reload config: %v", err)
-				}
-			})
+
+			scheduleReload()
+
+		case <-ticker.C:
+			// A write to a symlink target can happen outside the watched directory.
+			link, err := os.Lstat(cw.configPath)
+			if err != nil || link.Mode()&os.ModeSymlink == 0 {
+				continue
+			}
+			info, err := os.Stat(cw.configPath)
+			if err != nil {
+				continue
+			}
+			if last == nil || !last.ModTime().Equal(info.ModTime()) || last.Size() != info.Size() {
+				last = info
+				scheduleReload()
+			}
 
 		case err, ok := <-cw.watcher.Errors:
 			if !ok {
