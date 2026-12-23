@@ -306,14 +306,15 @@ func TestCIPanelCommentMinConfidence(t *testing.T) {
 }
 
 func TestCICommentRemembersID(t *testing.T) {
+	const perPage = 2 // the poller follows the Link header, whatever a page holds
 	for _, pages := range []int{1, 10} {
 		t.Run(fmt.Sprintf("pages=%d", pages), func(t *testing.T) {
 			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 			t.Setenv("GH_TOKEN", "test-token")
 			h.Cfg.CI.UpsertComments = true
 			var requests []string
-			comments := []int{pages * 100}
-			nextID := pages * 100
+			comments := []int{pages * perPage}
+			nextID := pages * perPage
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 				requests = append(requests, r.Method+" "+path)
@@ -326,17 +327,17 @@ func TestCICommentRemembersID(t *testing.T) {
 					}
 					n, err := strconv.Atoi(page)
 					assert.NoError(t, err)
-					all := make([]map[string]any, 0, pages*100-1+len(comments))
-					for i := 0; i < pages*100-1; i++ {
+					all := make([]map[string]any, 0, pages*perPage-1+len(comments))
+					for i := 0; i < pages*perPage-1; i++ {
 						all = append(all, map[string]any{"id": i + 1, "body": "ordinary"})
 					}
 					for _, id := range comments {
 						all = append(all, map[string]any{"id": id, "body": ghpkg.CommentMarker})
 					}
-					start := (n - 1) * 100
-					end := min(start+100, len(all))
+					start := (n - 1) * perPage
+					end := min(start+perPage, len(all))
 					if end < len(all) {
-						w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=%d&per_page=100>; rel="next"`, r.Host, r.URL.Path, n+1))
+						w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=%d>; rel="next"`, r.Host, r.URL.Path, n+1))
 					}
 					assert.NoError(t, json.NewEncoder(w).Encode(all[start:end]))
 				case http.MethodPatch:
@@ -360,13 +361,13 @@ func TestCICommentRemembersID(t *testing.T) {
 			for _, request := range requests[:pages] {
 				assert.Equal(t, "GET /repos/acme/api/issues/7/comments", request)
 			}
-			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100), requests[pages])
+			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage), requests[pages])
 			requests = nil
 			require.NoError(t, h.Poller.postPRComment(t.Context(), "acme/api", 7, "second"))
 			updated, err := h.Poller.updateExistingPRComment("acme/api", 7, "clean")
 			require.NoError(t, err)
 			require.True(t, updated)
-			assert.Equal(t, []string{fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100), fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100)}, requests)
+			assert.Equal(t, []string{fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage), fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage)}, requests)
 			requests = nil
 			h.Poller = NewCIPoller(h.DB, NewStaticConfig(h.Cfg), nil)
 			h.Poller.githubAPIURL = api.URL
@@ -375,18 +376,18 @@ func TestCICommentRemembersID(t *testing.T) {
 			for _, request := range requests[:pages] {
 				assert.Equal(t, "GET /repos/acme/api/issues/7/comments", request)
 			}
-			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100), requests[pages])
+			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage), requests[pages])
 			requests = nil
 			comments = nil
 			require.NoError(t, h.Poller.postPRComment(t.Context(), "acme/api", 7, "replacement"))
 			require.NoError(t, h.Poller.postPRComment(t.Context(), "acme/api", 7, "next"))
 			require.Len(t, requests, pages+3)
-			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100), requests[0])
+			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage), requests[0])
 			for _, request := range requests[1 : pages+1] {
 				assert.Equal(t, "GET /repos/acme/api/issues/7/comments", request)
 			}
 			assert.Equal(t, "POST /repos/acme/api/issues/7/comments", requests[pages+1])
-			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100+1), requests[pages+2])
+			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage+1), requests[pages+2])
 			requests = nil
 			h.Cfg.CI.UpsertComments = false
 			require.NoError(t, h.Poller.postPRComment(t.Context(), "acme/api", 7, "new"))
@@ -397,7 +398,7 @@ func TestCICommentRemembersID(t *testing.T) {
 			for _, request := range requests[1 : pages+2] {
 				assert.Equal(t, "GET /repos/acme/api/issues/7/comments", request)
 			}
-			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*100+2), requests[pages+2])
+			assert.Equal(t, fmt.Sprintf("PATCH /repos/acme/api/issues/comments/%d", pages*perPage+2), requests[pages+2])
 		})
 	}
 }
@@ -438,16 +439,19 @@ func TestCIPanelCommentTruncationDropsFold(t *testing.T) {
 	assert.LessOrEqual(t, len(got), reviewpkg.MaxCommentLen)
 }
 
-func TestCIPanelCommentReadsItsSettingsOnce(t *testing.T) {
-	for _, whenClean := range []string{"true", "false"} { // posted, or silent
-		t.Run("comment_when_clean="+whenClean, func(t *testing.T) {
+func TestCIPanelCommentKeepsItsSettingsFromTextToDelivery(t *testing.T) {
+	for _, whenClean := range []bool{true, false} { // posted, or silent
+		t.Run(fmt.Sprintf("comment_when_clean=%t", whenClean), func(t *testing.T) {
 			h := newCIPollerHarness(t, "https://github.com/acme/api.git")
 			repo := testutil.InitTestGitRepo(t, h.RepoPath)
-			repo.CommitFile(".roborev.toml", "[ci]\nupsert_comments = true\ncomment_when_clean = "+whenClean+"\n", "settings")
+			settings := func(upsert, whenClean bool) {
+				repo.CommitFile(".roborev.toml", fmt.Sprintf("[ci]\nupsert_comments = %t\ncomment_when_clean = %t\n", upsert, whenClean), "settings")
+			}
+			settings(true, whenClean)
 			t.Setenv("GH_TOKEN", "test-token")
-			var methods []string
+			var requests []string
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				methods = append(methods, r.Method)
+				requests = append(requests, r.Method)
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodGet {
 					_, _ = fmt.Fprint(w, `[]`)
@@ -460,10 +464,11 @@ func TestCIPanelCommentReadsItsSettingsOnce(t *testing.T) {
 			h.Poller.githubAPIURL = api.URL
 			h.Poller.postPRCommentFn = nil
 			_ = h.CaptureCommitStatuses()
-			loads := 0
 			h.Poller.rememberSettingsFn = func(ctx context.Context) context.Context {
-				loads++
-				return config.RememberDefaultBranchConfigs(ctx)
+				ctx = config.RememberDefaultBranchConfigs(ctx)
+				config.LoadDefaultBranchConfig(ctx, h.Repo.RootPath)
+				settings(false, !whenClean) // the default branch moves at once
+				return ctx
 			}
 			panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 7, "head-a", "base..head-a", []jobSpec{{Agent: "test", Status: "done", Output: "No issues found."}})
 			h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
@@ -472,9 +477,11 @@ func TestCIPanelCommentReadsItsSettingsOnce(t *testing.T) {
 
 			h.Poller.postPanelComment(panel, members)
 
-			assert.Equal(t, 1, loads, "text and delivery share one copy of the settings")
-			assert.Contains(t, methods, http.MethodGet, "upsert_comments from the repository applies")
-			assert.Equal(t, whenClean == "true", slices.Contains(methods, http.MethodPost))
+			want := []string{http.MethodGet} // looks for a comment to update
+			if whenClean {
+				want = append(want, http.MethodPost)
+			}
+			assert.Equal(t, want, requests)
 		})
 	}
 }
