@@ -470,27 +470,36 @@ func TestPickerKeepsReposOnBranchFailure(t *testing.T) {
 		_, _ = w.Write([]byte(`{"repos":[{"name":"docs","root_path":"/docs","count":2}]}`))
 	})
 	m.cwdRepoRoot = "/workspace/service"
-	m.currentView = viewFilter
-	m, _ = updateModel(t, m, m.fetchRepos()())
+	m.activeRepoFilter = []string{m.cwdRepoRoot}
+	m.currentView, m.filterBranchMode = viewFilter, true
+	m, expand := updateModel(t, m, m.fetchRepos()())
+	assert.Nil(t, expand)
+	assert.Zero(t, m.filterSelectedIdx)
+	assert.False(t, m.filterBranchMode)
 	assert.Contains(t, m.renderFilterView(), "docs (2)")
 }
 
 func TestPickerGroupedCheckout(t *testing.T) {
 	t.Parallel()
 	paths := []string{"/workspace/service", "/other/service"}
-	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.ElementsMatch(t, paths, r.URL.Query()["repo"])
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}]}`))
-	})
-	m.cwdRepoRoot = paths[0]
-	m.currentView, m.filterBranchMode = viewFilter, true
 	for _, active := range [][]string{nil, paths[:1]} {
+		want := paths
+		if active != nil {
+			want = active
+		}
+		_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.ElementsMatch(t, want, r.URL.Query()["repo"])
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}]}`))
+		})
+		m.cwdRepoRoot = paths[0]
+		m.currentView, m.filterBranchMode = viewFilter, true
 		m.activeRepoFilter = active
 		picker, expand := updateModel(t, m, reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths, count: 2}}})
+		require.NotNil(t, expand)
 		picker, _ = updateModel(t, picker, expand())
 		picker, _ = pressSpecial(picker, tea.KeyEnter)
-		assert.ElementsMatch(t, paths, picker.activeRepoFilter)
+		assert.ElementsMatch(t, want, picker.activeRepoFilter)
 	}
 }
 
@@ -499,10 +508,18 @@ func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
 	paths := []string{"/workspace/service", "/other/service"}
 	_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("repo") == "" {
+			repos := []storage.RepoWithCount{{Name: "service", RootPath: paths[0], Count: 1}, {Name: "service", RootPath: paths[1], Count: 1}}
+			if !r.URL.Query().Has("branch") {
+				repos = append(repos, storage.RepoWithCount{Name: "service", RootPath: "/third/service", Count: 1})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"repos": repos})
+			return
+		}
 		assert.ElementsMatch(t, paths, r.URL.Query()["repo"])
 		_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}],"total_count":2}`))
 	})
-	m.cwdRepoRoot = "/workspace/docs"
+	m.cwdRepoRoot = paths[0]
 	m.branchBackfillDone = true
 	m.currentView = viewFilter
 	m.activeBranchFilter = "release"
@@ -512,11 +529,12 @@ func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
 	m, _ = pressSpecial(m, tea.KeyEnter)
 	require.ElementsMatch(t, paths, m.activeRepoFilter)
 
-	m, _ = pressKey(m, 'b')
-	repos.repos[0].rootPaths = []string{paths[0], paths[1], "/third/service"}
-	repos.repos[0].count++
-	repos.checkout = &repoFilterItem{name: "docs", rootPaths: []string{m.cwdRepoRoot}, historyCount: 1}
-	m, expand := updateModel(t, m, repos)
+	m.activeBranchFilter = "release"
+	m, fetch := pressKey(m, 'b')
+	require.NotNil(t, fetch)
+	m, expand := updateModel(t, m, fetch())
+	require.Len(t, m.filterTree, 1)
+	require.Contains(t, m.filterTree[0].rootPaths, "/third/service")
 	require.NotNil(t, expand)
 	m, _ = updateModel(t, m, expand())
 	assert.Contains(t, m.renderFilterView(), "service (2)")

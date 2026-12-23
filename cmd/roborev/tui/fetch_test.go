@@ -333,6 +333,7 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	filtered.activeBranchFilter = "synced"
 	filtered, _ = updateModel(t, filtered, filtered.fetchRepos()())
 	assert.Contains(t, filtered.renderFilterView(), "mine (3)")
+	assert.Contains(t, filtered.renderFilterView(), "All (7)")
 	filtered.lockedBranchFilter = true
 	filtered, _ = updateModel(t, filtered, filtered.fetchRepos()())
 	assert.Contains(t, filtered.renderFilterView(), "mine (2)")
@@ -343,44 +344,12 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	all := m
 	all.activeRepoFilter = nil
 	for _, view := range []model{m, all} {
-		for _, ref := range []string{sha, sha + ".." + next} {
+		for ref, want := range map[string]string{sha: "shared", sha + ".." + next: "next"} {
 			synced := *shared
 			synced.GitRef, synced.RepoPath = ref, "https://example.com/team/widgets.git"
 			msg := view.fetchCommitMsg(&synced)().(commitMsgMsg)
 			require.NoError(t, msg.err, "filter %v, ref %s", view.activeRepoFilter, ref)
+			assert.Contains(t, msg.content, want)
 		}
 	}
-}
-
-// A branch-filtered repo list omits a clone with no reviews on that branch.
-// The picker must not take another repository for it.
-func TestRepoPickerCloneWithoutBranchReviews(t *testing.T) {
-	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	db := testutil.OpenTestDB(t)
-	clone := testutil.NewGitRepo(t)
-	const origin = "git@example.com:team/widgets.git"
-	clone.AddRemote("origin", origin)
-	sha := clone.CommitFile("file.txt", "text", "commit")
-	review := func(path, identity, source, branch string) {
-		t.Helper()
-		repo, err := db.GetOrCreateRepo(path, identity, source)
-		require.NoError(t, err)
-		job := testutil.CreateCompletedReview(t, db, repo.ID, sha, "test", "review")
-		_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET branch = ? WHERE id = ?", branch, job.ID)
-		require.NoError(t, err)
-	}
-	review(clone.Root, origin, "remote", "other")
-	unrelated := t.TempDir()
-	review(unrelated, origin, "explicit", "main")
-	server := daemon.NewServer(db, &config.Config{}, "")
-	t.Cleanup(func() { require.NoError(t, server.Close()) })
-	srv := httptest.NewServer(server.Handler())
-	t.Cleanup(srv.Close)
-
-	m := newModel(testEndpointFromURL(srv.URL), withExternalIODisabled(), withAutoFilterRepo(clone.Root))
-	m.currentView, m.activeBranchFilter = viewFilter, "main"
-	m, _ = updateModel(t, m, m.fetchRepos()())
-	m, _ = pressSpecial(m, tea.KeyEnter)
-
-	assert.NotContains(t, m.activeRepoFilter, filepath.ToSlash(unrelated))
 }

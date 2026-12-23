@@ -515,21 +515,22 @@ func (m model) handleReposMsg(
 		}
 	}
 	// Auto-expand repo to branches when opened via 'b' key
-	if m.filterBranchMode && len(m.filterTree) > 0 {
-		targetIdx := 0
-		if len(m.activeRepoFilter) > 0 {
-			for i, node := range m.filterTree {
-				// Clearing the branch constraint can add paths to the group.
-				if !slices.ContainsFunc(m.activeRepoFilter, func(path string) bool {
-					return !slices.Contains(node.rootPaths, path)
-				}) {
-					targetIdx = i
-					if len(m.activeRepoFilter) > 1 && len(m.activeRepoFilter) < len(node.rootPaths) {
-						m.filterTree[i].checkoutPaths = m.activeRepoFilter
-					}
-					break
+	if m.filterBranchMode {
+		targetIdx := slices.IndexFunc(m.filterTree, func(node treeFilterNode) bool {
+			for _, path := range m.activeRepoFilter {
+				if !slices.Contains(node.rootPaths, path) {
+					return false
 				}
 			}
+			return true
+		})
+		if targetIdx < 0 {
+			m.filterBranchMode = false
+			m.filterSelectedIdx = 0
+			return m, m.fetchUnloadedBranches()
+		}
+		if len(m.activeRepoFilter) > 0 && len(m.activeRepoFilter) < len(m.filterTree[targetIdx].rootPaths) {
+			m.filterTree[targetIdx].checkoutPaths = m.activeRepoFilter
 		}
 		m.filterTree[targetIdx].loading = true
 		for i, entry := range m.filterFlatList {

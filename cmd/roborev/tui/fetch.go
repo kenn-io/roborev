@@ -514,10 +514,9 @@ func (m model) fetchRepoNames() tea.Cmd {
 }
 
 func (m model) fetchRepos() tea.Cmd {
-	activeBranchFilter := m.activeBranchFilter // Constrain repos by active branch filter
-	if m.filterBranchMode {
-		// The user is changing branch, so the current one must not hide repos.
-		activeBranchFilter = ""
+	var activeBranchFilter string
+	if m.lockedBranchFilter {
+		activeBranchFilter = m.activeBranchFilter
 	}
 
 	return func() tea.Msg {
@@ -557,7 +556,7 @@ func (m model) fetchRepos() tea.Cmd {
 			// Shared counts are optional; keep the repo list if the lookup fails.
 			if history, err := m.loadBranchList(paths); err == nil {
 				count := history.TotalCount
-				if filtered && m.lockedBranchFilter {
+				if filtered {
 					count = 0
 					for _, b := range history.Branches {
 						if b.Name == activeBranchFilter {
