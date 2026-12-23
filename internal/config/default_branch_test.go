@@ -24,5 +24,6 @@ func TestRememberDefaultBranchConfigs(t *testing.T) {
 	other := testutil.NewGitRepo(t)
 	assert.Empty(config.ResolveExcludePatterns(job, other.Path(), nil, ""), "a repository without commits")
 	other.CommitFile(".roborev.toml", "exclude_patterns = [\"other\"]\n", "other")
+	other.WriteFile(".roborev.toml", "exclude_patterns = [\"uncommitted\"]\n")
 	assert.Equal([]string{"other"}, config.ResolveExcludePatterns(job, other.Path(), nil, ""), "a missing default branch is not remembered")
 }
