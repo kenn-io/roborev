@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -36,18 +35,6 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			if cmd.Flags().Changed("until") {
 				query.Until = new(until)
 			}
-			opts, err := storage.ParseExperimentReportOptions(query.Since, query.Until, query.MinSubjects)
-			if err == nil {
-				err = opts.Validate()
-			}
-			switch {
-			case errors.Is(err, storage.ErrExperimentSince), errors.Is(err, storage.ErrExperimentUntil):
-				return validationErr(cmd, fmt.Errorf("--%w, such as 2026-01-02T15:04:05Z", err))
-			case errors.Is(err, storage.ErrExperimentBounds):
-				return validationErr(cmd, fmt.Errorf("--since must not be after --until"))
-			case errors.Is(err, storage.ErrExperimentMinimum):
-				return validationErr(cmd, fmt.Errorf("--min-subjects must be a positive integer"))
-			}
 			if err := ensureDaemon(); err != nil {
 				return fmt.Errorf("daemon not running: %w", err)
 			}
@@ -67,10 +54,20 @@ Comparisons are exploratory and unadjusted; no overall winner is declared.`,
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				var problem generated.ErrorModel
-				if json.UnmarshalRead(resp.Body, &problem) == nil && problem.Detail != nil && strings.TrimSpace(*problem.Detail) != "" {
-					return fmt.Errorf("daemon returned %s: %s", resp.Status, *problem.Detail)
+				err := fmt.Errorf("daemon returned %s", resp.Status)
+				if json.UnmarshalRead(resp.Body, &problem) == nil {
+					detail := problem.Detail
+					if resp.StatusCode == http.StatusBadRequest && len(problem.Errors) > 0 && problem.Errors[0].Message != nil {
+						detail = problem.Errors[0].Message
+					}
+					if detail != nil && strings.TrimSpace(*detail) != "" {
+						err = fmt.Errorf("%w: %s", err, *detail)
+					}
 				}
-				return fmt.Errorf("daemon returned %s", resp.Status)
+				if resp.StatusCode == http.StatusBadRequest {
+					return validationErr(cmd, err)
+				}
+				return err
 			}
 			var report storage.ExperimentReport
 			if err := json.UnmarshalRead(resp.Body, &report); err != nil {

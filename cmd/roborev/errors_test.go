@@ -256,10 +256,6 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 		{[]string{"export", "reviews", "--profile", "invalid"}, 4, "roborev export reviews --help"},
 		{[]string{"export", "reviews", "--cursor", "opaque", "--since", "2026-01-01"}, 2, "roborev export reviews --help"},
 		{[]string{"init", "--no-daemon"}, 4, "git init"},
-		{[]string{"report", "experiment", "x-v1", "--since", "2026-01-01"}, 4, "--since must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"},
-		{[]string{"report", "experiment", "x-v1", "--until="}, 4, "--until must be an RFC3339 timestamp, such as 2026-01-02T15:04:05Z"},
-		{[]string{"report", "experiment", "x-v1", "--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}, 4, "--since must not be after --until"},
-		{[]string{"report", "experiment", "x-v1", "--min-subjects", "0"}, 4, "--min-subjects must be a positive integer"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			root := newRootCmd()
@@ -271,6 +267,37 @@ func TestCLIInvalidValuesAndRecovery(t *testing.T) {
 			assert.Empty(t, out.String())
 			assert.Contains(t, stderr.String(), tc.hint)
 			assert.Contains(t, stderr.String(), "hint:")
+		})
+	}
+}
+
+func TestCLIExperimentReportErrors(t *testing.T) {
+	isolateCLIErrorGlobals(t)
+	testenv.SetDataDir(t)
+	server := daemon.NewServer(testutil.OpenTestDB(t), config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		args    []string
+		message string
+	}{
+		{[]string{"--since", "2026-01-01"}, "since must be an RFC3339 timestamp"},
+		{[]string{"--until="}, "until must be an RFC3339 timestamp"},
+		{[]string{"--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}, "since must not be after until"},
+		{[]string{"--min-subjects", "0"}, "min_subjects must be a positive integer"},
+		{[]string{"--json", "--since", "2026-01-01"}, `"validation"`},
+		{[]string{"--json", "--min-subjects", "0"}, `"validation"`},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			root := newRootCmd()
+			var out, stderr strings.Builder
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			args := append([]string{"--server", srv.URL, "report", "experiment", "x-v1"}, tc.args...)
+			assert.Equal(t, 4, executeCLI(root, args))
+			assert.Empty(t, out.String())
+			assert.Contains(t, stderr.String(), tc.message)
 		})
 	}
 }
@@ -382,8 +409,6 @@ func TestCLIInputErrorsJSON(t *testing.T) {
 		{[]string{"report", "summary", "--json", "--by", "member"}, 2, "usage"},
 		{[]string{"report", "summary", "--json", "--findings", "--by", "bogus"}, 4, "validation"},
 		{[]string{"report", "summary", "--json", "--findings", "--min-samples", "0"}, 4, "validation"},
-		{[]string{"report", "experiment", "x-v1", "--json", "--since", "2026-01-01"}, 4, "validation"},
-		{[]string{"report", "experiment", "x-v1", "--json", "--min-subjects", "0"}, 4, "validation"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			root := newRootCmd()

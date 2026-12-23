@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -24,17 +26,25 @@ type GetExperimentReportInput struct {
 func (input *GetExperimentReportInput) Resolve(ctx huma.Context) []error {
 	u := ctx.URL()
 	query := u.Query()
-	param := func(name string) *string {
-		if !query.Has(name) {
-			return nil
+	for _, bound := range []struct {
+		name string
+		dest **time.Time
+	}{{"since", &input.options.Since}, {"until", &input.options.Until}} {
+		if query.Has(bound.name) {
+			parsed, err := time.Parse(time.RFC3339, query.Get(bound.name))
+			if err != nil {
+				return []error{huma.Error400BadRequest(bound.name + " must be an RFC3339 timestamp")}
+			}
+			*bound.dest = new(parsed.UTC())
 		}
-		return new(query.Get(name))
 	}
-	opts, err := storage.ParseExperimentReportOptions(param("since"), param("until"), param("min_subjects"))
-	if err != nil {
-		return []error{huma.Error400BadRequest(err.Error())}
+	if query.Has("min_subjects") {
+		minimum, err := strconv.Atoi(query.Get("min_subjects"))
+		if err != nil || minimum <= 0 {
+			return []error{huma.Error400BadRequest("min_subjects must be a positive integer")}
+		}
+		input.options.MinSubjects = minimum
 	}
-	input.options = opts
 	return nil
 }
 
@@ -46,7 +56,7 @@ func (s *Server) humaGetExperimentReport(ctx context.Context, input *GetExperime
 	report, err := s.db.GetExperimentReport(ctx, input.ID, input.options)
 	switch {
 	case errors.Is(err, storage.ErrInvalidExperimentReportOptions):
-		return nil, huma.Error400BadRequest(storage.ErrExperimentBounds.Error())
+		return nil, huma.Error400BadRequest("since must not be after until")
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, huma.Error404NotFound("experiment not found")
 	case err != nil:
