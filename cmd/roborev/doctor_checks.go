@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -76,6 +77,9 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 	env.ping, env.pingErr = d.Ping()
 	if env.pingErr == nil {
 		env.daemonAgents, env.daemonAgentsErr = d.Agents(ctx, repoPath, doctorAgentNames(env))
+		if errors.Is(env.daemonAgentsErr, daemon.ErrDaemonAccessDenied) {
+			env.pingErr = env.daemonAgentsErr
+		}
 	}
 	return env
 }

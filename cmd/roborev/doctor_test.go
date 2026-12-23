@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"net"
@@ -808,6 +809,19 @@ hook_review_panel = "guard"
 	got := findDoctorCheck(t, checkDoctorGuidelines(env), "repo.guidelines")
 	assert.Equal(t, doctorFail, got.Status)
 	assert.Contains(t, got.Details, `experiments.try-guard: review.hook_review_panel = "guard" includes a security reviewer`)
+}
+
+func TestDoctorDaemonRefusedKey(t *testing.T) {
+	daemonFromHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	env := loadDoctorEnv(t.Context(), "", newDoctorDaemon(getDaemonEndpoint()))
+	checks := checkDoctorDaemon(env)
+	require.Len(t, checks, 1)
+	assert.Contains(t, checks[0].Summary, "refused the key")
+	assert.Contains(t, checks[0].Fix, "auth_key")
+	assert.NotContains(t, checks[0].Fix, "restart")
+	assert.NotContains(t, strings.Join(checks[0].Details, " "), "unmapped client error")
+	env.pingErr = &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
+	assert.NotContains(t, checkDoctorDaemon(env)[0].Summary, "refused the key")
 }
 
 func TestDoctorDaemonClientConfig(t *testing.T) {
