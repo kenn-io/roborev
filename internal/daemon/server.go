@@ -4725,7 +4725,11 @@ func (s *Server) humaJobLog(
 		if input.Raw {
 			f, err := os.Open(JobLogPath(jobID))
 			if err != nil {
-				writeHumaJSON(hctx, http.StatusNotFound, ErrorResponse{Error: "no log file for this job"})
+				if errors.Is(err, os.ErrNotExist) {
+					writeHumaJSON(hctx, http.StatusNotFound, ErrorResponse{Error: "no log file for this job"})
+				} else {
+					writeHumaJSON(hctx, http.StatusInternalServerError, ErrorResponse{Error: "open log file"})
+				}
 				return
 			}
 			defer f.Close()

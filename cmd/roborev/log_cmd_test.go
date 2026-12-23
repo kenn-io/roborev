@@ -18,9 +18,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/streamfmt"
+	"go.kenn.io/roborev/internal/testutil"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 )
 
@@ -348,6 +350,27 @@ func TestLogCommandCancelsFormattedDownload(t *testing.T) {
 		command.SilenceUsage = true
 		require.ErrorIs(t, command.Execute(), context.DeadlineExceeded)
 	})
+}
+
+func TestLogCmd_UnreadableRaw(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	require.NoError(t, os.MkdirAll(daemon.JobLogDir(), 0o700))
+	path := daemon.JobLogPath(42)
+	require.NoError(t, os.WriteFile(path, []byte("log"), 0))
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		t.Skip("file permissions don't restrict reads here")
+	}
+	server := daemon.NewServer(testutil.OpenTestDB(t), config.DefaultConfig(), "")
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+	patchServerAddr(t, srv.URL)
+	cmd := logCmd()
+	cmd.SetArgs([]string{"--raw", "42"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "500 Internal Server Error")
+	assert.NotContains(t, err.Error(), "--raw")
 }
 
 func TestLogCmd_MissingRaw(t *testing.T) {
