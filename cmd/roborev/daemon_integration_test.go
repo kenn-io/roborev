@@ -96,6 +96,13 @@ func TestDaemonRunStartsAndShutdownsCleanly(t *testing.T) {
 		}, "daemon did not create runtime file or is not responding (myPID=%d, found %d runtimes)", myPID, len(runtimes))
 	}
 
+	// CI starts disabled in the minimal config. Enable it without restarting.
+	assert.NoError(t, os.WriteFile(configPath, []byte("max_workers = 1\n[ci]\nenabled = true\n"), 0o644))
+	assert.True(t, waitFor(t, 5*time.Second, func() bool {
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(dbPath), "daemon.log"))
+		return err == nil && bytes.Contains(data, []byte("CI poller started on reload"))
+	}), "daemon never started the CI poller after enabling CI")
+
 	// Trigger shutdown via context cancellation instead of sending OS signal
 	cancel()
 
