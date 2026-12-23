@@ -1788,8 +1788,14 @@ min_severity = "medium"
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `review_types` | array | `["security"]` | Review types to run |
+| `reviews` | table | | Review types per agent. Overrides `agents` and `review_types`. See [Granular Review Matrix](#granular-review-matrix). |
 | `reasoning` | string | `"thorough"` | Reasoning level |
 | `min_severity` | string | `"low"` | Lowest severity that fails the review; lower findings remain in stored reviews but are hidden in PR comments |
+
+Generated workflows pass `--agent`, so only the agents they name run. Each runs
+its types from `[ci.reviews]`, or every type in the table if it has none there.
+See [`roborev ci review`](/docs/commands/#ci-review) for how the flags combine
+with the config.
 
 ### Manual Workflow Setup
 

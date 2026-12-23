@@ -1755,8 +1755,8 @@ roborev ci review --comment                  # Post results as PR/MR comment
 | `--gl-repo <group/project>` | GitLab project path, subgroups allowed (default: `CI_MERGE_REQUEST_PROJECT_PATH`, then `CI_PROJECT_PATH`); mutually exclusive with `--gh-repo` |
 | `--gl-host <url>` | GitLab server URL or hostname; selects GitLab (default: `CI_SERVER_URL`, then `GITLAB_HOST`/`GL_HOST`); hardcode it in the job script when `GITLAB_TOKEN` is protected; mutually exclusive with `--gh-repo` |
 | `--pr <number>` | PR number / GitLab MR IID (default: `GITHUB_EVENT_PATH` or `CI_MERGE_REQUEST_IID`) |
-| `--agent <names>` | Agents to use (comma-separated, default: auto-detect) |
-| `--review-types <types>` | Review types to run (comma-separated: `security`, `design`, `lookahead`, `test-value`, `exhaustive`, `default`) |
+| `--agent <names>` | Agents to use (comma-separated, default: `[ci]` config, then auto-detect) |
+| `--review-types <types>` | Review types to run (comma-separated: `security`, `design`, `lookahead`, `test-value`, `exhaustive`, `default`; default: `[ci]` config, then `security`) |
 | `--reasoning <level>` | Legacy (`fast`/`standard`/`thorough`/`maximum`) or exact (`low`/`medium`/`high`/`xhigh`/`max`) reasoning |
 | `--min-severity <level>` | Lowest severity that fails the combined review (`low`/`medium`/`high`/`critical`); lower findings are still reported |
 | `--upsert-comments` | Update the previous roborev comment instead of adding one (overrides `[ci] upsert_comments`) |
@@ -1768,6 +1768,16 @@ where you want review results as part of the build, not as a background service.
 Refs such as `HEAD~3..HEAD` resolve to commit SHAs before the agents start.
 Prompts, finding location checks, synthesis, and the final comment use those
 same commits even if a branch moves during the review.
+
+Without flags, `ci review` runs the agents and review types from the `[ci]`
+config, including a `[ci.reviews]` table. With only `--agent`, each agent runs
+the types the config gives it. An agent with no types in the table, whether
+unlisted or set to `[]`, runs every type in the table; to skip an agent, leave
+it out of `--agent`. With `--review-types`, every agent runs the types you name.
+The agents come from `--agent`, or else from `[ci] agents` or auto-detection,
+not from the table. If the config lists no reviews, as with an empty
+`[ci.reviews]` table in the repo, `ci review` skips the review and exits `0`
+unless you pass `--review-types`.
 
 With `--comment`, roborev calls the forge only when at least one completed agent
 produced substantive review output. Empty responses and roborev's empty-output
