@@ -2,7 +2,7 @@
 # Runs inside the Docker container. Drives tmux + freeze to produce SVG screenshots.
 set -euo pipefail
 
-OUTPUT_DIR="${1:-/output}"
+OUTPUT_DIR="${1:-/tmp/output}"
 FREEZE_CFG="/screenshots/freeze.json"
 SESSION="rr"
 CAPTURED=0
@@ -223,7 +223,7 @@ fi
 ROBOREV_SCREENSHOT_ORIGIN="http://127.0.0.1:7374" \
 ROBOREV_SCREENSHOT_SETUP_ORIGIN="http://127.0.0.1:7376" \
 SCREENSHOT_DIR="$OUTPUT_DIR" \
-npx playwright test --config /screenshots/playwright.config.ts --reporter=list
+npx playwright test --config /screenshots/playwright.config.ts --output /tmp/test-results --reporter=list
 CAPTURED=$((CAPTURED + 3))
 
 # Cleanup
