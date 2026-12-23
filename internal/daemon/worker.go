@@ -2149,7 +2149,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		if verdict == storage.VerdictUnknown {
 			verdict = storage.ParseVerdict(output)
 		}
-		wp.autoClosePassingReview(workerID, job, verdict)
+		closed := wp.autoClosePassingReview(workerID, job, verdict)
 
 		if tokenUsage != nil {
 			wp.storeTokenUsageForSession(workerID, job, *tokenUsage)
@@ -2177,7 +2177,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 		// Broadcast completion event
 		eventVerdict := string(verdict)
-		if job.Source == storage.JobSourceRebuttal {
+		if job.IsTaskJob() || job.Source == storage.JobSourceRebuttal {
 			eventVerdict = ""
 		}
 		event := eventForJob("review.completed", job, job.ID)
@@ -2185,7 +2185,7 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		event.Verdict = eventVerdict
 		event.Findings = output
 		event.WorktreePath = eventWorktreePath
-		wp.broadcaster.Broadcast(event)
+		wp.broadcastReviewCompletion(job, event, closed)
 	})
 	if completed && jobEligibleForArchive && rubricArchiveSkipReason != "" {
 		log.Printf("rubric archive for job %d skipped: %s", job.ID, rubricArchiveSkipReason)
@@ -2310,12 +2310,12 @@ func (wp *WorkerPool) failJobAndInvalidateBudget(jobID int64, workerID, errorMsg
 
 func (wp *WorkerPool) autoClosePassingReview(
 	workerID string, job *storage.ReviewJob, verdict storage.Verdict,
-) {
+) bool {
 	if !job.IsReviewJob() && !job.IsSynthesisJob() {
-		return
+		return false
 	}
 	if verdict != "P" {
-		return
+		return false
 	}
 	cfg := wp.cfgGetter.Config()
 	autoClose := cfg.AutoClosePassingReviews
@@ -2323,10 +2323,22 @@ func (wp *WorkerPool) autoClosePassingReview(
 		autoClose = config.ResolveAutoClosePassingReviews(job.RepoPath, cfg)
 	}
 	if !autoClose {
-		return
+		return false
 	}
 	if err := wp.db.MarkReviewClosedByJobID(job.ID, true); err != nil {
 		log.Printf("[%s] Warning: auto-close passing review for job %d: %v", workerID, job.ID, err)
+		return false
+	}
+	return true
+}
+
+func (wp *WorkerPool) broadcastReviewCompletion(job *storage.ReviewJob, event Event, closed bool) {
+	wp.broadcaster.Broadcast(event)
+	if closed {
+		closedEvent := eventForJob(jobEventType(job, "closed"), job, job.ID)
+		closedEvent.Agent = event.Agent
+		closedEvent.WorktreePath = event.WorktreePath
+		wp.broadcaster.Broadcast(closedEvent)
 	}
 }
 

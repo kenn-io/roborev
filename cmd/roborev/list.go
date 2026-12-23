@@ -59,7 +59,7 @@ Examples:
 			if status.count > 1 {
 				return usageErr(cmd, fmt.Errorf("--status accepts one status; pass it once"))
 			}
-			if status.value != "" && !storage.JobStatus(status.value).Valid() {
+			if status.count > 0 && !storage.JobStatus(status.value).Valid() {
 				return validationErr(cmd, fmt.Errorf("unknown --status %q; use one of %s",
 					status.value, strings.Join(storage.JobStatusNames(), ", ")))
 			}

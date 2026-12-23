@@ -459,6 +459,7 @@ func TestRunLabelFlag(t *testing.T) {
 	}{
 		{name: "no label defaults to run", label: "", expectedRef: "run"},
 		{name: "custom label is used", label: "my-task", expectedRef: "my-task"},
+		{name: "invalid UTF-8 in label", label: "caf\xe9", expectedRef: "caf�"},
 		{name: "analyze label", label: "analyze", expectedRef: "analyze"},
 	}
 

@@ -367,6 +367,91 @@ func TestRefineHistoryWithoutPlan(t *testing.T) {
 	a.Empty(repo.Run("status", "--porcelain"))
 }
 
+func TestRefineAppliesCommittedFix(t *testing.T) {
+	for _, mode := range []string{"detached", "branch", "amend"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			base := repo.HeadSHA()
+			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+			d := newRefineHistoryDaemon(t, initial)
+			const fixed = "package source\n// Fixed cancellation\n"
+			err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+				NameStr: "refine-committed-fix-test",
+				ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+					require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte(fixed), 0o600))
+					if mode == "branch" {
+						repo.Run("-C", path, "checkout", "-b", "agent-fix")
+					}
+					args := []string{"-C", path, "commit", "-am", "Fix cancellation"}
+					if mode == "amend" {
+						args = append(args, "--amend")
+					}
+					repo.Run(args...)
+					return "Fixed cancellation", nil
+				},
+			})
+			require.ErrorContains(t, err, "max iterations")
+			assert.Equal(t, strings.TrimSpace(fixed), repo.Run("show", "HEAD:next.go"))
+			assert.True(t, d.reviews[7].Closed)
+			require.Len(t, d.posted[7], 1)
+			assert.Contains(t, d.posted[7][0].Response, "Created commit")
+		})
+	}
+}
+
+func TestRefineIgnoresExistingCheckout(t *testing.T) {
+	for _, mode := range []string{"older", "ahead", "branch"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+			base := repo.HeadSHA()
+			initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+			target := base
+			if mode != "older" {
+				repo.Run("checkout", "-b", "existing")
+				target = repo.CommitFile("other.txt", "unrelated", "Other work")
+				repo.Run("checkout", "-")
+				if mode == "branch" {
+					target = "existing"
+				}
+			}
+			d := newRefineHistoryDaemon(t, initial)
+			err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+				NameStr: "refine-older-checkout-test",
+				ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+					repo.Run("-C", path, "checkout", target)
+					return "Inspected existing revision", nil
+				},
+			})
+			require.ErrorContains(t, err, "max iterations")
+			assert.Equal(t, initial, repo.HeadSHA())
+			assert.Empty(t, repo.Run("status", "--porcelain"))
+			assert.False(t, d.reviews[7].Closed)
+			require.Len(t, d.posted[7], 1)
+			assert.Contains(t, d.posted[7][0].Response, "No changes made")
+		})
+	}
+}
+
+func TestRefineKeepsCommittedIgnoredFile(t *testing.T) {
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
+	base := repo.HeadSHA()
+	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+	newRefineHistoryDaemon(t, initial)
+	err := runRefineHistoryTest(t, repo, base, 1, &agent.FakeAgent{
+		NameStr: "refine-ignored-file-test",
+		ReviewFn: func(_ context.Context, path, _, _ string, _ io.Writer) (string, error) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, ".gitignore"), []byte("*.out\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(path, "expected.out"), []byte("fixed\n"), 0o600))
+			repo.Run("-C", path, "add", "-f", ".gitignore", "expected.out")
+			repo.Run("-C", path, "commit", "-m", "Add expected output")
+			return "Added expected output", nil
+		},
+	})
+	require.ErrorContains(t, err, "max iterations")
+	assert.Equal(t, "*.out", repo.Run("show", "HEAD:.gitignore"))
+	assert.Equal(t, "fixed", repo.Run("show", "HEAD:expected.out"))
+}
+
 func TestRefineNoChangePreservesOutput(t *testing.T) {
 	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 	base := repo.HeadSHA()

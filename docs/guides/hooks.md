@@ -111,10 +111,10 @@ type = "beads"
 | Event | When it fires |
 |-------|--------------|
 | `review.started` | A review job starts processing |
-| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail) |
+| `review.completed` | A review finishes successfully (verdict is `P` for pass or `F` for fail; empty for task jobs such as `roborev run`, `analyze`, and `insights`) |
 | `review.failed` | A review job fails after exhausting retries (agent error, timeout, etc.) |
 | `review.canceled` | A queued or running review is canceled |
-| `review.closed` | A review is marked closed |
+| `review.closed` | A review is marked closed, by you or by [`auto_close_passing_reviews`](/docs/configuration/#auto-close-passing-reviews) |
 | `review.reopened` | A closed review is reopened |
 | `review.commented` | A comment is added to a job or commit |
 | `review.*` | Wildcard: matches any `review.` event |
@@ -126,6 +126,13 @@ errored out). For terminal notifications only, configure separate
 canceled, closed, reopened, and commented events, which is useful for webhooks
 and built-ins that ignore irrelevant event types internally. The stream-only
 `review.updated` event does not invoke hooks.
+
+When `auto_close_passing_reviews` closes a passing review, `review.closed` fires
+right after `review.completed`. The two hooks run concurrently, so the
+`review.closed` hook can finish first. If your hook mirrors review state
+elsewhere, don't rely on the order hooks finish in: run
+`roborev show --job {job_id} --json` and read the review's current `closed`
+value.
 
 When panel members produce no usable output, the synthesis parent fails without
 running an agent. Its terminal event still updates CI and stream subscribers,
@@ -197,7 +204,7 @@ command = 'echo "{error}"'
 | `{sha}` | Commit SHA or git ref | Always |
 | `{agent}` | Agent that ran the review (e.g., `codex`, `claude-code`) | Always |
 | `{rubric_sha256}` | Full SHA-256 digest of the rendered custom review rubric (empty for built-in types, supplied prompts, and synthesis) | Custom review types |
-| `{verdict}` | `P` (pass) or `F` (fail) | `review.completed` only |
+| `{verdict}` | `P` (pass) or `F` (fail); empty for task jobs | `review.completed` only |
 | `{findings}` | Full review output from the agent | `review.completed` only |
 | `{error}` | Error message describing why the job failed | `review.failed` only |
 
@@ -229,6 +236,10 @@ What the `type = "beads"` hook does for each event:
 | `review.failed` | n/a | Creates a **priority-1** issue: "Review failed for \{repo\} (\{sha\}): run roborev show \{job_id\}" |
 | `review.completed` | `F` (fail) | Creates a **priority-2** issue: "Review findings for \{repo\} (\{sha\}): roborev show \{job_id\} / one-shot fix with roborev fix \{job_id\}" |
 | `review.completed` | `P` (pass) | No action |
+
+A panel review creates at most one issue, for the combined result, even when
+every reviewer fails. When you review a range of commits, the issue title names
+the last commit in the range.
 
 The hook runs in the repo's working directory so `bd` finds the correct
 `.beads/` database. Issue titles include the compatible `roborev show` spelling
@@ -453,13 +464,14 @@ command = "test {verdict} = F && notify-send roborev 'Findings in {repo_name}'"
 # Run different scripts based on verdict
 [[hooks]]
 event = "review.completed"
-command = "test {verdict} = P && ~/hooks/on-pass.sh {job_id} || ~/hooks/on-fail.sh {job_id}"
+command = "case {verdict} in P) ~/hooks/on-pass.sh {job_id};; F) ~/hooks/on-fail.sh {job_id};; esac"
 ```
 
 ## Behavior
 
-- Hooks run **asynchronously** from an ordered queue without dropping review
-    bursts and never block the review pipeline
+- Hooks run **asynchronously** without dropping review bursts and never block
+    the review pipeline
+- Hooks run concurrently, so they may start and finish in any order
 - Hook errors are **logged** to the daemon log but never cause a review to fail
 - Each hook's working directory is set to the **repo path**, so repo-relative
     commands work

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json/jsontext"
@@ -8,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -346,6 +349,9 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 
 	pageLimit := opts.Limit
 	page := ExportReviewsPage{Reviews: []ExportReview{}}
+	var units []experimentUnit
+	// Synthesis reviews by panel run, as indexes into page.Reviews.
+	syntheses := make(map[uuid.UUID][]int)
 	for rows.Next() {
 		row, err := scanExportReviewRow(rows)
 		if err != nil {
@@ -355,21 +361,37 @@ func (db *DB) ExportReviews(opts ExportReviewsOptions) (ExportReviewsPage, error
 			page.Truncated = true
 			break
 		}
-		review := row.toExportReview(opts.Profile, machineID)
-		review.Experiments, err = db.GetExperimentAssignmentsForJobUUID(row.jobUUID)
-		if err != nil {
-			return ExportReviewsPage{}, err
-		}
 		if row.panelRole.String == PanelRoleSynthesis && row.panelRunUUID.Valid {
-			review.Subagents, err = db.exportSubagents(row.panelRunUUID.V, opts.Profile)
-			if err != nil {
-				return ExportReviewsPage{}, err
-			}
+			syntheses[row.panelRunUUID.V] = append(syntheses[row.panelRunUUID.V], len(page.Reviews))
 		}
-		page.Reviews = append(page.Reviews, review)
+		units = append(units, jobExperimentUnit(row.jobUUID, row.panelRunUUID))
+		page.Reviews = append(page.Reviews, row.toExportReview(opts.Profile, machineID))
 	}
 	if err := rows.Err(); err != nil {
 		return ExportReviewsPage{}, err
+	}
+	// Release the page's connection and WAL snapshot before the next queries.
+	if err := rows.Close(); err != nil {
+		return ExportReviewsPage{}, err
+	}
+
+	// ExportReviews takes no caller context yet.
+	ctx := context.Background()
+	assignments, err := experimentAssignmentsByUnit(ctx, db, units)
+	if err != nil {
+		return ExportReviewsPage{}, err
+	}
+	for i, unit := range units {
+		page.Reviews[i].Experiments = assignments[unit]
+	}
+	subagents, err := db.exportSubagents(ctx, slices.Collect(maps.Keys(syntheses)), opts.Profile)
+	if err != nil {
+		return ExportReviewsPage{}, err
+	}
+	for run, members := range subagents {
+		for _, i := range syntheses[run] {
+			page.Reviews[i].Subagents = members
+		}
 	}
 	if len(page.Reviews) > 0 {
 		last := page.Reviews[len(page.Reviews)-1]
@@ -584,31 +606,42 @@ func (row exportReviewRow) exportCommitSHA() string {
 	}
 }
 
-func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]ExportSubagent, error) {
+// exportSubagents returns the completed members of each panel run in member
+// order. Runs without one have no entry.
+func (db *DB) exportSubagents(ctx context.Context, panelRuns []uuid.UUID, profile ExportProfile) (map[uuid.UUID][]ExportSubagent, error) {
+	if len(panelRuns) == 0 {
+		return nil, nil
+	}
+	list, err := json.Marshal(panelRuns)
+	if err != nil {
+		return nil, err
+	}
 	outputExpr := "NULL"
 	if profile == ExportProfileContent {
 		outputExpr = "rv.structured_output"
 	}
-	rows, err := db.Query(`
-		SELECT rv.uuid, rv.verdict_bool, rv.created_at, `+outputExpr+`,
+	// Unary + keeps the status index, which holds every finished job, from
+	// displacing the panel index.
+	rows, err := db.QueryContext(ctx, `
+		SELECT j.panel_run_uuid, rv.uuid, rv.verdict_bool, rv.created_at, `+outputExpr+`,
 		       j.agent, j.model, j.review_type, j.panel_member_name, j.started_at, j.finished_at,
 		       j.token_usage, j.resume_source_job_uuid, j.non_voting
 		FROM review_jobs j
 		JOIN reviews rv ON rv.job_id = j.id
-		WHERE j.panel_run_uuid = ?
+		WHERE j.panel_run_uuid IN (SELECT value FROM json_each(?))
 		  AND j.panel_role = 'member'
-		  AND j.status = 'done'
+		  AND +j.status = 'done'
 		  AND `+exportReviewHasVerdictExpr+`
-		ORDER BY j.panel_member_index ASC, j.id ASC
-	`, panelRunUUID)
+		ORDER BY j.panel_run_uuid ASC, j.panel_member_index ASC, j.id ASC
+	`, string(list))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := []ExportSubagent{}
+	out := make(map[uuid.UUID][]ExportSubagent)
 	for rows.Next() {
-		var reviewID uuid.UUID
+		var panelRun, reviewID uuid.UUID
 		var verdictBool sql.NullInt64
 		var completedAt string
 		var output sql.NullString
@@ -621,7 +654,7 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 		var tokenUsage sql.NullString
 		var resumeSource sql.Null[uuid.UUID]
 		var nonVoting bool
-		if err := rows.Scan(&reviewID, &verdictBool, &completedAt, &output,
+		if err := rows.Scan(&panelRun, &reviewID, &verdictBool, &completedAt, &output,
 			&agentName, &model, &reviewType, &memberName, &startedAt,
 			&finishedAt, &tokenUsage, &resumeSource, &nonVoting); err != nil {
 			return nil, err
@@ -653,7 +686,7 @@ func (db *DB) exportSubagents(panelRunUUID uuid.UUID, profile ExportProfile) ([]
 			sub.Content = new(doc.Markdown(""))
 			sub.Document = &ExportDocument{Document: doc}
 		}
-		out = append(out, sub)
+		out[panelRun] = append(out[panelRun], sub)
 	}
 	return out, rows.Err()
 }

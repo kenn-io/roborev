@@ -720,7 +720,7 @@ func TestBuildCommitPrompt(t *testing.T) {
 		Description: "Find code duplication",
 	}
 
-	prompt := buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{})
+	prompt := buildCommitPromptWithMetadata(analysisType, config.FixCommitMetadata{}, "")
 
 	// Should mention the analysis type
 	assert.Contains(t, prompt, "duplication", "prompt should reference the analysis type")
@@ -742,7 +742,7 @@ func TestBuildCommitPromptWithCommitMetadata(t *testing.T) {
 		CoAuthors: []string{"Reviewer One <one@example.com>"},
 	}
 
-	prompt := buildCommitPromptWithMetadata(analysisType, metadata)
+	prompt := buildCommitPromptWithMetadata(analysisType, metadata, "")
 
 	assert.Contains(t, prompt, "## Commit Metadata")
 	assert.Contains(t, prompt, "Use this commit author: `Fix Author <fix-author@example.com>`")
@@ -866,12 +866,6 @@ func TestEnqueueAnalysisJob(t *testing.T) {
 			assert.Equal(t, int64(42), job.ID, "job.ID")
 		})
 	}
-}
-
-func TestEnqueueAnalysisJobInvalidPath(t *testing.T) {
-	_, err := enqueueAnalysisJob(t.Context(), mustParseEndpoint(t, "http://127.0.0.1:1"), "/repo", "prompt", "", "refactor", []string{"bad\xff.go"}, analyzeOptions{agentName: "test"})
-	require.ErrorContains(t, err, "UTF-8")
-	assert.ErrorContains(t, err, `bad\xff.go`)
 }
 
 func TestEnqueueAnalysisJobRecordsMetadata(t *testing.T) {
@@ -1336,6 +1330,27 @@ func TestAnalyzeBranchFlagValidation(t *testing.T) {
 }
 
 func TestAnalyzeJSONOutput(t *testing.T) {
+	t.Run("invalid UTF-8 filename", func(t *testing.T) {
+		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
+		ep := mustParseEndpoint(t, ts.URL)
+		files := map[string]string{"b\xff\xfe.go": "package b"}
+		for _, perFile := range []bool{false, true} {
+			run := runSingleAnalysis
+			if perFile {
+				run = runPerFileAnalysis
+			}
+			cmd, output := newTestCmd(t)
+			require.NoError(t, run(t.Context(), cmd, ep, t.TempDir(), analyze.GetType("refactor"), files, analyzeOptions{jsonOutput: true}, config.DefaultMaxPromptSize))
+			var result AnalyzeResult
+			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
+			assert.Equal(t, []string{"b�.go"}, result.Files)
+			if perFile {
+				require.Len(t, result.Jobs, 1)
+				assert.Equal(t, "b�.go", result.Jobs[0].File)
+			}
+		}
+	})
+
 	t.Run("single analysis JSON output", func(t *testing.T) {
 		ts, _ := newMockServer(t, MockServerOpts{Agent: "test-agent"})
 
@@ -1398,4 +1413,23 @@ func assertFilesExist(t *testing.T, files map[string]string, wantKeys []string) 
 		nativeKey := filepath.FromSlash(key)
 		require.Contains(t, files, nativeKey, "missing expected file %q, got keys: %v", nativeKey, testutil.MapKeys(files))
 	}
+}
+
+func TestEnqueueAnalysisJobInvalidUTF8(t *testing.T) {
+	ts, _ := newMockServer(t, MockServerOpts{
+		OnEnqueue: func(w http.ResponseWriter, r *http.Request) {
+			var req daemon.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.Equal(t, "caf�", req.CustomPrompt)
+			assert.Equal(t, []string{"b�.go"}, req.AnalysisFiles)
+			assert.Empty(t, req.AnalysisCommitSHA)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(storage.ReviewJob{ID: 42})
+		},
+	})
+	ep := mustParseEndpoint(t, ts.URL)
+	_, err := enqueueAnalysisJob(t.Context(), ep, "/repo", "caf\xe9", "", "refactor", []string{"b\xe9.go"}, analyzeOptions{agentName: "test", analysisCommitSHA: "head-sha"})
+	require.NoError(t, err)
+	_, err = enqueueAnalysisJob(t.Context(), ep, "/repo", "prompt", "", "refactor", nil, analyzeOptions{agentName: "test", branch: "caf\xe9"})
+	require.ErrorContains(t, err, "encode enqueue request")
 }

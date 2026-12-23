@@ -34,7 +34,7 @@ func TestRefinePlanFlags(t *testing.T) {
 }
 
 func TestRefinePlanOnlySnapshot(t *testing.T) {
-	for _, mode := range []string{"failed", "stop-on-stall", "range", "three-dot-range", "passing", "pending", "all-branches", "all-branches-range", "rewritten-branch", "outside-range", "missing-branch", "renamed-branch", "other-branch", "merged-branch"} {
+	for _, mode := range []string{"failed", "backup", "stop-on-stall", "range", "three-dot-range", "passing", "pending", "all-branches", "all-branches-range", "rewritten-branch", "outside-range", "missing-branch", "renamed-branch", "other-branch", "merged-branch"} {
 		t.Run(mode, func(t *testing.T) {
 			repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n"})
 			base := repo.HeadSHA()
@@ -103,13 +103,20 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 				WithHandler("/api/jobs", func(w http.ResponseWriter, r *http.Request) {
 					queries++
 					jobs := []storage.ReviewJob{{ID: 7, Status: status, Agent: "test", JobType: storage.JobTypeReview, GitRef: ref, Branch: branch, Verdict: &verdict}}
+					if mode == "backup" {
+						other := jobs[0]
+						other.ID = 8
+						jobs = append(jobs, other)
+					}
 					if filter := r.URL.Query().Get("branch"); filter != "" && filter != branch {
 						jobs = nil
 					}
 					writeJobs(w, jobs)
 				}).
 				WithHandler("/api/review", func(w http.ResponseWriter, r *http.Request) {
-					writeJSON(w, storage.Review{JobID: 7, Output: "High: missing cancellation check"})
+					id, err := strconv.ParseInt(r.URL.Query().Get("job_id"), 10, 64)
+					assert.NoError(t, err)
+					writeJSON(w, storage.Review{JobID: id, Output: "High: missing cancellation check"})
 				}).
 				WithHandler("/api/comments", func(w http.ResponseWriter, r *http.Request) {
 					writeJSON(w, map[string]any{"responses": []storage.Response{}})
@@ -127,6 +134,20 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 			}})
 			t.Cleanup(func() { agent.Unregister(name) })
 			opts := refineOptions{planOnly: true, quiet: true, since: base, agentName: name, allBranches: mode == "all-branches" || mode == "all-branches-range" || mode == "rewritten-branch" || mode == "missing-branch"}
+			if mode == "backup" {
+				setupConfigEnv(t, "refine_backup_agent = \"test\"", "")
+				planner, err := agent.Get(name)
+				require.NoError(t, err)
+				registerTestBackup(t, &agent.FakeAgent{NameStr: "test", ReviewFn: planner.Review})
+				opts.agentName = "refine-plan-primary"
+				primaryCalls := 0
+				agent.RegisterForTest(t, &agent.FakeAgent{NameStr: opts.agentName, ReviewFn: func(context.Context, string, string, string, io.Writer) (string, error) {
+					primaryCalls++
+					assert.Equal(t, 1, primaryCalls)
+					return "", fmt.Errorf("quota exceeded")
+				}})
+				t.Cleanup(func() { assert.Equal(t, 1, primaryCalls) })
+			}
 			if opts.allBranches {
 				opts.since = ""
 			}
@@ -146,6 +167,9 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 			})
 			require.NoError(t, err)
 			expected := 1
+			if mode == "backup" {
+				expected = 2
+			}
 			if mode == "passing" || mode == "pending" || mode == "outside-range" || mode == "rewritten-branch" || mode == "missing-branch" || mode == "other-branch" {
 				expected = 0
 			}
@@ -525,4 +549,37 @@ func TestRefinePlanRetriesAfterPlanningFailureAndKeepsAttemptContext(t *testing.
 		a.NotContains(p, "Ignore cancellation requirements")
 	}
 	a.Empty(repo.Run("status", "--porcelain"))
+}
+
+func TestRefineBackupAgentUsesCleanWorktree(t *testing.T) {
+	originalUnsafe := agent.AllowUnsafeAgents()
+	t.Cleanup(func() { agent.SetAllowUnsafeAgents(originalUnsafe) })
+	repo := newPlanTestRepo(t, map[string]string{"source.go": "package source\n", ".roborev.toml": "refine_backup_agent = \"test\"\n"})
+	base := repo.HeadSHA()
+	initial := repo.CommitFile("next.go", "package source\n", "Add next source")
+	d := newRefineHistoryDaemon(t, initial)
+	var prompts []string
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "refine-primary", ReviewFn: func(_ context.Context, path, _, p string, _ io.Writer) (string, error) {
+		prompts = append(prompts, p)
+		if len(prompts) == 1 {
+			return "Check cancellation", nil
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(path, "partial"), []byte("unfinished"), 0o600))
+		return "", fmt.Errorf("quota exceeded")
+	}})
+	registerTestBackup(t, &agent.FakeAgent{NameStr: "test", ReviewFn: func(_ context.Context, path, _, p string, _ io.Writer) (string, error) {
+		require.Len(t, prompts, 2)
+		assert.Equal(t, prompts[1], p)
+		assert.Contains(t, p, "## Plan\n\nCheck cancellation")
+		assert.NoFileExists(t, filepath.Join(path, "partial"))
+		require.NoError(t, os.WriteFile(filepath.Join(path, "next.go"), []byte("package source\n// fixed\n"), 0o600))
+		return "fixed", nil
+	}})
+	err := runRefine(t.Context(), RunContext{WorkingDir: repo.Dir, PostCommitDelay: time.Millisecond}, refineOptions{plan: true, since: base, agentName: "refine-primary", maxIterations: 1, unsafeFlagChanged: true})
+	require.ErrorContains(t, err, "max iterations")
+	assert.Contains(t, repo.Run("show", "HEAD:next.go"), "// fixed")
+	assert.NoFileExists(t, filepath.Join(repo.Dir, "partial"))
+	require.Len(t, d.posted[7], 2)
+	assert.Equal(t, "roborev-plan", d.posted[7][0].Responder)
+	assert.True(t, d.reviews[7].Closed)
 }

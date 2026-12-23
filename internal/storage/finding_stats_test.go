@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -99,16 +100,73 @@ func TestFindingStatsSyncedRebuttal(t *testing.T) {
 	}
 }
 
-type findingAssessmentQueryCounter struct {
+type findingQueryCounter struct {
 	querier
-	queries int
+	assessments int
+	total       int
 }
 
-func (q *findingAssessmentQueryCounter) Query(query string, args ...any) (*sql.Rows, error) {
+func (q *findingQueryCounter) Query(query string, args ...any) (*sql.Rows, error) {
+	q.total++
 	if strings.Contains(query, "'rebuttal'") {
-		q.queries++
+		q.assessments++
 	}
 	return q.querier.Query(query, args...)
+}
+
+func (q *findingQueryCounter) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	q.total++
+	return q.querier.QueryContext(ctx, query, args...)
+}
+
+func TestFindingStatsQueryCountDoesNotGrowWithReviews(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, "/tmp/outcome-repo")
+	seed := func(experiment, member string) {
+		run := testUUID("run-" + experiment)
+		parent := findingStatsReview(t, db, repo.ID, JobTypeSynthesis, []structuredreview.Finding{})
+		_, err := db.Exec("UPDATE review_jobs SET panel_run_uuid=?,panel_role='synthesis',panel_name='panel' WHERE id=?", run, parent)
+		require.NoError(t, err)
+		execution := findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{})
+		_, err = db.Exec("UPDATE review_jobs SET panel_run_uuid=?,panel_role='member',panel_member_name=? WHERE id=?", run, member, execution)
+		require.NoError(t, err)
+		assignExperiment(t, db, ReviewUnitPanel, run, experiment)
+	}
+	collect := func(group string) (*FindingStats, int) {
+		tx, err := db.Begin()
+		require.NoError(t, err)
+		defer tx.Rollback()
+		q := &findingQueryCounter{querier: tx}
+		stats, err := findingStats(t.Context(), q, SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, group)
+		require.NoError(t, err)
+		return stats, q.total
+	}
+	seed("one", "alpha")
+	_, armQueries := collect("arm")
+	_, memberQueries := collect("member")
+	seed("two", "beta")
+	seed("three", "beta")
+	findingStatsReview(t, db, repo.ID, JobTypeReview, []structuredreview.Finding{})
+
+	stats, queries := collect("arm")
+	assert.Equal(t, armQueries, queries)
+	reviewsByArm := map[string]int{}
+	costByArm := map[string]float64{}
+	for _, row := range stats.Rows {
+		reviewsByArm[row.Key] = row.Reviews
+		costByArm[row.Key] = row.Cost.TotalUSD
+	}
+	assert.Equal(t, map[string]int{"one@hash/experiment": 1, "two@hash/experiment": 1, "three@hash/experiment": 1, "unassigned": 1}, reviewsByArm)
+	assert.Equal(t, map[string]float64{"one@hash/experiment": 4, "two@hash/experiment": 4, "three@hash/experiment": 4, "unassigned": 2}, costByArm)
+
+	stats, queries = collect("member")
+	assert.Equal(t, memberQueries, queries)
+	runsByMember := map[string]int{}
+	for _, row := range stats.Members.Rows {
+		runsByMember[row.MemberName] = row.Runs
+	}
+	assert.Equal(t, map[string]int{"alpha": 1, "beta": 2}, runsByMember)
 }
 
 func TestFindingStatsScansAssessmentsOnce(t *testing.T) {
@@ -124,11 +182,11 @@ func TestFindingStatsScansAssessmentsOnce(t *testing.T) {
 	tx, err := db.Begin()
 	require.NoError(t, err)
 	defer tx.Rollback()
-	q := &findingAssessmentQueryCounter{querier: tx}
+	q := &findingQueryCounter{querier: tx}
 	stats, err := findingStats(t.Context(), q, SummaryOptions{AsOf: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)}, "severity")
 	require.NoError(t, err)
 	assert.Equal(t, 3, stats.Total.Confirmed)
-	assert.Equal(t, 1, q.queries, "selected reviews share one assessment scan")
+	assert.Equal(t, 1, q.assessments, "selected reviews share one assessment scan")
 }
 
 func findingStatsReview(t *testing.T, db *DB, repoID int64, typ string, fs []structuredreview.Finding) int64 {

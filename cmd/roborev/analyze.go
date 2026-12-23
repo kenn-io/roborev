@@ -122,7 +122,7 @@ Branch mode (--branch):
 
 Fix mode (--fix):
   Runs analysis, then invokes an agentic agent to apply the suggested changes.
-  The analysis is saved to the database and marked as closed when complete.
+  The analysis job closes when roborev detects changes and stays open otherwise.
 
   roborev analyze refactor --fix ./...
   roborev analyze duplication --fix --fix-agent claude-code *.go
@@ -231,6 +231,17 @@ type AnalyzeJobInfo struct {
 	ID    int64  `json:"id"`
 	Agent string `json:"agent"`
 	File  string `json:"file,omitempty"` // Only set in per-file mode
+}
+
+func (result AnalyzeResult) writeJSON(cmd *cobra.Command) error {
+	for i, path := range result.Files {
+		result.Files[i] = strings.ToValidUTF8(path, "\uFFFD")
+	}
+	for i, job := range result.Jobs {
+		result.Jobs[i].File = strings.ToValidUTF8(job.File, "\uFFFD")
+	}
+	enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.AllowInvalidUTF8(true))
+	return json.MarshalEncode(enc, result)
 }
 
 func listAnalysisTypes(cmd *cobra.Command) error {
@@ -374,15 +385,14 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 			AnalysisType: analysisType.Name,
 			Files:        relPaths,
 		}
-		enc := jsontext.NewEncoder(cmd.OutOrStdout())
-		return json.MarshalEncode(enc, result)
+		return result.writeJSON(cmd)
 	}
 
 	if !opts.quiet {
 		cmd.Printf("Enqueued analysis job %d (agent: %s)\n", job.ID, job.Agent)
 	}
 
-	// If --fix, we need to wait for analysis, run fixer, then mark closed
+	// Wait for the analysis before running the fix agent.
 	if opts.fix {
 		return runAnalyzeAndFix(cmd, ep, repoRoot, job.ID, analysisType, opts)
 	}
@@ -465,8 +475,7 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 			AnalysisType: analysisType.Name,
 			Files:        fileNames,
 		}
-		enc := jsontext.NewEncoder(cmd.OutOrStdout())
-		return json.MarshalEncode(enc, result)
+		return result.writeJSON(cmd)
 	}
 
 	if !opts.quiet {
@@ -537,7 +546,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		return nil, fmt.Errorf("resolve analyze config: %w", err)
 	}
 
-	reqBody, err := json.Marshal(daemon.EnqueueRequest{
+	reqBody, err := encodeEnqueueRequest(daemon.EnqueueRequest{
 		RepoPath:          repoRoot,
 		GitRef:            label, // Use analysis type name as the TUI label
 		Branch:            branch,
@@ -552,7 +561,7 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 		AnalysisCommitSHA: opts.analysisCommitSHA,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("encode analysis request for %q: %w", files, err)
+		return nil, err
 	}
 
 	resp, err := ep.APIClient(10*time.Second).EnqueueJobRaw(ctx, nil, roborevclient.WithBody(reqBody))
@@ -566,7 +575,21 @@ func enqueueAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, repoRoot,
 	return &job, nil
 }
 
-// runAnalyzeAndFix waits for analysis to complete, runs a fixer agent, then marks closed
+// stateBeforeFix returns HEAD, which is empty before the first commit, and the
+// dirty files.
+func stateBeforeFix(ctx context.Context, repoRoot string) (string, map[string]string, error) {
+	head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
+	if err != nil && !gitrepo.IsUnbornHead(ctx, repoRoot) {
+		return "", nil, fmt.Errorf("resolve HEAD: %w", err)
+	}
+	files, err := git.SnapshotDirtyFiles(ctx, repoRoot)
+	if err != nil {
+		return "", nil, fmt.Errorf("snapshot before fix: %w", err)
+	}
+	return head, files, nil
+}
+
+// runAnalyzeAndFix waits for the analysis and runs the fix agent locally.
 func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot string, jobID int64, analysisType *analyze.AnalysisType, opts analyzeOptions) error {
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -618,60 +641,68 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
 	}
 
-	// Get HEAD before running fix agent (errors are non-fatal, just skip verification)
-	headBefore, headErr := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-	canVerifyCommits := headErr == nil
-
+	headBefore, before, err := stateBeforeFix(ctx, repoRoot)
+	if err != nil {
+		return err
+	}
 	// Run the fix agent locally in agentic mode
 	if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet); err != nil {
 		return fmt.Errorf("fix agent failed: %w", err)
 	}
 
-	// Check if a commit was created (only if we could get HEAD before)
-	var commitCreated bool
-	if canVerifyCommits {
-		headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-		if err == nil && headBefore != headAfter {
-			commitCreated = true
-		}
+	headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
+	commitCreated := err == nil && headBefore != headAfter
+	var after map[string]string
+	var snapshotErr error
+	// If no commit was created, check for uncommitted changes and retry with commit instructions
+	if !commitCreated {
+		after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
+		if changed := agentChangedFiles(before, after); snapshotErr == nil && len(changed) > 0 {
+			if !opts.quiet {
+				cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
+				cmd.Println()
+			}
 
-		// If no commit was created, check for uncommitted changes and retry with commit instructions
-		if !commitCreated {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
+			commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, formatCommitScope(before, changed))
+			if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
 				if !opts.quiet {
-					cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
-					cmd.Println()
+					cmd.Printf("\nWarning: commit agent failed: %v\n", err)
 				}
+			}
 
-				commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata)
-				if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
-					if !opts.quiet {
-						cmd.Printf("\nWarning: commit agent failed: %v\n", err)
-					}
-				}
-
-				// Check again if commit was created
-				headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
-				if err == nil && headFinal != headAfter {
-					commitCreated = true
-				}
+			// Check again if commit was created
+			headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
+			if err == nil && headFinal != headAfter {
+				commitCreated = true
+			} else {
+				after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
 			}
 		}
 	}
 
-	if !opts.quiet {
-		if !canVerifyCommits {
-			// Couldn't verify commits, don't report on commit status
-		} else if commitCreated {
-			cmd.Println("\nChanges committed successfully.")
-		} else {
-			hasChanges, err := gitrepo.HasUncommittedChanges(ctx, repoRoot)
-			if err == nil && hasChanges {
-				cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
-			} else if err == nil {
+	var unchanged bool
+	if !commitCreated && snapshotErr == nil {
+		unchanged, snapshotErr = git.DirtyFilesUnchanged(ctx, repoRoot, before, after)
+	}
+	if snapshotErr != nil || unchanged {
+		if !opts.quiet {
+			if snapshotErr != nil {
+				cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)
+			} else {
 				cmd.Println("\nNo changes were made by the fix agent.")
 			}
+			cmd.Printf("Analysis job %d left open\n", jobID)
+		}
+		return nil
+	}
+
+	if !opts.quiet {
+		if commitCreated {
+			cmd.Println("\nChanges committed successfully.")
+		} else if len(after) == 0 {
+			cmd.Println("\nThe working tree is clean.")
+		} else {
+			cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
 		}
 	}
 
@@ -767,10 +798,12 @@ func buildFixPromptWithMetadata(
 func buildCommitPromptWithMetadata(
 	analysisType *analyze.AnalysisType,
 	metadata config.FixCommitMetadata,
+	scope string,
 ) string {
 	var sb strings.Builder
 	sb.WriteString("# Commit Request\n\n")
 	sb.WriteString("There are uncommitted changes from a previous fix operation.\n\n")
+	sb.WriteString(scope)
 	sb.WriteString("## Instructions\n\n")
 	sb.WriteString("1. Review the current uncommitted changes using `git status` and `git diff`\n")
 	sb.WriteString("2. Stage the appropriate files\n")
