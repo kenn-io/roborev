@@ -1653,7 +1653,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 	}
 	// A queued session ID only works with the CLI that created it.
 	_, isCodex := a.(*agent.CodexAgent)
-	if isCodex && job.Provider == "" {
+	// An implicit OpenAI default must not replace the operator's configured
+	// Codex provider. An explicitly requested job provider still takes priority.
+	configuredProvider := cfg.Agent.Codex.Config["model_provider"] != nil
+	useConfiguredProvider := isCodex && configuredProvider && job.RequestedProvider == "" && (job.Provider == "" || job.Provider == "openai")
+	if isCodex && job.Provider == "" && !useConfiguredProvider {
 		if err := wp.db.SetJobProvider(job.ID, workerID, "openai"); err != nil {
 			wp.failOrRetryContext(ctx, workerID, job, a.Name(), fmt.Sprintf("record provider: %v", err))
 			return
@@ -1672,7 +1676,11 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 		}
 	}
 
-	a, err = applyJobProvider(a, job.Provider, cfg)
+	provider := job.Provider
+	if useConfiguredProvider {
+		provider = ""
+	}
+	a, err = applyJobProvider(a, provider, cfg)
 	if err != nil {
 		wp.runAttemptTransition(workerID, job, func() { wp.failNonRetryableJobLocked(workerID, job, a.Name(), err.Error()) })
 		return
