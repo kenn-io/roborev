@@ -115,6 +115,20 @@ func TestRepoRejectsInvalidMainCheckout(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestRepoMoveRejectsDirectoryInsideAnotherCheckout(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.Run("init", "--separate-git-dir", filepath.Join(t.TempDir(), "metadata"))
+	repo.CommitFile("file.txt", "content", "initial")
+	worktree := filepath.Join(t.TempDir(), "linked")
+	repo.Run("worktree", "add", "--detach", worktree)
+	main := filepath.Join(worktree, "sub")
+	require.NoError(t, os.Mkdir(main, 0o755))
+	repo.Run("config", "core.worktree", main)
+
+	_, err := resolveMoveTargetPath(t.Context(), worktree)
+	require.ErrorContains(t, err, "not a checkout root")
+}
+
 func TestRepoMoveRejectsInvalidDirectory(t *testing.T) {
 	dir := t.TempDir()
 	_, err := resolveMoveTargetPath(t.Context(), dir)

@@ -500,8 +500,28 @@ func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 	if err := checkMoveDirectory(root); err != nil {
 		return "", err
 	}
-	_, err = gitrepo.Root(ctx, root)
-	return filepath.ToSlash(root), err
+	return filepath.ToSlash(root), checkCheckoutRoot(ctx, root)
+}
+
+// checkCheckoutRoot rejects a directory that Git places inside a checkout
+// rooted elsewhere, since later reviews would use that root instead.
+func checkCheckoutRoot(ctx context.Context, path string) error {
+	root, err := gitrepo.Root(ctx, path)
+	if err != nil {
+		return err
+	}
+	want, err := os.Stat(root)
+	if err != nil {
+		return err
+	}
+	got, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(want, got) {
+		return fmt.Errorf("new repository path %q is not a checkout root", path)
+	}
+	return nil
 }
 
 func checkMoveDirectory(path string) error {
