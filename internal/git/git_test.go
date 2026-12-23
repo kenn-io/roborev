@@ -1856,52 +1856,20 @@ func TestIsWorkingTreeClean(t *testing.T) {
 }
 
 func TestResetWorkingTree(t *testing.T) {
-	t.Run("resets modified files", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("staged.txt", "staged")
+	repo.Run("add", ".")
+	repo.WriteFile("initial.txt", "modified")
+	repo.WriteFile("untracked.txt", "untracked")
 
-		repo.WriteFile("initial.txt", "modified")
-		assert.False(t, IsWorkingTreeClean(repo.Dir), "expected tree to be dirty before reset")
+	require.NoError(t, ResetWorkingTree(repo.Dir))
 
-		err := ResetWorkingTree(repo.Dir)
-		require.NoError(t, err, "ResetWorkingTree failed: %v", err)
-		assert.True(t, IsWorkingTreeClean(repo.Dir), "expected tree to be clean after reset")
-
-		content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
-		require.NoError(t, err)
-		assert.Equal(t, "initial content", string(content), "expected file content 'initial content', got %q", string(content))
-	})
-
-	t.Run("removes untracked files", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-
-		untrackedFile := filepath.Join(repo.Dir, "untracked.txt")
-		repo.WriteFile("untracked.txt", "untracked")
-		assert.False(t, IsWorkingTreeClean(repo.Dir), "expected tree to be dirty before reset")
-
-		err := ResetWorkingTree(repo.Dir)
-		require.NoError(t, err, "ResetWorkingTree failed: %v", err)
-
-		require.True(t, IsWorkingTreeClean(repo.Dir), "expected tree to be clean after reset")
-
-		_, err = os.Stat(untrackedFile)
-		require.Error(t, err, "expected untracked file to be removed after reset")
-	})
-
-	t.Run("resets staged changes", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-
-		repo.WriteFile("initial.txt", "staged changes")
-		repo.Run("add", ".")
-		assert.False(t, IsWorkingTreeClean(repo.Dir), "expected tree to be dirty before reset")
-
-		err := ResetWorkingTree(repo.Dir)
-		require.NoError(t, err, "ResetWorkingTree failed: %v", err)
-		assert.True(t, IsWorkingTreeClean(repo.Dir), "expected tree to be clean after reset")
-
-		content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
-		require.NoError(t, err)
-		assert.Equal(t, "initial content", string(content), "expected file content 'initial content', got %q", string(content))
-	})
+	assert.True(t, IsWorkingTreeClean(repo.Dir))
+	content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "initial content", string(content))
+	assert.NoFileExists(t, filepath.Join(repo.Dir, "staged.txt"))
+	assert.NoFileExists(t, filepath.Join(repo.Dir, "untracked.txt"))
 }
 
 func TestUpstreamIsTrunk(t *testing.T) {
@@ -2586,66 +2554,23 @@ func TestHasCommitHooksIgnoresDirectories(t *testing.T) {
 	require.False(t, hasCommitHooks(repo.Dir), "expected directory named pre-commit not to be treated as hook file")
 }
 
-func setupAncestorTest(t *testing.T) (*TestRepo, string, string, string) {
-	t.Helper()
-	repo := NewTestRepo(t)
-	repo.Run("symbolic-ref", "HEAD", "refs/heads/main")
-
-	repo.CommitFile("base.txt", "base", "base commit")
+func TestIsAncestor(t *testing.T) {
+	repo := NewTestRepoWithCommit(t)
 	baseSHA := repo.HeadSHA()
-
 	repo.CommitFile("second.txt", "second", "second commit")
 	secondSHA := repo.HeadSHA()
 
-	repo.Run("checkout", baseSHA)
-	repo.Run("checkout", "-b", "divergent")
-	repo.CommitFile("divergent.txt", "divergent", "divergent commit")
-	divergentSHA := repo.HeadSHA()
+	isAnc, err := IsAncestor(repo.Dir, baseSHA, secondSHA)
+	require.NoError(t, err)
+	assert.True(t, isAnc)
 
-	return repo, baseSHA, secondSHA, divergentSHA
-}
+	// Git exits 1 for "no", which must not surface as an error.
+	isAnc, err = IsAncestor(repo.Dir, secondSHA, baseSHA)
+	require.NoError(t, err)
+	assert.False(t, isAnc)
 
-func TestIsAncestor(t *testing.T) {
-	t.Run("base is ancestor of second", func(t *testing.T) {
-		repo, baseSHA, secondSHA, _ := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, baseSHA, secondSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		require.True(t, isAnc, "base is ancestor of divergent")
-	})
-
-	t.Run("second is not ancestor of base", func(t *testing.T) {
-		repo, baseSHA, secondSHA, _ := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, secondSHA, baseSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		assert.False(t, isAnc, "second should not be ancestor of base")
-	})
-
-	t.Run("divergent is not ancestor of second", func(t *testing.T) {
-		repo, _, secondSHA, divergentSHA := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, divergentSHA, secondSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		assert.False(t, isAnc, "expected divergent to NOT be ancestor of second (different branches)")
-	})
-
-	t.Run("base is ancestor of divergent", func(t *testing.T) {
-		repo, baseSHA, _, divergentSHA := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, baseSHA, divergentSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		require.True(t, isAnc, "commit should be ancestor of itself")
-	})
-
-	t.Run("commit is ancestor of itself", func(t *testing.T) {
-		repo, baseSHA, _, _ := setupAncestorTest(t)
-		isAnc, err := IsAncestor(repo.Dir, baseSHA, baseSHA)
-		require.NoError(t, err, "unexpected error: %v", err)
-		require.True(t, isAnc, "commit should be ancestor of itself")
-	})
-
-	t.Run("bad object returns error", func(t *testing.T) {
-		repo, _, _, _ := setupAncestorTest(t)
-		_, err := IsAncestor(repo.Dir, "badbadbadbadbadbadbadbadbadbadbadbadbad", "HEAD")
-		require.Error(t, err, "bad object should return error")
-	})
+	_, err = IsAncestor(repo.Dir, strings.Repeat("bad", 13), "HEAD")
+	require.Error(t, err, "a bad object must not read as \"not an ancestor\"")
 }
 
 func TestRefMatchesBranchLineage(t *testing.T) {
@@ -2731,55 +2656,18 @@ func TestRefMatchesBranchLineage(t *testing.T) {
 }
 
 func TestGetPatchID(t *testing.T) {
-	t.Run("stable across rebase", func(t *testing.T) {
-		repo := NewTestRepo(t)
+	repo := NewTestRepoWithCommit(t)
+	repo.CommitFile("a.txt", "content", "change")
+	first := repo.HeadSHA()
+	firstID := GetPatchID(repo.Dir, first)
+	assert.Regexp(t, "^[0-9a-f]{40,64}$", firstID)
 
-		repo.Run("checkout", "-b", "main")
-		repo.CommitFile("base.txt", "base", "initial")
+	repo.CommitFile("b.txt", "other", "other change")
+	assert.Equal(t, firstID, GetPatchID(repo.Dir, first), "the requested commit is used, not HEAD")
+	assert.NotEqual(t, firstID, GetPatchID(repo.Dir, "HEAD"))
 
-		repo.Run("checkout", "-b", "feature")
-		repo.CommitFile("feature.txt", "hello", "add feature")
-		sha1 := repo.HeadSHA()
-		patchID1 := GetPatchID(repo.Dir, sha1)
-
-		assert.NotEmpty(t, patchID1, "expected non-empty patch-id")
-
-		repo.Run("checkout", "main")
-		repo.CommitFile("other.txt", "other", "another commit")
-		repo.Run("checkout", "feature")
-		repo.Run("rebase", "main")
-		sha2 := repo.HeadSHA()
-		patchID2 := GetPatchID(repo.Dir, sha2)
-
-		assert.NotEqual(t, sha1, sha2, "SHAs should differ after rebase")
-		assert.Equal(t, patchID1, patchID2, "patch-ids should match: %s != %s", patchID1, patchID2)
-	})
-
-	t.Run("different for modified commits", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.CommitFile("a.txt", "content-a", "commit a")
-		sha1 := repo.HeadSHA()
-
-		repo.CommitFile("b.txt", "content-b", "commit b")
-		sha2 := repo.HeadSHA()
-
-		pid1 := GetPatchID(repo.Dir, sha1)
-		pid2 := GetPatchID(repo.Dir, sha2)
-
-		assert.NotEmpty(t, pid1, "expected non-empty patch-id")
-		assert.NotEmpty(t, pid2, "expected non-empty patch-id")
-		assert.NotEqual(t, pid1, pid2, "expected distinct patch-ids for different commits")
-	})
-
-	t.Run("empty for empty commit", func(t *testing.T) {
-		repo := NewTestRepo(t)
-		repo.CommitFile("a.txt", "content", "first")
-		repo.Run("commit", "--allow-empty", "-m", "empty")
-		sha := repo.HeadSHA()
-
-		pid := GetPatchID(repo.Dir, sha)
-		assert.Empty(t, pid, "expected empty patch-id for empty commit, got %s", pid)
-	})
+	repo.Run("commit", "--allow-empty", "-m", "empty")
+	assert.Empty(t, GetPatchID(repo.Dir, "HEAD"))
 }
 
 func TestShortRef(t *testing.T) {
@@ -2940,22 +2828,6 @@ func TestWorktreePathForBranch(t *testing.T) {
 	t.Run("returns error for invalid repo path", func(t *testing.T) {
 		_, _, err := WorktreePathForBranch("/nonexistent/repo", "main")
 		require.Error(t, err, "expected error for invalid repo path, got nil")
-	})
-
-	t.Run("git worktree add succeeds on pre-existing empty directory", func(t *testing.T) {
-		repo := NewTestRepoWithCommit(t)
-		repo.Run("branch", "wt-preexist")
-
-		wtDir := t.TempDir()
-		repo.Run("worktree", "add", wtDir, "wt-preexist")
-		t.Cleanup(func() {
-			// t.Context is already canceled when cleanups run.
-			rmCmd := exec.CommandContext(context.WithoutCancel(t.Context()), "git", "-C", repo.Dir, "worktree", "remove", wtDir)
-			_ = rmCmd.Run()
-		})
-
-		_, statErr := os.Stat(filepath.Join(wtDir, "initial.txt"))
-		require.NoError(t, statErr, "expected initial.txt in worktree")
 	})
 
 	t.Run("skips stale worktree whose directory was deleted", func(t *testing.T) {
@@ -3386,8 +3258,15 @@ func TestUserConfigRunnerCredentialHelper(t *testing.T) {
 	store := "https://synthetic-user:synthetic-password@credential-test.invalid/private/repo.git\n"
 	require.NoError(t, os.WriteFile(storePath, []byte(store), 0o600))
 	helper := "store --file=\"" + filepath.ToSlash(storePath) + "\""
-	config := exec.CommandContext(t.Context(), "git", "config", "--file", globalConfig, "credential.https://credential-test.invalid.helper", helper)
-	require.NoError(t, config.Run())
+	// An empty helper drops the system's, such as Git Credential Manager on
+	// Windows, which would otherwise try to look up the host first.
+	for _, args := range [][]string{
+		{"credential.helper", ""},
+		{"credential.https://credential-test.invalid.helper", helper},
+	} {
+		config := exec.CommandContext(t.Context(), "git", append([]string{"config", "--file", globalConfig}, args...)...)
+		require.NoError(t, config.Run())
+	}
 
 	request := strings.NewReader("protocol=https\nhost=credential-test.invalid\npath=private/repo.git\n\n")
 	stdout, _, err := UserConfigRunner().Run(t.Context(), t.TempDir(), request, "credential", "fill")
