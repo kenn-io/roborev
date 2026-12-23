@@ -41,6 +41,13 @@ func RememberDefaultBranchConfigs(ctx context.Context) context.Context {
 		&defaultBranchConfigs{byRepo: map[string]DefaultBranchConfig{}})
 }
 
+// AssumeNoDefaultBranch is RememberDefaultBranchConfigs for tests whose
+// repository is an empty folder: it answers for repoPath without asking Git.
+func AssumeNoDefaultBranch(ctx context.Context, repoPath string) context.Context {
+	return context.WithValue(ctx, defaultBranchConfigsKey{},
+		&defaultBranchConfigs{byRepo: map[string]DefaultBranchConfig{repoPath: {}}})
+}
+
 // LoadDefaultBranchConfig finds the default branch and reads its .roborev.toml.
 // Callers must not change the returned Config or Raw.
 func LoadDefaultBranchConfig(ctx context.Context, repoPath string) DefaultBranchConfig {

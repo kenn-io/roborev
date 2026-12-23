@@ -82,6 +82,15 @@ func newCIPollerHarness(t testing.TB, identity string) *ciPollerHarness {
 	cfg.CI.SynthesisAgent = "test"
 	p := NewCIPoller(db, NewStaticConfig(cfg), nil)
 	stubCIPollerGitHubSideEffects(p)
+	// Most tests never make this folder a Git repository. An empty .git folder
+	// and a known answer spare them the Git processes that would only fail.
+	require.NoError(t, os.Mkdir(filepath.Join(repoPath, ".git"), 0o755))
+	p.rememberSettingsFn = func(ctx context.Context) context.Context {
+		if _, err := os.Stat(filepath.Join(repoPath, ".git", "HEAD")); err != nil {
+			return config.AssumeNoDefaultBranch(ctx, repo.RootPath)
+		}
+		return config.RememberDefaultBranchConfigs(ctx)
+	}
 	// Default to assuming PR is open so tests don't shell out to `gh pr view`.
 	// Tests that need specific isPROpen behavior can override this.
 	p.isPROpenFn = func(string, int) bool { return true }
