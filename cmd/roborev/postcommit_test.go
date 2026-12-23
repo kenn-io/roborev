@@ -464,6 +464,18 @@ func TestPostCommitBatchPausedUntilNextCommit(t *testing.T) {
 }
 
 func TestPostCommitBatchDisabledPauseDoesNotKeepReviewedBatch(t *testing.T) {
+	assertPauseDropsReviewedBatch(t)
+}
+
+func TestPostCommitBatchDisabledPauseDoesNotAdoptReviewedBatchAfterRename(t *testing.T) {
+	assertPauseDropsReviewedBatch(t, "branch", "-m", "renamed")
+}
+
+// assertPauseDropsReviewedBatch reviews a batch, runs gitArgs if given, turns
+// batching off, commits while paused, and expects the next review after
+// resuming to cover only its own commit.
+func assertPauseDropsReviewedBatch(t *testing.T, gitArgs ...string) {
+	t.Helper()
 	repo, mux := setupTestEnvironment(t)
 	requests := make(chan daemon.EnqueueRequest, 3)
 	var paused atomic.Bool
@@ -486,6 +498,9 @@ func TestPostCommitBatchDisabledPauseDoesNotKeepReviewedBatch(t *testing.T) {
 	require.Len(t, requests, 1)
 	<-requests
 
+	if len(gitArgs) > 0 {
+		repo.Run(gitArgs...)
+	}
 	writeRoborevConfig(t, repo, `post_commit_batch_size = 1`)
 	paused.Store(true)
 	repo.CommitFile("c", "c", "c")

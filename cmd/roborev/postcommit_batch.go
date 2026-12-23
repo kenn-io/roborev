@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -343,20 +344,20 @@ func pruneOrphanedBatches(ctx context.Context, root string, state *postCommitBat
 	return pruned
 }
 
-// resolvePendingPostCommitCheckpoint resolves the checkpoint and drops an
-// entry whose checkpoint is its tip, which has nothing pending. Keeping it
-// would fold later commits into a pending range once batching is off.
+// resolvePendingPostCommitCheckpoint drops every entry whose checkpoint is its
+// tip, which has nothing pending, then resolves the checkpoint. Keeping one,
+// under this branch's name or a renamed branch's old name, would fold later
+// commits into a pending range once batching is off.
 func resolvePendingPostCommitCheckpoint(
 	ctx context.Context,
 	root, branch, head string,
 	state *postCommitBatchState,
 ) (checkpoint string, hasCheckpoint, stateChanged bool) {
+	before := len(state.Branches)
+	maps.DeleteFunc(state.Branches, func(_ string, e postCommitBatchEntry) bool { return e.Checkpoint == e.Tip })
+	dropped := len(state.Branches) < before
 	checkpoint, hasCheckpoint, stateChanged = planCommitCheckpoint(ctx, root, branch, head, state)
-	if entry := state.Branches[branch]; hasCheckpoint && entry.Checkpoint == entry.Tip {
-		delete(state.Branches, branch)
-		return "", false, true
-	}
-	return checkpoint, hasCheckpoint, stateChanged
+	return checkpoint, hasCheckpoint, stateChanged || dropped
 }
 
 // resolvePostCommitCheckpoint returns the branch's checkpoint, adopting
