@@ -476,6 +476,7 @@ func TestStatusWithoutResponsiveDaemon(t *testing.T) {
 				assert.Contains(t, output, "Daemon: running")
 				assert.Contains(t, output, "Status: unavailable")
 				assert.NotContains(t, output, "daemon not running")
+				assert.Contains(t, output, "roborev doctor")
 			} else {
 				assert.Contains(t, output, "Daemon: not running")
 				assert.Contains(t, output, "example.service")

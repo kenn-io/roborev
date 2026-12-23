@@ -41,7 +41,9 @@ func TestStreamPreservesLargeFindingsEvent(t *testing.T) {
 	cmd.SetOut(&output)
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
-	require.ErrorContains(t, cmd.Execute(), "daemon closed the event stream")
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "daemon closed the event stream")
+	assert.Contains(t, err.Error(), "same command")
 	assert.Equal(t, event, output.String())
 }
 

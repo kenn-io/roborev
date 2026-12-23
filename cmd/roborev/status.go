@@ -89,6 +89,7 @@ func statusCmd() *cobra.Command {
 				}
 				if serverAddr == "" && errors.Is(err, ErrDaemonNotRunning) {
 					if result := managedRecoveryStatus(err); result.Running {
+						result.Error += "; run 'roborev doctor' to diagnose the daemon"
 						return writeStatusUnavailable(result)
 					}
 				}
