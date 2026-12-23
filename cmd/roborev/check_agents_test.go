@@ -125,6 +125,19 @@ func TestCheckAgentsDiscoversRepoACPAgentFromNestedDirectory(t *testing.T) {
 	assert.Contains(t, output, "1 skipped")
 }
 
+func mockCodexArgs(t *testing.T, response string) string {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "args")
+	t.Setenv("CODEX_ARGS_FILE", log)
+	t.Cleanup(testutil.MockBinaryInPath(t, "codex", `#!/bin/sh
+case "$*" in
+  *--help*) echo "usage --sandbox --ignore-user-config --dangerously-bypass-approvals-and-sandbox"; exit 0;;
+esac
+printf '%s\n' "$@" > "$CODEX_ARGS_FILE"
+`+response))
+	return log
+}
+
 func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture is a POSIX shell script")
@@ -145,18 +158,11 @@ func TestCheckAgentsCodexReviewSettings(t *testing.T) {
 			setupConfigEnv(t, tt.config, "")
 			agent.SetAllowUnsafeAgents(false)
 			agent.SetCodexSandboxDisabled(false)
-			log := filepath.Join(t.TempDir(), "args")
-			t.Setenv("CODEX_ARGS_FILE", log)
-			t.Cleanup(testutil.MockBinaryInPath(t, "codex", `#!/bin/sh
-case "$*" in
-  *--help*) echo "usage --sandbox --ignore-user-config --dangerously-bypass-approvals-and-sandbox"; exit 0;;
-esac
-printf '%s\n' "$@" > "$CODEX_ARGS_FILE"
-case "$*" in
+			log := mockCodexArgs(t, `case "$*" in
   *--ignore-user-config*) echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"ok\":true}"}}';;
   *) exit 1;;
 esac
-`))
+`)
 			cmd := checkAgentsCmd()
 			cmd.SetArgs([]string{"--agent", "codex"})
 			err := cmd.Execute()
@@ -182,15 +188,8 @@ func TestLocalReviewCodexSandboxDisabled(t *testing.T) {
 	original := agent.CodexSandboxDisabled()
 	t.Cleanup(func() { agent.SetCodexSandboxDisabled(original) })
 	agent.SetCodexSandboxDisabled(false)
-	log := filepath.Join(t.TempDir(), "args")
-	t.Setenv("CODEX_ARGS_FILE", log)
-	t.Cleanup(testutil.MockBinaryInPath(t, "codex", `#!/bin/sh
-case "$*" in
-  *--help*) echo "usage --sandbox --ignore-user-config --dangerously-bypass-approvals-and-sandbox"; exit 0;;
-esac
-printf '%s\n' "$@" > "$CODEX_ARGS_FILE"
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"No findings."}}'
-`))
+	log := mockCodexArgs(t, `echo '{"type":"item.completed","item":{"type":"agent_message","text":"No findings."}}'
+`)
 	h := newReviewHarness(t)
 	_ = h.run(runOpts{Agent: "codex"})
 	args, err := os.ReadFile(log)
