@@ -143,8 +143,8 @@ triggered by post-commit hooks.
 
 How strictly an agent is held to inspection depends on the agent. Some get
 read-only flags or a limited set of tools, and others get no permission flags.
-See [Agentic Support](/docs/agents/#agentic-support) for the flags and
-tool limits roborev uses with each one in both modes.
+See [Agentic Support](/docs/agents/#agentic-support) for the flags and tool
+limits roborev uses with each one in both modes.
 
 ### Agentic Mode
 
