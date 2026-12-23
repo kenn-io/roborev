@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -24,11 +25,13 @@ import (
 	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
+	kitdaemon "go.kenn.io/kit/daemon"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/requestsigning"
 	"go.kenn.io/roborev/internal/secretfile"
 )
 
@@ -782,19 +785,10 @@ func (c *Config) Validate() (err error) {
 	defer func() {
 		err = markConfigValidationError(err)
 	}()
-	if err := validateCICheckLogDir(c.CI.CheckLogDir); err != nil {
-		return err
-	}
 	if err := c.Schedule.Validate(); err != nil {
 		return err
 	}
-	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
-		return err
-	}
 	if err := validateKataRubricsMode(c.KataRubrics.Mode, true, false); err != nil {
-		return err
-	}
-	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
 		return err
 	}
 	if err := validateExperimentEntries(c.Experiments, true); err != nil {
@@ -803,11 +797,10 @@ func (c *Config) Validate() (err error) {
 	if err := validateConfig(c, c.ACP); err != nil {
 		return err
 	}
-	if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
-		return err
-	}
-	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
-		return err
+	if c.AuthKey == "" && c.AuthKeyFile == "" {
+		if _, err := resolveAuthKey("", ""); err != nil {
+			return err
+		}
 	}
 	if err := c.SessionContext.Validate(); err != nil {
 		return err
@@ -827,6 +820,93 @@ func (c *Config) Validate() (err error) {
 	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
+	if err := c.ValidateValues(); err != nil {
+		return err
+	}
+	return ValidateEffectiveReviewConfig(c, nil)
+}
+
+// ValidateValues checks independent settings, so config set can validate
+// a single assignment without requiring its companion settings.
+func (c *Config) ValidateValues() error {
+	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
+		return err
+	}
+	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
+		return err
+	}
+	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
+		return err
+	}
+	if c.AuthKey != "" || c.AuthKeyFile != "" {
+		if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
+			return err
+		}
+	}
+	if err := c.validateDaemonValues(); err != nil {
+		return err
+	}
+	if err := c.validateReasoningSettings(); err != nil {
+		return err
+	}
+	return validateMinSeverityValues(
+		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
+		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
+		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
+		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
+	)
+}
+
+// validateDaemonValues checks settings the daemon rejects on their own.
+func (c *Config) validateDaemonValues() error {
+	if err := validateServerAddr(c.ServerAddr); err != nil {
+		return err
+	}
+	if err := validateCICheckLogDir(c.CI.CheckLogDir); err != nil {
+		return err
+	}
+	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
+		return err
+	}
+	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
+}
+
+// validateServerAddr rejects an address that neither the daemon nor its
+// clients can use. https:// addresses name a remote daemon.
+func validateServerAddr(addr string) error {
+	if strings.HasPrefix(addr, "https://") {
+		return validateRemoteServerAddr(addr)
+	}
+	return validateLocalServerAddr(addr)
+}
+
+func validateRemoteServerAddr(addr string) error {
+	u, err := requestsigning.ValidateBase(addr)
+	if err != nil {
+		return fmt.Errorf("server_addr: %w", err)
+	}
+	if _, err := kitdaemon.ParseEndpoint(net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), "443")), kitdaemon.ParseEndpointOptions{}); err != nil {
+		return fmt.Errorf("server_addr: %w", err)
+	}
+	return nil
+}
+
+// validateLocalServerAddr rejects a local address the daemon cannot listen on.
+func validateLocalServerAddr(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	_, err := kitdaemon.ParseEndpoint(addr, kitdaemon.ParseEndpointOptions{
+		DefaultUnixPath: kitdaemon.DefaultSocketPath("roborev"),
+		TCPPolicy:       kitdaemon.RequireLoopback,
+	})
+	if err != nil {
+		return fmt.Errorf("server_addr %q must be a loopback or unix socket address: %w", addr, err)
+	}
+	return nil
+}
+
+func (c *Config) validateReasoningSettings() error {
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
 		{key: "ci.label_reasoning", value: c.CI.LabelReasoning},
@@ -837,24 +917,7 @@ func (c *Config) Validate() (err error) {
 		{key: "classify_reasoning", value: c.ClassifyReasoning},
 	}
 	reasoning = append(reasoning, analyzeReasoningValues(c.Analyze)...)
-	if err := validateReasoningValues(reasoning...); err != nil {
-		return err
-	}
-	if err := validateMinSeverityValues(
-		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
-		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
-		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
-		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
-	); err != nil {
-		return err
-	}
-	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
-		return err
-	}
-	if err := validateCICommentMaxFindings(c.CI.CommentMaxFindings); err != nil {
-		return err
-	}
-	return ValidateEffectiveReviewConfig(c, nil)
+	return validateReasoningValues(reasoning...)
 }
 
 // RepoAgentHookConfig holds optional repository reminder settings.
@@ -2261,14 +2324,22 @@ func loadRepoConfigFile(path string) (*RepoConfig, error) {
 // after a quota/session-limit error. Provider reset hints may shorten this
 // value, but daemon scheduling must not lengthen beyond operator config.
 func ResolveAgentQuotaCooldown(globalCfg *Config) time.Duration {
-	if globalCfg == nil || strings.TrimSpace(globalCfg.AgentQuotaCooldown) == "" {
-		return DefaultAgentQuotaCooldown
-	}
-	d, err := time.ParseDuration(globalCfg.AgentQuotaCooldown)
-	if err != nil || d <= 0 {
+	d, err := parseAgentQuotaCooldown(globalCfg)
+	if err != nil {
 		return DefaultAgentQuotaCooldown
 	}
 	return d
+}
+
+func parseAgentQuotaCooldown(globalCfg *Config) (time.Duration, error) {
+	if globalCfg == nil || strings.TrimSpace(globalCfg.AgentQuotaCooldown) == "" {
+		return DefaultAgentQuotaCooldown, nil
+	}
+	d, err := time.ParseDuration(globalCfg.AgentQuotaCooldown)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("agent_quota_cooldown must be a positive duration such as \"30m\", got %q", globalCfg.AgentQuotaCooldown)
+	}
+	return d, nil
 }
 
 // ResolveIsolateReviews returns whether committed reviews use daemon-owned
@@ -2587,13 +2658,19 @@ func clampKataMaxChars(n int) int {
 // ResolveSnapshotDir returns the absolute repo-local directory used for
 // temporary diff and prior-review snapshots.
 func ResolveSnapshotDir(repoPath string) (string, error) {
-	dir := DefaultSnapshotDir
-	if repoCfg, err := LoadRepoConfig(repoPath); err != nil {
+	cfg, err := LoadRepoConfig(repoPath)
+	if err != nil {
 		return "", err
-	} else if repoCfg != nil && strings.TrimSpace(repoCfg.SnapshotDir) != "" {
-		dir = repoCfg.SnapshotDir
 	}
-	dir = strings.TrimSpace(dir)
+	return cfg.ResolveSnapshotDir(repoPath)
+}
+
+// ResolveSnapshotDir resolves the configured path without rereading the repo file.
+func (c *RepoConfig) ResolveSnapshotDir(repoPath string) (string, error) {
+	dir := DefaultSnapshotDir
+	if c != nil && strings.TrimSpace(c.SnapshotDir) != "" {
+		dir = strings.TrimSpace(c.SnapshotDir)
+	}
 	if strings.ContainsFunc(dir, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return "", fmt.Errorf("snapshot_dir must not contain control characters: %q", dir)
 	}
