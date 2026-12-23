@@ -299,6 +299,7 @@ describe("ReviewDrawer", () => {
     async (tab) => {
       state.visibleJobId = 7;
       state.loadError = "Failed to load review";
+      state.reviewNotFound = true;
       render(ReviewDrawer);
 
       await fireEvent.click(screen.getByRole("button", { name: tab }));
@@ -315,6 +316,11 @@ describe("ReviewDrawer", () => {
 
   it("says a missing job was not found, on every tab", async () => {
     state.visibleJobId = 7;
+    const unknown = render(ReviewDrawer);
+    // Not yet known to exist: no comments.
+    expect(document.querySelector(".responses-section")).toBeNull();
+    unknown.unmount();
+
     state.reviewNotFound = true;
     render(ReviewDrawer);
 
@@ -328,13 +334,6 @@ describe("ReviewDrawer", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("takes no comments until the job is known to exist", () => {
-    state.visibleJobId = 7;
-    render(ReviewDrawer);
-
-    expect(document.querySelector(".responses-section")).toBeNull();
-  });
-
   it("keeps the review tab for a running job with no review yet", () => {
     state.jobStatus = "running";
     state.reviewNotFound = true;
@@ -343,17 +342,6 @@ describe("ReviewDrawer", () => {
 
     expect(screen.queryByText(/was not found/)).toBeNull();
     expect(screen.getAllByTestId("review-drawer-content")).not.toHaveLength(0);
-  });
-
-  it("offers a retry, not the missing message, when a reload fails", async () => {
-    state.visibleJobId = 7;
-    state.reviewNotFound = true;
-    state.loadError = "Failed to load review";
-    render(ReviewDrawer);
-
-    expect(screen.queryByText(/was not found/)).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Log" }));
-    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   it("shows rerun only for rerunnable jobs", () => {

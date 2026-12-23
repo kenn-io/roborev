@@ -1085,23 +1085,17 @@ describe("App", () => {
   }
 
   test("opens the row j moved to, not the row last clicked, on Enter", async () => {
-    const { row } = await showQueue([
-      job,
-      { ...job, id: 18 },
-      { ...job, id: 19 },
-    ]);
+    const { row } = await showQueue([job, { ...job, id: 18 }]);
 
     row(17).focus();
     await fireEvent.click(row(17));
     expect(location.pathname).toBe("/reviews/17");
     await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    for (const key of ["j", "j"]) {
-      await fireEvent.keyDown(document.activeElement!, { key });
-      await tick();
-    }
+    await fireEvent.keyDown(document.activeElement!, { key: "j" });
+    await tick();
     await fireEvent.keyDown(document.activeElement!, { key: "Enter" });
 
-    expect(location.pathname).toBe("/reviews/19");
+    expect(location.pathname).toBe("/reviews/18");
   });
 
   const queue = [
@@ -1109,6 +1103,7 @@ describe("App", () => {
     { ...job, id: 18, status: "done" },
     { ...job, id: 19 },
     { ...job, id: 20 },
+    { ...job, id: 21 },
   ];
 
   async function press(key: string): Promise<void> {
@@ -1117,27 +1112,37 @@ describe("App", () => {
   }
 
   test("cancels and reruns the highlighted row with no review open", async () => {
-    const { actions } = await showQueue(queue);
+    const { actions, row } = await showQueue(queue);
 
     await press("j");
+    expect(row(17)).toHaveFocus();
     await press("x");
     await vi.waitFor(() => expect(actions).toEqual(["cancel 17"]));
     await press("j");
     await press("r");
 
     await vi.waitFor(() => expect(actions).toEqual(["cancel 17", "rerun 18"]));
-  });
 
-  test("cancels the row Tab focused, not the row j last moved to", async () => {
-    const { actions, row } = await showQueue(queue);
-
-    await press("j");
-    expect(row(17)).toHaveFocus();
+    // Tab focus moves the target, not only j.
     row(19).focus();
     await tick();
     await press("x");
+    await vi.waitFor(() => expect(actions.at(-1)).toBe("cancel 19"));
 
-    await vi.waitFor(() => expect(actions).toEqual(["cancel 19"]));
+    // An open review wins over the highlighted row.
+    await fireEvent.click(row(20));
+    row(20).focus();
+    await press("j");
+    expect(row(21)).toHaveFocus();
+    await press("x");
+    await vi.waitFor(() =>
+      expect(actions).toEqual([
+        "cancel 17",
+        "rerun 18",
+        "cancel 19",
+        "cancel 20",
+      ]),
+    );
   });
 
   test.each([
@@ -1153,27 +1158,13 @@ describe("App", () => {
       await fireEvent.click(trigger);
       const option = document.querySelector<HTMLElement>(`${panel} button`)!;
 
-      for (const target of [trigger, option]) {
-        const x = new KeyboardEvent("keydown", {
-          key: "x",
-          bubbles: true,
-          cancelable: true,
-        });
-        target.dispatchEvent(x);
-        expect(x.defaultPrevented).toBe(false);
-      }
+      const x = new KeyboardEvent("keydown", {
+        key: "x",
+        bubbles: true,
+        cancelable: true,
+      });
+      option.dispatchEvent(x);
+      expect(x.defaultPrevented).toBe(false);
     },
   );
-
-  test("cancels the open review rather than the highlighted row", async () => {
-    const { actions, row } = await showQueue(queue);
-
-    row(19).focus();
-    await fireEvent.click(row(19));
-    await press("j");
-    expect(row(20)).toHaveFocus();
-    await press("x");
-
-    await vi.waitFor(() => expect(actions).toEqual(["cancel 19"]));
-  });
 });

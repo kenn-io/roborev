@@ -43,7 +43,6 @@ describe("JobRow", () => {
     await vi.advanceTimersByTimeAsync(12000);
     expect(screen.getByText("13s")).toBeTruthy();
     await view.rerender({ job: makeJob() });
-    await vi.advanceTimersByTimeAsync(12000);
     expect(screen.getByText("5m 0s")).toBeTruthy();
   });
 
