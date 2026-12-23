@@ -1,10 +1,6 @@
 package tui
 
-import (
-	"slices"
-
-	"go.kenn.io/kit/tui/splitlayout"
-)
+import "go.kenn.io/kit/tui/splitlayout"
 
 // queuePaneColumns returns the visible queue columns that fit paneW,
 // dropping from the end of the user's configured column order (rightmost-
@@ -18,7 +14,7 @@ func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 	core := map[int]bool{colSel: true, colJobID: true, colRef: true}
 	// The split list has to show which reviews failed. A custom order decides
 	// for itself what matters.
-	if m.layout == splitlayout.Split && slices.Equal(m.columnOrder, toggleableColumns) {
+	if m.layout == splitlayout.Split && m.usesDefaultColumnOrder() {
 		core[colStatus], core[colPF] = true, true
 	}
 	for _, row := range m.visibleQueueRows() {

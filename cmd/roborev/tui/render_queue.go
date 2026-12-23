@@ -1528,6 +1528,10 @@ func (m model) visibleColumns() []int {
 	return cols
 }
 
+func (m model) usesDefaultColumnOrder() bool {
+	return slices.Equal(m.columnOrder, toggleableColumns)
+}
+
 // saveColumnOptions persists table preferences and advanced task workflow state.
 // Column order is only saved when it differs from the built-in default,
 // so future default changes take effect for users who haven't customized.
@@ -1537,7 +1541,7 @@ func (m model) saveColumnOptions() tea.Cmd {
 	mouseEnabled := m.mouseEnabled
 	tasksEnabled := m.tasksWorkflowEnabled()
 	var colOrd []string
-	if !slices.Equal(m.columnOrder, toggleableColumns) {
+	if !m.usesDefaultColumnOrder() {
 		colOrd = columnOrderToNames(m.columnOrder)
 	}
 	var taskColOrd []string

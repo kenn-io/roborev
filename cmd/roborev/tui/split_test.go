@@ -1174,33 +1174,23 @@ func TestQueuePaneColumnsDropOrder(t *testing.T) {
 // Issue 2506: the automatic split view must show which reviews failed.
 func TestSplitQueueShowsVerdictColumns(t *testing.T) {
 	t.Parallel()
-	pass, fail := "P", "F"
-	job := func(id int64, verdict *string) storage.ReviewJob {
-		return storage.ReviewJob{
-			ID: id, GitRef: "abc1234", Branch: "feature/retry-logic",
-			RepoName: "payments-service", Agent: "codex",
-			Status: storage.JobStatusDone, Verdict: verdict,
-		}
-	}
 	for _, size := range []tea.WindowSizeMsg{{Width: 140, Height: 36}, {Width: 300, Height: 60}} {
 		t.Run(fmt.Sprintf("%dx%d", size.Width, size.Height), func(t *testing.T) {
 			t.Parallel()
 			assert := assert.New(t)
 			m := initTestModel(withCurrentView(viewQueue),
-				withTestJobs(job(2, &fail), job(1, &pass)), withSelection(0, 2))
+				withTestJobs(
+					makeJob(2, withRef("abc1234"), withBranch("feature/retry-logic"), withRepoName("payments-service"), withAgent("codex"), withVerdict("F")),
+					makeJob(1, withRef("def5678"), withBranch("feature/retry-logic"), withRepoName("payments-service"), withAgent("codex"), withVerdict("P")),
+				), withSelection(0, 2))
 			res, _ := m.handleWindowSizeMsg(size)
 			m = res.(model)
 			require.Equal(t, splitlayout.Split, m.layout)
 
-			var header string
-			for line := range strings.SplitSeq(stripANSI(m.renderSplit()), "\n") {
-				if strings.Contains(line, "JobID") {
-					header = line
-					break
-				}
-			}
-			assert.Contains(header, "Status")
-			assert.Contains(header, "P/F")
+			queue := stripANSI(m.renderSplit())
+			assert.Regexp(`JobID.*Status.*P/F`, queue)
+			assert.Regexp(`abc1234.*\bF\b`, queue)
+			assert.Regexp(`def5678.*\bP\b`, queue)
 		})
 	}
 }
