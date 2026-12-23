@@ -438,6 +438,16 @@ func TestExpandAndReadFiles(t *testing.T) {
 	}
 }
 
+func TestExpandAndReadFilesDanglingBracketedLink(t *testing.T) {
+	dir := writeTestFiles(t, map[string]string{"i.go": "other"})
+	if err := os.Symlink("missing.go", filepath.Join(dir, "[id].go")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	files, err := expandAndReadFiles(t.Context(), dir, dir, []string{"[id].go"})
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Empty(t, files)
+}
+
 func TestExpandAndReadFilesGlobInBracketedDir(t *testing.T) {
 	dir := writeTestFiles(t, map[string]string{
 		"[id]/index.tsx": "literal",

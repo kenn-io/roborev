@@ -903,7 +903,7 @@ func matchPattern(ctx context.Context, workDir, pattern string, cache map[string
 	if !filepath.IsAbs(pattern) {
 		path = filepath.Join(workDir, pattern)
 	}
-	if _, err := os.Stat(path); err == nil || errors.Is(err, fs.ErrPermission) {
+	if _, err := os.Lstat(path); err == nil || errors.Is(err, fs.ErrPermission) {
 		return []string{path}, nil
 	}
 	if !filepath.IsAbs(pattern) {
