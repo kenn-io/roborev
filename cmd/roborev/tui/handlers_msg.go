@@ -519,17 +519,16 @@ func (m model) handleReposMsg(
 		targetIdx := 0
 		if len(m.activeRepoFilter) > 0 {
 			for i, node := range m.filterTree {
-				if rootPathsMatch(
-					node.rootPaths, m.activeRepoFilter,
-				) {
+				// Clearing the branch constraint can add paths to the group.
+				if !slices.ContainsFunc(m.activeRepoFilter, func(path string) bool {
+					return !slices.Contains(node.rootPaths, path)
+				}) {
 					targetIdx = i
+					m.filterTree[i].checkoutPaths = m.activeRepoFilter
 					break
 				}
 			}
-		}
-		// Narrow a grouped row only when starting from All or the checkout.
-		useCheckout := len(m.activeRepoFilter) == 0 || m.sharedCheckout(m.activeRepoFilter)
-		if useCheckout && !m.lockedRepoFilter && slices.Contains(m.filterTree[targetIdx].rootPaths, m.cwdRepoRoot) {
+		} else if !m.lockedRepoFilter && slices.Contains(m.filterTree[targetIdx].rootPaths, m.cwdRepoRoot) {
 			m.filterTree[targetIdx].checkoutPaths = []string{m.cwdRepoRoot}
 		}
 		m.filterTree[targetIdx].loading = true

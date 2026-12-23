@@ -59,7 +59,7 @@ type branchFilterItem struct {
 type treeFilterNode struct {
 	name          string             // Display name
 	rootPaths     []string           // Repo paths (for API calls)
-	checkoutPaths []string           // Set when 'b' scopes this row's branches to the checkout
+	checkoutPaths []string           // Paths selected by 'b' within this group
 	count         int                // Total job count
 	historyCount  int                // Replaces count on the row when nonzero; see repoFilterItem
 	expanded      bool               // Whether children are visible

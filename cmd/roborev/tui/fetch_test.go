@@ -289,8 +289,10 @@ func TestFetchJobsFreshCheckout(t *testing.T) {
 	require.NoError(t, err)
 	testutil.CreateCompletedReview(t, db, conflict.ID, sha, "test", "explicit identity")
 	picker := m
+	require.NoError(t, os.WriteFile(filepath.Join(fresh.Root, ".roborev.toml"), []byte(`display_name = "`+other.Name+`"`), 0o600))
 	picker.currentView = viewFilter
 	picker, _ = updateModel(t, picker, picker.fetchRepos()())
+	assert.Contains(t, picker.renderFilterView(), other.Name+" (current checkout)")
 	for _, paths := range picker.repoNames {
 		assert.NotContains(t, paths, fresh.Root)
 	}

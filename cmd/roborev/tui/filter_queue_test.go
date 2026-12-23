@@ -467,9 +467,10 @@ func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
 		assert.ElementsMatch(t, paths, r.URL.Query()["repo"])
 		_, _ = w.Write([]byte(`{"branches":[{"name":"main","count":2}]}`))
 	})
-	m.cwdRepoRoot = paths[0]
+	m.cwdRepoRoot = "/workspace/docs"
 	m.branchBackfillDone = true
 	m.currentView = viewFilter
+	m.activeBranchFilter = "release"
 	repos := reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths, count: 2}}}
 	m, _ = updateModel(t, m, repos)
 	m, _ = pressSpecial(m, tea.KeyDown)
@@ -477,6 +478,9 @@ func TestTUIBKeyPreservesSelectedRepoGroup(t *testing.T) {
 	require.ElementsMatch(t, paths, m.activeRepoFilter)
 
 	m, _ = pressKey(m, 'b')
+	repos.repos[0].rootPaths = []string{paths[0], paths[1], "/third/service"}
+	repos.repos[0].count++
+	repos.checkout = &repoFilterItem{name: "docs", rootPaths: []string{m.cwdRepoRoot}, historyCount: 1}
 	m, expand := updateModel(t, m, repos)
 	require.NotNil(t, expand)
 	m, _ = updateModel(t, m, expand())
