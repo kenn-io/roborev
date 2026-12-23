@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -63,6 +64,41 @@ func anyPanelRow(rows []queueRow) bool {
 // anyMemberRow reports whether an expanded panel's reviewer rows are showing.
 func anyMemberRow(rows []queueRow) bool {
 	return slices.ContainsFunc(rows, func(row queueRow) bool { return row.depth == 1 })
+}
+
+// distinctReviewerNames returns, by job ID, replacement names for sibling
+// reviewers that would look alike when cut to width: the prefix they share is
+// elided.
+func distinctReviewerNames(rows []queueRow, width int) map[int64]string {
+	type cut struct {
+		run  uuid.UUID
+		text string
+	}
+	alike := map[cut][]storage.ReviewJob{}
+	for _, row := range rows {
+		if row.depth == 1 && row.job.PanelRunUUID != nil {
+			key := cut{*row.job.PanelRunUUID, xansi.Truncate(panelMemberLabel(*row.job), width, "…")}
+			alike[key] = append(alike[key], *row.job)
+		}
+	}
+	names := map[int64]string{}
+	for _, siblings := range alike {
+		shared := []rune(panelMemberLabel(siblings[0]))
+		for _, job := range siblings[1:] {
+			name := []rune(panelMemberLabel(job))
+			n := 0
+			for n < min(len(shared), len(name)) && shared[n] == name[n] {
+				n++
+			}
+			shared = shared[:n]
+		}
+		for _, job := range siblings {
+			if rest := strings.TrimPrefix(panelMemberLabel(job), string(shared)); rest != "" {
+				names[job.ID] = "…" + rest
+			}
+		}
+	}
+	return names
 }
 
 // queueColorEnabled reports whether the queue should render the unicode tree
@@ -787,20 +823,27 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 	}
 
 	remaining := width - totalFixed
-	// Expanded reviewer rows force Review Type to stay beside the verdict
-	// columns, so long reviewer names give up width before Ref truncates the
-	// commit hash.
+	// Where the verdict columns are forced to stay, long skip reasons and
+	// reviewer names give up width before Ref truncates the commit hash.
+	var reviewerNames map[int64]string
 	keepsVerdict := m.keepsVerdictColumns() &&
 		(slices.Contains(visCols, colStatus) || slices.Contains(visCols, colPF))
-	if keepsVerdict && anyMemberRow(rows) &&
-		slices.Contains(visCols, colRef) && slices.Contains(visCols, colReviewType) {
+	if keepsVerdict && slices.Contains(visCols, colRef) {
 		const treeAndHash = 3 + 7 // disclosure slot and short SHA
-		const minReviewType = 6   // enough to tell reviewers apart
 		short := min(contentWidth[colRef], treeAndHash) - remaining
-		if give := min(short, fixedWidth[colReviewType]-minReviewType); give > 0 {
-			fixedWidth[colReviewType] -= give
-			remaining += give
+		for _, limit := range []struct{ col, width int }{
+			{colStatus, 8},     // "Canceled": only skip reasons are longer
+			{colReviewType, 6}, // enough to tell reviewers apart
+			{colStatus, 6},     // "Status" header
+		} {
+			give := min(short, fixedWidth[limit.col]-limit.width)
+			if give > 0 && slices.Contains(visCols, limit.col) {
+				fixedWidth[limit.col] -= give
+				remaining += give
+				short -= give
+			}
 		}
+		reviewerNames = distinctReviewerNames(rows, fixedWidth[colReviewType])
 	}
 	// Distribute remaining space among flex columns.
 	// colWidths stores content-only width; cellStyle adds the
@@ -903,6 +946,9 @@ func (m model) renderQueueTable(rows []queueRow, width, visibleRows int, visCols
 		}
 		fullRow := m.queueFullRowCells(windowRows[i], hasAnyPanel, treeColor)
 		fullRow[colSel] = sel
+		if name, ok := reviewerNames[windowRows[i].job.ID]; ok {
+			fullRow[colReviewType] = name
+		}
 
 		row := make([]string, len(visCols))
 		for vi, c := range visCols {
