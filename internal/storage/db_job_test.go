@@ -302,7 +302,14 @@ func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 	env := setupJobEnv(t, "/tmp/claim-busy-retry", "claim-busy-retry")
 	env.db.claimAttemptTimeout = 200 * time.Millisecond //nolint:kennlint // deadlinetest: SQLite's busy handler waits on the wall clock
 	retried := make(chan error, claimJobBusyAttempts)
-	env.db.claimRetryNotify = func(err error, _ time.Duration) { retried <- err }
+	released := make(chan struct{})
+	env.db.claimRetryNotify = func(err error, _ time.Duration) {
+		retried <- err
+		select {
+		case <-released:
+		case <-t.Context().Done():
+		}
+	}
 	// Another process holds the lock, so the claim gets past this process's own
 	// write queue and waits inside SQLite.
 	var path string
@@ -343,6 +350,7 @@ func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 	assert.Equal(t, string(JobStatusQueued), status)
 	_, err = lockConn.ExecContext(t.Context(), "COMMIT")
 	require.NoError(t, err)
+	close(released)
 	result := <-resultCh
 
 	require.NoError(t, result.err)

@@ -9,6 +9,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// SQLite reads the function registry without locking when opening connections.
+	if err := registerContentFunctions(); err != nil {
+		panic(err)
+	}
 	fastdb.DisableSync()
 	os.Exit(testenv.RunIsolatedMain(m))
 }
