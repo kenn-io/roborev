@@ -126,7 +126,7 @@ func ValidateFindingOptions(enabled bool, group string, minimum int) error {
 // GetFindingStats computes a consistent snapshot, normalized like GetSummary.
 func (db *DB) GetFindingStats(ctx context.Context, opts SummaryOptions, groupBy string) (*FindingStats, error) {
 	if opts.RepoPath != "" {
-		opts.RepoPath = normalizeRepoPathBestEffort(opts.RepoPath)
+		opts.RepoPath = normalizeStoredRepoPath(opts.RepoPath)
 	}
 	if opts.AsOf.IsZero() {
 		opts.AsOf = time.Now()
