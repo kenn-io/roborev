@@ -362,9 +362,9 @@ ACP agents run as subprocesses with the following guardrails:
 ### "stopped because roborev refused"
 
 In read-only jobs, roborev refuses requests to run commands or edit files. When
-it refuses one, some agents, including Codex, may end the whole turn. roborev then asks the agent
-once more, telling it not to run commands or edit files, and to say so if it
-can't read something it needs.
+it refuses one, some agents, including Codex, may end the whole turn. roborev
+then asks the agent once more, telling it not to run commands or edit files, and
+to say so if it can't read something it needs.
 
 If you see this error, the review didn't finish. The job log may show which
 command or edit was refused. Pass `--agent <other>` to use another reviewer, or
