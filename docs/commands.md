@@ -153,12 +153,17 @@ selection. Remote history is read-only and omits this hint.
 jobs. Queued and running jobs keep their prompts. Read a stored prompt with
 `roborev job show --prompt --job <id>`, including failed and canceled jobs.
 
-A skipped job prints its skip reason and exits 0. When a job looked up by ID has
-no review for any other reason, `job show` exits 1 with an error that gives the
-job's state, unless `--prompt` finds a stored prompt to print. A queued or
-running job's hint points to `roborev job wait --job <id>`. A canceled job says
-so, and a failed job includes its failure reason. A job ID the daemon does not
-know reports `job <id> not found`.
+A skipped job prints its skip reason and exits 0. When a job has no review for
+any other reason, `job show` exits 1 with an error that gives the job's state. A
+queued or running job's hint points to `roborev job wait --job <id>`. A canceled
+job says so, and a failed job includes its failure reason. For a commit or no
+argument (HEAD), `job show` reports the state of the commit's newest review job,
+and `no review found` means the commit has no review job. A job ID the daemon
+does not know reports `job <id> not found`.
+
+With a job ID, `--prompt` prints any stored prompt even when the job has no
+review. With a commit, `--prompt` reports `no review found` until the review
+exists.
 
 Errors go to stderr and include an actionable recovery hint. Commands supporting
 `--json` emit a JSON error envelope with `error.code`, `error.message`,
@@ -364,6 +369,11 @@ completed reviews.
 status check temporarily fails or the daemon restarts on the same address. If
 the daemon stays unreachable for 10 minutes, they exit 1 with the job ID; the
 job may still be running.
+
+If the queue is paused while the job is queued, these commands and
+`roborev run --wait` print a line that says to run `roborev daemon resume`, then
+keep waiting. `--quiet` hides the line, and `job wait` with several jobs does
+not print it.
 
 See: [Reviewing Code](/docs/guides/reviewing-code/)
 
@@ -900,14 +910,16 @@ available after daemon restarts. By default, `roborev job log` renders NDJSON
 into compact, human-readable progress lines showing tool calls and agent text.
 It requests the log and its stored metadata through the daemon API to select
 that renderer. Use `--raw` for the exact stored bytes when scripting, debugging,
-or reading an orphaned log file. Stored Pi logs may omit repeated identical
-cumulative usage from message deltas. Changed and final usage remain in the
-stored log. Compaction leaves live rendering and invocation capture unchanged.
-For a daemon using a custom database, select that daemon with `--server`; the
-CLI does not open SQLite.
+or reading the log of a job that is no longer in the database. Stored Pi logs
+may omit repeated identical cumulative usage from message deltas. Changed and
+final usage remain in the stored log. Compaction leaves live rendering and
+invocation capture unchanged. For a daemon using a custom database, select that
+daemon with `--server`; the CLI does not open SQLite.
 
 To remove old logs automatically, set
 [`job_log_retention_days`](/docs/configuration/#stored-prompts-and-retention).
+Once a log file is removed, `job log --raw` reports that no log file is stored
+for the job.
 
 The `clean` subcommand asks the selected daemon to remove log files older than
 the specified number of days (default: 7).

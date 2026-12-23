@@ -208,8 +208,8 @@ func (s *Server) registerTools() {
 	}, wrapTool(s.listJobs))
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "roborev_get_review",
-		Description: "Return the full review output, verdict, and finding counts for a job id " +
-			"or the latest review of a commit SHA. When a review is unavailable because its job is queued, running, failed, canceled, or skipped, or no review job matches a commit, return review_state and a note instead of an error.",
+		Description: "Return the full review or analysis output, verdict, and finding counts for a job id " +
+			"or the latest review of a commit SHA. When there is no output because the job is queued, running, failed, canceled, or skipped, or no review job matches a commit, return review_state and a note instead of an error.",
 		Annotations: readToolAnnotations(false),
 	}, wrapTool(s.getReview))
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -485,10 +485,10 @@ func unavailableReview(job *storage.ReviewJob) reviewOutput {
 	out := reviewOutput{ReviewState: "pending", JobID: job.ID, Agent: job.Agent, WebURL: job.WebURL, Job: &row}
 	switch job.Status {
 	case storage.JobStatusQueued, storage.JobStatusRunning:
-		out.Note = "The review is still queued or running. Call roborev_get_review again once job.status is done."
+		out.Note = "The job is still queued or running. Call roborev_get_review again once job.status is done."
 	default:
 		out.ReviewState = string(job.Status)
-		out.Note = "This job ended with no review. Read job.error or job.skip_reason for why."
+		out.Note = "This job ended with no output. Read job.error or job.skip_reason for why."
 	}
 	return out
 }
