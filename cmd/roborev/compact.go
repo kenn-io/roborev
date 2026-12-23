@@ -289,13 +289,14 @@ func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, 
 		output = cmd.OutOrStdout()
 	}
 
-	review, err := waitForJobCompletion(ctx, getDaemonEndpoint().BaseURL(), jobID, output)
+	ep := getDaemonEndpoint()
+	review, err := waitForJobCompletion(ctx, ep.BaseURL(), jobID, output)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() == context.DeadlineExceeded {
 			if output != nil {
 				fmt.Fprintln(output)
 			}
-			return fmt.Errorf("stopped waiting at the --timeout limit, but the job is still running. To wait for its result, run: roborev job wait --job %d", jobID)
+			return fmt.Errorf("stopped waiting at the --timeout limit; the job was not canceled. To wait for its result, run: %s job wait --job %d", followupCommand(ep), jobID)
 		}
 		return fmt.Errorf("verification failed: %w", err)
 	}
