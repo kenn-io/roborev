@@ -1855,17 +1855,6 @@ func TestIsWorkingTreeClean(t *testing.T) {
 	})
 }
 
-func TestHiddenUntrackedFiles(t *testing.T) {
-	repo := NewTestRepoWithCommit(t)
-	repo.Run("config", "status.showUntrackedFiles", "no")
-	repo.WriteFile("untracked.txt", "untracked")
-
-	assert.True(t, IsWorkingTreeClean(repo.Dir))
-	dirty, err := GetDirtyFilesChangedCtx(t.Context(), repo.Dir)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"untracked.txt"}, dirty)
-}
-
 func TestResetWorkingTree(t *testing.T) {
 	repo := NewTestRepoWithCommit(t)
 	repo.WriteFile("staged.txt", "staged")

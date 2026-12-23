@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -30,7 +29,7 @@ import (
 )
 
 // Maximum time to wait for an analysis job to complete
-var analyzeJobTimeout = 30 * time.Minute
+const analyzeJobTimeout = 30 * time.Minute
 
 func analyzeCmd() *cobra.Command {
 	var (
@@ -191,7 +190,7 @@ To fix an existing analysis job, use: roborev fix <job_id>
 	cmd.Flags().StringVar(&model, "model", "", "model for analysis agent")
 	cmd.Flags().StringVar(&reasoning, "reasoning", "", "reasoning level: legacy presets fast, standard, thorough, maximum; exact tiers low, medium, high, xhigh, max")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait for job to complete and show result")
-	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress routine output")
+	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "suppress output (just enqueue)")
 	cmd.Flags().BoolVar(&listTypes, "list", false, "list available analysis types")
 	cmd.Flags().BoolVar(&showPrompt, "show-prompt", false, "show the prompt template for an analysis type")
 	cmd.Flags().BoolVar(&fix, "fix", false, "after analysis, run an agentic agent to apply fixes")
@@ -298,16 +297,21 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	}
 
 	var files map[string]string
+
 	if opts.branch != "" {
-		if opts.fix {
-			opts.branch = strings.TrimPrefix(opts.branch, "refs/heads/")
+		// Branch mode: discover changed files from git
+		var err error
+		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, opts)
+		if err != nil {
+			return err
 		}
-		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, &opts)
 	} else {
+		// File pattern mode
+		var err error
 		files, err = expandAndReadFiles(workDir, repoRoot, filePatterns)
-	}
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
 	}
 
 	if len(files) == 0 {
@@ -614,6 +618,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	if err != nil {
 		return fmt.Errorf("analysis failed: %w", err)
 	}
+
 	if !opts.quiet {
 		cmd.Printf(" done!\n\n")
 		cmd.Println("Analysis result:")
@@ -621,13 +626,6 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		cmd.Println(review.Output)
 		cmd.Println(strings.Repeat("-", 60))
 		cmd.Println()
-	}
-
-	if current := gitrepo.CurrentBranch(ctx, repoRoot); current != review.Job.Branch {
-		if review.Job.Branch == "" {
-			return fmt.Errorf("analysis started with a detached HEAD (currently on %q); refusing to apply fixes", current)
-		}
-		return validateCurrentBranch(review.Job.Branch, current)
 	}
 
 	cfg, _ := loadClientConfig()
@@ -640,8 +638,14 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	fixPrompt := buildFixPromptWithMetadata(analysisType, review.Output, metadata)
 
 	// Resolve fix agent (defaults to analysis agent)
-	fixAgentName := cmp.Or(opts.fixAgent, opts.agentName)
-	fixModel := cmp.Or(opts.fixModel, opts.model)
+	fixAgentName := opts.fixAgent
+	if fixAgentName == "" {
+		fixAgentName = opts.agentName
+	}
+	fixModel := opts.fixModel
+	if fixModel == "" {
+		fixModel = opts.model
+	}
 
 	if !opts.quiet {
 		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", fixAgentName)
@@ -656,15 +660,14 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		return fmt.Errorf("fix agent failed: %w", err)
 	}
 
-	head, commitCreated := detectNewCommit(ctx, repoRoot, headBefore)
+	headAfter, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
+	commitCreated := err == nil && headBefore != headAfter
 	var after map[string]string
+	var snapshotErr error
 	// If no commit was created, check for uncommitted changes and retry with commit instructions
 	if !commitCreated {
-		after, err = git.SnapshotDirtyFiles(ctx, repoRoot)
-		if err != nil {
-			return fmt.Errorf("check for uncommitted changes: %w", err)
-		}
-		if changed := agentChangedFiles(before, after); len(changed) > 0 {
+		after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
+		if changed := agentChangedFiles(before, after); snapshotErr == nil && len(changed) > 0 {
 			if !opts.quiet {
 				cmd.Println("\nNo commit was created. Re-running agent with commit instructions...")
 				cmd.Println()
@@ -677,13 +680,13 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 				}
 			}
 
-			head, commitCreated = detectNewCommit(ctx, repoRoot, headBefore)
-			if !commitCreated {
-				after, err = git.SnapshotDirtyFiles(ctx, repoRoot)
-				if err != nil {
-					return fmt.Errorf("check for uncommitted changes: %w", err)
-				}
-				if len(agentChangedFiles(before, after)) > 0 {
+			// Check again if commit was created
+			headFinal, err := gitrepo.Resolve(ctx, repoRoot, "HEAD")
+			if err == nil && headFinal != headAfter {
+				commitCreated = true
+			} else {
+				after, snapshotErr = git.SnapshotDirtyFiles(ctx, repoRoot)
+				if snapshotErr == nil && len(agentChangedFiles(before, after)) > 0 {
 					return fmt.Errorf("no fix commit was created; review the uncommitted changes (analysis job %d stays open)", jobID)
 				}
 			}
@@ -691,15 +694,16 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	}
 
 	var unchanged bool
-	if !commitCreated {
-		unchanged, err = git.DirtyFilesUnchanged(ctx, repoRoot, before, after)
-		if err != nil {
-			return fmt.Errorf("check for uncommitted changes: %w", err)
-		}
+	if !commitCreated && snapshotErr == nil {
+		unchanged, snapshotErr = git.DirtyFilesUnchanged(ctx, repoRoot, before, after)
 	}
-	if unchanged {
+	if snapshotErr != nil || unchanged {
 		if !opts.quiet {
-			cmd.Println("\nNo changes were made by the fix agent.")
+			if snapshotErr != nil {
+				cmd.Printf("\nWarning: snapshot after fix: %v\n", snapshotErr)
+			} else {
+				cmd.Println("\nNo changes were made by the fix agent.")
+			}
 			cmd.Printf("Analysis job %d left open\n", jobID)
 		}
 		return nil
@@ -710,20 +714,25 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			cmd.Println("\nChanges committed successfully.")
 		} else if len(after) == 0 {
 			cmd.Println("\nThe working tree is clean.")
+		} else {
+			cmd.Println("\nWarning: Changes were made but not committed. Please review and commit manually.")
 		}
 	}
 
+	// Ensure the fix commit gets a review enqueued
 	if commitCreated {
 		if !opts.quiet {
 			reportCLIActionOutput(cmd.OutOrStderr(), telemetry.EventFindingFixed)
 		}
-		if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, head); err != nil {
-			cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open\n", gitrepo.ShortSHA(head), err, jobID)
-			response := buildFixOutcomeResponse(&fixJobResult{CommitCreated: true, NewCommitSHA: head}, "`roborev analyze --fix`", "")
-			if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
-				cmd.Printf("Warning: could not add comment: %v\n", err)
+		if head, err := gitrepo.Resolve(ctx, repoRoot, "HEAD"); err == nil {
+			if err := enqueueIfNeeded(ctx, ep.BaseURL(), repoRoot, head); err != nil {
+				cmd.Printf("Warning: could not enqueue review for fix commit %s: %v\nAnalysis job %d left open\n", gitrepo.ShortSHA(head), err, jobID)
+				response := buildFixOutcomeResponse(&fixJobResult{CommitCreated: true, NewCommitSHA: head}, "`roborev analyze --fix`", "")
+				if err := addJobResponse(ctx, ep.BaseURL(), jobID, "roborev-fix", response); err != nil && !opts.quiet {
+					cmd.Printf("Warning: could not add comment: %v\n", err)
+				}
+				return nil
 			}
-			return nil
 		}
 	}
 
@@ -1066,26 +1075,25 @@ func analysisCommitSHAForFiles(ctx context.Context, repoRoot string, files map[s
 
 // getBranchFiles discovers files changed on a branch and reads their contents.
 // When opts.branch is "HEAD", uses the current branch. Otherwise uses the named branch.
-func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, opts *analyzeOptions) (map[string]string, string, error) {
+func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, opts analyzeOptions) (map[string]string, string, error) {
+	// Determine which branch to analyze
+	targetRef := "HEAD"
 	branchLabel := gitrepo.CurrentBranch(ctx, repoRoot)
-	targetRef := opts.branch
-	commitRef := targetRef
-	if opts.fix && branchLabel != "" && (targetRef == branchLabel || targetRef == "HEAD") {
-		commitRef = "refs/heads/" + branchLabel
-	}
-	targetSHA, err := gitrepo.Resolve(ctx, repoRoot, commitRef)
-	if err != nil {
-		return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
-	}
-	if targetRef != "HEAD" {
-		if opts.fix {
-			if err := validateCurrentBranch(opts.branch, branchLabel); err != nil {
-				return nil, "", err
-			}
+	var targetSHA string
+	if opts.branch != "HEAD" {
+		targetRef = opts.branch
+		if opts.fix && opts.branch != branchLabel {
+			return nil, "", fmt.Errorf("not on branch %q (currently on %q) -- check out a local branch and pass its name to --branch", opts.branch, branchLabel)
 		}
 		branchLabel = opts.branch
-	} else if opts.fix && branchLabel != "" {
-		opts.branch = branchLabel
+		// Verify the ref exists
+		var err error
+		targetSHA, err = gitrepo.Resolve(ctx, repoRoot, targetRef)
+		if err != nil {
+			return nil, "", fmt.Errorf("cannot resolve branch %q: %w", opts.branch, err)
+		}
+	} else {
+		targetSHA, _ = gitrepo.Resolve(ctx, repoRoot, targetRef)
 	}
 
 	// Determine base branch

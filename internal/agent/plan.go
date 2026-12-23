@@ -69,11 +69,11 @@ func RunPlan(ctx context.Context, a Agent, repoPath, ref, planningPrompt string,
 	if err != nil {
 		return "", fmt.Errorf("check planning revision: %w", err)
 	}
-	dirty, err := gitpkg.GetDirtyFilesChangedCtx(ctx, wt.Dir)
+	dirty, err := gitrepo.HasUncommittedChanges(ctx, wt.Dir)
 	if err != nil {
 		return "", fmt.Errorf("check planning changes: %w", err)
 	}
-	if len(dirty) > 0 {
+	if dirty {
 		return "", fmt.Errorf("planning agent left uncommitted changes in its worktree; refusing to implement")
 	}
 	if head != sha {

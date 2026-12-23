@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -309,7 +308,6 @@ type MockServerOpts struct {
 	DoneAfterPolls int32
 	// ReviewOutput is the review text returned by /api/review.
 	ReviewOutput string
-	ReviewBranch string
 	// JobStatusSequence is an optional sequence of job statuses to return on successive /api/jobs polls.
 	JobStatusSequence []storage.JobStatus
 	// JobError is an optional error string to return in the job response.
@@ -394,12 +392,13 @@ func (h *mockServerHandler) handleReview(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	atomic.AddInt32(&h.state.ReviewCount, 1)
-	output := cmp.Or(h.opts.ReviewOutput, "review output")
-	id := atomic.LoadInt64(&h.jobID)
+	output := h.opts.ReviewOutput
+	if output == "" {
+		output = "review output"
+	}
 	json.NewEncoder(w).Encode(storage.Review{
 		VerdictBool: testutil.ReviewFixtureVerdict(output),
-		JobID:       id,
-		Job:         &storage.ReviewJob{ID: id, Branch: h.opts.ReviewBranch},
+		JobID:       atomic.LoadInt64(&h.jobID),
 		Agent:       h.opts.Agent,
 		Output:      output,
 	})

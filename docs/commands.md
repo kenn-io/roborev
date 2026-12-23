@@ -1901,7 +1901,7 @@ part of a fix, the job still closes, so check `git status` for the rest.
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth |
 | `--wait` | Wait for completion and display result |
-| `--quiet` | Suppress routine output |
+| `--quiet` | Suppress output |
 | `--branch [name]` | Analyze files changed on branch (optionally specify branch name) |
 | `--base <branch>` | Set the comparison base (default: auto-detect). Requires `--branch`. |
 | `--per-file` | One analysis job per file |
