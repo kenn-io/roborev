@@ -594,10 +594,46 @@ func TestSearchRepoNameMatchesLocalPath(t *testing.T) {
 	}
 }
 
+func registeredPath(path, stored string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("identifier") != path {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"status":404,"detail":"repository not found"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"repo":{"id":1,"name":"project","root_path":%q}}`, stored)
+	}
+}
+
+func TestKnownRepoRejectsDaemonRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/detail": registeredPath("./other", t.TempDir())}})
+	cmd := listCmd()
+	cmd.SetContext(t.Context())
+	_, err := resolveKnownRepo(cmd, getDaemonEndpoint(), "./other")
+	require.ErrorContains(t, err, "repository not found")
+}
+
+func TestKnownRepoLinkedSubfolder(t *testing.T) {
+	_, linked := setupWorktree(t)
+	linked, err := filepath.EvalSymlinks(linked)
+	require.NoError(t, err)
+	src := filepath.Join(linked, "src")
+	require.NoError(t, os.Mkdir(src, 0755))
+	NewMockDaemon(t, MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/detail": registeredPath(linked, linked)}})
+	cmd := listCmd()
+	cmd.SetContext(t.Context())
+	got, err := resolveKnownRepo(cmd, getDaemonEndpoint(), src)
+	require.NoError(t, err)
+	assert.Equal(t, linked, got)
+}
+
 func TestSearchPreservesAbsoluteRepoPath(t *testing.T) {
 	_, linked := setupWorktree(t)
 	NewMockDaemon(t, MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{
+			"/api/repos/detail": registeredPath(linked, linked),
 			"/api/search": func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, linked, r.URL.Query().Get("repo"))
 				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
@@ -634,11 +670,11 @@ func TestRepoHistoryFromLinkedWorktree(t *testing.T) {
 				}
 				assert.Equal(t, repo.Dir, r.URL.Query().Get("identifier"))
 				assert.Equal(t, "true", r.URL.Query().Get("by_path"))
-				fmt.Fprint(w, `{"repo":{"id":1,"name":"project"},"review_counts":true}`)
+				fmt.Fprintf(w, `{"repo":{"id":1,"name":"project","root_path":%q},"review_counts":true}`, repo.Dir)
 			},
 		},
 	})
-	for _, path := range []string{".", "./src"} {
+	for _, path := range []string{".", "./src", linked, src} {
 		_, _, err := executeSearchCmd(t, "--repo", path, "issues")
 		require.NoError(t, err)
 	}

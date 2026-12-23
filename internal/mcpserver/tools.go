@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	gitrepo "go.kenn.io/kit/git/repo"
 
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -381,12 +381,9 @@ func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, erro
 	absolute := filepath.IsAbs(path) || storage.IsWindowsAbsPath(path)
 	repo, err := s.backend.GetRepo(ctx, path)
 	if absolute && errorCode(err) == ErrorCodeNotFound {
-		if root, gitErr := git.MainCheckoutRoot(ctx, path); gitErr == nil && root != path {
-			repo, err = s.backend.GetRepo(ctx, root)
-		}
+		repo, err = s.lookupCheckout(ctx, path, err)
 	}
-	// The daemon reads a relative path against its own directory, not the
-	// caller's, so only a stored root such as a synced identity may be relative.
+	// Only stored identities may be relative to avoid using the daemon's directory.
 	if !absolute && (errorCode(err) == ErrorCodeNotFound || err == nil && repo.RootPath != path) {
 		return "", NewError(ErrorCodeInvalidArgument, "repo_path must be an absolute path")
 	}
@@ -394,6 +391,24 @@ func (s *Server) resolveRepoPath(ctx context.Context, path string) (string, erro
 		return "", err
 	}
 	return repo.RootPath, nil
+}
+
+func (s *Server) lookupCheckout(ctx context.Context, path string, missing error) (*storage.Repo, error) {
+	root, err := gitrepo.Root(ctx, path)
+	if err != nil {
+		return nil, missing
+	}
+	main, _ := gitrepo.MainRoot(ctx, root)
+	if main != "" && main != path {
+		repo, err := s.backend.GetRepo(ctx, main)
+		if errorCode(err) != ErrorCodeNotFound {
+			return repo, err
+		}
+	}
+	if root != path && root != main {
+		return s.backend.GetRepo(ctx, root)
+	}
+	return nil, missing
 }
 
 func (s *Server) listBranches(ctx context.Context, in listBranchesInput) (listBranchesOutput, error) {

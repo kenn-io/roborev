@@ -81,7 +81,7 @@ func TestSearchCmdEncodesEveryFreeFormValueAndTranslatesFlags(t *testing.T) {
 	branch := "feature/a+b ?&="
 	since := "2026-09-15T10:11:12+02:00"
 	NewMockDaemon(t, MockRefineHooks{
-		Routes: map[string]http.HandlerFunc{"/api/search": func(w http.ResponseWriter, r *http.Request) {
+		Routes: map[string]http.HandlerFunc{"/api/repos/detail": registeredPath(repo, repo), "/api/search": func(w http.ResponseWriter, r *http.Request) {
 			values := r.URL.Query()
 			assert.Equal(t, query, values.Get("q"))
 			assert.Equal(t, repo, values.Get("repo"))

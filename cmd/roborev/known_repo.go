@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/spf13/cobra"
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -19,20 +20,19 @@ func resolveKnownRepo(cmd *cobra.Command, ep daemon.DaemonEndpoint, path string)
 		return "", err
 	}
 	main, _ := gitrepo.MainRoot(ctx, abs)
-	// Synced identities can look like relative paths.
-	paths := []string{abs}
-	if main != "" && main != abs {
-		paths = []string{main, abs}
-	}
-	if path != abs {
-		paths = append(paths, path)
-	}
-	for _, candidate := range paths {
+	checkout, _ := gitrepo.Root(ctx, abs)
+	var tried []string
+	for _, candidate := range []string{main, abs, path, checkout} {
+		if candidate == "" || slices.Contains(tried, candidate) {
+			continue
+		}
+		tried = append(tried, candidate)
 		repo, err := client.RegisteredRepo(ctx, candidate)
 		if err != nil {
 			return "", err
 		}
-		if repo != nil {
+		// Only an exact stored identity can match a relative path.
+		if repo != nil && (candidate != path || path == abs || repo.RootPath == path) {
 			return repo.RootPath, nil
 		}
 	}

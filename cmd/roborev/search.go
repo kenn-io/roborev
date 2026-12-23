@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
-	gitrepo "go.kenn.io/kit/git/repo"
 
 	"go.kenn.io/roborev/internal/telemetry"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -148,12 +146,10 @@ func runSearch(cmd *cobra.Command, query string, opts searchOpts) error {
 	if err != nil {
 		return fmt.Errorf("create search client: %w", err)
 	}
-	if !filepath.IsAbs(opts.repo) && isExplicitRepoPath(opts.repo) {
-		if abs, err := filepath.Abs(opts.repo); err == nil {
-			opts.repo = abs
-			if root, err := gitrepo.MainRoot(cmd.Context(), abs); err == nil {
-				opts.repo = root
-			}
+	if isExplicitRepoPath(opts.repo) {
+		opts.repo, err = resolveKnownRepo(cmd, endpoint, opts.repo)
+		if err != nil {
+			return err
 		}
 	}
 	params := searchRequestQuery(query, opts)
