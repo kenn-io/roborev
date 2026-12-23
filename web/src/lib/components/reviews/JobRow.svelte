@@ -116,7 +116,11 @@
     <span class="job-id">{job.id}</span>
   </td>
   <td class="col-ref" class:tree-cell={expandable || member}>
-    <span class="ref-line" class:ref-line--member={member}>
+    <span
+      class="ref-line"
+      class:ref-line--member={member}
+      class:ref-line--range={job.git_ref.includes("..")}
+    >
       {#if expandable}
         <button
           class="chevron"
@@ -259,11 +263,10 @@
   }
 
   /* The commit cell takes the width the fixed-content columns leave, and
-     its subject truncates instead of widening the table. The minimum leaves
-     room for a short branch beside a commit range. */
+     its subject truncates instead of widening the table. */
   .job-row td.col-ref {
     width: 100%;
-    min-width: 300px;
+    min-width: 280px;
     max-width: 0;
   }
 
@@ -349,6 +352,13 @@
     flex: 1 6 auto;
     color: var(--text-secondary);
     text-overflow: ellipsis;
+  }
+
+  /* A range is wide, so its subject takes only what the branch leaves,
+     rather than the column growing past the others. */
+  .ref-line--range .commit-subject {
+    min-width: 0;
+    flex-basis: 0;
   }
 
   .panel-status {

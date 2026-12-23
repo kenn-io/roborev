@@ -142,6 +142,43 @@ test.describe.serial("native review workspace", () => {
     await expect(page.locator(".job-row")).toHaveCount(54);
   });
 
+  test("keeps the Agent column and a range's branch whole on a phone", async ({
+    page,
+  }) => {
+    await page.route("**/api/jobs?**", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const job of body.jobs) {
+        Object.assign(job, { agent: "codex", model: "", branch: "main" });
+      }
+      await route.fulfill({ response, json: body });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openReviews(page);
+
+    const table = await page
+      .getByRole("region", { name: "Review jobs" })
+      .boundingBox();
+    // The text, not the cell: its padding may sit past the edge.
+    const agentRight = await page
+      .locator(".job-row .col-agent")
+      .first()
+      .evaluate((el) => {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        return text.getBoundingClientRect().right;
+      });
+    expect.soft(agentRight).toBeLessThanOrEqual(table!.x + table!.width);
+
+    const branch = page
+      .locator(".job-row", { has: page.locator(".git-ref", { hasText: ".." }) })
+      .first()
+      .locator(".branch-name");
+    expect
+      .soft(await branch.evaluate((el) => el.scrollWidth - el.clientWidth))
+      .toBeLessThanOrEqual(0);
+  });
+
   test("retries an older page that failed to load", async ({ page }) => {
     let failPages = true;
     await page.route("**/api/jobs?**", async (route) => {
