@@ -138,6 +138,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 }
 
 func outsideRepositoryError(command string) error {
-	return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., roborev %s 42)", command)),
-		fmt.Sprintf("change into a git repository, or use a job ID: roborev %s --job 42", command))
+	command = followupCommand(getDaemonEndpoint()) + " " + command
+	return withHint(invalidValue(fmt.Errorf("not in a git repository; use a job ID instead (e.g., %s 42)", command)),
+		fmt.Sprintf("change into a git repository, or use a job ID: %s --job 42", command))
 }

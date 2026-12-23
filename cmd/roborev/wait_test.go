@@ -622,6 +622,20 @@ func TestWaitFoldedFindings(t *testing.T) {
 	}
 }
 
+func TestWaitOutsideRepositoryWithServer(t *testing.T) {
+	chdir(t, t.TempDir())
+	oldAddr := serverAddr
+	t.Cleanup(func() { serverAddr = oldAddr })
+	serverAddr = "127.0.0.1:7374"
+	cmd := waitCmd()
+	cmd.SetArgs([]string{"HEAD"})
+	err := cmd.Execute()
+	require.ErrorContains(t, err, "roborev --server '127.0.0.1:7374' wait 42")
+	var exit *exitError
+	require.ErrorAs(t, err, &exit)
+	require.Contains(t, exit.hint, "roborev --server '127.0.0.1:7374' wait --job 42")
+}
+
 func TestWaitOutsideRepository(t *testing.T) {
 	chdir(t, t.TempDir())
 	cmd := waitCmd()
