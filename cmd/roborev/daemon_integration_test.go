@@ -528,12 +528,14 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{
 	return path
 }
 
+// holdUpdateAgent makes the fake agent wait until release exists. It also stops when
+// the test's directory is gone, so a failed test leaves nothing running.
 func holdUpdateAgent(t *testing.T, script, release string) {
 	t.Helper()
 	body, err := os.ReadFile(script)
 	require.NoError(t, err)
 	require.Contains(t, string(body), "sleep 2")
-	body = bytes.Replace(body, []byte("sleep 2"), []byte("while [ ! -f "+strconv.Quote(release)+" ]; do sleep 0.05; done"), 1)
+	body = bytes.Replace(body, []byte("sleep 2"), []byte(fmt.Sprintf("while [ -d %q ] && [ ! -f %q ]; do sleep 0.05; done", filepath.Dir(release), release)), 1)
 	require.NoError(t, os.WriteFile(script, body, 0o755))
 }
 
