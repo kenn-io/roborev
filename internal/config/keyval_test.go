@@ -765,6 +765,16 @@ func TestMergedConfigWithOriginEmptyReviewModel(t *testing.T) {
 	assert.NotContains(t, toOriginMap(MergedConfigWithOrigin(DefaultConfig(), repo, nil, raw)), "review_model")
 }
 
+func TestMergedConfigWithOriginBackupFallbacks(t *testing.T) {
+	global := &Config{ReviewBackupAgent: "global-agent", ReviewBackupModel: "global-model"}
+	repo := &RepoConfig{BackupAgent: "local-agent", BackupModel: "local-model"}
+	raw := map[string]any{"backup_agent": repo.BackupAgent, "backup_model": repo.BackupModel}
+	assertOrigins(t, MergedConfigWithOrigin(global, repo, nil, raw), map[string]expectedOrigin{
+		"review_backup_agent": {"local-agent", "local"},
+		"review_backup_model": {"local-model", "local"},
+	})
+}
+
 func TestMergedConfigWithOriginWorkflowFallbacks(t *testing.T) {
 	global := &Config{
 		JobTimeoutMinutes: 12, HookTimeoutSeconds: 8, ReviewAgent: "global", FixAgentHigh: "global",

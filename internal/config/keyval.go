@@ -424,7 +424,7 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		visible := show || repoValMap[key] != "" || (project != "" && !strings.HasPrefix(key, "review_model_"))
 		local := ""
 		if visible {
-			local = cmp.Or(localWorkflowAgent(repo, key), localWorkflowModel(repo, key))
+			local = cmp.Or(localWorkflowAgent(repo, key), localWorkflowModel(repo, key), localWorkflowBackup(repo, key))
 		}
 		acpKey, acp := acpAgentTableKey(key)
 		switch {
@@ -508,6 +508,18 @@ func localWorkflowModel(repo *RepoConfig, key string) string {
 	switch workflow {
 	case "review", "fix", "refine", "security", "design", "analyze":
 		return getWorkflowValue(repo, nil, workflow, strings.TrimPrefix(suffix, "_"), false)
+	}
+	return ""
+}
+
+func localWorkflowBackup(repo *RepoConfig, key string) string {
+	workflow, kind, ok := strings.Cut(key, "_backup_")
+	if repo == nil || !ok {
+		return ""
+	}
+	switch workflow {
+	case "review", "fix", "refine", "security", "design":
+		return resolveBackupWorkflowValue(repo, nil, workflow, kind == "agent", false)
 	}
 	return ""
 }
