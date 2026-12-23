@@ -458,9 +458,12 @@ func TestUpdateDrainCutoverIntegration(t *testing.T) {
 			drainCtx, cancelDrain := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancelDrain()
 			require.NoError(t, waitForPreparedDrain(drainCtx, session, io.Discard))
-			if policy == policyInterrupt {
+			drained := getUpdateJob(t, old.endpoint, active.ID).Status
+			if policy == policyWait {
+				assert.Equal(t, storage.JobStatusDone, drained, "the old daemon finishes the review")
+			} else {
 				// The review is still held, so the drain ended by interrupting it.
-				assert.Equal(t, storage.JobStatusQueued, getUpdateJob(t, old.endpoint, active.ID).Status)
+				assert.Equal(t, storage.JobStatusQueued, drained)
 				finishReview()
 			}
 			require.NoError(t, session.shutdown(t.Context()))
