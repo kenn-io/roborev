@@ -82,6 +82,7 @@ try {
 } catch [IO.FileNotFoundException] {
     if (!$script:stagedPath -or $_.Exception.GetBaseException().FileName -ne $script:stagedPath) { throw }
 }
+exit 0
 `)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
