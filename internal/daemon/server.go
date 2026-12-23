@@ -2537,9 +2537,15 @@ func (s *Server) humaSetAgentHookSnooze(
 func cleanRepoPaths(paths []string) []string {
 	var repoPaths []string
 	for _, p := range paths {
-		if p != "" {
-			repoPaths = append(repoPaths, filepath.ToSlash(filepath.Clean(p)))
+		if p == "" {
+			continue
 		}
+		// Synced reviews are stored under their remote URL, which cleaning
+		// as a file path would break.
+		if !strings.Contains(p, "://") {
+			p = filepath.ToSlash(filepath.Clean(p))
+		}
+		repoPaths = append(repoPaths, p)
 	}
 	return repoPaths
 }

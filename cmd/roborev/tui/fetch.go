@@ -587,7 +587,14 @@ func (m model) fetchRepos() tea.Cmd {
 				}
 			}
 		}
-		return reposMsg{repos: repos, checkoutPath: m.checkoutRepoPath(reposResult), branchFiltered: filtered}
+		// The branch filter can omit the checkout, leaving only a weaker match.
+		allRepos := reposResult
+		if filtered {
+			if allRepos, _, err = m.loadRepoList(""); err != nil {
+				return errMsg(fmt.Errorf("fetch repos: %w", err))
+			}
+		}
+		return reposMsg{repos: repos, checkoutPath: m.checkoutRepoPath(allRepos), branchFiltered: filtered}
 	}
 }
 
@@ -1429,10 +1436,8 @@ func (m model) fetchCommitMsg(job *storage.ReviewJob) tea.Cmd {
 		// A review synced before this clone existed records a path that is
 		// not here, but the checkout has its commits.
 		repoPath := job.RepoPath
-		if m.sharedCheckout(m.activeRepoFilter) {
-			if _, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) {
-				repoPath = m.cwdRepoRoot
-			}
+		if _, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) {
+			repoPath = m.cwdRepoRoot
 		}
 
 		// Check if this is a range (contains "..")
