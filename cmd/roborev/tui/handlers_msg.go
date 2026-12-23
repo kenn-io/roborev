@@ -585,7 +585,7 @@ func (m model) handleRepoBranchesMsg(
 		m.filterTree[msg.repoIdx].loading = false
 		m.filterTree[msg.repoIdx].children = msg.branches
 		if m.filterTree[msg.repoIdx].checkoutPaths != nil {
-			m.filterTree[msg.repoIdx].historyCount = msg.totalCount
+			m.filterTree[msg.repoIdx].historyCount = &msg.totalCount
 		}
 		if msg.expandOnLoad {
 			m.filterTree[msg.repoIdx].expanded = true

@@ -566,13 +566,13 @@ func (m model) fetchRepos() tea.Cmd {
 					}
 				}
 				if checkout != nil {
-					checkout.historyCount = count
+					checkout.historyCount = &count
 				} else if count > 0 {
 					name := cmp.Or(config.GetDisplayName(m.cwdRepoRoot, m.globalCfg), filepath.Base(m.cwdRepoRoot))
 					if displayNameMap[name] != nil {
 						name += " (current checkout)"
 					}
-					msg.checkout = &repoFilterItem{name: name, rootPaths: paths, historyCount: count}
+					msg.checkout = &repoFilterItem{name: name, rootPaths: paths, historyCount: &count}
 				}
 			}
 		}

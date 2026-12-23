@@ -482,6 +482,19 @@ func TestPickerKeepsReposOnBranchFailure(t *testing.T) {
 func TestPickerGroupedCheckout(t *testing.T) {
 	t.Parallel()
 	paths := []string{"/workspace/service", "/other/service"}
+	t.Run("empty checkout", func(t *testing.T) {
+		_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, paths[:1], r.URL.Query()["repo"])
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"branches":[],"total_count":0}`))
+		})
+		m.cwdRepoRoot, m.activeRepoFilter = paths[0], paths[:1]
+		m.currentView, m.filterBranchMode = viewFilter, true
+		picker, expand := updateModel(t, m, reposMsg{repos: []repoFilterItem{{name: "service", rootPaths: paths, count: 2}}})
+		require.NotNil(t, expand)
+		picker, _ = updateModel(t, picker, expand())
+		assert.Contains(t, picker.renderFilterView(), "service (0)")
+	})
 	for _, active := range [][]string{nil, paths[:1]} {
 		want := paths
 		if active != nil {

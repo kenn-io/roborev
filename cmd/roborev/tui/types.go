@@ -44,9 +44,9 @@ type repoFilterItem struct {
 	name      string   // Display name. Empty string means "All repos"
 	rootPaths []string // Repo paths that share this display name. Empty for "All repos"
 	count     int
-	// Reviews shown when selecting the row also covers shared history, which
-	// other rows count too. Zero otherwise.
-	historyCount int
+	// Reviews shown when selecting the row, including shared history.
+	// Nil when the lookup is unavailable.
+	historyCount *int
 }
 
 // branchFilterItem represents a branch in the filter modal
@@ -61,7 +61,7 @@ type treeFilterNode struct {
 	rootPaths     []string           // Repo paths (for API calls)
 	checkoutPaths []string           // Paths selected by 'b' within this group
 	count         int                // Total job count
-	historyCount  int                // Replaces count on the row when nonzero; see repoFilterItem
+	historyCount  *int               // Replaces count on the row when available; see repoFilterItem
 	expanded      bool               // Whether children are visible
 	userCollapsed bool               // User explicitly collapsed during search
 	children      []branchFilterItem // Branch children (lazy-loaded)
