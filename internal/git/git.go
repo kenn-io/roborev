@@ -2137,12 +2137,11 @@ func isBinaryContent(content []byte) bool {
 	return false
 }
 
-// GetRangeFilesChangedCtx returns the files changed in a range (e.g.
-// "mergeBase..HEAD").
+// GetRangeFilesChangedCtx returns changed paths present at the end of the range.
 func GetRangeFilesChangedCtx(
 	ctx context.Context, repoPath, rangeRef string,
 ) ([]string, error) {
-	cmd := newGitCmdContext(ctx, "diff", "--name-only", rangeRef)
+	cmd := newGitCmdContext(ctx, "diff", "--name-only", "-z", "--diff-filter=d", rangeRef, "--")
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -2150,20 +2149,10 @@ func GetRangeFilesChangedCtx(
 		return nil, fmt.Errorf("git diff --name-only: %w", err)
 	}
 
-	text := strings.TrimSpace(string(out))
-	if text == "" {
+	if len(out) == 0 {
 		return nil, nil
 	}
-
-	lines := strings.Split(text, "\n")
-	var files []string
-	for _, line := range lines {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-
-	return files, nil
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
 }
 
 // GetRangeStartCtx returns the start commit (first parent before range) for

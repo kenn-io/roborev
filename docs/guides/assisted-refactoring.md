@@ -58,6 +58,9 @@ roborev analyze api-design 'pkg/api/*.go'
 roborev analyze architecture internal/storage/
 ```
 
+In a Git repository, passing a directory, a quoted glob, or `./...` skips files
+that Git ignores, unless you also name the file itself.
+
 Results appear in the TUI as jobs labeled with their analysis type (e.g.
 `test-fixtures`, `duplication`). Use `roborev job show <job_id>` or the TUI to
 read findings. You can then run `roborev fix` to address open findings, or pass
@@ -336,10 +339,10 @@ In `--per-file` mode, each job includes a `file` field:
 
 ## Large File Handling
 
-When file content exceeds the configured prompt size limit (default 200KB),
-roborev switches to **agentic mode** automatically. Instead of embedding file
-contents in the prompt, it passes file paths and lets the agent read them
-directly.
+When the prompt exceeds the size limit (default 200 KB), roborev gives the agent
+paths to the files you named. With `--branch`, it saves the prompt to a file so
+the agent reads the selected commit's code even if you have another branch
+checked out.
 
 Configure the limit in `config.toml`:
 

@@ -7,15 +7,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
+	"go.kenn.io/kit/pathresolve"
 
 	"go.kenn.io/roborev/internal/autofix"
 	"go.kenn.io/roborev/internal/config"
@@ -70,9 +77,9 @@ This command provides predefined analysis prompts for common code review
 tasks like finding duplication, suggesting refactorings, or identifying
 test fixture opportunities.
 
-Analysis runs in agentic mode, allowing the agent to read files when the
-prompt content exceeds the configured size limit (default_max_prompt_size
-in config.toml or max_prompt_size in .roborev.toml, default 200KB).
+When the prompt exceeds the size limit (default 200 KB), roborev gives the
+agent paths to the files you named. With --branch, the agent reads a prompt
+file containing the selected commit's code.
 
 The output is formatted for easy copy-paste into agent sessions, with
 a header showing the analysis type and files analyzed.
@@ -88,20 +95,23 @@ Available analysis types:
   security       Find concrete security risks in existing code
 
 Examples:
-  roborev analyze test-fixtures internal/storage/*_test.go
-  roborev analyze duplication cmd/roborev/*.go
+  roborev analyze test-fixtures "internal/storage/*_test.go"
+  roborev analyze duplication "cmd/roborev/*.go"
   roborev analyze refactor --wait main.go utils.go
   roborev analyze complexity --agent gemini ./...
   roborev analyze architecture internal/storage/    # analyze a directory
   roborev analyze security ./...                    # security hardening pass
   roborev analyze --list
 
+In a Git repository, quoted patterns skip files Git ignores; files your shell
+expands from an unquoted pattern count as named and are always read.
+
 Per-file mode (--per-file):
   Creates one analysis job per file instead of bundling all files together.
   Useful for parallel analysis or when total content would be too large.
 
-  roborev analyze refactor --per-file internal/storage/*.go
-  roborev analyze complexity --per-file --wait *.go
+  roborev analyze refactor --per-file "internal/storage/*.go"
+  roborev analyze complexity --per-file --wait "*.go"
 
 Branch mode (--branch):
   Analyzes files changed on the current branch since diverging from the base.
@@ -120,7 +130,7 @@ Fix mode (--fix):
   the fix commit. If the agent commits only part of a fix, the job still closes.
 
   roborev analyze refactor --fix ./...
-  roborev analyze duplication --fix --fix-agent claude-code *.go
+  roborev analyze duplication --fix --fix-agent claude-code "*.go"
 
 To fix an existing analysis job, use: roborev fix <job_id>
 `,
@@ -290,6 +300,10 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 	if err != nil {
 		return fmt.Errorf("get working directory: %w", err)
 	}
+	workDir, err = pathresolve.EvalSymlinks(workDir)
+	if err != nil {
+		return fmt.Errorf("resolve working directory: %w", err)
+	}
 
 	repoRoot := workDir
 	if root, err := gitrepo.Root(ctx, workDir); err == nil {
@@ -300,18 +314,13 @@ func runAnalysis(cmd *cobra.Command, typeName string, filePatterns []string, opt
 
 	if opts.branch != "" {
 		// Branch mode: discover changed files from git
-		var err error
 		files, opts.analysisCommitSHA, err = getBranchFiles(ctx, cmd, repoRoot, opts)
-		if err != nil {
-			return err
-		}
 	} else {
 		// File pattern mode
-		var err error
-		files, err = expandAndReadFiles(workDir, repoRoot, filePatterns)
-		if err != nil {
-			return err
-		}
+		files, err = expandAndReadFiles(ctx, workDir, repoRoot, filePatterns)
+	}
+	if err != nil {
+		return err
 	}
 
 	if len(files) == 0 {
@@ -357,8 +366,8 @@ func runSingleAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemon
 	}
 	outputPrefix := analyze.BuildOutputPrefix(analysisType.Name, relPaths)
 
-	// If prompt is too large, fall back to file paths only
-	if len(fullPrompt) > maxPromptSize {
+	// Checkout paths may not match the selected branch.
+	if opts.branch == "" && len(fullPrompt) > maxPromptSize {
 		if !opts.quiet && !opts.jsonOutput {
 			cmd.Printf("Files too large to embed (%dKB), using file paths...\n", len(fullPrompt)/1024)
 		}
@@ -437,10 +446,8 @@ func runPerFileAnalysis(ctx context.Context, cmd *cobra.Command, ep daemon.Daemo
 		// Build output prefix for this file
 		outputPrefix := analyze.BuildOutputPrefix(analysisType.Name, []string{fileName})
 
-		// If single file is too large, fall back to file path only
-		pathOnly := false
-		if len(fullPrompt) > maxPromptSize {
-			pathOnly = true
+		pathOnly := opts.branch == "" && len(fullPrompt) > maxPromptSize
+		if pathOnly {
 			if !opts.quiet && !opts.jsonOutput {
 				cmd.Printf("  %s too large (%dKB), using file path...\n", fileName, len(fullPrompt)/1024)
 			}
@@ -891,121 +898,283 @@ func markJobClosed(ctx context.Context, serverAddr string, jobID int64) error {
 	return err
 }
 
-// expandAndReadFiles expands glob patterns and reads file contents.
-// Returns a map of relative path -> content.
-func expandAndReadFiles(workDir, repoRoot string, patterns []string) (map[string]string, error) {
-	files := make(map[string]string)
-	seen := make(map[string]bool)
-
-	for _, pattern := range patterns {
-		// Handle ./... pattern (all files recursively)
-		if pattern == "./..." || pattern == "..." {
-			if err := filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
-				if err != nil {
-					return err
-				}
-				if info.IsDir() {
-					// Skip hidden directories and common non-code directories
-					base := filepath.Base(path)
-					if strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor" {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				// Only include source files
-				if isSourceFile(path) {
-					relPath, err := filepath.Rel(repoRoot, path)
-					if err != nil {
-						relPath = path // Use absolute path as fallback
-					}
-					if !seen[relPath] {
-						seen[relPath] = true
-						content, err := os.ReadFile(path)
-						if err != nil {
-							return fmt.Errorf("read %s: %w", relPath, err)
-						}
-						files[relPath] = string(content)
-					}
-				}
-				return nil
-			}); err != nil {
-				return nil, err
-			}
+// Resolve checkout aliases only when the spelling falls outside the root.
+// Stop at the first prefix inside the checkout. Later links belong to
+// the repository, and later directories may no longer exist for old jobs.
+func analysisFileRel(root, path string) (string, error) {
+	rel, err := filepath.Rel(root, path)
+	if err == nil && filepath.IsLocal(rel) {
+		return rel, nil
+	}
+	rootInfo, _ := os.Stat(root)
+	prefix := filepath.VolumeName(path)
+	rest := path[len(prefix):]
+	for i := 1; i <= len(rest); i++ {
+		if i < len(rest) && !os.IsPathSeparator(rest[i]) {
 			continue
 		}
-
-		// Make pattern absolute if relative (resolve against workDir where shell expansion happens)
-		absPattern := pattern
-		if !filepath.IsAbs(pattern) {
-			absPattern = filepath.Join(workDir, pattern)
+		dir := prefix + rest[:i]
+		info, statErr := os.Lstat(dir)
+		if statErr != nil {
+			break
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := pathresolve.EvalSymlinks(dir)
+			if err != nil {
+				break
+			}
+			if base, err := filepath.Rel(root, target); err == nil && filepath.IsLocal(base) {
+				return analysisFileRel(root, filepath.Join(target, rest[min(i+1, len(rest)):]))
+			}
+		} else if os.SameFile(rootInfo, info) {
+			return filepath.Clean(rest[min(i+1, len(rest)):]), nil
+		}
+	}
+	return rel, err
+}
 
-		// Expand glob pattern
-		matches, err := filepath.Glob(absPattern)
+// Shell-expanded paths can still contain glob characters like [id].
+func matchPattern(ctx context.Context, workDir, pattern string, cache map[string]map[string]bool) ([]string, error) {
+	path := pattern
+	if !filepath.IsAbs(pattern) {
+		path = filepath.Join(workDir, pattern)
+	}
+	if _, err := os.Lstat(path); err == nil || errors.Is(err, fs.ErrPermission) {
+		return []string{path}, nil
+	}
+	if !filepath.IsAbs(pattern) {
+		path = filepath.Join(escapeGlob(workDir), pattern)
+	}
+	matches, err := filepath.Glob(path)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
+	}
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("no files match pattern %q", pattern)
+	}
+
+	// Check every component from the first wildcard, including any
+	// directory that could lead into an ignored checkout.
+	depth := 1
+	clean := filepath.ToSlash(filepath.Clean(pattern))
+	if i := strings.IndexAny(clean, "*?["); i >= 0 {
+		depth += strings.Count(clean[i:], "/")
+	}
+	allowed := matches[:0]
+	for _, match := range matches {
+		ok, err := globMatchAllowed(ctx, match, depth, cache)
 		if err != nil {
-			return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)
+			return nil, err
 		}
+		if ok {
+			allowed = append(allowed, match)
+		}
+	}
+	return allowed, nil
+}
 
-		if len(matches) == 0 {
-			// Try as literal file
-			if _, err := os.Stat(absPattern); err == nil {
-				matches = []string{absPattern}
-			} else {
-				return nil, fmt.Errorf("no files match pattern %q", pattern)
+func globMatchAllowed(ctx context.Context, path string, depth int, cache map[string]map[string]bool) (bool, error) {
+	parent := filepath.Dir(path)
+	if depth > 1 {
+		if ok, err := globMatchAllowed(ctx, parent, depth-1, cache); err != nil || !ok {
+			return false, err
+		}
+	}
+	info, err := os.Lstat(path)
+	if isMissing(err) {
+		return false, nil
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return false, err
+	}
+	children, ok := cache[parent]
+	if !ok {
+		names, err := analysisGitFiles(ctx, parent)
+		if err != nil {
+			return false, err
+		}
+		if names != nil {
+			children = make(map[string]bool)
+			for _, name := range names {
+				children[strings.SplitAfterN(name, "/", 2)[0]] = true // folders keep the slash
 			}
 		}
+		cache[parent] = children
+	}
+	return children == nil || children[info.Name()] || info.IsDir() && children[info.Name()+"/"], nil
+}
 
+// escapeGlob makes filepath.Glob treat every character of path literally.
+func escapeGlob(path string) string {
+	pairs := []string{"[", "[[]", "?", "[?]", "*", "[*]"}
+	if runtime.GOOS != "windows" { // backslash is the separator on Windows
+		pairs = append(pairs, `\`, `\\`)
+	}
+	return strings.NewReplacer(pairs...).Replace(path)
+}
+
+// expandAndReadFiles expands glob patterns and reads file contents.
+// Returns a map of relative path -> content.
+func expandAndReadFiles(ctx context.Context, workDir, repoRoot string, patterns []string) (map[string]string, error) {
+	files := make(map[string]string)
+	read := func(path string) error {
+		name, err := analysisFileRel(repoRoot, path)
+		if err != nil {
+			name = path
+		}
+		if _, ok := files[name]; ok {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", name, err)
+		}
+		files[name] = string(content)
+		return nil
+	}
+
+	readSource := func(path string) error {
+		if !isSourceFile(path) {
+			return nil
+		}
+		return read(path)
+	}
+	cache := make(map[string]map[string]bool)
+	for _, pattern := range patterns {
+		recursive := pattern == "./..." || pattern == "..."
+		matches := []string{repoRoot}
+		if !recursive {
+			var err error
+			matches, err = matchPattern(ctx, workDir, pattern, cache)
+			if err != nil {
+				return nil, err
+			}
+		}
 		for _, match := range matches {
 			info, err := os.Stat(match)
 			if err != nil {
-				continue
+				return nil, err
 			}
-
 			if info.IsDir() {
-				// If directory, include all source files in it
-				if err := filepath.Walk(match, func(path string, info os.FileInfo, err error) error {
-					if err != nil {
-						return err
-					}
-					if info.IsDir() {
-						return nil
-					}
-					if isSourceFile(path) {
-						relPath, err := filepath.Rel(repoRoot, path)
-						if err != nil {
-							relPath = path // Use absolute path as fallback
-						}
-						if !seen[relPath] {
-							seen[relPath] = true
-							content, err := os.ReadFile(path)
-							if err != nil {
-								return fmt.Errorf("read %s: %w", relPath, err)
-							}
-							files[relPath] = string(content)
-						}
-					}
-					return nil
-				}); err != nil {
-					return nil, err
-				}
-			} else {
-				relPath, err := filepath.Rel(repoRoot, match)
-				if err != nil {
-					relPath = match // Use absolute path as fallback
-				}
-				if !seen[relPath] {
-					seen[relPath] = true
-					content, err := os.ReadFile(match)
-					if err != nil {
-						return nil, fmt.Errorf("read %s: %w", relPath, err)
-					}
-					files[relPath] = string(content)
-				}
+				err = readAnalysisDir(ctx, match, recursive, readSource)
+			} else if info.Mode().IsRegular() {
+				err = read(match)
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
-
 	return files, nil
+}
+
+// analysisGitFiles returns nil outside Git.
+func analysisGitFiles(ctx context.Context, dir string) ([]string, error) {
+	runner := git.UserConfigRunner()
+	dir = filepath.Clean(dir)
+	runner.Env = append(runner.Env, "LC_ALL=C")
+	out, err := runner.Output(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	var gitErr *gitcmd.GitError
+	if ctx.Err() == nil && errors.As(err, &gitErr) && strings.Contains(err.Error(), "not a git repository (or any") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(string(out), "\x00"), nil
+}
+
+// analysisDirFiles lists dir through Git, or its direct entries outside Git.
+// A symlinked folder outside Git has none.
+func analysisDirFiles(ctx context.Context, dir string) ([]string, error) {
+	names, err := analysisGitFiles(ctx, dir)
+	if err != nil || names != nil {
+		return names, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names, err
+}
+
+func readAnalysisDir(ctx context.Context, dir string, recursive bool, read func(string) error) error {
+	dir = filepath.Clean(dir)
+	names, err := analysisDirFiles(ctx, dir)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		name = strings.TrimSuffix(name, "/")
+		if name == "" || name == "." {
+			continue
+		}
+		if recursive && inCommonDir(name) {
+			continue
+		}
+		if err := readAnalysisEntry(ctx, dir, name, recursive, read); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readAnalysisEntry(ctx context.Context, dir, name string, recursive bool, read func(string) error) error {
+	linked, err := underSymlink(dir, name)
+	if err != nil || linked {
+		return err
+	}
+	path := filepath.Join(dir, filepath.FromSlash(name))
+	info, err := os.Lstat(path)
+	switch {
+	case isMissing(err):
+		return nil
+	case err != nil:
+		return err
+	case info.IsDir():
+		if recursive && isCommonDir(info.Name()) {
+			return nil
+		}
+		return readAnalysisDir(ctx, path, recursive, read)
+	case info.Mode().IsRegular():
+		return read(path)
+	}
+	return nil
+}
+
+// underSymlink checks each directory in a Git entry before descending into it.
+func underSymlink(dir, name string) (bool, error) {
+	for i, c := range name {
+		if c != '/' {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name[:i])))
+		if isMissing(err) {
+			continue
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+// isMissing also covers a listed path whose ancestor is now a regular file or a symlink loop.
+func isMissing(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
+}
+
+func isCommonDir(base string) bool {
+	return strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor"
+}
+
+func inCommonDir(name string) bool {
+	parts := strings.Split(name, "/")
+	return slices.ContainsFunc(parts[:len(parts)-1], isCommonDir)
 }
 
 func normalizeAnalysisFiles(files map[string]string) []string {
@@ -1155,12 +1324,9 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 		return nil, "", fmt.Errorf("cannot get changed files: %w", err)
 	}
 
-	// Filter to code files only
-	var codeFiles []string
-	for _, f := range changedFiles {
-		if analyze.IsCodeFile(f) {
-			codeFiles = append(codeFiles, f)
-		}
+	codeFiles, err := codeFilePaths(changedFiles)
+	if err != nil {
+		return nil, "", err
 	}
 
 	if len(codeFiles) == 0 {
@@ -1177,8 +1343,8 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	for _, f := range codeFiles {
 		content, readErr := git.ReadFile(ctx, repoRoot, targetSHA, f)
 		if readErr != nil {
-			// Files deleted in the target ref will fail to read — skip them
-			if strings.Contains(readErr.Error(), "does not exist") || strings.Contains(readErr.Error(), "bad object") {
+			// A submodule points to a commit in another repository.
+			if strings.Contains(readErr.Error(), "bad object") {
 				continue
 			}
 			return nil, "", fmt.Errorf("read %s at %s: %w", f, targetRef, readErr)
@@ -1189,11 +1355,28 @@ func getBranchFiles(ctx context.Context, cmd *cobra.Command, repoRoot string, op
 	return files, targetSHA, nil
 }
 
+// codeFilePaths filters paths to code files. It rejects a non-UTF-8 path
+// because the enqueue request cannot carry it unchanged.
+func codeFilePaths(paths []string) ([]string, error) {
+	var codeFiles []string
+	for _, f := range paths {
+		if !analyze.IsCodeFile(f) {
+			continue
+		}
+		if !utf8.ValidString(f) {
+			return nil, fmt.Errorf("cannot analyze %q: path is not valid UTF-8", f)
+		}
+		codeFiles = append(codeFiles, f)
+	}
+	return codeFiles, nil
+}
+
 // isSourceFile returns true if the file looks like source code
 func isSourceFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	sourceExts := map[string]bool{
-		".go": true, ".py": true, ".js": true, ".ts": true, ".tsx": true, ".jsx": true,
+		".go": true, ".py": true, ".js": true, ".mjs": true, ".cjs": true,
+		".ts": true, ".tsx": true, ".jsx": true,
 		".rs": true, ".c": true, ".h": true, ".cpp": true, ".hpp": true, ".cc": true,
 		".java": true, ".kt": true, ".scala": true, ".rb": true, ".php": true,
 		".swift": true, ".m": true, ".cs": true, ".fs": true, ".vb": true,
