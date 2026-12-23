@@ -223,7 +223,7 @@ func (cw *ConfigWatcher) watchLoop(ctx context.Context, configFile string, last 
 			if err != nil {
 				continue
 			}
-			if last == nil || !last.ModTime().Equal(info.ModTime()) || last.Size() != info.Size() {
+			if last == nil || !os.SameFile(last, info) || !last.ModTime().Equal(info.ModTime()) || last.Size() != info.Size() {
 				last = info
 				scheduleReload()
 			}
