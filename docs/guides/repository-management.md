@@ -264,8 +264,7 @@ When running commands from a worktree:
 - `refine` correctly finds and addresses reviews for commits in any worktree
 - Review timeouts (`job_timeout_minutes`), auto-close of passing reviews,
     automatic design review, and `roborev report insights` use that worktree's
-    `.roborev.toml`. Review guidelines still come from the default branch's
-    committed `.roborev.toml` first
+    `.roborev.toml`.
 - If the worktree is removed, settings not yet read come from the main checkout.
     Settings fixed when the job was queued, such as an automatic design review's
     agent and model or the insights prompt, don't change
