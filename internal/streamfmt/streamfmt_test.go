@@ -740,6 +740,7 @@ func TestRenderMarkdownLinesTags(t *testing.T) {
 	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
 	assert.Contains(t, strings.Join(lines, "\n"), input)
 }
+
 func TestRenderMarkdownLinesInlineEntities(t *testing.T) {
 	const input = "Replace `&` with `&amp;` and `<` with `&lt;`."
 	lines := RenderMarkdownLines(input, 100, 100, GlamourStyle(), 2, termenv.Ascii)
