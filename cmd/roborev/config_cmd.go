@@ -628,7 +628,7 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 				return invalidValue(fmt.Errorf("%s: %w", key, err))
 			}
 		}
-		if err := checkReviewAssignment(cfg, nil, nil, key, value, before); err != nil {
+		if err := checkReviewAssignment(cfg, nil, nil, key, before); err != nil {
 			return err
 		}
 		return config.UpdateGlobalField(path, cfg, key)
@@ -656,11 +656,27 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 			}
 			global = config.DefaultConfig()
 		}
-		if key == "ci.panel" && strings.TrimSpace(value) == "" && config.ResolveCIPanelName(old, global) == config.ResolveCIPanelName(next, global) {
-			return nil
+		if strings.TrimSpace(value) == "" {
+			switch key {
+			case "ci.panel", "review.default_panel", "review.hook_review_panel":
+				if selectedPanel(key, next, global) == selectedPanel(key, old, global) {
+					return nil
+				}
+			}
 		}
-		return checkReviewAssignment(global, next, raw, key, value, reviewProblems(global, old, oldRaw))
+		return checkReviewAssignment(global, next, raw, key, reviewProblems(global, old, oldRaw))
 	})
+}
+
+func selectedPanel(key string, repo *config.RepoConfig, global *config.Config) string {
+	if key == "ci.panel" {
+		return config.ResolveCIPanelName(repo, global)
+	}
+	review := config.MergeReviewConfigFromConfig(repo, global)
+	if key == "review.hook_review_panel" {
+		return review.HookPanel
+	}
+	return review.DefaultPanel
 }
 
 func reviewProblems(global *config.Config, repo *config.RepoConfig, raw map[string]any) []string {
@@ -672,7 +688,7 @@ func reviewProblems(global *config.Config, repo *config.RepoConfig, raw map[stri
 	return strings.Split(err.Error(), "\n")
 }
 
-func checkReviewAssignment(global *config.Config, repo *config.RepoConfig, raw map[string]any, key, value string, before []string) error {
+func checkReviewAssignment(global *config.Config, repo *config.RepoConfig, raw map[string]any, key string, before []string) error {
 	var err error
 	switch key {
 	case "fix_min_severity", "refine_min_severity", "review_min_severity", "ci.min_severity",
@@ -688,9 +704,7 @@ func checkReviewAssignment(global *config.Config, repo *config.RepoConfig, raw m
 		}
 		_, err = config.ValidateReviewTypesFromConfig(types, repo, global)
 	case "ci.panel", "review.default_panel", "review.hook_review_panel":
-		if key == "ci.panel" {
-			value = config.ResolveCIPanelName(repo, global)
-		}
+		value := selectedPanel(key, repo, global)
 		if value != "" {
 			_, _, err = config.ResolveCIPanel(value, repo, global)
 		}

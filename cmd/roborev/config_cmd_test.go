@@ -1720,3 +1720,18 @@ reuse_review_session = true
 		})
 	}
 }
+
+func TestSetConfigKeyClearReviewPanel(t *testing.T) {
+	for _, field := range []string{"default_panel", "hook_review_panel"} {
+		t.Run(field, func(t *testing.T) {
+			global := "[review]\n" + field + " = 'missing'\n"
+			local := "[review]\n" + field + " = 'local'\n[review.subagents.critic]\nagent = 'test'\n[review.panels.local]\nmembers = ['critic']\n"
+			env := setupConfigEnv(t, global, local)
+			path := config.RepoConfigPath(env.RepoDir)
+			require.ErrorContains(t, setConfigKey(path, "review."+field, "", false), "missing")
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, local, string(data))
+		})
+	}
+}
