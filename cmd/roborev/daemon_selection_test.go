@@ -148,7 +148,7 @@ func TestInitBadGlobalConfigHint(t *testing.T) {
 		name, body string
 		args       []string
 	}{
-		{"default", "[broken", nil},
+		{"default", "[broken", []string{}},
 		{"no daemon", "[broken", []string{"--no-daemon"}},
 		{"missing key", fmt.Sprintf("auth_key_file = %q", filepath.Join(t.TempDir(), "missing")), []string{"--no-daemon"}},
 	} {
