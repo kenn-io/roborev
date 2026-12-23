@@ -768,15 +768,10 @@ jobs:
           go-version: '1.27.5'
           cache: false
 
-      - name: Resolve linter version and Go cache paths
+      - name: Resolve linter version
         if: needs.go-changes.outputs.changed == 'true'
         id: golangci
-        run: |
-          {
-            echo "version=v$(make -s print-golangci-lint-version)"
-            echo "build=$(go env GOCACHE)"
-            echo "modules=$(go env GOMODCACHE)"
-          } >> "$GITHUB_OUTPUT"
+        run: echo "version=v$(make -s print-golangci-lint-version)" >> "$GITHUB_OUTPUT"
 
       - name: Restore linter cache
         if: needs.go-changes.outputs.changed == 'true'
@@ -786,13 +781,14 @@ jobs:
           path: |
             ${{ github.workspace }}/custom-gcl
             ~/.cache/golangci-lint
-            ${{ steps.golangci.outputs.build }}
-            ${{ steps.golangci.outputs.modules }}
 
       # Build only on a cache miss; the key validates the custom binary.
       - name: Build custom linter
         if: needs.go-changes.outputs.changed == 'true' && hashFiles('custom-gcl') == ''
         uses: step-security/golangci-lint-action@v9.3.0
+        env:
+          GOCACHE: ${{ runner.temp }}/custom-gcl-build
+          GOMODCACHE: ${{ runner.temp }}/custom-gcl-mod
         with:
           version: ${{ steps.golangci.outputs.version }}
           install-only: true
