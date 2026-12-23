@@ -149,10 +149,11 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 	var checkouts []string
 	var checkerRepo string
 	var calls atomic.Int32
-	var skipRewrite atomic.Bool
+	var skipRewrite, failLabel atomic.Bool
 	var probes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
+			Model     string         `json:"model"`
 			Input     jsontext.Value `json:"input"`
 			Reasoning struct {
 				Effort string `json:"effort"`
@@ -162,7 +163,11 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		assert.Equal(t, "high", request.Reasoning.Effort)
+		if request.Model == "label-model" {
+			assert.Equal(t, "medium", request.Reasoning.Effort)
+		} else {
+			assert.Equal(t, "high", request.Reasoning.Effort)
+		}
 		var inputs []struct {
 			Type   string `json:"type"`
 			Output string `json:"output"`
@@ -205,6 +210,18 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 							assert.NoError(t, os.WriteFile(filepath.Join(roots[0], name), []byte("setup blocked"), 0o600))
 						}
 					}
+				} else if phase == 2 {
+					assert.Equal(t, "label-model", request.Model)
+					labelRepo := filepath.Join(roots[0], "label-source", "repo")
+					content, err := os.ReadFile(filepath.Join(labelRepo, "fixture.txt"))
+					assert.NoError(t, err)
+					assert.Equal(t, "committed contents", string(content))
+					assert.Contains(t, string(request.Input), labelRepo)
+					assert.Contains(t, string(request.Input), "1. save.go:4: data loss Suggested fix: fix")
+					if failLabel.Load() {
+						http.Error(w, "label failed", http.StatusBadRequest)
+						return
+					}
 				} else {
 					rewriteRepo := filepath.Join(roots[0], "rewrite-source", "repo")
 					rewriteWork = filepath.Join(roots[0], "rewrite")
@@ -222,21 +239,23 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 		}
 		final := `{"verdicts":[{"finding":1,"keep":false,"evidence":"go build succeeded","reason":"Build claim refuted"},{"finding":2,"keep":true,"evidence":"distinctive checker evidence","reason":"distinctive checker reason"}]}`
 		if phase == 2 {
-			final = `{"findings":[{"finding":1,"problem":"Users lose their files.","fix":"Preserve data in saveFile."}]}`
+			final = `{"labels":[{"comment":1,"label":"nit","why":"Can wait."}]}`
 		} else if phase == 3 {
+			final = `{"findings":[{"finding":1,"problem":"Users lose their files.","fix":"Preserve data in saveFile."}]}`
+		} else if phase == 4 {
 			final = `{"findings":[{"finding":1,"fix":"Keep the saved files. **Where:** ` + "`saveFile`" + `"}]}`
 		}
 		// Distinct counts expose a missing checker or rewrite invocation.
 		usage := map[string]any{"input_tokens": 11, "output_tokens": 2, "total_tokens": 13, "input_tokens_details": map[string]int{"cached_tokens": 3}}
-		if phase == 2 {
+		if phase == 3 {
 			usage = map[string]any{"input_tokens": 23, "output_tokens": 5, "total_tokens": 28, "input_tokens_details": map[string]int{"cached_tokens": 7}}
-		} else if phase == 3 {
+		} else if phase == 4 {
 			usage = map[string]any{"input_tokens": 41, "output_tokens": 7, "total_tokens": 48, "input_tokens_details": map[string]int{"cached_tokens": 13}}
 		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		item := map[string]any{"type": "message", "role": "assistant", "id": "msg_test", "content": []any{map[string]any{"type": "output_text", "text": final}}}
-		if phase > 1 && toolOutput == "" {
+		if phase > 2 && toolOutput == "" {
 			// Run through Codex's tool so the writes originate inside its sandbox.
 			probe := fmt.Sprintf(`set -e
 test "$(cat fixture.txt)" = 'committed contents'
@@ -278,10 +297,11 @@ echo 'OK rewrite read-only'
 	tc.Pool.ciCheckUpstream = server.URL
 	raw, err := json.Marshal(doc)
 	require.NoError(t, err)
-	tc.Pool.checkAndCompleteSynthesis(t.Context(), testWorkerID, job, synthesisResult{review: reviewpkg.ReviewResult{Agent: "test", Output: doc.Markdown(""), StructuredOutput: raw, Verdict: storage.VerdictFail}}, doc, &ciCheckConfig{Model: "test-model", Reasoning: "high", Rewrite: true, PullRequest: prompt.PullRequestBlock(prompt.PullRequest{Title: "Export files"})})
+	check := ciCheckConfig{Model: "test-model", Reasoning: "high", Label: &ciLabelConfig{Model: "label-model", Reasoning: "medium"}, Rewrite: true, PullRequest: prompt.PullRequestBlock(prompt.PullRequest{Title: "Export files"})}
+	tc.Pool.checkAndCompleteSynthesis(t.Context(), testWorkerID, job, synthesisResult{review: reviewpkg.ReviewResult{Agent: "test", Output: doc.Markdown(""), StructuredOutput: raw, Verdict: storage.VerdictFail}}, doc, &check)
 	rollouts, err := filepath.Glob(filepath.Join(logDir, "experiment", "run", ".codex-run-v1-*", "sessions", "*", "*", "*", "rollout-*.jsonl"))
 	require.NoError(t, err)
-	assert.Len(t, rollouts, 3)
+	assert.Len(t, rollouts, 4)
 	log, err := os.ReadFile(JobLogPath(job.ID))
 	require.NoError(t, err)
 	require.NotEmpty(t, checkouts, string(log))
@@ -294,10 +314,10 @@ echo 'OK rewrite read-only'
 	require.NoError(t, err)
 	usage := tokens.ParseJSON(finished.TokenUsage)
 	require.NotNil(t, usage)
-	// The checker has one response; each rewrite has a tool call and a final response.
-	assert.EqualValues(t, 139, usage.InputTokens)
-	assert.EqualValues(t, 43, usage.CachedInputTokens)
-	assert.EqualValues(t, 26, usage.OutputTokens)
+	// The checker and labeler each have one response; each rewrite has a tool call and a final response.
+	assert.EqualValues(t, 150, usage.InputTokens)
+	assert.EqualValues(t, 46, usage.CachedInputTokens)
+	assert.EqualValues(t, 28, usage.OutputTokens)
 	assert.False(t, usage.HasCost)
 	assert.Empty(t, finished.SessionID)
 	var invoked bool
@@ -310,7 +330,7 @@ echo 'OK rewrite read-only'
 	checked, err := reviewpkg.DecodeStructuredReview(encoded)
 	require.NoError(t, err)
 	require.Len(t, checked.Findings, 2)
-	assert.EqualValues(t, 3, calls.Load())
+	assert.EqualValues(t, 4, calls.Load())
 	assert.EqualValues(t, 2, probes.Load())
 	assert.Equal(t, "Users lose their files.", checked.Findings[0].Problem)
 	assert.Equal(t, "Keep the saved files. **Where:** `saveFile`", checked.Findings[0].Fix)
@@ -326,18 +346,31 @@ echo 'OK rewrite read-only'
 	assert.Equal(t, structuredreview.CheckKept, checked.Check.Findings[1].Outcome)
 	assert.Equal(t, "data loss", checked.Check.Findings[1].Finding.Problem)
 
+	assert.True(t, checked.Findings[0].Nit)
+	assert.Equal(t, []structuredreview.CheckLabel{{Label: "nit", Reason: "Can wait."}}, checked.Check.Findings[1].Labels)
+
 	reports, err := tc.DB.ListReviewInvocations(t.Context(), job.ID)
 	require.NoError(t, err)
-	require.Len(t, reports, 3, "the check and both rewrite calls")
-	for i, inputTokens := range []int64{11, 46, 82} {
+	require.Len(t, reports, 4, "the check, the labels, and both rewrite calls")
+	for i, want := range []struct {
+		model, reasoning string
+		inputTokens      int64
+	}{{"test-model", "high", 11}, {"label-model", "medium", 11}, {"test-model", "high", 46}, {"test-model", "high", 82}} {
 		assert.Equal(t, "succeeded", reports[i].Status)
 		assert.Equal(t, "codex", reports[i].Agent)
-		assert.Equal(t, "test-model", reports[i].Model)
-		assert.Equal(t, "high", reports[i].Reasoning)
+		assert.Equal(t, want.model, reports[i].Model)
+		assert.Equal(t, want.reasoning, reports[i].Reasoning)
 		require.NotNil(t, reports[i].Usage)
-		assert.Equal(t, inputTokens, reports[i].Usage.InputTokens)
+		assert.Equal(t, want.inputTokens, reports[i].Usage.InputTokens)
 	}
 	job.Source, job.PanelMemberConfigJSON = "", ""
+
+	calls.Store(0)
+	failLabel.Store(true)
+	rewritten, err := tc.Pool.runCICheck(t.Context(), job, check, doc, nil, io.Discard)
+	require.NoError(t, err)
+	assert.False(t, rewritten.Findings[0].Nit)
+	assert.Equal(t, "Users lose their files.", rewritten.Findings[0].Problem)
 
 	calls.Store(0)
 	kept, err := tc.Pool.runCICheck(t.Context(), job, ciCheckConfig{Model: "test-model", Reasoning: "high"}, doc, nil, io.Discard)

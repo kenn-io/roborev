@@ -30,10 +30,11 @@ import (
 )
 
 type ciCheckConfig struct {
-	Rewrite     bool   `json:"rewrite,omitzero"`
-	PullRequest string `json:"pull_request,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Reasoning   string `json:"reasoning,omitempty"`
+	Label       *ciLabelConfig `json:"label,omitzero"`
+	Rewrite     bool           `json:"rewrite,omitzero"`
+	PullRequest string         `json:"pull_request,omitempty"`
+	Model       string         `json:"model,omitempty"`
+	Reasoning   string         `json:"reasoning,omitempty"`
 }
 
 var ciCheckSchema = jsontext.Value(`{"type":"object","additionalProperties":false,"required":["verdicts"],"properties":{"verdicts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["finding","keep","evidence","reason"],"properties":{"finding":{"type":"integer"},"keep":{"type":"boolean"},"evidence":{"type":"string"},"reason":{"type":"string"}}}}}}`)
@@ -177,53 +178,64 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 	if err != nil {
 		return doc, err
 	}
-	if cfg.Rewrite {
-		// The rewrite is a phase of its own: a breach there keeps the checked
-		// review instead of discarding the check.
-		rewriteCtx, rewriteScope := proctrack.OpenScope(ctx)
+	// Each optional step gets a clean clone and its own memory scope.
+	step := func(name, model, reasoning string, process func(ciAsk) (structuredreview.Document, error)) {
+		stepCtx, scope := proctrack.OpenScope(ctx)
 		var repo string
-		var rewriteAgent *agent.CodexAgent
+		var stepAgent *agent.CodexAgent
 		phase := 0
-		rewritten, err := rewriteCIFindings(checked, job.MinSeverity, cfg.PullRequest, func(text string, schema jsontext.Value) (jsontext.Value, error) {
-			// Prepare only when rewriteCIFindings selects eligible findings.
+		result, err := process(func(text string, schema jsontext.Value) (jsontext.Value, error) {
+			// The rewrite may select no findings.
 			if phase == 0 {
 				root := filepath.Dir(run.Job.WorkDir)
-				rewriteJob := run.Job
-				rewriteJob.WorkDir = filepath.Join(root, "rewrite")
-				rewriteJob.Env = append(slices.Clone(run.Job.Env), "TMPDIR="+rewriteJob.WorkDir, "GOCACHE="+filepath.Join(rewriteJob.WorkDir, "gocache"), "MISE_STATE_DIR="+filepath.Join(rewriteJob.WorkDir, "mise-state"), "MISE_SYSTEM_DIR="+filepath.Join(rewriteJob.WorkDir, "mise-system"))
+				stepJob := run.Job
+				stepJob.WorkDir = filepath.Join(root, name)
+				stepJob.Env = append(slices.Clone(run.Job.Env), "TMPDIR="+stepJob.WorkDir, "GOCACHE="+filepath.Join(stepJob.WorkDir, "gocache"), "MISE_STATE_DIR="+filepath.Join(stepJob.WorkDir, "mise-state"), "MISE_SYSTEM_DIR="+filepath.Join(stepJob.WorkDir, "mise-system"))
 				var err error
-				repo, _, err = cloneCICheckRepo(ctx, job.RepoPath, run.checkout, filepath.Join(root, "rewrite-source"))
+				repo, _, err = cloneCICheckRepo(ctx, job.RepoPath, run.checkout, filepath.Join(root, name+"-source"))
 				if err != nil {
 					return nil, err
 				}
-				if err := os.Mkdir(rewriteJob.WorkDir, 0o700); err != nil {
+				if err := os.Mkdir(stepJob.WorkDir, 0o700); err != nil {
 					return nil, err
 				}
-				rewriteJob.ReadPaths = append(slices.Clone(run.Job.ReadPaths), repo)
-				rewriteAgent = a.WithSandbox(wp.ciCheckSandbox(job, rewriteJob))
+				stepJob.ReadPaths = append(slices.Clone(run.Job.ReadPaths), repo)
+				stepAgent = a.WithSandbox(wp.ciCheckSandbox(job, stepJob))
+				stepAgent.Model = model
+				stepAgent.Reasoning = agent.ParseReasoningLevel(reasoning)
 			}
 			phase++
-			fmt.Fprintf(out, "CI rewrite phase %d\n", phase)
-			return wp.runCheckerCall(rewriteCtx, job, cfg, out, func(out io.Writer) (jsontext.Value, error) {
-				return rewriteAgent.ReviewWithSchema(rewriteCtx, repo, job.GitRef, text, schema, out)
+			fmt.Fprintf(out, "CI %s phase %d\n", name, phase)
+			return wp.runCheckerCall(stepCtx, job, ciCheckConfig{Model: model, Reasoning: reasoning}, out, func(out io.Writer) (jsontext.Value, error) {
+				return stepAgent.ReviewWithSchema(stepCtx, repo, job.GitRef, text, schema, out)
 			})
 		})
-		if closeErr := rewriteScope.Close(); closeErr != nil {
-			log.Printf("CI rewrite for job %d: %v", job.ID, closeErr)
+		if closeErr := scope.Close(); closeErr != nil {
+			log.Printf("CI %s for job %d: %v", name, job.ID, closeErr)
 		}
-		if b := rewriteScope.Breach(); b != nil {
+		if b := scope.Breach(); b != nil {
 			err = b
 		}
 		if err != nil {
-			fmt.Fprintf(out, "CI rewrite failed; keeping checked review: %v\n", err)
-		} else {
-			checked = rewritten
+			fmt.Fprintf(out, "CI %s failed; keeping checked review: %v\n", name, err)
+			return
 		}
+		checked = result
+	}
+	if cfg.Label != nil && len(checked.Findings) > 0 {
+		step("label", cfg.Label.Model, cfg.Label.Reasoning, func(ask ciAsk) (structuredreview.Document, error) {
+			return labelCIFindings(checked, base, out, ask)
+		})
+	}
+	if cfg.Rewrite {
+		step("rewrite", cfg.Model, cfg.Reasoning, func(ask ciAsk) (structuredreview.Document, error) {
+			return rewriteCIFindings(checked, job.MinSeverity, cfg.PullRequest, ask)
+		})
 	}
 	return checked, nil
 }
 
-// runCheckerCall makes one check or rewrite call. A supplied panel reports
+// runCheckerCall makes one check, label, or rewrite call. A supplied panel reports
 // every model call its jobs make, so the call gets its own invocation record,
 // even when it fails and the review keeps its earlier findings.
 func (wp *WorkerPool) runCheckerCall(ctx context.Context, job *storage.ReviewJob, cfg ciCheckConfig, out io.Writer,
@@ -255,6 +267,8 @@ func (wp *WorkerPool) runCheckerCall(ctx context.Context, job *storage.ReviewJob
 	}
 	return raw, err
 }
+
+type ciAsk func(string, jsontext.Value) (jsontext.Value, error)
 
 type ciCheckRun struct {
 	Command  string
