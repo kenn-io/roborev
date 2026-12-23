@@ -289,7 +289,7 @@ starts a daemon, service, or container. Run the pull request tests locally with
 
 ### CI runners
 
-CI uses GitHub-hosted `ubuntu-latest`, `macos-latest`, and `windows-2025`
+CI uses GitHub-hosted `ubuntu-26.04`, `macos-latest`, and `windows-2025`
 runners. Test jobs restore a daily Go module and build cache saved by main's
 test legs for each OS. Other jobs use the default `actions/setup-go` cache. The
 lint job also restores main's custom golangci-lint binary and analysis cache.

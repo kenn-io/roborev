@@ -51,13 +51,13 @@ trap 'rm -rf "$bin"' EXIT
 tags=${TEST_TAGS:-}
 go test -c -tags "$tags" -o "$bin/" ./internal/daemon ./cmd/roborev
 others=$(go list -tags "$tags" ./... | grep -vxF -e "$module/internal/daemon" -e "$module/cmd/roborev")
-gotestsum=$(go tool -n gotestsum)
-test2json=$(go tool -n test2json)
+# "go tool -n" prints a path that no longer exists when GOCACHEPROG is set.
+go build -o "$bin/" gotest.tools/gotestsum cmd/test2json
 
 report() {
   local name=$1
   shift
-  "$gotestsum" --format pkgname-and-test-fails --format-icons text \
+  "$bin/gotestsum" --format pkgname-and-test-fails --format-icons text \
     --jsonfile "$report_dir/$name.json" \
     --rerun-fails=2 --rerun-fails-report "$report_dir/$name-reruns.txt" \
     "$@" > "$report_dir/$name.log" 2>&1
@@ -67,7 +67,7 @@ shard() {
   local package=$1 name=$2 index=$3 count=$4
   cd "$root/$package"
   report "$name-$index" --raw-command --packages "$module/$package" -- \
-    "$self" --shard "$bin/$name.test" "$module/$package" "$index" "$count" "$test2json"
+    "$self" --shard "$bin/$name.test" "$module/$package" "$index" "$count" "$bin/test2json"
 }
 
 pids=()
