@@ -239,7 +239,14 @@ function Install-Roborev {
         }
 
         Write-Info "Extracting..."
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $tmpDir -Force
+        # Expand-Archive runs in a module that reads the session preference.
+        $savedProgress = $global:ProgressPreference
+        try {
+            $global:ProgressPreference = 'SilentlyContinue'
+            Expand-Archive -LiteralPath $archivePath -DestinationPath $tmpDir -Force
+        } finally {
+            $global:ProgressPreference = $savedProgress
+        }
 
         # Stage on the destination volume before moving the running executable aside.
         $binaryPath = Join-Path $tmpDir $binaryName
@@ -262,6 +269,7 @@ function Install-Roborev {
 
         # A running daemon may keep its old binary locked until a later install.
         Get-ChildItem -LiteralPath $installDir -Filter '.roborev-install-*.exe.old' -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -cmatch '^\.roborev-install-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.exe\.old\z' } |
             Remove-Item -Force -ErrorAction SilentlyContinue
 
         Write-Host ""
