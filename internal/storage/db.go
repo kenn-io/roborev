@@ -242,6 +242,8 @@ type DB struct {
 
 	machineIDMu sync.Mutex
 	machineID   uuid.UUID
+	// claimAttemptTimeout replaces claimJobBusyAttemptTimeout when set. Only tests set it.
+	claimAttemptTimeout time.Duration
 }
 
 // DefaultDBPath returns the default database path

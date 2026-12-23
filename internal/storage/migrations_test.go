@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -20,6 +21,43 @@ import (
 func openUnmigratedDB(t *testing.T) *DB {
 	t.Helper()
 	raw, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "reviews.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raw.Close() })
+	return &DB{DB: raw}
+}
+
+var migratedDBs sync.Map // schema version -> func() ([]byte, error)
+
+// openDBAtVersion returns an empty database that already ran the first version
+// migrations. They run once per version; each test gets its own copy.
+func openDBAtVersion(t *testing.T, version int) *DB {
+	t.Helper()
+	build, _ := migratedDBs.LoadOrStore(version, sync.OnceValues(func() ([]byte, error) {
+		if err := registerContentFunctions(); err != nil {
+			return nil, err
+		}
+		dir, err := os.MkdirTemp("", "roborev-migrated-*")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		path := filepath.Join(dir, "reviews.db")
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			return nil, err
+		}
+		// Later tests share the result, so it must not depend on this test's context.
+		err = (&DB{DB: raw}).runSchemaMigrations(context.Background(), schemaMigrations[:version])
+		if err := errors.Join(err, raw.Close()); err != nil {
+			return nil, err
+		}
+		return os.ReadFile(path)
+	}))
+	data, err := build.(func() ([]byte, error))()
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "reviews.db")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = raw.Close() })
 	return &DB{DB: raw}
@@ -162,8 +200,7 @@ func TestAutoDesignIndexUpgrade(t *testing.T) {
 
 func TestCIPanelRetireReasonMigration(t *testing.T) {
 	t.Parallel()
-	db := openUnmigratedDB(t)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:2]))
+	db := openDBAtVersion(t, 2)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO ci_pr_panels
 		(github_repo, pr_number, head_sha, panel_run_uuid, retired_at)
 		VALUES ('acme/api', 7, 'old-head', '00000000-0000-4000-8000-000000000001', '2026-01-01 00:00:00')`)
@@ -185,12 +222,16 @@ func TestCIPanelRetireReasonMigration(t *testing.T) {
 
 func TestIndexMigrations(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
+	// One database climbs through the versions, so each migration runs on the
+	// schema that the ones before it left.
+	db := openUnmigratedDB(t)
+	type indexCase struct {
 		name     string
 		version  int
 		index    string
 		fragment string
-	}{
+	}
+	cases := []indexCase{
 		{"CI panel PR head", 4, "idx_ci_panels_pr_head", "ON ci_pr_panels(github_repo, pr_number, head_sha)"},
 		{"token cost started", 5, "idx_review_jobs_source_started", "source_machine_id, " + sqliteNormalizedTimestampExpr("started_at")},
 		{"summary repo window", 6, "idx_review_jobs_repo_enqueued", "repo_id, " + sqliteNormalizedTimestampExpr("enqueued_at")},
@@ -201,14 +242,15 @@ func TestIndexMigrations(t *testing.T) {
 		{"CI panel run", 11, "idx_ci_panels_panel_run", "ON ci_pr_panels(panel_run_uuid)"},
 		{"CI metrics export posted", 29, "idx_ci_panels_posted", ", id) WHERE posted_at IS NOT NULL"},
 		{"branch list position", 12, "idx_review_jobs_branch_position", "branch, " + sqliteNormalizedTimestampExpr("enqueued_at") + " DESC, id DESC"},
-		{"queue stats closed state", 13, "idx_review_jobs_queue_stats", "panel_role, review_closed)"},
 		{"closed list position", 12, "idx_review_jobs_closed_position", "DESC, id DESC) WHERE review_closed = 1"},
+		{"queue stats closed state", 13, "idx_review_jobs_queue_stats", "panel_role, review_closed)"},
 		{"pending jobs", 14, "idx_review_jobs_sync_pending", "ON review_jobs(source_machine_id, id) WHERE status IN"},
 		{"pending reviews", 14, "idx_reviews_sync_pending", "ON reviews(job_id) WHERE uuid IS NOT NULL"},
 		{"pending experiment assignments", 28, "idx_experiment_assignments_sync_pending", "WHERE synced_at IS NULL"},
-	} {
+	}
+	slices.SortStableFunc(cases, func(a, b indexCase) int { return a.version - b.version })
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			db := openUnmigratedDB(t)
 			migrations := schemaMigrations[:tc.version]
 			require.NoError(t, db.runSchemaMigrations(t.Context(), migrations[:len(migrations)-1]))
 			var versions []int
@@ -232,8 +274,7 @@ func TestIndexMigrations(t *testing.T) {
 
 func TestQueueListPositionMigrationBackfill(t *testing.T) {
 	t.Parallel()
-	db := openUnmigratedDB(t)
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:11]))
+	db := openDBAtVersion(t, 11)
 	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-closed", 3)
 	for _, job := range jobs {
 		setStatus(t, db, job.ID, JobStatusDone)
@@ -295,9 +336,8 @@ func TestSyncPendingMigrationBackfill(t *testing.T) {
 func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	db := openUnmigratedDB(t)
+	db := openDBAtVersion(t, 16)
 	require.NoError(t, registerContentFunctions())
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:16]))
 	repo, existing := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/panel-upgrade", 1)
 	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations))
 
@@ -326,9 +366,8 @@ func TestPanelEnqueueRequestMigrationPreservesQueuedReviews(t *testing.T) {
 
 func TestRubricDigestMigration25(t *testing.T) {
 	t.Parallel()
-	db := openUnmigratedDB(t)
+	db := openDBAtVersion(t, 24)
 	require.NoError(t, registerContentFunctions())
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:24]))
 	exists, err := hasColumn(t.Context(), db, "review_jobs", "rubric_sha256")
 	require.NoError(t, err)
 	assert.False(t, exists)
@@ -343,9 +382,8 @@ func TestRubricDigestMigration25(t *testing.T) {
 
 func TestKataPublicationMigration27(t *testing.T) {
 	t.Parallel()
-	db := openUnmigratedDB(t)
+	db := openDBAtVersion(t, 26)
 	require.NoError(t, registerContentFunctions())
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:26]))
 	for _, col := range []string{"kata_policy", "kata_issue_uid"} {
 		exists, err := hasColumn(t.Context(), db, "reviews", col)
 		require.NoError(t, err)
@@ -394,9 +432,8 @@ func TestOpenPreservesUnknownSyncedJobOrigin(t *testing.T) {
 
 func TestUnknownSyncedOriginMigrationFromVersion20(t *testing.T) {
 	t.Parallel()
-	db := openUnmigratedDB(t)
+	db := openDBAtVersion(t, 20)
 	require.NoError(t, registerContentFunctions())
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:20]))
 	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/origins", 3)
 	machine, err := db.GetMachineID()
 	require.NoError(t, err)
@@ -456,9 +493,8 @@ func TestRepoIdentitySourceMigration(t *testing.T) {
 
 func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 	t.Parallel()
-	db := openUnmigratedDB(t)
+	db := openDBAtVersion(t, 23)
 	require.NoError(t, registerContentFunctions())
-	require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:23]))
 	_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/synthetic/lookup-upgrade", 2)
 	now := time.Now().UTC()
 	for i, job := range jobs {
@@ -485,8 +521,7 @@ func TestJobSortKeysMigrationBackfillAndRetry(t *testing.T) {
 	require.NoError(t, registerContentFunctions())
 	for _, interrupted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("interrupted=%t", interrupted), func(t *testing.T) {
-			db := openUnmigratedDB(t)
-			require.NoError(t, db.runSchemaMigrations(t.Context(), schemaMigrations[:25]))
+			db := openDBAtVersion(t, 25)
 			_, jobs := seedJobsBeforeSessionCLIMigration(t, db, "/tmp/migration-sort", 3)
 			_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status='done', started_at='2026-01-01 00:00:00', finished_at='2026-01-01 00:01:00', token_usage='{"has_cost":true,"cost_usd":1.5}'`)
 			require.NoError(t, err)

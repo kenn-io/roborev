@@ -300,6 +300,7 @@ func TestClaimJobCancellationBeforeCommitRollsBack(t *testing.T) { //nolint:para
 func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	env := setupJobEnv(t, "/tmp/claim-busy-retry", "claim-busy-retry")
+	env.db.claimAttemptTimeout = 200 * time.Millisecond
 	lockConn, err := env.db.Conn(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, lockConn.Close()) })
@@ -320,7 +321,7 @@ func TestClaimJobRetriesAfterBusyTransactionTimeout(t *testing.T) {
 		}{job: job, err: err}
 	}()
 
-	time.Sleep(claimJobBusyAttemptTimeout + 100*time.Millisecond) //nolint:kennlint // sleeptest: holds a SQLite file lock while the claim sleeps in the busy handler
+	time.Sleep(env.db.claimAttemptTimeout + 100*time.Millisecond) //nolint:kennlint // sleeptest: holds a SQLite file lock while the claim sleeps in the busy handler
 	var status string
 	require.NoError(t, env.db.QueryRowContext(t.Context(),
 		`SELECT status FROM review_jobs WHERE id = ?`, env.job.ID,
