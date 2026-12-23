@@ -611,8 +611,8 @@ func TestInitWithAgentKeepsExistingRepoConfig(t *testing.T) {
 	})
 
 	assert.Contains(t, output, ".roborev.toml already exists, so --agent didn't change it")
-	assert.Contains(t, output, "Run 'roborev config set agent opencode' to set the repo default")
-	assert.Contains(t, output, "Workflow settings like review_agent in .roborev.toml take precedence")
+	assert.Contains(t, output, "Run 'roborev config set agent opencode' to set this repo's default agent")
+	assert.Contains(t, output, "Workflow settings in .roborev.toml, like review_agent, override that default")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, original, string(data))
