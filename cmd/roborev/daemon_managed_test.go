@@ -196,8 +196,8 @@ func TestDaemonStartAdvice(t *testing.T) {
 		{"unmanaged", "", "roborev daemon start", "run roborev daemon start"},
 		{"server", "", "", "--server"},
 		{"managed", "", "", "start the daemon through its service manager"},
-		{"plain unit", "example.service", serviceRestartCommand + " " + serviceUnit("example.service"), ""},
-		{"escaped unit", escaped, serviceRestartCommand + " '" + serviceUnit(escaped) + "'", ""},
+		{"plain unit", "example.service", serviceStartCommand + " " + serviceUnit("example.service"), ""},
+		{"escaped unit", escaped, serviceStartCommand + " '" + serviceUnit(escaped) + "'", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			managedNoRuntime(t, tc.unit)

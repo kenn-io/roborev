@@ -12,7 +12,7 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 	if !env.daemonUp() {
 		c := doctorCheck{
 			ID: "daemon.running", Category: "daemon", Status: doctorWarn,
-			Summary: "daemon is not running; commits are not reviewed until it starts",
+			Summary: "no responsive daemon found",
 			Details: []string{env.pingErr.Error(), "checks that need the daemon were skipped"},
 		}
 		if errors.Is(env.pingErr, daemon.ErrClientConfig) {

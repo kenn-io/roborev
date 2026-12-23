@@ -20,6 +20,18 @@ import (
 	"go.kenn.io/roborev/internal/testutil"
 )
 
+func setupExperimentServer(t *testing.T) (*storage.DB, *storage.Repo, *httptest.Server) {
+	t.Helper()
+	db := testutil.OpenTestDB(t)
+	repo := testutil.CreateTestRepo(t, db)
+	server := daemon.NewServer(db, config.DefaultConfig(), "")
+	t.Cleanup(func() { _ = server.Close() })
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+	patchServerAddr(t, httpServer.URL)
+	return db, repo, httpServer
+}
+
 func TestStoredExperimentDefinition(t *testing.T) {
 	const definition = `[experiments.session-v1]
 enabled = true
@@ -35,13 +47,7 @@ reuse_review_session = true
 	require.NoError(t, err)
 	a := selection.Assignment
 	require.NotNil(t, a)
-	db := testutil.OpenTestDB(t)
-	repo := testutil.CreateTestRepo(t, db)
-	server := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { _ = server.Close() })
-	httpServer := httptest.NewServer(server.Handler())
-	t.Cleanup(httpServer.Close)
-	patchServerAddr(t, httpServer.URL)
+	db, repo, httpServer := setupExperimentServer(t)
 	check := func(t *testing.T, content string, conflict bool) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(config.GlobalConfigPath(), []byte(content), 0o600))
@@ -78,13 +84,7 @@ reuse_review_session = true
 
 func TestExperimentsReportReservedIDs(t *testing.T) {
 	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
-	db := testutil.OpenTestDB(t)
-	repo := testutil.CreateTestRepo(t, db)
-	server := daemon.NewServer(db, config.DefaultConfig(), "")
-	t.Cleanup(func() { _ = server.Close() })
-	httpServer := httptest.NewServer(server.Handler())
-	t.Cleanup(httpServer.Close)
-	patchServerAddr(t, httpServer.URL)
+	db, repo, _ := setupExperimentServer(t)
 	for _, id := range []string{"team/name", "literal%value", "question?mark", "hash#tag", ".", ".."} {
 		t.Run(id, func(t *testing.T) {
 			_, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: id, Agent: "test", Experiment: &storage.ExperimentAssignmentInput{
