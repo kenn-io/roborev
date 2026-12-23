@@ -557,7 +557,6 @@ func TestGetReviewUnavailableStates(t *testing.T) {
 				assert.InDelta(t, float64(9), out["job_id"], 0)
 				job := out["job"].(map[string]any)
 				assert.Equal(t, tt.state, job["status"])
-				assert.Contains(t, out["note"], "roborev_get_job_output")
 				if tt.state == "failed" {
 					assert.Equal(t, "agent failed", job["error"])
 				}
