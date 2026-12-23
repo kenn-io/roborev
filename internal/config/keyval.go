@@ -334,24 +334,6 @@ func overridesGlobal(repo *RepoConfig, key, value string) bool {
 	}
 }
 
-// LocalOnlyValue returns the value of key when the repo config alone decides it,
-// so a merged read can answer without the global config.
-func LocalOnlyValue(repo *RepoConfig, rawRepo map[string]any, key string) (string, bool) {
-	switch key {
-	case "acp", "exclude_patterns", "hooks", "experiments", "review.types", "review.subagents", "review.panels",
-		"ci.reasoning": // A project override can beat the local value.
-		return "", false
-	}
-	if repo == nil || !IsKeyInTOMLFile(rawRepo, key) {
-		return "", false
-	}
-	if key == "review_guidelines" && !repo.ReviewGuidelinesSupersedeGlobal {
-		return "", false
-	}
-	value, err := GetConfigValue(repo, key)
-	return value, err == nil && overridesGlobal(repo, key, value)
-}
-
 func projectValue(p ProjectConfig, key string) string {
 	switch {
 	case key == "review_model" || strings.HasPrefix(key, "review_model_"):
@@ -424,7 +406,7 @@ func MergedConfigWithOrigin(global *Config, repo *RepoConfig, rawGlobal, rawRepo
 		visible := show || repoValMap[key] != "" || (project != "" && !strings.HasPrefix(key, "review_model_"))
 		local := ""
 		if visible {
-			local = cmp.Or(localWorkflowAgent(repo, key), localWorkflowModel(repo, key), localWorkflowBackup(repo, key))
+			local = cmp.Or(localWorkflowAgent(repo, key), localWorkflowModel(repo, global, key), localWorkflowBackup(repo, key))
 		}
 		acpKey, acp := acpAgentTableKey(key)
 		switch {
@@ -500,7 +482,7 @@ func localWorkflowAgent(repo *RepoConfig, key string) string {
 }
 
 // The classifier is left out of both: it never falls back to the repo's generic agent or model.
-func localWorkflowModel(repo *RepoConfig, key string) string {
+func localWorkflowModel(repo *RepoConfig, global *Config, key string) string {
 	workflow, suffix, ok := strings.Cut(key, "_model")
 	if repo == nil || !ok {
 		return ""
@@ -508,7 +490,7 @@ func localWorkflowModel(repo *RepoConfig, key string) string {
 	switch workflow {
 	case "review", "fix", "refine", "security", "design", "analyze":
 		level := strings.TrimPrefix(suffix, "_")
-		if ResolveAgentForWorkflowFromConfig("", repo, nil, workflow, level) != ResolveAgentFromConfig("", repo, nil) {
+		if ResolveAgentForWorkflowFromConfig("", repo, global, workflow, level) != ResolveAgentFromConfig("", repo, global) {
 			return ResolveWorkflowModelFromConfig(repo, nil, workflow, level)
 		}
 		return getWorkflowValue(repo, nil, workflow, level, false)

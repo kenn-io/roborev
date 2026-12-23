@@ -519,8 +519,9 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 
 	cfg, err := loadClientConfig()
 	if err != nil {
-		if value, ok := config.LocalOnlyValue(repoCfg, rawRepo, key); ok {
-			return []config.KeyValueOrigin{{Key: key, Value: value, Origin: "local"}}, rawRepo, nil
+		if config.IsKeyInTOMLFile(rawRepo, key) {
+			value, err := config.GetConfigValue(repoCfg, key)
+			return []config.KeyValueOrigin{{Key: key, Value: value, Origin: "local"}}, rawRepo, err
 		}
 		return nil, nil, fmt.Errorf("load global config: %w", err)
 	}
@@ -536,7 +537,7 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 	rows := config.MergedConfigWithOrigin(cfg, repoCfg, rawGlobal, rawRepo)
 	if repoPath != "" {
 		rows = slices.DeleteFunc(rows, func(row config.KeyValueOrigin) bool {
-			return row.Key == "review_guidelines" || row.Key == "display_name"
+			return row.Key == "review_guidelines"
 		})
 		if key == "" || key == "review_guidelines" {
 			if guidelines, local := prompt.LocalGuidelinesFromConfig(repoPath, repoCfg, cfg); guidelines != "" {
@@ -549,9 +550,6 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 				}
 				rows = append(rows, config.KeyValueOrigin{Key: "review_guidelines", Value: guidelines, Origin: origin})
 			}
-		}
-		if row := config.DisplayNameFromConfig(repoCfg, cfg, ""); row.Value != "" {
-			rows = append(rows, row)
 		}
 	}
 	return rows, rawRepo, nil

@@ -1146,21 +1146,6 @@ command = "local-other"
 	assert.Contains(t, agents, "local-other")
 }
 
-func TestMergedConfigMalformedGlobal(t *testing.T) {
-	env := setupConfigEnv(t, "[", `review_agent = "gemini"
-review_reasoning = ""
-exclude_patterns = ["local.txt"]
-[ci]
-reasoning = "low"`)
-	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
-	require.NoError(t, err)
-	assert.Equal(t, "gemini", got)
-	for _, key := range []string{"default_agent", "review_reasoning", "exclude_patterns", "ci.reasoning"} {
-		_, err := getValueForScope(t.Context(), env.Resolver, key, scopeMerged)
-		require.ErrorContains(t, err, "load global config", key)
-	}
-}
-
 func TestMergedConfigReads(t *testing.T) {
 	env := setupConfigEnv(t, `review_model = "base-model"
 review_reasoning = "low"
@@ -1171,7 +1156,6 @@ codex = ["default"]
 review_model = "project-model"
 synthesis_model = "project-synthesis"
 review_reasoning = "high"
-display_name = "Example"
 `, "")
 	repo := testutil.NewGitRepo(t)
 	env.Resolver.gitRoot = repo.Root
@@ -1192,7 +1176,6 @@ display_name = "Example"
 	require.NoError(t, setConfigKey(filepath.Join(repo.Root, ".roborev.toml"), "review_context_count", "2", false))
 	check("review_model", "project-model", "project")
 	check("review_reasoning", "high", "project")
-	check("display_name", "Example", "project")
 	got, err := getValueForScope(t.Context(), env.Resolver, "review_model", scopeGlobal)
 	require.NoError(t, err)
 	assert.Equal(t, "base-model", got)
@@ -1226,4 +1209,13 @@ filter_branch = false`), 0o644))
 	repo.WriteFile(".roborev.toml", `review_guidelines = "Only these"
 review_guidelines_supersede_global = true`)
 	check("review_guidelines", "Only these", "local")
+}
+
+func TestMergedConfigReviewModelWithInheritedDefaultAgent(t *testing.T) {
+	env := setupConfigEnv(t, `default_agent = "claude-code"
+review_model = "sonnet"`, `review_agent = "claude-code"
+model = "opus"`)
+	got, err := getValueForScope(t.Context(), env.Resolver, "review_model", scopeMerged)
+	require.NoError(t, err)
+	assert.Equal(t, "opus", got)
 }

@@ -1125,18 +1125,6 @@ func TestGetDisplayName(t *testing.T) {
 			assert.Equal(t, tt.want, GetDisplayName(newTempRepo(t, tt.repoConfig), nil))
 		})
 	}
-	t.Run("local name skips remote lookup", func(t *testing.T) {
-		root := newTempRepo(t, `display_name = "Local"`)
-		if runtime.GOOS == "windows" {
-			t.Skip("uses a shell script as git")
-		}
-		bin := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n: > git-called\n"), 0o755))
-		t.Setenv("PATH", bin)
-		global := &Config{Projects: map[string]ProjectConfig{"example.com/team/repo": {DisplayName: "Project"}}}
-		assert.Equal(t, "Local", GetDisplayName(root, global))
-		assert.NoFileExists(t, filepath.Join(root, "git-called"))
-	})
 }
 
 func TestValidateRoborevID(t *testing.T) {
