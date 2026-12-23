@@ -252,6 +252,7 @@ func terminalExists(client *acpClient, terminalID string) bool {
 
 func TestACPAgentTerminalFunctionality(t *testing.T) {
 	agent := &ACPAgent{
+		Agentic:         true,
 		SessionID:       "test-session",
 		ReadOnlyMode:    "read-only",
 		AutoApproveMode: "auto-approve",
@@ -1016,7 +1017,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 		{"missing agent info", "", "", false, false, false},
 		{"agentic Antigravity", "Antigravity ACP Server", "", true, false, false},
 		{"planning Antigravity", "Antigravity ACP Server", "", true, true, true},
-		{"auto-approve mode Antigravity", "Antigravity ACP Server", "auto-approve", false, false, false},
+		{"auto-approve mode Antigravity", "Antigravity ACP Server", "auto-approve", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			promptFile := filepath.Join(t.TempDir(), "prompt.json")
