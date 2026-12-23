@@ -539,6 +539,20 @@ func TestInitNoDaemon(t *testing.T) {
 			expectNot: []string{"Ready!", "chmod"},
 		},
 		{
+			name:          "Non-Shell Post-Applypatch Hook",
+			serverHandler: okHandler,
+			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
+				repo.WriteNamedHook("post-applypatch", "#!/usr/bin/env python3\nprint('hello')\n")
+			},
+			expectContains: []string{"Make your post-applypatch hook run 'roborev post-commit'."},
+			expectNot:      []string{"Every commit will now be automatically reviewed."},
+			postCheck: func(t *testing.T, repo *testutil.TestRepo) {
+				content, err := os.ReadFile(filepath.Join(repo.HooksDir, "post-applypatch"))
+				require.NoError(t, err)
+				assert.Equal(t, "#!/usr/bin/env python3\nprint('hello')\n", string(content))
+			},
+		},
+		{
 			name:          "Warns On Non-Executable Hook",
 			serverHandler: okHandler,
 			setupFiles: func(t *testing.T, repo *testutil.TestRepo) {
