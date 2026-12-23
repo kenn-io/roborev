@@ -1,14 +1,26 @@
 package tui
 
+import (
+	"slices"
+
+	"go.kenn.io/kit/tui/splitlayout"
+)
+
 // queuePaneColumns returns the visible queue columns that fit paneW,
 // dropping from the end of the user's configured column order (rightmost-
-// configured drops first). colSel, colJobID, and colRef always survive.
+// configured drops first). colSel, colJobID, and colRef always survive, as do
+// colStatus and colPF in the split view while the column order is the default.
 // Expanded panel members also retain colReviewType to identify each reviewer.
 // Estimation: fixed columns use their minimum widths; Ref, Branch, and Repo
 // use caps of 22, 20, and 15 characters; +1 spacing applies per non-first
 // column. renderQueueTable performs the exact layout after this fit check.
 func (m model) queuePaneColumns(paneW int, contentWidth map[int]int) []int {
 	core := map[int]bool{colSel: true, colJobID: true, colRef: true}
+	// The split list has to show which reviews failed. A custom order decides
+	// for itself what matters.
+	if m.layout == splitlayout.Split && slices.Equal(m.columnOrder, toggleableColumns) {
+		core[colStatus], core[colPF] = true, true
+	}
 	for _, row := range m.visibleQueueRows() {
 		if row.depth == 1 {
 			core[colReviewType] = true
