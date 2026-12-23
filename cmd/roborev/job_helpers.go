@@ -13,6 +13,23 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
+type queuePauseNotice struct {
+	nextCheck time.Time
+	reported  bool
+}
+
+func (n *queuePauseNotice) check(ctx context.Context, ep daemon.DaemonEndpoint, output io.Writer) {
+	if n.reported || time.Now().Before(n.nextCheck) {
+		return
+	}
+	// Full daemon status is more expensive than polling one job.
+	n.nextCheck = time.Now().Add(5 * time.Second)
+	if status, err := fetchDaemonStatus(ctx, ep); err == nil && status.QueuePaused {
+		fmt.Fprintf(output, "\nThe queue is paused. Run '%s daemon resume' to start it.\n", followupCommand(ep))
+		n.reported = true
+	}
+}
+
 // waitForJobCompletion polls a job until it completes, streaming output if provided.
 // This consolidates polling logic used across compact, analyze, fix, and run commands.
 func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, output io.Writer) (*storage.Review, error) {
@@ -22,6 +39,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 	lastOutputLen := 0
 	lastStatus := ""
 	waitDots := 0
+	var pause queuePauseNotice
 
 	for {
 		select {
@@ -51,6 +69,7 @@ func waitForJobCompletion(ctx context.Context, serverAddr string, jobID int64, o
 			switch job.Status {
 			case storage.JobStatusQueued:
 				fmt.Fprint(output, "Waiting for agent to start")
+				pause.check(ctx, getDaemonEndpoint(), output)
 			case storage.JobStatusRunning:
 				fmt.Fprint(output, "\nAgent processing")
 			}

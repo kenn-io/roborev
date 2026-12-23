@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -104,7 +105,7 @@ func TestWaitForAnalysisJob(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 
-			review, err := waitForAnalysisJob(ctx, mustParseEndpoint(t, ts.URL), testJobID)
+			review, err := waitForAnalysisJob(ctx, mustParseEndpoint(t, ts.URL), testJobID, nil)
 
 			if tt.wantErr {
 				require.Error(t, err)
@@ -216,6 +217,7 @@ func TestRunAnalyzeAndFix_Integration(t *testing.T) {
 			if outcome == "retry" {
 				require.ErrorContains(t, err, "no fix commit was created")
 				require.Equal(t, 2, calls)
+				assert.Equal(t, 1, strings.Count(confirmation, "Running fix agent"))
 				assert.Zero(t, state.Closes())
 				return
 			}

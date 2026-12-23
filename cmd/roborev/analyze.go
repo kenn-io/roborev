@@ -613,7 +613,9 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		ctx = context.Background()
 	}
 
+	var progress io.Writer
 	if !opts.quiet {
+		progress = cmd.OutOrStderr()
 		cmd.Printf("Waiting for analysis to complete...")
 	}
 
@@ -621,7 +623,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 	waitCtx, cancel := context.WithTimeout(ctx, analyzeJobTimeout)
 	defer cancel()
 
-	review, err := waitForAnalysisJob(waitCtx, ep, jobID)
+	review, err := waitForAnalysisJob(waitCtx, ep, jobID, progress)
 	if err != nil {
 		return fmt.Errorf("analysis failed: %w", err)
 	}
@@ -659,7 +661,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 		return err
 	}
 	// Run the fix agent locally in agentic mode
-	if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet); err != nil {
+	if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, fixPrompt, opts.quiet, true); err != nil {
 		return fmt.Errorf("fix agent failed: %w", err)
 	}
 
@@ -677,7 +679,7 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 			}
 
 			commitPrompt := buildCommitPromptWithMetadata(analysisType, metadata, formatCommitScope(before, changed))
-			if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet); err != nil {
+			if err := runFixAgent(cmd, repoRoot, fixAgentName, fixModel, opts.reasoning, commitPrompt, opts.quiet, false); err != nil {
 				if !opts.quiet {
 					cmd.Printf("\nWarning: commit agent failed: %v\n", err)
 				}
@@ -752,10 +754,11 @@ func runAnalyzeAndFix(cmd *cobra.Command, ep daemon.DaemonEndpoint, repoRoot str
 
 // waitForAnalysisJob polls until the job completes and returns the review.
 // The context controls the maximum wait time.
-func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int64) (*storage.Review, error) {
+func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int64, progress io.Writer) (*storage.Review, error) {
 	api := newDaemonReviewAPI(ep.BaseURL(), ep.HTTPClient(30*time.Second))
 	pollInterval := pollStartInterval
 	maxInterval := pollMaxInterval
+	var pause queuePauseNotice
 
 	for {
 		// Check for cancellation/timeout
@@ -770,6 +773,10 @@ func waitForAnalysisJob(ctx context.Context, ep daemon.DaemonEndpoint, jobID int
 			return nil, fmt.Errorf("check job status: %w", err)
 		}
 		switch job.Status {
+		case storage.JobStatusQueued:
+			if progress != nil {
+				pause.check(ctx, ep, progress)
+			}
 		case storage.JobStatusDone:
 			return api.getReview(ctx, jobID, "review")
 		case storage.JobStatusFailed:
@@ -836,7 +843,7 @@ func buildCommitPromptWithMetadata(
 }
 
 // runFixAgent runs an agent locally in agentic mode to apply fixes
-func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prompt string, quiet bool) error {
+func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prompt string, quiet, announce bool) error {
 	a, err := resolveFixAgent(repoPath, fixOptions{agentName: agentName, model: model, reasoning: reasoning})
 	if err != nil {
 		return err
@@ -848,7 +855,9 @@ func runFixAgent(cmd *cobra.Command, repoPath, agentName, model, reasoning, prom
 	if quiet {
 		out = io.Discard
 	} else {
-		cmd.Printf("Running fix agent (%s) to apply changes...\n\n", a.Name())
+		if announce {
+			cmd.Printf("Running fix agent (%s) to apply changes...\n\n", a.Name())
+		}
 		fmtr = streamfmt.New(
 			cmd.OutOrStdout(),
 			streamfmt.WriterIsTerminal(cmd.OutOrStdout()),

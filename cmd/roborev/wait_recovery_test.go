@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
-	"strings"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -230,24 +230,47 @@ func TestWaitSelectedServerOutage(t *testing.T) {
 }
 
 func TestWaitPausedQueue(t *testing.T) {
-	setupFastPolling(t)
-	var polls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/jobs":
-			status := storage.JobStatusQueued
-			if polls.Add(1) > 2 {
-				status = storage.JobStatusDone
+	for _, mode := range []string{"review", "compact", "analysis", "unpaused"} {
+		t.Run(mode, func(t *testing.T) {
+			var checks atomic.Int32
+			setupFastPolling(t)
+			var polls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/jobs":
+					status := storage.JobStatusQueued
+					if polls.Add(1) > 2 {
+						status = storage.JobStatusDone
+						if mode == "analysis" {
+							status = storage.JobStatusFailed
+						}
+					}
+					writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
+				case "/api/status":
+					checks.Add(1)
+					writeJSON(w, storage.DaemonStatus{QueuePaused: mode != "unpaused"})
+				case "/api/review":
+					writeJSON(w, storage.Review{JobID: 7, Agent: "test", Output: "No issues found."})
+				}
+			}))
+			defer server.Close()
+			cmd, out := newTestCmd(t)
+			patchServerAddr(t, server.URL)
+			ep := mustParseEndpoint(t, server.URL)
+			switch mode {
+			case "compact":
+				_, err := waitForJobCompletion(t.Context(), server.URL, 7, out)
+				require.NoError(t, err)
+			case "analysis":
+				require.ErrorContains(t, runAnalyzeAndFix(cmd, ep, t.TempDir(), 7, nil, analyzeOptions{}), "job failed")
+			default:
+				require.NoError(t, waitForJob(cmd, ep, 7, false, false))
 			}
-			writeJobs(w, []storage.ReviewJob{{ID: 7, Status: status}})
-		case "/api/status":
-			writeJSON(w, storage.DaemonStatus{QueuePaused: true})
-		case "/api/review":
-			writeJSON(w, storage.Review{JobID: 7, Agent: "test", Output: "No issues found."})
-		}
-	}))
-	defer server.Close()
-	cmd, out := newTestCmd(t)
-	require.NoError(t, waitForJob(cmd, mustParseEndpoint(t, server.URL), 7, false, false))
-	assert.Equal(t, 1, strings.Count(out.String(), "roborev daemon resume"))
+			assert.Equal(t, int32(1), checks.Load())
+			if mode != "unpaused" {
+				assert.Equal(t, 1, strings.Count(out.String(), "daemon resume"))
+				assert.Contains(t, out.String(), "roborev --server '"+ep.ConfigAddr()+"'")
+			}
+		})
+	}
 }

@@ -82,7 +82,7 @@ func pollJobStatus(
 ) (*storage.ReviewJob, error) {
 	const maxUnknownRetries = 10
 	unknownStatusCount := 0
-	pauseReported := false
+	var pause queuePauseNotice
 	for {
 		job, err := getJob()
 		if err != nil {
@@ -96,11 +96,8 @@ func pollJobStatus(
 			return job, nil
 		case storage.JobStatusQueued, storage.JobStatusRunning:
 			unknownStatusCount = 0
-			if job.Status == storage.JobStatusQueued && !quiet && !pauseReported {
-				if status, err := fetchDaemonStatus(ctx, ep); err == nil && status.QueuePaused {
-					cmd.Println("\nThe queue is paused. Run 'roborev daemon resume' to start it.")
-					pauseReported = true
-				}
+			if job.Status == storage.JobStatusQueued && !quiet {
+				pause.check(ctx, ep, cmd.OutOrStderr())
 			}
 		default:
 			unknownStatusCount++
