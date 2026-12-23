@@ -753,6 +753,7 @@ func TestSetConfigKeyValidatesAssignedValue(t *testing.T) {
 			err := setConfigKey(path, "post_commit_quiet_period", "nonsense", scope.global)
 			require.ErrorContains(t, err, "post_commit_quiet_period")
 			require.ErrorContains(t, err, "non-negative duration")
+			assert.Equal(t, 4, commandExitCode(err))
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, original, string(got))

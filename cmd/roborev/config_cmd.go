@@ -655,7 +655,11 @@ func setConfigKey(path, key, value string, isGlobal bool) error {
 	if err := checkReviewReference(nil, repoCfg, key, value); err != nil {
 		return err
 	}
-	return config.UpdateRepoField(path, repoCfg, key)
+	err = config.UpdateRepoField(path, repoCfg, key)
+	if config.IsConfigValidationError(err) {
+		return invalidValue(err)
+	}
+	return err
 }
 
 func checkReviewReference(global *config.Config, repo *config.RepoConfig, key, value string) error {
