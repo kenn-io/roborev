@@ -159,7 +159,13 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 	a.Command = run.Command
 	a.Model = cfg.Model
 	a.Reasoning = agent.ParseReasoningLevel(cfg.Reasoning)
-	base, _, _ := strings.Cut(job.GitRef, "..")
+	base, _, isRange := gitpkg.ParseRange(job.GitRef)
+	if !isRange {
+		// A supplied panel can review one commit, which names no base.
+		if base, err = gitpkg.CommitBaseCtx(ctx, job.RepoPath, job.GitRef); err != nil {
+			return structuredreview.Document{}, err
+		}
+	}
 	current, err := wp.db.GetJobByID(job.ID)
 	if err != nil {
 		return structuredreview.Document{}, err

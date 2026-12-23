@@ -969,6 +969,17 @@ func TestGetCommitParents(t *testing.T) {
 	rootParents, err := GetCommitParents(repo.Dir, baseSHA)
 	require.NoError(t, err, "GetCommitParents root failed")
 	assert.Empty(t, rootParents)
+
+	mergeBase, err := CommitBaseCtx(t.Context(), repo.Dir, mergeSHA)
+	require.NoError(t, err)
+	assert.Equal(t, baseSHA, mergeBase)
+
+	rootBase, err := CommitBaseCtx(t.Context(), repo.Dir, baseSHA)
+	require.NoError(t, err)
+	assert.Equal(t, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", rootBase, "a root commit compares with the empty tree")
+
+	_, err = CommitBaseCtx(t.Context(), repo.Dir, "missing")
+	require.Error(t, err)
 }
 
 func TestGetBranchName(t *testing.T) {

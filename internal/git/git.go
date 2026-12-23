@@ -1561,7 +1561,12 @@ func GetParentCommitsCtx(ctx context.Context, repoPath, sha string, count int) (
 
 // GetCommitParents returns the direct parent commits for sha.
 func GetCommitParents(repoPath, sha string) ([]string, error) {
-	cmd := newGitCmd("show", "-s", "--format=%P", sha)
+	return GetCommitParentsCtx(context.Background(), repoPath, sha)
+}
+
+// GetCommitParentsCtx is GetCommitParents with a cancellable context.
+func GetCommitParentsCtx(ctx context.Context, repoPath, sha string) ([]string, error) {
+	cmd := newGitCmdContext(ctx, "show", "-s", "--format=%P", sha)
 	cmd.Dir = repoPath
 
 	out, err := gitOutput(cmd)
@@ -1570,6 +1575,19 @@ func GetCommitParents(repoPath, sha string) ([]string, error) {
 	}
 
 	return strings.Fields(string(out)), nil
+}
+
+// CommitBaseCtx returns what a review of the single commit sha compares it
+// with: its first parent, or the empty tree for a root commit.
+func CommitBaseCtx(ctx context.Context, repoPath, sha string) (string, error) {
+	parents, err := GetCommitParentsCtx(ctx, repoPath, sha)
+	if err != nil {
+		return "", err
+	}
+	if len(parents) == 0 {
+		return EmptyTreeSHA, nil
+	}
+	return parents[0], nil
 }
 
 // IsRange returns true if the ref is a range (contains "..")

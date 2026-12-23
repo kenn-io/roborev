@@ -137,6 +137,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 		tc.Pool.cfgGetter = NewStaticConfig(cfg)
 	}
 	repoRoot := tc.TmpDir
+	base := testutil.GetHeadSHA(t, repoRoot)
 	require.NoError(t, os.WriteFile(filepath.Join(repoRoot, "fixture.txt"), []byte("committed contents"), 0o600))
 	gitCmd := exec.Command("git", "-C", repoRoot, "add", "fixture.txt")
 	require.NoError(t, gitCmd.Run())
@@ -190,6 +191,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 		var rewriteWork string
 		if phase == 1 {
 			assert.Contains(t, string(request.Input), "Make it fail.")
+			assert.Contains(t, string(request.Input), base+" is its frozen base commit")
 		}
 		var err error
 		checkouts, err = filepath.Glob(checkoutPattern)
@@ -218,6 +220,7 @@ func TestCICheckSandboxIntegration(t *testing.T) {
 					assert.Equal(t, "committed contents", string(content))
 					assert.Contains(t, string(request.Input), labelRepo)
 					assert.Contains(t, string(request.Input), "1. save.go:4: data loss Suggested fix: fix")
+					assert.Contains(t, string(request.Input), "HEAD against "+base)
 					if failLabel.Load() {
 						http.Error(w, "label failed", http.StatusBadRequest)
 						return
@@ -290,7 +293,7 @@ echo 'OK rewrite read-only'
 	job.CheckLogLabel = "experiment/run"
 	logDir := t.TempDir()
 	tc.Pool.cfgGetter.Config().CI.CheckLogDir = logDir
-	job.GitRef = sha + ".." + sha
+	job.GitRef = base + ".." + sha
 	job.MinSeverity = "medium"
 	// Supplied panels report each model call; CI panels report only the job.
 	job.Source, job.PanelMemberConfigJSON = storage.JobSourceReviewPrompt, `{"supplied":{}}`
@@ -365,6 +368,8 @@ echo 'OK rewrite read-only'
 	}
 	job.Source, job.PanelMemberConfigJSON = "", ""
 
+	// A single commit is checked against its parent, the same base as the range.
+	job.GitRef = sha
 	calls.Store(0)
 	failLabel.Store(true)
 	rewritten, err := tc.Pool.runCICheck(t.Context(), job, check, doc, nil, io.Discard)
