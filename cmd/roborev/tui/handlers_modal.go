@@ -83,7 +83,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					node.loading = true
 					node.fetchFailed = false
 					return m, m.fetchBranchesForRepo(
-						node.rootPaths, entry.repoIdx, true, m.filterSearchSeq,
+						node.branchScope(), entry.repoIdx, true, m.filterSearchSeq,
 					)
 				} else {
 					// Load in-flight (search-triggered); mark
@@ -142,7 +142,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Repo node -- filter by repo only
 			node := m.filterTree[entry.repoIdx]
 			if !m.lockedRepoFilter {
-				m.activeRepoFilter = node.rootPaths
+				m.activeRepoFilter = node.branchScope()
 				m.autoRepoFilter = false
 				m.pushFilter(filterTypeRepo)
 			}
@@ -155,7 +155,7 @@ func (m model) handleFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			node := m.filterTree[entry.repoIdx]
 			branch := node.children[entry.branchIdx]
 			if !m.lockedRepoFilter {
-				m.activeRepoFilter = node.rootPaths
+				m.activeRepoFilter = node.branchScope()
 				m.autoRepoFilter = false
 				m.pushFilter(filterTypeRepo)
 			}
@@ -238,7 +238,7 @@ func (m *model) fetchUnloadedBranches() tea.Cmd {
 		if node.children == nil && !node.loading && !node.fetchFailed {
 			node.loading = true
 			cmds = append(cmds, m.fetchBranchesForRepo(
-				node.rootPaths, i, false, m.filterSearchSeq,
+				node.branchScope(), i, false, m.filterSearchSeq,
 			))
 			if len(cmds) >= slots {
 				break

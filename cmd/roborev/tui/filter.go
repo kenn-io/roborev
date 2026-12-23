@@ -155,9 +155,14 @@ func rootPathsMatch(a, b []string) bool {
 	return true
 }
 
+func (m model) sharedCheckout(paths []string) bool {
+	return !m.lockedRepoFilter && len(paths) == 1 && paths[0] == m.cwdRepoRoot
+}
+
 // repoMatchesFilter checks if a repo path matches the active filter.
 func (m model) repoMatchesFilter(repoPath string) bool {
-	return slices.Contains(m.activeRepoFilter, repoPath)
+	// The daemon already scoped the queue; a synced job retains its original path.
+	return m.sharedCheckout(m.activeRepoFilter) || slices.Contains(m.activeRepoFilter, repoPath)
 }
 
 func (m model) displayNameForRootPaths(rootPaths []string) string {
@@ -225,8 +230,7 @@ func (m model) repoRootTracked(rootPath string) bool {
 }
 
 func (m *model) reconcileAutoRepoFilter() bool {
-	if !m.autoRepoFilter || len(m.activeRepoFilter) != 1 ||
-		m.cwdRepoRoot == "" || m.activeRepoFilter[0] != m.cwdRepoRoot {
+	if !m.autoRepoFilter || m.cwdRepoRoot == "" || !m.sharedCheckout(m.activeRepoFilter) {
 		return false
 	}
 	if m.repoRootTracked(m.cwdRepoRoot) {

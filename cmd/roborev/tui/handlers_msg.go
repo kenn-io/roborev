@@ -477,7 +477,7 @@ func (m model) handleReposMsg(
 	msg reposMsg,
 ) (tea.Model, tea.Cmd) {
 	m.consecutiveErrors = 0
-	refetchJobs := false
+	var jobsCmd tea.Cmd
 
 	// Refresh repoNames when the modal fetch was unfiltered (no
 	// branch constraint), so newly registered repos are picked up.
@@ -490,17 +490,19 @@ func (m model) handleReposMsg(
 		}
 		m.repoNames = names
 		m.repoIdentities = msg.identities
-		refetchJobs = m.reconcileAutoRepoFilter()
+		// A checkout with shared reviews already has a picker row of its own.
+		if msg.checkout == nil && m.reconcileAutoRepoFilter() {
+			jobsCmd = m.fetchJobs()
+		}
 	}
 
+	if msg.checkout != nil {
+		msg.repos = append(msg.repos, *msg.checkout)
+	}
 	// Build filterTree from repos (all collapsed, no children)
 	m.filterTree = make([]treeFilterNode, len(msg.repos))
 	for i, r := range msg.repos {
-		m.filterTree[i] = treeFilterNode{
-			name:      r.name,
-			rootPaths: r.rootPaths,
-			count:     r.count,
-		}
+		m.filterTree[i] = treeFilterNode{name: r.name, rootPaths: r.rootPaths, count: r.count, historyCount: r.historyCount}
 	}
 	// Move cwd repo to first position for quick access
 	if m.cwdRepoRoot != "" && len(m.filterTree) > 1 {
@@ -523,29 +525,23 @@ func (m model) handleReposMsg(
 		}
 	}
 	// Auto-expand repo to branches when opened via 'b' key
-	if m.filterBranchMode && len(m.filterTree) > 0 {
-		targetIdx := 0
-		if len(m.activeRepoFilter) > 0 {
-			for i, node := range m.filterTree {
-				if rootPathsMatch(
-					node.rootPaths, m.activeRepoFilter,
-				) {
-					targetIdx = i
-					goto foundTarget
+	if m.filterBranchMode {
+		targetIdx := slices.IndexFunc(m.filterTree, func(node treeFilterNode) bool {
+			for _, path := range m.activeRepoFilter {
+				if !slices.Contains(node.rootPaths, path) {
+					return false
 				}
 			}
+			return true
+		})
+		if targetIdx < 0 {
+			m.filterBranchMode = false
+			m.filterSelectedIdx = 0
+			return m, tea.Batch(jobsCmd, m.fetchUnloadedBranches())
 		}
-		if m.cwdRepoRoot != "" {
-			for i, node := range m.filterTree {
-				for _, p := range node.rootPaths {
-					if p == m.cwdRepoRoot {
-						targetIdx = i
-						goto foundTarget
-					}
-				}
-			}
+		if len(m.activeRepoFilter) > 0 && len(m.activeRepoFilter) < len(m.filterTree[targetIdx].rootPaths) {
+			m.filterTree[targetIdx].checkoutPaths = m.activeRepoFilter
 		}
-	foundTarget:
 		m.filterTree[targetIdx].loading = true
 		for i, entry := range m.filterFlatList {
 			if entry.repoIdx == targetIdx &&
@@ -555,25 +551,13 @@ func (m model) handleReposMsg(
 			}
 		}
 		branchCmd := m.fetchBranchesForRepo(
-			m.filterTree[targetIdx].rootPaths,
+			m.filterTree[targetIdx].branchScope(),
 			targetIdx, true, m.filterSearchSeq,
 		)
-		if refetchJobs {
-			return m, tea.Batch(m.fetchJobs(), branchCmd)
-		}
-		return m, branchCmd
+		return m, tea.Batch(jobsCmd, branchCmd)
 	}
 	// If user typed search before repos loaded, kick off fetches
-	if cmd := m.fetchUnloadedBranches(); cmd != nil {
-		if refetchJobs {
-			return m, tea.Batch(m.fetchJobs(), cmd)
-		}
-		return m, cmd
-	}
-	if refetchJobs {
-		return m, m.fetchJobs()
-	}
-	return m, nil
+	return m, tea.Batch(jobsCmd, m.fetchUnloadedBranches())
 }
 
 // handleRepoBranchesMsg processes branch list results for a repo.
@@ -586,7 +570,7 @@ func (m model) handleRepoBranchesMsg(
 		if msg.repoIdx >= 0 &&
 			msg.repoIdx < len(m.filterTree) &&
 			rootPathsMatch(
-				m.filterTree[msg.repoIdx].rootPaths,
+				m.filterTree[msg.repoIdx].branchScope(),
 				msg.rootPaths,
 			) {
 			m.filterTree[msg.repoIdx].loading = false
@@ -605,12 +589,15 @@ func (m model) handleRepoBranchesMsg(
 		msg.repoIdx >= 0 &&
 		msg.repoIdx < len(m.filterTree) &&
 		rootPathsMatch(
-			m.filterTree[msg.repoIdx].rootPaths,
+			m.filterTree[msg.repoIdx].branchScope(),
 			msg.rootPaths,
 		) {
 		m.consecutiveErrors = 0
 		m.filterTree[msg.repoIdx].loading = false
 		m.filterTree[msg.repoIdx].children = msg.branches
+		if m.filterTree[msg.repoIdx].checkoutPaths != nil {
+			m.filterTree[msg.repoIdx].historyCount = &msg.totalCount
+		}
 		if msg.expandOnLoad {
 			m.filterTree[msg.repoIdx].expanded = true
 		}

@@ -724,7 +724,7 @@ func TestWithBranchOrEmpty(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, jobs, 3)
 		assert.ElementsMatch(t, []string{"", "(none)", ""}, []string{jobs[0].Branch, jobs[1].Branch, jobs[2].Branch})
-		branches, err := db.ListBranchesWithCounts(nil)
+		branches, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
 		require.NoError(t, err)
 		counts := make(map[string]int)
 		for _, branch := range branches.Branches {
@@ -894,7 +894,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	setJobBranch(t, db, job3.ID, "feature")
 
 	t.Run("list all branches", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts(nil)
+		result, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 3)
@@ -903,7 +903,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	})
 
 	t.Run("filter by single repo", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts([]string{repo1.RootPath})
+		result, err := db.ListBranchesWithCounts(t.Context(), []string{repo1.RootPath}, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 2)
@@ -911,7 +911,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 	})
 
 	t.Run("filter by multiple repos", func(t *testing.T) {
-		result, err := db.ListBranchesWithCounts([]string{repo1.RootPath, repo2.RootPath})
+		result, err := db.ListBranchesWithCounts(t.Context(), []string{repo1.RootPath, repo2.RootPath}, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Len(t, result.Branches, 3)
@@ -920,7 +920,7 @@ func TestListBranchesWithCounts(t *testing.T) {
 
 	t.Run("no nulls when all have branches", func(t *testing.T) {
 		setJobBranch(t, db, job5.ID, "develop")
-		result, err := db.ListBranchesWithCounts(nil)
+		result, err := db.ListBranchesWithCounts(t.Context(), nil, nil)
 		require.NoError(t, err, "ListBranchesWithCounts failed: %v")
 
 		assert.Equal(t, 0, result.NullsRemaining)
