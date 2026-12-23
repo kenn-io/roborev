@@ -1471,6 +1471,47 @@ func ReadFile(ctx context.Context, repoPath, sha, filePath string) ([]byte, erro
 	return stdout.Bytes(), nil
 }
 
+// ErrUnresolvedLink means a policy path does not resolve to a blob in its tree.
+var ErrUnresolvedLink = errors.New("must be a file, or a symlink to a file in the same commit")
+
+// ReadPolicyFile follows links inside the commit only. Git distinguishes an
+// absent optional file from a dangling, looping, or out-of-tree link.
+func ReadPolicyFile(ctx context.Context, repoPath, ref, name string) ([]byte, error) {
+	spec := ref + ":" + name
+	if strings.ContainsAny(spec, "\r\n") {
+		return nil, fmt.Errorf("ref or file path contains a line break: %q", spec)
+	}
+	cmd := newGitCmdContext(ctx, "cat-file", "--batch", "--follow-symlinks")
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader(spec + "\n")
+	out, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("git could not read %s: %w", spec, err)
+	}
+	header, data, ok := bytes.Cut(out, []byte{'\n'})
+	if string(header) == spec+" missing" {
+		// Batch mode also reports unknown refs and missing objects as missing.
+		if _, err := readRefFile(ctx, repoPath, ref, name); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("git could not read %s", spec)
+	}
+	fields := strings.Fields(string(header))
+	if len(fields) == 2 && slices.Contains([]string{"symlink", "dangling", "loop", "notdir"}, fields[0]) {
+		return nil, fmt.Errorf("%s: %w (git reports: %s)", spec, ErrUnresolvedLink, fields[0])
+	}
+	if len(fields) == 3 && fields[1] != "blob" {
+		return nil, fmt.Errorf("%s: %w (git object type: %s)", spec, ErrUnresolvedLink, fields[1])
+	}
+	if !ok || len(fields) != 3 || len(data) == 0 {
+		return nil, fmt.Errorf("reading %s: unexpected response from git: %q", spec, header)
+	}
+	return data[:len(data)-1], nil // --batch appends a newline to each blob.
+}
+
 // ErrNotFile reports that a path names no file at a commit: it is missing,
 // or it is a directory or submodule.
 var ErrNotFile = errors.New("not a file")
@@ -1484,17 +1525,20 @@ type RefFile struct {
 
 // ReadRefFile reads a file and its tree mode at a specific commit.
 func ReadRefFile(repoPath, sha, filePath string) (RefFile, error) {
-	cmd := newGitCmd("ls-tree", "-z", sha, "--", filePath)
+	return readRefFile(context.Background(), repoPath, sha, filePath)
+}
+
+func readRefFile(ctx context.Context, repoPath, sha, filePath string) (RefFile, error) {
+	cmd := newGitCmdContext(ctx, "ls-tree", "-z", sha, "--", filePath)
 	cmd.Dir = repoPath
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return RefFile{}, fmt.Errorf(
-			"git ls-tree %s:%s: %s", sha, filePath, stderr.String(),
-		)
+	out, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return RefFile{}, ctx.Err()
+		}
+		return RefFile{}, fmt.Errorf("git ls-tree %s:%s: %w", sha, filePath, err)
 	}
-	entry := bytes.TrimSuffix(stdout.Bytes(), []byte{0})
+	entry := bytes.TrimSuffix(out, []byte{0})
 	metadata, entryPath, ok := bytes.Cut(entry, []byte{'\t'})
 	fields := bytes.Fields(metadata)
 	if !ok || len(fields) != 3 || string(entryPath) != filePath ||
@@ -1505,36 +1549,16 @@ func ReadRefFile(repoPath, sha, filePath string) (RefFile, error) {
 	}
 	symlink := string(fields[0]) == "120000"
 
-	cmd = newGitCmd("cat-file", "blob", string(fields[2]))
+	cmd = newGitCmdContext(ctx, "cat-file", "blob", string(fields[2]))
 	cmd.Dir = repoPath
-	stdout.Reset()
-	stderr.Reset()
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return RefFile{}, fmt.Errorf(
-			"git cat-file %s:%s: %s", sha, filePath, stderr.String(),
-		)
+	data, err := gitOutput(cmd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return RefFile{}, ctx.Err()
+		}
+		return RefFile{}, fmt.Errorf("git cat-file %s:%s: %w", sha, filePath, err)
 	}
-	return RefFile{
-		Data:    append([]byte(nil), stdout.Bytes()...),
-		Symlink: symlink,
-	}, nil
-}
-
-// IsMissingPathError reports whether a ReadFile error means the path is
-// absent at that ref rather than a git failure. git show emits these two
-// messages for a missing path:
-//
-//	"path '...' does not exist in '...'"
-//	"path '...' exists on disk, but not in '...'"
-func IsMissingPathError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "does not exist in") ||
-		strings.Contains(msg, "exists on disk, but not in")
+	return RefFile{Data: data, Symlink: symlink}, nil
 }
 
 // GetParentCommitsCtx returns up to count commits from sha, newest first, after skipping skip commits.

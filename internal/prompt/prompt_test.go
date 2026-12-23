@@ -1221,3 +1221,37 @@ func TestBuildPromptWithCommitCommentsBeforeFirstReview(t *testing.T) {
 		assert.NotContains(t, body, "## Previous Review Attempts")
 	}
 }
+
+func TestCommittedGuidelineLinks(t *testing.T) {
+	for _, file := range []string{"REVIEW.md", ".roborev.toml"} {
+		t.Run(file, func(t *testing.T) {
+			r := newTestRepoWithBranch(t, "main")
+			if err := os.Symlink("rules", filepath.Join(r.dir, file)); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			rules := filepath.Join(r.dir, "rules")
+			require.NoError(t, os.WriteFile(rules, []byte("review_guidelines = 'Committed rule.'"), 0o600))
+			r.git("add", "-A")
+			r.git("commit", "-m", "link review policy")
+			r.git("update-ref", "refs/remotes/origin/main", "HEAD")
+			r.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			require.NoError(t, os.WriteFile(rules, []byte("review_guidelines = 'Local rule.'"), 0o600))
+			assert.Contains(t, LoadGuidelines(t.Context(), r.dir), "Committed rule.")
+		})
+	}
+}
+
+func TestBrokenCommittedConfigLinkDoesNotReadLocalTarget(t *testing.T) {
+	r := newTestRepoWithBranch(t, "main")
+	if err := os.Symlink("missing", filepath.Join(r.dir, ".roborev.toml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	r.git("add", "-A")
+	r.git("commit", "-m", "link missing policy")
+	r.git("update-ref", "refs/remotes/origin/main", "HEAD")
+	r.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "missing"), []byte("review_guidelines = 'Local rule.'"), 0o600))
+	_, err := config.LoadRepoConfigFromRef(r.dir, "HEAD")
+	require.ErrorContains(t, err, "symlink")
+	assert.Empty(t, LoadGuidelines(t.Context(), r.dir))
+}
