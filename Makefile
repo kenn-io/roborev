@@ -18,11 +18,13 @@ ACP_TEST_MODE ?=
 ACP_TEST_MODEL ?=
 CODEX_SKILL_EVAL_MODELS ?= gpt-5.6-sol
 
-# Pinned golangci-lint version. Single source of truth is .custom-gcl.yml: CI
-# reads it via `make print-golangci-lint-version` (see .github/workflows/ci.yml),
-# and `make lint`/`make lint-ci` refuse to run unless the local binary matches.
-# A mismatched version can silently apply different formatting/fixes.
-GOLANGCI_LINT_VERSION := $(shell sed -n 's/^version: v//p' .custom-gcl.yml)
+# fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
+# faster engine. Each fastgcl release supports exactly one golangci-lint version,
+# so update both together.
+FASTGCL_VERSION := v0.0.3
+# CI reads the version through `make print-fastgcl-version` for its cache key.
+
+CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
 
 # Keep the golangci-lint cache per-checkout. The default user-global cache
 # stores raw linter findings keyed by package content with absolute file
@@ -46,7 +48,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check release-snapshot-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-review-quality-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci check-golangci-lint print-golangci-lint-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch check-links check-links-live
+.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check release-snapshot-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-review-quality-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci custom-gcl print-fastgcl-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch check-links check-links-live
 
 build: web-embed
 	@set -e; trap '$(MAKE) web-restore' EXIT; \
@@ -344,41 +346,22 @@ test-postgres-growth:
 test-all: test-integration test-postgres
 
 # Lint Go code and auto-fix where possible (local development)
-# Verify golangci-lint is installed and exactly matches the pinned version.
-# Fails loudly on mismatch rather than letting a different version silently
-# reformat files or report different findings than CI.
-check-golangci-lint:
-	@if ! command -v golangci-lint >/dev/null 2>&1; then \
-		echo "golangci-lint not found. Install the pinned version:" >&2; \
-		echo "  go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(GOLANGCI_LINT_VERSION)" >&2; \
-		exit 1; \
-	fi; \
-	have="$$(golangci-lint version --short 2>/dev/null)"; \
-	if [ "$$have" != "$(GOLANGCI_LINT_VERSION)" ]; then \
-		echo "Error: golangci-lint version mismatch (must match CI)." >&2; \
-		echo "  found:    $${have:-unknown}" >&2; \
-		echo "  required: $(GOLANGCI_LINT_VERSION)" >&2; \
-		echo "Install the pinned version:" >&2; \
-		echo "  go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(GOLANGCI_LINT_VERSION)" >&2; \
-		exit 1; \
-	fi
-
-# Print the pinned golangci-lint version (consumed by CI to stay in lockstep).
-print-golangci-lint-version:
-	@echo "$(GOLANGCI_LINT_VERSION)"
-
-# golangci-lint with kit's kennlint plugin; rebuilt when .custom-gcl.yml changes.
-CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
-
-$(CUSTOM_GCL): .custom-gcl.yml
-	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl --version v$(GOLANGCI_LINT_VERSION)
-
-lint: check-golangci-lint $(CUSTOM_GCL)
+lint: $(CUSTOM_GCL)
 	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
 
+# Print the pinned fastgcl version.
+print-fastgcl-version:
+	@echo "$(FASTGCL_VERSION)"
+
 # Lint Go code without fixing (for CI)
-lint-ci: check-golangci-lint $(CUSTOM_GCL) lint-workflow-retries
+lint-ci: $(CUSTOM_GCL) lint-workflow-retries
 	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
+
+custom-gcl: $(CUSTOM_GCL)
+
+# The Makefile pins fastgcl.
+$(CUSTOM_GCL): .custom-gcl.yml Makefile
+	go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) -destination "$(CURDIR)/.cache/golangci-lint" -name custom-gcl
 
 # Validate Renovate config.
 check-renovate-config:
