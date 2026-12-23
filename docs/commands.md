@@ -1939,8 +1939,12 @@ See: [Custom Agent Tasks](/docs/advanced/custom-tasks/)
 
 ## Configuration
 
+By default, `config get` and `config list` show each key's own value across
+global, project, and repo settings. They don't substitute another key's value
+when a review would fall back to it.
+
 ```bash
-roborev config get agent             # Get value (merged: local then global)
+roborev config get agent             # Get merged value for this repo
 roborev config get default_agent --global    # Get from global config only
 roborev config get agent --local     # Get from repo config only
 
@@ -1959,7 +1963,7 @@ roborev config validate --local      # Validate repo config only
 |------|-------------|
 | `--global` | Use global config (`~/.roborev/config.toml`) |
 | `--local` | Use repo config (`.roborev.toml`) |
-| `--show-origin` | Show origin column (global/local/default) in list output |
+| `--show-origin` | Show where each value comes from (`local`, `project`, `global`, `default`, or `local+global`) in list output |
 
 See: [Configuration](/docs/configuration/)
 

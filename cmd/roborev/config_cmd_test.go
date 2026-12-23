@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func setupConfigFile(t *testing.T) string {
@@ -554,7 +555,7 @@ func TestGetValueForScopeMergedPrefersLocal(t *testing.T) {
 	env.Resolver.gitErr = errors.New(errGitStub)
 	env.Resolver.workingDir = nestedDir
 
-	got, err := getValueForScope(env.Resolver, "review_agent", scopeMerged)
+	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
 	require.NoError(t, err)
 	require.Equal(t, "gemini", got)
 }
@@ -565,7 +566,7 @@ func TestGetValueForScopeMergedRepoResolutionError(t *testing.T) {
 	env.Resolver.gitErr = errors.New(errGitStub)
 	env.Resolver.workingErr = errors.New(errCwdStub)
 
-	_, err := getValueForScope(env.Resolver, "review_agent", scopeMerged)
+	_, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
 	require.ErrorContains(t, err, "determine repository root: "+errCwdStub)
 }
 
@@ -575,7 +576,7 @@ func TestListMergedConfigRepoResolutionError(t *testing.T) {
 	env.Resolver.gitErr = errors.New(errGitStub)
 	env.Resolver.workingErr = errors.New(errCwdStub)
 
-	err := listMergedConfig(env.Resolver, false)
+	err := listMergedConfig(t.Context(), env.Resolver, false)
 	require.ErrorContains(t, err, "determine repository root: "+errCwdStub)
 }
 
@@ -812,17 +813,26 @@ func TestSetConfigKeyWritesComments(t *testing.T) {
 	}
 }
 
-func TestGetValueForScopeMergedMalformedLocalConfig(t *testing.T) {
-	env := setupConfigEnv(t, `review_agent = "codex"\n`, "invalid toml [[[")
+func TestGetValueForScopeMergedMalformedGlobalConfig(t *testing.T) {
+	env := setupConfigEnv(t, "invalid toml [[[", `review_agent = "codex"`)
+	_, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
+	require.ErrorContains(t, err, "load global config")
+	got, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeLocal)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", got)
+}
 
-	_, err := getValueForScope(env.Resolver, "review_agent", scopeMerged)
+func TestGetValueForScopeMergedMalformedLocalConfig(t *testing.T) {
+	env := setupConfigEnv(t, `review_agent = "codex"`, "invalid toml [[[")
+
+	_, err := getValueForScope(t.Context(), env.Resolver, "review_agent", scopeMerged)
 	require.ErrorContains(t, err, "load repo config")
 }
 
 func TestListMergedConfigMalformedLocalConfig(t *testing.T) {
 	env := setupConfigEnv(t, "", "invalid toml [[[")
 
-	err := listMergedConfig(env.Resolver, false)
+	err := listMergedConfig(t.Context(), env.Resolver, false)
 	require.ErrorContains(t, err, "load repo config")
 }
 
@@ -859,7 +869,7 @@ func TestGetAndListNamedACPAgent(t *testing.T) {
 		`args = ["acp"]`,
 	}, "\n")+"\n", "")
 
-	got, err := getValueForScope(env.Resolver, "acp.goose.command", scopeGlobal)
+	got, err := getValueForScope(t.Context(), env.Resolver, "acp.goose.command", scopeGlobal)
 	require.NoError(t, err)
 	assert.Equal(t, "goose", got)
 
@@ -878,7 +888,7 @@ func TestGetMergedNamedACPAgentDoesNotFallBackWithinReplacedEntry(t *testing.T) 
 		`command = "repo-goose"`,
 	}, "\n")+"\n")
 
-	_, err := getValueForScope(env.Resolver, "acp.goose.model", scopeMerged)
+	_, err := getValueForScope(t.Context(), env.Resolver, "acp.goose.model", scopeMerged)
 	require.ErrorContains(t, err, `key "acp.goose.model" is not set in local config`)
 }
 
@@ -889,7 +899,7 @@ func TestGetMergedNamedACPAgentRequiresExplicitGlobalLeaf(t *testing.T) {
 	}, "\n")+"\n", "")
 
 	for _, key := range []string{"acp.goose.model", "acp.missing.command"} {
-		_, err := getValueForScope(env.Resolver, key, scopeMerged)
+		_, err := getValueForScope(t.Context(), env.Resolver, key, scopeMerged)
 		require.ErrorContains(t, err, `key "`+key+`" is not set in global config`)
 	}
 }
@@ -915,14 +925,14 @@ func TestListLocalConfigExplicitKeys(t *testing.T) {
 }
 
 func TestGetValueForScopeMergedRepoOnlyKeyNotSet(t *testing.T) {
-	env := setupConfigEnv(t, `default_agent = "codex"\n`, "")
+	env := setupConfigEnv(t, `default_agent = "codex"`, "")
 
 	// No repo (no .git dir)
 	env.Resolver.gitErr = errors.New(errGitStub)
 	env.Resolver.workingDir = t.TempDir()
 
 	// "agent" is a repo-only key — should not fall through to global config
-	_, err := getValueForScope(env.Resolver, "agent", scopeMerged)
+	_, err := getValueForScope(t.Context(), env.Resolver, "agent", scopeMerged)
 	require.ErrorContains(t, err, "not set in local config")
 }
 
@@ -1008,11 +1018,11 @@ api_key = "synthetic-secret-abcd"
 func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {
 	env := setupConfigEnv(t, "[budget.agent_costs]\ncodex = 12\n", "")
 	for _, scope := range []configScope{scopeMerged, scopeGlobal} {
-		got, err := getValueForScope(env.Resolver, "budget.agent_costs.codex", scope)
+		got, err := getValueForScope(t.Context(), env.Resolver, "budget.agent_costs.codex", scope)
 		require.NoError(t, err)
 		assert.Equal(t, "12", got)
 		for _, key := range []string{"budget.agent_costs.gemini", "budget.agent_costs.acp.reviewer"} {
-			_, err := getValueForScope(env.Resolver, key, scope)
+			_, err := getValueForScope(t.Context(), env.Resolver, key, scope)
 			require.ErrorContains(t, err, `key "`+key+`" is not set in global config`)
 		}
 	}
@@ -1125,4 +1135,117 @@ func TestConfigValidateAuthKeyFile(t *testing.T) {
 	cmd.SetOut(io.Discard)
 	cmd.SetArgs([]string{"--global"})
 	require.NoError(t, cmd.Execute())
+}
+
+func TestMergedConfigAggregateKeys(t *testing.T) {
+	env := setupConfigEnv(t, `[budget.agent_costs]
+codex = 12
+[acp.goose]
+command = "global-goose"
+`, `[acp.other]
+command = "local-other"
+`)
+	costs, err := getValueForScope(t.Context(), env.Resolver, "budget.agent_costs", scopeMerged)
+	require.NoError(t, err)
+	assert.Contains(t, costs, "codex")
+	assert.Contains(t, costs, "12")
+	agents, err := getValueForScope(t.Context(), env.Resolver, "acp", scopeMerged)
+	require.NoError(t, err)
+	assert.Contains(t, agents, "global-goose")
+	assert.Contains(t, agents, "local-other")
+}
+
+func TestMergedConfigReads(t *testing.T) {
+	env := setupConfigEnv(t, `review_model = "base-model"
+review_reasoning = "low"
+exclude_patterns = ["file.txt"]
+[analyze.refactor]
+agent = "codex"
+model = "base"
+[analyze.security]
+reasoning = "high"
+[ci.reviews]
+codex = ["default"]
+[projects."example.invalid/team/repo"]
+display_name = "Team Repo"
+review_model = "project-model"
+synthesis_model = "project-synthesis"
+review_reasoning = "high"
+`, "")
+	repo := testutil.NewGitRepo(t)
+	env.Resolver.gitRoot = repo.Root
+	repo.RunGit("remote", "add", "origin", "https://example.invalid/team/repo.git")
+	check := func(key, value, origin string) {
+		t.Helper()
+		got, err := getValueForScope(t.Context(), env.Resolver, key, scopeMerged)
+		require.NoError(t, err)
+		assert.Equal(t, value, got, key)
+		out := captureOutput(t, func() error {
+			require.NoError(t, listMergedConfig(t.Context(), env.Resolver, true))
+			return nil
+		})
+		assert.Contains(t, strings.Join(strings.Fields(out), " "), origin+" "+key+" "+strings.Join(strings.Fields(value), " "))
+	}
+	check("review_model", "project-model", "project")
+	check("display_name", "Team Repo", "project")
+	check("ci.synthesis_model", "project-synthesis", "project")
+	require.NoError(t, setConfigKey(filepath.Join(repo.Root, ".roborev.toml"), "review_context_count", "2", false))
+	check("review_model", "project-model", "project")
+	check("review_reasoning", "high", "project")
+	got, err := getValueForScope(t.Context(), env.Resolver, "review_model", scopeGlobal)
+	require.NoError(t, err)
+	assert.Equal(t, "base-model", got)
+	repo.WriteFile(".roborev.toml", `display_name = "Local Repo"
+review_model = "local-model"
+review_reasoning = ""
+exclude_patterns = ["other.txt"]
+[analyze.refactor]
+model = "local"
+[ci.reviews]`)
+	check("analyze", "refactor:{agent=codex model=local reasoning=},security:{agent= model= reasoning=high}", "local+global")
+	check("display_name", "Local Repo", "local")
+	check("review_model", "local-model", "local")
+	check("ci.reviews", "", "local")
+	check("review_reasoning", "high", "project")
+	check("exclude_patterns", "other.txt,file.txt", "local+global")
+	got, err = getValueForScope(t.Context(), env.Resolver, "review_reasoning", scopeLocal)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	check("tui.filter_repo", "true", "default")
+	check("tui.filter_branch", "true", "default")
+	repo.WriteFile("REVIEW.md", "Local rules")
+	rows, _, err := loadMergedConfig(t.Context(), env.Resolver, "review_model")
+	require.NoError(t, err)
+	for _, row := range rows {
+		assert.NotEqual(t, "review_guidelines", row.Key)
+	}
+	check("review_guidelines", "Local rules", "local")
+	require.NoError(t, os.WriteFile(filepath.Join(env.DataDir, "config.toml"), []byte(`review_guidelines = "Global rules"
+[tui]
+filter_repo = false
+filter_branch = false`), 0o644))
+	check("tui.filter_repo", "false", "global")
+	check("tui.filter_branch", "false", "global")
+	check("review_guidelines", "Global rules\n\nLocal rules", "local+global")
+	repo.WriteFile(".roborev.toml", `review_guidelines = "Only these"
+review_guidelines_supersede_global = true`)
+	check("review_guidelines", "Only these", "local")
+}
+
+func TestMergedConfigExperimentConflict(t *testing.T) {
+	const definition = `[experiments.session-v1]
+enabled = true
+ratio = 0.5
+workflows = ["review"]
+[experiments.session-v1.config]
+reuse_review_session = true`
+	env := setupConfigEnv(t, definition, strings.Replace(definition, "0.5", "0.8", 1))
+	_, err := getValueForScope(t.Context(), env.Resolver, "experiments", scopeMerged)
+	require.ErrorContains(t, err, "session-v1")
+	captureOutput(t, func() error {
+		assert.ErrorContains(t, listMergedConfig(t.Context(), env.Resolver, false), "session-v1")
+		return nil
+	})
+	_, err = getValueForScope(t.Context(), env.Resolver, "default_agent", scopeMerged)
+	require.NoError(t, err)
 }

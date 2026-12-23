@@ -1138,8 +1138,15 @@ func LoadGuidelinesWithConfig(ctx context.Context, repoPath string, globalCfg *c
 // guidelines from the working tree. Use it for dirty/local agent prompts
 // where the user's current local config is expected to apply.
 func LoadGuidelinesLocal(repoPath string, globalCfg *config.Config) string {
+	fsCfg, _ := config.LoadRepoConfig(repoPath)
+	text, _ := LocalGuidelinesFromConfig(repoPath, fsCfg, globalCfg)
+	return text
+}
+
+// LocalGuidelinesFromConfig returns the merged guidelines and the local contribution.
+func LocalGuidelinesFromConfig(repoPath string, fsCfg *config.RepoConfig, globalCfg *config.Config) (string, string) {
 	var repo loadedGuidelines
-	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+	if fsCfg != nil {
 		repo = loadedGuidelines{
 			text:            fsCfg.ReviewGuidelines,
 			configured:      strings.TrimSpace(fsCfg.ReviewGuidelines) != "" || !fsCfg.UsesReviewMDFallback(),
@@ -1147,7 +1154,7 @@ func LoadGuidelinesLocal(repoPath string, globalCfg *config.Config) string {
 		}
 	}
 	repo = withReviewMD(repo, func() string { return reviewMDFromDisk(repoPath) })
-	return mergeGuidelines(globalGuidelines(globalCfg), repo.text, repo.supersedeGlobal)
+	return mergeGuidelines(globalGuidelines(globalCfg), repo.text, repo.supersedeGlobal), strings.TrimSpace(repo.text)
 }
 
 func globalGuidelines(globalCfg *config.Config) string {
