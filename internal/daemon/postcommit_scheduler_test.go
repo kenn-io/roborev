@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	gitrepo "go.kenn.io/kit/git/repo"
+
 	"go.kenn.io/roborev/internal/testutil"
 )
 
