@@ -1969,6 +1969,14 @@ cat review-checklist.txt | roborev run --wait
 git diff | roborev run --wait "Summarize this change"  # Task first, then the piped diff
 ```
 
+When stdin is not a terminal, `run` reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+`</dev/null` so `run` doesn't wait for input or consume the loop's:
+
+```bash
+roborev run "Explain the architecture" </dev/null
+```
+
 | Flag | Description |
 |------|-------------|
 | `--wait` | Wait for completion and display result |

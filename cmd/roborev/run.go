@@ -48,6 +48,11 @@ The task can be provided as:
   2. Via stdin: echo "your task" | roborev run
   3. Both: git diff | roborev run "Summarize this change" (the agent gets the task, then the diff)
 
+When stdin is not a terminal, run reads it to the end (EOF) before starting,
+even if you give a task. In scripts and loops with no input to send, add
+</dev/null so run doesn't wait for input or consume the loop's:
+  roborev run "your task here" </dev/null
+
 By default, the job is enqueued and the command returns immediately.
 Use --wait to wait for completion and display the result.
 
