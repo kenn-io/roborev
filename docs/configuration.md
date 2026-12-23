@@ -286,7 +286,7 @@ max_chars = 50000
 | `agent` | string | AI agent to use for this repo |
 | `model` | string | Model to use (overrides global `default_model`) |
 | `display_name` | string | Custom name shown in TUI |
-| `review_context_count` | int | Number of earlier reviews to include as context. Overrides the global value; `0` turns context off for this repo |
+| `review_context_count` | int | Number of earlier reviews to include as context. Overrides the global value; `0` turns context off for this repo, but a range review still includes reviews of the commits inside it |
 | `isolate_reviews` | bool | Run committed reviews in daemon-owned detached checkouts. Overrides the global setting; see [Isolated Review Checkouts](#isolated-review-checkouts) |
 | `excluded_branches` | array | Branches to skip automatic reviews on |
 | `excluded_branch_patterns` | array | Whole-name branch globs to skip automatic post-commit reviews on |
@@ -1609,7 +1609,7 @@ layout = "stacked"                # Start stacked or split; empty = choose by te
 | `agent_quota_cooldown` | string | `30m0s` | Maximum daemon-wide cooldown after an agent quota or session-limit error, as a Go duration such as `10m`, `30m`, or `1h` | Yes |
 | `allow_unsafe_agents` | bool | false | Enable agentic mode globally | Yes |
 | `anthropic_api_key` | string | - | Anthropic API key for Claude Code | Yes |
-| `review_context_count` | int | 3 | Earlier reviews to include as context; `0` turns context off. A repo `.roborev.toml` value overrides it | Yes |
+| `review_context_count` | int | 3 | Earlier reviews to include as context; `0` turns context off, but a range review still includes reviews of the commits inside it. A repo `.roborev.toml` value overrides it | Yes |
 | `review_guidelines` | string | - | Global reviewer instructions included in review prompts for every repo | Yes |
 | `review_mcp_config` | string | - | Absolute path to a Claude Code MCP config file that defines the servers strict review types may be granted. Global only; see [Strict Review Tool Policies](#strict-review-tool-policies) | Yes |
 | `review_mcp_allowed_tools` | array | `[]` | Exact `server/tool` pairs that strict review types may request. Global only; see [Strict Review Tool Policies](#strict-review-tool-policies) | Yes |

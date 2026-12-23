@@ -120,8 +120,8 @@ func (db *DB) GetAllReviewsForGitRef(ctx context.Context, gitRef string, ids []i
 		FROM reviews rv
 		JOIN review_jobs j ON j.id = rv.job_id
 		WHERE `+filter+` AND j.git_ref = ?
-		  AND COALESCE(j.panel_role, '') != 'member'
-		ORDER BY rv.created_at ASC
+		  AND `+refReviewSQL+`
+		ORDER BY `+sqliteNormalizedTimestampExpr("rv.created_at")+` ASC, rv.id ASC
 	`, append(args, gitRef)...)
 	if err != nil {
 		return nil, err

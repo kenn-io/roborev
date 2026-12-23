@@ -896,6 +896,28 @@ func (wp *WorkerPool) prepareJobCheckout(
 	return checkout, nil
 }
 
+// buildDirtyPrompt lists earlier reviews from the commit saved at enqueue,
+// since HEAD may have moved while the job waited.
+func (wp *WorkerPool) buildDirtyPrompt(
+	pb *prompt.Builder, job *storage.ReviewJob, contextCount int, minSeverity string,
+) (prompt.BuildResult, error) {
+	diffContent := ""
+	if job.DiffContent != nil {
+		diffContent = *job.DiffContent
+	}
+	savedSHA := ""
+	if job.CommitID != nil {
+		commit, err := wp.db.GetCommitByID(*job.CommitID)
+		if err != nil {
+			return prompt.BuildResult{}, fmt.Errorf("get saved commit: %w", err)
+		}
+		savedSHA = commit.SHA
+	}
+	return pb.BuildDirtyResult(
+		diffContent, job.DirtyFiles, contextCount, job.Agent, job.ReviewType, minSeverity, savedSHA,
+	)
+}
+
 func (wp *WorkerPool) promptBuilderForJob(
 	ctx context.Context,
 	checkout preparedJobCheckout,
@@ -1519,14 +1541,8 @@ func (wp *WorkerPool) processJob(workerID string, job *storage.ReviewJob) {
 
 		if job.IsDirtyJob() {
 			// Dirty job - use pre-captured diff
-			diffContent := ""
-			if job.DiffContent != nil {
-				diffContent = *job.DiffContent
-			}
 			var built prompt.BuildResult
-			built, err = pb.BuildDirtyResult(
-				diffContent, job.DirtyFiles, contextCount, job.Agent, job.ReviewType, effectiveMinSeverity,
-			)
+			built, err = wp.buildDirtyPrompt(pb, job, contextCount, effectiveMinSeverity)
 			reviewPrompt = built.Prompt
 			if built.RubricSHA256 != "" {
 				rubricDigest = &built.RubricSHA256
