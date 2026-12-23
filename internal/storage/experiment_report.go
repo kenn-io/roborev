@@ -313,8 +313,6 @@ func (db *DB) GetExperimentReport(ctx context.Context, id string, opts Experimen
 	return r, nil
 }
 
-const experimentAgentInvoked = "j.agent_invoked=1 OR (" + agentRanByUsage + ")"
-
 func loadExperimentUnit(ctx context.Context, q *sql.Tx, u *experimentReportUnit) error {
 	condition := "j.uuid=?"
 	if u.kind == ReviewUnitPanel {
@@ -323,11 +321,11 @@ func loadExperimentUnit(ctx context.Context, q *sql.Tx, u *experimentReportUnit)
 		return nil
 	}
 	rows, err := q.QueryContext(ctx, `
- SELECT j.id, COALESCE(j.uuid,''), COALESCE(j.panel_role,''), CASE WHEN `+experimentAgentInvoked+` THEN COALESCE(NULLIF(r.agent,''),j.agent) ELSE j.agent END,
+ SELECT j.id, COALESCE(j.uuid,''), COALESCE(j.panel_role,''), CASE WHEN `+agentRan+` THEN COALESCE(NULLIF(r.agent,''),j.agent) ELSE j.agent END,
         COALESCE(j.provider,''), COALESCE(j.session_id,''), j.status,
         COALESCE(j.panel_member_name,''), COALESCE(j.panel_member_index,0),
         COALESCE(j.non_voting,0),
-        CASE WHEN `+experimentAgentInvoked+` THEN 1 ELSE 0 END,
+        CASE WHEN `+agentRan+` THEN 1 ELSE 0 END,
         CASE WHEN `+costEligible+` THEN 1 ELSE 0 END,
         CASE WHEN `+costEligible+` AND `+costComplete+` THEN 1 ELSE 0 END,
         CASE WHEN `+costEligible+` AND `+hasCost+`

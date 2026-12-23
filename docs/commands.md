@@ -557,13 +557,13 @@ roborev export reviews --updated-since 2026-07-01T00:00:00Z
 | `--format json` | Output format. JSON is the only supported format and the default |
 | `--profile content\|metadata` | Export profile. `content` is the default |
 | `--schema-version <n>` | Export schema version to request (supported: `2`). Omit to use the connected daemon's current default (`2`); consumers requiring stability across upgrades should pass `--schema-version 2` explicitly |
-| `--since <time>` | Inclusive `completed_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD` |
-| `--until <time>` | Exclusive `completed_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD` |
+| `--since <time>` | Inclusive `completed_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
+| `--until <time>` | `completed_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--closed-only` | Include only reviews you have marked resolved |
-| `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor` |
-| `--repo <id>` | Exact exported repo identifier, usually `github.com/org/repo` |
-| `--project <name>` | Exact local project/workspace label |
+| `--updated-since <time>` | Inclusive `updated_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Combines with every other flag, including `--cursor`. Cannot be empty |
+| `--repo <id>` | Exact exported repo identifier, usually `github.com/org/repo`. Cannot be empty |
+| `--project <name>` | Exact local project/workspace label. Cannot be empty |
 | `--limit <n>` | Maximum top-level reviews to emit |
 
 `roborev export reviews` emits one JSON document containing completed reviews.
@@ -790,8 +790,8 @@ roborev export ci-metrics --legacy
 | Flag | Description |
 |------|-------------|
 | `--format json` | Output format. JSON is the only supported format and the default |
-| `--since <time>` | Inclusive `posted_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD` |
-| `--until <time>` | Exclusive `posted_at` upper bound. Accepts RFC3339 or `YYYY-MM-DD` |
+| `--since <time>` | Inclusive `posted_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
+| `--until <time>` | `posted_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--limit <n>` | Maximum panels to emit |
 | `--legacy` | Export the frozen pre-panel CI era as a one-time backfill instead of panel runs |
@@ -840,8 +840,8 @@ roborev export ci-costs --legacy
 | Flag | Description |
 |------|-------------|
 | `--format json` | Output format. JSON is the only supported format and the default |
-| `--since <time>` | Inclusive `finished_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD` |
-| `--until <time>` | `finished_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day |
+| `--since <time>` | Inclusive `finished_at` lower bound. Accepts RFC3339 or `YYYY-MM-DD`. Cannot be empty or later than `--until` |
+| `--until <time>` | `finished_at` upper bound. RFC3339 is exclusive; `YYYY-MM-DD` includes that full UTC day. Cannot be empty |
 | `--cursor <opaque>` | Resume strictly after a previous `next_cursor`. Mutually exclusive with `--since` |
 | `--limit <n>` | Maximum jobs to emit |
 | `--legacy` | Export the frozen pre-panel CI era as a one-time backfill instead of panel jobs |
@@ -973,8 +973,8 @@ of a fix that changes only documentation and tests. See
 
 `refine`, `--list`, `--plan-only`, and `--all-branches` share committed reviews
 across clones of the same repository. Branch discovery checks that the local
-branch contains the reviewed commit or range endpoint. Uncommitted reviews stay
-with their checkout.
+branch contains the reviewed commit or range endpoint. `roborev fix` skips
+uncommitted and compacted reviews from other checkouts.
 
 `--plan-only` snapshots completed failed reviews in the selected branch or
 `--since` range, including range reviews. Single-branch selection uses commit
@@ -1232,11 +1232,11 @@ selected reviews:
 - From a detached HEAD, a default run creates one branchless compact job.
 
 A branchless compact job, made only by `--all-branches` or a detached HEAD,
-belongs to the whole repository. `roborev fix` finds it from any branch or
-detached HEAD, including a branch that lacks its original commits, but not with
-`fix --branch`. Compact prints every job it creates; with `--wait` it waits for
-each in turn and prints how to fix it. If one fails, compact keeps waiting for
-the rest and reports every failure at the end.
+appears in shared history. In its own clone, `roborev fix` finds it from any
+branch or detached HEAD, including a branch that lacks its original commits, but
+not with `fix --branch`. Compact prints every job it creates; with `--wait` it
+waits for each in turn and prints how to fix it. If one fails, compact keeps
+waiting for the rest and reports every failure at the end.
 
 Each compact review replaces its sources. They close in the same database
 transaction that saves it, so a failed or canceled compact closes nothing.
@@ -1259,6 +1259,10 @@ because rerunning would delete the only copy of the findings its closed sources
 handed over. Run `roborev compact` again instead.
 
 ## Review Statistics
+
+For the current repository, `report summary` and `report cost` include committed
+reviews from matching checkouts, even when reviews synced before you cloned the
+repository. Use `--repo` to limit results to one checkout.
 
 ```bash
 roborev report summary                     # Last 7 days, current repo
@@ -1296,7 +1300,13 @@ The summary includes:
 - **Repos** (with `--all`): Per-repo breakdown with pass/fail/addressed counts
 - **Failures**: Total failures, retries, and error categories
 - **Cost**: Approximate agent spend for eligible jobs in the same time window,
-    with coverage when only some jobs reported cost
+    with coverage when only some jobs are fully priced
+
+A review panel counts once, by its combined verdict, in **Verdicts** and in the
+pass, fail, and addressed counts under **Repos**. **Agent breakdown** counts
+each job's own verdict, so its passes and failures can differ from those totals.
+For example, a panel whose combined verdict is fail adds one failure to
+**Verdicts**, while a member that passed still adds a pass for its agent.
 
 ### CI run health
 
@@ -1473,8 +1483,14 @@ roborev report cost --json              # Structured output for scripting
 Cost is approximate and partial by design. roborev sums stored `cost_usd` values
 from jobs where an agent actually ran, so the result is a lower bound when some
 agents or models do not report cost. Human output shows coverage, for example
-`Approx cost: ~$12.50  (8/10 jobs reported cost)`. JSON output includes
+`Approx cost: ~$12.50  (8/10 jobs fully priced)`. JSON output includes
 `total_usd`, `jobs_with_cost`, `jobs_total`, and `complete`.
+
+`report cost`, the cost total in `report summary`, and the aggregate cost in the
+terminal UI's queue status line mark coverage incomplete when this machine
+records that a job discarded an attempt in which an agent ran, whether through a
+retry, failover, rerun, interruption, or promotion to a design review by the
+classifier; the total includes only the latest attempt's known cost.
 
 See [Token Usage](#token-usage) for how per-job token and cost data is
 collected.

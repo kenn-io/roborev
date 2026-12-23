@@ -7,6 +7,10 @@ import type { GetSummaryFindings } from "./getSummaryFindings";
 
 export type GetSummaryParams = {
   /**
+   * Include committed reviews from checkouts sharing the given local repository’s identity
+   */
+  shared_history?: boolean;
+  /**
    * Include finding outcomes
    */
   findings?: GetSummaryFindings;

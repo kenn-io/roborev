@@ -1494,9 +1494,9 @@ func TestRunFixOpen(t *testing.T) {
 		var reviewCalls atomic.Int32
 		passVerdict := "P"
 		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
-			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &passVerdict},
+			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 30, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &passVerdict},
 		}}}
 
 		_ = newMockDaemonBuilder(t).
@@ -1550,8 +1550,8 @@ func TestRunFixOpen(t *testing.T) {
 		var reviewCalls atomic.Int32
 		jobs := &fixJobsAPI{
 			pages: [][]storage.ReviewJob{{
-				{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: "other-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
-				{ID: 31, Status: storage.JobStatusDone, Agent: "test", Branch: "yet-another", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
+				{ID: 30, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: "other-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
+				{ID: 31, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: "yet-another", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
 			}},
 			checkQuery: func(q neturl.Values) {
 				assert.Empty(t, q.Get("branch"), "all-branches should not send branch filter")
@@ -1579,8 +1579,8 @@ func TestRunFixOpen(t *testing.T) {
 		var reviewCalls atomic.Int32
 		jobs := &fixJobsAPI{
 			pages: [][]storage.ReviewJob{{
-				{ID: 40, Status: storage.JobStatusDone, Agent: "test", Branch: "target-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
-				{ID: 41, Status: storage.JobStatusDone, Agent: "test", Branch: "wrong-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
+				{ID: 40, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: "target-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
+				{ID: 41, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: "wrong-branch", GitRef: "dirty", JobType: storage.JobTypeDirty, Verdict: &failVerdict},
 			}},
 			checkQuery: func(q neturl.Values) {
 				assert.Equal(t, "target-branch", q.Get("branch"))
@@ -1646,9 +1646,9 @@ func TestRunFixOpenOrdering(t *testing.T) {
 	build := func() {
 		// Return newest first (as the API does)
 		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
-			{ID: 30, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 30, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		}}}
 		newMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
@@ -1685,11 +1685,11 @@ func TestRunFixOpenRequery(t *testing.T) {
 	// The second query sees a new job; the third sees nothing new.
 	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{
 		{
-			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		},
 		{
-			{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		},
 	}}
 	_ = newMockDaemonBuilder(t).
@@ -1721,8 +1721,8 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 			if q.Get("closed") == "false" && q.Get("limit") == "0" {
 				if recoveryQueryCount.Add(1) == 1 {
 					writeJobs(w, []storage.ReviewJob{
-						{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-						{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+						{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+						{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 					})
 					return
 				}
@@ -1760,7 +1760,7 @@ func TestRunFixOpenRecoversFromDaemonRestartOnRequery(t *testing.T) {
 			if q.Get("closed") == "false" && q.Get("limit") == "0" {
 				openQueryCount.Add(1)
 				writeJobs(w, []storage.ReviewJob{
-					{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+					{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 				})
 				return
 			}
@@ -2723,6 +2723,90 @@ func TestQueryOpenJobIDsDeadlineExceededCancelsRequest(t *testing.T) {
 func TestRunFixList(t *testing.T) {
 	repo := createTestRepo(t, map[string]string{"f.txt": "x"})
 
+	t.Run("finds a committed review from another clone", func(t *testing.T) {
+		other := t.TempDir()
+		jobs := &fixJobsAPI{
+			checkQuery: func(q neturl.Values) {
+				assert.Equal(t, "true", q.Get("shared_history"))
+			},
+			pages: [][]storage.ReviewJob{{
+				{ID: 49, RepoPath: other, Branch: "(none)", GitRef: repo.HeadSHA(), Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+				{ID: 42, RepoPath: other, GitRef: repo.HeadSHA(), Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+			}},
+		}
+		newMockDaemonBuilder(t).
+			WithHandler("/api/jobs", jobs.handle).
+			WithReview(49, "Missing validation").
+			WithReview(42, "Missing error handling").
+			Build()
+
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", false, false, false, false)
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, "Job #42")
+		assert.Contains(t, out, "Job #49")
+	})
+
+	t.Run("all branches excludes commits missing from this clone", func(t *testing.T) {
+		missing := strings.Repeat("a", 40)
+		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+			{ID: 43, GitRef: missing, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+			{ID: 44, GitRef: repo.HeadSHA() + ".." + missing, Status: storage.JobStatusDone, JobType: storage.JobTypeRange, Verdict: new("F")},
+		}}}
+		newMockDaemonBuilder(t).WithHandler("/api/jobs", jobs.handle).Build()
+
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", true, false, false, false)
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, "No open jobs found")
+		assert.Empty(t, jobs.fetchedIDs())
+	})
+
+	t.Run("other clone's review must be on the local branch", func(t *testing.T) {
+		other := t.TempDir()
+		branch := repo.Run("branch", "--show-current")
+		fetched := repo.Run("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "fetched")
+		job := func(id int64, branch, ref string) storage.ReviewJob {
+			return storage.ReviewJob{
+				ID: id, RepoPath: other, Branch: branch, GitRef: ref,
+				Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F"),
+			}
+		}
+		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+			job(46, branch, repo.HeadSHA()),
+			job(47, branch, fetched),
+			job(48, "missing-here", repo.HeadSHA()),
+		}}}
+		newMockDaemonBuilder(t).
+			WithHandler("/api/jobs", jobs.handle).
+			WithReview(46, "Missing error handling").
+			Build()
+
+		_, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", true, false, false, false)
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{46}, jobs.fetchedIDs())
+	})
+
+	t.Run("keeps this clone's reviews of commits that are gone", func(t *testing.T) {
+		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
+			{ID: 45, RepoPath: repo.Dir + "/", GitRef: strings.Repeat("a", 40), Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Verdict: new("F")},
+		}}}
+		newMockDaemonBuilder(t).
+			WithHandler("/api/jobs", jobs.handle).
+			WithReview(45, "Missing error handling").
+			Build()
+
+		out, err := runWithOutput(t, repo.Dir, func(cmd *cobra.Command) error {
+			return runFixList(cmd, "", true, false, false, false)
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, "Job #45")
+	})
+
 	t.Run("lists open jobs with details", func(t *testing.T) {
 		finishedAt := time.Date(2024, 6, 15, 10, 30, 0, 0, time.UTC)
 		verdict := "F"
@@ -2730,7 +2814,8 @@ func TestRunFixList(t *testing.T) {
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:            42,
-				GitRef:        "abc123def456",
+				RepoPath:      repo.Dir,
+				GitRef:        repo.HeadSHA(),
 				Branch:        "feature-branch",
 				CommitSubject: "Fix the widget",
 				Agent:         "claude-code",
@@ -2754,7 +2839,7 @@ func TestRunFixList(t *testing.T) {
 
 		// Check job details are displayed
 		assert.Contains(t, out, "Job #42")
-		assert.Contains(t, out, "Git Ref:  abc123d")
+		assert.Contains(t, out, "Git Ref:  "+repo.HeadSHA()[:7])
 		assert.Contains(t, out, "Branch:   feature-branch")
 		assert.Contains(t, out, "Subject:  Fix the widget")
 		assert.Contains(t, out, "Agent:    claude-code")
@@ -2773,6 +2858,7 @@ func TestRunFixList(t *testing.T) {
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:           43,
+				RepoPath:     repo.Dir,
 				GitRef:       "refactor",
 				Agent:        "test",
 				Status:       storage.JobStatusDone,
@@ -2799,6 +2885,7 @@ func TestRunFixList(t *testing.T) {
 		_ = newMockDaemonBuilder(t).
 			WithJobs([]storage.ReviewJob{{
 				ID:           44,
+				RepoPath:     repo.Dir,
 				GitRef:       "compact",
 				Agent:        "test",
 				Status:       storage.JobStatusDone,
@@ -2830,6 +2917,7 @@ func TestRunFixList(t *testing.T) {
 				_ = newMockDaemonBuilder(t).
 					WithJobs([]storage.ReviewJob{{
 						ID:            45,
+						RepoPath:      repo.Dir,
 						GitRef:        "refactor",
 						Agent:         "test",
 						Status:        storage.JobStatusDone,
@@ -2867,9 +2955,9 @@ func TestRunFixList(t *testing.T) {
 		failVerdict := "F"
 		// API returns newest first
 		jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{{
-			{ID: 30, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			{ID: 20, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			{ID: 10, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 30, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		}}}
 		_ = newMockDaemonBuilder(t).
 			WithHandler("/api/jobs", jobs.handle).
@@ -3173,11 +3261,11 @@ func TestRunFixBatchRequery(t *testing.T) {
 
 	jobs := &fixJobsAPI{pages: [][]storage.ReviewJob{
 		{
-			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		},
 		{
-			{ID: 20, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
-			{ID: 10, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 20, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
+			{ID: 10, RepoPath: repo.Dir, Status: storage.JobStatusDone, Agent: "test", Branch: repoBranch, JobType: storage.JobTypeReview, Verdict: &failVerdict},
 		},
 	}}
 	_ = newMockDaemonBuilder(t).
@@ -4394,6 +4482,53 @@ func TestOutsideRepoEmptyHints(t *testing.T) {
 			assert.Equal(t, wantCalls, calls.Load())
 		})
 	}
+}
+
+func TestOtherCloneJobAppliesRequiresEndpoint(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"file": "text"})
+	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: "HEAD...HEAD"})
+	require.NoError(t, err)
+	assert.True(t, applies)
+	for _, ref := range []string{"", "dirty", "task"} {
+		applies, err := otherCloneJobApplies(t.Context(), repo.Dir, storage.ReviewJob{GitRef: ref})
+		require.NoError(t, err)
+		assert.False(t, applies, ref)
+	}
+}
+
+func TestOtherCloneJobAppliesSkipsCompact(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"file": "text"})
+	job := storage.ReviewJob{GitRef: repo.HeadSHA(), JobType: storage.JobTypeReview}
+	applies, err := otherCloneJobApplies(t.Context(), repo.Dir, job)
+	require.NoError(t, err)
+	assert.True(t, applies)
+	job.JobType = storage.JobTypeCompact
+	applies, err = otherCloneJobApplies(t.Context(), repo.Dir, job)
+	require.NoError(t, err)
+	assert.False(t, applies)
+}
+
+func TestDropOtherCloneJobsMatchingPath(t *testing.T) {
+	repo := createTestRepo(t, map[string]string{"file": "text"})
+	local, remote := testUUID("local"), testUUID("remote")
+	md := NewMockDaemon(t, MockRefineHooks{
+		OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *mockRefineState) bool {
+			writeJSON(w, storage.DaemonStatus{MachineID: &local})
+			return true
+		},
+	})
+	defer md.Close()
+	roots := currentRepoRoots{mainRepoRoot: repo.Dir, worktreeRoot: repo.Dir}
+	missing := strings.Repeat("a", 40)
+	jobs, err := dropOtherCloneJobsMissingHere(t.Context(), roots, []storage.ReviewJob{
+		{ID: 1, RepoPath: repo.Dir, GitRef: missing, SourceMachineID: &remote},
+		{ID: 2, RepoPath: repo.Dir, GitRef: missing, SourceMachineID: &local},
+		{ID: 3, RepoPath: repo.Dir, GitRef: missing},
+	})
+	require.NoError(t, err)
+	require.Len(t, jobs, 2)
+	assert.Equal(t, int64(2), jobs[0].ID)
+	assert.Equal(t, int64(3), jobs[1].ID)
 }
 
 func markIncompletePanel(r *storage.Review) {

@@ -34,6 +34,7 @@ func insightsCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "insights",
+		Args:  reportNoArgs,
 		Short: "Analyze review patterns and suggest guideline improvements",
 		Long: `Analyze failing code reviews to identify recurring patterns and suggest
 improvements to review guidelines.
@@ -126,7 +127,7 @@ func runInsights(ctx context.Context, cmd *cobra.Command, opts insightsOptions) 
 	// Parse --since duration
 	sinceTime, err := parseSinceDuration(opts.since)
 	if err != nil {
-		return fmt.Errorf("invalid --since value %q: %w", opts.since, err)
+		return validationErr(cmd, fmt.Errorf("invalid --since value %q: %w", opts.since, err))
 	}
 
 	// Ensure daemon is running

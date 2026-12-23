@@ -424,7 +424,7 @@ func TestFindingStatsWholePanelRetainedCost(t *testing.T) {
 		require.NoError(t, err)
 		switch i {
 		case 0:
-			_, err = db.Exec("UPDATE review_jobs SET token_usage=? WHERE id=?", `{"has_cost":true,"cost_usd":0}`, member)
+			_, err = db.Exec("UPDATE review_jobs SET attempt_dropped=1,token_usage=? WHERE id=?", `{"has_cost":true,"cost_usd":0}`, member)
 		case 2:
 			_, err = db.Exec("UPDATE review_jobs SET agent_invoked=0 WHERE id=?", member)
 		}

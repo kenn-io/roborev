@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -837,7 +838,7 @@ func discoverOpenJobIDs(
 	// API-level branch filter so jobs from merged branches are included.
 	// filterReachableJobs then uses commit-graph reachability for SHA/range
 	// refs; with --branch X it uses branch-field matching (cross-branch from
-	// a worktree). --all-branches skips filtering: the user wants everything.
+	// a worktree). --all-branches skips only the branch filter.
 	filterBranch := ""
 	if explicitBranch {
 		filterBranch = branch
@@ -848,6 +849,10 @@ func discoverOpenJobIDs(
 	}
 	if !allBranches {
 		jobs = filterReachableJobs(ctx, roots.worktreeRoot, filterBranch, jobs)
+	}
+	jobs, err = dropOtherCloneJobsMissingHere(ctx, roots, jobs)
+	if err != nil {
+		return nil, err
 	}
 	var ids []int64
 	for _, j := range jobs {
@@ -860,6 +865,64 @@ func discoverOpenJobIDs(
 		slices.Reverse(ids)
 	}
 	return ids, nil
+}
+
+// dropOtherCloneJobsMissingHere removes other clones' reviews of commits this
+// clone doesn't have, since shared history can include unfetched commits. This
+// checkout's reviews stay even when their commit is gone.
+func dropOtherCloneJobsMissingHere(
+	ctx context.Context, roots currentRepoRoots, jobs []storage.ReviewJob,
+) ([]storage.ReviewJob, error) {
+	here := filepath.ToSlash(filepath.Clean(roots.mainRepoRoot))
+	var status *generated.DaemonStatus
+	var checkErr error
+	jobs = slices.DeleteFunc(jobs, func(job storage.ReviewJob) bool {
+		if checkErr != nil {
+			return false
+		}
+		if filepath.ToSlash(filepath.Clean(job.RepoPath)) == here {
+			if job.SourceMachineID == nil {
+				return false
+			}
+			if status == nil {
+				var err error
+				status, err = fetchDaemonStatus(ctx, getDaemonEndpoint())
+				if err != nil {
+					checkErr = err
+					return false
+				}
+			}
+			if status.MachineID != nil && *status.MachineID == *job.SourceMachineID {
+				return false
+			}
+		}
+		applies, err := otherCloneJobApplies(ctx, roots.worktreeRoot, job)
+		checkErr = err
+		return !applies
+	})
+	// A canceled context fails every check, which would look like no jobs.
+	return jobs, errors.Join(checkErr, ctx.Err())
+}
+
+// otherCloneJobApplies reports whether another clone's review applies here. A
+// committed review that names a branch must be on that local branch; fetching
+// its commit is not enough.
+func otherCloneJobApplies(
+	ctx context.Context, worktreeRoot string, job storage.ReviewJob,
+) (bool, error) {
+	if job.JobType == storage.JobTypeCompact {
+		return false, nil
+	}
+	if job.Branch != "" {
+		target, err := refineBranchTarget(ctx, worktreeRoot, job)
+		return target != "", err
+	}
+	ref, ok := refinePlanReviewEndpoint(job.GitRef)
+	if !ok {
+		return false, nil
+	}
+	_, err := git.ResolveCommitCtx(ctx, worktreeRoot, ref)
+	return err == nil, nil
 }
 
 // filterReachableJobs returns only those jobs relevant to the current worktree
@@ -1002,9 +1065,14 @@ func queryOpenJobs(
 	ctx context.Context,
 	repoRoot, branch string,
 ) ([]storage.ReviewJob, error) {
-	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch, generated.ListJobsQuery{})
+	jobs, err := queryOpenJobMetadata(ctx, repoRoot, branch, generated.ListJobsQuery{SharedHistory: new(true)})
 	if err != nil {
 		return nil, err
+	}
+	for i := range jobs {
+		if jobs[i].Branch == "(none)" {
+			jobs[i].Branch = ""
+		}
 	}
 	return filterFixCandidateJobs(jobs), nil
 }

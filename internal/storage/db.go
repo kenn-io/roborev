@@ -2386,7 +2386,7 @@ func (db *DB) ResetStaleJobs() error {
 		    session_id = CASE WHEN source = ? THEN session_id ELSE NULL END,
 		    session_resumed = CASE WHEN source = ? THEN session_resumed ELSE 0 END,
 		    resume_source_job_uuid = NULL,
-		    token_usage = NULL, command_line = NULL, agent_invoked = 0,
+		    token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`,
 		    rubric_sha256 = `+preservePrebuiltRubricSQL+`, synced_at = NULL
 		WHERE status = 'running'
 	`, JobSourceRebuttal, JobSourceRebuttal)

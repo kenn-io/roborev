@@ -174,6 +174,11 @@ at the same commit shows that review. `job wait` and `refine` use the same
 history. A new review can use earlier findings and comments from either clone.
 Each run keeps its own job ID, comments, and open or closed state.
 
+Without job IDs, `roborev fix` also finds open reviews from other clones. If a
+review names a branch, this clone's local branch of that name must contain the
+reviewed commit or range endpoint. Otherwise, this clone only needs to have that
+commit.
+
 A valid `.roborev-id` takes precedence and matches exactly. Otherwise roborev
 uses the Git remote, preferring `origin`. HTTPS, `ssh://`, and
 `git@host:owner/repo.git` addresses share history for the same host and
@@ -182,9 +187,10 @@ user-relative SSH addresses require an exact match. Without a remote or explicit
 ID, each independent clone keeps its own history. Linked worktrees use the main
 checkout.
 
-Each checkout still owns its hooks, working files, and uncommitted reviews. Use
-`job list --repo <path>` or `job search --repo <path>` to narrow results to that
-checkout.
+Each checkout still owns its hooks, working files, and uncommitted reviews.
+Shared history includes compacted reviews, but `roborev fix` skips those from
+other clones. Use `job list --repo <path>` or `job search --repo <path>` to
+narrow results to that checkout.
 
 When using [PostgreSQL Sync](/docs/advanced/postgres-sync/), new jobs match a
 checkout with the same remote, including SSH and HTTPS addresses for the same

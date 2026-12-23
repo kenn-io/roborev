@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -1542,7 +1543,8 @@ func isValidGitRef(ref string) bool {
 	return true
 }
 
-func parseDuration(s string) (time.Duration, error) {
+// ParseReportDuration parses a positive report lookback in hours, days, or weeks.
+func ParseReportDuration(s string) (time.Duration, error) {
 	if len(s) < 2 {
 		return 0, fmt.Errorf("duration too short: %s", s)
 	}
@@ -1554,16 +1556,21 @@ func parseDuration(s string) (time.Duration, error) {
 	if val <= 0 {
 		return 0, fmt.Errorf("duration must be positive: %s", s)
 	}
+	var scale time.Duration
 	switch unit {
 	case 'h':
-		return time.Duration(val) * time.Hour, nil
+		scale = time.Hour
 	case 'd':
-		return time.Duration(val) * 24 * time.Hour, nil
+		scale = 24 * time.Hour
 	case 'w':
-		return time.Duration(val) * 7 * 24 * time.Hour, nil
+		scale = 7 * 24 * time.Hour
 	default:
 		return 0, fmt.Errorf("unknown duration unit: %c (use h, d, or w)", unit)
 	}
+	if time.Duration(val) > math.MaxInt64/scale {
+		return 0, fmt.Errorf("duration too large: %s", s)
+	}
+	return time.Duration(val) * scale, nil
 }
 
 // buildFixPromptWithInstructions constructs a fix prompt that includes the review
@@ -1780,14 +1787,11 @@ func (s *Server) humaListJobs(
 
 	var historyOpts []storage.ListJobsOption
 	if input.SharedHistory {
-		if remoteScoped(ctx) || repo == "" {
-			return nil, huma.Error400BadRequest("shared history requires one local checkout")
-		}
-		id, ids, err := s.checkoutHistory(ctx, repo)
+		history, err := s.resolveSharedHistory(ctx, repoPaths...)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("resolve repository history", err)
+			return nil, err
 		}
-		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(ids), storage.WithHistoryCheckout(id)}
+		historyOpts = []storage.ListJobsOption{storage.WithRepoIDs(history.RepoIDs), storage.WithHistoryCheckout(history.CheckoutID)}
 		repo = ""
 	}
 	// scope selects the population that both the listing and its stats describe.
@@ -2167,16 +2171,12 @@ func (s *Server) humaExportReviews(
 		return nil, huma.Error400BadRequest("cursor cannot be used with since")
 	}
 
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
-	updatedSince, _, err := parseExportTimeBound(input.UpdatedSince, false)
+	updatedSince, _, _, err := parseExportTimeBound(input.UpdatedSince, false)
 	if err != nil {
 		return nil, huma.Error400BadRequest("invalid updated_since")
 	}
@@ -2251,13 +2251,9 @@ func (s *Server) humaExportCIMetrics(
 	if input.Cursor != "" && input.Since != "" {
 		return nil, huma.Error400BadRequest("cursor cannot be used with since")
 	}
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	page, err := s.db.ExportCIMetrics(storage.ExportCIMetricsOptions{
@@ -2303,13 +2299,9 @@ func (s *Server) humaExportCICosts(
 	if input.Cursor != "" && (input.Since != "" || input.Until != "") {
 		return nil, huma.Error400BadRequest("cursor cannot be used with since or until")
 	}
-	since, sinceOut, err := parseExportTimeBound(input.Since, false)
+	since, until, sinceOut, untilOut, err := parseExportWindow(input.Since, input.Until)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid since")
-	}
-	until, untilOut, err := parseExportTimeBound(input.Until, true)
-	if err != nil {
-		return nil, huma.Error400BadRequest("invalid until")
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	page, err := s.db.ExportCICosts(storage.ExportCICostOptions{
@@ -2352,25 +2344,46 @@ func (s *Server) humaExportCICosts(
 	return resp, nil
 }
 
-func parseExportTimeBound(raw string, upper bool) (time.Time, *string, error) {
+// parseExportWindow parses the since and until bounds of an export and rejects
+// a since later than until, which would otherwise export nothing.
+func parseExportWindow(rawSince, rawUntil string) (since, until time.Time, sinceOut, untilOut *string, err error) {
+	since, sinceOut, _, err = parseExportTimeBound(rawSince, false)
+	if err != nil {
+		return since, until, nil, nil, errors.New("invalid since")
+	}
+	until, untilOut, untilDateOnly, err := parseExportTimeBound(rawUntil, true)
+	if err != nil || untilOut != nil && until.IsZero() {
+		return since, until, nil, nil, errors.New("invalid until")
+	}
+	if sinceOut != nil && untilOut != nil {
+		// A date-only until is already the start of the following day, so a
+		// since equal to it is past the last included day.
+		if since.After(until) || (untilDateOnly && since.Equal(until)) {
+			return since, until, nil, nil, errors.New("since is later than until")
+		}
+	}
+	return since, until, sinceOut, untilOut, nil
+}
+
+func parseExportTimeBound(raw string, upper bool) (t time.Time, out *string, dateOnly bool, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return time.Time{}, nil, nil
+		return time.Time{}, nil, false, nil
 	}
-	if t, err := time.Parse("2006-01-02", raw); err == nil {
+	if t, err = time.Parse(time.DateOnly, raw); err == nil {
 		if upper {
 			t = t.Add(24 * time.Hour)
 		}
-		out := t.UTC().Format(time.RFC3339)
-		return t, &out, nil
+		formatted := t.UTC().Format(time.RFC3339)
+		return t, &formatted, true, nil
 	}
-	t, err := time.Parse(time.RFC3339Nano, raw)
+	t, err = time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
-		return time.Time{}, nil, err
+		return time.Time{}, nil, false, err
 	}
 	t = t.UTC()
-	out := t.Format(time.RFC3339)
-	return t, &out, nil
+	formatted := t.Format(time.RFC3339)
+	return t, &formatted, false, nil
 }
 
 func (s *Server) humaListComments(
@@ -2659,6 +2672,17 @@ func (s *Server) setQueuePaused(paused bool, action string) (*QueuePauseOutput, 
 	return resp, nil
 }
 
+func (s *Server) resolveSharedHistory(ctx context.Context, paths ...string) (*storage.CheckoutHistory, error) {
+	if remoteScoped(ctx) || len(paths) != 1 || paths[0] == "" {
+		return nil, huma.Error400BadRequest("shared history requires one local checkout")
+	}
+	id, ids, err := s.checkoutHistory(ctx, paths[0])
+	if err != nil {
+		return nil, huma.Error500InternalServerError("resolve repository history", err)
+	}
+	return &storage.CheckoutHistory{CheckoutID: id, RepoIDs: ids}, nil
+}
+
 func (s *Server) humaGetSummary(
 	ctx context.Context, input *GetSummaryInput,
 ) (*GetSummaryOutput, error) {
@@ -2667,7 +2691,7 @@ func (s *Server) humaGetSummary(
 	}
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	if input.Since != "" {
-		d, err := parseDuration(input.Since)
+		d, err := ParseReportDuration(input.Since)
 		if err != nil {
 			return nil, huma.Error400BadRequest(
 				fmt.Sprintf("invalid since value: %s", input.Since),
@@ -2684,6 +2708,14 @@ func (s *Server) humaGetSummary(
 		Findings:   input.Findings == "true",
 		GroupBy:    input.By,
 		MinSamples: input.MinSamples,
+	}
+
+	if input.SharedHistory {
+		history, err := s.resolveSharedHistory(ctx, input.Repo)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	summary, err := s.db.GetSummary(opts)
@@ -2708,7 +2740,7 @@ func costOptionsFromInput(input *GetCostInput) (storage.CostOptions, error) {
 		BranchEmpty: input.BranchEmpty == "true",
 	}
 	if input.Since != "" {
-		d, err := parseDuration(input.Since)
+		d, err := ParseReportDuration(input.Since)
 		if err != nil {
 			return storage.CostOptions{}, err
 		}
@@ -2725,6 +2757,14 @@ func (s *Server) humaGetCost(
 		return nil, huma.Error400BadRequest(
 			fmt.Sprintf("invalid since value: %s", input.Since),
 		)
+	}
+
+	if input.SharedHistory {
+		history, err := s.resolveSharedHistory(ctx, input.Repo...)
+		if err != nil {
+			return nil, err
+		}
+		opts.History = history
 	}
 
 	cost, err := s.db.GetCostAggregate(opts)
