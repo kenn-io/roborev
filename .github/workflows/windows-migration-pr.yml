@@ -4,6 +4,9 @@ name: Windows Migration
 on:
   pull_request:
     branches: [main]
+    paths:
+      - 'cmd/roborev/daemon_migration_integration_test.go'
+      - '.github/workflows/windows-migration*.yml'
 
 permissions: read-all
 
