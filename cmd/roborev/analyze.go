@@ -890,7 +890,19 @@ func analysisFileRel(root, path string) (string, error) {
 			continue
 		}
 		dir := prefix + rest[:i]
-		if info, statErr := os.Stat(dir); statErr == nil && os.SameFile(rootInfo, info) {
+		info, statErr := os.Lstat(dir)
+		if statErr != nil {
+			break
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := pathresolve.EvalSymlinks(dir)
+			if err != nil {
+				break
+			}
+			if base, err := filepath.Rel(root, target); err == nil && filepath.IsLocal(base) {
+				return analysisFileRel(root, filepath.Join(target, rest[min(i+1, len(rest)):]))
+			}
+		} else if os.SameFile(rootInfo, info) {
 			return filepath.Clean(rest[min(i+1, len(rest)):]), nil
 		}
 	}
@@ -1124,9 +1136,9 @@ func underSymlink(dir, path string) (bool, error) {
 	return false, nil
 }
 
-// isMissing also covers a listed path whose folder is now a regular file.
+// isMissing also covers a listed path whose ancestor is now a regular file or a symlink loop.
 func isMissing(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)
 }
 
 func isCommonDir(base string) bool {

@@ -203,7 +203,7 @@ func TestListCommand(t *testing.T) {
 				repo := newTestGitRepo(t)
 				dir := filepath.Join(repo.Dir, "pkg")
 				require.NoError(t, os.Mkdir(dir, 0o755))
-				return repoSetupResult{workingDir: repo.Dir, repo: repo, extraArgs: []string{"--repo", dir, "--file", filepath.Join(dir, "rule.go")}}
+				return repoSetupResult{workingDir: t.TempDir(), repo: repo, extraArgs: []string{"--repo", dir, "--file", filepath.Join(dir, "rule.go")}}
 			},
 			handler:   jobsHandler([]storage.ReviewJob{}, false),
 			wantQuery: []string{"analysis_file=pkg%2Frule.go"},

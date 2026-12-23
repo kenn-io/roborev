@@ -85,6 +85,38 @@ func TestExpandAndReadFilesLinkedCheckout(t *testing.T) {
 	assert.Equal(t, "pkg/rule.go", normalizeListFile(root, filepath.Join(link, "pkg/rule.go")))
 }
 
+func TestExpandAndReadFilesLinkedSubdir(t *testing.T) {
+	repo := newTestGitRepo(t)
+	sha := repo.CommitFile("src/pkg/app.go", "app", "add app")
+	root, err := pathresolve.EvalSymlinks(repo.Dir)
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(root, "src"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	path := filepath.Join(link, "pkg", "app.go")
+	files, err := expandAndReadFiles(t.Context(), root, root, []string{path})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"src/pkg/app.go"}, normalizeAnalysisFiles(files))
+	assert.Equal(t, sha, analysisCommitSHAForFiles(t.Context(), root, files))
+	assert.Equal(t, "src/pkg/app.go", normalizeListFile(root, path))
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "src", "pkg")))
+	assert.Equal(t, "src/pkg/app.go", normalizeListFile(root, path))
+}
+
+func TestExpandAndReadFilesLoopingAncestor(t *testing.T) {
+	repo := newTestGitRepo(t)
+	repo.CommitFile("old/pkg/app.go", "old", "add old")
+	repo.WriteFile("app.go", "app")
+	require.NoError(t, os.RemoveAll(filepath.Join(repo.Dir, "old")))
+	if err := os.Symlink("old", filepath.Join(repo.Dir, "old")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"."})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"app.go": "app"}, files)
+}
+
 func TestExpandAndReadFilesGitIgnore(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("svc/app.go", "tracked", "add app")
@@ -274,19 +306,16 @@ func TestExpandAndReadFilesGlobbedLinks(t *testing.T) {
 func TestExpandAndReadFilesDirectoryCase(t *testing.T) {
 	repo := newTestGitRepo(t)
 	repo.CommitFile("src/app.go", "app", "add app")
-	want := "app"
+	want := map[string]string{filepath.Join("SRC", "app.go"): "app"}
 	if _, err := os.Stat(filepath.Join(repo.Dir, "SRC")); os.IsNotExist(err) {
-		repo.WriteFile("SRC/app.go", "other")
-		want = "other"
+		repo.WriteFile("SRC/other.go", "other")
+		want = map[string]string{filepath.Join("SRC", "other.go"): "other"}
 	} else {
 		require.NoError(t, err)
 	}
 	files, err := expandAndReadFiles(t.Context(), repo.Dir, repo.Dir, []string{"SRC"})
 	require.NoError(t, err)
-	require.Len(t, files, 1)
-	for _, content := range files {
-		assert.Equal(t, want, content)
-	}
+	assert.Equal(t, want, files)
 }
 
 func TestExpandAndReadFilesExcludedPermissions(t *testing.T) {
@@ -348,6 +377,7 @@ func TestExpandAndReadFiles(t *testing.T) {
 	tmpDir := writeTestFiles(t, map[string]string{
 		"pages/[id]/index.tsx": "literal",
 		"pages/i/index.tsx":    "other",
+		"pages/d/index.tsx":    "third",
 		"main.go":              "package main\n",
 		"util.go":              "package main\n// util\n",
 		"sub/helper.go":        "package sub\n",
@@ -364,6 +394,11 @@ func TestExpandAndReadFiles(t *testing.T) {
 		wantErr  bool
 	}{
 		{
+			name:     "literal bracketed path",
+			patterns: []string{"pages/[id]/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx"},
+		},
+		{
 			name:     "shell expanded pages",
 			patterns: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
 			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
@@ -371,7 +406,7 @@ func TestExpandAndReadFiles(t *testing.T) {
 		{
 			name:     "quoted pages glob",
 			patterns: []string{"pages/*/index.tsx"},
-			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx"},
+			wantKeys: []string{"pages/[id]/index.tsx", "pages/i/index.tsx", "pages/d/index.tsx"},
 		},
 		{
 			name:     "single file",
