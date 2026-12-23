@@ -497,6 +497,9 @@ func resolveMoveTargetPath(ctx context.Context, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := checkMoveDirectory(root); err != nil {
+		return "", err
+	}
 	_, err = gitrepo.Root(ctx, root)
 	return filepath.ToSlash(root), err
 }
