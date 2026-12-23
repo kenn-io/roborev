@@ -533,6 +533,9 @@ func managedStartAdvice(unit string) (string, string) {
 	if unit == "" {
 		return "", "start the daemon through its service manager"
 	}
+	if strings.Trim(unit, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._:/-") != "" {
+		unit = daemon.ShellEscape(unit)
+	}
 	command := serviceStartCommand + " " + unit
 	return command, "run " + command
 }

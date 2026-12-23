@@ -42,7 +42,8 @@ func (e DaemonEndpoint) WithAccessError(err error) DaemonEndpoint {
 
 const LocalAuthKeyHint = "check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE)"
 
-func (e DaemonEndpoint) authKeyHint() string {
+// AuthKeyHint identifies the credentials used by this endpoint.
+func (e DaemonEndpoint) AuthKeyHint() string {
 	if e.IsRemote() {
 		return "check key_id and secret_file (or secret_env) under [remote_client]; if the server just restarted, retry in a few seconds"
 	}
@@ -58,7 +59,7 @@ func (t probeAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(r)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%w: %s", ErrDaemonAccessDenied, t.ep.authKeyHint())
+		return nil, fmt.Errorf("%w: %s", ErrDaemonAccessDenied, t.ep.AuthKeyHint())
 	}
 	return resp, err
 }

@@ -189,6 +189,12 @@ func TestManagedRecoveryOfUnownedDaemonDoesNotStartDetached(t *testing.T) {
 	assert.Zero(t, ensures, "no detached replacement in managed mode")
 }
 
+func TestManagedStartAdviceEscapedUnit(t *testing.T) {
+	command, advice := managedStartAdvice(`roborev@my\x2dproject.service`)
+	assert.Equal(t, serviceStartCommand+` 'roborev@my\x2dproject.service'`, command)
+	assert.Equal(t, "run "+command, advice)
+}
+
 func TestDaemonStartAdvice(t *testing.T) {
 	for _, tc := range []struct{ name, unit, want string }{
 		{"managed", "", "start the daemon through its service manager"},
