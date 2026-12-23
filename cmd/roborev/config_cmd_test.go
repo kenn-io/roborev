@@ -1015,16 +1015,8 @@ api_key = "synthetic-secret-abcd"
 	assert.Equal("****bcd\"\n", output)
 }
 
-func TestSetConfigKeyDottedCISibling(t *testing.T) {
-	env := setupConfigEnv(t, "", "CI.agents = ['codex']\n")
-	require.NoError(t, setConfigKey(config.RepoConfigPath(env.RepoDir), "ci.reasoning", "high", false))
-	got, err := getValueForScope(t.Context(), env.Resolver, "ci.agents", scopeLocal)
-	require.NoError(t, err)
-	assert.Equal(t, "codex", got)
-}
-
 func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {
-	env := setupConfigEnv(t, "[Budget.Agent_Costs]\ncodex = 12\n", "")
+	env := setupConfigEnv(t, "[budget.agent_costs]\ncodex = 12\n", "")
 	for _, scope := range []configScope{scopeMerged, scopeGlobal} {
 		got, err := getValueForScope(t.Context(), env.Resolver, "budget.agent_costs.codex", scope)
 		require.NoError(t, err)
@@ -1293,10 +1285,26 @@ func TestSetConfigKeyInlineRepoTable(t *testing.T) {
 	assert.Equal(t, "auto_design_review = { enabled = false, future = 1 }\n", string(data))
 }
 
+func TestSetConfigKeyCapitalizationConflict(t *testing.T) {
+	for _, tc := range []struct{ original, conflict string }{
+		{"[Auto_Design_Review]\n", "Auto_Design_Review"},
+		{"Auto_Design_Review.future = 1", "Auto_Design_Review"},
+		{"auto_design_review = { Enabled = true }", "Enabled"},
+	} {
+		path := filepath.Join(t.TempDir(), ".roborev.toml")
+		require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
+		err := setConfigKey(path, "auto_design_review.enabled", "false", false)
+		require.ErrorContains(t, err, tc.conflict)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, tc.original, string(data))
+	}
+}
+
 func TestSetConfigKeyRepoFormats(t *testing.T) {
 	for _, tc := range []struct{ name, original, key, value, want string }{
-		{"case and BOM", "\ufeffAGENT = 'codex'\n", "agent", "test", "AGENT = 'test'\n"},
-		{"table", "[AUTO_DESIGN_REVIEW]\nfuture = 1\n", "auto_design_review.enabled", "false", "[AUTO_DESIGN_REVIEW]\nenabled = false\nfuture = 1\n"},
+		{"BOM", "\ufeffagent = 'codex'\n", "agent", "test", "agent = 'test'\n"},
+		{"table", "[auto_design_review]\nfuture = 1\n", "auto_design_review.enabled", "false", "[auto_design_review]\nenabled = false\nfuture = 1\n"},
 		{"header", "# project\r\n\r\nfuture = 1\r\n", "agent", "test", "# project\r\nagent = 'test'\r\n\r\nfuture = 1\r\n"},
 		{"ACP", "# project\n", "acp.team bot.command", "goose", "# project\nacp.\"team bot\".command = 'goose'\n"},
 	} {

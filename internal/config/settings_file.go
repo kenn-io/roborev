@@ -408,7 +408,11 @@ func editField[T any](data []byte, key string, value any) ([]byte, error) {
 		switch expr.Kind {
 		case unstable.Table, unstable.ArrayTable:
 			table = nodeKeys(expr)
-			if len(table) > depth && len(table) < len(parts) && fieldPrefix(table, parts) {
+			matches, err := fieldPrefix(table, parts)
+			if err != nil {
+				return nil, err
+			}
+			if matches && len(table) > depth && len(table) < len(parts) {
 				anchor = settingsLineEnd(data, settingsKeyEnd(expr))
 				depth = len(table)
 			}
@@ -451,17 +455,18 @@ func editField[T any](data []byte, key string, value any) ([]byte, error) {
 	return slices.Concat(data[:anchor], encoded, data[anchor:]), nil
 }
 
-func fieldPrefix(path, parts []string) bool {
-	if len(path) > len(parts) {
-		return false
+func fieldPrefix(path, parts []string) (bool, error) {
+	for i, name := range path[:min(len(path), len(parts))] {
+		if name == parts[i] {
+			continue
+		}
+		agent := i == 1 && parts[0] == "acp" || i == 2 && parts[0] == "budget" && parts[1] == "agent_costs"
+		if !agent && strings.EqualFold(name, parts[i]) {
+			return false, fmt.Errorf("%s conflicts with %s in capitalization", strings.Join(path[:i+1], "."), strings.Join(parts[:i+1], "."))
+		}
+		return false, nil
 	}
-	if len(path) == 3 && strings.EqualFold(parts[0], "budget") && strings.EqualFold(parts[1], "agent_costs") && path[2] != parts[2] {
-		return false
-	}
-	if len(path) > 1 && strings.EqualFold(parts[0], "acp") && path[1] != parts[1] {
-		return false
-	}
-	return slices.EqualFunc(path, parts[:len(path)], strings.EqualFold)
+	return true, nil
 }
 
 type fieldMatch struct {
@@ -472,14 +477,8 @@ type fieldMatch struct {
 func (m *fieldMatch) find(parser *unstable.Parser, expr *unstable.Node, table, parts []string, data, encoded []byte) error {
 	path := append(slices.Clone(table), nodeKeys(expr)...)
 	prefix := path[:min(len(path), len(parts))]
-	if !fieldPrefix(prefix, parts) {
-		for n := len(prefix) - 1; n > 0; n-- {
-			if fieldPrefix(path[:n], parts) {
-				copy(parts, path[:n])
-				break
-			}
-		}
-		return nil
+	if matches, err := fieldPrefix(prefix, parts); err != nil || !matches {
+		return err
 	}
 	if len(path) == len(parts) {
 		return m.replace(parser, expr, strings.Join(path, "."), data, encoded)

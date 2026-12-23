@@ -208,7 +208,7 @@ func TestUpdateRepoFieldAmbiguousAgent(t *testing.T) {
 }
 
 func TestEditRepoFieldClearAuthor(t *testing.T) {
-	data, err := editField[RepoConfig]([]byte("FIX_COMMIT_AUTHOR = 'Local <local@example.com>'\n"), "fix_commit_author", "")
+	data, err := editField[RepoConfig]([]byte("fix_commit_author = 'Local <local@example.com>'\n"), "fix_commit_author", "")
 	require.NoError(t, err)
 	cfg, raw, err := parseRepoConfig(data)
 	require.NoError(t, err)

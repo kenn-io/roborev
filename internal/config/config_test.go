@@ -3897,7 +3897,6 @@ func TestPostCommitBatchGlobalDefaults(t *testing.T) {
 		{"repo overrides", `post_commit_batch_size = 3`, 3},
 		{"repo disables", `post_commit_batch_size = 1`, 1},
 		{"explicit zero disables", `post_commit_batch_size = 0`, 1},
-		{"mixed case disables", `Post_Commit_Batch_Size = 0`, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := newTempRepo(t, tt.repo)
@@ -3921,7 +3920,6 @@ func TestResolvePostCommitQuietPeriod(t *testing.T) {
 		{"repo overrides", `post_commit_quiet_period = "30s"`, 30 * time.Second, false},
 		{"repo zero disables", `post_commit_quiet_period = "0"`, 0, false},
 		{"repo empty disables", `post_commit_quiet_period = ""`, 0, false},
-		{"mixed case disables", `Post_Commit_Quiet_Period = ""`, 0, false},
 		{"negative rejected", `post_commit_quiet_period = "-1m"`, 0, true},
 		{"invalid rejected", `post_commit_quiet_period = "soon"`, 0, true},
 	} {

@@ -173,39 +173,29 @@ func LoadRawTOML(path string) (map[string]any, error) {
 	return raw, nil
 }
 
-func rawFieldFold(raw map[string]any, key string) (any, bool) {
-	for name, value := range raw {
-		if strings.EqualFold(name, key) {
-			return value, true
-		}
-	}
-	return nil, false
-}
-
 // IsKeyInTOMLFile checks whether a dot-separated key was explicitly present
 // in a raw TOML map (as returned by toml.Decode into map[string]interface{}).
 // This correctly detects explicit false/0 values that IsZero would miss.
 func IsKeyInTOMLFile(raw map[string]any, key string) bool {
 	if name, ok := strings.CutPrefix(key, "budget.agent_costs."); ok {
-		budgetField, _ := rawFieldFold(raw, "budget")
-		budget, _ := budgetField.(map[string]any)
-		costsField, _ := rawFieldFold(budget, "agent_costs")
-		costs, _ := costsField.(map[string]any)
+		budget, _ := raw["budget"].(map[string]any)
+		costs, _ := budget["agent_costs"].(map[string]any)
 		_, exists := costs[name]
 		return exists
 	}
-	parts := strings.Split(key, ".")
-	for i, part := range parts {
-		val, ok := raw[part]
-		if !ok && (i != 1 || !strings.EqualFold(parts[0], "acp")) {
-			val, ok = rawFieldFold(raw, part)
-		}
-		if !ok || i == len(parts)-1 {
-			return ok
-		}
-		raw, _ = val.(map[string]any)
+	parts := strings.SplitN(key, ".", 2)
+	val, ok := raw[parts[0]]
+	if !ok {
+		return false
 	}
-	return false
+	if len(parts) == 1 {
+		return true
+	}
+	sub, ok := val.(map[string]any)
+	if !ok {
+		return false
+	}
+	return IsKeyInTOMLFile(sub, parts[1])
 }
 
 // GetConfigValue retrieves a value from a config struct by its TOML key.
