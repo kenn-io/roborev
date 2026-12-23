@@ -147,9 +147,10 @@ func RetryWaitPoll[T any](ctx context.Context, jobID int64, poll func() (T, erro
 
 // HTTPClient is the default HTTP-based implementation of Client
 type HTTPClient struct {
-	baseURL      string
-	httpClient   *http.Client
-	pollInterval time.Duration
+	checkout, mainRoot string
+	baseURL            string
+	httpClient         *http.Client
+	pollInterval       time.Duration
 }
 
 // NewHTTPClient creates a new HTTP daemon client
@@ -203,10 +204,25 @@ func (c *HTTPClient) getReview(ctx context.Context, query *generated.GetReviewQu
 	return &review, nil
 }
 
-func (c *HTTPClient) GetReviewBySHA(ctx context.Context, repoPath, sha string) (*storage.Review, error) {
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-		repoPath = mainRoot
+// BindCheckout reuses the checkout's main root for this client's lifetime.
+// Call it before sharing the client. Failed resolutions are retried on lookup.
+func (c *HTTPClient) BindCheckout(ctx context.Context, checkout string) {
+	c.checkout = checkout
+	c.mainRoot, _ = gitrepo.MainRoot(ctx, checkout)
+}
+
+func (c *HTTPClient) reviewRoot(ctx context.Context, repoPath string) string {
+	if repoPath == c.checkout && c.mainRoot != "" {
+		return c.mainRoot
 	}
+	if root, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
+		return root
+	}
+	return repoPath
+}
+
+func (c *HTTPClient) GetReviewBySHA(ctx context.Context, repoPath, sha string) (*storage.Review, error) {
+	repoPath = c.reviewRoot(ctx, repoPath)
 	return c.getReview(ctx, &generated.GetReviewQuery{Sha: &sha, Repo: &repoPath})
 }
 
@@ -360,10 +376,7 @@ func (c *HTTPClient) WaitForReview(ctx context.Context, jobID int64) (*storage.R
 func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string) (*storage.ReviewJob, error) {
 	// Normalize repo path to main repo root to handle worktrees consistently.
 	// The daemon stores jobs using the main repo root, so we need to match that.
-	normalizedRepo := repoPath
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-		normalizedRepo = mainRoot
-	}
+	normalizedRepo := c.reviewRoot(ctx, repoPath)
 	// Also resolve symlinks and make absolute
 	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {
 		normalizedRepo = resolved
@@ -441,10 +454,7 @@ func (c *HTTPClient) FindJobForCommit(ctx context.Context, repoPath, sha string)
 
 func (c *HTTPClient) FindPendingJobForRef(ctx context.Context, repoPath, gitRef string) (*storage.ReviewJob, error) {
 	// Normalize repo path to main repo root
-	normalizedRepo := repoPath
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-		normalizedRepo = mainRoot
-	}
+	normalizedRepo := c.reviewRoot(ctx, repoPath)
 	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {
 		normalizedRepo = resolved
 	}
@@ -501,10 +511,7 @@ func (c *HTTPClient) FindPostCommitRangeReviewForHead(
 		return nil, nil
 	}
 
-	normalizedRepo := repoPath
-	if mainRoot, err := gitrepo.MainRoot(ctx, repoPath); err == nil {
-		normalizedRepo = mainRoot
-	}
+	normalizedRepo := c.reviewRoot(ctx, repoPath)
 	if resolved, err := pathresolve.EvalSymlinks(normalizedRepo); err == nil {
 		normalizedRepo = resolved
 	}

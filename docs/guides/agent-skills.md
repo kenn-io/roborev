@@ -285,7 +285,8 @@ processing or disables post-commit review enqueueing.
 ### Fix all open reviews at once
 
 The most powerful skill is `/roborev-fix`. With no arguments it discovers all
-open failed reviews on recent commits and fixes them in a single pass:
+open failed reviews on recent commits, plus open `roborev analyze` results, and
+fixes them in a single pass:
 
 ```
 /roborev-fix
