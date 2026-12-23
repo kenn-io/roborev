@@ -67,9 +67,9 @@ func TestValidateExecutionProviderRequiresExplicitModelOnlyForCodex(t *testing.T
 	cfg.PiCmd = executable
 	cfg.CodexCmd = executable
 
-	assert.NoError(t, validateExecutionProvider(nil, cfg, "pi", "anthropic", ""))
-	assert.ErrorContains(t, validateExecutionProvider(nil, cfg, "codex", "openrouter", ""), "model is required")
-	assert.NoError(t, validateExecutionProvider(nil, cfg, "codex", "openrouter", "openai/gpt-5-nano"))
+	require.NoError(t, validateExecutionProvider(nil, cfg, "pi", "anthropic", ""))
+	require.ErrorContains(t, validateExecutionProvider(nil, cfg, "codex", "openrouter", ""), "model is required")
+	require.NoError(t, validateExecutionProvider(nil, cfg, "codex", "openrouter", "openai/gpt-5-nano"))
 }
 
 func TestPinnedCodexProviderDoesNotFailOver(t *testing.T) {
