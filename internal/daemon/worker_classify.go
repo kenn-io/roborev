@@ -134,13 +134,15 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 			return
 		}
 	}
-	defaultedPrimary := !jobHasExplicitAgent && classifyAgentDefaulted(job.RepoPath, cfg)
+	provider := strings.TrimSpace(job.Provider)
+	defaultedPrimary := provider == "" && !jobHasExplicitAgent && classifyAgentDefaulted(job.RepoPath, cfg)
 	backup, backupErr := config.ResolveBackupClassifyAgent(job.RepoPath, cfg)
 	if backupErr != nil {
 		log.Printf("[%s] classifier backup agent invalid (%v); ignoring", workerID, backupErr)
 		backup = ""
 	}
 
+	level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning(job.RequestedReasoning, job.RepoPath, cfg))
 	tryAgent := func(name, model string) (bool, string, string, error) {
 		// Explicit classify_agent values fail closed: do not silently
 		// route classifier input through an unrelated agent. The built-in
@@ -166,8 +168,10 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 				model = ""
 			}
 		}
-		level := agent.ParseReasoningLevel(config.ResolveClassifyReasoning("", job.RepoPath, cfg))
-		configured := ag.WithReasoning(level)
+		configured, err := applyJobProvider(ag.WithReasoning(level), provider, cfg)
+		if err != nil {
+			return false, "", selectedName, err
+		}
 		if model != "" {
 			configured = configured.WithModel(model)
 		}
@@ -198,7 +202,8 @@ func (wp *WorkerPool) processClassifyJob(ctx context.Context, workerID string, j
 		closeJobLog()
 		return
 	}
-	if err != nil &&
+	// A pinned provider belongs to the selected classifier.
+	if err != nil && provider == "" &&
 		proctrack.FromContext(ctx).Breach() == nil &&
 		backup != "" &&
 		agent.CanonicalName(backup) != agent.CanonicalName(primary) &&

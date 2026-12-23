@@ -3459,7 +3459,8 @@ func (db *DB) EnqueueAutoDesignJob(p EnqueueOpts) (int64, error) {
 // of promotion: the row was inserted with the AutoDesignAgentSentinel,
 // and the worker that picks it up next looks up agent.Get(job.Agent),
 // which would fail on the sentinel. The caller is expected to resolve
-// the design-workflow agent/model via config before calling.
+// the design-workflow agent/model via config before calling. Classifier provider
+// and reasoning overrides apply only to the routing decision.
 //
 // The WHERE clause pins this to the active execution attempt
 // (status='running' AND worker_id=?). A stale worker whose job was canceled,
@@ -3477,6 +3478,9 @@ func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent
 		    status = 'queued',
 		    agent = ?,
 		    model = ?, model_observed = 0,
+		    provider = NULL, requested_provider = NULL,
+		    reasoning = CASE WHEN COALESCE(requested_reasoning, '') != '' THEN 'thorough' ELSE reasoning END,
+		    requested_reasoning = NULL,
 		    worker_id = NULL,
 		    started_at = NULL,
 		    finished_at = NULL,

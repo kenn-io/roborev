@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -498,4 +500,67 @@ func TestClassifySkipMarkFailureMarksJobFailed(t *testing.T) {
 			assert.Equal(t, storage.JobStatusFailed, got.Status)
 		})
 	}
+}
+
+func TestRerunPiClassifierUsesSavedExecutionOverrides(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake Pi command uses a POSIX shell")
+	}
+	assert := assert.New(t)
+	server, db, tmpDir := newTestServer(t)
+	cfg := server.configWatcher.Config()
+	cfg.ClassifyReasoning = "fast"
+	cfg.DesignAgent, cfg.DesignModel = "test", "design-model"
+	cfg.PiCmd = filepath.Join(tmpDir, "pi")
+	argsPath := filepath.Join(tmpDir, "pi-args")
+	t.Setenv("ROBOREV_TEST_PI_ARGS", argsPath)
+	require.NoError(t, os.WriteFile(cfg.PiCmd, []byte(`#!/bin/sh
+printf '%s\n' "$@" > "$ROBOREV_TEST_PI_ARGS"
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = "--json-output" ]; then
+    printf '%s\n' '{"design_review":true,"reason":"public interface change"}' > "$2"
+    exit
+  fi
+  shift
+done
+exit 1
+`), 0o755))
+	repo := testutil.NewGitRepo(t)
+	head := repo.CommitFile("file.txt", "target", "target")
+	record, err := db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+	jobID, err := db.EnqueueAutoDesignJob(storage.EnqueueOpts{
+		RepoID: record.ID, GitRef: head, JobType: storage.JobTypeClassify, ReviewType: "design", Agent: "pi", Model: "old-model",
+	})
+	require.NoError(t, err)
+	job, err := db.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, jobID, job.ID)
+	skipped, err := db.SkipJob(t.Context(), jobID, testWorkerID, "classifier unavailable")
+	require.NoError(t, err)
+	require.True(t, skipped)
+
+	body := RerunJobRequest{JobID: jobID, Provider: new("openrouter"), Model: new("fixture-model"), Reasoning: new("high")}
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", body))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	job, err = db.ClaimJob(testWorkerID)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	server.workerPool.processJob(testWorkerID, job)
+
+	args, err := os.ReadFile(argsPath)
+	require.NoError(t, err)
+	assert.Contains(string(args), "--provider\nopenrouter\n")
+	assert.Contains(string(args), "--model\nfixture-model\n")
+	assert.Contains(string(args), "--thinking\nhigh\n")
+	promoted, err := db.GetJobByID(jobID)
+	require.NoError(t, err)
+	assert.Equal(storage.JobTypeReview, promoted.JobType)
+	assert.Equal(storage.JobStatusQueued, promoted.Status)
+	assert.Equal("design-model", promoted.Model)
+	assert.Equal("thorough", promoted.Reasoning)
+	assert.Empty(promoted.Provider)
+	assert.Empty(promoted.RequestedProvider)
+	assert.Empty(promoted.RequestedReasoning)
 }
