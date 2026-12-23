@@ -1183,7 +1183,7 @@ describe("App", () => {
       const { actions, row } = await showQueue([
         running,
         { ...running, id: 18 },
-        { ...running, id: 19 },
+        { ...job, id: 19, status: "done" },
       ]);
       await press("j");
       await press("j");
@@ -1206,11 +1206,21 @@ describe("App", () => {
         expect(row(18), key).toHaveClass("highlighted");
       }
 
-      // With the dropdown closed, x cancels; nothing was sent before it.
-      await fireEvent.click(trigger);
-      trigger.focus();
+      // Tabbing onto a row leaves the dropdown open, and the keys work there.
+      // Nothing was sent from inside the dropdown.
+      row(18).focus();
+      expect(document.querySelector(panel)).not.toBeNull();
+      await press("j");
+      expect(row(19)).toHaveFocus();
+      await press("k");
+      expect(row(18)).toHaveFocus();
       await press("x");
       await vi.waitFor(() => expect(actions).toEqual(["cancel 18"]));
+      await press("j");
+      await press("r");
+      await vi.waitFor(() =>
+        expect(actions).toEqual(["cancel 18", "rerun 19"]),
+      );
     },
   );
 });
