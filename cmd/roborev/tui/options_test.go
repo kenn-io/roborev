@@ -30,3 +30,7 @@ func withCwdCheckout(repoRoot, worktreePath, branch string) option {
 		o.cwdBranch = branch
 	}
 }
+
+func withCwdRepoIdentity(identity string) option {
+	return func(o *options) { o.cwdRepoIdentity = identity }
+}

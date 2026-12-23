@@ -464,6 +464,10 @@ func (m model) handleRepoNamesMsg(
 ) (tea.Model, tea.Cmd) {
 	if msg.names != nil {
 		m.repoNames = msg.names
+		m.repoIdentities = msg.identities
+		if m.reconcileAutoRepoFilter() {
+			return m, m.fetchJobs()
+		}
 	}
 	return m, nil
 }
@@ -473,6 +477,7 @@ func (m model) handleReposMsg(
 	msg reposMsg,
 ) (tea.Model, tea.Cmd) {
 	m.consecutiveErrors = 0
+	var jobsCmd tea.Cmd
 
 	// Refresh repoNames when the modal fetch was unfiltered (no
 	// branch constraint), so newly registered repos are picked up.
@@ -484,6 +489,11 @@ func (m model) handleReposMsg(
 			names[r.name] = r.rootPaths
 		}
 		m.repoNames = names
+		m.repoIdentities = msg.identities
+		// A checkout with shared reviews already has a picker row of its own.
+		if msg.checkout == nil && m.reconcileAutoRepoFilter() {
+			jobsCmd = m.fetchJobs()
+		}
 	}
 
 	if msg.checkout != nil {
@@ -527,7 +537,7 @@ func (m model) handleReposMsg(
 		if targetIdx < 0 {
 			m.filterBranchMode = false
 			m.filterSelectedIdx = 0
-			return m, m.fetchUnloadedBranches()
+			return m, tea.Batch(jobsCmd, m.fetchUnloadedBranches())
 		}
 		if len(m.activeRepoFilter) > 0 && len(m.activeRepoFilter) < len(m.filterTree[targetIdx].rootPaths) {
 			m.filterTree[targetIdx].checkoutPaths = m.activeRepoFilter
@@ -540,13 +550,14 @@ func (m model) handleReposMsg(
 				break
 			}
 		}
-		return m, m.fetchBranchesForRepo(
+		branchCmd := m.fetchBranchesForRepo(
 			m.filterTree[targetIdx].branchScope(),
 			targetIdx, true, m.filterSearchSeq,
 		)
+		return m, tea.Batch(jobsCmd, branchCmd)
 	}
 	// If user typed search before repos loaded, kick off fetches
-	return m, m.fetchUnloadedBranches()
+	return m, tea.Batch(jobsCmd, m.fetchUnloadedBranches())
 }
 
 // handleRepoBranchesMsg processes branch list results for a repo.
