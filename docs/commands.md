@@ -634,6 +634,7 @@ Each entry in `check.findings` has these members:
 | `outcome` | string | `kept` when the finding stayed in the review. `dropped` when the checker refuted it and roborev removed it from `findings`. On a compact review, `dropped` covers fixed, false-positive and duplicate findings |
 | `finding` | object | The finding as the checker received it, in the same form as a member of `findings` |
 | `verdicts` | array | Every verdict the checker returned for this finding. Each has `keep` (boolean), `evidence` (the command it ran and its output, or what refutes the finding), and `reason` (one sentence). A member the checker left blank is omitted. A compact review has one verdict per finding, whose `evidence` holds one `file:start-end: quote` line per accepted reference, or `duplicate of Fn` |
+| `labels` | array | Only on kept findings that [CI labeling](/docs/integrations/github/#labeling-checked-findings) classified. Every label returned for this finding, each with `label` (`real`, `nit`, `unlikely`, or `wrong`) and `reason` |
 
 With the CI checker, a finding drops only when exactly one verdict has `keep`
 set to `false` and both `evidence` and `reason` set. Every other finding is

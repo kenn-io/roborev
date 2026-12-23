@@ -421,12 +421,36 @@ func TestFindOpenFailedReviewJobsWithoutOwnershipSkipsQuery(t *testing.T) {
 	assert.Zero(t, gitCalls(), "a session without commits needs no Git lookup")
 }
 
+// importCommits adds count commits to main in one Git process and returns their
+// SHAs, oldest first.
+func importCommits(t *testing.T, repo *gittest.Repo, count int) []string {
+	t.Helper()
+	var stream strings.Builder
+	for i := range count {
+		fmt.Fprintf(&stream, "commit refs/heads/main\ncommitter Test <test@example.com> 1700000000 +0000\ndata 7\nforeign\n")
+		if i == 0 {
+			fmt.Fprintf(&stream, "from %s\n", repo.Head())
+		}
+		content := fmt.Sprint(i + 1)
+		fmt.Fprintf(&stream, "M 100644 inline foreign.txt\ndata %d\n%s\n", len(content), content)
+	}
+	base := repo.Head()
+	cmd := exec.CommandContext(t.Context(), "git", "-C", repo.Root, "fast-import", "--quiet")
+	cmd.Stdin = strings.NewReader(stream.String())
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	repo.Run("reset", "--hard", "main")
+	shas := strings.Fields(repo.Run("rev-list", "--reverse", base+"..main"))
+	require.Len(t, shas, count)
+	return shas
+}
+
 func TestFindOpenFailedReviewJobsBatchesDistinctRanges(t *testing.T) {
 	repo := gittest.NewRepoWithCommit(t)
 	base := repo.Head()
 	jobs := make([]storage.ReviewJob, 0, 201)
-	for id := int64(1); id <= 200; id++ {
-		tip := repo.CommitFile("foreign.txt", fmt.Sprint(id), "foreign")
+	for i, tip := range importCommits(t, repo, 200) {
+		id := int64(i + 1)
 		job := failedReviewJob(id, base+".."+tip)
 		job.Branch = "main"
 		jobs = append(jobs, job)

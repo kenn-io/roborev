@@ -191,6 +191,12 @@ func (ExportDocument) Schema(r huma.Registry) *huma.Schema {
 		Properties: map[string]*huma.Schema{
 			"outcome": {Type: huma.TypeString, Description: "kept when the finding stayed in the review, or dropped when the checker refuted it and roborev removed it."},
 			"finding": {Ref: refPrefix + exportFindingSchemaName, Description: "The finding as the checker received it, before any rewrite."},
+			"labels": {
+				Type: huma.TypeArray, Description: "Independent classifications of a kept finding.",
+				Items: &huma.Schema{Type: huma.TypeObject, Properties: map[string]*huma.Schema{
+					"label": {Type: huma.TypeString}, "reason": {Type: huma.TypeString},
+				}, Required: []string{"label", "reason"}},
+			},
 			"verdicts": {
 				Type:        huma.TypeArray,
 				Items:       &huma.Schema{Ref: refPrefix + exportCheckVerdictSchemaName},
