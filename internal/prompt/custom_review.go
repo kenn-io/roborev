@@ -2,6 +2,7 @@ package prompt
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -127,6 +128,10 @@ func (b *Builder) renderCustomReview(repoCfg *config.RepoConfig, resolved config
 		}
 		checkContainment := archiveAllowed && (resolved.RepoDefined || repoRelative)
 		data, inside, readErr := b.readCustomReviewFile(trimmedPath, checkContainment)
+		if validating && repoRelative && !resolved.RepoDefined && errors.Is(readErr, os.ErrNotExist) {
+			skipped = true
+			return "", nil
+		}
 		if checkContainment && !inside {
 			if result != nil {
 				result.RubricArchiveSkipReason = "rubric files resolved from the repository must remain inside the repository"

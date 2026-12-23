@@ -114,12 +114,11 @@ func initCmd() *cobra.Command {
 			}
 
 			// 6. Start daemon (or just register if --no-daemon)
-			retry := "roborev init"
 			var registered daemon.RegisterRepoResponse
-			if noDaemon {
-				retry += " --no-daemon"
-			} else if err = ensureDaemon(); err == nil {
-				fmt.Println("  Daemon is running")
+			if !noDaemon {
+				if err = ensureDaemon(); err == nil {
+					fmt.Println("  Daemon is running")
+				}
 			}
 			if err == nil {
 				registered, err = registerRepo(root)
@@ -140,7 +139,7 @@ func initCmd() *cobra.Command {
 			fmt.Println()
 			if err != nil {
 				fmt.Println("Setup incomplete: repo was not registered with the daemon.")
-				fmt.Printf("Fix the problem above, then run '%s' again.\n", retry)
+				fmt.Println("Fix the problem above, then run the same 'roborev init' command again.")
 			} else if registered.ReviewAgentProblem != "" && registered.ReviewAgent != "" {
 				fmt.Printf("Not reviewing yet: the review agent (%s) can't run.\n", registered.ReviewAgent)
 				fmt.Println("Run 'roborev doctor' to see why.")

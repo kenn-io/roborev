@@ -566,8 +566,8 @@ template = "missing.md"`, scope: scopeLocal, want: "missing.md"},
 		{name: "local include", local: review, template: "{{.Includes.notes}}"},
 		{name: "bad syntax", local: review, template: "{{", want: "parse template"},
 		{name: "render error", local: review, template: "{{.Includes.typo}}", want: "render template"},
-		{name: "missing global template", global: review, want: "ux.md"},
-		{name: "missing global include", global: review, template: "{{.Includes.notes}}", want: "notes.md"},
+		{name: "missing global template", global: review},
+		{name: "missing global include", global: review, template: "{{.Includes.notes}}"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setupConfigEnv(t, tt.global, tt.local)

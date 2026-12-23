@@ -159,7 +159,7 @@ func TestInitBadGlobalConfigHint(t *testing.T) {
 				require.NoError(t, runInit(tc.args...))
 			})
 			assert.Contains(t, output, "Hint: fix "+path)
-			assert.Contains(t, output, "Fix the problem above, then run 'roborev "+strings.Join(append([]string{"init"}, tc.args...), " ")+"' again.")
+			assert.Contains(t, output, "Fix the problem above, then run the same 'roborev init' command again.")
 			assert.NotContains(t, output, "roborev daemon start")
 		})
 	}
