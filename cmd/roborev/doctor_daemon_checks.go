@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"go.kenn.io/roborev/internal/daemon"
@@ -15,7 +16,10 @@ func checkDoctorDaemon(env *doctorEnv) []doctorCheck {
 			Details: []string{env.pingErr.Error(), "checks that need the daemon were skipped"},
 			Fix:     "roborev daemon start",
 		}
-		if daemon.IsDaemonAccessError(env.pingErr) {
+		if errors.Is(env.pingErr, daemon.ErrClientConfig) {
+			c.Summary = "cannot reach the daemon: invalid client configuration"
+			c.Fix = clientConfigHint()
+		} else if daemon.IsDaemonAccessError(env.pingErr) {
 			c.Summary = "cannot reach the daemon: access denied"
 			c.Fix = "check the daemon auth key source (auth_key, auth_key_file, ROBOREV_AUTH_KEY or ROBOREV_AUTH_KEY_FILE), as well as [daemon_tls] in the global config; if roborev runs in a sandbox, allow loopback or Unix socket access and retry"
 		}

@@ -46,11 +46,6 @@ if [[ -z "${ROBOREV_DATA_DIR:-}" ]]; then
 fi
 roborev config set advanced.tasks_enabled false --global
 roborev config set web.listen "127.0.0.1:7374" --global
-# Hide noisy columns so screenshots match the default-ish view. This must be
-# explicit: any "config set" rewrites the file with the hide-nothing sentinel
-# (hidden_columns = ['_']), which would otherwise unhide the default-hidden
-# Session / Req Model / Req Provider columns.
-roborev config set hidden_columns "session_id,requested_model,requested_provider" --global
 
 # --- Start tmux session (large enough for the split-screen hero) ---
 tmux -f /dev/null new-session -d -s "$SESSION" -x 160 -y 50

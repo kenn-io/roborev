@@ -1668,7 +1668,7 @@ roborev report insights --json                  # Output as JSON
 | `-m, --model <model>` | Model to use |
 | `--reasoning <level>` | Set reasoning depth (`thorough`/`standard`/`fast`) |
 | `--wait` | Wait for completion and display result (default: true) |
-| `--json` | Output job info as JSON |
+| `--json` | Return job info immediately, overriding the default wait. Omit `--wait` or use `--wait=false`. |
 
 Analyzes failing code reviews together with measured finding outcomes for the
 same completion-time window to identify recurring patterns and recommend at most
@@ -1908,8 +1908,9 @@ roborev analyze security ./...                     # Security-focused analysis
 roborev analyze --list                             # List analysis types
 ```
 
-With `--fix`, the analysis job closes when roborev detects changes and stays
-open otherwise.
+With `--fix`, the analysis job stays open if the agent makes no changes or
+leaves changes uncommitted without making any commit. If the agent commits only
+part of a fix, the job still closes, so check `git status` for the rest.
 
 | Flag | Description |
 |------|-------------|
@@ -1919,13 +1920,18 @@ open otherwise.
 | `--wait` | Wait for completion and display result |
 | `--quiet` | Suppress output |
 | `--branch [name]` | Analyze files changed on branch (optionally specify branch name) |
-| `--base <branch>` | Base branch for `--branch` comparison (default: auto-detect) |
+| `--base <branch>` | Set the comparison base (default: auto-detect). Requires `--branch`. |
 | `--per-file` | One analysis job per file |
-| `--fix` | Analyze then apply fixes automatically |
+| `--fix` | Analyze then apply fixes automatically. With `--branch`, check out the named branch first. |
 | `--fix-agent <name>` | Agent for fix step |
-| `--json` | Output job info as JSON |
+| `--json` | Return job info immediately, including in `--per-file` mode. Incompatible with `--wait` and `--fix`. |
 | `--list` | List available analysis types |
 | `--show-prompt <type>` | Show prompt template |
+
+With `--fix`, if roborev can't queue a review of the fix commit, it leaves the
+analysis job open and comments on it with the commit ID. It prints a warning
+even with `--quiet`. If the fix commit is excluded from reviews, the analysis
+job still closes.
 
 See: [Assisted Refactoring](/docs/guides/assisted-refactoring/)
 
@@ -1955,8 +1961,12 @@ See: [Custom Agent Tasks](/docs/advanced/custom-tasks/)
 
 ## Configuration
 
+By default, `config get` and `config list` show each key's own value across
+global, project, and repo settings. They don't substitute another key's value
+when a review would fall back to it.
+
 ```bash
-roborev config get agent             # Get value (merged: local then global)
+roborev config get agent             # Get merged value for this repo
 roborev config get default_agent --global    # Get from global config only
 roborev config get agent --local     # Get from repo config only
 
@@ -1975,7 +1985,7 @@ roborev config validate --local      # Validate repo config only
 |------|-------------|
 | `--global` | Use global config (`~/.roborev/config.toml`) |
 | `--local` | Use repo config (`.roborev.toml`) |
-| `--show-origin` | Show origin column (global/local/default) in list output |
+| `--show-origin` | Show where each value comes from (`local`, `project`, `global`, `default`, or `local+global`) in list output |
 
 See: [Configuration](/docs/configuration/)
 

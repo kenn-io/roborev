@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -24,11 +25,13 @@ import (
 	"github.com/BurntSushi/toml"
 	tomlv2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/atomicfile"
+	kitdaemon "go.kenn.io/kit/daemon"
 	gitrepo "go.kenn.io/kit/git/repo"
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/git"
+	"go.kenn.io/roborev/internal/requestsigning"
 	"go.kenn.io/roborev/internal/secretfile"
 )
 
@@ -782,19 +785,10 @@ func (c *Config) Validate() (err error) {
 	defer func() {
 		err = markConfigValidationError(err)
 	}()
-	if err := validateCICheckLogDir(c.CI.CheckLogDir); err != nil {
-		return err
-	}
 	if err := c.Schedule.Validate(); err != nil {
 		return err
 	}
-	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
-		return err
-	}
 	if err := validateKataRubricsMode(c.KataRubrics.Mode, true, false); err != nil {
-		return err
-	}
-	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
 		return err
 	}
 	if err := validateExperimentEntries(c.Experiments, true); err != nil {
@@ -803,11 +797,10 @@ func (c *Config) Validate() (err error) {
 	if err := validateConfig(c, c.ACP); err != nil {
 		return err
 	}
-	if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
-		return err
-	}
-	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
-		return err
+	if c.AuthKey == "" && c.AuthKeyFile == "" {
+		if _, err := resolveAuthKey("", ""); err != nil {
+			return err
+		}
 	}
 	if err := c.SessionContext.Validate(); err != nil {
 		return err
@@ -827,6 +820,93 @@ func (c *Config) Validate() (err error) {
 	if err := validateHooks(c.Hooks); err != nil {
 		return err
 	}
+	if err := c.ValidateValues(); err != nil {
+		return err
+	}
+	return ValidateEffectiveReviewConfig(c, nil)
+}
+
+// ValidateValues checks independent settings, so config set can validate
+// a single assignment without requiring its companion settings.
+func (c *Config) ValidateValues() error {
+	if err := validateAgentMemoryMaxMB(c.AgentMemoryMaxMB); err != nil {
+		return err
+	}
+	if err := validateReviewMCPAllowedTools(c.ReviewMCPAllowedTools); err != nil {
+		return err
+	}
+	if _, err := parsePostCommitQuietPeriod(c.PostCommitQuietPeriod); err != nil {
+		return err
+	}
+	if c.AuthKey != "" || c.AuthKeyFile != "" {
+		if _, err := resolveAuthKey(c.AuthKey, c.AuthKeyFile); err != nil {
+			return err
+		}
+	}
+	if err := c.validateDaemonValues(); err != nil {
+		return err
+	}
+	if err := c.validateReasoningSettings(); err != nil {
+		return err
+	}
+	return validateMinSeverityValues(
+		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
+		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
+		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
+		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
+	)
+}
+
+// validateDaemonValues checks settings the daemon rejects on their own.
+func (c *Config) validateDaemonValues() error {
+	if err := validateServerAddr(c.ServerAddr); err != nil {
+		return err
+	}
+	if err := validateCICheckLogDir(c.CI.CheckLogDir); err != nil {
+		return err
+	}
+	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
+		return err
+	}
+	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
+}
+
+// validateServerAddr rejects an address that neither the daemon nor its
+// clients can use. https:// addresses name a remote daemon.
+func validateServerAddr(addr string) error {
+	if strings.HasPrefix(addr, "https://") {
+		return validateRemoteServerAddr(addr)
+	}
+	return validateLocalServerAddr(addr)
+}
+
+func validateRemoteServerAddr(addr string) error {
+	u, err := requestsigning.ValidateBase(addr)
+	if err != nil {
+		return fmt.Errorf("server_addr: %w", err)
+	}
+	if _, err := kitdaemon.ParseEndpoint(net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), "443")), kitdaemon.ParseEndpointOptions{}); err != nil {
+		return fmt.Errorf("server_addr: %w", err)
+	}
+	return nil
+}
+
+// validateLocalServerAddr rejects a local address the daemon cannot listen on.
+func validateLocalServerAddr(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	_, err := kitdaemon.ParseEndpoint(addr, kitdaemon.ParseEndpointOptions{
+		DefaultUnixPath: kitdaemon.DefaultSocketPath("roborev"),
+		TCPPolicy:       kitdaemon.RequireLoopback,
+	})
+	if err != nil {
+		return fmt.Errorf("server_addr %q must be a loopback or unix socket address: %w", addr, err)
+	}
+	return nil
+}
+
+func (c *Config) validateReasoningSettings() error {
 	reasoning := []namedConfigValue{
 		{key: "ci.check_reasoning", value: c.CI.CheckReasoning},
 		{key: "ci.label_reasoning", value: c.CI.LabelReasoning},
@@ -837,24 +917,7 @@ func (c *Config) Validate() (err error) {
 		{key: "classify_reasoning", value: c.ClassifyReasoning},
 	}
 	reasoning = append(reasoning, analyzeReasoningValues(c.Analyze)...)
-	if err := validateReasoningValues(reasoning...); err != nil {
-		return err
-	}
-	if err := validateMinSeverityValues(
-		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
-		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
-		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
-		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
-	); err != nil {
-		return err
-	}
-	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
-		return err
-	}
-	if err := validateCICommentMaxFindings(c.CI.CommentMaxFindings); err != nil {
-		return err
-	}
-	return ValidateEffectiveReviewConfig(c, nil)
+	return validateReasoningValues(reasoning...)
 }
 
 // RepoAgentHookConfig holds optional repository reminder settings.
@@ -873,7 +936,7 @@ type RepoConfig struct {
 	Model                           string                          `toml:"model" comment:"Default model for this repo when no workflow-specific model is set."` // Model for agents (format varies by agent)
 	BackupAgent                     string                          `toml:"backup_agent" comment:"Backup agent for this repo if the primary agent fails."`
 	BackupModel                     string                          `toml:"backup_model" comment:"Backup model for this repo if the primary model fails."`
-	ReviewContextCount              *int                            `toml:"review_context_count" comment:"Number of earlier reviews to include as context for this repo. Unset uses the global value; 0 disables context."`
+	ReviewContextCount              *int                            `toml:"review_context_count" comment:"Number of earlier reviews to include as context for this repo. Unset uses the global value; 0 leaves out earlier reviews, including earlier attempts at the same review and their comments, but a range review still includes reviews of the commits inside it."`
 	ReviewGuidelines                string                          `toml:"review_guidelines" comment:"Extra review instructions added to prompts for this repo."`
 	ReviewMDFallback                *bool                           `toml:"review_md_fallback" comment:"Use REVIEW.md when review_guidelines is empty or unset."`
 	ReviewGuidelinesSupersedeGlobal bool                            `toml:"review_guidelines_supersede_global" comment:"Use repo review_guidelines instead of appending global review_guidelines."`
@@ -1887,7 +1950,7 @@ func postCommitBatchSize(repoPath string) (int, error) {
 		return DefaultPostCommitBatchSize, err
 	}
 	size := 0
-	if _, explicit := raw["post_commit_batch_size"]; explicit {
+	if IsKeyInTOMLFile(raw, "post_commit_batch_size") {
 		size = cfg.PostCommitBatchSize
 	} else {
 		global, err := LoadGlobal()
@@ -1918,7 +1981,7 @@ func postCommitQuietPeriod(repoPath string) (time.Duration, error) {
 		return 0, err
 	}
 	value := ""
-	if _, explicit := raw["post_commit_quiet_period"]; explicit {
+	if IsKeyInTOMLFile(raw, "post_commit_quiet_period") {
 		value = cfg.PostCommitQuietPeriod
 	} else {
 		global, err := LoadGlobal()
@@ -2261,14 +2324,22 @@ func loadRepoConfigFile(path string) (*RepoConfig, error) {
 // after a quota/session-limit error. Provider reset hints may shorten this
 // value, but daemon scheduling must not lengthen beyond operator config.
 func ResolveAgentQuotaCooldown(globalCfg *Config) time.Duration {
-	if globalCfg == nil || strings.TrimSpace(globalCfg.AgentQuotaCooldown) == "" {
-		return DefaultAgentQuotaCooldown
-	}
-	d, err := time.ParseDuration(globalCfg.AgentQuotaCooldown)
-	if err != nil || d <= 0 {
+	d, err := parseAgentQuotaCooldown(globalCfg)
+	if err != nil {
 		return DefaultAgentQuotaCooldown
 	}
 	return d
+}
+
+func parseAgentQuotaCooldown(globalCfg *Config) (time.Duration, error) {
+	if globalCfg == nil || strings.TrimSpace(globalCfg.AgentQuotaCooldown) == "" {
+		return DefaultAgentQuotaCooldown, nil
+	}
+	d, err := time.ParseDuration(globalCfg.AgentQuotaCooldown)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("agent_quota_cooldown must be a positive duration such as \"30m\", got %q", globalCfg.AgentQuotaCooldown)
+	}
+	return d, nil
 }
 
 // ResolveIsolateReviews returns whether committed reviews use daemon-owned
@@ -2587,13 +2658,19 @@ func clampKataMaxChars(n int) int {
 // ResolveSnapshotDir returns the absolute repo-local directory used for
 // temporary diff and prior-review snapshots.
 func ResolveSnapshotDir(repoPath string) (string, error) {
-	dir := DefaultSnapshotDir
-	if repoCfg, err := LoadRepoConfig(repoPath); err != nil {
+	cfg, err := LoadRepoConfig(repoPath)
+	if err != nil {
 		return "", err
-	} else if repoCfg != nil && strings.TrimSpace(repoCfg.SnapshotDir) != "" {
-		dir = repoCfg.SnapshotDir
 	}
-	dir = strings.TrimSpace(dir)
+	return cfg.ResolveSnapshotDir(repoPath)
+}
+
+// ResolveSnapshotDir resolves the configured path without rereading the repo file.
+func (c *RepoConfig) ResolveSnapshotDir(repoPath string) (string, error) {
+	dir := DefaultSnapshotDir
+	if c != nil && strings.TrimSpace(c.SnapshotDir) != "" {
+		dir = strings.TrimSpace(c.SnapshotDir)
+	}
 	if strings.ContainsFunc(dir, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return "", fmt.Errorf("snapshot_dir must not contain control characters: %q", dir)
 	}
@@ -2689,9 +2766,6 @@ func SaveGlobalTo(path string, cfg *Config) error {
 	if err := normalizeGlobalConfig(cfg); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 
 	data, err := tomlv2.Marshal(cfg)
 	if err != nil {
@@ -2701,6 +2775,13 @@ func SaveGlobalTo(path string, cfg *Config) error {
 		return err
 	}
 
+	return writeGlobalFile(path, data, false)
+}
+
+func writeGlobalFile(path string, data []byte, validate bool) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-config-*.toml")
 	if err != nil {
 		return err
@@ -2717,6 +2798,14 @@ func SaveGlobalTo(path string, cfg *Config) error {
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return err
+	}
+	if validate {
+		if _, err := LoadGlobalFrom(tmpPath); err != nil {
+			if strings.Contains(err.Error(), tmpPath) {
+				return errors.New(strings.ReplaceAll(err.Error(), tmpPath, path))
+			}
+			return err
+		}
 	}
 	return atomicfile.Replace(tmpPath, path)
 }
@@ -2839,19 +2928,6 @@ func WriteDefaultGlobalConfigTo(path string, cfg *Config) error {
 
 // SaveRepoConfigTo saves a per-repo configuration to a specific path.
 func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
-	return SaveRepoConfigToWithExplicitKeys(path, cfg)
-}
-
-// SaveRepoConfigToWithExplicitKeys saves a per-repo configuration while
-// preserving explicit zero-valued keys named in explicitKeys.
-func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys ...string) error {
-	for _, key := range explicitKeys {
-		if key == "kata_rubrics.mode" {
-			if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, true); err != nil {
-				return fmt.Errorf("config: %w", err)
-			}
-		}
-	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
@@ -2868,13 +2944,16 @@ func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys
 	if err != nil {
 		return err
 	}
-	data = filterUnintendedZeroRepoConfigKeys(data, cfg, raw, explicitKeys)
+	data = filterUnintendedZeroRepoConfigKeys(data, cfg, raw)
 
+	return writeRepoFile(path, data)
+}
+
+func writeRepoFile(path string, data []byte) error {
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode()
 	}
-
 	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-repo-config-*.toml")
 	if err != nil {
 		return err
@@ -2899,45 +2978,33 @@ func filterUnintendedZeroRepoConfigKeys(
 	data []byte,
 	cfg *RepoConfig,
 	raw map[string]any,
-	explicitKeys []string,
 ) []byte {
-	explicit := make(map[string]bool, len(explicitKeys))
-	for _, key := range explicitKeys {
-		explicit[key] = true
-	}
 	if cfg.FixCommitAuthor == "" &&
-		!rawKeyPresent(raw, fixCommitAuthorKey) &&
-		!explicit[fixCommitAuthorKey] {
+		!rawKeyPresent(raw, fixCommitAuthorKey) {
 		data = removeTopLevelTOMLAssignment(data, fixCommitAuthorKey)
 	}
 	if len(cfg.FixCommitCoAuthoredBy) == 0 &&
-		!rawKeyPresent(raw, fixCommitCoAuthorsKey) &&
-		!explicit[fixCommitCoAuthorsKey] {
+		!rawKeyPresent(raw, fixCommitCoAuthorsKey) {
 		data = removeTopLevelTOMLAssignment(data, fixCommitCoAuthorsKey)
 	}
 	if cfg.ReuseReviewSessionLookback == 0 &&
-		!rawKeyPresent(raw, "reuse_review_session_lookback") &&
-		!explicit["reuse_review_session_lookback"] {
+		!rawKeyPresent(raw, "reuse_review_session_lookback") {
 		data = removeTopLevelTOMLAssignment(data, "reuse_review_session_lookback")
 	}
 	if cfg.PostCommitBatchSize == 0 &&
-		!rawKeyPresent(raw, "post_commit_batch_size") &&
-		!explicit["post_commit_batch_size"] {
+		!rawKeyPresent(raw, "post_commit_batch_size") {
 		data = removeTopLevelTOMLAssignment(data, "post_commit_batch_size")
 	}
 	if cfg.PostCommitQuietPeriod == "" &&
-		!rawKeyPresent(raw, "post_commit_quiet_period") &&
-		!explicit["post_commit_quiet_period"] {
+		!rawKeyPresent(raw, "post_commit_quiet_period") {
 		data = removeTopLevelTOMLAssignment(data, "post_commit_quiet_period")
 	}
 	if cfg.ReviewGuidelines == "" &&
-		!rawKeyPresent(raw, "review_guidelines") &&
-		!explicit["review_guidelines"] {
+		!rawKeyPresent(raw, "review_guidelines") {
 		data = removeTopLevelTOMLAssignment(data, "review_guidelines")
 	}
 	if cfg.GoalReview.Watch == nil &&
-		!rawKeyPresent(raw, "goal_review.watch") &&
-		!explicit["goal_review.watch"] {
+		!rawKeyPresent(raw, "goal_review.watch") {
 		data = removeTOMLSectionAssignment(data, "goal_review", "watch")
 	}
 	return data

@@ -1125,3 +1125,20 @@ func TestFetchForSessionsBatchRejectsMalformedOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateEndpointRequiresHTTPURLWithHost(t *testing.T) {
+	for _, endpoint := range []string{
+		"/usage/{session_id}",
+		"ftp://example.com/{session_id}",
+		"http:///usage/{session_id}",
+		"http://:8080/{session_id}",
+	} {
+		require.ErrorContains(t, ValidateEndpoint(endpoint), "http or https", endpoint)
+	}
+	for _, endpoint := range []string{
+		"http://localhost:8080/{session_id}",
+		"HTTPS://example.com/{session_id}",
+	} {
+		require.NoError(t, ValidateEndpoint(endpoint), endpoint)
+	}
+}
