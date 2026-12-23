@@ -630,10 +630,16 @@ func TestKnownRepoLinkedSubfolder(t *testing.T) {
 }
 
 func TestSearchPreservesAbsoluteRepoPath(t *testing.T) {
-	_, linked := setupWorktree(t)
+	repo, linked := setupWorktree(t)
 	NewMockDaemon(t, MockRefineHooks{
 		Routes: map[string]http.HandlerFunc{
-			"/api/repos/detail": registeredPath(linked, linked),
+			"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("identifier") == repo.Dir {
+					registeredPath(repo.Dir, repo.Dir)(w, r)
+					return
+				}
+				registeredPath(linked, linked)(w, r)
+			},
 			"/api/search": func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, linked, r.URL.Query().Get("repo"))
 				writeSearchResponse(t, w, emptySearchResponse("issues", "lexical"))
