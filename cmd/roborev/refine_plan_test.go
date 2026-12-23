@@ -41,7 +41,7 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 			repo.CommitFile("next.go", "package source\n", "Add next source")
 			head := repo.HeadSHA()
 			targetHead := head
-			originalBranch := strings.TrimSpace(repo.Run("branch", "--show-current"))
+			originalBranch := currentBranch(t, repo)
 			branch := originalBranch
 			wantBranch := originalBranch
 			ref := head
@@ -183,9 +183,19 @@ func TestRefinePlanOnlySnapshot(t *testing.T) {
 			}
 			assert.Equal(t, head, repo.HeadSHA())
 			assert.Empty(t, repo.Run("status", "--porcelain"))
-			assert.Equal(t, wantBranch, strings.TrimSpace(repo.Run("branch", "--show-current")))
+			assert.Equal(t, wantBranch, currentBranch(t, repo))
 		})
 	}
+}
+
+// currentBranch reads the checked-out branch without starting Git.
+func currentBranch(t *testing.T, repo *TestGitRepo) string {
+	t.Helper()
+	head, err := os.ReadFile(filepath.Join(repo.Dir, ".git", "HEAD"))
+	require.NoError(t, err)
+	branch, found := strings.CutPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/")
+	require.True(t, found, "HEAD must be on a branch: %s", head)
+	return branch
 }
 
 func TestRefinePlanOnlyUsesGlobalAnthropicAPIKey(t *testing.T) {
