@@ -1197,7 +1197,7 @@ func TestListGlobalConfigExplicitKeys(t *testing.T) {
 	_ = env
 
 	// Capture stdout
-	output := captureOutput(t, listGlobalConfig)
+	output := captureOutput(t, func() error { return listGlobalConfig(false) })
 	// Explicit default-valued key should be shown
 	require.Contains(t, output, "max_workers=4")
 
@@ -1222,7 +1222,7 @@ func TestGetAndListNamedACPAgent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "goose", got)
 
-	output := captureOutput(t, listGlobalConfig)
+	output := captureOutput(t, func() error { return listGlobalConfig(false) })
 	assert.Contains(t, output, "acp.goose.command=goose")
 	assert.Contains(t, output, "acp.goose.args=acp")
 }
@@ -1261,7 +1261,7 @@ func TestListLocalConfigExplicitKeys(t *testing.T) {
 
 	// Capture stdout
 	output := captureOutput(t, func() error {
-		return listLocalConfig(env.Resolver)
+		return listLocalConfig(env.Resolver, false)
 	})
 	// Explicit key should be shown
 	require.Contains(t, output, "agent=claude-code")
@@ -1782,4 +1782,14 @@ func TestSetConfigKeySnapshotDir(t *testing.T) {
 		assert.Equal(t, original, string(data))
 	}
 	require.NoError(t, setConfigKey(path, "snapshot_dir", "local/snapshots", false))
+}
+
+func TestListScopedConfigShowOrigin(t *testing.T) {
+	env := setupConfigEnv(t, `default_agent = "codex"`, `agent = "test"`)
+	t.Chdir(env.RepoDir)
+	for scope, want := range map[string]string{"global": "global  default_agent  codex\n", "local": "local  agent  test\n"} {
+		cmd := configListCmd()
+		cmd.SetArgs([]string{"--" + scope, "--show-origin"})
+		assert.Equal(t, want, captureOutput(t, cmd.Execute))
+	}
 }

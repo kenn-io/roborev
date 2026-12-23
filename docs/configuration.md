@@ -136,6 +136,8 @@ local+global  exclude_patterns  vendor/,dist/
 default       max_workers       4
 ```
 
+With `--global` or `--local`, every row shows `global` or `local`.
+
 !!! note
 
     Merged `get` and `list` read the checked-out `.roborev.toml` and `REVIEW.md`.
