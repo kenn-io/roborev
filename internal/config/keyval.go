@@ -507,7 +507,11 @@ func localWorkflowModel(repo *RepoConfig, key string) string {
 	}
 	switch workflow {
 	case "review", "fix", "refine", "security", "design", "analyze":
-		return getWorkflowValue(repo, nil, workflow, strings.TrimPrefix(suffix, "_"), false)
+		level := strings.TrimPrefix(suffix, "_")
+		if ResolveAgentForWorkflowFromConfig("", repo, nil, workflow, level) != ResolveAgentFromConfig("", repo, nil) {
+			return ResolveWorkflowModelFromConfig(repo, nil, workflow, level)
+		}
+		return getWorkflowValue(repo, nil, workflow, level, false)
 	}
 	return ""
 }
@@ -765,6 +769,15 @@ func formatValue(v reflect.Value) string {
 				strs[i] = v.Index(i).String()
 			}
 			return strings.Join(strs, ",")
+		}
+		if hooks, ok := v.Interface().([]HookConfig); ok {
+			masked := slices.Clone(hooks)
+			for i, hook := range masked {
+				if hook.URL != "" {
+					masked[i].URL = MaskValue(hook.URL)
+				}
+			}
+			return fmt.Sprint(masked)
 		}
 		return fmt.Sprintf("%v", v.Interface())
 	case reflect.Map:

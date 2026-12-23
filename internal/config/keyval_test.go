@@ -793,7 +793,7 @@ func TestMergedConfigWithOriginWorkflowFallbacks(t *testing.T) {
 		"review_agent":         {"test", "local"},
 		"fix_agent_high":       {"local-fix", "local"},
 		"review_model":         {"local-model", "local"},
-		"fix_model_high":       {"local-model", "local"},
+		"fix_model_high":       {"global", "global"},
 		"refine_model":         {"local-model", "local"},
 		"classify_model":       {"global", "global"},
 		"classify_agent":       {"global", "global"},
@@ -856,8 +856,8 @@ func TestMergedConfigWithOriginAdditive(t *testing.T) {
 	}
 	global.ExcludePatterns = []string{"shared"}
 	repo.ExcludePatterns = []string{"shared"}
-	global.Hooks = []HookConfig{{Command: "base"}}
-	repo.Hooks = []HookConfig{{Command: "extra"}}
+	global.Hooks = []HookConfig{{Command: "base"}, {Type: "webhook", URL: "https://example.org/secret/1234"}}
+	repo.Hooks = []HookConfig{{Command: "extra"}, {Type: "webhook", URL: "https://example.org/secret/5678"}}
 	def := testExpDef(false, 0.5, map[string]any{"reuse_review_session": true})
 	global.Experiments = map[string]ExperimentDefinition{"base": def}
 	repo.Experiments = map[string]ExperimentDefinition{"extra": def}
@@ -865,6 +865,9 @@ func TestMergedConfigWithOriginAdditive(t *testing.T) {
 	rows := toOriginMap(MergedConfigWithOrigin(global, repo, nil, raw))
 	assert.Equal(t, "shared", rows["exclude_patterns"].Value)
 	assert.Equal(t, "local+global", rows["exclude_patterns"].Origin)
+	assert.NotContains(t, rows["hooks"].Value, "secret")
+	assert.Contains(t, rows["hooks"].Value, "****1234")
+	assert.Contains(t, rows["hooks"].Value, "****5678")
 	for _, key := range []string{"hooks", "experiments", "review.types", "review.panels", "review.subagents"} {
 		assert.Equal(t, "local+global", rows[key].Origin, key)
 		assert.Contains(t, rows[key].Value, "base", key)
