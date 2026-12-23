@@ -343,7 +343,8 @@ func TestSuppliedCodexProviderDoesNotUsePiBackup(t *testing.T) {
 	for _, synthesis := range []bool{false, true} {
 		var in EnqueueSuppliedPanelInput
 		in.Body.RepoPath, in.Body.GitRef = repo.Path(), head
-		in.Body.Members = []SuppliedPanelMember{{Name: "reviewer", ReviewPrompt: "Review.", SuppliedPanelExecution: SuppliedPanelExecution{Agent: "test"}}}
+		in.Body.Members = []SuppliedPanelMember{{Name: "reviewer", ReviewPrompt: "Review."}}
+		in.Body.Members[0].Agent = "test"
 		in.Body.Synthesis.Agent = "test"
 		execution := SuppliedPanelExecution{Agent: req.Agent, Provider: req.Provider, Model: req.Model}
 		if synthesis {
