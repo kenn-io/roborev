@@ -568,13 +568,3 @@ func TestStatusIgnoredHooks(t *testing.T) {
 	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
 	assert.Contains(t, output, global)
 }
-
-func TestStatusNonShellApplypatch(t *testing.T) {
-	repo := initNoDaemonSetup(t)
-	md := NewMockDaemon(t, MockRefineHooks{})
-	defer md.Close()
-	repo.WriteNamedHook("post-commit", "#!/bin/sh\nroborev post-commit\n")
-	repo.WriteNamedHook("post-applypatch", "#!/usr/bin/env python3\nprint('patch')\n")
-	output := captureStdout(t, func() { require.NoError(t, statusCmd().Execute()) })
-	assert.Contains(t, output, "post-applypatch is a non-shell hook -- add the roborev command to it manually")
-}

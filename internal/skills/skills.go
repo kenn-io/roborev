@@ -59,7 +59,6 @@ type embeddedSkill struct {
 	Description string
 	Content     []byte
 	OpenAIYAML  []byte
-	variants    [][]byte
 }
 
 var supportedAgents = []agentSpec{
@@ -504,7 +503,7 @@ func installAgent(spec agentSpec, mcp *bool, opts ...Option) (InstallResult, err
 }
 
 // skillsForDir uses one rendering when agents with different instructions
-// share a directory. Keep their stock versions recognizable during upgrades.
+// share a directory.
 func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 	skills, err := embeddedSkillsForAgent(spec)
 	if err != nil {
@@ -514,15 +513,17 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 	if err != nil {
 		return skills, nil
 	}
-	variants := make(map[string][][]byte)
+	first := make(map[string][]byte)
+	disable := make(map[string]bool)
 	different := false
 	add := func(set []embeddedSkill) {
 		for _, skill := range set {
-			texts := variants[skill.DirName]
-			if len(texts) > 0 && !bytes.Equal(texts[0], skill.Content) {
+			name := skill.DirName
+			if text, ok := first[name]; ok && !bytes.Equal(text, skill.Content) {
 				different = true
 			}
-			variants[skill.DirName] = append(texts, skill.Content)
+			first[name] = skill.Content
+			disable[name] = disable[name] || bytes.Contains(skill.Content, []byte("\ndisable-model-invocation: true\n"))
 		}
 	}
 	add(skills)
@@ -550,6 +551,9 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 		withPolicy = withPolicy || other.agent == AgentCodex
 	}
 
+	if !different {
+		return skills, nil
+	}
 	codex, _ := lookupAgent(AgentCodex)
 	shared, err := embeddedSkillsForAgent(codex)
 	if err != nil {
@@ -557,29 +561,12 @@ func skillsForDir(spec agentSpec, dir string) ([]embeddedSkill, error) {
 	}
 	for i := range shared {
 		skill := &shared[i]
-		name := skill.DirName
-		disable := slices.ContainsFunc(variants[name], func(text []byte) bool {
-			return bytes.Contains(text, []byte("\ndisable-model-invocation: true\n"))
-		})
-		alternate := sharedSkill(name, skill.Content, !disable)
-		skill.Content = sharedSkill(name, skill.Content, disable)
-		variants[name] = append(variants[name], skill.Content, alternate)
+		skill.Content = sharedSkill(skill.DirName, skill.Content, disable[skill.DirName])
 		if !withPolicy {
 			skill.OpenAIYAML = nil
 		}
 	}
-	if different {
-		skills = shared
-	}
-	for i := range skills {
-		skill := &skills[i]
-		for _, text := range variants[skill.DirName] {
-			skill.variants = append(skill.variants, text, renderMCPSkill(text))
-		}
-		slices.SortFunc(skill.variants, bytes.Compare)
-		skill.variants = slices.CompactFunc(skill.variants, bytes.Equal)
-	}
-	return skills, nil
+	return shared, nil
 }
 
 func installSkills(spec agentSpec, skillsDir string, mcp *bool, opts ...Option) (InstallResult, error) {
@@ -659,7 +646,7 @@ func customized(skillDir string, skill embeddedSkill) bool {
 		}
 		return !slices.ContainsFunc(want, func(w []byte) bool { return bytes.Equal(got, w) })
 	}
-	return differs(filepath.Join(skillDir, "SKILL.md"), skill.variants...) ||
+	return differs(filepath.Join(skillDir, "SKILL.md"), skill.Content, renderMCPSkill(skill.Content)) ||
 		skill.OpenAIYAML != nil && differs(filepath.Join(skillDir, "agents", "openai.yaml"), skill.OpenAIYAML)
 }
 

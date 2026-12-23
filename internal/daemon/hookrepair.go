@@ -67,12 +67,10 @@ func repairRepoHooksAtStartup(ctx context.Context, root, binaryPath string) {
 	}
 	for _, name := range githook.HookNames[1:] {
 		if githook.Missing(ctx, root, name) {
-			log.Printf("Warning: missing %s hook in %s -- %s", name, root, HookFix)
+			log.Printf("Warning: missing %s hook in %s -- run 'roborev init' to install", name, root)
 		}
 	}
 }
-
-const HookFix = "run 'roborev init'; if the hook isn't a shell script, add its roborev command yourself ('roborev post-commit' for post-applypatch)"
 
 // ReadOnlyHookWarnings collects hook diagnostics without writing anything:
 // outdated version markers, hooks baked with a binary other than binaryPath,
@@ -90,7 +88,7 @@ func ReadOnlyHookWarnings(ctx context.Context, root, binaryPath string) []string
 	}
 	for _, name := range githook.HookNames[1:] {
 		if githook.NeedsUpgrade(ctx, root, name, githook.VersionMarker(name)) || githook.Missing(ctx, root, name) {
-			warnings = append(warnings, fmt.Sprintf("Warning: missing or outdated %s hook in %s -- %s", name, root, HookFix))
+			warnings = append(warnings, fmt.Sprintf("Warning: missing or outdated %s hook in %s -- run 'roborev init' to install", name, root))
 		} else if githook.HookBinaryStale(ctx, root, name, binaryPath) {
 			warnings = append(warnings, fmt.Sprintf("Warning: %s hook in %s points at a stale roborev binary -- run 'roborev init' to update it", name, root))
 		}

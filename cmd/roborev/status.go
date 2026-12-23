@@ -328,10 +328,6 @@ func statusCmd() *cobra.Command {
 				}
 				for _, name := range githook.HookNames[1:] {
 					if githook.NeedsUpgrade(cmd.Context(), root, name, githook.VersionMarker(name)) || githook.Missing(cmd.Context(), root, name) {
-						if githook.NonShellHook(cmd.Context(), root, name) {
-							fmt.Printf("\nWarning: %s is a non-shell hook -- add the roborev command to it manually\n", name)
-							continue
-						}
 						fmt.Printf("\nWarning: %s hook is missing or outdated -- run 'roborev init' to install\n", name)
 					}
 				}

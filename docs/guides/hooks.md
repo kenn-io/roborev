@@ -490,12 +490,6 @@ command = "case {verdict} in P) ~/hooks/on-pass.sh {job_id};; F) ~/hooks/on-fail
 In addition to review event hooks, roborev installs git hooks to integrate with
 your development workflow. These are managed automatically by `roborev init`.
 
-### Post-Applypatch Hook
-
-When you run `git am`, Git runs `post-applypatch` for each commit it creates.
-The hook calls `roborev post-commit` to queue a review. It skips commits that
-`git rebase --apply` replays.
-
 ### Post-Rewrite Hook
 
 The `post-rewrite` hook preserves review history when you rebase or amend

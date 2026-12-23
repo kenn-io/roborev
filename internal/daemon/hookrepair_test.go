@@ -205,7 +205,6 @@ func TestReadOnlyHookWarnings(t *testing.T) {
 		warnings := ReadOnlyHookWarnings(t.Context(), repo.Root, binary)
 		require.Len(t, warnings, 2)
 		assert.Contains(t, warnings[1], "post-applypatch")
-		assert.Contains(t, warnings[1], "'roborev post-commit' for post-applypatch")
 		assert.Contains(t, warnings[0], "post-rewrite")
 	})
 }

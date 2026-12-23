@@ -82,7 +82,7 @@ func checkDoctorRepo(env *doctorEnv) []doctorCheck {
 			out = append(out, doctorCheck{
 				ID: "repo.hooks", Category: "repo", Status: doctorWarn,
 				Summary: "git hooks need attention", Details: warnings,
-				Fix: daemon.HookFix,
+				Fix: "roborev init",
 			})
 		} else {
 			out = append(out, doctorCheck{

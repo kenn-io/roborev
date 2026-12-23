@@ -238,8 +238,6 @@ func TestSharedSkillsDirectory(t *testing.T) {
 			home := setupTestEnv(t)
 			dir := filepath.Join(home, ".claude", "skills")
 			require.NoError(t, os.MkdirAll(dir, 0o755))
-			_, err := Install(&mcp)
-			require.NoError(t, err)
 			codex := filepath.Join(home, ".codex")
 			require.NoError(t, os.MkdirAll(codex, 0o755))
 			if err := os.Symlink(dir, filepath.Join(codex, "skills")); err != nil {
@@ -273,14 +271,6 @@ func TestSharedSkillsDirectory(t *testing.T) {
 			data, err = os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, "edited", string(data))
-
-			require.NoError(t, os.Remove(filepath.Join(codex, "skills")))
-			results, err = Install(&mcp)
-			require.NoError(t, err)
-			assert.ElementsMatch(t, []string{"roborev-fix"}, findResultByAgent(t, results, AgentClaude).Kept)
-			status, ok := StatusForAgentMode(AgentClaude, &mcp)
-			require.True(t, ok)
-			assert.Equal(t, SkillCurrent, status.Skills["roborev-review"])
 		})
 	}
 	t.Run("Droid-Cursor", func(t *testing.T) {
