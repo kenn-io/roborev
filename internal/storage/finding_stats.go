@@ -287,11 +287,15 @@ func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy s
 	if err = applyFindingLabels(q, reviews, opts.AsOf, opts.Branch, &f.Rebuttals); err != nil {
 		return nil, err
 	}
-	for _, r := range reviews {
-		r.executions, err = findingReviewCosts(q, r, opts.AsOf)
-		if err != nil {
+	if err = applyFindingCosts(ctx, q, reviews, opts.AsOf); err != nil {
+		return nil, err
+	}
+	if groupBy == "arm" {
+		if err = applyFindingArmKeys(ctx, q, reviews); err != nil {
 			return nil, err
 		}
+	}
+	for _, r := range reviews {
 		if groupBy == "severity" {
 			seen := map[string]bool{}
 			for _, e := range r.evidence {
@@ -312,11 +316,6 @@ func findingStats(ctx context.Context, q querier, opts SummaryOptions, groupBy s
 					key = config.ReviewTypeDefault
 				}
 				r.keys = []string{key}
-			case "arm":
-				r.keys, err = findingArmKeys(q, r)
-				if err != nil {
-					return nil, err
-				}
 			}
 		}
 		r.localEvidence = append([]FindingEvidence(nil), r.evidence...)
@@ -463,61 +462,95 @@ func addDistinctFindingCost(c *CostAggregate, executions []findingExecutionCost,
 	}
 }
 
-func findingReviewCosts(q querier, r *findingReview, asOf time.Time) ([]findingExecutionCost, error) {
-	// Select retained parent/member executions through the parent cohort. This
-	// includes failed invoked and advisory members without charging rebuttal tasks.
-	where := "j.id=?"
-	args := []any{r.id}
-	if r.run != "" {
-		where = "(j.id=? OR (j.panel_run_uuid=? AND j.panel_role='member'))"
-		args = append(args, r.run)
+// applyFindingCosts attaches the retained parent and member executions of every
+// review. This includes failed invoked and advisory members without charging
+// rebuttal tasks. A review lists its own execution first, then its members in
+// panel order.
+func applyFindingCosts(ctx context.Context, q querier, reviews []*findingReview, asOf time.Time) error {
+	ids := make([]int64, len(reviews))
+	var runs []string
+	for i, r := range reviews {
+		ids[i] = r.id
+		if r.run != "" {
+			runs = append(runs, r.run)
+		}
 	}
-	rows, err := q.Query(`SELECT j.id,j.finished_at,
- CASE WHEN `+costComplete+` THEN 1 ELSE 0 END,
- CASE WHEN `+hasCost+` THEN json_extract(j.token_usage,'$.cost_usd') ELSE 0 END
- FROM review_jobs j WHERE `+where+` AND `+costEligible, args...)
+	parentList, err := json.Marshal(ids)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	runList, err := json.Marshal(runs)
+	if err != nil {
+		return err
+	}
+	const columns = `j.id,j.finished_at,
+ CASE WHEN ` + costComplete + ` THEN 1 ELSE 0 END,
+ CASE WHEN ` + hasCost + ` THEN json_extract(j.token_usage,'$.cost_usd') ELSE 0 END`
+	// findingReviewsQuery excludes members, so the two halves never overlap.
+	// The index hints keep the status index, which holds every finished job,
+	// from displacing the primary key and the panel index.
+	rows, err := q.QueryContext(ctx, `SELECT '' AS run,0 AS position,`+columns+`
+ FROM review_jobs j NOT INDEXED WHERE j.id IN (SELECT value FROM json_each(?)) AND `+costEligible+`
+ UNION ALL SELECT j.panel_run_uuid,j.panel_member_index,`+columns+`
+ FROM review_jobs j INDEXED BY idx_review_jobs_panel WHERE j.panel_run_uuid IN (SELECT value FROM json_each(?)) AND j.panel_role='member' AND `+costEligible+`
+ ORDER BY 1,2,3`, string(parentList), string(runList))
+	if err != nil {
+		return err
 	}
 	defer rows.Close()
-	var executions []findingExecutionCost
+	parents := map[int64]findingExecutionCost{}
+	members := map[string][]findingExecutionCost{}
 	for rows.Next() {
 		var execution findingExecutionCost
-		var finished string
-		if err = rows.Scan(&execution.id, &finished, &execution.cost.JobsWithCost, &execution.cost.TotalUSD); err != nil {
-			return nil, err
+		var run, finished string
+		var position sql.NullInt64
+		if err = rows.Scan(&run, &position, &execution.id, &finished, &execution.cost.JobsWithCost, &execution.cost.TotalUSD); err != nil {
+			return err
 		}
 		if parseSQLiteTime(finished).After(asOf) {
 			continue
 		}
 		execution.cost.JobsTotal = 1
-		executions = append(executions, execution)
+		if run == "" {
+			parents[execution.id] = execution
+		} else {
+			members[run] = append(members[run], execution)
+		}
 	}
-	return executions, rows.Err()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range reviews {
+		if parent, ok := parents[r.id]; ok {
+			r.executions = append(r.executions, parent)
+		}
+		r.executions = append(r.executions, members[r.run]...)
+	}
+	return nil
 }
 
-func findingArmKeys(q querier, r *findingReview) ([]string, error) {
-	kind, unit := ReviewUnitJob, r.uuid
-	if r.run != "" {
-		kind, unit = ReviewUnitPanel, r.run
-	}
-	rows, err := q.Query(`SELECT a.experiment_id,d.definition_hash,a.arm FROM experiment_assignments a JOIN experiment_definitions d ON d.experiment_id=a.experiment_id WHERE a.review_unit_kind=? AND a.review_unit_uuid=? ORDER BY a.experiment_id,d.definition_hash,a.arm`, kind, unit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var keys []string
-	for rows.Next() {
-		var id, hash, arm string
-		if err = rows.Scan(&id, &hash, &arm); err != nil {
-			return nil, err
+// applyFindingArmKeys sets each review's group keys to its experiment arms.
+func applyFindingArmKeys(ctx context.Context, q querier, reviews []*findingReview) error {
+	units := make([]experimentUnit, len(reviews))
+	for i, r := range reviews {
+		units[i] = experimentUnit{ReviewUnitJob, r.uuid}
+		if r.run != "" {
+			units[i] = experimentUnit{ReviewUnitPanel, r.run}
 		}
-		keys = append(keys, fmt.Sprintf("%s@%s/%s", id, hash, arm))
 	}
-	if len(keys) == 0 {
-		keys = []string{"unassigned"}
+	assignments, err := experimentAssignmentsByUnit(ctx, q, units)
+	if err != nil {
+		return err
 	}
-	return keys, rows.Err()
+	for i, r := range reviews {
+		for _, a := range assignments[units[i]] {
+			r.keys = append(r.keys, fmt.Sprintf("%s@%s/%s", a.ID, a.DefinitionHash, a.Arm))
+		}
+		if len(r.keys) == 0 {
+			r.keys = []string{"unassigned"}
+		}
+	}
+	return nil
 }
 
 // findingChronologyBefore compares at the precision both stored boundaries retain.

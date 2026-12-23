@@ -17,7 +17,10 @@ roborev job close 42
 `doctor` may start the MCP server and daemon it checks. `init` configures the
 repository and git hooks. Reviews run in the background; `wait` follows an
 existing job. `fix` runs an agent in the foreground, edits and commits code,
-and closes completed jobs. Re-review the resulting commit for fresh verification.
+and closes the job, unless a review of the fix commit can't be queued. If the
+agent changes nothing, the job stays open with a comment containing the agent's
+report, unless the agent reports that every finding is below the minimum
+severity. Re-review the resulting commit for fresh verification.
 Use `fix --list` to preview work, or `refine` for repeated review and fix cycles.
 
 Job IDs are positive integers scoped to the selected daemon. `show`, `wait`,

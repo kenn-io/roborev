@@ -843,6 +843,65 @@ func TestExportReviewsPanelSubagents(t *testing.T) {
 	}
 }
 
+// assignExperiment enrolls one review unit in the named experiment.
+func assignExperiment(t *testing.T, db *DB, kind string, unit uuid.UUID, id string) {
+	t.Helper()
+	require.NoError(t, insertExperimentAssignmentTx(t.Context(), db, kind, unit, &ExperimentAssignmentInput{
+		ExperimentID: id, DefinitionHash: "hash", DefinitionJSON: "{}", Arm: "experiment",
+		SubjectHash: "subject", EffectiveConfigHash: "config", EffectiveConfigJSON: "{}",
+	}, testUUID("machine"), time.Now()))
+}
+
+func experimentIDs(assignments []ExperimentAssignment) []string {
+	ids := []string{}
+	for _, assignment := range assignments {
+		ids = append(ids, assignment.ID)
+	}
+	return ids
+}
+
+func TestExportReviewsMatchesSubagentsAndExperimentsToEachReview(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	repo := createRepo(t, db, filepath.Join(t.TempDir(), "repo"))
+	first, second, empty := testUUID("run-first"), testUUID("run-second"), testUUID("run-empty")
+	seedPanelExportJob(t, db, repo.ID, first, "member", "first-b", 1, "codex", "", "2026-06-29 00:00:01", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, second, "member", "second-a", 0, "codex", "", "2026-06-29 00:00:01", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, first, "member", "first-a", 0, "codex", "", "2026-06-29 00:00:01", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, first, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:02", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, second, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:03", "No issues found.")
+	seedPanelExportJob(t, db, repo.ID, empty, "synthesis", "", 0, "codex", "", "2026-06-29 00:00:04", "No issues found.")
+	single := seedCompletedExportReview(t, db, repo.ID, "abcdef1", "2026-06-29 00:00:05", false)
+	seedCompletedExportReview(t, db, repo.ID, "abcdef2", "2026-06-29 00:00:06", false)
+	job, err := db.GetJobByID(single.JobID)
+	require.NoError(t, err)
+	assignExperiment(t, db, ReviewUnitPanel, first, "first-exp")
+	assignExperiment(t, db, ReviewUnitPanel, second, "second-exp")
+	assignExperiment(t, db, ReviewUnitJob, *job.UUID, "single-exp")
+
+	// Every page, truncated or not, must release its connection before it
+	// reads anything else.
+	db.SetMaxOpenConns(1)
+	page, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 3})
+	require.NoError(t, err)
+	require.True(t, page.Truncated)
+	rest, err := db.ExportReviews(ExportReviewsOptions{Profile: ExportProfileContent, Limit: 3, Cursor: *page.NextCursor})
+	require.NoError(t, err)
+	require.False(t, rest.Truncated)
+	members, ids := [][]string{}, [][]string{}
+	for _, review := range slices.Concat(page.Reviews, rest.Reviews) {
+		require.NotNil(t, review.Subagents)
+		names := []string{}
+		for _, subagent := range review.Subagents {
+			names = append(names, subagent.Name)
+		}
+		members = append(members, names)
+		ids = append(ids, experimentIDs(review.Experiments))
+	}
+	assert.Equal(t, [][]string{{"first-a", "first-b"}, {"second-a"}, {}, {}, {}}, members)
+	assert.Equal(t, [][]string{{"first-exp"}, {"second-exp"}, {}, {"single-exp"}, {}}, ids)
+}
+
 func FuzzExportSubagentNonVoting(f *testing.F) {
 	f.Add("security", false)
 	f.Add("advisory", true)
@@ -859,10 +918,10 @@ func FuzzExportSubagentNonVoting(f *testing.F) {
 		member := seedPanelExportJob(t, db, repo.ID, panelRun, "member", name, 0, "codex", "", "2026-06-29 00:00:01", "No issues found.")
 		_, err := db.Exec(`UPDATE review_jobs SET non_voting = ? WHERE id = ?`, nonVoting, member.JobID)
 		require.NoError(t, err)
-		subagents, err := db.exportSubagents(panelRun, ExportProfileMetadata)
+		subagents, err := db.exportSubagents(t.Context(), []uuid.UUID{panelRun}, ExportProfileMetadata)
 		require.NoError(t, err)
-		require.Len(t, subagents, 1)
-		encoded, err := jsonv2.Marshal(subagents[0])
+		require.Len(t, subagents[panelRun], 1)
+		encoded, err := jsonv2.Marshal(subagents[panelRun][0])
 		require.NoError(t, err)
 		var wire struct {
 			Name      string `json:"name"`

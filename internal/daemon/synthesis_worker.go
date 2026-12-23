@@ -498,7 +498,7 @@ func (wp *WorkerPool) completeSynthesisLocked(
 	if verdict == storage.VerdictUnknown && len(res.review.StructuredOutput) == 0 {
 		verdict = storage.ParseVerdict(output)
 	}
-	wp.autoClosePassingReview(workerID, job, verdict)
+	closed := wp.autoClosePassingReview(workerID, job, verdict)
 
 	log.Printf("[%s] Completed synthesis job %d %s panel=%s",
 		workerID, job.ID, job.RepoName, job.PanelName)
@@ -508,7 +508,7 @@ func (wp *WorkerPool) completeSynthesisLocked(
 	event.Verdict = string(verdict)
 	event.Findings = output
 	event.WorktreePath = wp.synthesisEventWorktreePath(job)
-	wp.broadcaster.Broadcast(event)
+	wp.broadcastReviewCompletion(job, event, closed)
 }
 
 // synthesisEventWorktreePath reports the caller's checkout with a combined

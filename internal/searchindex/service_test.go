@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"html"
 	"strings"
 	"sync"
 	"testing"
@@ -141,10 +140,10 @@ func TestServiceSemanticUsesCosineFloorAndVersionedChunkExcerpt(t *testing.T) {
 	assert.LessOrEqual(t, utf8.RuneCountInString(hit.Excerpt), excerptRuneLimit)
 }
 
-func TestServiceLexicalExcerptIsEscapedSanitizedAndRuneBounded(t *testing.T) {
+func TestServiceLexicalExcerptIsPlainSanitizedAndRuneBounded(t *testing.T) {
 	ctx := t.Context()
 	index := openGenerationTestIndex(t)
-	output := "<script>alert(1)</script> needle \x1b[31mcolored\x1b[0m \x02 " + strings.Repeat("tail ", 300)
+	output := `if a < b && name != "x" needle` + " \x1b[31mcolored\x1b[0m \x02 " + strings.Repeat("tail ", 300)
 	doc := queryTestDocument(1, "group", output, queryDocOptions{})
 	_, err := index.RefreshMirrorPage(ctx, []searchdoc.Document{doc}, nil)
 	require.NoError(t, err)
@@ -155,60 +154,15 @@ func TestServiceLexicalExcerptIsEscapedSanitizedAndRuneBounded(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Hits, 1)
 	excerpt := result.Hits[0].Excerpt
-	assert.NotContains(t, excerpt, "<script>")
-	assert.Contains(t, excerpt, "&lt;script&gt;")
+	assert.Contains(t, excerpt, `if a < b && name != "x" needle`)
 	assert.NotContains(t, excerpt, "\x1b")
 	assert.NotContains(t, excerpt, "\x02")
-	assert.LessOrEqual(t, lexicalExcerptContentRunes(excerpt), excerptRuneLimit)
+	assert.LessOrEqual(t, utf8.RuneCountInString(excerpt), excerptRuneLimit)
 }
 
-func TestSanitizeLexicalExcerptTruncatesContentBeforeExpandingMarkers(t *testing.T) {
-	tests := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{
-			name: "match ending at content boundary",
-			raw:  strings.Repeat("a", 599) + "\ue000b\ue001tail",
-			want: strings.Repeat("a", 599) + "<mark>b</mark>",
-		},
-		{
-			name: "content boundary inside match",
-			raw:  "\ue000" + strings.Repeat("界", 601) + "\ue001",
-			want: "<mark>" + strings.Repeat("界", 600) + "</mark>",
-		},
-		{
-			name: "controls ANSI and HTML remain sanitized",
-			raw:  "\ue000" + strings.Repeat("x", 590) + "\x1b[31m<script>\x02\ue001tail",
-			want: "<mark>" + strings.Repeat("x", 590) + "&lt;script&gt;</mark>ta",
-		},
-		{
-			name: "unbalanced private markers are normalized",
-			raw:  "\ue001x\ue000" + strings.Repeat("y", 700),
-			want: "x<mark>" + strings.Repeat("y", 599) + "</mark>",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			excerpt := sanitizeLexicalExcerpt(tc.raw)
-			assert.Equal(t, tc.want, excerpt)
-			assert.Equal(t, excerptRuneLimit, lexicalExcerptContentRunes(excerpt))
-			assert.Equal(t, strings.Count(excerpt, "<mark>"), strings.Count(excerpt, "</mark>"))
-			assert.NotContains(t, excerpt, "\ue000")
-			assert.NotContains(t, excerpt, "\ue001")
-			assert.NotContains(t, excerpt, "\x1b")
-			assert.NotContains(t, excerpt, "\x02")
-			assert.NotContains(t, excerpt, "<script>")
-		})
-	}
-}
-
-func lexicalExcerptContentRunes(excerpt string) int {
-	withoutMarkers := strings.ReplaceAll(excerpt, "<mark>", "")
-	withoutMarkers = strings.ReplaceAll(withoutMarkers, "</mark>", "")
-	return utf8.RuneCountInString(html.UnescapeString(withoutMarkers))
+func TestSanitizePlainExcerptTruncatesByRune(t *testing.T) {
+	want := strings.Repeat("界", excerptRuneLimit)
+	assert.Equal(t, want, sanitizePlainExcerpt("\x1b[31m"+want+"tail"))
 }
 
 func TestServiceHybridGroupsPanelMembersBeforeFusionAndFiltersMembers(t *testing.T) {
@@ -682,7 +636,7 @@ func TestServiceHybridBreaksEqualFusedScoresByRecencyAndLoadsThePageOnce(t *test
 	assert.Equal(t, older.Source.ReviewID, result.Hits[1].ReviewID)
 	assert.Equal(t, []string{MatchLexical}, result.Hits[1].MatchedIn)
 	assert.InDelta(t, result.Hits[0].Score, result.Hits[1].Score, 1e-15)
-	assert.Contains(t, result.Hits[1].Excerpt, "<mark>needle</mark>")
+	assert.Contains(t, result.Hits[1].Excerpt, "lexical needle only")
 	assert.Equal(t, 1, store.lookups, "one canonical query loads the whole page")
 }
 

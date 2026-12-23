@@ -474,6 +474,21 @@ func TestBeadsCommand(t *testing.T) {
 	assert.Contains(t, cmd, "roborev fix 7")
 }
 
+func TestBeadsCommandPanelRange(t *testing.T) {
+	for _, event := range []Event{
+		{Type: "review.completed", Verdict: "F", SHA: "123456789..abcdef123"},
+		{Type: "review.failed", SHA: "123456789...abcdef123"},
+	} {
+		t.Run(event.Type, func(t *testing.T) {
+			event.PanelRole = storage.PanelRoleMember
+			assert.Empty(t, beadsCommand(event))
+
+			event.PanelRole = storage.PanelRoleSynthesis
+			assert.Contains(t, beadsCommand(event), "(abcdef1)")
+		})
+	}
+}
+
 func TestBeadsCommandShortSHA(t *testing.T) {
 	event := Event{
 		Type:     "review.failed",

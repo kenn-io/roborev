@@ -2105,3 +2105,80 @@ func TestCIReviewPostsBeforeFailing(t *testing.T) {
 		})
 	}
 }
+
+func TestCIReviewBackupAgent(t *testing.T) {
+	kiro, err := agent.Get("kiro")
+	require.NoError(t, err)
+	t.Cleanup(func() { agent.Register(kiro) })
+	agent.Register(&agent.FakeAgent{NameStr: "kiro", ReviewFn: agent.NewTestAgent().Review})
+	clearForgeCIEnv(t)
+	dir := testenv.SetDataDir(t)
+	t.Chdir(testutil.NewTestRepoWithCommit(t).Path())
+	for _, name := range []string{"test", "kiro"} {
+		cfg := fmt.Sprintf("[ci]\nsynthesis_backup_agent = \" %s \"\n", name)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0o600))
+		cmd := ciCmd()
+		cmd.SetArgs([]string{"review", "--ref", "HEAD", "--agent", "test", "--review-types", "default,security", "--synthesis-agent", "missing-synth"})
+		output := captureOutput(t, cmd.Execute)
+		if name == "kiro" {
+			assert.Contains(t, output, "Synthesis unavailable")
+			continue
+		}
+		assert.Contains(t, output, "Test review output")
+		assert.NotContains(t, output, "Synthesis unavailable")
+	}
+}
+
+func TestCIReviewRepoMatrix(t *testing.T) {
+	clearForgeCIEnv(t)
+	testenv.SetDataDir(t)
+	repo := testutil.NewTestRepoWithCommit(t)
+	t.Chdir(repo.Path())
+	for _, reviews := range []string{`test = ["default", "security"]`, ""} {
+		repo.CommitFile(".roborev.toml", "[ci]\nagents = [\"test\"]\n[ci.reviews]\n"+reviews+"\n", "configure reviews")
+		repo.CommitFile("example.go", "package example\n// "+reviews+"\n", "review change")
+		cmd := ciCmd()
+		cmd.SetArgs([]string{"review", "--ref", "HEAD", "--synthesis-agent", "missing-synth"})
+		var err error
+		output := captureOutput(t, func() error { err = cmd.Execute(); return err })
+		require.NoError(t, err)
+		if reviews == "" {
+			assert.Equal(t, "roborev: skipped: [ci.reviews] lists no reviews", strings.TrimSpace(output))
+		} else {
+			assert.Equal(t, 2, strings.Count(output, "Test review output"))
+		}
+	}
+}
+
+func TestCIReviewMatrixFlags(t *testing.T) {
+	type pair = config.AgentReviewType
+	cfg := &config.Config{CI: config.CIConfig{Agents: []string{"droid"}, Reviews: map[string][]string{
+		"claude-code": {"design"}, "droid": {"default", "security"},
+	}}}
+	for _, tc := range []struct {
+		agents, types string
+		want          []pair
+	}{
+		{"", "", []pair{{Agent: "claude-code", ReviewType: "design"}, {Agent: "droid", ReviewType: "default"}, {Agent: "droid", ReviewType: "security"}}},
+		{"claude", "", []pair{{Agent: "claude", ReviewType: "design"}}},
+		{"test,test", "", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "test", ReviewType: "default"}, {Agent: "test", ReviewType: "security"}}},
+		{"", "review", []pair{{Agent: "droid", ReviewType: "default"}}},
+		{"droid", "", []pair{{Agent: "droid", ReviewType: "default"}, {Agent: "droid", ReviewType: "security"}}},
+		{"test,droid", "design", []pair{{Agent: "test", ReviewType: "design"}, {Agent: "droid", ReviewType: "design"}}},
+	} {
+		got, err := ciReviewMatrix(ciReviewOpts{agents: tc.agents, reviewTypes: tc.types}, nil, nil, cfg)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got)
+	}
+	cfg.CI.Reviews["claude"] = []string{"design"}
+	got, err := ciReviewMatrix(ciReviewOpts{agents: "claude"}, nil, nil, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []pair{{Agent: "claude", ReviewType: "design"}}, got)
+	got, err = ciReviewMatrix(ciReviewOpts{}, nil, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []pair{{ReviewType: "security"}}, got)
+	for _, opts := range []ciReviewOpts{{agents: ","}, {reviewTypes: ","}} {
+		_, err := ciReviewMatrix(opts, nil, nil, cfg)
+		require.Error(t, err)
+	}
+}
