@@ -65,6 +65,15 @@ var schemaMigrations = []schemaMigration{
 	{25, "rubric digest", migrateRubricDigest},
 	{26, "job sort keys", migrateJobSortKeys},
 	{27, "local kata publication state", migrateKataPublication},
+	{28, "pending experiment assignments index", migratePendingExperimentAssignmentsIndex},
+}
+
+func migratePendingExperimentAssignmentsIndex(ctx context.Context, db *DB) error {
+	// The columns after source_machine_id match the push query's ORDER BY.
+	_, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_experiment_assignments_sync_pending
+		ON experiment_assignments(source_machine_id, assigned_at, review_unit_kind, review_unit_uuid, experiment_id)
+		WHERE synced_at IS NULL`)
+	return err
 }
 
 func migrateResumeTokenCostLookups(ctx context.Context, db *DB) error {

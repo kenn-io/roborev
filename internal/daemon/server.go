@@ -2974,6 +2974,10 @@ func (s *Server) humaCloseReview(
 		)
 	}
 
+	// Let completion publish any automatic close before a manual reopen.
+	s.workerPool.attemptTransitionsMu.Lock()
+	defer s.workerPool.attemptTransitionsMu.Unlock()
+
 	job, jobErr := s.db.GetJobByIDContext(ctx, input.Body.JobID)
 	if jobErr != nil && !errors.Is(jobErr, sql.ErrNoRows) {
 		return nil, huma.Error500InternalServerError(

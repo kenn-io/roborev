@@ -259,6 +259,7 @@ export * from "./startPanelSynthesisInputBody";
 export * from "./streamEventsParams";
 export * from "./structuredReviewCheck";
 export * from "./structuredReviewCheckedFinding";
+export * from "./structuredReviewCheckedFindingLabelsItem";
 export * from "./structuredReviewCheckVerdict";
 export * from "./structuredReviewDocument";
 export * from "./structuredReviewFinding";

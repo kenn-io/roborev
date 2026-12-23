@@ -1196,18 +1196,8 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 
-	assignments, err := w.db.GetExperimentAssignmentsToSync(machineID)
-	if err != nil {
-		return stats, fmt.Errorf("get experiment assignments to sync: %w", err)
-	}
-	for _, assignment := range assignments {
-		if err := pool.UpsertExperimentAssignment(ctx, assignment); err != nil {
-			return stats, fmt.Errorf("push experiment assignment %s/%s: %w",
-				assignment.ReviewUnitKind, assignment.ReviewUnitUUID, &syncSourceError{err})
-		}
-		if err := w.db.MarkExperimentAssignmentSynced(assignment); err != nil {
-			return stats, fmt.Errorf("mark experiment assignment synced: %w", err)
-		}
+	if err := w.pushExperimentAssignments(ctx, pool, machineID); err != nil {
+		return stats, err
 	}
 
 	// Push reviews - batch operation
@@ -1303,6 +1293,32 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	return stats, nil
+}
+
+// pushExperimentAssignments uploads every unsynced assignment, oldest first,
+// and stops at the first one PostgreSQL refuses.
+func (w *SyncWorker) pushExperimentAssignments(ctx context.Context, pool *PgPool, machineID uuid.UUID) error {
+	for {
+		assignments, err := w.db.GetExperimentAssignmentsToSync(ctx, machineID, syncBatchSize)
+		if err != nil {
+			return fmt.Errorf("get experiment assignments to sync: %w", err)
+		}
+		stored, pushErr := pool.UpsertExperimentAssignments(ctx, assignments)
+		// Record committed rows even when the pass deadline has just expired.
+		marked, err := w.db.MarkExperimentAssignmentsSynced(context.WithoutCancel(ctx), assignments[:stored])
+		if err != nil {
+			return fmt.Errorf("mark experiment assignments synced: %w", err)
+		}
+		if pushErr != nil {
+			refused := assignments[stored]
+			return fmt.Errorf("push experiment assignment %s/%s: %w",
+				refused.ReviewUnitKind, refused.ReviewUnitUUID, &syncSourceError{pushErr})
+		}
+		// A full page with nothing marked would be read again forever.
+		if len(assignments) < syncBatchSize || marked == 0 {
+			return nil
+		}
+	}
 }
 
 func uploadFailureMessage(err error) string {

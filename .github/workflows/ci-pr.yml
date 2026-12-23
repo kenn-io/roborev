@@ -24,3 +24,34 @@ jobs:
         env:
           RESULT: ${{ needs.run.result }}
         run: test "$RESULT" = success
+
+      # A skipped job does not fail the CI run, so check that only jobs meant to
+      # be skipped were. These rules must match the conditions in ci.yml.
+      - name: Require every expected job
+        env:
+          JOBS: ${{ needs.run.outputs.jobs }}
+        run: |
+          jq -nre '
+            (env.JOBS | fromjson) as $jobs |
+            $jobs["go-changes"].outputs as $changes |
+            (env.GITHUB_EVENT_NAME == "merge_group") as $queue |
+            [
+              "go-changes",
+              if $changes.changed == "true" then
+                "api", "api-breaking", if $queue then empty else "test-fast" end
+              else empty end,
+              if $changes.full == "true" then
+                "test", "coverage", if $queue then empty else "daemon-race" end
+              else empty end,
+              if $changes.platforms == "true" and ($queue | not) then "test-platforms" else empty end,
+              if $changes.postgres == "true" then "integration" else empty end,
+              if $changes.lint == "true" then "lint" else empty end,
+              if $changes.web == "true" then "web" else empty end,
+              if $queue then empty else
+                if $changes.image == "true" then "release-image" else empty end,
+                if $changes["release-commands"] == "true" then "release-commands" else empty end
+              end
+            ] |
+            map("\(.): \($jobs[.].result // "missing")") as $results |
+            ($results[], ($results | all(endswith(": success"))))
+          '

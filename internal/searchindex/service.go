@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"html"
 	"slices"
 	"strings"
 	"time"
@@ -709,7 +708,7 @@ func searchHit(
 	}
 	switch excerpt, lexical := group.LexicalExcerpts[member.DocKey]; {
 	case lexical && excerpt != "":
-		hit.Excerpt = sanitizeLexicalExcerpt(excerpt)
+		hit.Excerpt = sanitizePlainExcerpt(excerpt)
 	case member.Semantic:
 		chunks := vector.Split(contents[member.DocKey], vector.SplitOptions{
 			MaxRunes: searchChunkRunes, Overlap: searchChunkOverlap,
@@ -718,7 +717,7 @@ func searchHit(
 			hit.Excerpt = sanitizePlainExcerpt(chunks[member.ChunkIndex].Text)
 		}
 	default:
-		hit.Excerpt = sanitizeLexicalExcerpt(member.Excerpt)
+		hit.Excerpt = sanitizePlainExcerpt(member.Excerpt)
 	}
 	return hit
 }
@@ -751,51 +750,6 @@ func semanticCeilingReached(probeScore float32, hasProbe bool) bool {
 
 func semanticPageBounded(resultCount, requestedLimit int, ceilingReached bool) bool {
 	return resultCount < requestedLimit && ceilingReached
-}
-
-func sanitizeLexicalExcerpt(value string) string {
-	value = sanitizeControls(value)
-	value = truncateMarkedExcerpt(value, excerptRuneLimit)
-	value = html.EscapeString(value)
-	value = strings.ReplaceAll(value, "\ue000", "<mark>")
-	value = strings.ReplaceAll(value, "\ue001", "</mark>")
-	return value
-}
-
-func truncateMarkedExcerpt(value string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	var result strings.Builder
-	contentRunes := 0
-	marked := false
-	for _, current := range value {
-		switch current {
-		case '\ue000':
-			if contentRunes < limit && !marked {
-				result.WriteRune(current)
-				marked = true
-			}
-		case '\ue001':
-			if marked {
-				result.WriteRune(current)
-				marked = false
-			}
-		default:
-			if contentRunes == limit {
-				if marked {
-					result.WriteRune('\ue001')
-				}
-				return result.String()
-			}
-			result.WriteRune(current)
-			contentRunes++
-		}
-	}
-	if marked {
-		result.WriteRune('\ue001')
-	}
-	return result.String()
 }
 
 func sanitizePlainExcerpt(value string) string {

@@ -102,10 +102,9 @@ roborev job comment --job 42 "Fixed and verified the findings"
 roborev job close 42
 ```
 
-`fix` runs a foreground agent that can edit and commit code and closes completed
-jobs automatically. Re-review the resulting commit for fresh verification.
-`fix --list` previews work, and `refine` automates repeated review and fix
-cycles.
+`fix` runs a foreground agent that can edit and commit code and requests a
+review of the fix commit. `fix --list` previews work, and `refine` automates
+repeated review and fix cycles.
 
 ### IDs, repositories and servers
 
@@ -194,6 +193,13 @@ the [README](https://github.com/kenn-io/roborev#environment-variables) lists
 specialized hook and sync overrides.
 
 ## Essentials
+
+If the repository already has a `post-commit` hook, `roborev init` adds its
+review command only when the hook is a shell script. Make a hook in another
+language, such as Python or Node, run `roborev post-commit` itself. On macOS and
+Linux, Git skips a hook that isn't executable, so run `chmod +rx` on it. Run
+`roborev doctor` to check whether Git can run the hook and whether it calls
+roborev.
 
 ```bash
 roborev init --agent codex    # Initialize repo + daemon + hook
@@ -634,6 +640,7 @@ Each entry in `check.findings` has these members:
 | `outcome` | string | `kept` when the finding stayed in the review. `dropped` when the checker refuted it and roborev removed it from `findings`. On a compact review, `dropped` covers fixed, false-positive and duplicate findings |
 | `finding` | object | The finding as the checker received it, in the same form as a member of `findings` |
 | `verdicts` | array | Every verdict the checker returned for this finding. Each has `keep` (boolean), `evidence` (the command it ran and its output, or what refutes the finding), and `reason` (one sentence). A member the checker left blank is omitted. A compact review has one verdict per finding, whose `evidence` holds one `file:start-end: quote` line per accepted reference, or `duplicate of Fn` |
+| `labels` | array | Only on kept findings that [CI labeling](/docs/integrations/github/#labeling-checked-findings) classified. Every label returned for this finding, each with `label` (`real`, `nit`, `unlikely`, or `wrong`) and `reason` |
 
 With the CI checker, a finding drops only when exactly one verdict has `keep`
 set to `false` and both `evidence` and `reason` set. Every other finding is
@@ -1019,6 +1026,26 @@ See: [Auto-Fix Agentic Loop with Refine](/docs/guides/auto-fixing/)
 
 ## Fixing Reviews
 
+`roborev fix` queues a review of the fix commit if it doesn't already have one.
+If your hook batches commits, waits for a quiet period, or reviews whole
+branches, the fix commit gets its own review in addition to the hook's review.
+
+`roborev fix` closes a review after the agent makes changes for it. If the agent
+changes nothing, the review stays open with a comment containing the agent's
+report, unless the agent reports that every finding is below the minimum
+severity. A commit, a change to a tracked file (even one with uncommitted
+edits), or adding or removing an untracked file that Git doesn't ignore counts
+as a change. Edits to existing untracked files count, too.
+
+With `--batch` or `--batch-size`, each batch closes or stays open as a whole. If
+the agent changes anything, roborev closes every review in that batch, including
+ones whose findings the agent skipped.
+
+If `fix` can't queue a review of the fix commit, it leaves the original reviews
+open and comments on each with the commit ID. If the fix commit is excluded from
+reviews, or reviews are paused for the repository, no review is queued and the
+original reviews still close.
+
 ```bash
 roborev fix                        # Fix all open reviews on this branch
 roborev fix 123                    # Fix a specific review by job ID
@@ -1052,7 +1079,7 @@ roborev fix --min-severity medium  # Skip low-severity findings
 | `--batch-size <n>` | Pack up to N reviews into each agent invocation, bounded by `max_prompt_size`. Multiple invocations are issued when more than N reviews are open. Mutually exclusive with `--batch` and `--list`. |
 | `--resume` | Reuse the agent's session ID across calls within a single fix run so chained fixes build on prior context |
 | `--resume-session <id>` | Start fixing in an existing agent session and reuse it across calls |
-| `--list` | List open reviews with details (job ID, ref, branch, agent, verdict) without running any fixes |
+| `--list` | List open reviews with details (job ID, ref or analysis type and files, branch, agent, verdict) without running any fixes |
 | `--newest-first` | Process jobs newest first instead of oldest first |
 | `--min-severity <level>` | Only fix findings at or above this severity (`low`/`medium`/`high`/`critical`) |
 
@@ -1853,6 +1880,9 @@ roborev analyze refactor --branch=feature-xyz      # Analyze a specific branch
 roborev analyze security ./...                     # Security-focused analysis
 roborev analyze --list                             # List analysis types
 ```
+
+With `--fix`, the analysis job closes when roborev detects changes and stays
+open otherwise.
 
 | Flag | Description |
 |------|-------------|

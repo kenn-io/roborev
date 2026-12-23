@@ -189,7 +189,7 @@ func (hr *HookRunner) handleEvent(event Event) {
 			continue
 		}
 
-		if event.PanelFailureSummary && hook.Type != "kata" {
+		if event.PanelFailureSummary && hook.Type != "kata" && hook.Type != "beads" {
 			continue
 		}
 
@@ -379,26 +379,22 @@ func resolveCommand(hook config.HookConfig, event Event) string {
 
 // beadsCommand generates a bd create command for the beads built-in hook.
 func beadsCommand(event Event) string {
+	if !shouldFileIssue(event) {
+		return ""
+	}
 	repoName := event.RepoName
 	if repoName == "" {
 		repoName = filepath.Base(event.Repo)
 	}
 
-	shortSHA := gitpkg.ShortSHA(event.SHA)
+	shortSHA := gitpkg.ShortSHA(reviewedHead(event.SHA))
 
-	switch event.Type {
-	case "review.failed":
+	if event.Type == "review.failed" {
 		title := fmt.Sprintf("Review failed for %s (%s): run roborev show %d", repoName, shortSHA, event.JobID)
 		return fmt.Sprintf("bd create %s -p 1", ShellEscape(title))
-	case "review.completed":
-		if event.Verdict == "F" {
-			title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / one-shot fix with roborev fix %d", repoName, shortSHA, event.JobID, event.JobID)
-			return fmt.Sprintf("bd create %s -p 2", ShellEscape(title))
-		}
-		return "" // No issue for passing reviews
-	default:
-		return ""
 	}
+	title := fmt.Sprintf("Review findings for %s (%s): roborev show %d / one-shot fix with roborev fix %d", repoName, shortSHA, event.JobID, event.JobID)
+	return fmt.Sprintf("bd create %s -p 2", ShellEscape(title))
 }
 
 // interpolate replaces {var} template variables in a command string.
@@ -596,9 +592,9 @@ type kataCommit struct {
 	RepoIdentity string
 }
 
-// kataEventFiles reports whether an event should open an issue: a failed
+// shouldFileIssue reports whether an event should open an issue: a failed
 // review, or a completed review with findings.
-func kataEventFiles(event Event) bool {
+func shouldFileIssue(event Event) bool {
 	// The synthesis review carries the panel's result; filing for each member
 	// too would open duplicate issues for the same findings.
 	if event.PanelRole == storage.PanelRoleMember {
@@ -616,7 +612,7 @@ func kataEventFiles(event Event) bool {
 // kataCreateRequest builds the kata issue for an event, or ok=false when no
 // issue should be filed (e.g. a passing review).
 func kataCreateRequest(hook config.HookConfig, event Event, commit kataCommit) (kata.CreateReq, bool) {
-	if !kataEventFiles(event) {
+	if !shouldFileIssue(event) {
 		return kata.CreateReq{}, false
 	}
 	repoName := event.RepoName
@@ -741,7 +737,7 @@ func lookupKataCommit(ctx context.Context, workdir string, event Event) kataComm
 	if workdir == "" || !gitpkg.LooksLikeSHA(commit.SHA) {
 		return commit
 	}
-	if out, err := gitOutput(ctx, workdir, "log", "-1", "--format=%H%x00%s", commit.SHA, "--"); err == nil {
+	if out, err := gitOutput(ctx, workdir, "log", "-1", "--encoding=UTF-8", "--format=%H%x00%s", commit.SHA, "--"); err == nil {
 		if sha, subject, ok := strings.Cut(strings.TrimSpace(string(out)), "\x00"); ok {
 			commit.SHA, commit.Subject = sha, subject
 		}
@@ -819,7 +815,7 @@ func (hr *HookRunner) defaultKataClient(workdir string) kata.Client {
 // visibly because the hook is explicitly configured.
 func (hr *HookRunner) runKataHook(hook config.HookConfig, event Event, workdir string) {
 	defer hr.wg.Done()
-	if !kataEventFiles(event) {
+	if !shouldFileIssue(event) {
 		return
 	}
 
