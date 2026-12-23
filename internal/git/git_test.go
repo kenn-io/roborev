@@ -1853,23 +1853,37 @@ func TestIsWorkingTreeClean(t *testing.T) {
 
 		require.False(t, IsWorkingTreeClean(repo.Dir), "expected untracked file to make tree dirty")
 	})
+
+	t.Run("untracked file still detected when showUntrackedFiles is no", func(t *testing.T) {
+		repo := NewTestRepoWithCommit(t)
+		repo.Run("config", "status.showUntrackedFiles", "no")
+
+		repo.WriteFile("untracked.txt", "untracked")
+
+		require.False(t, IsWorkingTreeClean(repo.Dir), "expected untracked file to override status.showUntrackedFiles=no")
+	})
 }
 
-func TestResetWorkingTree(t *testing.T) {
+func TestCheckoutBranchRefusesToOverwriteIgnoredFile(t *testing.T) {
 	repo := NewTestRepoWithCommit(t)
-	repo.WriteFile("staged.txt", "staged")
-	repo.Run("add", ".")
-	repo.WriteFile("initial.txt", "modified")
-	repo.WriteFile("untracked.txt", "untracked")
+	repo.Run("branch", "-M", "main")
+	repo.WriteFile(".gitignore", "local.env\n")
+	repo.Run("add", ".gitignore")
+	repo.Run("commit", "-m", "ignore local.env")
 
-	require.NoError(t, ResetWorkingTree(repo.Dir))
+	repo.Run("checkout", "-b", "tracks-env")
+	repo.WriteFile("local.env", "TRACKED=1\n")
+	repo.Run("add", "-f", "local.env")
+	repo.Run("commit", "-m", "track local.env")
 
-	assert.True(t, IsWorkingTreeClean(repo.Dir))
-	content, err := os.ReadFile(filepath.Join(repo.Dir, "initial.txt"))
-	require.NoError(t, err)
-	assert.Equal(t, "initial content", string(content))
-	assert.NoFileExists(t, filepath.Join(repo.Dir, "staged.txt"))
-	assert.NoFileExists(t, filepath.Join(repo.Dir, "untracked.txt"))
+	repo.Run("checkout", "main")
+	repo.WriteFile("local.env", "SECRET=keep\n")
+
+	err := CheckoutBranch(repo.Dir, "tracks-env")
+	require.Error(t, err)
+	content, readErr := os.ReadFile(filepath.Join(repo.Dir, "local.env"))
+	require.NoError(t, readErr)
+	assert.Equal(t, "SECRET=keep\n", string(content))
 }
 
 func TestUpstreamIsTrunk(t *testing.T) {

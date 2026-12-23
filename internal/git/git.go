@@ -2829,7 +2829,7 @@ func IsUnsupportedCommitTrailerError(stderr string) bool {
 
 // IsWorkingTreeClean returns true if the working tree has no uncommitted or untracked changes
 func IsWorkingTreeClean(repoPath string) bool {
-	cmd := newGitCmd("-C", repoPath, "status", "--porcelain")
+	cmd := newGitCmd("-C", repoPath, "status", "--porcelain", "--untracked-files=normal")
 	output, err := cmd.Output()
 	if err != nil {
 		return false // Assume dirty if we can't check
@@ -2837,9 +2837,10 @@ func IsWorkingTreeClean(repoPath string) bool {
 	return len(strings.TrimSpace(string(output))) == 0
 }
 
-// CheckoutBranch switches to the given branch in the repository.
+// CheckoutBranch switches to the given branch in the repository without
+// overwriting ignored files.
 func CheckoutBranch(repoPath, branch string) error {
-	cmd := newGitCmd("checkout", branch)
+	cmd := newGitCmd("checkout", "--no-overwrite-ignore", branch)
 	cmd.Dir = repoPath
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -2848,21 +2849,6 @@ func CheckoutBranch(repoPath, branch string) error {
 			"git checkout %s: %w: %s",
 			branch, err, stderr.String(),
 		)
-	}
-	return nil
-}
-
-// ResetWorkingTree discards all uncommitted changes (staged and unstaged)
-func ResetWorkingTree(repoPath string) error {
-	// Reset staged changes
-	resetCmd := newGitCmd("-C", repoPath, "reset", "--hard", "HEAD")
-	if _, err := gitOutput(resetCmd); err != nil {
-		return fmt.Errorf("git reset --hard: %w", err)
-	}
-	// Clean untracked files
-	cleanCmd := newGitCmd("-C", repoPath, "clean", "-fd")
-	if _, err := gitOutput(cleanCmd); err != nil {
-		return fmt.Errorf("git clean: %w", err)
 	}
 	return nil
 }
