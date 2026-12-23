@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kit/secretref"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/review/autotype"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -795,7 +796,6 @@ func TestSetConfigKeyWritesComments(t *testing.T) {
 			want: []string{
 				"# Default agent when no workflow-specific agent is set.\n",
 				"default_agent = 'codex'",
-				"# Hide closed reviews by default in the TUI queue.\n",
 			},
 		},
 	} {
@@ -1021,7 +1021,7 @@ func TestGetBudgetPriceRequiresConfiguredEntry(t *testing.T) {
 		got, err := getValueForScope(t.Context(), env.Resolver, "budget.agent_costs.codex", scope)
 		require.NoError(t, err)
 		assert.Equal(t, "12", got)
-		for _, key := range []string{"budget.agent_costs.gemini", "budget.agent_costs.acp.reviewer"} {
+		for _, key := range []string{"budget.agent_costs.Codex", "budget.agent_costs.gemini", "budget.agent_costs.acp.reviewer"} {
 			_, err := getValueForScope(t.Context(), env.Resolver, key, scope)
 			require.ErrorContains(t, err, `key "`+key+`" is not set in global config`)
 		}
@@ -1248,4 +1248,122 @@ reuse_review_session = true`
 	})
 	_, err = getValueForScope(t.Context(), env.Resolver, "default_agent", scopeMerged)
 	require.NoError(t, err)
+}
+
+func TestSetConfigKeyPreservesRepoTOML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	const rest = ` # keep
+[auto_design_review]
+enabled = true
+trigger_paths = []
+[future]
+custom = "keep"
+`
+	require.NoError(t, os.WriteFile(path, []byte("agent = 'codex'"+rest), 0o644))
+	require.NoError(t, setConfigKey(path, "agent", "test", false))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "agent = 'test'"+rest, string(data))
+	require.NoError(t, setConfigKey(path, "auto_design_review.hook_enabled", "false", false))
+	raw := readTOML(t, path)
+	assert.Equal(t, false, getNestedValue(t, raw, "auto_design_review.hook_enabled"))
+	assert.False(t, config.IsKeyInTOMLFile(raw, "auto_design_review.trigger_message_patterns"))
+	h := config.ResolveAutoDesignHeuristics(filepath.Dir(path), nil)
+	decision, err := autotype.Classify(t.Context(), autotype.Input{ChangedFiles: []string{"db/schema.sql"}}, h, autotype.ErrOnClassifier{})
+	require.NoError(t, err)
+	assert.False(t, decision.Run)
+}
+
+func TestSetConfigKeyInlineRepoTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".roborev.toml")
+	const original = "auto_design_review = { enabled = true, future = 1 }\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o644))
+	require.NoError(t, setConfigKey(path, "auto_design_review.enabled", "false", false))
+	require.ErrorContains(t, setConfigKey(path, "auto_design_review.hook_enabled", "false", false), "would overwrite auto_design_review")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "auto_design_review = { enabled = false, future = 1 }\n", string(data))
+}
+
+func TestSetConfigKeyCapitalizationConflict(t *testing.T) {
+	for _, tc := range []struct{ original, conflict string }{
+		{"[Auto_Design_Review]\n", "Auto_Design_Review"},
+		{"Auto_Design_Review.future = 1", "Auto_Design_Review"},
+		{"auto_design_review = { Enabled = true }", "Enabled"},
+	} {
+		path := filepath.Join(t.TempDir(), ".roborev.toml")
+		require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
+		err := setConfigKey(path, "auto_design_review.enabled", "false", false)
+		require.ErrorContains(t, err, tc.conflict)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, tc.original, string(data))
+	}
+}
+
+func TestSetConfigKeyRepoFormats(t *testing.T) {
+	for _, tc := range []struct{ name, original, key, value, want string }{
+		{"BOM", "\ufeffagent = 'codex'\n", "agent", "test", "agent = 'test'\n"},
+		{"table", "[auto_design_review]\nfuture = 1\n", "auto_design_review.enabled", "false", "[auto_design_review]\nenabled = false\nfuture = 1\n"},
+		{"header", "# project\r\n\r\nfuture = 1\r\n", "agent", "test", "# project\r\nagent = 'test'\r\n\r\nfuture = 1\r\n"},
+		{"ACP", "# project\n", "acp.team bot.command", "goose", "# project\nacp.\"team bot\".command = 'goose'\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".roborev.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.original), 0o600))
+			require.NoError(t, setConfigKey(path, tc.key, tc.value, false))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(data))
+		})
+	}
+}
+
+func TestSetConfigKeyGlobalSecretReference(t *testing.T) {
+	const key = "search.embeddings.api_key"
+	const ref = `{ env = "NEW" }`
+	const settings = `[search.embeddings]
+base_url = "https://example.test/v1"
+model = "embeddinggemma-2-text-r1"
+dims = 768
+`
+	for _, original := range []string{settings, settings + "api_key = { env = 'OLD' }\n"} {
+		path := setupConfigFile(t)
+		require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+		require.NoError(t, setConfigKey(path, key, ref, true))
+		cfg, err := config.LoadGlobalFrom(path)
+		require.NoError(t, err)
+		got, err := config.GetConfigValue(cfg, key)
+		require.NoError(t, err)
+		assert.Equal(t, ref, got)
+	}
+}
+
+func TestSetConfigKeyClearsOnlyGlobalSetting(t *testing.T) {
+	path := setupConfigFile(t)
+	require.NoError(t, os.WriteFile(path, []byte("budget.agent_costs.codex = 5"), 0o600))
+	require.NoError(t, setConfigKey(path, "budget.agent_costs.codex", "", true))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestSetConfigKeyPreservesGlobalTOML(t *testing.T) {
+	path := setupConfigFile(t)
+	const original = "# my settings\ndefault_agent = 'codex' # review\n[team_defaults]\nowner = 'team'\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	require.NoError(t, setConfigKey(path, "default_agent", "gemini", true))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Replace(original, "codex", "gemini", 1), string(got))
+}
+
+func TestSetConfigKeyRejectsGlobalInlineOverwrite(t *testing.T) {
+	path := setupConfigFile(t)
+	const original = "ci = { future = 'keep' }\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	require.ErrorContains(t, setConfigKey(path, "ci.poll_interval", "10m", true), "would overwrite ci")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(got))
 }

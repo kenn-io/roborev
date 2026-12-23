@@ -1887,7 +1887,7 @@ func postCommitBatchSize(repoPath string) (int, error) {
 		return DefaultPostCommitBatchSize, err
 	}
 	size := 0
-	if _, explicit := raw["post_commit_batch_size"]; explicit {
+	if IsKeyInTOMLFile(raw, "post_commit_batch_size") {
 		size = cfg.PostCommitBatchSize
 	} else {
 		global, err := LoadGlobal()
@@ -1918,7 +1918,7 @@ func postCommitQuietPeriod(repoPath string) (time.Duration, error) {
 		return 0, err
 	}
 	value := ""
-	if _, explicit := raw["post_commit_quiet_period"]; explicit {
+	if IsKeyInTOMLFile(raw, "post_commit_quiet_period") {
 		value = cfg.PostCommitQuietPeriod
 	} else {
 		global, err := LoadGlobal()
@@ -2689,9 +2689,6 @@ func SaveGlobalTo(path string, cfg *Config) error {
 	if err := normalizeGlobalConfig(cfg); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 
 	data, err := tomlv2.Marshal(cfg)
 	if err != nil {
@@ -2701,6 +2698,13 @@ func SaveGlobalTo(path string, cfg *Config) error {
 		return err
 	}
 
+	return writeGlobalFile(path, data, false)
+}
+
+func writeGlobalFile(path string, data []byte, validate bool) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-config-*.toml")
 	if err != nil {
 		return err
@@ -2717,6 +2721,14 @@ func SaveGlobalTo(path string, cfg *Config) error {
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return err
+	}
+	if validate {
+		if _, err := LoadGlobalFrom(tmpPath); err != nil {
+			if strings.Contains(err.Error(), tmpPath) {
+				return errors.New(strings.ReplaceAll(err.Error(), tmpPath, path))
+			}
+			return err
+		}
 	}
 	return atomicfile.Replace(tmpPath, path)
 }
@@ -2839,19 +2851,6 @@ func WriteDefaultGlobalConfigTo(path string, cfg *Config) error {
 
 // SaveRepoConfigTo saves a per-repo configuration to a specific path.
 func SaveRepoConfigTo(path string, cfg *RepoConfig) error {
-	return SaveRepoConfigToWithExplicitKeys(path, cfg)
-}
-
-// SaveRepoConfigToWithExplicitKeys saves a per-repo configuration while
-// preserving explicit zero-valued keys named in explicitKeys.
-func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys ...string) error {
-	for _, key := range explicitKeys {
-		if key == "kata_rubrics.mode" {
-			if err := validateKataRubricsMode(cfg.KataRubrics.Mode, false, true); err != nil {
-				return fmt.Errorf("config: %w", err)
-			}
-		}
-	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
@@ -2868,13 +2867,16 @@ func SaveRepoConfigToWithExplicitKeys(path string, cfg *RepoConfig, explicitKeys
 	if err != nil {
 		return err
 	}
-	data = filterUnintendedZeroRepoConfigKeys(data, cfg, raw, explicitKeys)
+	data = filterUnintendedZeroRepoConfigKeys(data, cfg, raw)
 
+	return writeRepoFile(path, data)
+}
+
+func writeRepoFile(path string, data []byte) error {
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode()
 	}
-
 	f, err := os.CreateTemp(filepath.Dir(path), ".roborev-repo-config-*.toml")
 	if err != nil {
 		return err
@@ -2899,45 +2901,33 @@ func filterUnintendedZeroRepoConfigKeys(
 	data []byte,
 	cfg *RepoConfig,
 	raw map[string]any,
-	explicitKeys []string,
 ) []byte {
-	explicit := make(map[string]bool, len(explicitKeys))
-	for _, key := range explicitKeys {
-		explicit[key] = true
-	}
 	if cfg.FixCommitAuthor == "" &&
-		!rawKeyPresent(raw, fixCommitAuthorKey) &&
-		!explicit[fixCommitAuthorKey] {
+		!rawKeyPresent(raw, fixCommitAuthorKey) {
 		data = removeTopLevelTOMLAssignment(data, fixCommitAuthorKey)
 	}
 	if len(cfg.FixCommitCoAuthoredBy) == 0 &&
-		!rawKeyPresent(raw, fixCommitCoAuthorsKey) &&
-		!explicit[fixCommitCoAuthorsKey] {
+		!rawKeyPresent(raw, fixCommitCoAuthorsKey) {
 		data = removeTopLevelTOMLAssignment(data, fixCommitCoAuthorsKey)
 	}
 	if cfg.ReuseReviewSessionLookback == 0 &&
-		!rawKeyPresent(raw, "reuse_review_session_lookback") &&
-		!explicit["reuse_review_session_lookback"] {
+		!rawKeyPresent(raw, "reuse_review_session_lookback") {
 		data = removeTopLevelTOMLAssignment(data, "reuse_review_session_lookback")
 	}
 	if cfg.PostCommitBatchSize == 0 &&
-		!rawKeyPresent(raw, "post_commit_batch_size") &&
-		!explicit["post_commit_batch_size"] {
+		!rawKeyPresent(raw, "post_commit_batch_size") {
 		data = removeTopLevelTOMLAssignment(data, "post_commit_batch_size")
 	}
 	if cfg.PostCommitQuietPeriod == "" &&
-		!rawKeyPresent(raw, "post_commit_quiet_period") &&
-		!explicit["post_commit_quiet_period"] {
+		!rawKeyPresent(raw, "post_commit_quiet_period") {
 		data = removeTopLevelTOMLAssignment(data, "post_commit_quiet_period")
 	}
 	if cfg.ReviewGuidelines == "" &&
-		!rawKeyPresent(raw, "review_guidelines") &&
-		!explicit["review_guidelines"] {
+		!rawKeyPresent(raw, "review_guidelines") {
 		data = removeTopLevelTOMLAssignment(data, "review_guidelines")
 	}
 	if cfg.GoalReview.Watch == nil &&
-		!rawKeyPresent(raw, "goal_review.watch") &&
-		!explicit["goal_review.watch"] {
+		!rawKeyPresent(raw, "goal_review.watch") {
 		data = removeTOMLSectionAssignment(data, "goal_review", "watch")
 	}
 	return data

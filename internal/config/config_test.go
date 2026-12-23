@@ -135,6 +135,13 @@ func TestReviewContextCountFromRepoFile(t *testing.T) {
 	}
 }
 
+func TestWriteGlobalFileValidationPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	err := writeGlobalFile(path, []byte("default_agent = ["), true)
+	require.ErrorContains(t, err, path)
+	assert.NotContains(t, err.Error(), ".roborev-config-")
+}
+
 func TestSaveAndLoadGlobal(t *testing.T) {
 	testenv.SetDataDir(t)
 
@@ -406,7 +413,7 @@ func TestSaveRepoConfigWorktreePreservesInheritedExplicitFixCommitClears(t *test
 	require.NoError(t, err)
 	require.NotNil(t, repoCfg)
 	repoCfg.DisplayName = "worktree"
-	err = SaveRepoConfigToWithExplicitKeys(filepath.Join(wt, ".roborev.toml"), repoCfg, "display_name")
+	err = SaveRepoConfigTo(filepath.Join(wt, ".roborev.toml"), repoCfg)
 	require.NoError(t, err)
 
 	rawLocal, err := LoadRawTOML(filepath.Join(wt, ".roborev.toml"))
