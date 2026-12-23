@@ -80,14 +80,14 @@ changed in a way that invalidates that response — and then cite the new eviden
 {{- end}}{{end}}{{end}}
 {{define "in_range_reviews"}}{{if .InRangeReviews}}## Per-Commit Reviews in This Range
 
-The following commits in this range have already been individually reviewed.
+The following commits have reviews or developer comments.
 Issues found in earlier commits may have been fixed by later commits in the range.
 
 Do not re-raise issues identified below unless they persist in the final code.
 Focus on cross-commit interactions and problems not caught by per-commit reviews.
 
-{{range .InRangeReviews}}--- Commit {{.Commit}} ({{.Agent}}, {{.Verdict}}) ---
-{{.Output}}
+{{range .InRangeReviews}}--- Commit {{.Commit}}{{if .Verdict}} ({{.Agent}}, {{.Verdict}}) ---
+{{.Output}}{{else}} (comments only) ---{{end}}
 
 {{template "review_comments" .Comments}}{{template "kata_discussion" .KataDiscussion}}
 {{- end}}{{end}}{{end}}

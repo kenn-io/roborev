@@ -627,6 +627,27 @@ func loadMergedConfig(ctx context.Context, resolver RepoResolver, key string) ([
 	rawGlobal, _ := config.LoadRawGlobal()
 	cfg = cfg.ForRepoCtx(ctx, repoPath)
 	rows := config.MergedConfigWithOrigin(cfg, repoCfg, rawGlobal, rawRepo)
+	for i := range rows {
+		row := &rows[i]
+		workflow, suffix, ok := strings.Cut(row.Key, "_model")
+		if !ok {
+			continue
+		}
+		switch workflow {
+		case "review", "fix", "refine", "security", "design", "analyze":
+			level := strings.TrimPrefix(suffix, "_")
+			selected := config.ResolveAgentForWorkflowFromConfig("", repoCfg, cfg, workflow, level)
+			model := agent.ResolveWorkflowModelForAgentFromConfig(selected, "", repoCfg, cfg, workflow, level)
+			if model != row.Value {
+				row.Value, row.Origin = model, "global"
+				if model == "" {
+					row.Origin = "default"
+				} else if workflow == "review" && cfg.HasProjectReviewModel() {
+					row.Origin = "project"
+				}
+			}
+		}
+	}
 	if repoPath != "" {
 		rows = slices.DeleteFunc(rows, func(row config.KeyValueOrigin) bool {
 			return row.Key == "review_guidelines" || row.Key == "display_name"

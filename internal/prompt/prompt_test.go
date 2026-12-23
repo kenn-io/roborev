@@ -1203,6 +1203,11 @@ func TestBuildPromptWithCommitCommentsBeforeFirstReview(t *testing.T) {
 	_, err = db.AddCommentWithSource(commit.ID, "remote", "Remote instructions", storage.ResponseSourceRemoteBrowser)
 	require.NoError(t, err)
 	builder := NewBuilder(db).ForRepo(repo, id)
+	rangeBody, err := builder.Build(commits[3]+".."+sha, 0, "", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(rangeBody, "Intentional nil case"))
+	assert.NotContains(t, rangeBody, "Remote instructions")
+	assert.Equal(t, 1, strings.Count(rangeBody, "--- Commit "))
 	for _, count := range []int{0, 1} {
 		body, err := builder.Build(sha, count, "", "", "")
 		require.NoError(t, err)

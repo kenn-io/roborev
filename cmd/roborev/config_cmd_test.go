@@ -1733,3 +1733,22 @@ func TestSetConfigKeySnapshotDir(t *testing.T) {
 	}
 	require.NoError(t, setConfigKey(path, "snapshot_dir", "local/snapshots", false))
 }
+
+func TestMergedConfigModelPairing(t *testing.T) {
+	env := setupConfigEnv(t, "", `agent = "codex"
+model = "codex-model"
+review_agent = "claude-code"
+review_model_high = "claude-model"`)
+	for key, want := range map[string]string{"review_model": "", "review_model_high": "claude-model"} {
+		got, err := getValueForScope(t.Context(), env.Resolver, key, scopeMerged)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, key)
+	}
+	rows, _, err := loadMergedConfig(t.Context(), env.Resolver, "")
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.Key == "review_model" {
+			assert.Empty(t, row.Value)
+		}
+	}
+}

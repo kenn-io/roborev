@@ -1293,7 +1293,7 @@ func (b *Builder) getPreviousReviewContexts(sha string, count, skip int) ([]Hist
 }
 
 // lookupReviewContexts looks up reviews and responses for each SHA.
-// When skipMissing is true, SHAs with no stored review are omitted from the
+// When skipMissing is true, SHAs with neither reviews nor trusted comments are omitted from the
 // result; otherwise a placeholder context (Review nil) is returned for them.
 func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []HistoricalReviewContext {
 	if b.db == nil {
@@ -1308,7 +1308,7 @@ func (b *Builder) lookupReviewContexts(shas []string, skipMissing bool) []Histor
 		comments := storage.PromptTrustedResponses(b.commitComments(ids, sha))
 		review, err := b.db.ReviewByRef(b.context(), sha, ids)
 		if err != nil {
-			if skipMissing {
+			if skipMissing && len(comments) == 0 {
 				continue
 			}
 			contexts = append(contexts, HistoricalReviewContext{SHA: sha, Responses: comments})
